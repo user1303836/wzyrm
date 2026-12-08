@@ -1,0 +1,212 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+type Config struct {
+	DataDir   string          `toml:"data_dir"`
+	Server    ServerConfig    `toml:"server"`
+	Tailscale TailscaleConfig `toml:"tailscale"`
+	Storage   StorageConfig   `toml:"storage"`
+	Media     MediaConfig     `toml:"media"`
+	TTL       TTLConfig       `toml:"ttl"`
+}
+
+type ServerConfig struct {
+	Listen            string `toml:"listen"`
+	BaseURL           string `toml:"base_url"`
+	MaxDirectUploadMB int64  `toml:"max_direct_upload_mb"`
+}
+
+type TailscaleConfig struct {
+	Mode              string `toml:"mode"` // "serve", "tsnet", "none"
+	TrustServeHeaders bool   `toml:"trust_serve_headers"`
+	Hostname          string `toml:"hostname"`
+	ControlURL        string `toml:"control_url"`
+	AuthKey           string `toml:"auth_key"`
+	StateDir          string `toml:"state_dir"`
+}
+
+type StorageConfig struct {
+	Backend           string   `toml:"backend"` // "local" or "s3"
+	BlobDir           string   `toml:"blob_dir"`
+	EnableViewsMirror bool     `toml:"enable_views_mirror"`
+	EnableCoWClone    bool     `toml:"enable_cow_clone"`
+	S3                S3Config `toml:"s3"`
+}
+
+type S3Config struct {
+	Endpoint        string `toml:"endpoint"`
+	Region          string `toml:"region"`
+	Bucket          string `toml:"bucket"`
+	Prefix          string `toml:"prefix"`
+	AccessKeyID     string `toml:"access_key_id"`
+	SecretAccessKey string `toml:"secret_access_key"`
+	ForcePathStyle  bool   `toml:"force_path_style"`
+	LocalCacheMaxMB int64  `toml:"local_cache_max_mb"`
+}
+
+type MediaConfig struct {
+	FFmpegPath       string `toml:"ffmpeg_path"`
+	FFprobePath      string `toml:"ffprobe_path"`
+	EnableProcessing bool   `toml:"enable_processing"`
+	EnableUnfurl     bool   `toml:"enable_unfurl"`
+}
+
+type TTLConfig struct {
+	SweepIntervalSeconds int `toml:"sweep_interval_seconds"`
+}
+
+func Default() *Config {
+	return &Config{
+		DataDir: "~/.wzyrm",
+		Server: ServerConfig{
+			Listen:            "127.0.0.1:7433",
+			MaxDirectUploadMB: 64,
+		},
+		Tailscale: TailscaleConfig{
+			Mode:              "serve",
+			TrustServeHeaders: true,
+			Hostname:          "wzyrm",
+		},
+		Storage: StorageConfig{
+			Backend:           "local",
+			EnableViewsMirror: true,
+			EnableCoWClone:    true,
+			S3: S3Config{
+				Region:          "auto",
+				Prefix:          "wzyrm/blobs/",
+				ForcePathStyle:  true,
+				LocalCacheMaxMB: 4096,
+			},
+		},
+		Media: MediaConfig{
+			EnableProcessing: true,
+			EnableUnfurl:     true,
+		},
+		TTL: TTLConfig{
+			SweepIntervalSeconds: 300,
+		},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	cfg := Default()
+
+	if path == "" {
+		if envPath := os.Getenv("WZYRM_CONFIG"); envPath != "" {
+			path = envPath
+		} else {
+			defaultPath := expandHome("~/.wzyrm/config.toml")
+			if _, err := os.Stat(defaultPath); err == nil {
+				path = defaultPath
+			}
+		}
+	}
+
+	if path != "" {
+		path = expandHome(path)
+		if _, err := toml.DecodeFile(path, cfg); err != nil {
+			return nil, fmt.Errorf("decode config %s: %w", path, err)
+		}
+	}
+
+	applyEnv(cfg)
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func applyEnv(cfg *Config) {
+	if v := os.Getenv("WZYRM_DATA_DIR"); v != "" {
+		cfg.DataDir = v
+	}
+	if v := os.Getenv("WZYRM_LISTEN"); v != "" {
+		cfg.Server.Listen = v
+	}
+	if v := os.Getenv("WZYRM_BASE_URL"); v != "" {
+		cfg.Server.BaseURL = v
+	}
+	if v := os.Getenv("WZYRM_TS_MODE"); v != "" {
+		cfg.Tailscale.Mode = v
+	}
+	if v := os.Getenv("WZYRM_TS_HOSTNAME"); v != "" {
+		cfg.Tailscale.Hostname = v
+	}
+	if v := os.Getenv("WZYRM_TS_CONTROL_URL"); v != "" {
+		cfg.Tailscale.ControlURL = v
+	}
+	if v := os.Getenv("WZYRM_TS_AUTHKEY"); v != "" {
+		cfg.Tailscale.AuthKey = v
+	}
+	if v := os.Getenv("WZYRM_STORAGE_BACKEND"); v != "" {
+		cfg.Storage.Backend = v
+	}
+	if v := os.Getenv("WZYRM_BLOB_DIR"); v != "" {
+		cfg.Storage.BlobDir = v
+	}
+	if v := os.Getenv("WZYRM_S3_ENDPOINT"); v != "" {
+		cfg.Storage.S3.Endpoint = v
+	}
+	if v := os.Getenv("WZYRM_S3_BUCKET"); v != "" {
+		cfg.Storage.S3.Bucket = v
+	}
+	if v := os.Getenv("WZYRM_S3_ACCESS_KEY_ID"); v != "" {
+		cfg.Storage.S3.AccessKeyID = v
+	}
+	if v := os.Getenv("WZYRM_S3_SECRET_ACCESS_KEY"); v != "" {
+		cfg.Storage.S3.SecretAccessKey = v
+	}
+}
+
+func (c *Config) Normalize() {
+	c.DataDir = expandHome(c.DataDir)
+	if c.Storage.BlobDir == "" {
+		c.Storage.BlobDir = filepath.Join(c.DataDir, "blobs")
+	} else {
+		c.Storage.BlobDir = expandHome(c.Storage.BlobDir)
+	}
+	if c.Tailscale.StateDir == "" {
+		c.Tailscale.StateDir = filepath.Join(c.DataDir, "tsnet")
+	} else {
+		c.Tailscale.StateDir = expandHome(c.Tailscale.StateDir)
+	}
+	if c.Server.MaxDirectUploadMB <= 0 {
+		c.Server.MaxDirectUploadMB = 64
+	}
+	if c.TTL.SweepIntervalSeconds <= 0 {
+		c.TTL.SweepIntervalSeconds = 300
+	}
+	if c.Storage.Backend == "" {
+		c.Storage.Backend = "local"
+	}
+	if c.Tailscale.Mode == "" {
+		c.Tailscale.Mode = "serve"
+	}
+}
+
+func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "wzyrm.db") }
+func (c *Config) DerivedDir() string  { return filepath.Join(c.DataDir, "derived") }
+func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views") }
+func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
+func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
+
+func expandHome(p string) string {
+	if p == "" {
+		return p
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}

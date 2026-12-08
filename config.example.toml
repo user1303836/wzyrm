@@ -1,0 +1,60 @@
+# wzyrmd configuration example
+# Copy to ~/.wzyrm/config.toml (or pass --config /path/to/config.toml)
+
+data_dir = "~/.wzyrm"
+
+[server]
+# Default loopback listen address (pair with `tailscale serve --bg http://127.0.0.1:7433`)
+listen = "127.0.0.1:7433"
+# Optional public/tailnet base URL for link generation
+base_url = ""
+# Max single-request multipart upload size (chunked uploads have no hard cap)
+max_direct_upload_mb = 64
+
+[tailscale]
+# mode: "serve" (standalone tailscaled / tailscale serve), "tsnet" (embedded node), or "none" (plain LAN)
+mode = "serve"
+# Trust Tailscale-User-* headers coming from loopback (tailscale serve)
+trust_serve_headers = true
+# Embedded tsnet settings (used when mode = "tsnet")
+hostname = "wzyrm"
+# Optional Headscale control server URL (e.g. "https://hs.example.com")
+control_url = ""
+# Optional pre-auth key (prefer WZYRM_TS_AUTHKEY env var)
+auth_key = ""
+# Directory to persist tsnet node state (defaults to <data_dir>/tsnet)
+state_dir = ""
+
+[storage]
+# backend: "local" or "s3" (S3-compatible: Cloudflare R2, Backblaze B2, AWS S3, MinIO)
+backend = "local"
+# Override blob directory (e.g., point at a synced Dropbox/iCloud/OneDrive folder if desired)
+blob_dir = ""
+# Maintain human-readable symlinks in <data_dir>/views/<channel-slug>/
+enable_views_mirror = true
+# Use filesystem copy-on-write clones (APFS clonefile / Linux FICLONE) when ingesting local hub files
+enable_cow_clone = true
+
+[storage.s3]
+# Used when backend = "s3" (local blobs/ directory acts as a bounded hot cache)
+endpoint = ""          # e.g. "https://<account>.r2.cloudflarestorage.com"
+region = "auto"
+bucket = ""
+prefix = "wzyrm/blobs/"
+access_key_id = ""     # prefer WZYRM_S3_ACCESS_KEY_ID env var
+secret_access_key = "" # prefer WZYRM_S3_SECRET_ACCESS_KEY env var
+force_path_style = true
+local_cache_max_mb = 4096
+
+[media]
+# Auto-detect ffmpeg/ffprobe on PATH if empty
+ffmpeg_path = ""
+ffprobe_path = ""
+# Generate image thumbnails, video poster frames, and audio waveform peaks asynchronously
+enable_processing = true
+# Enable OpenGraph link unfurling + local OG thumbnail caching
+enable_unfurl = true
+
+[ttl]
+# How often to sweep expired unpinned items (e.g. scratchpad #_ channel)
+sweep_interval_seconds = 300

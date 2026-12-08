@@ -1,0 +1,27 @@
+# Binaries
+/bin/
+wzyrm
+wzyrmd
+*.exe
+
+# Local runtime data
+/.wzyrm/
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend
+ui/node_modules/
+ui/dist/
+ui/.svelte-kit/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+
+# Desktop (Phase 2)
+desktop/target/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.log

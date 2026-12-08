@@ -1,0 +1,183 @@
+package model
+
+import "time"
+
+type Category struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Position  int       `json:"position"`
+	Collapsed bool      `json:"collapsed"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Channel struct {
+	ID            string         `json:"id"`
+	Slug          string         `json:"slug"`
+	Name          string         `json:"name"`
+	Icon          string         `json:"icon"`
+	CategoryID    *string        `json:"category_id,omitempty"`
+	Position      int            `json:"position"`
+	Kind          string         `json:"kind"`         // "stream" | "scratchpad"
+	DefaultView   string         `json:"default_view"` // "stream" | "grid"
+	DefaultTTLSec *int64         `json:"default_ttl_sec,omitempty"`
+	Settings      map[string]any `json:"settings,omitempty"`
+	ItemCount     int            `json:"item_count"`
+	Threads       []Thread       `json:"threads,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
+}
+
+type Thread struct {
+	ID             string    `json:"id"`
+	ChannelID      string    `json:"channel_id"`
+	ParentItemID   *string   `json:"parent_item_id,omitempty"`
+	Title          string    `json:"title"`
+	Icon           string    `json:"icon"`
+	Archived       bool      `json:"archived"`
+	ItemCount      int       `json:"item_count"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastActivityAt time.Time `json:"last_activity_at"`
+}
+
+type Item struct {
+	ID            string         `json:"id"`
+	Seq           int64          `json:"seq"`
+	ChannelID     string         `json:"channel_id"`
+	ChannelSlug   string         `json:"channel_slug,omitempty"`
+	ThreadID      *string        `json:"thread_id,omitempty"`
+	AuthorKind    string         `json:"author_kind"` // "user" | "agent" | "plugin" | "webhook"
+	AuthorName    string         `json:"author_name"`
+	ActorID       string         `json:"actor_id,omitempty"`
+	SourceDevice  string         `json:"source_device,omitempty"`
+	Body          string         `json:"body"`
+	Pinned        bool           `json:"pinned"`
+	ExpiresAt     *time.Time     `json:"expires_at,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	DeletedAt     *time.Time     `json:"deleted_at,omitempty"`
+	Attachments   []Attachment   `json:"attachments,omitempty"`
+	Links         []LinkEmbed    `json:"links,omitempty"`
+	Tags          []Tag          `json:"tags,omitempty"`
+	Refs          []ItemRef      `json:"refs,omitempty"`
+	ReplyThreadID *string        `json:"reply_thread_id,omitempty"`
+	ReplyCount    int            `json:"reply_count,omitempty"`
+}
+
+type Attachment struct {
+	ID             string    `json:"id"`
+	ItemID         string    `json:"item_id"`
+	Kind           string    `json:"kind"`            // "image" | "video" | "audio" | "document" | "file"
+	StorageMode    string    `json:"storage_mode"`    // "managed" | "cow_clone" | "linked"
+	StorageBackend string    `json:"storage_backend"` // "local" | "s3"
+	BlobHash       string    `json:"blob_hash,omitempty"`
+	LinkedPath     string    `json:"linked_path,omitempty"`
+	SourceOffline  bool      `json:"source_offline,omitempty"`
+	Filename       string    `json:"filename"`
+	MimeType       string    `json:"mime_type"`
+	SizeBytes      int64     `json:"size_bytes"`
+	Width          *int      `json:"width,omitempty"`
+	Height         *int      `json:"height,omitempty"`
+	DurationMs     *int64    `json:"duration_ms,omitempty"`
+	SampleRate     *int      `json:"sample_rate,omitempty"`
+	ThumbPath      string    `json:"-"`
+	ThumbURL       string    `json:"thumb_url,omitempty"`
+	ContentURL     string    `json:"content_url"`
+	Waveform       []float32 `json:"waveform,omitempty"`
+	ExtractedText  string    `json:"extracted_text,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type LinkEmbed struct {
+	ID            string    `json:"id"`
+	ItemID        string    `json:"item_id"`
+	URL           string    `json:"url"`
+	CanonicalURL  string    `json:"canonical_url,omitempty"`
+	Domain        string    `json:"domain"`
+	Title         string    `json:"title,omitempty"`
+	Description   string    `json:"description,omitempty"`
+	ImageBlobHash string    `json:"-"`
+	ImageURL      string    `json:"image_url,omitempty"`
+	FaviconHash   string    `json:"-"`
+	FaviconURL    string    `json:"favicon_url,omitempty"`
+	Status        string    `json:"status"` // "pending" | "ready" | "failed"
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type Tag struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Source string `json:"source"` // "manual" | "auto" | "plugin"
+	Count  int    `json:"count,omitempty"`
+}
+
+type ItemRef struct {
+	SourceItemID string `json:"source_item_id"`
+	TargetItemID string `json:"target_item_id"`
+	Relation     string `json:"relation"` // "embed" | "reply" | "derived"
+	Position     int    `json:"position"`
+	Target       *Item  `json:"target,omitempty"`
+}
+
+type UploadSession struct {
+	ID            string    `json:"id"`
+	Filename      string    `json:"filename"`
+	MimeType      string    `json:"mime_type"`
+	TotalSize     int64     `json:"total_size"`
+	ReceivedBytes int64     `json:"received_bytes"`
+	TempPath      string    `json:"-"`
+	SHA256        string    `json:"sha256,omitempty"`
+	Status        string    `json:"status"` // "open" | "complete" | "aborted"
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type APIToken struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Prefix     string     `json:"prefix"`
+	Scopes     []string   `json:"scopes"`
+	ActorID    string     `json:"actor_id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+}
+
+type Event struct {
+	Seq       int64     `json:"seq"`
+	Type      string    `json:"type"`
+	ChannelID string    `json:"channel_id,omitempty"`
+	ThreadID  *string   `json:"thread_id,omitempty"`
+	ItemID    string    `json:"item_id,omitempty"`
+	ActorID   string    `json:"actor_id,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+	Payload   any       `json:"payload,omitempty"`
+}
+
+type SearchQuery struct {
+	Text         string
+	Types        []string // image, video, audio, document, file, link, note
+	ChannelSlugs []string
+	Tags         []string
+	Domains      []string
+	From         string // device or author
+	PinnedOnly   *bool
+	After        *time.Time
+	Before       *time.Time
+	Limit        int
+	Offset       int
+}
+
+type WorkspaceBootstrap struct {
+	LatestSeq  int64      `json:"latest_seq"`
+	Categories []Category `json:"categories"`
+	Channels   []Channel  `json:"channels"`
+	Tags       []Tag      `json:"tags"`
+	ServerInfo ServerInfo `json:"server_info"`
+}
+
+type ServerInfo struct {
+	Version        string `json:"version"`
+	StorageBackend string `json:"storage_backend"`
+	TailscaleMode  string `json:"tailscale_mode"`
+	FFmpegEnabled  bool   `json:"ffmpeg_enabled"`
+	ActorID        string `json:"actor_id,omitempty"`
+}

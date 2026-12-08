@@ -1,0 +1,171 @@
+# `wzyrm` — Architecture & Design Specification (v1.0)
+
+> *The z is silent.*
+> A self-hosted, single-player, chronological channel inbox, media locker, and agent-native personal hub running over Tailscale / Headscale.
+
+---
+
+## 1. Product Thesis & Core Tenets
+
+`wzyrm` sits in the gap between **Discord** (effortless chronological capture into topic channels) and **Obsidian** (local-first ownership, fast cross-cutting retrieval, zero lock-in, and agent-friendly primitives)—without Discord's multiplayer clutter/size limits or Obsidian's filing/taxonomy guilt.
+
+### Five Non-Negotiable Principles
+1. **Zero-ceremony capture:** Paste, drag-and-drop, or OS Share Sheet → Enter → move on. No required titles, no templates, no upload wizards, no taxonomy homework.
+2. **Instant perceived speed:** Channel switching, scrolling, and search resolve locally in milliseconds via metadata/thumbnail caching, virtualized feeds/grids, and a lean non-Electron desktop shell.
+3. **Pluggable source of truth without reckless duplication:** One canonical hub owns the database and content-addressed media store (local disk, synced folder, or optional S3-compatible remote store); clients stream heavy media on demand with bounded local caching; local giant files use copy-on-write clones or path references.
+4. **Agent-native, zero AI mandatory:** No embedded LLM runtime, no mandatory API keys, no model bloat. Every feature works 100% deterministically without AI, while exposing clean, typed primitives (CLI, REST/WS API, MCP, Hermes Gateway protocol, cross-channel item references) so external agents can work at full fidelity.
+5. **Local-first & hackable:** Plain SQLite (FTS5) + real files on disk + language-agnostic out-of-process plugins.
+
+---
+
+## 2. System Architecture (The Rex Split)
+
+Inspired by Superlogical's Rex architecture, `wzyrm` cleanly decouples a **persistent Go hub daemon & CLI** from **thin, fast native/web clients**:
+
+```mermaid
+flowchart LR
+    subgraph Clients["Clients (Windows, macOS, Android S25)"]
+        Tauri["Desktop App (Tauri v2 + Svelte 5 UI)"]
+        PWA["Mobile / Browser PWA (Web Share Target + Offline Queue)"]
+        CLI["wzyrm CLI (Go, --json, piping)"]
+    end
+
+    subgraph Network["Tailscale / Headscale Layer"]
+        TS["tailscale serve / tailscaled / tsnet"]
+    end
+
+    subgraph Hub["Hub Node (Mac Mini / Linux / NAS)"]
+        Daemon["wzyrmd (Go Single Binary)"]
+        DB["SQLite + FTS5 (wzyrm.db)"]
+        Blobs["Pluggable BlobStore (Local CoW / Linked / Sync Dir / S3-R2)"]
+        Workers["Workers (Unfurl, ffmpeg Thumbs/Waveforms, TTL)"]
+    end
+
+    subgraph External["External Agents & Plugins"]
+        Hermes["Hermes Message Gateway Adapter"]
+        MCP["MCP / Coding Agents"]
+        Plugins["Out-of-Process Plugins (yt-dlp, Obsidian, OCR)"]
+    end
+
+    Tauri <--> TS
+    PWA <--> TS
+    CLI <--> TS
+    TS <--> Daemon
+    Daemon <--> DB
+    Daemon <--> Blobs
+    Daemon <--> Workers
+    Hermes <--> TS
+    MCP <--> CLI
+    Plugins <--> Daemon
+```
+
+### Locked Technology Stack
+| Component | Technology | Rationale |
+| :--- | :--- | :--- |
+| **Hub Daemon (`wzyrmd`)** | **Go** | Native Tailscale library support (`tsnet`, `tailscaled` LocalAPI, Headscale control URLs), rock-solid concurrent HTTP/2 + WebSockets + multi-GB streaming I/O, trivial single-binary cross-compilation. |
+| **CLI (`wzyrm`)** | **Go** | Shares client/domain types with `wzyrmd`; instant startup; scriptable `--json` output for scripts and coding agents. |
+| **Database & Search** | **SQLite (WAL) + FTS5** (`modernc.org/sqlite`, pure Go) | Zero-CGO single-file DB, native FTS5 full-text search, effortless backups. |
+| **Media Processing** | **`ffmpeg` / `ffprobe`** (optional graceful degradation) | Video poster frames, audio waveform peaks, and media metadata without heavy native bindings. |
+| **Shared UI** | **Svelte 5 + TypeScript + Vite + Tailwind CSS v4** | Compiled fine-grained reactivity (no VDOM overhead), tiny bundle, full CSS/Canvas/WebGL visual freedom, zero React memoization footguns; embedded inside `wzyrmd` for PWA *and* bundled in Tauri. |
+| **Desktop Shell** | **Tauri v2 (Rust)** (Phase 2) | Small footprint (~40–60 MB), fast startup, native tray/menu bar, global capture hotkey, native drag-out to Finder/Explorer/DAWs, OS clipboard integration. |
+| **Mobile (Galaxy S25)** | **Installable PWA** (Phase 1) | Served over `https://*.ts.net`, Android **Web Share Target API**, IndexedDB metadata cache + offline capture queue. |
+
+---
+
+## 3. Source of Truth, Pluggable Storage & Client Caching
+
+### 3.1 Canonical Hub Directory (`$WZYRM_DATA_DIR`)
+```text
+~/.wzyrm/
+├── wzyrm.db                # Authoritative SQLite + FTS5 state
+├── blobs/                  # Content-addressed raw originals: blobs/ab/cd/<sha256>
+├── derived/                # Regenerable thumbs (WebP/JPEG), video posters, audio waveform JSON
+├── views/                  # Auto-maintained symlink mirror: views/<channel-slug>/<date>_<name>
+├── plugins/                # Out-of-process plugin manifests & configs
+└── config.toml             # Server, Tailscale, storage backend, TTL defaults
+```
+
+### 3.2 Pluggable `BlobStore` + Three Ingest Modes
+The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `Stat`, `Delete`, `CloneLocal`):
+
+1. **Local Filesystem Store (Default — `backend = "local"`):**
+   - **`managed` (default for network uploads, mobile drops, screenshots):** Resumable chunked streaming uploads written directly to `blobs/<sha256>` (deduplicated automatically; zero RAM buffering for multi-GB files).
+   - **`cow_clone` (automatic for local hub files on same volume):** Uses APFS `clonefile` (macOS) or `FICLONE` (Linux Btrfs/XFS) into `blobs/`—takes **0 extra disk blocks** while staying safe if the original file moves or is deleted.
+   - **`linked` (opt-in for external drives / NAS mounts):** Stores canonical path + fingerprint + thumbnails/waveforms without copying raw bytes; cleanly marks `source_offline` if the external drive is unmounted.
+   - **Synced Folder Compatibility:** Users who already rely on Dropbox, Google Drive, OneDrive, iCloud Drive, or an `rclone` mount can simply point `storage.blob_dir` (or `storage.sync_dir`) at that directory.
+   - **Auto-Maintained `views/` Projection (Enabled by Default):** Maintains human-readable symlinks (`views/<channel-slug>/<YYYY-MM-DD>_<filename> -> ../../blobs/...`) so files are directly browsable in Finder, Terminal, or DAWs while keeping deduplication intact.
+2. **Optional Remote S3-Compatible Store (`backend = "s3"`):**
+   - Native AWS SigV4 client supporting **Cloudflare R2, Backblaze B2, AWS S3, and MinIO** with a local bounded read-through cache (`blobs/` acts as a hot cache while S3/R2 holds canonical durable blobs).
+   - Supports HTTP Range pass-through so video/audio seeking works seamlessly against remote buckets too.
+
+### 3.3 Client Caching & Phase 1 Offline Capture Queue
+* **Incremental Metadata & Thumbnail Sync:** Clients maintain an IndexedDB cache synced via `GET /api/v1/sync?since_seq=N` + WebSocket live events. Channel switches, scrollback, and text/tag search execute locally in milliseconds.
+* **On-Demand Heavy Media Streaming:** Full-res images, lossless audio, and multi-GB videos stream via HTTP `Range` requests with zero transcoding/compression.
+* **Phase 1 Offline Capture Queue:** When offline or away from Tailscale, text notes, links, and small attachments (configurable cap, default 25 MB per queued item) are persisted in IndexedDB, rendered immediately in the UI with a subtle `Queued` badge, and flushed automatically in order the moment connectivity returns.
+
+---
+
+## 4. Core Domain & Data Model
+
+* **`categories`**: `id`, `name`, `position`, `collapsed`
+* **`channels`**: `id`, `slug`, `name`, `icon`, `category_id`, `position`, `kind` (`stream` | `scratchpad`), `default_view` (`stream` | `grid`), `default_ttl_sec`, `settings_json`
+* **`threads`**: `id`, `channel_id`, `parent_item_id` *(nullable: `NULL` = standalone named sub-thread like `Cron: DSP`; non-null = inline reply thread off a specific item)*, `title`, `archived`, `created_at`, `last_activity_at`
+* **`items`**:
+  * `id` (ULID), `seq` (strictly monotonic `INTEGER`), `channel_id`, `thread_id` (nullable)
+  * `author_kind` (`user` | `agent` | `plugin` | `webhook`), `author_name`, `actor_id` *(stamps `Tailscale-User-Login` / token subject for future fine-grained multi-user sharing while keeping v1 UI strictly single-user)*
+  * `source_device` (e.g. `s25`, `mac-mini`, `mbp`, `win-pc`)
+  * `body` (Markdown), `pinned`, `expires_at`, `metadata_json`, `created_at`, `updated_at`, `deleted_at`
+* **`attachments`**: `id`, `item_id`, `kind` (`image` | `video` | `audio` | `document` | `file`), `storage_mode` (`managed` | `linked`), `storage_backend` (`local` | `s3`), `blob_hash`, `linked_path`, `filename`, `mime_type`, `size_bytes`, `width`, `height`, `duration_ms`, `thumb_path`, `waveform_json`, `extracted_text`, `created_at`
+* **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `status`
+* **`tags` + `item_tags`**: `(item_id, tag_id, source ['manual' | 'auto' | 'plugin'])`
+* **`item_refs`**: `(source_item_id, target_item_id, relation ['embed' | 'reply' | 'derived'], position)` — live cross-channel reference/collection cards with zero duplication
+* **`api_tokens`**: `id`, `name`, `token_hash`, `scopes_json`, `actor_id`, `created_at`, `last_used_at`, `revoked_at`
+* **`upload_sessions`**: `id`, `filename`, `mime_type`, `total_size`, `received_bytes`, `temp_path`, `sha256`, `status`, `created_at`
+* **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
+
+---
+
+## 5. UI/UX Design ("Zero-Guilt Capture, Instant Discovery")
+
+* **Aesthetic Direction:** Modern, minimal, high-craft dark workspace—high information density, refined hairline borders, crisp monospace metadata badges, smooth micro-interactions, and zero multiplayer chat clutter (no Server Boosts, Events, Member Lists, Voice Docks, GIF/Sticker/Nitro buttons).
+* **Left Rail:**
+  * Global Lenses: **`Everything`**, **`Media`** (visual grid across all channels), **`Audio`**, **`Links`**, **`Files`**, plus **`Cmd/Ctrl+K`** Search Palette.
+  * Pinned scratchpad (`#_`) at top with TTL indicator.
+  * Channels, nested sub-threads (`Cron:*`), and collapsible categories (`projects >`).
+* **Main Canvas:**
+  * Header with channel title, inline type filter pills (`All | Images | Videos | Audio | Links | Files`), **Stream ↔ Grid** toggle, and channel/plugin actions.
+  * **Stream View:** Date-grouped chronological cards. User drops omit redundant self-avatar/name headers and show compact timestamp + device badge; agent/plugin/cron drops show a sleek author pill.
+  * **Grid View:** Dense responsive visual gallery across a single channel or all channels simultaneously.
+  * **Rich Cards:** Lightbox image viewer, HTTP Range video player, interactive canvas waveform player for audio, locally cached OpenGraph cards, live cross-channel `item_refs` cards, 1-click Copy / Download / Pin / Tag / Move / Delete.
+* **Bottom Drop Bar:** Paste anywhere (`Cmd/Ctrl+V`), full-window drag-and-drop overlay, inline `#tag` extraction, concurrent chunked upload progress pills, and offline queue indicator.
+
+---
+
+## 6. Tailscale & Headscale Networking
+
+1. **Mode 1 — `tailscale serve` / Standalone `tailscaled` (Default):** Binds `127.0.0.1:7433`; pairs with `tailscale serve` (works identically with **Tailscale** and **Headscale**), automatic `*.ts.net` HTTPS, trusts `Tailscale-User-*` headers strictly on loopback.
+2. **Mode 2 — Embedded `tsnet` (`--tsnet`):** Joins Tailscale or Headscale (`--tsnet-control-url`) directly inside `wzyrmd` as a dedicated node.
+3. **Mode 3 — Plain LAN / Reverse Proxy:** Standard bearer token / loopback auth for non-Tailscale setups.
+
+---
+
+## 7. Agent-Native & Plugin Architecture
+
+* **CLI (`wzyrm`):** Scriptable `--json` output on every command (`post`, `ls`, `search`, `get`, `tag`, `ref`, `watch`, `channel`, `thread`, `token`, `export`, `mcp`).
+* **REST + WebSocket Event Bus (`/api/v1/*`, `/api/v1/events?since_seq=N`):** Versioned JSON API + cursor-replayable real-time events for Hermes Message Gateway adapters, coding agents, and reactive plugins.
+* **Hermes Gateway Readiness:** Channels/Threads map 1:1 to Hermes canonical sessions; `author_kind: "agent"`, streaming `PATCH /api/v1/items/:id` edits, ephemeral `agent.status` WS frames, and `item_refs` cross-channel collection replies work natively.
+* **Out-of-Process Plugins (`plugins/*.toml`):** Reactive event triggers (e.g., `yt-dlp` on `#twt-download`, optional OCR) + declarative UI actions (e.g., *Export Channel → Obsidian Vault*) callable in any language with zero daemon crash risk.
+
+---
+
+## 8. Phased Roadmap
+
+* **Phase 1 (Current — Daily-Driver Vertical Slice):**
+  * `wzyrmd` Go daemon, SQLite/FTS5, pluggable `BlobStore` (`local` w/ APFS CoW + `linked` + `views/` symlinks + optional `s3` SigV4 backend), chunked resumable uploads, HTTP Range streaming, `ffmpeg` posters/waveforms, async OpenGraph unfurler, TTL pruner.
+  * `tailscale serve`, `tailscaled` LocalAPI awareness, embedded `tsnet` (with Headscale `--control-url`), scoped API tokens.
+  * Svelte 5 Web/PWA UI (Discord-inspired single-player layout, Channels + Standalone & Reply Threads + Categories, Stream ↔ Global Media Grid, `Cmd/Ctrl+K` structured search, `#tags`, `item_refs`, inline waveform/video/image lightbox, Android Web Share Target, IndexedDB cache + offline capture queue).
+  * `wzyrm` Go CLI (`--json`, piping, `watch`, `mcp` stdio server, `export`).
+* **Phase 2 — Tauri v2 Desktop App (macOS + Windows):**
+  * Native window, menu bar / system tray, global quick-capture shortcut, local cache, native clipboard hooks, native drag-out to Finder/Explorer/DAWs.
+* **Phase 3 — Ecosystem & Integrations:**
+  * Reference plugins (`yt-dlp` channel pipe, Obsidian vault exporter, local OCR indexer) + reference Hermes Message Gateway adapter.
