@@ -1,0 +1,309 @@
+package unfurl
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"golang.org/x/net/html"
+
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
+)
+
+type Worker struct {
+	db      *db.DB
+	store   *storage.Manager
+	bus     *events.Bus
+	client  *http.Client
+	enabled bool
+	notify  chan struct{}
+}
+
+func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *events.Bus) *Worker {
+	transport := &http.Transport{
+		DialContext: safeDialContext,
+		MaxIdleConns: 16,
+		IdleConnTimeout: 30 * time.Second,
+	}
+	return &Worker{
+		db:      database,
+		store:   store,
+		bus:     bus,
+		enabled: enabled,
+		notify:  make(chan struct{}, 16),
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   12 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 6 {
+					return errors.New("too many redirects")
+				}
+				return nil
+			},
+		},
+	}
+}
+
+func (w *Worker) Trigger() {
+	if !w.enabled {
+		return
+	}
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Worker) Start(ctx context.Context) {
+	if !w.enabled {
+		return
+	}
+	go func() {
+		w.drain(ctx)
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.notify:
+				w.drain(ctx)
+			case <-ticker.C:
+				w.drain(ctx)
+			}
+		}
+	}()
+}
+
+func (w *Worker) drain(ctx context.Context) {
+	links, err := w.db.ListPendingLinks(ctx, 20)
+	if err != nil {
+		return
+	}
+	for _, l := range links {
+		if ctx.Err() != nil {
+			return
+		}
+		w.processLink(ctx, l)
+	}
+}
+
+func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
+	if err != nil {
+		_, _ = w.db.UpdateLinkEmbed(ctx, l.ID, "", l.Domain, "", "", "", "", "failed")
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+
+	resp, err := w.client.Do(req)
+	if err != nil || resp.StatusCode >= 400 {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, "", l.Domain, "", "", "", "", "failed")
+		w.bus.Publish(ev)
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") {
+		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, resp.Request.URL.String(), cleanDomain(resp.Request.URL), "", "", "", "", "ready")
+		w.bus.Publish(ev)
+		return
+	}
+
+	meta := parseHTMLMeta(io.LimitReader(resp.Body, 2*1024*1024), resp.Request.URL)
+	if meta.CanonicalURL == "" {
+		meta.CanonicalURL = resp.Request.URL.String()
+	}
+	domain := cleanDomain(resp.Request.URL)
+
+	var imgHash, favHash string
+	if meta.ImageURL != "" {
+		imgHash = w.cacheRemoteImage(ctx, meta.ImageURL, 4*1024*1024)
+	}
+	if meta.FaviconURL != "" {
+		favHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
+	}
+
+	ev, err := w.db.UpdateLinkEmbed(ctx, l.ID, meta.CanonicalURL, domain, meta.Title, meta.Description, imgHash, favHash, "ready")
+	if err == nil && ev != nil {
+		w.bus.Publish(ev)
+	}
+}
+
+func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes int64) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0)")
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(ct, "image/") && !strings.Contains(ct, "icon") {
+		return ""
+	}
+	hash, _, err := w.store.Store.Put(ctx, io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return hash
+}
+
+type pageMeta struct {
+	CanonicalURL string
+	Title        string
+	Description  string
+	ImageURL     string
+	FaviconURL   string
+}
+
+func parseHTMLMeta(r io.Reader, base *url.URL) pageMeta {
+	var m pageMeta
+	doc, err := html.Parse(r)
+	if err != nil {
+		return m
+	}
+
+	var fallbackTitle string
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch strings.ToLower(n.Data) {
+			case "title":
+				if n.FirstChild != nil && fallbackTitle == "" {
+					fallbackTitle = strings.TrimSpace(n.FirstChild.Data)
+				}
+			case "meta":
+				prop := strings.ToLower(getAttr(n, "property"))
+				name := strings.ToLower(getAttr(n, "name"))
+				content := strings.TrimSpace(getAttr(n, "content"))
+				if content == "" {
+					break
+				}
+				switch {
+				case prop == "og:title" || (name == "twitter:title" && m.Title == ""):
+					m.Title = content
+				case prop == "og:description" || ((name == "description" || name == "twitter:description") && m.Description == ""):
+					m.Description = content
+				case prop == "og:image" || (name == "twitter:image" && m.ImageURL == ""):
+					m.ImageURL = resolveURL(base, content)
+				}
+			case "link":
+				rel := strings.ToLower(getAttr(n, "rel"))
+				href := strings.TrimSpace(getAttr(n, "href"))
+				if href == "" {
+					break
+				}
+				if rel == "canonical" && m.CanonicalURL == "" {
+					m.CanonicalURL = resolveURL(base, href)
+				} else if strings.Contains(rel, "icon") && m.FaviconURL == "" {
+					m.FaviconURL = resolveURL(base, href)
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	if m.Title == "" {
+		m.Title = fallbackTitle
+	}
+	if m.FaviconURL == "" && base != nil {
+		m.FaviconURL = resolveURL(base, "/favicon.ico")
+	}
+	if len(m.Title) > 300 {
+		m.Title = m.Title[:300]
+	}
+	if len(m.Description) > 600 {
+		m.Description = m.Description[:600]
+	}
+	return m
+}
+
+func getAttr(n *html.Node, key string) string {
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, key) {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+func resolveURL(base *url.URL, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if base != nil {
+		u = base.ResolveReference(u)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return u.String()
+}
+
+func cleanDomain(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+}
+
+// safeDialContext prevents SSRF against loopback, RFC1918, link-local, or CGNAT (Tailscale 100.64.0.0/10) addresses.
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ipAddr := range ips {
+		if isBlockedIP(ipAddr.IP) {
+			return nil, errors.New("blocked private/internal address")
+		}
+	}
+	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+}
+
+var cgnatNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if cgnatNet != nil && cgnatNet.Contains(ip) {
+		return true
+	}
+	return false
+}

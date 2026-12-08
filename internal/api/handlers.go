@@ -1,0 +1,989 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
+)
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": Version,
+	})
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:read")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	latestSeq, err := s.db.LatestSeq(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	categories, err := s.db.ListCategories(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	channels, err := s.db.ListChannels(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	tags, err := s.db.ListTags(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"latest_seq":     latestSeq,
+		"categories":     categories,
+		"channels":       channels,
+		"tags":           tags,
+		"plugin_actions": s.plugins.ListActions(),
+		"server_info": model.ServerInfo{
+			Version:        Version,
+			StorageBackend: s.store.Store.BackendName(),
+			TailscaleMode:  s.cfg.Tailscale.Mode,
+			FFmpegEnabled:  s.media.HasFFmpeg(),
+			ActorID:        auth.ActorID,
+		},
+	})
+}
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	sinceSeq, _ := strconv.ParseInt(r.URL.Query().Get("since_seq"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, deletedIDs, latestSeq, err := s.db.ListItemsSince(r.Context(), sinceSeq, limit)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(items)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"deleted_ids": deletedIDs,
+		"latest_seq":  latestSeq,
+	})
+}
+
+// --- Categories ---
+
+func (s *Server) handleListCategories(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	cats, err := s.db.ListCategories(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cats)
+}
+
+func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:write"); !ok {
+		return
+	}
+	var body struct {
+		Name     string `json:"name"`
+		Position int    `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		writeError(w, http.StatusBadRequest, "invalid category name")
+		return
+	}
+	cat, err := s.db.CreateCategory(r.Context(), body.Name, body.Position)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, cat)
+}
+
+func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:write"); !ok {
+		return
+	}
+	id := r.PathValue("id")
+	var body struct {
+		Name      *string `json:"name"`
+		Position  *int    `json:"position"`
+		Collapsed *bool   `json:"collapsed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := s.db.UpdateCategory(r.Context(), id, body.Name, body.Position, body.Collapsed); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:write"); !ok {
+		return
+	}
+	if err := s.db.DeleteCategory(r.Context(), r.PathValue("id")); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- Channels ---
+
+func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	chs, err := s.db.ListChannels(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, chs)
+}
+
+func (s *Server) handleGetChannel(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	threads, _ := s.db.ListThreads(r.Context(), ch.ID, false)
+	ch.Threads = threads
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
+		return
+	}
+	var body struct {
+		Name          string  `json:"name"`
+		Slug          string  `json:"slug"`
+		Icon          string  `json:"icon"`
+		CategoryID    *string `json:"category_id"`
+		Kind          string  `json:"kind"`
+		DefaultView   string  `json:"default_view"`
+		DefaultTTLSec *int64  `json:"default_ttl_sec"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	ch, ev, err := s.db.CreateChannel(r.Context(), db.CreateChannelInput{
+		Name:          body.Name,
+		Slug:          body.Slug,
+		Icon:          body.Icon,
+		CategoryID:    body.CategoryID,
+		Kind:          body.Kind,
+		DefaultView:   body.DefaultView,
+		DefaultTTLSec: body.DefaultTTLSec,
+	}, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, ch)
+}
+
+func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
+		return
+	}
+	var body struct {
+		Name          *string `json:"name"`
+		Icon          *string `json:"icon"`
+		CategoryID    *string `json:"category_id"`
+		ClearCategory bool    `json:"clear_category"`
+		Position      *int    `json:"position"`
+		DefaultView   *string `json:"default_view"`
+		DefaultTTLSec *int64  `json:"default_ttl_sec"`
+		ClearTTL      bool    `json:"clear_ttl"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	ch, ev, err := s.db.UpdateChannel(r.Context(), r.PathValue("id"), db.UpdateChannelInput{
+		Name:          body.Name,
+		Icon:          body.Icon,
+		CategoryID:    body.CategoryID,
+		ClearCategory: body.ClearCategory,
+		Position:      body.Position,
+		DefaultView:   body.DefaultView,
+		DefaultTTLSec: body.DefaultTTLSec,
+		ClearTTL:      body.ClearTTL,
+	}, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
+		return
+	}
+	ev, err := s.db.DeleteChannel(r.Context(), r.PathValue("id"), auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- Threads ---
+
+func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	includeArchived := r.URL.Query().Get("archived") == "true"
+	threads, err := s.db.ListThreads(r.Context(), ch.ID, includeArchived)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, threads)
+}
+
+func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
+	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	if !ok {
+		return
+	}
+	var body struct {
+		Title        string  `json:"title"`
+		Icon         string  `json:"icon"`
+		ParentItemID *string `json:"parent_item_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	th, ev, err := s.db.CreateThread(r.Context(), ch.ID, body.ParentItemID, body.Title, body.Icon, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, th)
+}
+
+func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
+		return
+	}
+	ev, err := s.db.DeleteThread(r.Context(), r.PathValue("id"), auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- Items ---
+
+func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
+		Lens:     strings.ToLower(r.URL.Query().Get("lens")),
+		BeforeID: r.URL.Query().Get("before"),
+		Limit:    limit,
+	})
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(items)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	var threadID *string
+	if tid := r.URL.Query().Get("thread_id"); tid != "" {
+		threadID = &tid
+	}
+	topLevel := threadID == nil && r.URL.Query().Get("include_threads") != "true"
+	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
+		ChannelID: ch.ID,
+		ThreadID:  threadID,
+		TopLevel:  topLevel,
+		Lens:      strings.ToLower(r.URL.Query().Get("lens")),
+		BeforeID:  r.URL.Query().Get("before"),
+		Limit:     limit,
+	})
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(items)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	item, err := s.db.GetItem(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus([]model.Item{*item})
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
+	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	if !ok {
+		return
+	}
+
+	var in db.CreateItemInput
+	in.ChannelID = ch.ID
+	in.ActorID = auth.ActorID
+	in.SourceDevice = r.Header.Get("X-Device-Name")
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		maxMem := s.cfg.Server.MaxDirectUploadMB << 20
+		if maxMem > 32<<20 {
+			maxMem = 32 << 20
+		}
+		if err := r.ParseMultipartForm(maxMem); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+			return
+		}
+		in.Body = r.FormValue("body")
+		if tid := strings.TrimSpace(r.FormValue("thread_id")); tid != "" {
+			in.ThreadID = &tid
+		}
+		if dev := strings.TrimSpace(r.FormValue("source_device")); dev != "" {
+			in.SourceDevice = dev
+		}
+		if ak := strings.TrimSpace(r.FormValue("author_kind")); ak != "" {
+			in.AuthorKind = ak
+		}
+		if an := strings.TrimSpace(r.FormValue("author_name")); an != "" {
+			in.AuthorName = an
+		}
+		if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
+			for _, t := range strings.Split(rawTags, ",") {
+				if tt := strings.TrimSpace(t); tt != "" {
+					in.Tags = append(in.Tags, tt)
+				}
+			}
+		}
+		if r.MultipartForm != nil {
+			for _, fhs := range r.MultipartForm.File {
+				for _, fh := range fhs {
+					f, err := fh.Open()
+					if err != nil {
+						continue
+					}
+					hash, size, putErr := s.store.Store.Put(r.Context(), f)
+					f.Close()
+					if putErr != nil {
+						writeError(w, http.StatusInternalServerError, "store upload failed: "+putErr.Error())
+						return
+					}
+					kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
+					in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+						Kind:           kind,
+						StorageMode:    "managed",
+						StorageBackend: s.store.Store.BackendName(),
+						BlobHash:       hash,
+						Filename:       fh.Filename,
+						MimeType:       normMime,
+						SizeBytes:      size,
+					})
+				}
+			}
+		}
+	} else {
+		var req struct {
+			Body         string         `json:"body"`
+			ThreadID     *string        `json:"thread_id"`
+			AuthorKind   string         `json:"author_kind"`
+			AuthorName   string         `json:"author_name"`
+			SourceDevice string         `json:"source_device"`
+			Pinned       bool           `json:"pinned"`
+			TTLSeconds   *int64         `json:"ttl_seconds"`
+			Metadata     map[string]any `json:"metadata"`
+			Tags         []string       `json:"tags"`
+			UploadIDs    []string       `json:"upload_ids"`
+			LocalPaths   []string       `json:"local_paths"`  // ingest local hub files (uses APFS/Linux CoW)
+			LinkedPaths  []string       `json:"linked_paths"` // reference huge external/NAS files without copying
+			RefItemIDs   []string       `json:"ref_item_ids"`
+			RefRelation  string         `json:"ref_relation"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		in.Body = req.Body
+		in.ThreadID = req.ThreadID
+		in.AuthorKind = req.AuthorKind
+		in.AuthorName = req.AuthorName
+		if req.SourceDevice != "" {
+			in.SourceDevice = req.SourceDevice
+		}
+		in.Pinned = req.Pinned
+		if req.TTLSeconds != nil && *req.TTLSeconds > 0 {
+			exp := time.Now().UTC().Add(time.Duration(*req.TTLSeconds) * time.Second)
+			in.ExpiresAt = &exp
+		}
+		in.Metadata = req.Metadata
+		in.Tags = req.Tags
+		in.RefItemIDs = req.RefItemIDs
+		in.RefRelation = req.RefRelation
+
+		// Attach completed chunked upload sessions
+		for _, uid := range req.UploadIDs {
+			sess, err := s.db.GetUploadSession(r.Context(), uid)
+			if err != nil || sess.Status != "complete" {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("upload session %s not found or incomplete", uid))
+				return
+			}
+			kind, normMime := storage.ClassifyAttachment(sess.Filename, sess.MimeType)
+			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+				Kind:           kind,
+				StorageMode:    "managed",
+				StorageBackend: s.store.Store.BackendName(),
+				BlobHash:       sess.SHA256,
+				Filename:       sess.Filename,
+				MimeType:       normMime,
+				SizeBytes:      sess.ReceivedBytes,
+			})
+		}
+
+		// Local hub file ingest (CoW clone when on same volume)
+		for _, lp := range req.LocalPaths {
+			absPath, err := filepath.Abs(lp)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid local_path: "+lp)
+				return
+			}
+			hash, size, mode, err := s.store.Store.PutFromFile(r.Context(), absPath, s.store.EnableCoWClone)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("ingest local file %s: %v", lp, err))
+				return
+			}
+			fn := filepath.Base(absPath)
+			kind, normMime := storage.ClassifyAttachment(fn, "")
+			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+				Kind:           kind,
+				StorageMode:    mode,
+				StorageBackend: s.store.Store.BackendName(),
+				BlobHash:       hash,
+				Filename:       fn,
+				MimeType:       normMime,
+				SizeBytes:      size,
+			})
+		}
+
+		// Linked external/NAS paths (zero-copy reference)
+		for _, lp := range req.LinkedPaths {
+			absPath, err := filepath.Abs(lp)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid linked_path: "+lp)
+				return
+			}
+			st, err := os.Stat(absPath)
+			if err != nil || st.IsDir() {
+				writeError(w, http.StatusBadRequest, "linked_path must be an existing file: "+lp)
+				return
+			}
+			fn := filepath.Base(absPath)
+			kind, normMime := storage.ClassifyAttachment(fn, "")
+			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+				Kind:           kind,
+				StorageMode:    "linked",
+				StorageBackend: "local",
+				LinkedPath:     absPath,
+				Filename:       fn,
+				MimeType:       normMime,
+				SizeBytes:      st.Size(),
+			})
+		}
+	}
+
+	if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 && len(in.RefItemIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "item must have body, attachments, or refs")
+		return
+	}
+
+	item, ev, err := s.db.CreateItem(r.Context(), in)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+
+	// Maintain views/ symlinks + kick off async media processing & link unfurling
+	for _, att := range item.Attachments {
+		s.store.EnsureViewSymlink(ch.Slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
+		s.media.Enqueue(att.ID)
+	}
+	if len(item.Links) > 0 {
+		s.unfurl.Trigger()
+	}
+
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	existing, err := s.db.GetItem(r.Context(), itemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+existing.ChannelSlug)
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Body        *string        `json:"body"`
+		Pinned      *bool          `json:"pinned"`
+		ChannelID   *string        `json:"channel_id"`
+		ChannelSlug *string        `json:"channel_slug"`
+		ThreadID    *string        `json:"thread_id"`
+		ClearThread bool           `json:"clear_thread"`
+		Metadata    map[string]any `json:"metadata"`
+		AddRefIDs   []string       `json:"add_ref_ids"`
+		RefRelation string         `json:"ref_relation"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	targetChannelID := req.ChannelID
+	if targetChannelID == nil && req.ChannelSlug != nil && *req.ChannelSlug != "" {
+		if ch, err := s.db.GetChannel(r.Context(), *req.ChannelSlug); err == nil {
+			targetChannelID = &ch.ID
+		}
+	}
+
+	updated, ev, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
+		Body:        req.Body,
+		Pinned:      req.Pinned,
+		ChannelID:   targetChannelID,
+		ThreadID:    req.ThreadID,
+		ClearThread: req.ClearThread,
+		Metadata:    req.Metadata,
+		AddRefIDs:   req.AddRefIDs,
+		RefRelation: req.RefRelation,
+	}, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	existing, err := s.db.GetItem(r.Context(), itemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+existing.ChannelSlug)
+	if !ok {
+		return
+	}
+	ev, err := s.db.SoftDeleteItem(r.Context(), itemID, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleModifyItemTags(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	existing, err := s.db.GetItem(r.Context(), itemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+existing.ChannelSlug)
+	if !ok {
+		return
+	}
+	var req struct {
+		Add    []string `json:"add"`
+		Remove []string `json:"remove"`
+		Source string   `json:"source"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	updated, ev, err := s.db.ModifyItemTags(r.Context(), itemID, req.Add, req.Remove, req.Source, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	existing, err := s.db.GetItem(r.Context(), itemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+existing.ChannelSlug)
+	if !ok {
+		return
+	}
+
+	var attIn db.CreateAttachmentInput
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form")
+			return
+		}
+		f, fh, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing file field")
+			return
+		}
+		defer f.Close()
+		hash, size, err := s.store.Store.Put(r.Context(), f)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
+		attIn = db.CreateAttachmentInput{
+			Kind:           kind,
+			StorageMode:    "managed",
+			StorageBackend: s.store.Store.BackendName(),
+			BlobHash:       hash,
+			Filename:       fh.Filename,
+			MimeType:       normMime,
+			SizeBytes:      size,
+		}
+	} else {
+		var req struct {
+			UploadID string `json:"upload_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UploadID == "" {
+			writeError(w, http.StatusBadRequest, "upload_id or multipart file required")
+			return
+		}
+		sess, err := s.db.GetUploadSession(r.Context(), req.UploadID)
+		if err != nil || sess.Status != "complete" {
+			writeError(w, http.StatusBadRequest, "upload session not found or incomplete")
+			return
+		}
+		kind, normMime := storage.ClassifyAttachment(sess.Filename, sess.MimeType)
+		attIn = db.CreateAttachmentInput{
+			Kind:           kind,
+			StorageMode:    "managed",
+			StorageBackend: s.store.Store.BackendName(),
+			BlobHash:       sess.SHA256,
+			Filename:       sess.Filename,
+			MimeType:       normMime,
+			SizeBytes:      sess.ReceivedBytes,
+		}
+	}
+
+	att, ev, err := s.db.AddAttachmentToItem(r.Context(), itemID, attIn, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.store.EnsureViewSymlink(existing.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+	s.media.Enqueue(att.ID)
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, att)
+}
+
+// --- Search & Tags ---
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "search:read"); !ok {
+		return
+	}
+	raw := r.URL.Query().Get("q")
+	sq := db.ParseSearchQuery(raw)
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
+		sq.Limit = l
+	}
+	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
+		sq.Offset = o
+	}
+	items, err := s.db.Search(r.Context(), sq)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(items)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query":   raw,
+		"results": items,
+	})
+}
+
+func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	tags, err := s.db.ListTags(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tags)
+}
+
+// --- Tokens ---
+
+func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "tokens:admin"); !ok {
+		return
+	}
+	toks, err := s.db.ListAPITokens(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toks)
+}
+
+func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "tokens:admin"); !ok {
+		return
+	}
+	var req struct {
+		Name    string   `json:"name"`
+		Scopes  []string `json:"scopes"`
+		ActorID string   `json:"actor_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "token name required")
+		return
+	}
+	raw, tok, err := s.db.CreateAPIToken(r.Context(), req.Name, req.Scopes, req.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": raw,
+		"meta":  tok,
+	})
+}
+
+func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "tokens:admin"); !ok {
+		return
+	}
+	if err := s.db.RevokeAPIToken(r.Context(), r.PathValue("id")); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- Plugins ---
+
+func (s *Server) handleListPluginActions(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.plugins.ListActions())
+}
+
+func (s *Server) handleInvokePluginAction(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "plugins:invoke")
+	if !ok {
+		return
+	}
+	var payload map[string]any
+	if r.Body != nil {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if len(b) > 0 {
+			_ = json.Unmarshal(b, &payload)
+		}
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["actor_id"] = auth.ActorID
+	out, err := s.plugins.InvokeAction(r.Context(), r.PathValue("plugin"), r.PathValue("action"), payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "output": out})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+// --- Android PWA Web Share Target ---
+
+func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
+	auth := authFromCtx(r.Context())
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid share payload")
+		return
+	}
+
+	targetSlug := strings.TrimSpace(r.FormValue("channel"))
+	if targetSlug == "" {
+		targetSlug = "_"
+	}
+	ch, err := s.db.GetChannel(r.Context(), targetSlug)
+	if err != nil {
+		chs, _ := s.db.ListChannels(r.Context())
+		if len(chs) == 0 {
+			writeError(w, http.StatusNotFound, "no target channel")
+			return
+		}
+		ch = &chs[0]
+	}
+
+	var parts []string
+	if title := strings.TrimSpace(r.FormValue("title")); title != "" {
+		parts = append(parts, title)
+	}
+	if text := strings.TrimSpace(r.FormValue("text")); text != "" {
+		parts = append(parts, text)
+	}
+	if u := strings.TrimSpace(r.FormValue("url")); u != "" {
+		if !strings.Contains(strings.Join(parts, " "), u) {
+			parts = append(parts, u)
+		}
+	}
+
+	in := db.CreateItemInput{
+		ChannelID:    ch.ID,
+		ActorID:      auth.ActorID,
+		SourceDevice: "mobile-share",
+		Body:         strings.Join(parts, "\n"),
+	}
+
+	if r.MultipartForm != nil {
+		for _, fhs := range r.MultipartForm.File {
+			for _, fh := range fhs {
+				f, err := fh.Open()
+				if err != nil {
+					continue
+				}
+				hash, size, putErr := s.store.Store.Put(r.Context(), f)
+				f.Close()
+				if putErr != nil {
+					continue
+				}
+				kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
+				in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
+					Kind:           kind,
+					StorageMode:    "managed",
+					StorageBackend: s.store.Store.BackendName(),
+					BlobHash:       hash,
+					Filename:       fh.Filename,
+					MimeType:       normMime,
+					SizeBytes:      size,
+				})
+			}
+		}
+	}
+
+	if strings.TrimSpace(in.Body) != "" || len(in.Attachments) > 0 {
+		if item, ev, err := s.db.CreateItem(r.Context(), in); err == nil {
+			for _, att := range item.Attachments {
+				s.store.EnsureViewSymlink(ch.Slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
+				s.media.Enqueue(att.ID)
+			}
+			if len(item.Links) > 0 {
+				s.unfurl.Trigger()
+			}
+			s.bus.Publish(ev)
+		}
+	}
+
+	http.Redirect(w, r, "/#channel/"+ch.Slug, http.StatusSeeOther)
+}
+
+func (s *Server) markLinkedStatus(items []model.Item) {
+	for i := range items {
+		for j := range items[i].Attachments {
+			if items[i].Attachments[j].StorageMode == "linked" {
+				items[i].Attachments[j].SourceOffline = !s.store.CheckLinkedOnline(items[i].Attachments[j].LinkedPath)
+			}
+		}
+	}
+}

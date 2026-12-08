@@ -1,0 +1,290 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/media"
+	"github.com/user1303836/wzyrm/internal/plugins"
+	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/webui"
+)
+
+const Version = "0.1.0"
+
+type ctxKey string
+
+const authCtxKey ctxKey = "wzyrm_auth"
+
+type AuthInfo struct {
+	ActorID string
+	Scopes  []string
+	IsToken bool
+	TokenID string
+}
+
+// IdentityResolver optionally resolves Tailscale WhoIs identity (e.g. from tsnet).
+type IdentityResolver func(r *http.Request) (actorID string, ok bool)
+
+type Server struct {
+	cfg      *config.Config
+	db       *db.DB
+	store    *storage.Manager
+	bus      *events.Bus
+	media    *media.Processor
+	unfurl   *unfurl.Worker
+	plugins  *plugins.Manager
+	resolver IdentityResolver
+	mux      *http.ServeMux
+}
+
+func NewServer(
+	cfg *config.Config,
+	database *db.DB,
+	store *storage.Manager,
+	bus *events.Bus,
+	mediaProc *media.Processor,
+	unfurlWorker *unfurl.Worker,
+	pluginMgr *plugins.Manager,
+	resolver IdentityResolver,
+) *Server {
+	s := &Server{
+		cfg:      cfg,
+		db:       database,
+		store:    store,
+		bus:      bus,
+		media:    mediaProc,
+		unfurl:   unfurlWorker,
+		plugins:  pluginMgr,
+		resolver: resolver,
+		mux:      http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.corsAndAuth(s.mux)
+}
+
+func (s *Server) registerRoutes() {
+	// Health & Bootstrap
+	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
+	s.mux.HandleFunc("GET /api/v1/sync", s.handleSync)
+
+	// Real-time WebSocket & event replay
+	s.mux.HandleFunc("GET /api/v1/events", s.handleEventsWS)
+	s.mux.HandleFunc("GET /api/v1/events/log", s.handleEventsLog)
+
+	// Categories
+	s.mux.HandleFunc("GET /api/v1/categories", s.handleListCategories)
+	s.mux.HandleFunc("POST /api/v1/categories", s.handleCreateCategory)
+	s.mux.HandleFunc("PATCH /api/v1/categories/{id}", s.handleUpdateCategory)
+	s.mux.HandleFunc("DELETE /api/v1/categories/{id}", s.handleDeleteCategory)
+
+	// Channels
+	s.mux.HandleFunc("GET /api/v1/channels", s.handleListChannels)
+	s.mux.HandleFunc("POST /api/v1/channels", s.handleCreateChannel)
+	s.mux.HandleFunc("GET /api/v1/channels/{id}", s.handleGetChannel)
+	s.mux.HandleFunc("PATCH /api/v1/channels/{id}", s.handleUpdateChannel)
+	s.mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
+
+	// Threads (standalone + reply threads)
+	s.mux.HandleFunc("GET /api/v1/channels/{id}/threads", s.handleListThreads)
+	s.mux.HandleFunc("POST /api/v1/channels/{id}/threads", s.handleCreateThread)
+	s.mux.HandleFunc("DELETE /api/v1/threads/{id}", s.handleDeleteThread)
+
+	// Items
+	s.mux.HandleFunc("GET /api/v1/items", s.handleListGlobalItems)
+	s.mux.HandleFunc("GET /api/v1/channels/{id}/items", s.handleListChannelItems)
+	s.mux.HandleFunc("POST /api/v1/channels/{id}/items", s.handleCreateItem)
+	s.mux.HandleFunc("GET /api/v1/items/{id}", s.handleGetItem)
+	s.mux.HandleFunc("PATCH /api/v1/items/{id}", s.handleUpdateItem)
+	s.mux.HandleFunc("DELETE /api/v1/items/{id}", s.handleDeleteItem)
+	s.mux.HandleFunc("POST /api/v1/items/{id}/tags", s.handleModifyItemTags)
+	s.mux.HandleFunc("POST /api/v1/items/{id}/attachments", s.handleAddAttachment)
+
+	// Chunked resumable uploads
+	s.mux.HandleFunc("POST /api/v1/uploads", s.handleCreateUpload)
+	s.mux.HandleFunc("GET /api/v1/uploads/{id}", s.handleGetUpload)
+	s.mux.HandleFunc("PATCH /api/v1/uploads/{id}", s.handleUploadChunk)
+	s.mux.HandleFunc("POST /api/v1/uploads/{id}/complete", s.handleCompleteUpload)
+
+	// Attachments & Blobs (HTTP Range streaming + derived thumbnails + OCR text)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/content", s.handleServeAttachmentContent)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/thumb", s.handleServeAttachmentThumb)
+	s.mux.HandleFunc("PATCH /api/v1/attachments/{id}/text", s.handleUpdateAttachmentText)
+	s.mux.HandleFunc("GET /api/v1/blobs/{hash}", s.handleServeBlob)
+
+	// Search & Tags
+	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+	s.mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
+
+	// Tokens
+	s.mux.HandleFunc("GET /api/v1/tokens", s.handleListTokens)
+	s.mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)
+	s.mux.HandleFunc("DELETE /api/v1/tokens/{id}", s.handleRevokeToken)
+
+	// Plugins
+	s.mux.HandleFunc("GET /api/v1/plugins/actions", s.handleListPluginActions)
+	s.mux.HandleFunc("POST /api/v1/plugins/actions/{plugin}/{action}", s.handleInvokePluginAction)
+
+	// Android PWA Web Share Target
+	s.mux.HandleFunc("POST /share-target", s.handleShareTarget)
+
+	// Embedded Web/PWA UI
+	s.mux.Handle("/", webui.Handler())
+}
+
+func (s *Server) corsAndAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Allow Tauri desktop webview (tauri://localhost / http://tauri.localhost) and local dev servers
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		// Static UI assets & health check don't require API auth
+		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/share-target" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/api/v1/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		auth, ok := s.authenticate(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		ctx := context.WithValue(r.Context(), authCtxKey, auth)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) authenticate(r *http.Request) (AuthInfo, bool) {
+	// 1. Explicit Bearer token or ?token= (for WS/media tags)
+	var rawTok string
+	if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
+		rawTok = strings.TrimSpace(strings.TrimPrefix(ah, "Bearer "))
+	} else if qtok := r.URL.Query().Get("token"); qtok != "" {
+		rawTok = qtok
+	}
+	if rawTok != "" {
+		tok, err := s.db.AuthenticateToken(r.Context(), rawTok)
+		if err != nil {
+			return AuthInfo{}, false
+		}
+		return AuthInfo{
+			ActorID: tok.ActorID,
+			Scopes:  tok.Scopes,
+			IsToken: true,
+			TokenID: tok.ID,
+		}, true
+	}
+
+	// 2. Embedded tsnet WhoIs resolver
+	if s.resolver != nil {
+		if actor, ok := s.resolver(r); ok {
+			return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, true
+		}
+	}
+
+	// 3. Trusted Tailscale Serve headers on loopback
+	isLoopback := isLoopbackAddr(r.RemoteAddr)
+	if isLoopback && s.cfg.Tailscale.TrustServeHeaders {
+		if tsUser := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); tsUser != "" {
+			return AuthInfo{ActorID: tsUser, Scopes: []string{"*"}}, true
+		}
+	}
+
+	// 4. Loopback or plain-LAN single-user default
+	if isLoopback || s.cfg.Tailscale.Mode == "none" {
+		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, true
+	}
+
+	// In tailscale serve mode, non-loopback connections without a token are allowed only if
+	// user explicitly bound to a tailnet interface; default owner scope if reachable on tailnet.
+	if isTailscaleAddr(r.RemoteAddr) {
+		return AuthInfo{ActorID: "tailnet-owner", Scopes: []string{"*"}}, true
+	}
+
+	return AuthInfo{}, false
+}
+
+func authFromCtx(ctx context.Context) AuthInfo {
+	if a, ok := ctx.Value(authCtxKey).(AuthInfo); ok {
+		return a
+	}
+	return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}
+}
+
+func requireScope(w http.ResponseWriter, r *http.Request, scope string) (AuthInfo, bool) {
+	a := authFromCtx(r.Context())
+	if !db.TokenHasScope(a.Scopes, scope) {
+		writeError(w, http.StatusForbidden, "missing required scope: "+scope)
+		return a, false
+	}
+	return a, true
+}
+
+func isLoopbackAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+var tsNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
+
+func isTailscaleAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && tsNet != nil && tsNet.Contains(ip)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func mapDBError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, db.ErrConflict):
+		writeError(w, http.StatusConflict, "already exists")
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
