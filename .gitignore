@@ -1,7 +1,7 @@
 # Binaries
 /bin/
-wzyrm
-wzyrmd
+/wzyrm
+/wzyrmd
 *.exe
 
 # Local runtime data

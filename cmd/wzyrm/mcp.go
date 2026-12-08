@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/user1303836/wzyrm/internal/api"
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+// runMCPServer implements a clean, zero-dependency stdio JSON-RPC 2.0 MCP server
+// wrapping wzyrm's REST API so external agents (Claude Code, Antigravity, Cursor, Hermes)
+// can navigate channels, search media/links/notes, tag items, and assemble cross-channel collections.
+func runMCPServer(ctx context.Context, client *Client) error {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      any             `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		// Notifications have no ID and expect no response
+		if req.ID == nil && strings.HasPrefix(req.Method, "notifications/") {
+			continue
+		}
+
+		res, rpcErr := handleMCPMethod(ctx, client, req.Method, req.Params)
+		resp := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+		}
+		if rpcErr != nil {
+			resp["error"] = rpcErr
+		} else {
+			resp["result"] = res
+		}
+		_ = enc.Encode(resp)
+	}
+	return scanner.Err()
+}
+
+func handleMCPMethod(ctx context.Context, client *Client, method string, params json.RawMessage) (any, map[string]any) {
+	switch method {
+	case "initialize":
+		return map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+			"serverInfo": map[string]any{
+				"name":    "wzyrm",
+				"version": api.Version,
+			},
+		}, nil
+
+	case "tools/list":
+		return map[string]any{"tools": mcpToolDefinitions()}, nil
+
+	case "tools/call":
+		var call struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(params, &call); err != nil {
+			return nil, map[string]any{"code": -32602, "message": "invalid params"}
+		}
+		out, err := invokeMCPTool(ctx, client, call.Name, call.Arguments)
+		if err != nil {
+			return map[string]any{
+				"isError": true,
+				"content": []map[string]any{{"type": "text", "text": err.Error()}},
+			}, nil
+		}
+		pretty, _ := json.MarshalIndent(out, "", "  ")
+		return map[string]any{
+			"content": []map[string]any{{"type": "text", "text": string(pretty)}},
+		}, nil
+
+	default:
+		return nil, map[string]any{"code": -32601, "message": "method not found: " + method}
+	}
+}
+
+func mcpToolDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "list_channels",
+			"description": "List all channels and standalone threads in wzyrm.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "search_items",
+			"description": "Search items across all wzyrm channels using full-text and structured filters (type:image,video,audio,link,file,note in:#channel tag:name domain:example.com from:device pinned:true after:YYYY-MM-DD).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Structured/FTS query string"},
+					"limit": map[string]any{"type": "integer", "description": "Max results (default 40)"},
+				},
+				"required": []string{"query"},
+			},
+		},
+		{
+			"name":        "get_channel_items",
+			"description": "List recent items from a channel or global media lens.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"channel":   map[string]any{"type": "string", "description": "Channel slug or ID (omit for global view)"},
+					"thread_id": map[string]any{"type": "string", "description": "Optional thread ID"},
+					"lens":      map[string]any{"type": "string", "description": "Optional lens: media, image, video, audio, link, file, pinned"},
+					"limit":     map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			"name":        "get_item",
+			"description": "Fetch full hydrated details of a single item including attachments, links, tags, and refs.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			"name":        "post_item",
+			"description": "Post a note, link, or cross-channel collection (via ref_item_ids) into a channel or thread.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"channel":      map[string]any{"type": "string", "description": "Target channel slug or ID"},
+					"thread_id":    map[string]any{"type": "string"},
+					"body":         map[string]any{"type": "string"},
+					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"ref_item_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Existing item IDs to embed as live cross-channel reference cards"},
+					"author_name":  map[string]any{"type": "string", "description": "Agent display name"},
+				},
+				"required": []string{"channel"},
+			},
+		},
+		{
+			"name":        "tag_item",
+			"description": "Add or remove tags on an existing item.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"item_id": map[string]any{"type": "string"},
+					"add":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"remove":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+				"required": []string{"item_id"},
+			},
+		},
+	}
+}
+
+func invokeMCPTool(ctx context.Context, client *Client, name string, args map[string]any) (any, error) {
+	strArg := func(k string) string {
+		if v, ok := args[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	strSliceArg := func(k string) []string {
+		raw, ok := args[k].([]any)
+		if !ok {
+			return nil
+		}
+		out := make([]string, 0, len(raw))
+		for _, v := range raw {
+			if s, ok := v.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+
+	switch name {
+	case "list_channels":
+		var chs []model.Channel
+		return chs, client.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs)
+
+	case "search_items":
+		q := strArg("query")
+		limit := 40
+		if v, ok := args["limit"].(float64); ok && v > 0 {
+			limit = int(v)
+		}
+		var res map[string]any
+		path := fmt.Sprintf("/api/v1/search?q=%s&limit=%d", url.QueryEscape(q), limit)
+		return res, client.doJSON(ctx, http.MethodGet, path, nil, &res)
+
+	case "get_channel_items":
+		ch := strings.TrimPrefix(strArg("channel"), "#")
+		vals := url.Values{}
+		if tid := strArg("thread_id"); tid != "" {
+			vals.Set("thread_id", tid)
+		}
+		if lens := strArg("lens"); lens != "" {
+			vals.Set("lens", lens)
+		}
+		if v, ok := args["limit"].(float64); ok && v > 0 {
+			vals.Set("limit", fmt.Sprintf("%d", int(v)))
+		}
+		path := "/api/v1/items"
+		if ch != "" {
+			path = "/api/v1/channels/" + url.PathEscape(ch) + "/items"
+		}
+		if enc := vals.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		var items []model.Item
+		return items, client.doJSON(ctx, http.MethodGet, path, nil, &items)
+
+	case "get_item":
+		var item model.Item
+		return item, client.doJSON(ctx, http.MethodGet, "/api/v1/items/"+url.PathEscape(strArg("id")), nil, &item)
+
+	case "post_item":
+		ch := strings.TrimPrefix(strArg("channel"), "#")
+		if ch == "" {
+			return nil, fmt.Errorf("channel is required")
+		}
+		authorName := strArg("author_name")
+		if authorName == "" {
+			authorName = "mcp-agent"
+		}
+		payload := map[string]any{
+			"body":         strArg("body"),
+			"author_kind":  "agent",
+			"author_name":  authorName,
+			"tags":         strSliceArg("tags"),
+			"ref_item_ids": strSliceArg("ref_item_ids"),
+		}
+		if tid := strArg("thread_id"); tid != "" {
+			payload["thread_id"] = tid
+		}
+		var item model.Item
+		return item, client.doJSON(ctx, http.MethodPost, "/api/v1/channels/"+url.PathEscape(ch)+"/items", payload, &item)
+
+	case "tag_item":
+		var item model.Item
+		return item, client.doJSON(ctx, http.MethodPost, "/api/v1/items/"+url.PathEscape(strArg("item_id"))+"/tags", map[string]any{
+			"add":    strSliceArg("add"),
+			"remove": strSliceArg("remove"),
+			"source": "plugin",
+		}, &item)
+
+	default:
+		return nil, fmt.Errorf("unknown tool %q", name)
+	}
+}

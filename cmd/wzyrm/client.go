@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+type Client struct {
+	BaseURL string
+	Token   string
+	Device  string
+	HTTP    *http.Client
+}
+
+func NewClient(baseURL, token, device string) *Client {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:7433"
+	}
+	if device == "" {
+		if h, err := os.Hostname(); err == nil {
+			device = strings.Split(h, ".")[0]
+		} else {
+			device = "cli"
+		}
+	}
+	return &Client{
+		BaseURL: baseURL,
+		Token:   token,
+		Device:  device,
+		HTTP:    &http.Client{Timeout: 0},
+	}
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, in any, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.Device != "" {
+		req.Header.Set("X-Device-Name", c.Device)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		var apiErr struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, apiErr.Error)
+		}
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+// UploadFileChunked streams a file of arbitrary size using 8 MB chunks.
+func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model.UploadSession, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	var sess model.UploadSession
+	err = c.doJSON(ctx, http.MethodPost, "/api/v1/uploads", map[string]any{
+		"filename":   filepath.Base(filePath),
+		"total_size": st.Size(),
+	}, &sess)
+	if err != nil {
+		return nil, err
+	}
+
+	const chunkSize = 8 * 1024 * 1024
+	buf := make([]byte, chunkSize)
+	var offset int64
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.BaseURL+"/api/v1/uploads/"+sess.ID, bytes.NewReader(buf[:n]))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("X-Upload-Offset", strconv.FormatInt(offset, 10))
+			if c.Token != "" {
+				req.Header.Set("Authorization", "Bearer "+c.Token)
+			}
+			resp, err := c.HTTP.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				return nil, fmt.Errorf("chunk upload failed: HTTP %d", resp.StatusCode)
+			}
+			offset += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/uploads/"+sess.ID+"/complete", nil, &sess); err != nil {
+		return nil, err
+	}
+	return &sess, nil
+}
+
+func (c *Client) DownloadAttachment(ctx context.Context, att model.Attachment, dstDir string) (string, error) {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+att.ContentURL+"?download=1", nil)
+	if err != nil {
+		return "", err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
+	}
+	outPath := filepath.Join(dstDir, filepath.Base(att.Filename))
+	f, err := os.Create(outPath)
+	if err != nil {
+		return "", err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	return outPath, closeErr
+}
+
+func (c *Client) WatchEvents(ctx context.Context, channelSlug string, sinceSeq int64, onEvent func(raw []byte)) error {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "https" {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	u.Path = "/api/v1/events"
+	q := u.Query()
+	if channelSlug != "" {
+		q.Set("channels", strings.TrimPrefix(channelSlug, "#"))
+	}
+	if sinceSeq > 0 {
+		q.Set("since_seq", strconv.FormatInt(sinceSeq, 10))
+	}
+	if c.Token != "" {
+		q.Set("token", c.Token)
+	}
+	u.RawQuery = q.Encode()
+
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, u.String(), nil)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer conn.CloseNow()
+
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		onEvent(data)
+	}
+}
