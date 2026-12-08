@@ -1,0 +1,2012 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+// --- Categories ---
+
+func (d *DB) ListCategories(ctx context.Context) ([]model.Category, error) {
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT id, name, position, collapsed, created_at FROM categories ORDER BY position ASC, created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Category, 0)
+	for rows.Next() {
+		var c model.Category
+		var collapsed int
+		var createdAt string
+		if err := rows.Scan(&c.ID, &c.Name, &c.Position, &collapsed, &createdAt); err != nil {
+			return nil, err
+		}
+		c.Collapsed = collapsed != 0
+		c.CreatedAt = parseTime(createdAt)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) CreateCategory(ctx context.Context, name string, position int) (*model.Category, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	now := time.Now().UTC()
+	c := &model.Category{
+		ID:        d.NewID(),
+		Name:      strings.TrimSpace(name),
+		Position:  position,
+		CreatedAt: now,
+	}
+	_, err := d.sql.ExecContext(ctx,
+		`INSERT INTO categories (id, name, position, collapsed, created_at) VALUES (?, ?, ?, 0, ?)`,
+		c.ID, c.Name, c.Position, now.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (d *DB) UpdateCategory(ctx context.Context, id string, name *string, position *int, collapsed *bool) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	var sets []string
+	var args []any
+	if name != nil {
+		sets = append(sets, "name = ?")
+		args = append(args, strings.TrimSpace(*name))
+	}
+	if position != nil {
+		sets = append(sets, "position = ?")
+		args = append(args, *position)
+	}
+	if collapsed != nil {
+		v := 0
+		if *collapsed {
+			v = 1
+		}
+		sets = append(sets, "collapsed = ?")
+		args = append(args, v)
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	res, err := d.sql.ExecContext(ctx, `UPDATE categories SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (d *DB) DeleteCategory(ctx context.Context, id string) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	res, err := d.sql.ExecContext(ctx, `DELETE FROM categories WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Channels ---
+
+func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
+		       c.default_ttl_sec, c.settings_json, c.created_at,
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count
+		FROM channels c
+		ORDER BY c.position ASC, c.created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	channels := make([]model.Channel, 0)
+	byID := make(map[string]int)
+	for rows.Next() {
+		var ch model.Channel
+		var catID sql.NullString
+		var ttl sql.NullInt64
+		var settingsJSON, createdAt string
+		if err := rows.Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
+			&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount); err != nil {
+			return nil, err
+		}
+		if catID.Valid {
+			v := catID.String
+			ch.CategoryID = &v
+		}
+		if ttl.Valid {
+			v := ttl.Int64
+			ch.DefaultTTLSec = &v
+		}
+		_ = json.Unmarshal([]byte(settingsJSON), &ch.Settings)
+		ch.CreatedAt = parseTime(createdAt)
+		byID[ch.ID] = len(channels)
+		channels = append(channels, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Hydrate standalone (non-archived) sub-threads per channel
+	trows, err := d.sql.QueryContext(ctx, `
+		SELECT t.id, t.channel_id, t.parent_item_id, t.title, t.icon, t.archived, t.created_at, t.last_activity_at,
+		       (SELECT COUNT(*) FROM items i WHERE i.thread_id = t.id AND i.deleted_at IS NULL) AS item_count
+		FROM threads t
+		WHERE t.archived = 0 AND t.parent_item_id IS NULL
+		ORDER BY t.created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer trows.Close()
+	for trows.Next() {
+		var th model.Thread
+		var parentID sql.NullString
+		var archived int
+		var createdAt, lastAct string
+		if err := trows.Scan(&th.ID, &th.ChannelID, &parentID, &th.Title, &th.Icon, &archived, &createdAt, &lastAct, &th.ItemCount); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			th.ParentItemID = &v
+		}
+		th.Archived = archived != 0
+		th.CreatedAt = parseTime(createdAt)
+		th.LastActivityAt = parseTime(lastAct)
+		if idx, ok := byID[th.ChannelID]; ok {
+			channels[idx].Threads = append(channels[idx].Threads, th)
+		}
+	}
+
+	return channels, trows.Err()
+}
+
+func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, error) {
+	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
+	var ch model.Channel
+	var catID sql.NullString
+	var ttl sql.NullInt64
+	var settingsJSON, createdAt string
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
+		       c.default_ttl_sec, c.settings_json, c.created_at,
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count
+		FROM channels c
+		WHERE c.id = ? OR c.slug = ?
+	`, idOrSlug, idOrSlug).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
+		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if catID.Valid {
+		v := catID.String
+		ch.CategoryID = &v
+	}
+	if ttl.Valid {
+		v := ttl.Int64
+		ch.DefaultTTLSec = &v
+	}
+	_ = json.Unmarshal([]byte(settingsJSON), &ch.Settings)
+	ch.CreatedAt = parseTime(createdAt)
+	return &ch, nil
+}
+
+type CreateChannelInput struct {
+	Name          string
+	Slug          string
+	Icon          string
+	CategoryID    *string
+	Kind          string
+	DefaultView   string
+	DefaultTTLSec *int64
+}
+
+func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID string) (*model.Channel, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, nil, fmt.Errorf("channel name required")
+	}
+	slug := strings.TrimSpace(in.Slug)
+	if slug == "" {
+		slug = slugify(name)
+	}
+	kind := in.Kind
+	if kind == "" {
+		kind = "stream"
+	}
+	defView := in.DefaultView
+	if defView == "" {
+		defView = "stream"
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var maxPos sql.NullInt64
+	_ = tx.QueryRowContext(ctx, `SELECT MAX(position) FROM channels`).Scan(&maxPos)
+	pos := int(maxPos.Int64) + 1
+
+	now := time.Now().UTC()
+	ch := &model.Channel{
+		ID:            d.NewID(),
+		Slug:          slug,
+		Name:          name,
+		Icon:          in.Icon,
+		CategoryID:    in.CategoryID,
+		Position:      pos,
+		Kind:          kind,
+		DefaultView:   defView,
+		DefaultTTLSec: in.DefaultTTLSec,
+		CreatedAt:     now,
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO channels (id, slug, name, icon, category_id, position, kind, default_view, default_ttl_sec, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ch.ID, ch.Slug, ch.Name, ch.Icon, ch.CategoryID, ch.Position, ch.Kind, ch.DefaultView, ch.DefaultTTLSec, now.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, nil, ErrConflict
+		}
+		return nil, nil, err
+	}
+
+	ev := &model.Event{
+		Type:      "channel.created",
+		ChannelID: ch.ID,
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   ch,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return ch, ev, nil
+}
+
+type UpdateChannelInput struct {
+	Name          *string
+	Icon          *string
+	CategoryID    *string
+	ClearCategory bool
+	Position      *int
+	DefaultView   *string
+	DefaultTTLSec *int64
+	ClearTTL      bool
+}
+
+func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChannelInput, actorID string) (*model.Channel, *model.Event, error) {
+	ch, err := d.GetChannel(ctx, idOrSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	var sets []string
+	var args []any
+	if in.Name != nil {
+		sets = append(sets, "name = ?")
+		args = append(args, strings.TrimSpace(*in.Name))
+	}
+	if in.Icon != nil {
+		sets = append(sets, "icon = ?")
+		args = append(args, *in.Icon)
+	}
+	if in.ClearCategory {
+		sets = append(sets, "category_id = NULL")
+	} else if in.CategoryID != nil {
+		sets = append(sets, "category_id = ?")
+		args = append(args, *in.CategoryID)
+	}
+	if in.Position != nil {
+		sets = append(sets, "position = ?")
+		args = append(args, *in.Position)
+	}
+	if in.DefaultView != nil {
+		sets = append(sets, "default_view = ?")
+		args = append(args, *in.DefaultView)
+	}
+	if in.ClearTTL {
+		sets = append(sets, "default_ttl_sec = NULL")
+	} else if in.DefaultTTLSec != nil {
+		sets = append(sets, "default_ttl_sec = ?")
+		args = append(args, *in.DefaultTTLSec)
+	}
+	if len(sets) == 0 {
+		return ch, nil, nil
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	args = append(args, ch.ID)
+	if _, err := tx.ExecContext(ctx, `UPDATE channels SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		return nil, nil, err
+	}
+
+	ev := &model.Event{
+		Type:      "channel.updated",
+		ChannelID: ch.ID,
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	updated, err := d.GetChannel(ctx, ch.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev.Payload = updated
+	return updated, ev, nil
+}
+
+func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string) (*model.Event, error) {
+	ch, err := d.GetChannel(ctx, idOrSlug)
+	if err != nil {
+		return nil, err
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Clean FTS rows for channel's items
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE channel_id = ?)`, ch.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM channels WHERE id = ?`, ch.ID); err != nil {
+		return nil, err
+	}
+
+	ev := &model.Event{
+		Type:      "channel.deleted",
+		ChannelID: ch.ID,
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   map[string]string{"id": ch.ID, "slug": ch.Slug},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// --- Threads ---
+
+func (d *DB) ListThreads(ctx context.Context, channelID string, includeArchived bool) ([]model.Thread, error) {
+	q := `
+		SELECT t.id, t.channel_id, t.parent_item_id, t.title, t.icon, t.archived, t.created_at, t.last_activity_at,
+		       (SELECT COUNT(*) FROM items i WHERE i.thread_id = t.id AND i.deleted_at IS NULL) AS item_count
+		FROM threads t
+		WHERE t.channel_id = ?`
+	if !includeArchived {
+		q += ` AND t.archived = 0`
+	}
+	q += ` ORDER BY t.last_activity_at DESC`
+
+	rows, err := d.sql.QueryContext(ctx, q, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Thread, 0)
+	for rows.Next() {
+		var th model.Thread
+		var parentID sql.NullString
+		var archived int
+		var createdAt, lastAct string
+		if err := rows.Scan(&th.ID, &th.ChannelID, &parentID, &th.Title, &th.Icon, &archived, &createdAt, &lastAct, &th.ItemCount); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			th.ParentItemID = &v
+		}
+		th.Archived = archived != 0
+		th.CreatedAt = parseTime(createdAt)
+		th.LastActivityAt = parseTime(lastAct)
+		out = append(out, th)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetThread(ctx context.Context, id string) (*model.Thread, error) {
+	var th model.Thread
+	var parentID sql.NullString
+	var archived int
+	var createdAt, lastAct string
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT t.id, t.channel_id, t.parent_item_id, t.title, t.icon, t.archived, t.created_at, t.last_activity_at,
+		       (SELECT COUNT(*) FROM items i WHERE i.thread_id = t.id AND i.deleted_at IS NULL) AS item_count
+		FROM threads t WHERE t.id = ?
+	`, id).Scan(&th.ID, &th.ChannelID, &parentID, &th.Title, &th.Icon, &archived, &createdAt, &lastAct, &th.ItemCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if parentID.Valid {
+		v := parentID.String
+		th.ParentItemID = &v
+	}
+	th.Archived = archived != 0
+	th.CreatedAt = parseTime(createdAt)
+	th.LastActivityAt = parseTime(lastAct)
+	return &th, nil
+}
+
+func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *string, title, icon, actorID string) (*model.Thread, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	// If parentItemID is provided and a reply thread already exists for it, return existing
+	if parentItemID != nil && *parentItemID != "" {
+		var existingID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM threads WHERE parent_item_id = ?`, *parentItemID).Scan(&existingID)
+		if err == nil {
+			tx.Rollback()
+			th, err := d.GetThread(ctx, existingID)
+			return th, nil, err
+		}
+	}
+
+	now := time.Now().UTC()
+	th := &model.Thread{
+		ID:             d.NewID(),
+		ChannelID:      channelID,
+		ParentItemID:   parentItemID,
+		Title:          strings.TrimSpace(title),
+		Icon:           icon,
+		CreatedAt:      now,
+		LastActivityAt: now,
+	}
+	if th.Title == "" {
+		th.Title = "Thread"
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO threads (id, channel_id, parent_item_id, title, icon, archived, created_at, last_activity_at)
+		 VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+		th.ID, th.ChannelID, th.ParentItemID, th.Title, th.Icon, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	ev := &model.Event{
+		Type:      "thread.created",
+		ChannelID: th.ChannelID,
+		ThreadID:  &th.ID,
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   th,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return th, ev, nil
+}
+
+func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*model.Event, error) {
+	th, err := d.GetThread(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ?)`, th.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, th.ID); err != nil {
+		return nil, err
+	}
+	ev := &model.Event{
+		Type:      "thread.deleted",
+		ChannelID: th.ChannelID,
+		ThreadID:  &th.ID,
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   map[string]string{"id": th.ID, "channel_id": th.ChannelID},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// --- Items ---
+
+type CreateAttachmentInput struct {
+	Kind           string
+	StorageMode    string
+	StorageBackend string
+	BlobHash       string
+	LinkedPath     string
+	Filename       string
+	MimeType       string
+	SizeBytes      int64
+	Width          *int
+	Height         *int
+	DurationMs     *int64
+	SampleRate     *int
+	ThumbPath      string
+	Waveform       []float32
+	ExtractedText  string
+}
+
+type CreateItemInput struct {
+	ChannelID    string
+	ThreadID     *string
+	AuthorKind   string
+	AuthorName   string
+	ActorID      string
+	SourceDevice string
+	Body         string
+	Pinned       bool
+	ExpiresAt    *time.Time
+	Metadata     map[string]any
+	Tags         []string
+	Attachments  []CreateAttachmentInput
+	RefItemIDs   []string
+	RefRelation  string
+}
+
+func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	// Resolve channel + default TTL
+	var chSlug string
+	var defaultTTL sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT slug, default_ttl_sec FROM channels WHERE id = ?`, in.ChannelID).Scan(&chSlug, &defaultTTL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	authorKind := in.AuthorKind
+	if authorKind == "" {
+		authorKind = "user"
+	}
+	authorName := in.AuthorName
+	if authorName == "" {
+		authorName = "me"
+	}
+
+	expiresAt := in.ExpiresAt
+	if expiresAt == nil && !in.Pinned && defaultTTL.Valid && defaultTTL.Int64 > 0 {
+		t := now.Add(time.Duration(defaultTTL.Int64) * time.Second)
+		expiresAt = &t
+	}
+
+	metaBytes := []byte("{}")
+	if len(in.Metadata) > 0 {
+		if b, err := json.Marshal(in.Metadata); err == nil {
+			metaBytes = b
+		}
+	}
+
+	pinnedInt := 0
+	if in.Pinned {
+		pinnedInt = 1
+	}
+
+	itemID := d.NewID()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO items (id, seq, channel_id, thread_id, author_kind, author_name, actor_id, source_device,
+		                   body, pinned, expires_at, metadata_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, itemID, seq, in.ChannelID, in.ThreadID, authorKind, authorName, in.ActorID, in.SourceDevice,
+		in.Body, pinnedInt, formatTimePtr(expiresAt), string(metaBytes),
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if in.ThreadID != nil && *in.ThreadID != "" {
+		_, _ = tx.ExecContext(ctx, `UPDATE threads SET last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), *in.ThreadID)
+	}
+
+	// Insert attachments
+	for _, att := range in.Attachments {
+		attID := d.NewID()
+		mode := att.StorageMode
+		if mode == "" {
+			mode = "managed"
+		}
+		backend := att.StorageBackend
+		if backend == "" {
+			backend = "local"
+		}
+		mimeType := att.MimeType
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		wfJSON := ""
+		if len(att.Waveform) > 0 {
+			if b, err := json.Marshal(att.Waveform); err == nil {
+				wfJSON = string(b)
+			}
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
+			                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
+			                         thumb_path, waveform_json, extracted_text, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
+			att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
+			att.ThumbPath, wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// Insert pending link embeds for extracted URLs
+	for _, rawURL := range ExtractURLs(in.Body) {
+		domain := ""
+		if u, err := url.Parse(rawURL); err == nil {
+			domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO link_embeds (id, item_id, url, domain, status, created_at)
+			VALUES (?, ?, ?, ?, 'pending', ?)
+		`, d.NewID(), itemID, rawURL, domain, now.Format(time.RFC3339Nano))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// Combine explicit tags + conservative inline #tags
+	tagSet := make(map[string]string) // name -> source
+	for _, t := range ParseInlineTags(in.Body) {
+		tagSet[t] = "auto"
+	}
+	for _, t := range in.Tags {
+		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if cleaned != "" {
+			tagSet[cleaned] = "manual"
+		}
+	}
+	for name, source := range tagSet {
+		if err := d.attachTagTx(ctx, tx, itemID, name, source, now); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// Insert cross-channel item references
+	rel := in.RefRelation
+	if rel == "" {
+		rel = "embed"
+	}
+	for idx, targetID := range in.RefItemIDs {
+		targetID = strings.TrimSpace(targetID)
+		if targetID == "" || targetID == itemID {
+			continue
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO item_refs (source_item_id, target_item_id, relation, position)
+			VALUES (?, ?, ?, ?)
+		`, itemID, targetID, rel, idx)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+		return nil, nil, err
+	}
+
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "item.created",
+		ChannelID: in.ChannelID,
+		ThreadID:  in.ThreadID,
+		ItemID:    itemID,
+		ActorID:   in.ActorID,
+		Timestamp: now,
+		Payload:   map[string]string{"item_id": itemID, "channel_slug": chSlug},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	item, err := d.GetItem(ctx, itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev.Payload = item
+	return item, ev, nil
+}
+
+func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, source string, now time.Time) error {
+	var tagID string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM tags WHERE name = ? COLLATE NOCASE`, tagName).Scan(&tagID)
+	if errors.Is(err, sql.ErrNoRows) {
+		tagID = d.NewID()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)`,
+			tagID, tagName, now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO item_tags (item_id, tag_id, source) VALUES (?, ?, ?)`,
+		itemID, tagID, source)
+	return err
+}
+
+func (d *DB) GetItem(ctx context.Context, id string) (*model.Item, error) {
+	items, err := d.queryAndHydrateItems(ctx, `
+		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
+		       i.created_at, i.updated_at, i.deleted_at
+		FROM items i
+		JOIN channels c ON c.id = i.channel_id
+		WHERE i.id = ? AND i.deleted_at IS NULL
+	`, []any{id}, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	return &items[0], nil
+}
+
+type ListItemsFilter struct {
+	ChannelID string
+	ThreadID  *string
+	TopLevel  bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
+	Lens      string // "", "everything", "media", "image", "video", "audio", "link", "file", "pinned"
+	BeforeID  string
+	Limit     int
+}
+
+func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+
+	var where []string
+	var args []any
+	where = append(where, "i.deleted_at IS NULL")
+
+	if f.ChannelID != "" {
+		where = append(where, "i.channel_id = ?")
+		args = append(args, f.ChannelID)
+		if f.ThreadID != nil && *f.ThreadID != "" {
+			where = append(where, "i.thread_id = ?")
+			args = append(args, *f.ThreadID)
+		} else if f.TopLevel {
+			where = append(where, "i.thread_id IS NULL")
+		}
+	}
+
+	switch f.Lens {
+	case "media":
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+	case "image":
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'image')`)
+	case "video":
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'video')`)
+	case "audio":
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'audio')`)
+	case "file":
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('document','file'))`)
+	case "link":
+		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
+	case "pinned":
+		where = append(where, `i.pinned = 1`)
+	}
+
+	if f.BeforeID != "" {
+		where = append(where, "i.id < ?")
+		args = append(args, f.BeforeID)
+	}
+
+	args = append(args, limit)
+	q := `
+		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
+		       i.created_at, i.updated_at, i.deleted_at
+		FROM items i
+		JOIN channels c ON c.id = i.channel_id
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY i.id DESC
+		LIMIT ?
+	`
+	return d.queryAndHydrateItems(ctx, q, args, true)
+}
+
+func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any, hydrateRefs bool) ([]model.Item, error) {
+	rows, err := d.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]model.Item, 0)
+	for rows.Next() {
+		var it model.Item
+		var threadID, expiresAt, deletedAt sql.NullString
+		var pinned int
+		var metaJSON, createdAt, updatedAt string
+		if err := rows.Scan(
+			&it.ID, &it.Seq, &it.ChannelID, &it.ChannelSlug, &threadID,
+			&it.AuthorKind, &it.AuthorName, &it.ActorID, &it.SourceDevice,
+			&it.Body, &pinned, &expiresAt, &metaJSON, &createdAt, &updatedAt, &deletedAt,
+		); err != nil {
+			return nil, err
+		}
+		if threadID.Valid {
+			v := threadID.String
+			it.ThreadID = &v
+		}
+		it.Pinned = pinned != 0
+		it.ExpiresAt = parseNullTime(expiresAt)
+		it.DeletedAt = parseNullTime(deletedAt)
+		_ = json.Unmarshal([]byte(metaJSON), &it.Metadata)
+		it.CreatedAt = parseTime(createdAt)
+		it.UpdatedAt = parseTime(updatedAt)
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	if err := d.hydrateItems(ctx, items, hydrateRefs); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs bool) error {
+	ids := make([]any, len(items))
+	idxByID := make(map[string]int, len(items))
+	placeholders := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+		idxByID[it.ID] = i
+		placeholders[i] = "?"
+	}
+	inClause := "(" + strings.Join(placeholders, ",") + ")"
+
+	// 1. Attachments
+	arows, err := d.sql.QueryContext(ctx, `
+		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
+		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
+		       thumb_path, waveform_json, extracted_text, created_at
+		FROM attachments
+		WHERE item_id IN `+inClause+`
+		ORDER BY created_at ASC
+	`, ids...)
+	if err != nil {
+		return err
+	}
+	for arows.Next() {
+		var a model.Attachment
+		var w, h, sr sql.NullInt64
+		var dur sql.NullInt64
+		var wfJSON, createdAt string
+		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
+			&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
+			&a.ThumbPath, &wfJSON, &a.ExtractedText, &createdAt); err != nil {
+			arows.Close()
+			return err
+		}
+		if w.Valid {
+			v := int(w.Int64)
+			a.Width = &v
+		}
+		if h.Valid {
+			v := int(h.Int64)
+			a.Height = &v
+		}
+		if dur.Valid {
+			v := dur.Int64
+			a.DurationMs = &v
+		}
+		if sr.Valid {
+			v := int(sr.Int64)
+			a.SampleRate = &v
+		}
+		if wfJSON != "" {
+			_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
+		}
+		a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
+		if a.ThumbPath != "" {
+			a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
+		}
+		a.CreatedAt = parseTime(createdAt)
+		if idx, ok := idxByID[a.ItemID]; ok {
+			items[idx].Attachments = append(items[idx].Attachments, a)
+		}
+	}
+	arows.Close()
+
+	// 2. Link embeds
+	lrows, err := d.sql.QueryContext(ctx, `
+		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, status, created_at
+		FROM link_embeds
+		WHERE item_id IN `+inClause+`
+		ORDER BY created_at ASC
+	`, ids...)
+	if err != nil {
+		return err
+	}
+	for lrows.Next() {
+		var l model.LinkEmbed
+		var createdAt string
+		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
+			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.Status, &createdAt); err != nil {
+			lrows.Close()
+			return err
+		}
+		if l.ImageBlobHash != "" {
+			l.ImageURL = "/api/v1/blobs/" + l.ImageBlobHash
+		}
+		if l.FaviconHash != "" {
+			l.FaviconURL = "/api/v1/blobs/" + l.FaviconHash
+		}
+		l.CreatedAt = parseTime(createdAt)
+		if idx, ok := idxByID[l.ItemID]; ok {
+			items[idx].Links = append(items[idx].Links, l)
+		}
+	}
+	lrows.Close()
+
+	// 3. Tags
+	trows, err := d.sql.QueryContext(ctx, `
+		SELECT it.item_id, t.id, t.name, it.source
+		FROM item_tags it
+		JOIN tags t ON t.id = it.tag_id
+		WHERE it.item_id IN `+inClause+`
+		ORDER BY t.name ASC
+	`, ids...)
+	if err != nil {
+		return err
+	}
+	for trows.Next() {
+		var itemID string
+		var t model.Tag
+		if err := trows.Scan(&itemID, &t.ID, &t.Name, &t.Source); err != nil {
+			trows.Close()
+			return err
+		}
+		if idx, ok := idxByID[itemID]; ok {
+			items[idx].Tags = append(items[idx].Tags, t)
+		}
+	}
+	trows.Close()
+
+	// 4. Reply thread metadata
+	rrows, err := d.sql.QueryContext(ctx, `
+		SELECT t.parent_item_id, t.id,
+		       (SELECT COUNT(*) FROM items ri WHERE ri.thread_id = t.id AND ri.deleted_at IS NULL) AS cnt
+		FROM threads t
+		WHERE t.parent_item_id IN `+inClause, ids...)
+	if err != nil {
+		return err
+	}
+	for rrows.Next() {
+		var parentID, threadID string
+		var cnt int
+		if err := rrows.Scan(&parentID, &threadID, &cnt); err != nil {
+			rrows.Close()
+			return err
+		}
+		if idx, ok := idxByID[parentID]; ok {
+			tid := threadID
+			items[idx].ReplyThreadID = &tid
+			items[idx].ReplyCount = cnt
+		}
+	}
+	rrows.Close()
+
+	// 5. Cross-channel Item References (1-level deep hydration)
+	if hydrateRefs {
+		refRows, err := d.sql.QueryContext(ctx, `
+			SELECT source_item_id, target_item_id, relation, position
+			FROM item_refs
+			WHERE source_item_id IN `+inClause+`
+			ORDER BY position ASC
+		`, ids...)
+		if err != nil {
+			return err
+		}
+		targetSet := make(map[string]struct{})
+		var rawRefs []model.ItemRef
+		for refRows.Next() {
+			var r model.ItemRef
+			if err := refRows.Scan(&r.SourceItemID, &r.TargetItemID, &r.Relation, &r.Position); err != nil {
+				refRows.Close()
+				return err
+			}
+			rawRefs = append(rawRefs, r)
+			targetSet[r.TargetItemID] = struct{}{}
+		}
+		refRows.Close()
+
+		if len(rawRefs) > 0 {
+			targetIDs := make([]any, 0, len(targetSet))
+			tPlace := make([]string, 0, len(targetSet))
+			for tid := range targetSet {
+				targetIDs = append(targetIDs, tid)
+				tPlace = append(tPlace, "?")
+			}
+			targets, err := d.queryAndHydrateItems(ctx, `
+				SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+				       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
+				       i.created_at, i.updated_at, i.deleted_at
+				FROM items i
+				JOIN channels c ON c.id = i.channel_id
+				WHERE i.id IN (`+strings.Join(tPlace, ",")+`) AND i.deleted_at IS NULL
+			`, targetIDs, false)
+			if err != nil {
+				return err
+			}
+			targetMap := make(map[string]*model.Item, len(targets))
+			for i := range targets {
+				tcopy := targets[i]
+				targetMap[tcopy.ID] = &tcopy
+			}
+			for _, r := range rawRefs {
+				r.Target = targetMap[r.TargetItemID]
+				if idx, ok := idxByID[r.SourceItemID]; ok {
+					items[idx].Refs = append(items[idx].Refs, r)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+type UpdateItemInput struct {
+	Body        *string
+	Pinned      *bool
+	ChannelID   *string
+	ThreadID    *string
+	ClearThread bool
+	Metadata    map[string]any
+	AddRefIDs   []string
+	RefRelation string
+}
+
+func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var curChannelID string
+	var curThreadID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var sets []string
+	var args []any
+	sets = append(sets, "seq = ?", "updated_at = ?")
+	args = append(args, seq, now.Format(time.RFC3339Nano))
+
+	if in.Body != nil {
+		sets = append(sets, "body = ?")
+		args = append(args, *in.Body)
+	}
+	if in.Pinned != nil {
+		p := 0
+		if *in.Pinned {
+			p = 1
+			sets = append(sets, "expires_at = NULL")
+		}
+		sets = append(sets, "pinned = ?")
+		args = append(args, p)
+	}
+	if in.ChannelID != nil && *in.ChannelID != "" {
+		curChannelID = *in.ChannelID
+		sets = append(sets, "channel_id = ?")
+		args = append(args, curChannelID)
+	}
+	if in.ClearThread {
+		sets = append(sets, "thread_id = NULL")
+		curThreadID = sql.NullString{}
+	} else if in.ThreadID != nil {
+		sets = append(sets, "thread_id = ?")
+		args = append(args, *in.ThreadID)
+		curThreadID = sql.NullString{String: *in.ThreadID, Valid: true}
+	}
+	if in.Metadata != nil {
+		if b, err := json.Marshal(in.Metadata); err == nil {
+			sets = append(sets, "metadata_json = ?")
+			args = append(args, string(b))
+		}
+	}
+
+	args = append(args, id)
+	if _, err := tx.ExecContext(ctx, `UPDATE items SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		return nil, nil, err
+	}
+
+	if len(in.AddRefIDs) > 0 {
+		rel := in.RefRelation
+		if rel == "" {
+			rel = "embed"
+		}
+		var maxPos sql.NullInt64
+		_ = tx.QueryRowContext(ctx, `SELECT MAX(position) FROM item_refs WHERE source_item_id = ?`, id).Scan(&maxPos)
+		pos := int(maxPos.Int64) + 1
+		for _, tid := range in.AddRefIDs {
+			if tid == "" || tid == id {
+				continue
+			}
+			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO item_refs (source_item_id, target_item_id, relation, position) VALUES (?, ?, ?, ?)`,
+				id, tid, rel, pos)
+			pos++
+		}
+	}
+
+	if err := d.reindexItemTx(ctx, tx, id); err != nil {
+		return nil, nil, err
+	}
+
+	var tidPtr *string
+	if curThreadID.Valid {
+		v := curThreadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "item.updated",
+		ChannelID: curChannelID,
+		ThreadID:  tidPtr,
+		ItemID:    id,
+		ActorID:   actorID,
+		Timestamp: now,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	updated, err := d.GetItem(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev.Payload = updated
+	return updated, ev, nil
+}
+
+func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var chID string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&chID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE items SET deleted_at = ?, updated_at = ?, seq = ? WHERE id = ?`,
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), seq, id); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, id); err != nil {
+		return nil, err
+	}
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "item.deleted",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    id,
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   map[string]string{"item_id": id, "channel_id": chID},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// SweepExpired soft-deletes unpinned items past expires_at and returns emitted events.
+func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id FROM items
+		WHERE expires_at IS NOT NULL AND expires_at <= ? AND pinned = 0 AND deleted_at IS NULL
+		LIMIT 200
+	`, now)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
+	var events []*model.Event
+	for _, id := range ids {
+		if ev, err := d.SoftDeleteItem(ctx, id, "system:ttl"); err == nil && ev != nil {
+			events = append(events, ev)
+		}
+	}
+	return events, nil
+}
+
+// --- Attachments & Link Embeds ---
+
+func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateAttachmentInput, actorID string) (*model.Attachment, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var chID string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, itemID).Scan(&chID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	now := time.Now().UTC()
+	attID := d.NewID()
+	mode := att.StorageMode
+	if mode == "" {
+		mode = "managed"
+	}
+	backend := att.StorageBackend
+	if backend == "" {
+		backend = "local"
+	}
+	mimeType := att.MimeType
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	wfJSON := ""
+	if len(att.Waveform) > 0 {
+		if b, err := json.Marshal(att.Waveform); err == nil {
+			wfJSON = string(b)
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
+		                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
+		                         thumb_path, waveform_json, extracted_text, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
+		att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
+		att.ThumbPath, wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+		return nil, nil, err
+	}
+
+	resAtt := &model.Attachment{
+		ID:             attID,
+		ItemID:         itemID,
+		Kind:           att.Kind,
+		StorageMode:    mode,
+		StorageBackend: backend,
+		BlobHash:       att.BlobHash,
+		LinkedPath:     att.LinkedPath,
+		Filename:       att.Filename,
+		MimeType:       mimeType,
+		SizeBytes:      att.SizeBytes,
+		Width:          att.Width,
+		Height:         att.Height,
+		DurationMs:     att.DurationMs,
+		SampleRate:     att.SampleRate,
+		ThumbPath:      att.ThumbPath,
+		ContentURL:     "/api/v1/attachments/" + attID + "/content",
+		Waveform:       att.Waveform,
+		ExtractedText:  att.ExtractedText,
+		CreatedAt:      now,
+	}
+	if resAtt.ThumbPath != "" {
+		resAtt.ThumbURL = "/api/v1/attachments/" + attID + "/thumb"
+	}
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "attachment.added",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    itemID,
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   resAtt,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return resAtt, ev, nil
+}
+
+func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, error) {
+	var a model.Attachment
+	var w, h, sr, dur sql.NullInt64
+	var wfJSON, createdAt string
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
+		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
+		       thumb_path, waveform_json, extracted_text, created_at
+		FROM attachments WHERE id = ?
+	`, id).Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
+		&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
+		&a.ThumbPath, &wfJSON, &a.ExtractedText, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if w.Valid {
+		v := int(w.Int64)
+		a.Width = &v
+	}
+	if h.Valid {
+		v := int(h.Int64)
+		a.Height = &v
+	}
+	if dur.Valid {
+		v := dur.Int64
+		a.DurationMs = &v
+	}
+	if sr.Valid {
+		v := int(sr.Int64)
+		a.SampleRate = &v
+	}
+	if wfJSON != "" {
+		_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
+	}
+	a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
+	if a.ThumbPath != "" {
+		a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
+	}
+	a.CreatedAt = parseTime(createdAt)
+	return &a, nil
+}
+
+func (d *DB) UpdateAttachmentMedia(ctx context.Context, attID string, width, height *int, durationMs *int64, sampleRate *int, thumbPath string, waveform []float32) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var itemID, chID string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT a.item_id, i.channel_id, i.thread_id
+		FROM attachments a JOIN items i ON i.id = a.item_id
+		WHERE a.id = ?
+	`, attID).Scan(&itemID, &chID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	wfJSON := ""
+	if len(waveform) > 0 {
+		if b, err := json.Marshal(waveform); err == nil {
+			wfJSON = string(b)
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE attachments
+		SET width = COALESCE(?, width),
+		    height = COALESCE(?, height),
+		    duration_ms = COALESCE(?, duration_ms),
+		    sample_rate = COALESCE(?, sample_rate),
+		    thumb_path = CASE WHEN ? != '' THEN ? ELSE thumb_path END,
+		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END
+		WHERE id = ?
+	`, width, height, durationMs, sampleRate, thumbPath, thumbPath, wfJSON, wfJSON, attID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "attachment.ready",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    itemID,
+		ActorID:   "system:media",
+		Timestamp: now,
+		Payload:   map[string]any{"attachment_id": attID, "item_id": itemID},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+func (d *DB) UpdateAttachmentExtractedText(ctx context.Context, attID, text, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var itemID, chID string
+	err = tx.QueryRowContext(ctx, `SELECT a.item_id, i.channel_id FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = ?`, attID).Scan(&itemID, &chID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE attachments SET extracted_text = ? WHERE id = ?`, text, attID); err != nil {
+		return nil, err
+	}
+	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "attachment.indexed",
+		ChannelID: chID,
+		ItemID:    itemID,
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   map[string]string{"attachment_id": attID, "item_id": itemID},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+func (d *DB) ListPendingLinks(ctx context.Context, limit int) ([]model.LinkEmbed, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, item_id, url, domain, status, created_at
+		FROM link_embeds WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.LinkEmbed
+	for rows.Next() {
+		var l model.LinkEmbed
+		var createdAt string
+		if err := rows.Scan(&l.ID, &l.ItemID, &l.URL, &l.Domain, &l.Status, &createdAt); err != nil {
+			return nil, err
+		}
+		l.CreatedAt = parseTime(createdAt)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpdateLinkEmbed(ctx context.Context, id, canonicalURL, domain, title, desc, imgHash, favHash, status string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var itemID, chID string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT l.item_id, i.channel_id, i.thread_id
+		FROM link_embeds l JOIN items i ON i.id = l.item_id
+		WHERE l.id = ?
+	`, id).Scan(&itemID, &chID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE link_embeds
+		SET canonical_url = ?, domain = COALESCE(NULLIF(?, ''), domain), title = ?, description = ?,
+		    image_blob_hash = ?, favicon_hash = ?, status = ?
+		WHERE id = ?
+	`, canonicalURL, domain, title, desc, imgHash, favHash, status, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "link.ready",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    itemID,
+		ActorID:   "system:unfurl",
+		Timestamp: now,
+		Payload:   map[string]string{"link_id": id, "item_id": itemID, "status": status},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// --- Tags ---
+
+func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT t.id, t.name, COUNT(it.item_id) AS cnt
+		FROM tags t
+		JOIN item_tags it ON it.tag_id = t.id
+		JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+		GROUP BY t.id
+		ORDER BY cnt DESC, t.name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Tag, 0)
+	for rows.Next() {
+		var t model.Tag
+		if err := rows.Scan(&t.ID, &t.Name, &t.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeTags []string, source, actorID string) (*model.Item, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var chID string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, itemID).Scan(&chID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	now := time.Now().UTC()
+	if source == "" {
+		source = "manual"
+	}
+	for _, raw := range addTags {
+		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		if name == "" {
+			continue
+		}
+		if err := d.attachTagTx(ctx, tx, itemID, name, source, now); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, raw := range removeTags {
+		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		if name == "" {
+			continue
+		}
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM item_tags WHERE item_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
+		`, itemID, name)
+	}
+
+	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+		return nil, nil, err
+	}
+
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "item.tagged",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    itemID,
+		ActorID:   actorID,
+		Timestamp: now,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	updated, err := d.GetItem(ctx, itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev.Payload = updated
+	return updated, ev, nil
+}
+
+// --- Upload Sessions ---
+
+func (d *DB) CreateUploadSession(ctx context.Context, filename, mimeType string, totalSize int64, tempPath string) (*model.UploadSession, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	now := time.Now().UTC()
+	u := &model.UploadSession{
+		ID:        d.NewID(),
+		Filename:  filename,
+		MimeType:  mimeType,
+		TotalSize: totalSize,
+		TempPath:  tempPath,
+		Status:    "open",
+		CreatedAt: now,
+	}
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO upload_sessions (id, filename, mime_type, total_size, received_bytes, temp_path, status, created_at)
+		VALUES (?, ?, ?, ?, 0, ?, 'open', ?)
+	`, u.ID, u.Filename, u.MimeType, u.TotalSize, u.TempPath, now.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (d *DB) GetUploadSession(ctx context.Context, id string) (*model.UploadSession, error) {
+	var u model.UploadSession
+	var createdAt string
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT id, filename, mime_type, total_size, received_bytes, temp_path, sha256, status, created_at
+		FROM upload_sessions WHERE id = ?
+	`, id).Scan(&u.ID, &u.Filename, &u.MimeType, &u.TotalSize, &u.ReceivedBytes, &u.TempPath, &u.SHA256, &u.Status, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.CreatedAt = parseTime(createdAt)
+	return &u, nil
+}
+
+func (d *DB) UpdateUploadProgress(ctx context.Context, id string, receivedBytes int64) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `UPDATE upload_sessions SET received_bytes = ? WHERE id = ?`, receivedBytes, id)
+	return err
+}
+
+func (d *DB) CompleteUploadSession(ctx context.Context, id, sha256Hex string, receivedBytes int64) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `UPDATE upload_sessions SET status = 'complete', sha256 = ?, received_bytes = ? WHERE id = ?`,
+		sha256Hex, receivedBytes, id)
+	return err
+}
+
+// --- Events & Sync ---
+
+func (d *DB) ListEventsSince(ctx context.Context, sinceSeq int64, channelID string, limit int) ([]model.Event, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var q string
+	var args []any
+	if channelID != "" {
+		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
+		     FROM events WHERE seq > ? AND channel_id = ? ORDER BY seq ASC LIMIT ?`
+		args = []any{sinceSeq, channelID, limit}
+	} else {
+		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
+		     FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`
+		args = []any{sinceSeq, limit}
+	}
+
+	rows, err := d.sql.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Event, 0)
+	for rows.Next() {
+		var ev model.Event
+		var tid sql.NullString
+		var payloadJSON, createdAt string
+		if err := rows.Scan(&ev.Seq, &ev.Type, &ev.ChannelID, &tid, &ev.ItemID, &ev.ActorID, &payloadJSON, &createdAt); err != nil {
+			return nil, err
+		}
+		if tid.Valid {
+			v := tid.String
+			ev.ThreadID = &v
+		}
+		var payload any
+		if err := json.Unmarshal([]byte(payloadJSON), &payload); err == nil {
+			ev.Payload = payload
+		}
+		ev.Timestamp = parseTime(createdAt)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ListItemsSince returns items (including soft-deleted IDs) changed after sinceSeq for client cache sync.
+func (d *DB) ListItemsSince(ctx context.Context, sinceSeq int64, limit int) ([]model.Item, []string, int64, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 250
+	}
+	latest, err := d.LatestSeq(ctx)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	items, err := d.queryAndHydrateItems(ctx, `
+		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
+		       i.created_at, i.updated_at, i.deleted_at
+		FROM items i
+		JOIN channels c ON c.id = i.channel_id
+		WHERE i.seq > ? AND i.deleted_at IS NULL
+		ORDER BY i.seq ASC
+		LIMIT ?
+	`, []any{sinceSeq, limit}, true)
+	if err != nil {
+		return nil, nil, latest, err
+	}
+
+	drows, err := d.sql.QueryContext(ctx, `SELECT id FROM items WHERE seq > ? AND deleted_at IS NOT NULL ORDER BY seq ASC LIMIT ?`, sinceSeq, limit)
+	if err != nil {
+		return items, nil, latest, err
+	}
+	defer drows.Close()
+	deletedIDs := make([]string, 0)
+	for drows.Next() {
+		var id string
+		if err := drows.Scan(&id); err == nil {
+			deletedIDs = append(deletedIDs, id)
+		}
+	}
+	return items, deletedIDs, latest, nil
+}

@@ -1,0 +1,168 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/config"
+)
+
+func TestLocalStoreDedupCoWAndViews(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	cfg := config.Default()
+	cfg.DataDir = tmp
+	cfg.Normalize()
+
+	mgr, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	payload := []byte("hello wzyrm uncompressed lossless audio test payload")
+	h1, sz1, err := mgr.Store.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("Put 1: %v", err)
+	}
+	h2, sz2, err := mgr.Store.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("Put 2: %v", err)
+	}
+	if h1 != h2 || sz1 != sz2 || sz1 != int64(len(payload)) {
+		t.Fatalf("expected identical dedup hash/size, got %s/%d vs %s/%d", h1, sz1, h2, sz2)
+	}
+
+	// Test PutFromFile with CoW on local filesystem
+	srcFile := filepath.Join(tmp, "raw_clip.wav")
+	srcContent := []byte("RIFF....WAVEfmt test local file for cow clone")
+	if err := os.WriteFile(srcFile, srcContent, 0o644); err != nil {
+		t.Fatalf("write srcFile: %v", err)
+	}
+	hc, szc, mode, err := mgr.Store.PutFromFile(ctx, srcFile, true)
+	if err != nil {
+		t.Fatalf("PutFromFile: %v", err)
+	}
+	if szc != int64(len(srcContent)) || (mode != "cow_clone" && mode != "managed") {
+		t.Fatalf("unexpected PutFromFile result: hash=%s size=%d mode=%s", hc, szc, mode)
+	}
+
+	// Remove original file and verify blob still reads cleanly (CoW safety!)
+	if err := os.Remove(srcFile); err != nil {
+		t.Fatalf("remove srcFile: %v", err)
+	}
+	rsc, szRead, err := mgr.Store.Open(ctx, hc)
+	if err != nil {
+		t.Fatalf("Open after removing original: %v", err)
+	}
+	got, _ := io.ReadAll(rsc)
+	rsc.Close()
+	if szRead != int64(len(srcContent)) || !bytes.Equal(got, srcContent) {
+		t.Fatalf("blob mismatch after removing original")
+	}
+
+	// Test views/ symlink mirror
+	mgr.EnsureViewSymlink("audio", mode, hc, "", "synth bounce.wav", time.Now())
+	entries, err := os.ReadDir(filepath.Join(cfg.ViewsDir(), "audio"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 symlink in views/audio, got err=%v len=%d", err, len(entries))
+	}
+
+	// Test linked offline detection
+	if mgr.CheckLinkedOnline(filepath.Join(tmp, "does-not-exist.mov")) {
+		t.Fatalf("expected missing linked path to be offline")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestS3StoreRoundTripAndReadThroughCache(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	objects := make(map[string][]byte)
+
+	mockTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp := &http.Response{Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(nil))}
+		if r.Header.Get("Authorization") == "" || r.Header.Get("x-amz-date") == "" {
+			resp.StatusCode = http.StatusForbidden
+			return resp, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPut:
+			b, _ := io.ReadAll(r.Body)
+			objects[r.URL.Path] = b
+			resp.StatusCode = http.StatusOK
+		case http.MethodHead:
+			b, ok := objects[r.URL.Path]
+			if !ok {
+				resp.StatusCode = http.StatusNotFound
+				return resp, nil
+			}
+			resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+			resp.StatusCode = http.StatusOK
+		case http.MethodGet:
+			b, ok := objects[r.URL.Path]
+			if !ok {
+				resp.StatusCode = http.StatusNotFound
+				return resp, nil
+			}
+			resp.StatusCode = http.StatusOK
+			resp.Body = io.NopCloser(bytes.NewReader(b))
+		case http.MethodDelete:
+			delete(objects, r.URL.Path)
+			resp.StatusCode = http.StatusNoContent
+		}
+		return resp, nil
+	})
+
+	tmp := t.TempDir()
+	localCache, err := NewLocalStore(filepath.Join(tmp, "blobs"), filepath.Join(tmp, "tmp"))
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+	s3Store, err := NewS3Store(config.S3Config{
+		Endpoint:        "https://r2.example.invalid",
+		Region:          "auto",
+		Bucket:          "wzyrm-test",
+		Prefix:          "blobs/",
+		AccessKeyID:     "test-ak",
+		SecretAccessKey: "test-sk",
+		ForcePathStyle:  true,
+	}, localCache)
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	s3Store.client = &http.Client{Transport: mockTransport}
+
+	data := []byte("remote r2 durable payload")
+	hash, sz, err := s3Store.Put(ctx, bytes.NewReader(data))
+	if err != nil || sz != int64(len(data)) {
+		t.Fatalf("S3 Put: %v (sz=%d)", err, sz)
+	}
+
+	// Evict from local cache and verify S3Store transparently fetches back from remote
+	if err := localCache.Delete(ctx, hash); err != nil {
+		t.Fatalf("evict local cache: %v", err)
+	}
+	rsc, gotSize, err := s3Store.Open(ctx, hash)
+	if err != nil {
+		t.Fatalf("S3 Open read-through: %v", err)
+	}
+	got, _ := io.ReadAll(rsc)
+	rsc.Close()
+	if gotSize != int64(len(data)) || !bytes.Equal(got, data) {
+		t.Fatalf("read-through mismatch: got %q", string(got))
+	}
+}

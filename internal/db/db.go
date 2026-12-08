@@ -1,0 +1,355 @@
+package db
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+	_ "modernc.org/sqlite"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+)
+
+type DB struct {
+	sql     *sql.DB
+	writeMu sync.Mutex
+	entropy *ulid.MonotonicEntropy
+}
+
+func Open(path string) (*DB, error) {
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir db dir: %w", err)
+		}
+	}
+
+	dsn := path
+	if path != ":memory:" {
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", path)
+	}
+
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	// Single writer pool prevents SQLITE_BUSY under concurrent Go goroutines
+	// while still allowing WAL reads if needed; for pure-Go sqlite keeping max conns small is super fast.
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
+
+	if _, err := conn.Exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("init pragmas: %w", err)
+	}
+
+	if _, err := conn.Exec(schemaSQL); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+
+	d := &DB{
+		sql:     conn,
+		entropy: ulid.Monotonic(rand.Reader, 0),
+	}
+
+	if err := d.seedDefaults(context.Background()); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("seed defaults: %w", err)
+	}
+
+	return d, nil
+}
+
+func (d *DB) Close() error {
+	return d.sql.Close()
+}
+
+func (d *DB) NewID() string {
+	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), d.entropy).String()
+}
+
+func (d *DB) nextSeqTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var cur int64
+	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&cur); err != nil {
+		return 0, err
+	}
+	next := cur + 1
+	if _, err := tx.ExecContext(ctx, `UPDATE meta SET value = ? WHERE key = 'seq'`, fmt.Sprintf("%d", next)); err != nil {
+		return 0, err
+	}
+	return next, nil
+}
+
+func (d *DB) LatestSeq(ctx context.Context) (int64, error) {
+	var cur int64
+	err := d.sql.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&cur)
+	return cur, err
+}
+
+func (d *DB) appendEventTx(ctx context.Context, tx *sql.Tx, ev *model.Event) error {
+	if ev.Seq == 0 {
+		seq, err := d.nextSeqTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		ev.Seq = seq
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	payloadBytes, err := json.Marshal(ev.Payload)
+	if err != nil {
+		payloadBytes = []byte("{}")
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO events (seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.Seq, ev.Type, ev.ChannelID, ev.ThreadID, ev.ItemID, ev.ActorID, string(payloadBytes), ev.Timestamp.Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (d *DB) seedDefaults(ctx context.Context) error {
+	var count int
+	if err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM channels`).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	ttl14d := int64(14 * 24 * 3600)
+
+	defaults := []struct {
+		slug        string
+		name        string
+		icon        string
+		kind        string
+		defaultView string
+		ttl         *int64
+	}{
+		{"_", "_", "⚡", "scratchpad", "stream", &ttl14d},
+		{"general", "general", "📬", "stream", "stream", nil},
+		{"audio", "audio", "🎛️", "stream", "stream", nil},
+		{"dev-inspo", "dev-inspo", "💻", "stream", "stream", nil},
+		{"inspo", "inspo", "✨", "stream", "grid", nil},
+		{"notes", "notes", "📝", "stream", "stream", nil},
+		{"misc", "misc", "📦", "stream", "stream", nil},
+	}
+
+	for i, ch := range defaults {
+		id := d.NewID()
+		_, err := d.sql.ExecContext(ctx,
+			`INSERT INTO channels (id, slug, name, icon, position, kind, default_view, default_ttl_sec, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, ch.slug, ch.name, ch.icon, i, ch.kind, ch.defaultView, ch.ttl, now,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReindexItemTx rebuilds the FTS5 row for a single item inside a transaction.
+func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
+
+	var body string
+	var deletedAt sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at FROM items WHERE id = ?`, itemID).Scan(&body, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var filenames, extracted []string
+	rows, err := tx.QueryContext(ctx, `SELECT filename, extracted_text FROM attachments WHERE item_id = ?`, itemID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var fn, ext string
+		if err := rows.Scan(&fn, &ext); err == nil {
+			if fn != "" {
+				filenames = append(filenames, fn)
+			}
+			if ext != "" {
+				extracted = append(extracted, ext)
+			}
+		}
+	}
+	rows.Close()
+
+	var linkParts []string
+	lrows, err := tx.QueryContext(ctx, `SELECT url, domain, title, description FROM link_embeds WHERE item_id = ?`, itemID)
+	if err != nil {
+		return err
+	}
+	for lrows.Next() {
+		var u, dom, title, desc string
+		if err := lrows.Scan(&u, &dom, &title, &desc); err == nil {
+			linkParts = append(linkParts, u, dom, title, desc)
+		}
+	}
+	lrows.Close()
+
+	var tagNames []string
+	trows, err := tx.QueryContext(ctx, `SELECT t.name FROM tags t JOIN item_tags it ON it.tag_id = t.id WHERE it.item_id = ?`, itemID)
+	if err != nil {
+		return err
+	}
+	for trows.Next() {
+		var name string
+		if err := trows.Scan(&name); err == nil {
+			tagNames = append(tagNames, name)
+		}
+	}
+	trows.Close()
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, ?, ?, ?)`,
+		itemID,
+		body,
+		strings.Join(filenames, " "),
+		strings.Join(extracted, " "),
+		strings.Join(linkParts, " "),
+		strings.Join(tagNames, " "),
+	)
+	return err
+}
+
+// Conservative inline #tag extractor (ignores URL fragments, hex colors, markdown headings).
+var (
+	urlRegex       = regexp.MustCompile(`https?://[^\s<>()]+`)
+	hexColorRegex  = regexp.MustCompile(`^[0-9a-fA-F]{3}([0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$`)
+	inlineTagRegex = regexp.MustCompile(`(?:^|[\s,(])#([a-zA-Z][a-zA-Z0-9_-]{1,39})\b`)
+)
+
+func ExtractURLs(body string) []string {
+	matches := urlRegex.FindAllString(body, -1)
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, raw := range matches {
+		cleaned := strings.TrimRight(raw, ".,;:!?)']\"")
+		if cleaned == "" {
+			continue
+		}
+		if _, ok := seen[cleaned]; !ok {
+			seen[cleaned] = struct{}{}
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
+func ParseInlineTags(body string) []string {
+	// Strip URLs and fenced code blocks before looking for #tags
+	sanitized := urlRegex.ReplaceAllString(body, " ")
+	lines := strings.Split(sanitized, "\n")
+	inFence := false
+	seen := make(map[string]struct{})
+	var tags []string
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		// Skip markdown headings like "# Title" or "## Subtitle"
+		if strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "##") {
+			continue
+		}
+		for _, m := range inlineTagRegex.FindAllStringSubmatch(line, -1) {
+			if len(m) < 2 {
+				continue
+			}
+			tag := strings.ToLower(m[1])
+			if hexColorRegex.MatchString(tag) && (len(tag) == 3 || len(tag) == 6 || len(tag) == 8) {
+				continue
+			}
+			if _, ok := seen[tag]; !ok {
+				seen[tag] = struct{}{}
+				tags = append(tags, tag)
+			}
+		}
+	}
+	return tags
+}
+
+func parseTime(s string) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
+func formatTimePtr(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseNullTime(ns sql.NullString) *time.Time {
+	if !ns.Valid || ns.String == "" {
+		return nil
+	}
+	t := parseTime(ns.String)
+	return &t
+}
+
+func slugify(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	if s == "_" {
+		return "_"
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+			prevDash = false
+		} else if r == '-' || r == ' ' || r == '/' {
+			if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	res := strings.Trim(b.String(), "-")
+	if res == "" {
+		return "channel"
+	}
+	return res
+}

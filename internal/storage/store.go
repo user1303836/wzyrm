@@ -1,0 +1,246 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/config"
+)
+
+var (
+	ErrBlobNotFound   = errors.New("blob not found")
+	ErrSourceOffline  = errors.New("linked source path offline")
+	ErrCoWUnsupported = errors.New("copy-on-write clone unsupported")
+)
+
+type ReadSeekCloser interface {
+	io.Reader
+	io.Seeker
+	io.Closer
+}
+
+// BlobStore is the pluggable persistence backend for content-addressed blobs.
+type BlobStore interface {
+	BackendName() string
+	Put(ctx context.Context, r io.Reader) (hash string, size int64, err error)
+	PutFromFile(ctx context.Context, srcPath string, allowCoW bool) (hash string, size int64, mode string, err error)
+	Open(ctx context.Context, hash string) (ReadSeekCloser, int64, error)
+	Stat(ctx context.Context, hash string) (int64, error)
+	Delete(ctx context.Context, hash string) error
+	LocalPath(hash string) (string, bool)
+}
+
+type Manager struct {
+	Store             BlobStore
+	Local             *LocalStore
+	ViewsDir          string
+	DerivedDir        string
+	TempDir           string
+	EnableViewsMirror bool
+	EnableCoWClone    bool
+}
+
+func NewManager(cfg *config.Config) (*Manager, error) {
+	for _, dir := range []string{cfg.DataDir, cfg.Storage.BlobDir, cfg.DerivedDir(), cfg.TempDir()} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir %s: %w", dir, err)
+		}
+	}
+	if cfg.Storage.EnableViewsMirror {
+		if err := os.MkdirAll(cfg.ViewsDir(), 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir views dir: %w", err)
+		}
+	}
+
+	localStore, err := NewLocalStore(cfg.Storage.BlobDir, cfg.TempDir())
+	if err != nil {
+		return nil, err
+	}
+
+	var store BlobStore = localStore
+	if strings.EqualFold(cfg.Storage.Backend, "s3") {
+		s3Store, err := NewS3Store(cfg.Storage.S3, localStore)
+		if err != nil {
+			return nil, fmt.Errorf("init s3 blob store: %w", err)
+		}
+		store = s3Store
+	}
+
+	return &Manager{
+		Store:             store,
+		Local:             localStore,
+		ViewsDir:          cfg.ViewsDir(),
+		DerivedDir:        cfg.DerivedDir(),
+		TempDir:           cfg.TempDir(),
+		EnableViewsMirror: cfg.Storage.EnableViewsMirror,
+		EnableCoWClone:    cfg.Storage.EnableCoWClone,
+	}, nil
+}
+
+// OpenAttachment opens either a linked local path or a content-addressed blob from the configured store.
+func (m *Manager) OpenAttachment(ctx context.Context, storageMode, blobHash, linkedPath string) (ReadSeekCloser, int64, error) {
+	if storageMode == "linked" {
+		if linkedPath == "" {
+			return nil, 0, ErrSourceOffline
+		}
+		f, err := os.Open(linkedPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, 0, ErrSourceOffline
+			}
+			return nil, 0, err
+		}
+		st, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, 0, err
+		}
+		return f, st.Size(), nil
+	}
+	return m.Store.Open(ctx, blobHash)
+}
+
+// CheckLinkedOnline checks whether a linked file is currently accessible on disk.
+func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
+	if linkedPath == "" {
+		return false
+	}
+	_, err := os.Stat(linkedPath)
+	return err == nil
+}
+
+// EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
+// pointing at the canonical local blob (or linked file). Non-fatal if OS/backend doesn't support it.
+func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) {
+	if !m.EnableViewsMirror {
+		return
+	}
+	var target string
+	if storageMode == "linked" {
+		target = linkedPath
+	} else if lp, ok := m.Store.LocalPath(blobHash); ok {
+		target = lp
+	}
+	if target == "" {
+		return
+	}
+
+	chDir := filepath.Join(m.ViewsDir, sanitizeName(channelSlug))
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		return
+	}
+
+	safeFile := sanitizeName(filename)
+	shortHash := blobHash
+	if len(shortHash) > 8 {
+		shortHash = shortHash[:8]
+	}
+	if shortHash == "" {
+		shortHash = "link"
+	}
+	ext := filepath.Ext(safeFile)
+	base := strings.TrimSuffix(safeFile, ext)
+	if len(base) > 64 {
+		base = base[:64]
+	}
+	linkName := fmt.Sprintf("%s_%s_%s%s", createdAt.UTC().Format("2006-01-02"), base, shortHash, ext)
+	linkPath := filepath.Join(chDir, linkName)
+
+	relTarget, err := filepath.Rel(chDir, target)
+	if err != nil {
+		relTarget = target
+	}
+	_ = os.Remove(linkPath)
+	_ = os.Symlink(relTarget, linkPath)
+}
+
+var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+func sanitizeName(name string) string {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == "/" {
+		return "file"
+	}
+	s := unsafeNameRe.ReplaceAllString(name, "_")
+	s = strings.Trim(s, "._")
+	if s == "" {
+		return "file"
+	}
+	return s
+}
+
+// ClassifyAttachment determines the canonical media kind and MIME type from filename and sniffed MIME.
+func ClassifyAttachment(filename, mimeType string) (kind string, normalizedMime string) {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	ext := strings.ToLower(filepath.Ext(filename))
+
+	if mt == "" || mt == "application/octet-stream" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			mt = strings.ToLower(strings.Split(byExt, ";")[0])
+		}
+	}
+
+	// Handle common extensions whose OS MIME tables vary across platforms
+	switch ext {
+	case ".wav", ".wave":
+		mt = "audio/wav"
+	case ".flac":
+		mt = "audio/flac"
+	case ".aif", ".aiff":
+		mt = "audio/aiff"
+	case ".ogg", ".opus":
+		mt = "audio/ogg"
+	case ".m4a":
+		mt = "audio/mp4"
+	case ".mp3":
+		mt = "audio/mpeg"
+	case ".mp4", ".m4v":
+		mt = "video/mp4"
+	case ".mov":
+		mt = "video/quicktime"
+	case ".webm":
+		if !strings.HasPrefix(mt, "audio/") {
+			mt = "video/webm"
+		}
+	case ".mkv":
+		mt = "video/x-matroska"
+	case ".webp":
+		mt = "image/webp"
+	case ".avif":
+		mt = "image/avif"
+	case ".heic":
+		mt = "image/heic"
+	case ".svg":
+		mt = "image/svg+xml"
+	case ".pdf":
+		mt = "application/pdf"
+	case ".md", ".markdown":
+		mt = "text/markdown"
+	}
+
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+
+	switch {
+	case strings.HasPrefix(mt, "image/"):
+		return "image", mt
+	case strings.HasPrefix(mt, "video/"):
+		return "video", mt
+	case strings.HasPrefix(mt, "audio/"):
+		return "audio", mt
+	case mt == "application/pdf" || strings.HasPrefix(mt, "text/") ||
+		ext == ".doc" || ext == ".docx" || ext == ".xls" || ext == ".xlsx" || ext == ".ppt" || ext == ".pptx":
+		return "document", mt
+	default:
+		return "file", mt
+	}
+}

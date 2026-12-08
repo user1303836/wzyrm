@@ -1,0 +1,182 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', '0');
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
+
+CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    collapsed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '',
+    category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'stream',
+    default_view TEXT NOT NULL DEFAULT 'stream',
+    default_ttl_sec INTEGER,
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    parent_item_id TEXT REFERENCES items(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_activity_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_threads_channel ON threads(channel_id, archived, last_activity_at DESC);
+CREATE INDEX IF NOT EXISTS idx_threads_parent_item ON threads(parent_item_id);
+
+CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL UNIQUE,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+    author_kind TEXT NOT NULL DEFAULT 'user',
+    author_name TEXT NOT NULL DEFAULT 'me',
+    actor_id TEXT NOT NULL DEFAULT '',
+    source_device TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_items_channel_created ON items(channel_id, thread_id, deleted_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_items_seq ON items(seq);
+CREATE INDEX IF NOT EXISTS idx_items_expires ON items(expires_at) WHERE expires_at IS NOT NULL AND pinned = 0 AND deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    storage_mode TEXT NOT NULL DEFAULT 'managed',
+    storage_backend TEXT NOT NULL DEFAULT 'local',
+    blob_hash TEXT NOT NULL DEFAULT '',
+    linked_path TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    width INTEGER,
+    height INTEGER,
+    duration_ms INTEGER,
+    sample_rate INTEGER,
+    thumb_path TEXT NOT NULL DEFAULT '',
+    waveform_json TEXT NOT NULL DEFAULT '',
+    extracted_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments(item_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_kind ON attachments(kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(blob_hash);
+
+CREATE TABLE IF NOT EXISTS link_embeds (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    canonical_url TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    image_blob_hash TEXT NOT NULL DEFAULT '',
+    favicon_hash TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_links_item ON link_embeds(item_id);
+CREATE INDEX IF NOT EXISTS idx_links_domain ON link_embeds(domain);
+CREATE INDEX IF NOT EXISTS idx_links_status ON link_embeds(status);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS item_tags (
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'manual',
+    PRIMARY KEY (item_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag_id);
+
+CREATE TABLE IF NOT EXISTS item_refs (
+    source_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    target_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL DEFAULT 'embed',
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_item_id, target_item_id, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_item_refs_target ON item_refs(target_item_id);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes_json TEXT NOT NULL DEFAULT '[]',
+    actor_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    total_size INTEGER NOT NULL DEFAULT 0,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    temp_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY,
+    type TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT '',
+    thread_id TEXT,
+    item_id TEXT NOT NULL DEFAULT '',
+    actor_id TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_channel ON events(channel_id, seq);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+    item_id UNINDEXED,
+    body,
+    filenames,
+    extracted_text,
+    link_text,
+    tags,
+    tokenize = 'unicode61 remove_diacritics 2'
+);

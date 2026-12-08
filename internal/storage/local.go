@@ -1,0 +1,254 @@
+package storage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// LocalStore stores content-addressed blobs under <root>/<h[0:2]>/<h[2:4]>/<hash>.
+type LocalStore struct {
+	Root    string
+	TempDir string
+}
+
+func NewLocalStore(root, tempDir string) (*LocalStore, error) {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return nil, err
+	}
+	return &LocalStore{Root: root, TempDir: tempDir}, nil
+}
+
+func (l *LocalStore) BackendName() string { return "local" }
+
+func (l *LocalStore) BlobPath(hash string) (string, error) {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if len(hash) != 64 {
+		return "", fmt.Errorf("invalid sha256 hash")
+	}
+	for _, r := range hash {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return "", fmt.Errorf("invalid sha256 hex char")
+		}
+	}
+	return filepath.Join(l.Root, hash[0:2], hash[2:4], hash), nil
+}
+
+func (l *LocalStore) LocalPath(hash string) (string, bool) {
+	p, err := l.BlobPath(hash)
+	if err != nil {
+		return "", false
+	}
+	if _, err := os.Stat(p); err != nil {
+		return "", false
+	}
+	return p, true
+}
+
+func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error) {
+	tmp, err := os.CreateTemp(l.TempDir, "blob-*")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), r)
+	if err != nil {
+		tmp.Close()
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+
+	hashHex := hex.EncodeToString(h.Sum(nil))
+	dst, err := l.BlobPath(hashHex)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		// Already deduplicated on disk
+		return hashHex, n, nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		// Cross-device rename fallback
+		if err := copyFileAtomic(tmpPath, dst); err != nil {
+			return "", 0, err
+		}
+	} else {
+		cleanup = false
+	}
+	return hashHex, n, nil
+}
+
+// PutFromFile ingests an existing local file, preferring zero-copy OS CoW clone when allowCoW is true.
+func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW bool) (string, int64, string, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return "", 0, "", err
+	}
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return "", 0, "", err
+	}
+
+	hashHex := hex.EncodeToString(h.Sum(nil))
+	dst, err := l.BlobPath(hashHex)
+	if err != nil {
+		return "", 0, "", err
+	}
+
+	if _, err := os.Stat(dst); err == nil {
+		// Already stored & deduped
+		mode := "managed"
+		if allowCoW {
+			mode = "cow_clone"
+		}
+		return hashHex, size, mode, nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", 0, "", err
+	}
+
+	if allowCoW {
+		if err := cloneFileCoW(srcPath, dst); err == nil {
+			return hashHex, size, "cow_clone", nil
+		}
+	}
+
+	if err := copyFileAtomic(srcPath, dst); err != nil {
+		return "", 0, "", err
+	}
+	return hashHex, size, "managed", nil
+}
+
+// CommitTempFile moves a completed upload session temp file into the blob store using its already-known or computed SHA-256.
+func (l *LocalStore) CommitTempFile(tempPath string) (string, int64, error) {
+	f, err := os.Open(tempPath)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	hashHex := hex.EncodeToString(h.Sum(nil))
+	dst, err := l.BlobPath(hashHex)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		_ = os.Remove(tempPath)
+		return hashHex, size, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(tempPath, dst); err != nil {
+		if err := copyFileAtomic(tempPath, dst); err != nil {
+			return "", 0, err
+		}
+		_ = os.Remove(tempPath)
+	}
+	return hashHex, size, nil
+}
+
+func (l *LocalStore) Open(ctx context.Context, hash string) (ReadSeekCloser, int64, error) {
+	p, err := l.BlobPath(hash)
+	if err != nil {
+		return nil, 0, ErrBlobNotFound
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, ErrBlobNotFound
+		}
+		return nil, 0, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, st.Size(), nil
+}
+
+func (l *LocalStore) Stat(ctx context.Context, hash string) (int64, error) {
+	p, err := l.BlobPath(hash)
+	if err != nil {
+		return 0, ErrBlobNotFound
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, ErrBlobNotFound
+		}
+		return 0, err
+	}
+	return st.Size(), nil
+}
+
+func (l *LocalStore) Delete(ctx context.Context, hash string) error {
+	p, err := l.BlobPath(hash)
+	if err != nil {
+		return nil
+	}
+	err = os.Remove(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func copyFileAtomic(src, dst string) error {
+	sf, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer sf.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, sf); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}

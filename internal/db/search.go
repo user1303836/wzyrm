@@ -1,0 +1,282 @@
+package db
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+// ParseSearchQuery parses structured qualifiers (type:, has:, in:, tag:, domain:, from:, pinned:, after:, before:)
+// alongside free-text terms and quoted phrases.
+func ParseSearchQuery(raw string) model.SearchQuery {
+	q := model.SearchQuery{Limit: 60}
+	tokens := tokenizeSearch(raw)
+	var freeTerms []string
+
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "#") && len(tok) > 1 {
+			q.Tags = append(q.Tags, strings.ToLower(strings.TrimPrefix(tok, "#")))
+			continue
+		}
+		if colon := strings.IndexByte(tok, ':'); colon > 0 && colon < len(tok)-1 && !strings.HasPrefix(tok, "\"") {
+			key := strings.ToLower(tok[:colon])
+			val := strings.Trim(tok[colon+1:], "\"'")
+			parts := splitCSV(val)
+
+			switch key {
+			case "type", "has":
+				for _, p := range parts {
+					q.Types = append(q.Types, normalizeTypeAlias(p))
+				}
+				continue
+			case "in", "channel":
+				for _, p := range parts {
+					q.ChannelSlugs = append(q.ChannelSlugs, strings.TrimPrefix(strings.ToLower(p), "#"))
+				}
+				continue
+			case "tag":
+				for _, p := range parts {
+					q.Tags = append(q.Tags, strings.TrimPrefix(strings.ToLower(p), "#"))
+				}
+				continue
+			case "domain", "site":
+				for _, p := range parts {
+					q.Domains = append(q.Domains, strings.TrimPrefix(strings.ToLower(p), "www."))
+				}
+				continue
+			case "from":
+				q.From = strings.ToLower(val)
+				continue
+			case "pinned":
+				b := strings.ToLower(val) == "true" || val == "1" || strings.ToLower(val) == "yes"
+				q.PinnedOnly = &b
+				continue
+			case "after":
+				if t, ok := parseFlexibleDate(val, false); ok {
+					q.After = &t
+					continue
+				}
+			case "before":
+				if t, ok := parseFlexibleDate(val, true); ok {
+					q.Before = &t
+					continue
+				}
+			}
+		}
+		freeTerms = append(freeTerms, tok)
+	}
+
+	q.Text = strings.TrimSpace(strings.Join(freeTerms, " "))
+	return q
+}
+
+func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+
+	var joins []string
+	var where []string
+	var args []any
+
+	where = append(where, "i.deleted_at IS NULL")
+
+	if ftsExpr := buildFTSQuery(q.Text); ftsExpr != "" {
+		joins = append(joins, "JOIN items_fts fts ON fts.item_id = i.id")
+		where = append(where, "items_fts MATCH ?")
+		args = append(args, ftsExpr)
+	}
+
+	if len(q.ChannelSlugs) > 0 {
+		ph := make([]string, len(q.ChannelSlugs))
+		for i, s := range q.ChannelSlugs {
+			ph[i] = "?"
+			args = append(args, s)
+		}
+		where = append(where, "c.slug IN ("+strings.Join(ph, ",")+")")
+	}
+
+	if len(q.Types) > 0 {
+		var typeConds []string
+		for _, t := range q.Types {
+			switch t {
+			case "image", "video", "audio", "document", "file":
+				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = ?)`)
+				args = append(args, t)
+			case "media":
+				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+			case "link":
+				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
+			case "note":
+				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
+			}
+		}
+		if len(typeConds) > 0 {
+			where = append(where, "("+strings.Join(typeConds, " OR ")+")")
+		}
+	}
+
+	for _, tag := range q.Tags {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM item_tags it JOIN tags tg ON tg.id = it.tag_id
+			WHERE it.item_id = i.id AND tg.name = ? COLLATE NOCASE
+		)`)
+		args = append(args, tag)
+	}
+
+	if len(q.Domains) > 0 {
+		var dConds []string
+		for _, dom := range q.Domains {
+			dConds = append(dConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND l.domain LIKE ?)`)
+			args = append(args, "%"+dom+"%")
+		}
+		where = append(where, "("+strings.Join(dConds, " OR ")+")")
+	}
+
+	if q.From != "" {
+		where = append(where, `(LOWER(i.source_device) = ? OR LOWER(i.author_name) = ? OR LOWER(i.author_kind) = ?)`)
+		args = append(args, q.From, q.From, q.From)
+	}
+
+	if q.PinnedOnly != nil {
+		if *q.PinnedOnly {
+			where = append(where, "i.pinned = 1")
+		} else {
+			where = append(where, "i.pinned = 0")
+		}
+	}
+
+	if q.After != nil {
+		where = append(where, "i.created_at >= ?")
+		args = append(args, q.After.UTC().Format(time.RFC3339Nano))
+	}
+	if q.Before != nil {
+		where = append(where, "i.created_at <= ?")
+		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
+	}
+
+	orderBy := "i.id DESC"
+	if q.Text != "" {
+		orderBy = "bm25(items_fts), i.id DESC"
+	}
+
+	args = append(args, limit, q.Offset)
+	sqlQuery := `
+		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
+		       i.created_at, i.updated_at, i.deleted_at
+		FROM items i
+		JOIN channels c ON c.id = i.channel_id
+		` + strings.Join(joins, " ") + `
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY ` + orderBy + `
+		LIMIT ? OFFSET ?
+	`
+	return d.queryAndHydrateItems(ctx, sqlQuery, args, true)
+}
+
+func tokenizeSearch(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	for _, r := range raw {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+			cur.WriteRune(r)
+		case (r == ' ' || r == '\t' || r == '\n') && !inQuote:
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func splitCSV(s string) []string {
+	parts := strings.Split(s, ",")
+	var out []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func normalizeTypeAlias(s string) string {
+	switch strings.ToLower(s) {
+	case "img", "images", "pic", "photo", "photos":
+		return "image"
+	case "vid", "videos":
+		return "video"
+	case "sound", "music", "wav", "mp3":
+		return "audio"
+	case "links", "url", "urls":
+		return "link"
+	case "doc", "docs", "pdf":
+		return "document"
+	case "files":
+		return "file"
+	case "notes", "text":
+		return "note"
+	default:
+		return strings.ToLower(s)
+	}
+}
+
+func parseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
+	layouts := []struct {
+		layout string
+		add    func(time.Time) time.Time
+	}{
+		{time.RFC3339, func(t time.Time) time.Time { return t }},
+		{"2006-01-02", func(t time.Time) time.Time { return t.Add(24*time.Hour - time.Nanosecond) }},
+		{"2006-01", func(t time.Time) time.Time { return t.AddDate(0, 1, 0).Add(-time.Nanosecond) }},
+		{"2006", func(t time.Time) time.Time { return t.AddDate(1, 0, 0).Add(-time.Nanosecond) }},
+	}
+	for _, l := range layouts {
+		if t, err := time.Parse(l.layout, val); err == nil {
+			if endOfPeriod {
+				t = l.add(t)
+			}
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// buildFTSQuery safely converts user input into an FTS5 prefix-capable query without syntax errors.
+func buildFTSQuery(text string) string {
+	tokens := tokenizeSearch(text)
+	var parts []string
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "\"") && strings.HasSuffix(tok, "\"") && len(tok) >= 2 {
+			inner := strings.ReplaceAll(tok[1:len(tok)-1], "\"", "\"\"")
+			if inner != "" {
+				parts = append(parts, `"`+inner+`"`)
+			}
+			continue
+		}
+		clean := strings.ReplaceAll(tok, "\"", "")
+		clean = strings.Trim(clean, "*^+-()")
+		if clean == "" {
+			continue
+		}
+		parts = append(parts, `"`+clean+`"*`)
+	}
+	return strings.Join(parts, " ")
+}
