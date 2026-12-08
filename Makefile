@@ -6,8 +6,9 @@ all: build
 
 build-ui:
 	cd ui && pnpm install --frozen-lockfile || pnpm install
-	cd ui && pnpm run build
-	rm -rf internal/webui/dist/*
+	cd ui && ./node_modules/.bin/vite build
+	rm -rf internal/webui/dist
+	mkdir -p internal/webui/dist
 	cp -R ui/dist/. internal/webui/dist/
 	touch internal/webui/dist/.gitkeep
 
