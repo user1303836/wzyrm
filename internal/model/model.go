@@ -22,6 +22,7 @@ type Channel struct {
 	DefaultTTLSec *int64         `json:"default_ttl_sec,omitempty"`
 	Settings      map[string]any `json:"settings,omitempty"`
 	ItemCount     int            `json:"item_count"`
+	PinnedCount   int            `json:"pinned_count"`
 	Threads       []Thread       `json:"threads,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 }
@@ -50,6 +51,8 @@ type Item struct {
 	SourceDevice  string         `json:"source_device,omitempty"`
 	Body          string         `json:"body"`
 	Pinned        bool           `json:"pinned"`
+	PinnedAt      *time.Time     `json:"pinned_at,omitempty"`
+	PinnedBy      string         `json:"pinned_by,omitempty"`
 	ExpiresAt     *time.Time     `json:"expires_at,omitempty"`
 	Metadata      map[string]any `json:"metadata,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
@@ -167,17 +170,59 @@ type SearchQuery struct {
 }
 
 type WorkspaceBootstrap struct {
-	LatestSeq  int64      `json:"latest_seq"`
-	Categories []Category `json:"categories"`
-	Channels   []Channel  `json:"channels"`
-	Tags       []Tag      `json:"tags"`
-	ServerInfo ServerInfo `json:"server_info"`
+	LatestSeq  int64          `json:"latest_seq"`
+	Categories []Category     `json:"categories"`
+	Channels   []Channel      `json:"channels"`
+	Tags       []Tag          `json:"tags"`
+	Prefs      map[string]any `json:"prefs"`
+	Status     *SystemStatus  `json:"status,omitempty"`
+	ServerInfo ServerInfo     `json:"server_info"`
 }
 
 type ServerInfo struct {
-	Version        string `json:"version"`
-	StorageBackend string `json:"storage_backend"`
-	TailscaleMode  string `json:"tailscale_mode"`
-	FFmpegEnabled  bool   `json:"ffmpeg_enabled"`
-	ActorID        string `json:"actor_id,omitempty"`
+	Version            string `json:"version"`
+	StorageBackend     string `json:"storage_backend"`
+	TailscaleMode      string `json:"tailscale_mode"`
+	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
+	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
+	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
+	ActorID            string `json:"actor_id,omitempty"`
+}
+
+type TailscaleStatus struct {
+	Mode        string `json:"mode"`
+	Installed   bool   `json:"installed"`
+	Connected   bool   `json:"connected"`
+	DNSName     string `json:"dns_name"`
+	TailnetName string `json:"tailnet_name"`
+	ServeActive bool   `json:"serve_active"`
+	ServeURL    string `json:"serve_url"`
+}
+
+type StorageStatus struct {
+	Backend     string `json:"backend"`
+	BlobDir     string `json:"blob_dir"`
+	TotalBlobs  int64  `json:"total_blobs"`
+	TotalBytes  int64  `json:"total_bytes"`
+	ViewsMirror bool   `json:"views_mirror"`
+	CoWEnabled  bool   `json:"cow_enabled"`
+}
+
+type HubStatus struct {
+	Version            string `json:"version"`
+	Listen             string `json:"listen"`
+	DataDir            string `json:"data_dir"`
+	UptimeSec          int64  `json:"uptime_sec"`
+	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
+	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
+	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
+	ItemCount          int64  `json:"item_count"`
+	ChannelCount       int64  `json:"channel_count"`
+	PinnedCount        int64  `json:"pinned_count"`
+}
+
+type SystemStatus struct {
+	Tailscale TailscaleStatus `json:"tailscale"`
+	Storage   StorageStatus   `json:"storage"`
+	Hub       HubStatus       `json:"hub"`
 }

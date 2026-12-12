@@ -116,7 +116,8 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
-		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count,
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
 		FROM channels c
 		ORDER BY c.position ASC, c.created_at ASC
 	`)
@@ -133,7 +134,7 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 		var ttl sql.NullInt64
 		var settingsJSON, createdAt string
 		if err := rows.Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
-			&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount); err != nil {
+			&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount); err != nil {
 			return nil, err
 		}
 		if catID.Valid {
@@ -197,11 +198,12 @@ func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, e
 	err := d.sql.QueryRowContext(ctx, `
 		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
-		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count,
+		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
 		FROM channels c
 		WHERE c.id = ? OR c.slug = ?
 	`, idOrSlug, idOrSlug).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
-		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount)
+		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -680,17 +682,21 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	pinnedInt := 0
+	var pinnedAt any
+	pinnedBy := ""
 	if in.Pinned {
 		pinnedInt = 1
+		pinnedAt = formatSortableTime(now)
+		pinnedBy = in.ActorID
 	}
 
 	itemID := d.NewID()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO items (id, seq, channel_id, thread_id, author_kind, author_name, actor_id, source_device,
-		                   body, pinned, expires_at, metadata_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                   body, pinned, pinned_at, pinned_by, expires_at, metadata_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, itemID, seq, in.ChannelID, in.ThreadID, authorKind, authorName, in.ActorID, in.SourceDevice,
-		in.Body, pinnedInt, formatTimePtr(expiresAt), string(metaBytes),
+		in.Body, pinnedInt, pinnedAt, pinnedBy, formatTimePtr(expiresAt), string(metaBytes),
 		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, nil, err
@@ -832,11 +838,14 @@ func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, sourc
 	return err
 }
 
+const itemSelectColumns = `
+		i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
+		i.actor_id, i.source_device, i.body, i.pinned, i.pinned_at, i.pinned_by, i.expires_at,
+		i.metadata_json, i.created_at, i.updated_at, i.deleted_at`
+
 func (d *DB) GetItem(ctx context.Context, id string) (*model.Item, error) {
 	items, err := d.queryAndHydrateItems(ctx, `
-		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
-		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
-		       i.created_at, i.updated_at, i.deleted_at
+		SELECT `+itemSelectColumns+`
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		WHERE i.id = ? AND i.deleted_at IS NULL
@@ -902,15 +911,18 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 		args = append(args, f.BeforeID)
 	}
 
+	orderBy := "i.id DESC"
+	if f.Lens == "pinned" {
+		orderBy = "i.pinned_at DESC, i.id DESC"
+	}
+
 	args = append(args, limit)
 	q := `
-		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
-		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
-		       i.created_at, i.updated_at, i.deleted_at
+		SELECT ` + itemSelectColumns + `
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		WHERE ` + strings.Join(where, " AND ") + `
-		ORDER BY i.id DESC
+		ORDER BY ` + orderBy + `
 		LIMIT ?
 	`
 	return d.queryAndHydrateItems(ctx, q, args, true)
@@ -926,13 +938,13 @@ func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any,
 	items := make([]model.Item, 0)
 	for rows.Next() {
 		var it model.Item
-		var threadID, expiresAt, deletedAt sql.NullString
+		var threadID, pinnedAt, expiresAt, deletedAt sql.NullString
 		var pinned int
 		var metaJSON, createdAt, updatedAt string
 		if err := rows.Scan(
 			&it.ID, &it.Seq, &it.ChannelID, &it.ChannelSlug, &threadID,
 			&it.AuthorKind, &it.AuthorName, &it.ActorID, &it.SourceDevice,
-			&it.Body, &pinned, &expiresAt, &metaJSON, &createdAt, &updatedAt, &deletedAt,
+			&it.Body, &pinned, &pinnedAt, &it.PinnedBy, &expiresAt, &metaJSON, &createdAt, &updatedAt, &deletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -941,6 +953,7 @@ func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any,
 			it.ThreadID = &v
 		}
 		it.Pinned = pinned != 0
+		it.PinnedAt = parseNullTime(pinnedAt)
 		it.ExpiresAt = parseNullTime(expiresAt)
 		it.DeletedAt = parseNullTime(deletedAt)
 		_ = json.Unmarshal([]byte(metaJSON), &it.Metadata)
@@ -1136,9 +1149,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 				tPlace = append(tPlace, "?")
 			}
 			targets, err := d.queryAndHydrateItems(ctx, `
-				SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
-				       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
-				       i.created_at, i.updated_at, i.deleted_at
+				SELECT `+itemSelectColumns+`
 				FROM items i
 				JOIN channels c ON c.id = i.channel_id
 				WHERE i.id IN (`+strings.Join(tPlace, ",")+`) AND i.deleted_at IS NULL
@@ -1185,8 +1196,9 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	defer tx.Rollback()
 
 	var curChannelID string
-	var curThreadID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID)
+	var curThreadID, curPinnedAt sql.NullString
+	var curPinned int
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, pinned, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID, &curPinned, &curPinnedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -1210,13 +1222,15 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		args = append(args, *in.Body)
 	}
 	if in.Pinned != nil {
-		p := 0
 		if *in.Pinned {
-			p = 1
-			sets = append(sets, "expires_at = NULL")
+			sets = append(sets, "pinned = 1", "expires_at = NULL")
+			if curPinned == 0 || !curPinnedAt.Valid || curPinnedAt.String == "" {
+				sets = append(sets, "pinned_at = ?", "pinned_by = ?")
+				args = append(args, formatSortableTime(now), actorID)
+			}
+		} else {
+			sets = append(sets, "pinned = 0", "pinned_at = NULL", "pinned_by = ''")
 		}
-		sets = append(sets, "pinned = ?")
-		args = append(args, p)
 	}
 	if in.ChannelID != nil && *in.ChannelID != "" {
 		curChannelID = *in.ChannelID
@@ -1983,9 +1997,7 @@ func (d *DB) ListItemsSince(ctx context.Context, sinceSeq int64, limit int) ([]m
 	}
 
 	items, err := d.queryAndHydrateItems(ctx, `
-		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
-		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
-		       i.created_at, i.updated_at, i.deleted_at
+		SELECT `+itemSelectColumns+`
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		WHERE i.seq > ? AND i.deleted_at IS NULL

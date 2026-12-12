@@ -72,12 +72,89 @@ func Open(path string) (*DB, error) {
 		entropy: ulid.Monotonic(rand.Reader, 0),
 	}
 
+	if err := d.migrate(context.Background()); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("migrate db: %w", err)
+	}
+
 	if err := d.seedDefaults(context.Background()); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("seed defaults: %w", err)
 	}
 
 	return d, nil
+}
+
+func (d *DB) migrate(ctx context.Context) error {
+	// Check existing columns on items via PRAGMA table_info so older wzyrm.db files migrate safely without data loss.
+	rows, err := d.sql.QueryContext(ctx, `PRAGMA table_info(items)`)
+	if err != nil {
+		return fmt.Errorf("pragma table_info(items): %w", err)
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	if !cols["pinned_at"] {
+		if _, err := d.sql.ExecContext(ctx, `ALTER TABLE items ADD COLUMN pinned_at TEXT`); err != nil {
+			return fmt.Errorf("add items.pinned_at: %w", err)
+		}
+	}
+	if !cols["pinned_by"] {
+		if _, err := d.sql.ExecContext(ctx, `ALTER TABLE items ADD COLUMN pinned_by TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add items.pinned_by: %w", err)
+		}
+	}
+
+	// Backfill pinned_at for any legacy pinned items that existed before pinned_at was tracked.
+	if _, err := d.sql.ExecContext(ctx, `
+		UPDATE items
+		SET pinned_at = updated_at
+		WHERE pinned = 1 AND (pinned_at IS NULL OR pinned_at = '')
+	`); err != nil {
+		return fmt.Errorf("backfill items.pinned_at: %w", err)
+	}
+
+	// Create pinned index only after pinned_at is guaranteed to exist.
+	if _, err := d.sql.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_items_pinned
+		ON items(channel_id, pinned, pinned_at DESC, id DESC)
+		WHERE deleted_at IS NULL
+	`); err != nil {
+		return fmt.Errorf("create idx_items_pinned: %w", err)
+	}
+
+	// Ensure user_prefs exists even on DBs opened with custom setup.
+	if _, err := d.sql.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS user_prefs (
+			key TEXT PRIMARY KEY,
+			value_json TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)
+	`); err != nil {
+		return fmt.Errorf("ensure user_prefs: %w", err)
+	}
+
+	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')`)
+	return nil
 }
 
 func (d *DB) Close() error {
@@ -304,6 +381,13 @@ func ParseInlineTags(body string) []string {
 		}
 	}
 	return tags
+}
+
+// sortableTimeLayout is fixed-width UTC RFC3339Nano so SQLite string ordering matches chronological order exactly.
+const sortableTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func formatSortableTime(t time.Time) string {
+	return t.UTC().Format(sortableTimeLayout)
 }
 
 func parseTime(s string) time.Time {

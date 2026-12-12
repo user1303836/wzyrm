@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -41,14 +42,8 @@ type Processor struct {
 }
 
 func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, bus *events.Bus) *Processor {
-	ffmpeg := cfg.Media.FFmpegPath
-	if ffmpeg == "" {
-		ffmpeg, _ = exec.LookPath("ffmpeg")
-	}
-	ffprobe := cfg.Media.FFprobePath
-	if ffprobe == "" {
-		ffprobe, _ = exec.LookPath("ffprobe")
-	}
+	ffmpeg := FindBinary(cfg.Media.FFmpegPath, "ffmpeg")
+	ffprobe := FindBinary(cfg.Media.FFprobePath, "ffprobe")
 	return &Processor{
 		db:          database,
 		store:       store,
@@ -58,6 +53,28 @@ func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, b
 		enabled:     cfg.Media.EnableProcessing,
 		queue:       make(chan string, 256),
 	}
+}
+
+// FindBinary resolves an external media binary from explicit config, PATH, or common Homebrew/system locations.
+func FindBinary(configured, name string) string {
+	if configured != "" {
+		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
+			return configured
+		}
+		return configured
+	}
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"} {
+			candidate := filepath.Join(dir, name)
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return ""
 }
 
 func (p *Processor) HasFFmpeg() bool {

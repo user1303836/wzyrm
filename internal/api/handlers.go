@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -21,6 +23,92 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"version": Version,
 	})
+}
+
+func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.SystemStatus {
+	ts := s.probeTailscale(ctx, refresh)
+
+	totalBlobs, totalBytes, _ := s.store.Local.Stats()
+	backend := s.store.Store.BackendName()
+	if backend == "s3" {
+		if dbBlobs, dbBytes, err := s.db.BlobCountsFromDB(ctx); err == nil {
+			if dbBlobs > totalBlobs {
+				totalBlobs = dbBlobs
+			}
+			if dbBytes > totalBytes {
+				totalBytes = dbBytes
+			}
+		}
+	}
+
+	itemCount, channelCount, pinnedCount, _ := s.db.HubCounts(ctx)
+	uptime := int64(time.Since(s.startedAt).Seconds())
+	if uptime < 0 {
+		uptime = 0
+	}
+
+	return model.SystemStatus{
+		Tailscale: ts,
+		Storage: model.StorageStatus{
+			Backend:     backend,
+			BlobDir:     s.cfg.Storage.BlobDir,
+			TotalBlobs:  totalBlobs,
+			TotalBytes:  totalBytes,
+			ViewsMirror: s.store.EnableViewsMirror,
+			CoWEnabled:  s.store.EnableCoWClone,
+		},
+		Hub: model.HubStatus{
+			Version:            Version,
+			Listen:             s.cfg.Server.Listen,
+			DataDir:            s.cfg.DataDir,
+			UptimeSec:          uptime,
+			FFmpegEnabled:      s.media.HasFFmpeg(),
+			YtdlpEnabled:       s.hasYtdlp(),
+			AutoDownloadXMedia: s.autoDownloadXMediaEnabled(ctx),
+			ItemCount:          itemCount,
+			ChannelCount:       channelCount,
+			PinnedCount:        pinnedCount,
+		},
+	}
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	writeJSON(w, http.StatusOK, s.buildSystemStatus(r.Context(), refresh))
+}
+
+func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	prefs, err := s.db.GetUserPrefs(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, prefs)
+}
+
+func (s *Server) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	var updates map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil || updates == nil {
+		writeError(w, http.StatusBadRequest, "expected JSON object")
+		return
+	}
+	merged, ev, err := s.db.UpdateUserPrefs(r.Context(), updates, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, merged)
 }
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -49,19 +137,29 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	prefs, err := s.db.GetUserPrefs(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	status := s.buildSystemStatus(ctx, false)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"latest_seq":     latestSeq,
 		"categories":     categories,
 		"channels":       channels,
 		"tags":           tags,
+		"prefs":          prefs,
+		"status":         status,
 		"plugin_actions": s.plugins.ListActions(),
 		"server_info": model.ServerInfo{
-			Version:        Version,
-			StorageBackend: s.store.Store.BackendName(),
-			TailscaleMode:  s.cfg.Tailscale.Mode,
-			FFmpegEnabled:  s.media.HasFFmpeg(),
-			ActorID:        auth.ActorID,
+			Version:            Version,
+			StorageBackend:     s.store.Store.BackendName(),
+			TailscaleMode:      s.cfg.Tailscale.Mode,
+			FFmpegEnabled:      s.media.HasFFmpeg(),
+			YtdlpEnabled:       status.Hub.YtdlpEnabled,
+			AutoDownloadXMedia: status.Hub.AutoDownloadXMedia,
+			ActorID:            auth.ActorID,
 		},
 	})
 }
@@ -361,12 +459,16 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 	if tid := r.URL.Query().Get("thread_id"); tid != "" {
 		threadID = &tid
 	}
+	lens := strings.ToLower(r.URL.Query().Get("lens"))
 	topLevel := threadID == nil && r.URL.Query().Get("include_threads") != "true"
+	if lens == "pinned" && threadID == nil && r.URL.Query().Get("include_threads") != "false" {
+		topLevel = false
+	}
 	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
 		ChannelID: ch.ID,
 		ThreadID:  threadID,
 		TopLevel:  topLevel,
-		Lens:      strings.ToLower(r.URL.Query().Get("lens")),
+		Lens:      lens,
 		BeforeID:  r.URL.Query().Get("before"),
 		Limit:     limit,
 	})
@@ -589,6 +691,9 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
+	}
+	if s.xdl != nil && len(xdl.ExtractTweetURLs(item.Body)) > 0 {
+		s.xdl.Enqueue(item.ID)
 	}
 
 	s.bus.Publish(ev)
@@ -970,6 +1075,9 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(item.Links) > 0 {
 				s.unfurl.Trigger()
+			}
+			if s.xdl != nil && len(xdl.ExtractTweetURLs(item.Body)) > 0 {
+				s.xdl.Enqueue(item.ID)
 			}
 			s.bus.Publish(ev)
 		}

@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS items (
     source_device TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL DEFAULT '',
     pinned INTEGER NOT NULL DEFAULT 0,
+    pinned_at TEXT,
+    pinned_by TEXT NOT NULL DEFAULT '',
     expires_at TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
@@ -156,6 +158,12 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     sha256 TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_prefs (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (

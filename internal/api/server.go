@@ -7,15 +7,20 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/media"
+	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/plugins"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/tailscale"
 	"github.com/user1303836/wzyrm/internal/unfurl"
 	"github.com/user1303836/wzyrm/internal/webui"
+	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 const Version = "0.1.0"
@@ -34,16 +39,26 @@ type AuthInfo struct {
 // IdentityResolver optionally resolves Tailscale WhoIs identity (e.g. from tsnet).
 type IdentityResolver func(r *http.Request) (actorID string, ok bool)
 
+// TailscaleStatusProbe returns live Tailscale connectivity and Serve status.
+type TailscaleStatusProbe func(ctx context.Context) model.TailscaleStatus
+
 type Server struct {
-	cfg      *config.Config
-	db       *db.DB
-	store    *storage.Manager
-	bus      *events.Bus
-	media    *media.Processor
-	unfurl   *unfurl.Worker
-	plugins  *plugins.Manager
-	resolver IdentityResolver
-	mux      *http.ServeMux
+	cfg        *config.Config
+	db         *db.DB
+	store      *storage.Manager
+	bus        *events.Bus
+	media      *media.Processor
+	unfurl     *unfurl.Worker
+	xdl        *xdl.Worker
+	plugins    *plugins.Manager
+	resolver   IdentityResolver
+	mux        *http.ServeMux
+	startedAt  time.Time
+	tsMu       sync.Mutex
+	tsProbe    TailscaleStatusProbe
+	tsCacheTTL time.Duration
+	tsCachedAt time.Time
+	tsCached   model.TailscaleStatus
 }
 
 func NewServer(
@@ -57,18 +72,80 @@ func NewServer(
 	resolver IdentityResolver,
 ) *Server {
 	s := &Server{
-		cfg:      cfg,
-		db:       database,
-		store:    store,
-		bus:      bus,
-		media:    mediaProc,
-		unfurl:   unfurlWorker,
-		plugins:  pluginMgr,
-		resolver: resolver,
-		mux:      http.NewServeMux(),
+		cfg:        cfg,
+		db:         database,
+		store:      store,
+		bus:        bus,
+		media:      mediaProc,
+		unfurl:     unfurlWorker,
+		plugins:    pluginMgr,
+		resolver:   resolver,
+		mux:        http.NewServeMux(),
+		startedAt:  time.Now(),
+		tsCacheTTL: 3 * time.Second,
 	}
 	s.registerRoutes()
 	return s
+}
+
+// SetTailscaleProbe sets a custom status probe (e.g. from tsnet transport or tests).
+func (s *Server) SetTailscaleProbe(fn TailscaleStatusProbe) {
+	s.tsMu.Lock()
+	defer s.tsMu.Unlock()
+	s.tsProbe = fn
+	s.tsCachedAt = time.Time{}
+}
+
+// SetTailscaleCacheTTL overrides the short Tailscale status probe cache TTL.
+func (s *Server) SetTailscaleCacheTTL(ttl time.Duration) {
+	s.tsMu.Lock()
+	defer s.tsMu.Unlock()
+	s.tsCacheTTL = ttl
+	s.tsCachedAt = time.Time{}
+}
+
+// SetXDownloader attaches the async X/Twitter media download worker.
+func (s *Server) SetXDownloader(w *xdl.Worker) {
+	s.xdl = w
+}
+
+func (s *Server) hasYtdlp() bool {
+	if s.xdl != nil {
+		return s.xdl.HasYtdlp()
+	}
+	return media.FindBinary(s.cfg.Media.YtdlpPath, "yt-dlp") != ""
+}
+
+func (s *Server) autoDownloadXMediaEnabled(ctx context.Context) bool {
+	if s.xdl != nil {
+		return s.xdl.IsEnabled(ctx)
+	}
+	return xdl.EffectiveAutoDownload(ctx, s.db, s.cfg.Media.AutoDownloadXMedia)
+}
+
+func (s *Server) probeTailscale(ctx context.Context, refresh bool) model.TailscaleStatus {
+	s.tsMu.Lock()
+	probe := s.tsProbe
+	ttl := s.tsCacheTTL
+	if !refresh && ttl > 0 && !s.tsCachedAt.IsZero() && time.Since(s.tsCachedAt) < ttl {
+		cached := s.tsCached
+		s.tsMu.Unlock()
+		return cached
+	}
+	s.tsMu.Unlock()
+
+	var st model.TailscaleStatus
+	if probe != nil {
+		st = probe(ctx)
+	} else {
+		st = tailscale.ProbeCLI(ctx, s.cfg.Tailscale.Mode, s.cfg.Server.Listen)
+	}
+
+	s.tsMu.Lock()
+	s.tsCached = st
+	s.tsCachedAt = time.Now()
+	s.tsMu.Unlock()
+	return st
 }
 
 func (s *Server) Handler() http.Handler {
@@ -76,8 +153,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// Health & Bootstrap
+	// Health, Status, Prefs & Bootstrap
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/status", s.handleStatus)
+	s.mux.HandleFunc("GET /api/v1/prefs", s.handleGetPrefs)
+	s.mux.HandleFunc("PUT /api/v1/prefs", s.handleUpdatePrefs)
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/v1/sync", s.handleSync)
 
@@ -243,6 +323,17 @@ func requireScope(w http.ResponseWriter, r *http.Request, scope string) (AuthInf
 		return a, false
 	}
 	return a, true
+}
+
+func requireAnyScope(w http.ResponseWriter, r *http.Request, scopes ...string) (AuthInfo, bool) {
+	a := authFromCtx(r.Context())
+	for _, sc := range scopes {
+		if db.TokenHasScope(a.Scopes, sc) {
+			return a, true
+		}
+	}
+	writeError(w, http.StatusForbidden, "missing required scope: "+strings.Join(scopes, " or "))
+	return a, false
 }
 
 func isLoopbackAddr(remoteAddr string) bool {

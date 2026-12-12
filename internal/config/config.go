@@ -53,10 +53,12 @@ type S3Config struct {
 }
 
 type MediaConfig struct {
-	FFmpegPath       string `toml:"ffmpeg_path"`
-	FFprobePath      string `toml:"ffprobe_path"`
-	EnableProcessing bool   `toml:"enable_processing"`
-	EnableUnfurl     bool   `toml:"enable_unfurl"`
+	FFmpegPath         string `toml:"ffmpeg_path"`
+	FFprobePath        string `toml:"ffprobe_path"`
+	YtdlpPath          string `toml:"ytdlp_path"`
+	EnableProcessing   bool   `toml:"enable_processing"`
+	EnableUnfurl       bool   `toml:"enable_unfurl"`
+	AutoDownloadXMedia bool   `toml:"auto_download_x_media"`
 }
 
 type TTLConfig struct {
@@ -87,8 +89,9 @@ func Default() *Config {
 			},
 		},
 		Media: MediaConfig{
-			EnableProcessing: true,
-			EnableUnfurl:     true,
+			EnableProcessing:   true,
+			EnableUnfurl:       true,
+			AutoDownloadXMedia: true,
 		},
 		TTL: TTLConfig{
 			SweepIntervalSeconds: 300,
@@ -162,6 +165,17 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("WZYRM_S3_SECRET_ACCESS_KEY"); v != "" {
 		cfg.Storage.S3.SecretAccessKey = v
 	}
+	if v := os.Getenv("WZYRM_YTDLP_PATH"); v != "" {
+		cfg.Media.YtdlpPath = v
+	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_AUTO_DOWNLOAD_X_MEDIA"))); v != "" {
+		switch v {
+		case "1", "true", "yes", "on":
+			cfg.Media.AutoDownloadXMedia = true
+		case "0", "false", "no", "off":
+			cfg.Media.AutoDownloadXMedia = false
+		}
+	}
 }
 
 func (c *Config) Normalize() {
@@ -190,11 +204,36 @@ func (c *Config) Normalize() {
 	}
 }
 
+// SetDataDir overrides DataDir and re-derives BlobDir and Tailscale.StateDir whenever they
+// were using the previous DataDir's default subdirectories, while preserving custom overrides.
+func (c *Config) SetDataDir(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	prevDir := expandHome(c.DataDir)
+	prevDefaultBlob := filepath.Join(prevDir, "blobs")
+	prevDefaultState := filepath.Join(prevDir, "tsnet")
+
+	c.DataDir = expandHome(dir)
+	if c.Storage.BlobDir == "" || filepath.Clean(c.Storage.BlobDir) == filepath.Clean(prevDefaultBlob) {
+		c.Storage.BlobDir = ""
+	}
+	if c.Tailscale.StateDir == "" || filepath.Clean(c.Tailscale.StateDir) == filepath.Clean(prevDefaultState) {
+		c.Tailscale.StateDir = ""
+	}
+	c.Normalize()
+}
+
 func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "wzyrm.db") }
 func (c *Config) DerivedDir() string  { return filepath.Join(c.DataDir, "derived") }
 func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views") }
 func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
 func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
+
+// ExpandHome expands a leading "~" or "~/" into the current user's home directory.
+func ExpandHome(p string) string {
+	return expandHome(p)
+}
 
 func expandHome(p string) string {
 	if p == "" {

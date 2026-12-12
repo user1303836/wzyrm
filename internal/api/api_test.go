@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
@@ -200,5 +202,199 @@ func TestAPIChunkedUploadRangeStreamingSearchAndScopes(t *testing.T) {
 	})
 	if shareRec.Code != http.StatusSeeOther {
 		t.Fatalf("expected 303 redirect from /share-target, got %d", shareRec.Code)
+	}
+}
+
+func TestAPIPinMetadataPrefsAndStatus(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{
+			Mode:        "serve",
+			Installed:   true,
+			Connected:   true,
+			DNSName:     "mac-mini.tail6fb64f.ts.net",
+			TailnetName: "user@example.com",
+			ServeActive: true,
+			ServeURL:    "https://mac-mini.tail6fb64f.ts.net",
+		}
+	})
+	h := srv.Handler()
+
+	// 1. Initial GET /api/v1/prefs returns empty JSON object {}
+	prefsRec := doReq(h, http.MethodGet, "/api/v1/prefs", nil, nil)
+	if prefsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/prefs %d: %s", prefsRec.Code, prefsRec.Body.String())
+	}
+	var prefs map[string]any
+	if err := json.Unmarshal(prefsRec.Body.Bytes(), &prefs); err != nil || prefs == nil || len(prefs) != 0 {
+		t.Fatalf("expected empty JSON object, got %q (err=%v)", prefsRec.Body.String(), err)
+	}
+
+	// Subscribe to bus to confirm prefs.updated event fires on PUT /api/v1/prefs
+	sub := srv.bus.Subscribe(nil, 16)
+	defer srv.bus.Unsubscribe(sub)
+
+	// 2. PUT /api/v1/prefs sets theme, hotkeys, onboarding_complete, and auto_download_x_media
+	putRec := doReq(h, http.MethodPut, "/api/v1/prefs",
+		bytes.NewBufferString(`{"theme":"light","onboarding_complete":true,"hotkeys":{"quick_find":"Mod+K"},"auto_download_x_media":false}`),
+		map[string]string{"Content-Type": "application/json"})
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/prefs %d: %s", putRec.Code, putRec.Body.String())
+	}
+	var merged map[string]any
+	_ = json.Unmarshal(putRec.Body.Bytes(), &merged)
+	if merged["theme"] != "light" || merged["onboarding_complete"] != true || merged["auto_download_x_media"] != false {
+		t.Fatalf("unexpected merged prefs: %#v", merged)
+	}
+
+	select {
+	case ev := <-sub.C:
+		if ev.Type != "prefs.updated" {
+			t.Fatalf("expected prefs.updated event, got %+v", ev)
+		}
+	default:
+		t.Fatalf("expected prefs.updated event published on bus")
+	}
+
+	// Partial PUT merges without clobbering hotkeys
+	putRec2 := doReq(h, http.MethodPut, "/api/v1/prefs",
+		bytes.NewBufferString(`{"theme":"dark"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if putRec2.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/prefs 2 %d: %s", putRec2.Code, putRec2.Body.String())
+	}
+	var merged2 map[string]any
+	_ = json.Unmarshal(putRec2.Body.Bytes(), &merged2)
+	if merged2["theme"] != "dark" || merged2["hotkeys"] == nil {
+		t.Fatalf("expected merged prefs preserving hotkeys, got %#v", merged2)
+	}
+
+	// Read-only token cannot PUT /api/v1/prefs
+	roTokRec := doReq(h, http.MethodPost, "/api/v1/tokens",
+		bytes.NewBufferString(`{"name":"reader","scopes":["channels:read"]}`),
+		map[string]string{"Content-Type": "application/json"})
+	var roTok struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(roTokRec.Body.Bytes(), &roTok)
+	deniedPrefs := doReq(h, http.MethodPut, "/api/v1/prefs",
+		bytes.NewBufferString(`{"theme":"light"}`),
+		map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + roTok.Token})
+	if deniedPrefs.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only token on PUT /api/v1/prefs, got %d", deniedPrefs.Code)
+	}
+
+	// 3. Pin metadata persistence + channel pinned_count + lens=pinned ordering
+	p1 := doReq(h, http.MethodPost, "/api/v1/channels/general/items",
+		bytes.NewBufferString(`{"body":"older item"}`),
+		map[string]string{"Content-Type": "application/json"})
+	var it1 model.Item
+	_ = json.Unmarshal(p1.Body.Bytes(), &it1)
+
+	p2 := doReq(h, http.MethodPost, "/api/v1/channels/general/items",
+		bytes.NewBufferString(`{"body":"newer item"}`),
+		map[string]string{"Content-Type": "application/json"})
+	var it2 model.Item
+	_ = json.Unmarshal(p2.Body.Bytes(), &it2)
+
+	// Pin it2 first, then it1 second (so it1 has newer pinned_at)
+	pin2Rec := doReq(h, http.MethodPatch, "/api/v1/items/"+it2.ID,
+		bytes.NewBufferString(`{"pinned":true}`),
+		map[string]string{"Content-Type": "application/json", "Tailscale-User-Login": "alice@ts.net"})
+	if pin2Rec.Code != http.StatusOK {
+		t.Fatalf("pin it2 %d: %s", pin2Rec.Code, pin2Rec.Body.String())
+	}
+	var it2Pinned model.Item
+	_ = json.Unmarshal(pin2Rec.Body.Bytes(), &it2Pinned)
+	if !it2Pinned.Pinned || it2Pinned.PinnedAt == nil || it2Pinned.PinnedBy != "alice@ts.net" {
+		t.Fatalf("expected pinned_at & pinned_by='alice@ts.net', got %+v", it2Pinned)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	pin1Rec := doReq(h, http.MethodPatch, "/api/v1/items/"+it1.ID,
+		bytes.NewBufferString(`{"pinned":true}`),
+		map[string]string{"Content-Type": "application/json", "Tailscale-User-Login": "bob@ts.net"})
+	if pin1Rec.Code != http.StatusOK {
+		t.Fatalf("pin it1 %d: %s", pin1Rec.Code, pin1Rec.Body.String())
+	}
+
+	// Channel pinned_count == 2
+	chRec := doReq(h, http.MethodGet, "/api/v1/channels/general", nil, nil)
+	var ch model.Channel
+	_ = json.Unmarshal(chRec.Body.Bytes(), &ch)
+	if ch.PinnedCount != 2 {
+		t.Fatalf("expected general pinned_count=2, got %d", ch.PinnedCount)
+	}
+
+	// lens=pinned returns [it1, it2] (newest pinned_at first)
+	pinnedListRec := doReq(h, http.MethodGet, "/api/v1/channels/general/items?lens=pinned", nil, nil)
+	var pinnedItems []model.Item
+	_ = json.Unmarshal(pinnedListRec.Body.Bytes(), &pinnedItems)
+	if len(pinnedItems) != 2 || pinnedItems[0].ID != it1.ID || pinnedItems[1].ID != it2.ID {
+		t.Fatalf("expected pinned order [it1, it2], got %+v", pinnedItems)
+	}
+
+	// Unpin it1 -> pinned_at cleared, pinned_count == 1
+	unpin1 := doReq(h, http.MethodPatch, "/api/v1/items/"+it1.ID,
+		bytes.NewBufferString(`{"pinned":false}`),
+		map[string]string{"Content-Type": "application/json"})
+	var it1Unpinned model.Item
+	_ = json.Unmarshal(unpin1.Body.Bytes(), &it1Unpinned)
+	if it1Unpinned.Pinned || it1Unpinned.PinnedAt != nil || it1Unpinned.PinnedBy != "" {
+		t.Fatalf("expected cleared pin metadata, got %+v", it1Unpinned)
+	}
+
+	// Upload a small file so storage stats report total_blobs == 1
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("files", "note.txt")
+	_, _ = fw.Write([]byte("hello blob stats"))
+	mw.Close()
+	upRec := doReq(h, http.MethodPost, "/api/v1/channels/general/items", &mp, map[string]string{
+		"Content-Type": mw.FormDataContentType(),
+	})
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("multipart post %d: %s", upRec.Code, upRec.Body.String())
+	}
+
+	// 4. Verify GET /api/v1/status shape & live counts
+	stRec := doReq(h, http.MethodGet, "/api/v1/status", nil, nil)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/status %d: %s", stRec.Code, stRec.Body.String())
+	}
+	var st model.SystemStatus
+	if err := json.Unmarshal(stRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.Tailscale.Connected || !st.Tailscale.ServeActive || st.Tailscale.ServeURL != "https://mac-mini.tail6fb64f.ts.net" {
+		t.Fatalf("unexpected tailscale status: %+v", st.Tailscale)
+	}
+	if st.Storage.Backend != "local" || st.Storage.TotalBlobs != 1 || st.Storage.TotalBytes != int64(len("hello blob stats")) {
+		t.Fatalf("unexpected storage status: %+v", st.Storage)
+	}
+	if st.Hub.Version != Version || st.Hub.ItemCount != 3 || st.Hub.PinnedCount != 1 || st.Hub.ChannelCount < 5 {
+		t.Fatalf("unexpected hub status: %+v", st.Hub)
+	}
+	if st.Hub.AutoDownloadXMedia != false {
+		t.Fatalf("expected hub.auto_download_x_media=false from user_prefs override, got true")
+	}
+
+	// 5. Verify GET /api/v1/bootstrap includes prefs, status, and server_info fields
+	bootRec := doReq(h, http.MethodGet, "/api/v1/bootstrap", nil, nil)
+	if bootRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/bootstrap %d: %s", bootRec.Code, bootRec.Body.String())
+	}
+	var boot model.WorkspaceBootstrap
+	if err := json.Unmarshal(bootRec.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if boot.Prefs["theme"] != "dark" {
+		t.Fatalf("expected bootstrap.prefs.theme='dark', got %#v", boot.Prefs)
+	}
+	if boot.Status == nil || boot.Status.Hub.PinnedCount != 1 || !boot.Status.Tailscale.ServeActive {
+		t.Fatalf("unexpected bootstrap.status: %+v", boot.Status)
+	}
+	if boot.ServerInfo.AutoDownloadXMedia != false {
+		t.Fatalf("expected bootstrap.server_info.auto_download_x_media=false")
 	}
 }

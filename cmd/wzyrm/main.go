@@ -63,6 +63,10 @@ dispatch:
 
 	var err error
 	switch cmd {
+	case "setup":
+		err = cmdSetup(ctx, client, rest, jsonOut)
+	case "doctor":
+		err = cmdDoctor(ctx, client, rest, jsonOut)
 	case "ls":
 		err = cmdLS(ctx, client, rest, jsonOut)
 	case "post":
@@ -108,6 +112,8 @@ Usage:
   wzyrm [--json] [--url URL] [--token TOKEN] <command> [args]
 
 Commands:
+  setup [--enable-serve]              Guided setup (creates config, checks Tailscale, prints device URLs)
+  doctor                              Check data dir, storage permissions, hub reachability, ffmpeg & Tailscale
   ls [channel]                        List channels, or recent items in a channel
   post <#channel> [body] [flags]      Post text, links, uploaded/CoW/linked files, or refs
   search <query>                      Search across all channels (supports type:, in:, tag:, domain:, from:)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,6 +224,45 @@ func (l *LocalStore) Delete(ctx context.Context, hash string) error {
 		return nil
 	}
 	return err
+}
+
+// Stats walks the local blob directory and counts content-addressed blobs and total bytes on disk.
+func (l *LocalStore) Stats() (totalBlobs int64, totalBytes int64, err error) {
+	if l == nil || l.Root == "" {
+		return 0, 0, nil
+	}
+	err = filepath.WalkDir(l.Root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if len(name) != 64 || !isHexString(name) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		totalBlobs++
+		totalBytes += info.Size()
+		return nil
+	})
+	return totalBlobs, totalBytes, err
+}
+
+func isHexString(s string) bool {
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func copyFileAtomic(src, dst string) error {

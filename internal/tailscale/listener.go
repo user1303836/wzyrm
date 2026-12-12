@@ -11,15 +11,16 @@ import (
 
 	"tailscale.com/tsnet"
 
-	"github.com/user1303836/wzyrm/internal/api"
 	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/model"
 )
 
 type Transport struct {
-	Listener   net.Listener
-	Resolver   api.IdentityResolver
-	PublicHint string
-	CloseFn    func() error
+	Listener    net.Listener
+	Resolver    func(r *http.Request) (actorID string, ok bool)
+	StatusProbe func(ctx context.Context) model.TailscaleStatus
+	PublicHint  string
+	CloseFn     func() error
 }
 
 // Listen creates the network listener according to cfg.Tailscale.Mode ("serve", "tsnet", or "none").
@@ -35,7 +36,10 @@ func Listen(ctx context.Context, cfg *config.Config) (*Transport, error) {
 		}
 		hint := fmt.Sprintf("http://%s (pair with: tailscale serve --bg http://%s)", cfg.Server.Listen, cfg.Server.Listen)
 		return &Transport{
-			Listener:   ln,
+			Listener: ln,
+			StatusProbe: func(pctx context.Context) model.TailscaleStatus {
+				return ProbeCLI(pctx, "serve", cfg.Server.Listen)
+			},
 			PublicHint: hint,
 			CloseFn:    ln.Close,
 		}, nil
@@ -45,7 +49,10 @@ func Listen(ctx context.Context, cfg *config.Config) (*Transport, error) {
 			return nil, fmt.Errorf("listen %s: %w", cfg.Server.Listen, err)
 		}
 		return &Transport{
-			Listener:   ln,
+			Listener: ln,
+			StatusProbe: func(pctx context.Context) model.TailscaleStatus {
+				return ProbeCLI(pctx, "none", cfg.Server.Listen)
+			},
 			PublicHint: fmt.Sprintf("http://%s (plain LAN / reverse proxy mode)", cfg.Server.Listen),
 			CloseFn:    ln.Close,
 		}, nil
@@ -106,10 +113,46 @@ func listenTSNet(ctx context.Context, cfg *config.Config) (*Transport, error) {
 	}
 	hint += ")"
 
+	statusProbe := func(pctx context.Context) model.TailscaleStatus {
+		st := model.TailscaleStatus{
+			Mode:      "tsnet",
+			Installed: true,
+		}
+		tctx, cancel := context.WithTimeout(pctx, cliProbeTimeout)
+		defer cancel()
+		tsSt, err := lc.Status(tctx)
+		if err != nil || tsSt == nil {
+			return st
+		}
+		st.Connected = strings.EqualFold(tsSt.BackendState, "Running")
+		if tsSt.Self != nil {
+			st.DNSName = strings.TrimSuffix(strings.TrimSpace(tsSt.Self.DNSName), ".")
+		}
+		if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.Name) != "" {
+			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.Name)
+		} else if tsSt.CurrentTailnet != nil && strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix) != "" {
+			st.TailnetName = strings.TrimSpace(tsSt.CurrentTailnet.MagicDNSSuffix)
+		} else {
+			st.TailnetName = strings.TrimSpace(tsSt.MagicDNSSuffix)
+		}
+		if st.Connected {
+			st.ServeActive = true
+			host := st.DNSName
+			if host == "" {
+				host = cfg.Tailscale.Hostname
+			}
+			if host != "" {
+				st.ServeURL = fmt.Sprintf("%s://%s", scheme, host)
+			}
+		}
+		return st
+	}
+
 	return &Transport{
-		Listener:   ln,
-		Resolver:   resolver,
-		PublicHint: hint,
+		Listener:    ln,
+		Resolver:    resolver,
+		StatusProbe: statusProbe,
+		PublicHint:  hint,
 		CloseFn: func() error {
 			_ = ln.Close()
 			return s.Close()

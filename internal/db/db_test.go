@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -168,5 +170,302 @@ func TestDBLifecycleAndSearch(t *testing.T) {
 	}
 	if !TokenHasScope(authed.Scopes, "items:write:hermes") || TokenHasScope(authed.Scopes, "items:write:other") {
 		t.Fatalf("unexpected scope matching for %+v", authed.Scopes)
+	}
+}
+
+func TestPinMetadataOrderingAndChannelCounts(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatalf("GetChannel(general): %v", err)
+	}
+	if ch.PinnedCount != 0 {
+		t.Fatalf("expected initial pinned_count=0, got %d", ch.PinnedCount)
+	}
+
+	// Create item pinned on creation
+	initialPinned, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		ActorID:   "alice@ts",
+		Body:      "first pinned on creation",
+		Pinned:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem pinned: %v", err)
+	}
+	if !initialPinned.Pinned || initialPinned.PinnedAt == nil || initialPinned.PinnedBy != "alice@ts" {
+		t.Fatalf("expected pinned_at & pinned_by='alice@ts', got pinned=%v at=%v by=%q",
+			initialPinned.Pinned, initialPinned.PinnedAt, initialPinned.PinnedBy)
+	}
+
+	// Create two unpinned items A then B
+	itemA, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		ActorID:   "bob@ts",
+		Body:      "item A",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem A: %v", err)
+	}
+	if itemA.Pinned || itemA.PinnedAt != nil || itemA.PinnedBy != "" {
+		t.Fatalf("expected unpinned item A without pin metadata, got %+v", itemA)
+	}
+
+	itemB, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		ActorID:   "bob@ts",
+		Body:      "item B",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem B: %v", err)
+	}
+
+	// Pin B first, then wait briefly and pin A so A has newer pinned_at despite smaller ULID
+	time.Sleep(5 * time.Millisecond)
+	pinTrue := true
+	pinnedB, _, err := d.UpdateItem(ctx, itemB.ID, UpdateItemInput{Pinned: &pinTrue}, "bob@ts")
+	if err != nil {
+		t.Fatalf("pin B: %v", err)
+	}
+	if !pinnedB.Pinned || pinnedB.PinnedAt == nil || pinnedB.PinnedBy != "bob@ts" {
+		t.Fatalf("expected pin metadata on B, got %+v", pinnedB)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	pinnedA, _, err := d.UpdateItem(ctx, itemA.ID, UpdateItemInput{Pinned: &pinTrue}, "carol@ts")
+	if err != nil {
+		t.Fatalf("pin A: %v", err)
+	}
+	if !pinnedA.Pinned || pinnedA.PinnedAt == nil || pinnedA.PinnedBy != "carol@ts" {
+		t.Fatalf("expected pin metadata on A, got %+v", pinnedA)
+	}
+
+	// Verify lens=pinned orders by pinned_at DESC, id DESC: A, B, initialPinned
+	pinnedList, err := d.ListItems(ctx, ListItemsFilter{
+		ChannelID: ch.ID,
+		Lens:      "pinned",
+	})
+	if err != nil {
+		t.Fatalf("ListItems pinned: %v", err)
+	}
+	if len(pinnedList) != 3 {
+		t.Fatalf("expected 3 pinned items, got %d", len(pinnedList))
+	}
+	if pinnedList[0].ID != itemA.ID || pinnedList[1].ID != itemB.ID || pinnedList[2].ID != initialPinned.ID {
+		t.Fatalf("expected pinned order [A, B, initial], got [%s, %s, %s]",
+			pinnedList[0].ID, pinnedList[1].ID, pinnedList[2].ID)
+	}
+
+	// Editing an already-pinned item with Pinned: true preserves original pinned_at & pinned_by
+	editedBody := "item A updated"
+	stillPinnedA, _, err := d.UpdateItem(ctx, itemA.ID, UpdateItemInput{Body: &editedBody, Pinned: &pinTrue}, "other@ts")
+	if err != nil {
+		t.Fatalf("edit pinned A: %v", err)
+	}
+	if stillPinnedA.PinnedBy != "carol@ts" || !stillPinnedA.PinnedAt.Equal(*pinnedA.PinnedAt) {
+		t.Fatalf("expected original pin metadata preserved, got by=%q at=%v (want by=carol@ts at=%v)",
+			stillPinnedA.PinnedBy, stillPinnedA.PinnedAt, pinnedA.PinnedAt)
+	}
+
+	// Verify channel pinned_count in both GetChannel and ListChannels
+	gotCh, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatalf("GetChannel: %v", err)
+	}
+	if gotCh.PinnedCount != 3 {
+		t.Fatalf("GetChannel pinned_count=%d, want 3", gotCh.PinnedCount)
+	}
+	allChs, err := d.ListChannels(ctx)
+	if err != nil {
+		t.Fatalf("ListChannels: %v", err)
+	}
+	foundGeneral := false
+	for _, c := range allChs {
+		if c.ID == ch.ID {
+			foundGeneral = true
+			if c.PinnedCount != 3 {
+				t.Fatalf("ListChannels general pinned_count=%d, want 3", c.PinnedCount)
+			}
+		}
+	}
+	if !foundGeneral {
+		t.Fatalf("general channel missing from ListChannels")
+	}
+
+	// Unpin A -> clears pinned_at & pinned_by and decrements pinned_count
+	pinFalse := false
+	unpinnedA, _, err := d.UpdateItem(ctx, itemA.ID, UpdateItemInput{Pinned: &pinFalse}, "carol@ts")
+	if err != nil {
+		t.Fatalf("unpin A: %v", err)
+	}
+	if unpinnedA.Pinned || unpinnedA.PinnedAt != nil || unpinnedA.PinnedBy != "" {
+		t.Fatalf("expected cleared pin metadata after unpin, got pinned=%v at=%v by=%q",
+			unpinnedA.Pinned, unpinnedA.PinnedAt, unpinnedA.PinnedBy)
+	}
+	gotCh, _ = d.GetChannel(ctx, "general")
+	if gotCh.PinnedCount != 2 {
+		t.Fatalf("expected pinned_count=2 after unpin, got %d", gotCh.PinnedCount)
+	}
+
+	// Soft-deleting pinned item B decrements pinned_count
+	if _, err := d.SoftDeleteItem(ctx, itemB.ID, "bob@ts"); err != nil {
+		t.Fatalf("SoftDeleteItem B: %v", err)
+	}
+	gotCh, _ = d.GetChannel(ctx, "general")
+	if gotCh.PinnedCount != 1 {
+		t.Fatalf("expected pinned_count=1 after deleting B, got %d", gotCh.PinnedCount)
+	}
+
+	itemsCnt, chCnt, pinCnt, err := d.HubCounts(ctx)
+	if err != nil {
+		t.Fatalf("HubCounts: %v", err)
+	}
+	if itemsCnt != 2 || pinCnt != 1 || chCnt < 5 {
+		t.Fatalf("unexpected HubCounts items=%d channels=%d pinned=%d", itemsCnt, chCnt, pinCnt)
+	}
+}
+
+func TestLegacyDBMigrationPreservesData(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy_v1.db")
+
+	// Manually create a v1 database WITHOUT pinned_at, pinned_by, or user_prefs
+	rawConn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	_, err = rawConn.Exec(`
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		INSERT INTO meta (key, value) VALUES ('seq', '5'), ('schema_version', '1');
+		CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, collapsed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+		CREATE TABLE channels (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', category_id TEXT, position INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'stream', default_view TEXT NOT NULL DEFAULT 'stream', default_ttl_sec INTEGER, settings_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL);
+		CREATE TABLE threads (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, parent_item_id TEXT, title TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL);
+		CREATE TABLE items (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, channel_id TEXT NOT NULL, thread_id TEXT, author_kind TEXT NOT NULL DEFAULT 'user', author_name TEXT NOT NULL DEFAULT 'me', actor_id TEXT NOT NULL DEFAULT '', source_device TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, expires_at TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
+		INSERT INTO channels (id, slug, name, created_at) VALUES ('ch1', 'general', 'general', '2026-01-01T00:00:00Z');
+		INSERT INTO items (id, seq, channel_id, body, pinned, created_at, updated_at)
+			VALUES ('it1', 1, 'ch1', 'legacy pinned note', 1, '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z'),
+			       ('it2', 2, 'ch1', 'legacy normal note', 0, '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z');
+	`)
+	if err != nil {
+		rawConn.Close()
+		t.Fatalf("seed legacy v1 db: %v", err)
+	}
+	rawConn.Close()
+
+	// Open with db.Open -> must migrate cleanly without losing data
+	d, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+
+	it1, err := d.GetItem(ctx, "it1")
+	if err != nil {
+		t.Fatalf("GetItem(it1): %v", err)
+	}
+	if it1.Body != "legacy pinned note" || !it1.Pinned || it1.PinnedAt == nil {
+		t.Fatalf("expected backfilled pinned_at on legacy pinned item, got %+v", it1)
+	}
+	it2, err := d.GetItem(ctx, "it2")
+	if err != nil {
+		t.Fatalf("GetItem(it2): %v", err)
+	}
+	if it2.Pinned || it2.PinnedAt != nil {
+		t.Fatalf("expected legacy unpinned item to have nil pinned_at, got %+v", it2)
+	}
+
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil || ch.PinnedCount != 1 {
+		t.Fatalf("expected migrated channel pinned_count=1, got ch=%+v err=%v", ch, err)
+	}
+
+	// Verify user_prefs works on migrated DB
+	prefs, _, err := d.UpdateUserPrefs(ctx, map[string]any{"theme": "light"}, "owner")
+	if err != nil || prefs["theme"] != "light" {
+		t.Fatalf("UpdateUserPrefs on migrated db failed: prefs=%+v err=%v", prefs, err)
+	}
+	d.Close()
+
+	// Re-open again to verify idempotency
+	d2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-open migrated db: %v", err)
+	}
+	defer d2.Close()
+	prefs2, err := d2.GetUserPrefs(ctx)
+	if err != nil || prefs2["theme"] != "light" {
+		t.Fatalf("expected persisted theme=light after reopen, got %+v err=%v", prefs2, err)
+	}
+}
+
+func TestUserPrefsCRUDAndEvents(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	initial, err := d.GetUserPrefs(ctx)
+	if err != nil {
+		t.Fatalf("GetUserPrefs: %v", err)
+	}
+	if initial == nil || len(initial) != 0 {
+		t.Fatalf("expected empty non-nil prefs map, got %#v", initial)
+	}
+
+	merged, ev, err := d.UpdateUserPrefs(ctx, map[string]any{
+		"theme":               "light",
+		"onboarding_complete": true,
+		"hotkeys":             map[string]any{"quick_find": "Mod+K"},
+	}, "owner@ts")
+	if err != nil {
+		t.Fatalf("UpdateUserPrefs 1: %v", err)
+	}
+	if ev == nil || ev.Type != "prefs.updated" || ev.Seq <= 0 {
+		t.Fatalf("expected prefs.updated event with positive seq, got %+v", ev)
+	}
+	if merged["theme"] != "light" || merged["onboarding_complete"] != true {
+		t.Fatalf("unexpected merged prefs: %#v", merged)
+	}
+
+	// Partial merge preserves untouched keys and nil deletes a key
+	merged2, _, err := d.UpdateUserPrefs(ctx, map[string]any{
+		"theme":               "dark",
+		"onboarding_complete": nil,
+	}, "owner@ts")
+	if err != nil {
+		t.Fatalf("UpdateUserPrefs 2: %v", err)
+	}
+	if merged2["theme"] != "dark" {
+		t.Fatalf("expected theme=dark, got %#v", merged2)
+	}
+	if _, exists := merged2["onboarding_complete"]; exists {
+		t.Fatalf("expected onboarding_complete deleted on nil update, got %#v", merged2)
+	}
+	if _, hasHotkeys := merged2["hotkeys"]; !hasHotkeys {
+		t.Fatalf("expected hotkeys preserved during partial merge, got %#v", merged2)
+	}
+
+	// Verify event persisted in events table
+	evs, err := d.ListEventsSince(ctx, 0, "", 20)
+	if err != nil {
+		t.Fatalf("ListEventsSince: %v", err)
+	}
+	foundPrefsEvent := false
+	for _, e := range evs {
+		if e.Type == "prefs.updated" {
+			foundPrefsEvent = true
+			break
+		}
+	}
+	if !foundPrefsEvent {
+		t.Fatalf("expected prefs.updated in events log, got %+v", evs)
 	}
 }

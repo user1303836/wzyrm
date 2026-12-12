@@ -165,9 +165,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 
 	args = append(args, limit, q.Offset)
 	sqlQuery := `
-		SELECT i.id, i.seq, i.channel_id, c.slug, i.thread_id, i.author_kind, i.author_name,
-		       i.actor_id, i.source_device, i.body, i.pinned, i.expires_at, i.metadata_json,
-		       i.created_at, i.updated_at, i.deleted_at
+		SELECT ` + itemSelectColumns + `
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		` + strings.Join(joins, " ") + `

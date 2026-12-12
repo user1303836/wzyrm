@@ -47,13 +47,16 @@ force_path_style = true
 local_cache_max_mb = 4096
 
 [media]
-# Auto-detect ffmpeg/ffprobe on PATH if empty
+# Auto-detect ffmpeg/ffprobe/yt-dlp on PATH if empty
 ffmpeg_path = ""
 ffprobe_path = ""
+ytdlp_path = ""
 # Generate image thumbnails, video poster frames, and audio waveform peaks asynchronously
 enable_processing = true
 # Enable OpenGraph link unfurling + local OG thumbnail caching
 enable_unfurl = true
+# Automatically download X/Twitter videos & photos as native attachments (can also be toggled in Settings)
+auto_download_x_media = true
 
 [ttl]
 # How often to sweep expired unpinned items (e.g. scratchpad #_ channel)

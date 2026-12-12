@@ -19,6 +19,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
 	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func main() {
@@ -39,7 +40,7 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 	if *dataDir != "" {
-		cfg.DataDir = *dataDir
+		cfg.SetDataDir(*dataDir)
 	}
 	if *listenAddr != "" {
 		cfg.Server.Listen = *listenAddr
@@ -82,6 +83,9 @@ func main() {
 	unfurlWorker := unfurl.NewWorker(cfg.Media.EnableUnfurl, database, storeMgr, bus)
 	unfurlWorker.Start(ctx)
 
+	xdlWorker := xdl.NewWorker(cfg, database, storeMgr, bus, mediaProc)
+	xdlWorker.Start(ctx)
+
 	pluginMgr := plugins.NewManager(cfg.PluginsDir(), bus)
 	if err := pluginMgr.Load(); err != nil {
 		log.Printf("plugins: load warning: %v", err)
@@ -117,14 +121,18 @@ func main() {
 	defer transport.CloseFn()
 
 	apiSrv := api.NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlWorker, pluginMgr, transport.Resolver)
+	if transport.StatusProbe != nil {
+		apiSrv.SetTailscaleProbe(transport.StatusProbe)
+	}
+	apiSrv.SetXDownloader(xdlWorker)
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
 	log.Printf("wzyrmd v%s listening on %s", api.Version, transport.PublicHint)
-	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v",
-		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg())
+	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
+		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
 
 	errCh := make(chan error, 1)
 	go func() {
