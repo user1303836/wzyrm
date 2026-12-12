@@ -1,11 +1,11 @@
-.PHONY: all build build-ui build-go test dev clean
+.PHONY: all build build-ui build-go build-desktop dev-desktop test test-desktop clean
 
 BIN_DIR := bin
 
 all: build
 
 build-ui:
-	cd ui && pnpm install --frozen-lockfile || pnpm install
+	cd ui && (pnpm install --frozen-lockfile || pnpm install)
 	cd ui && ./node_modules/.bin/vite build
 	rm -rf internal/webui/dist
 	mkdir -p internal/webui/dist
@@ -19,8 +19,31 @@ build-go:
 
 build: build-ui build-go
 
+build-desktop: build-ui build-go
+	cd desktop && (pnpm install --frozen-lockfile || pnpm install)
+	cd desktop && pnpm run build
+
+dev-desktop: build-go
+	cd ui && (pnpm install --frozen-lockfile || pnpm install)
+	@set -e; \
+	(cd ui && ./node_modules/.bin/vite --host 127.0.0.1 --port 5173 --strictPort) & \
+	VITE_PID=$$!; \
+	trap 'kill $$VITE_PID 2>/dev/null || true' EXIT INT TERM; \
+	for i in $$(seq 1 30); do \
+		curl -sf http://127.0.0.1:5173 >/dev/null && break; \
+		sleep 0.5; \
+	done; \
+	if [ -x desktop/node_modules/.bin/tauri ]; then \
+		cd desktop && pnpm run dev; \
+	else \
+		cd desktop/src-tauri && cargo run; \
+	fi
+
 test:
 	go test -v -race ./...
+
+test-desktop:
+	cd desktop/src-tauri && cargo check && cargo test
 
 clean:
 	rm -rf $(BIN_DIR) ui/dist internal/webui/dist/*
