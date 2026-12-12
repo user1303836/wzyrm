@@ -1,0 +1,15 @@
+{
+  "name": "wzyrm-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native Tauri v2 desktop app for wzyrm",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.4.0"
+  }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "wzyrm-desktop"
+version = "0.1.0"
+description = "wzyrm native desktop app"
+authors = ["wzyrm"]
+edition = "2021"
+
+[lib]
+name = "wzyrm_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+# Aligned with tauri 2.11.x (compatible with drag 2.x's gdk 0.18 resolver graph)
+tauri-build = { version = "~2.6", features = [] }
+
+[dependencies]
+tauri = { version = "~2.11", features = ["tray-icon", "image-png"] }
+# Keep tauri-macros aligned with tauri 2.11.x (tauri-macros 2.7+ targets tauri 2.12+)
+tauri-macros = "~2.6.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json", "stream"] }
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "rt-multi-thread"] }
+futures-util = "0.3"
+url = "2"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+drag = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "net"] }

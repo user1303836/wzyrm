@@ -1,0 +1,634 @@
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use url::Url;
+
+use crate::AppState;
+
+pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7433";
+
+fn default_autostart() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubConfig {
+    pub url: String,
+    pub token: Option<String>,
+    #[serde(default = "default_autostart", alias = "autostartLocal")]
+    pub autostart_local: bool,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            url: DEFAULT_HUB_URL.to_string(),
+            token: None,
+            autostart_local: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalHubStatus {
+    pub reachable: bool,
+    pub running_managed: bool,
+    pub url: String,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthResponse {
+    ok: Option<bool>,
+    version: Option<String>,
+}
+
+/// Manages an optional desktop-spawned local `wzyrmd` child process so users
+/// running in "This computer is my hub" mode get 1-click startup and clean
+/// shutdown when the desktop app exits.
+pub struct HubManager {
+    child: Mutex<Option<Child>>,
+}
+
+impl Default for HubManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HubManager {
+    pub fn new() -> Self {
+        Self {
+            child: Mutex::new(None),
+        }
+    }
+
+    pub fn is_running_managed(&self) -> bool {
+        let mut guard = match self.child.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if let Some(child) = guard.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(_)) | Err(_) => {
+                    *guard = None;
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_child(&self, new_child: Child) {
+        self.stop_managed();
+        if let Ok(mut guard) = self.child.lock() {
+            *guard = Some(new_child);
+        }
+    }
+
+    pub fn stop_managed(&self) {
+        let child_opt = match self.child.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+
+        let Some(mut child) = child_opt else {
+            return;
+        };
+
+        // Already exited? Nothing to do.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+
+        // Send graceful SIGTERM on Unix so wzyrmd flushes SQLite WAL cleanly.
+        #[cfg(unix)]
+        {
+            let pid = child.id();
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for HubManager {
+    fn drop(&mut self) {
+        self.stop_managed();
+    }
+}
+
+/// Normalize a user-supplied hub URL (trims whitespace & trailing slash, adds
+/// `https://` for bare `*.ts.net` hostnames or `http://` for local addresses).
+pub fn normalize_hub_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_HUB_URL.to_string();
+    }
+    if trimmed.contains("://") {
+        return trimmed.to_string();
+    }
+    let host_only = trimmed.split('/').next().unwrap_or(trimmed);
+    let host_no_port = host_only.split(':').next().unwrap_or(host_only);
+    if host_no_port.ends_with(".ts.net") {
+        format!("https://{trimmed}")
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// Return true if `hub_url` targets the local machine (loopback).
+pub fn is_loopback_url(hub_url: &str) -> bool {
+    let normalized = normalize_hub_url(hub_url);
+    let Ok(parsed) = Url::parse(&normalized) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    )
+}
+
+/// Extract `host:port` for `--listen` when spawning `wzyrmd` for a local URL.
+pub fn extract_listen_addr(hub_url: &str) -> Option<String> {
+    let normalized = normalize_hub_url(hub_url);
+    let parsed = Url::parse(&normalized).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default().unwrap_or(7433);
+    if host == "localhost" {
+        Some(format!("127.0.0.1:{port}"))
+    } else {
+        Some(format!("{host}:{port}"))
+    }
+}
+
+fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("failed to locate app config dir: {e}"))?;
+    Ok(dir.join("hub.json"))
+}
+
+pub fn load_hub_config_from_path(path: &Path) -> HubConfig {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HubConfig::default();
+    };
+    match serde_json::from_str::<HubConfig>(&raw) {
+        Ok(mut cfg) => {
+            cfg.url = normalize_hub_url(&cfg.url);
+            cfg.token = cfg
+                .token
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            cfg
+        }
+        Err(_) => HubConfig::default(),
+    }
+}
+
+pub fn save_hub_config_to_path(path: &Path, cfg: &HubConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("failed to serialize hub config: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("failed to write hub config: {e}"))
+}
+
+pub fn load_hub_config(app: &AppHandle) -> HubConfig {
+    match config_file_path(app) {
+        Ok(path) => load_hub_config_from_path(&path),
+        Err(_) => HubConfig::default(),
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Locate the `wzyrmd` daemon binary next to the desktop app, in the repository
+/// `bin/` directory, standard Homebrew/local user bin paths, or `PATH`.
+pub fn find_wzyrmd_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let bin_name = "wzyrmd.exe";
+    #[cfg(not(target_os = "windows"))]
+    let bin_name = "wzyrmd";
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // 1. Explicit environment override
+    if let Ok(explicit) = std::env::var("WZYRM_DAEMON_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if !p.as_os_str().is_empty() {
+            candidates.push(p);
+        }
+    }
+
+    // 2. Relative to current executable (app bundle or target/debug)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join(bin_name));
+            candidates.push(exe_dir.join("../Resources").join(bin_name));
+            candidates.push(exe_dir.join("../bin").join(bin_name));
+            candidates.push(exe_dir.join("../../bin").join(bin_name));
+            candidates.push(exe_dir.join("../../../bin").join(bin_name));
+            candidates.push(exe_dir.join("../../../../bin").join(bin_name));
+            candidates.push(exe_dir.join("../../../../../bin").join(bin_name));
+        }
+    }
+
+    // 3. Relative to current working directory (common during `tauri dev` / `cargo run`)
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("bin").join(bin_name));
+        candidates.push(cwd.join("../bin").join(bin_name));
+        candidates.push(cwd.join("../../bin").join(bin_name));
+    }
+
+    // 4. Common user / Homebrew install locations
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(&home).join(".local/bin").join(bin_name));
+        candidates.push(PathBuf::from(&home).join("go/bin").join(bin_name));
+    }
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(bin_name));
+        candidates.push(PathBuf::from("/usr/local/bin").join(bin_name));
+    }
+
+    // 5. System PATH
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join(bin_name));
+        }
+    }
+
+    for candidate in candidates {
+        if is_executable_file(&candidate) {
+            return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+        }
+    }
+
+    None
+}
+
+async fn probe_hub_health(
+    client: &reqwest::Client,
+    hub_url: &str,
+) -> (bool, Option<String>, Option<String>) {
+    let base = normalize_hub_url(hub_url);
+    let health_url = format!("{base}/api/v1/health");
+    let res = client
+        .get(&health_url)
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await;
+
+    match res {
+        Ok(resp) if resp.status().is_success() => {
+            let parsed = resp.json::<HealthResponse>().await.ok();
+            let ok = parsed.as_ref().and_then(|p| p.ok).unwrap_or(true);
+            let version = parsed.and_then(|p| p.version);
+            if ok {
+                (true, version, None)
+            } else {
+                (false, version, Some("hub health check returned ok=false".to_string()))
+            }
+        }
+        Ok(resp) => (
+            false,
+            None,
+            Some(format!("hub returned HTTP {}", resp.status())),
+        ),
+        Err(e) => (false, None, Some(e.to_string())),
+    }
+}
+
+/// Return the persisted desktop hub configuration (`url`, `token`, `autostart_local`).
+#[tauri::command]
+pub fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
+    Ok(load_hub_config(&app))
+}
+
+/// Persist desktop hub configuration (`url`, `token`, `autostart_local`).
+#[tauri::command]
+pub fn set_hub_config(
+    app: AppHandle,
+    url: String,
+    token: Option<String>,
+    autostart_local: bool,
+) -> Result<HubConfig, String> {
+    let cfg = HubConfig {
+        url: normalize_hub_url(&url),
+        token: token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
+        autostart_local,
+    };
+    let path = config_file_path(&app)?;
+    save_hub_config_to_path(&path, &cfg)?;
+    Ok(cfg)
+}
+
+/// Probe whether the configured hub is reachable, whether a desktop-managed
+/// `wzyrmd` process is currently running, and whether a local `wzyrmd` binary
+/// was found on disk.
+#[tauri::command]
+pub async fn check_local_hub(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalHubStatus, String> {
+    let cfg = load_hub_config(&app);
+    let (reachable, version, error) = probe_hub_health(&state.http_client, &cfg.url).await;
+    let binary_path = find_wzyrmd_binary().map(|p| p.to_string_lossy().into_owned());
+    let running_managed = state.hub.is_running_managed();
+
+    Ok(LocalHubStatus {
+        reachable,
+        running_managed,
+        url: cfg.url,
+        binary_path,
+        version,
+        error: if reachable { None } else { error },
+    })
+}
+
+/// Start a local `wzyrmd` process if not already reachable. Safely avoids
+/// spawning duplicates when an external or already-running hub answers on
+/// `/api/v1/health`.
+pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus, String> {
+    let state = app.state::<AppState>();
+    let cfg = load_hub_config(app);
+    let target_url = if is_loopback_url(&cfg.url) {
+        cfg.url.clone()
+    } else {
+        DEFAULT_HUB_URL.to_string()
+    };
+
+    let binary = find_wzyrmd_binary();
+    let binary_str = binary.as_ref().map(|p| p.to_string_lossy().into_owned());
+
+    // Already reachable? Do not spawn a duplicate daemon.
+    let (already_up, version, _) = probe_hub_health(&state.http_client, &target_url).await;
+    if already_up {
+        return Ok(LocalHubStatus {
+            reachable: true,
+            running_managed: state.hub.is_running_managed(),
+            url: target_url,
+            binary_path: binary_str,
+            version,
+            error: None,
+        });
+    }
+
+    let Some(bin_path) = binary else {
+        return Ok(LocalHubStatus {
+            reachable: false,
+            running_managed: false,
+            url: target_url,
+            binary_path: None,
+            version: None,
+            error: Some(
+                "Could not find the wzyrmd binary next to the app, in ../bin/wzyrmd, or on PATH."
+                    .to_string(),
+            ),
+        });
+    };
+
+    let mut cmd = Command::new(&bin_path);
+    if let Some(listen) = extract_listen_addr(&target_url) {
+        cmd.arg("--listen").arg(listen);
+    }
+
+    // Redirect daemon output to a log file so stdout/stderr pipes never block.
+    let log_stdio = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .and_then(|dir| {
+            std::fs::create_dir_all(&dir).ok()?;
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("wzyrmd.log"))
+                .ok()
+        });
+
+    cmd.stdin(Stdio::null());
+    if let Some(log_file) = log_stdio {
+        if let Ok(err_file) = log_file.try_clone() {
+            cmd.stdout(Stdio::from(log_file));
+            cmd.stderr(Stdio::from(err_file));
+        } else {
+            cmd.stdout(Stdio::null());
+            cmd.stderr(Stdio::null());
+        }
+    } else {
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::null());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn wzyrmd at '{}': {e}", bin_path.display()))?;
+    state.hub.set_child(child);
+
+    // Poll /api/v1/health up to ~6 seconds until wzyrmd is ready.
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut last_err = None;
+    while Instant::now() < deadline {
+        if !state.hub.is_running_managed() {
+            return Ok(LocalHubStatus {
+                reachable: false,
+                running_managed: false,
+                url: target_url,
+                binary_path: binary_str,
+                version: None,
+                error: Some("wzyrmd exited unexpectedly during startup; check app logs.".to_string()),
+            });
+        }
+
+        let (ok, ver, err) = probe_hub_health(&state.http_client, &target_url).await;
+        if ok {
+            return Ok(LocalHubStatus {
+                reachable: true,
+                running_managed: state.hub.is_running_managed(),
+                url: target_url,
+                binary_path: binary_str,
+                version: ver,
+                error: None,
+            });
+        }
+        last_err = err;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    Ok(LocalHubStatus {
+        reachable: false,
+        running_managed: state.hub.is_running_managed(),
+        url: target_url,
+        binary_path: binary_str,
+        version: None,
+        error: Some(
+            last_err.unwrap_or_else(|| "timed out waiting for local wzyrmd to start".to_string()),
+        ),
+    })
+}
+
+/// Start the local `wzyrmd` hub daemon if not already running.
+#[tauri::command]
+pub async fn start_local_hub(app: AppHandle) -> Result<LocalHubStatus, String> {
+    ensure_local_hub_running(&app).await
+}
+
+/// Gracefully stop the desktop-managed `wzyrmd` daemon if running.
+#[tauri::command]
+pub fn stop_local_hub(state: State<'_, AppState>) -> Result<(), String> {
+    state.hub.stop_managed();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_hub_url_handles_local_and_tailscale() {
+        assert_eq!(normalize_hub_url(""), DEFAULT_HUB_URL);
+        assert_eq!(normalize_hub_url("  "), DEFAULT_HUB_URL);
+        assert_eq!(
+            normalize_hub_url("http://127.0.0.1:7433/"),
+            "http://127.0.0.1:7433"
+        );
+        assert_eq!(
+            normalize_hub_url("127.0.0.1:7433"),
+            "http://127.0.0.1:7433"
+        );
+        assert_eq!(
+            normalize_hub_url("mac-mini.tail1234.ts.net"),
+            "https://mac-mini.tail1234.ts.net"
+        );
+        assert_eq!(
+            normalize_hub_url("https://mac-mini.tail1234.ts.net/"),
+            "https://mac-mini.tail1234.ts.net"
+        );
+    }
+
+    #[test]
+    fn loopback_detection_works() {
+        assert!(is_loopback_url("http://127.0.0.1:7433"));
+        assert!(is_loopback_url("http://localhost:7433"));
+        assert!(is_loopback_url("http://[::1]:7433"));
+        assert!(!is_loopback_url("https://mac-mini.tail1234.ts.net"));
+        assert!(!is_loopback_url("http://100.64.0.10:7433"));
+    }
+
+    #[test]
+    fn extract_listen_addr_resolves_host_and_port() {
+        assert_eq!(
+            extract_listen_addr("http://127.0.0.1:7433").as_deref(),
+            Some("127.0.0.1:7433")
+        );
+        assert_eq!(
+            extract_listen_addr("http://localhost:8444").as_deref(),
+            Some("127.0.0.1:8444")
+        );
+    }
+
+    #[test]
+    fn hub_config_round_trip_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "wzyrm_hub_cfg_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("hub.json");
+
+        // Missing file returns sensible default.
+        assert_eq!(load_hub_config_from_path(&path), HubConfig::default());
+
+        let custom = HubConfig {
+            url: "https://mac-mini.tail1234.ts.net".to_string(),
+            token: Some("wz_test_token".to_string()),
+            autostart_local: false,
+        };
+        save_hub_config_to_path(&path, &custom).unwrap();
+        assert_eq!(load_hub_config_from_path(&path), custom);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn probe_hub_health_parses_version_from_live_endpoint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let body = r#"{"ok":true,"version":"0.1.0"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let (reachable, version, err) = probe_hub_health(&client, &format!("http://{addr}")).await;
+        server.await.unwrap();
+
+        assert!(reachable);
+        assert_eq!(version.as_deref(), Some("0.1.0"));
+        assert!(err.is_none());
+    }
+}

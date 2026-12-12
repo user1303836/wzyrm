@@ -1,0 +1,8 @@
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+.DS_Store
+
+# Ensure Tauri icons are never shadowed by a global macOS `Icon?` ignore rule
+!src-tauri/icons/
+!src-tauri/icons/*
