@@ -1,5 +1,5 @@
 # wzyrm
-*The z is silent.*
+the z is silent
 
 A self-hosted, single-player, chronological channel inbox, media locker, and agent-native personal hub running over Tailscale / Headscale.
 
