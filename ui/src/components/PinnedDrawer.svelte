@@ -1,0 +1,252 @@
+<script lang="ts">
+  import type { Attachment, Channel, Item } from '../lib/types';
+  import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
+  import { resolveAssetUrl } from '../lib/api';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import Icon from './Icon.svelte';
+
+  let {
+    open,
+    channel,
+    items,
+    loading = false,
+    selectedIds = new Set<string>(),
+    selectedAttachments = [],
+    onClose,
+    onJumpItem,
+    onUnpin,
+    onOpenLightbox,
+    onToggleSelectAttachment,
+    onDownloadAttachment,
+    onDragError
+  }: {
+    open: boolean;
+    channel: Channel | null;
+    items: Item[];
+    loading?: boolean;
+    selectedIds?: Set<string>;
+    selectedAttachments?: Attachment[];
+    onClose: () => void;
+    onJumpItem: (item: Item) => void;
+    onUnpin: (item: Item) => void;
+    onOpenLightbox: (att: Attachment, item: Item) => void;
+    onToggleSelectAttachment?: (att: Attachment) => void;
+    onDownloadAttachment?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
+  } = $props();
+
+  const inTauri = isTauri();
+  const selectionMode = $derived(selectedIds.size > 0);
+
+  const sortedItems = $derived(
+    [...items].sort((a, b) => {
+      const aTime = a.pinned_at || a.updated_at || a.created_at;
+      const bTime = b.pinned_at || b.updated_at || b.created_at;
+      const cmp = bTime.localeCompare(aTime);
+      return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
+    })
+  );
+
+  function dragTargetsFor(att: Attachment): Attachment[] {
+    if (selectedIds.has(att.id) && selectedAttachments.length > 0) {
+      return selectedAttachments;
+    }
+    return [att];
+  }
+
+  function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {
+    if (!inTauri || att.source_offline) return;
+    beginNativePointerDrag(e, () => dragTargetsFor(att), {
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+</script>
+
+{#if open && channel}
+  <aside
+    class="w-full sm:w-[360px] lg:w-[380px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+    aria-label={`Pinned items in #${channel.slug}`}
+  >
+    <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2 min-w-0">
+        <Icon name="pin" size={14} class="text-[var(--ink-secondary)]" />
+        <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
+          Pinned
+        </span>
+        <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
+          {sortedItems.length}
+        </span>
+      </div>
+      <button
+        type="button"
+        onclick={onClose}
+        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+        aria-label="Close pinned drawer"
+        title="Close (Esc)"
+      >
+        <Icon name="x" size={14} />
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-3 space-y-2.5">
+      {#if loading && sortedItems.length === 0}
+        <div class="py-12 text-center text-xs text-[var(--ink-muted)]">Loading pinned items...</div>
+      {:else if sortedItems.length === 0}
+        <div class="py-14 px-6 flex flex-col items-center justify-center text-center">
+          <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
+            <Icon name="pin" size={18} />
+          </div>
+          <div class="text-[13px] font-medium text-[var(--ink-primary)]">No pinned items</div>
+          <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed max-w-[240px]">
+            Pin important notes, links, or assets in #{channel.name} so they stay one click away.
+          </p>
+        </div>
+      {:else}
+        {#each sortedItems as it (it.id)}
+          {@const primaryAtt = it.attachments?.[0] ?? null}
+          <div class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+                pinned {formatRelativeDate(it.pinned_at || it.created_at)}
+              </span>
+              <div class="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onclick={() => onJumpItem(it)}
+                  class="px-1.5 py-0.5 rounded-sm text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                  title="Jump to item in channel"
+                >
+                  Jump
+                </button>
+                {#if primaryAtt && !primaryAtt.source_offline && onDownloadAttachment}
+                  <button
+                    type="button"
+                    onclick={() => onDownloadAttachment(primaryAtt)}
+                    class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                    title={`Download ${primaryAtt.filename}`}
+                    aria-label={`Download ${primaryAtt.filename}`}
+                  >
+                    <Icon name="download" size={13} />
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => onUnpin(it)}
+                  class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
+                  title="Unpin"
+                  aria-label="Unpin item"
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+            </div>
+
+            {#if it.body}
+              <button
+                type="button"
+                onclick={() => onJumpItem(it)}
+                class="block w-full text-left text-[13px] leading-[1.45] text-[var(--ink-primary)] line-clamp-3 whitespace-pre-wrap break-words cursor-pointer"
+              >
+                {it.body}
+              </button>
+            {/if}
+
+            {#if it.links && it.links.length > 0 && !it.attachments?.length}
+              {@const lk = it.links[0]}
+              <a
+                href={lk.canonical_url || lk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex items-center gap-2 px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] hover:border-[var(--border-subtle)] text-xs transition"
+              >
+                <Icon name="link" size={13} class="text-[var(--ink-muted)]" />
+                <div class="min-w-0 flex-1">
+                  <div class="text-[var(--ink-primary)] truncate">{lk.title || lk.domain}</div>
+                  <div class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate">{lk.domain}</div>
+                </div>
+              </a>
+            {/if}
+
+            {#if it.attachments && it.attachments.length > 0}
+              <div class="space-y-1.5">
+                {#each it.attachments as att (att.id)}
+                  {@const isSel = selectedIds.has(att.id)}
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    draggable={!inTauri && !att.source_offline}
+                    onpointerenter={() => inTauri && prewarmDragAttachments([att])}
+                    onpointerdown={(e) => handleAttachmentPointerDown(e, att)}
+                    ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, att)}
+                    class={`group/patt flex items-center gap-2 p-1.5 rounded-md border transition select-none cursor-grab ${
+                      isSel
+                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-subtle)]'
+                    }`}
+                    title={inTauri ? 'Drag directly out into another app' : att.filename}
+                  >
+                    {#if onToggleSelectAttachment}
+                      <button
+                        type="button"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onToggleSelectAttachment(att);
+                        }}
+                        class={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
+                          isSel
+                            ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                            : selectionMode
+                              ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/patt:opacity-100 focus:opacity-100'
+                        }`}
+                        aria-label={isSel ? `Deselect ${att.filename}` : `Select ${att.filename}`}
+                      >
+                        <Icon name="check" size={10} strokeWidth={2.4} />
+                      </button>
+                    {/if}
+
+                    {#if att.kind === 'image' || att.thumb_url}
+                      <button
+                        type="button"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => onOpenLightbox(att, it)}
+                        class="w-9 h-9 rounded-sm overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shrink-0 cursor-zoom-in"
+                      >
+                        <img
+                          src={resolveAssetUrl(att.thumb_url || att.content_url)}
+                          alt={att.filename}
+                          draggable="false"
+                          class="w-full h-full object-cover"
+                        />
+                      </button>
+                    {:else}
+                      <div class="w-9 h-9 rounded-sm border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
+                        <Icon name={att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text'} size={15} />
+                      </div>
+                    {/if}
+
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-medium text-[var(--ink-primary)] truncate">{att.filename}</div>
+                      <div class="font-mono-meta text-[10px] text-[var(--ink-muted)]">
+                        {fileExtension(att.filename)} · {formatBytes(att.size_bytes)}
+                      </div>
+                    </div>
+
+                    <div class="text-[var(--ink-faint)] group-hover/patt:text-[var(--ink-secondary)] pr-0.5 shrink-0">
+                      <Icon name="grip" size={13} />
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  </aside>
+{/if}

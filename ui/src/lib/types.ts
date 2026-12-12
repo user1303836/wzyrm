@@ -1,3 +1,5 @@
+import type { ThemeMode } from './theme';
+
 export interface Category {
   id: string;
   name: string;
@@ -29,6 +31,7 @@ export interface Channel {
   default_view: 'stream' | 'grid';
   default_ttl_sec?: number | null;
   item_count: number;
+  pinned_count?: number;
   threads?: Thread[];
   created_at: string;
 }
@@ -97,6 +100,8 @@ export interface Item {
   source_device?: string;
   body: string;
   pinned: boolean;
+  pinned_at?: string | null;
+  pinned_by?: string;
   expires_at?: string | null;
   metadata?: Record<string, unknown>;
   created_at: string;
@@ -125,7 +130,56 @@ export interface ServerInfo {
   storage_backend: string;
   tailscale_mode: string;
   ffmpeg_enabled: boolean;
+  ytdlp_enabled?: boolean;
+  auto_download_x_media?: boolean;
   actor_id?: string;
+}
+
+export interface TailscaleStatus {
+  mode: string;
+  installed: boolean;
+  connected: boolean;
+  dns_name?: string;
+  tailnet_name?: string;
+  serve_active: boolean;
+  serve_url?: string;
+}
+
+export interface StorageStatus {
+  backend: string;
+  blob_dir?: string;
+  total_blobs: number;
+  total_bytes: number;
+  views_mirror?: boolean;
+  cow_enabled: boolean;
+}
+
+export interface HubRuntimeStatus {
+  version: string;
+  listen: string;
+  data_dir?: string;
+  uptime_sec: number;
+  ffmpeg_enabled: boolean;
+  ytdlp_enabled?: boolean;
+  auto_download_x_media?: boolean;
+  item_count: number;
+  channel_count: number;
+  pinned_count: number;
+}
+
+export interface StatusResponse {
+  tailscale: TailscaleStatus;
+  storage: StorageStatus;
+  hub: HubRuntimeStatus;
+}
+
+export interface UserPrefs {
+  theme?: ThemeMode;
+  hotkeys?: Record<string, string>;
+  onboarding_complete?: boolean;
+  sidebar_collapsed?: boolean;
+  auto_download_x_media?: boolean;
+  [key: string]: unknown;
 }
 
 export interface BootstrapResponse {
@@ -135,6 +189,8 @@ export interface BootstrapResponse {
   tags: Tag[];
   plugin_actions: PluginAction[];
   server_info: ServerInfo;
+  prefs?: UserPrefs;
+  status?: StatusResponse;
 }
 
 export interface APIToken {

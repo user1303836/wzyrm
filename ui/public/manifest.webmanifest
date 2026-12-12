@@ -4,8 +4,8 @@
   "description": "Personal chronological channel inbox & media locker",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0c0f",
-  "theme_color": "#0b0c0f",
+  "background_color": "#ffffff",
+  "theme_color": "#f4f4f6",
   "icons": [
     {
       "src": "/icon.svg",

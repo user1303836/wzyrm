@@ -27,6 +27,23 @@ export function formatTimeShort(iso: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+export function formatRelativeDate(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}d ago`;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+export function fileExtension(filename: string): string {
+  const idx = filename.lastIndexOf('.');
+  if (idx <= 0 || idx === filename.length - 1) return 'FILE';
+  return filename.slice(idx + 1).toUpperCase().slice(0, 5);
+}
+
 export function formatDateDivider(iso: string): string {
   const d = new Date(iso);
   const today = new Date();

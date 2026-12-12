@@ -1,21 +1,45 @@
 <script lang="ts">
   import type { Attachment, Item } from '../lib/types';
-  import { formatBytes, formatDuration } from '../lib/format';
+  import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import Icon from './Icon.svelte';
 
   let {
     items,
+    selectedIds = new Set<string>(),
+    selectedAttachments = [],
     onOpenLightbox,
-    onJumpChannel
+    onJumpChannel,
+    onToggleSelectAttachment,
+    onRangeSelectAttachment,
+    onDownloadAttachment,
+    onDragError
   }: {
     items: Item[];
+    selectedIds?: Set<string>;
+    selectedAttachments?: Attachment[];
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onJumpChannel: (slug: string) => void;
+    onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
+    onDownloadAttachment?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
   } = $props();
 
   type GridTile =
     | { kind: 'attachment'; key: string; att: Attachment; item: Item }
     | { kind: 'link'; key: string; item: Item; title: string; domain: string; url: string; imageUrl?: string }
     | { kind: 'note'; key: string; item: Item };
+
+  const inTauri = isTauri();
+  const selectionMode = $derived(selectedIds.size > 0);
+  let suppressClickAfterDrag = false;
 
   const tiles = $derived.by(() => {
     const out: GridTile[] = [];
@@ -41,95 +65,252 @@
     }
     return out;
   });
+
+  const gridAttachments = $derived(
+    tiles.filter((t): t is Extract<GridTile, { kind: 'attachment' }> => t.kind === 'attachment').map((t) => t.att)
+  );
+
+  function dragTargetsFor(att: Attachment): Attachment[] {
+    if (selectedIds.has(att.id) && selectedAttachments.length > 0) {
+      return selectedAttachments;
+    }
+    return [att];
+  }
+
+  function handlePointerDown(e: PointerEvent, att: Attachment) {
+    if (!inTauri || att.source_offline) return;
+    beginNativePointerDrag(e, () => dragTargetsFor(att), {
+      onDragStart: () => {
+        suppressClickAfterDrag = true;
+        setTimeout(() => (suppressClickAfterDrag = false), 220);
+      },
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+
+  function handleMediaClick(e: MouseEvent, att: Attachment, item: Item) {
+    if (suppressClickAfterDrag) {
+      e.preventDefault();
+      return;
+    }
+    if (e.shiftKey && onRangeSelectAttachment) {
+      e.preventDefault();
+      onRangeSelectAttachment(att, gridAttachments);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
+      e.preventDefault();
+      onToggleSelectAttachment(att);
+      return;
+    }
+    onOpenLightbox(att, item);
+  }
 </script>
 
-<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
   {#each tiles as tile (tile.key)}
     {#if tile.kind === 'attachment'}
+      {@const isSel = selectedIds.has(tile.att.id)}
       {#if tile.att.kind === 'image' || tile.att.kind === 'video'}
-        <div class="group relative aspect-square rounded-xl overflow-hidden border border-white/[0.07] bg-[#141720]">
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          draggable={!inTauri && !tile.att.source_offline}
+          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
+          onpointerdown={(e) => handlePointerDown(e, tile.att)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          class={`group relative aspect-square rounded-lg overflow-hidden border bg-[var(--bg-subtle)] select-none transition ${
+            isSel
+              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+              : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+          }`}
+        >
           <button
             type="button"
-            onclick={() => onOpenLightbox(tile.att, tile.item)}
+            onclick={(e) => handleMediaClick(e, tile.att, tile.item)}
             class="w-full h-full block cursor-zoom-in"
           >
             {#if tile.att.kind === 'image'}
               <img
-                src={tile.att.thumb_url || tile.att.content_url}
+                src={resolveAssetUrl(tile.att.thumb_url || tile.att.content_url)}
                 alt={tile.att.filename}
                 loading="lazy"
-                class="w-full h-full object-cover transition duration-200 group-hover:scale-[1.03]"
+                draggable="false"
+                class="w-full h-full object-cover"
               />
             {:else if tile.att.thumb_url}
               <img
-                src={tile.att.thumb_url}
+                src={resolveAssetUrl(tile.att.thumb_url)}
                 alt={tile.att.filename}
                 loading="lazy"
-                class="w-full h-full object-cover transition duration-200 group-hover:scale-[1.03]"
+                draggable="false"
+                class="w-full h-full object-cover"
               />
             {:else}
-              <div class="w-full h-full flex flex-col items-center justify-center bg-[#12151f] text-[#7c8499] p-3">
-                <span class="text-2xl mb-1">▶</span>
+              <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] p-3">
+                <Icon name="video" size={22} class="mb-1.5" />
                 <span class="text-[11px] truncate max-w-full">{tile.att.filename}</span>
               </div>
             {/if}
           </button>
 
+          {#if onToggleSelectAttachment}
+            <button
+              type="button"
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                if (e.shiftKey && onRangeSelectAttachment) {
+                  onRangeSelectAttachment(tile.att, gridAttachments);
+                } else {
+                  onToggleSelectAttachment(tile.att);
+                }
+              }}
+              class={`absolute top-2 left-2 w-[20px] h-[20px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
+                isSel
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                  : selectionMode
+                    ? 'bg-black/45 border-white/80 text-transparent opacity-100'
+                    : 'bg-black/45 border-white/80 text-transparent opacity-0 group-hover:opacity-100 focus:opacity-100'
+              }`}
+              aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
+              title="Select (⌘/Ctrl+Click, Shift+Click range)"
+            >
+              <Icon name="check" size={12} strokeWidth={2.4} />
+            </button>
+          {/if}
+
           {#if tile.att.kind === 'video'}
-            <div class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded bg-black/75 text-white flex items-center gap-1">
-              <span>▶</span>
+            <div class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white flex items-center gap-1">
+              <Icon name="play" size={9} />
               {#if tile.att.duration_ms}<span>{formatDuration(tile.att.duration_ms)}</span>{/if}
             </div>
           {/if}
 
-          <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 via-black/45 to-transparent opacity-0 group-hover:opacity-100 transition flex items-center justify-between gap-1">
+          <div class="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/75 via-black/35 to-transparent opacity-0 group-hover:opacity-100 transition flex items-center justify-between gap-1">
             {#if tile.item.channel_slug}
               <button
                 type="button"
-                onclick={() => onJumpChannel(tile.item.channel_slug!)}
-                class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-[#c4cbff] hover:text-white cursor-pointer"
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onJumpChannel(tile.item.channel_slug!);
+                }}
+                class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/55 text-white/90 hover:text-white cursor-pointer"
               >
                 #{tile.item.channel_slug}
               </button>
             {/if}
-            <span class="font-mono-meta text-[10px] text-white/75">{formatBytes(tile.att.size_bytes)}</span>
+            <span class="font-mono-meta text-[10px] text-white/85">{formatBytes(tile.att.size_bytes)}</span>
           </div>
         </div>
       {:else}
-        <a
-          href={`${tile.att.content_url}?download=1`}
-          download={tile.att.filename}
-          class="aspect-square rounded-xl border border-white/[0.07] bg-[#141720] hover:border-[#7c8aff]/40 p-3 flex flex-col justify-between transition"
+        <!-- Audio or generic file tile -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div
+          draggable={!inTauri && !tile.att.source_offline}
+          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
+          onpointerdown={(e) => handlePointerDown(e, tile.att)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          onclick={(e) => {
+            if (suppressClickAfterDrag) return;
+            if (e.shiftKey && onRangeSelectAttachment) {
+              e.preventDefault();
+              onRangeSelectAttachment(tile.att, gridAttachments);
+            } else if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
+              e.preventDefault();
+              onToggleSelectAttachment(tile.att);
+            }
+          }}
+          class={`group relative aspect-square rounded-lg border p-3 flex flex-col justify-between transition select-none cursor-grab ${
+            isSel
+              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
+          }`}
         >
-          <div class="flex items-center justify-between text-[10px] font-mono-meta text-[#7b8399]">
-            <span class="uppercase">{tile.att.kind}</span>
+          <div class="flex items-center justify-between text-[10.5px] font-mono-meta text-[var(--ink-muted)]">
+            <div class="flex items-center gap-1.5">
+              {#if onToggleSelectAttachment}
+                <button
+                  type="button"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onToggleSelectAttachment(tile.att);
+                  }}
+                  class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
+                    isSel
+                      ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                      : selectionMode
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
+                  aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
+                >
+                  <Icon name="check" size={11} strokeWidth={2.3} />
+                </button>
+              {/if}
+              <span>{fileExtension(tile.att.filename)}</span>
+            </div>
             {#if tile.item.channel_slug}<span>#{tile.item.channel_slug}</span>{/if}
           </div>
-          <div class="my-auto text-center">
-            <div class="text-2xl mb-1.5">{tile.att.kind === 'audio' ? '♫' : '📄'}</div>
-            <div class="text-xs font-medium text-[#e4e7f0] line-clamp-2 break-all">{tile.att.filename}</div>
+
+          <div class="my-auto flex flex-col items-center text-center px-1">
+            <div class="w-10 h-10 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] mb-2">
+              <Icon name={tile.att.kind === 'audio' ? 'music' : 'file-text'} size={18} />
+            </div>
+            <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all">{tile.att.filename}</div>
           </div>
-          <div class="font-mono-meta text-[10px] text-[#6d7589] flex justify-between">
+
+          <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between">
             <span>{formatBytes(tile.att.size_bytes)}</span>
-            {#if tile.att.duration_ms}<span>{formatDuration(tile.att.duration_ms)}</span>{/if}
+            <div class="flex items-center gap-1.5">
+              {#if tile.att.duration_ms}<span>{formatDuration(tile.att.duration_ms)}</span>{/if}
+              {#if onDownloadAttachment}
+                <button
+                  type="button"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onDownloadAttachment(tile.att);
+                  }}
+                  class="p-1 rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  title="Download"
+                  aria-label={`Download ${tile.att.filename}`}
+                >
+                  <Icon name="download" size={12} />
+                </button>
+              {:else}
+                <a
+                  href={getDownloadUrl(tile.att.content_url)}
+                  download={tile.att.filename}
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={(e) => e.stopPropagation()}
+                  class="p-1 rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  title="Download"
+                  aria-label={`Download ${tile.att.filename}`}
+                >
+                  <Icon name="download" size={12} />
+                </a>
+              {/if}
+            </div>
           </div>
-        </a>
+        </div>
       {/if}
     {:else if tile.kind === 'link'}
       <a
         href={tile.url}
         target="_blank"
         rel="noopener noreferrer"
-        class="aspect-square rounded-xl overflow-hidden border border-white/[0.07] bg-[#141720] hover:border-[#7c8aff]/40 flex flex-col transition"
+        class="aspect-square rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] flex flex-col transition"
       >
         {#if tile.imageUrl}
-          <div class="h-1/2 bg-black/30 overflow-hidden">
-            <img src={tile.imageUrl} alt={tile.title} loading="lazy" class="w-full h-full object-cover" />
+          <div class="h-1/2 bg-[var(--bg-subtle)] overflow-hidden">
+            <img src={resolveAssetUrl(tile.imageUrl)} alt={tile.title} loading="lazy" class="w-full h-full object-cover" />
           </div>
         {/if}
         <div class="p-3 flex-1 flex flex-col justify-between min-h-0">
-          <div class="text-xs font-medium text-[#eceef4] line-clamp-3">{tile.title}</div>
-          <div class="font-mono-meta text-[10px] text-[#7a8296] flex items-center justify-between gap-1">
+          <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-3">{tile.title}</div>
+          <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between gap-1">
             <span class="truncate">{tile.domain}</span>
             {#if tile.item.channel_slug}<span>#{tile.item.channel_slug}</span>{/if}
           </div>
@@ -139,10 +320,10 @@
       <button
         type="button"
         onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
-        class="aspect-square rounded-xl border border-white/[0.07] bg-[#141720] hover:border-[#7c8aff]/40 p-3 text-left flex flex-col justify-between transition cursor-pointer"
+        class="aspect-square rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between transition cursor-pointer"
       >
-        <div class="text-xs text-[#dce0ec] line-clamp-6 whitespace-pre-wrap break-words">{tile.item.body}</div>
-        <div class="font-mono-meta text-[10px] text-[#757d92]">#{tile.item.channel_slug}</div>
+        <div class="text-xs text-[var(--ink-primary)] line-clamp-6 whitespace-pre-wrap break-words">{tile.item.body}</div>
+        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">#{tile.item.channel_slug}</div>
       </button>
     {/if}
   {/each}

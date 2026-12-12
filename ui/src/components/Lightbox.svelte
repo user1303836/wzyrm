@@ -1,6 +1,14 @@
 <script lang="ts">
   import type { Attachment, Item } from '../lib/types';
   import { formatBytes } from '../lib/format';
+  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import Icon from './Icon.svelte';
 
   let {
     entry,
@@ -9,7 +17,9 @@
     onClose,
     onPrev,
     onNext,
-    onJumpChannel
+    onJumpChannel,
+    onDownload,
+    onDragError
   }: {
     entry: { att: Attachment; item: Item } | null;
     hasPrev?: boolean;
@@ -18,7 +28,17 @@
     onPrev: () => void;
     onNext: () => void;
     onJumpChannel: (slug: string) => void;
+    onDownload?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
   } = $props();
+
+  const inTauri = isTauri();
+
+  $effect(() => {
+    if (inTauri && entry?.att) {
+      prewarmDragAttachments([entry.att]);
+    }
+  });
 
   function handleKeydown(e: KeyboardEvent) {
     if (!entry) return;
@@ -31,11 +51,11 @@
 <svelte:window onkeydown={handleKeydown} />
 
 {#if entry}
-  <div class="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col">
-    <div class="h-12 px-4 flex items-center justify-between border-b border-white/[0.08] shrink-0">
+  <div class="fixed inset-0 z-50 bg-black/88 flex flex-col" role="dialog" aria-modal="true" aria-label={entry.att.filename}>
+    <div class="h-12 px-4 flex items-center justify-between border-b border-white/10 shrink-0 text-white">
       <div class="flex items-center gap-3 min-w-0">
-        <span class="text-xs font-medium text-[#eceef4] truncate">{entry.att.filename}</span>
-        <span class="font-mono-meta text-[11px] text-[#848c9f] shrink-0">
+        <span class="text-xs font-medium text-white truncate">{entry.att.filename}</span>
+        <span class="font-mono-meta text-[11px] text-white/65 shrink-0">
           {#if entry.att.width && entry.att.height}{entry.att.width}×{entry.att.height} · {/if}
           {formatBytes(entry.att.size_bytes)}
         </span>
@@ -46,28 +66,61 @@
               onJumpChannel(entry.item.channel_slug!);
               onClose();
             }}
-            class="font-mono-meta text-[11px] px-2 py-0.5 rounded bg-white/[0.08] hover:bg-[#7c8aff]/30 text-[#c5ccff] cursor-pointer"
+            class="font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-white/90 transition cursor-pointer"
           >
-            Jump to #{entry.item.channel_slug}
+            #{entry.item.channel_slug}
           </button>
         {/if}
       </div>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <a
-          href={`${entry.att.content_url}?download=1`}
-          download={entry.att.filename}
-          class="text-xs px-2.5 py-1 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white transition"
-        >
-          Download raw
-        </a>
+      <div class="flex items-center gap-1.5 shrink-0">
+        {#if !entry.att.source_offline}
+          <div
+            role="button"
+            tabindex="0"
+            draggable={!inTauri}
+            onpointerdown={(e) => {
+              if (!inTauri || !entry) return;
+              beginNativePointerDrag(e, () => [entry.att], {
+                onError: (msg) => onDragError?.(msg)
+              });
+            }}
+            ondragstart={(e) => !inTauri && entry && setBrowserAttachmentDragData(e, entry.att)}
+            class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-grab active:cursor-grabbing transition"
+            title="Drag directly into Figma or Finder"
+          >
+            <Icon name="grip" size={13} />
+            <span>Drag</span>
+          </div>
+        {/if}
+
+        {#if onDownload}
+          <button
+            type="button"
+            onclick={() => entry && onDownload(entry.att)}
+            class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+          >
+            <Icon name="download" size={13} />
+            <span>Download</span>
+          </button>
+        {:else}
+          <a
+            href={getDownloadUrl(entry.att.content_url)}
+            download={entry.att.filename}
+            class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white transition"
+          >
+            <Icon name="download" size={13} />
+            <span>Download</span>
+          </a>
+        {/if}
+
         <button
           type="button"
           onclick={onClose}
-          class="p-1.5 rounded-md text-[#9aa2b5] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+          class="p-1.5 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition cursor-pointer"
           aria-label="Close lightbox"
         >
-          ✕
+          <Icon name="x" size={16} />
         </button>
       </div>
     </div>
@@ -77,27 +130,28 @@
         <button
           type="button"
           onclick={onPrev}
-          class="absolute left-3 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/10 text-white flex items-center justify-center cursor-pointer"
+          class="absolute left-4 z-10 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center transition cursor-pointer"
           aria-label="Previous"
         >
-          ‹
+          <Icon name="chevron-left" size={18} />
         </button>
       {/if}
 
       {#if entry.att.kind === 'video'}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
-          src={entry.att.content_url}
-          poster={entry.att.thumb_url}
+          src={resolveAssetUrl(entry.att.content_url)}
+          poster={entry.att.thumb_url ? resolveAssetUrl(entry.att.thumb_url) : undefined}
           controls
           autoplay
-          class="max-w-full max-h-full rounded-lg shadow-2xl"
+          class="max-w-full max-h-full rounded-lg"
         ></video>
       {:else}
         <img
-          src={entry.att.content_url}
+          src={resolveAssetUrl(entry.att.content_url)}
           alt={entry.att.filename}
-          class="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
+          draggable="false"
+          class="max-w-full max-h-full object-contain rounded-lg"
         />
       {/if}
 
@@ -105,10 +159,10 @@
         <button
           type="button"
           onclick={onNext}
-          class="absolute right-3 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/10 text-white flex items-center justify-center cursor-pointer"
+          class="absolute right-4 z-10 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center transition cursor-pointer"
           aria-label="Next"
         >
-          ›
+          <Icon name="chevron-right" size={18} />
         </button>
       {/if}
     </div>

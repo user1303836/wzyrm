@@ -2,12 +2,16 @@
   import type { Attachment, Item } from '../lib/types';
   import ItemCard from './ItemCard.svelte';
   import Composer from './Composer.svelte';
+  import Icon from './Icon.svelte';
 
   let {
     parentItem,
     replies,
     sending,
     offline,
+    selectedIds = new Set<string>(),
+    selectedAttachments = [],
+    themeKey = 'light',
     onClose,
     onSendReply,
     onOpenLightbox,
@@ -16,12 +20,18 @@
     onTogglePin,
     onAddTag,
     onRemoveTag,
-    onDelete
+    onDelete,
+    onToggleSelectAttachment,
+    onDownloadAttachment,
+    onDragError
   }: {
     parentItem: Item | null;
     replies: Item[];
     sending: boolean;
     offline: boolean;
+    selectedIds?: Set<string>;
+    selectedAttachments?: Attachment[];
+    themeKey?: string;
     onClose: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
     onOpenLightbox: (att: Attachment, item: Item) => void;
@@ -31,30 +41,39 @@
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
+    onToggleSelectAttachment?: (att: Attachment) => void;
+    onDownloadAttachment?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
   } = $props();
 </script>
 
 {#if parentItem}
-  <aside class="w-full sm:w-[400px] lg:w-[440px] shrink-0 border-l border-white/[0.07] bg-[#0e1016] flex flex-col h-full">
-    <div class="h-12 px-4 border-b border-white/[0.065] flex items-center justify-between shrink-0">
-      <div class="flex items-center gap-2">
-        <span class="text-xs font-semibold text-[#eceef4]">Thread</span>
-        <span class="font-mono-meta text-[11px] text-[#7a8296]">#{parentItem.channel_slug}</span>
+  <aside class="w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full">
+    <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2 min-w-0">
+        <Icon name="reply" size={14} class="text-[var(--ink-secondary)]" />
+        <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">Thread</span>
+        {#if parentItem.channel_slug}
+          <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] truncate">#{parentItem.channel_slug}</span>
+        {/if}
       </div>
       <button
         type="button"
         onclick={onClose}
-        class="p-1.5 rounded-md text-[#7c8499] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
         aria-label="Close thread"
       >
-        ✕
+        <Icon name="x" size={14} />
       </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-3 space-y-2.5">
-      <div class="pb-2.5 border-b border-white/[0.07]">
+    <div class="flex-1 overflow-y-auto p-3 space-y-2">
+      <div class="pb-2.5 border-b border-[var(--border-hairline)]">
         <ItemCard
           item={parentItem}
+          {selectedIds}
+          {selectedAttachments}
+          {themeKey}
           {onOpenLightbox}
           onOpenThread={() => {}}
           {onJumpChannel}
@@ -63,17 +82,23 @@
           {onAddTag}
           {onRemoveTag}
           {onDelete}
+          {onToggleSelectAttachment}
+          {onDownloadAttachment}
+          {onDragError}
         />
       </div>
 
       {#if replies.length === 0}
-        <div class="py-8 text-center text-xs text-[#697185]">
+        <div class="py-10 text-center text-xs text-[var(--ink-muted)]">
           No replies yet. Drop a follow-up note or file below.
         </div>
       {:else}
         {#each replies as r (r.id)}
           <ItemCard
             item={r}
+            {selectedIds}
+            {selectedAttachments}
+            {themeKey}
             {onOpenLightbox}
             onOpenThread={() => {}}
             {onJumpChannel}
@@ -82,6 +107,9 @@
             {onAddTag}
             {onRemoveTag}
             {onDelete}
+            {onToggleSelectAttachment}
+            {onDownloadAttachment}
+            {onDragError}
           />
         {/each}
       {/if}

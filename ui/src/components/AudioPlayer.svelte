@@ -1,8 +1,34 @@
 <script lang="ts">
   import type { Attachment } from '../lib/types';
   import { formatBytes, formatDuration } from '../lib/format';
+  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import Icon from './Icon.svelte';
 
-  let { attachment }: { attachment: Attachment } = $props();
+  let {
+    attachment,
+    selected = false,
+    selectionMode = false,
+    selectedGroup = [],
+    themeKey = 'light',
+    onToggleSelect,
+    onDownload,
+    onDragError
+  }: {
+    attachment: Attachment;
+    selected?: boolean;
+    selectionMode?: boolean;
+    selectedGroup?: Attachment[];
+    themeKey?: string;
+    onToggleSelect?: (att: Attachment) => void;
+    onDownload?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
+  } = $props();
 
   let audioEl: HTMLAudioElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
@@ -10,6 +36,10 @@
   let currentTime = $state(0);
   let loadedDuration = $state<number | null>(null);
   let hoverRatio = $state<number | null>(null);
+  let preparingDrag = $state(false);
+
+  const inTauri = isTauri();
+  const audioSrc = $derived(resolveAssetUrl(attachment.content_url));
 
   const duration = $derived(
     loadedDuration ?? (attachment.duration_ms ? attachment.duration_ms / 1000 : 0)
@@ -24,10 +54,18 @@
   const progress = $derived(duration > 0 ? Math.min(1, currentTime / duration) : 0);
 
   $effect(() => {
+    void themeKey;
     const canvas = canvasEl;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const styles = getComputedStyle(document.documentElement);
+    const playedColor = playing
+      ? styles.getPropertyValue('--accent').trim() || '#2b4bf2'
+      : styles.getPropertyValue('--wave-played').trim() || '#1f1f23';
+    const hoverColor = styles.getPropertyValue('--wave-hover').trim() || '#9ca8f8';
+    const idleColor = styles.getPropertyValue('--wave-idle').trim() || '#d4d4dc';
 
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
@@ -54,11 +92,11 @@
       const y = (h - barH) / 2;
 
       if (x + barW <= progX) {
-        ctx.fillStyle = '#7c8aff';
+        ctx.fillStyle = playedColor;
       } else if (hovX >= 0 && x <= hovX) {
-        ctx.fillStyle = 'rgba(124, 138, 255, 0.45)';
+        ctx.fillStyle = hoverColor;
       } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.20)';
+        ctx.fillStyle = idleColor;
       }
 
       ctx.beginPath();
@@ -93,32 +131,105 @@
     const rect = canvasEl.getBoundingClientRect();
     hoverRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   }
+
+  function dragTargets(): Attachment[] {
+    if (selected && selectedGroup.length > 0) {
+      return selectedGroup;
+    }
+    return [attachment];
+  }
+
+  function handleHandlePointerDown(e: PointerEvent) {
+    if (!inTauri || attachment.source_offline) return;
+    e.stopPropagation();
+    beginNativePointerDrag(e, dragTargets, {
+      onPreparingChange: (p) => (preparingDrag = p),
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+
+  function handleCardClick(e: MouseEvent) {
+    if ((e.metaKey || e.ctrlKey) && onToggleSelect) {
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleSelect(attachment);
+    }
+  }
 </script>
 
-<div class="rounded-lg border border-white/[0.07] bg-[#12151d] p-3 flex flex-col gap-2 max-w-xl">
-  <div class="flex items-center gap-3">
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div
+  onclick={handleCardClick}
+  onpointerenter={() => inTauri && prewarmDragAttachments([attachment])}
+  class={`group/aud relative rounded-lg border p-2.5 flex flex-col gap-1.5 max-w-[520px] transition ${
+    selected
+      ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]'
+      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
+  }`}
+>
+  <div class="flex items-center gap-2">
+    {#if onToggleSelect}
+      <button
+        type="button"
+        onclick={(e) => {
+          e.stopPropagation();
+          onToggleSelect(attachment);
+        }}
+        class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
+          selected
+            ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+            : selectionMode
+              ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+              : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/aud:opacity-100 focus:opacity-100'
+        }`}
+        aria-label={selected ? `Deselect ${attachment.filename}` : `Select ${attachment.filename}`}
+        title="Select file (⌘/Ctrl+Click)"
+      >
+        <Icon name="check" size={11} strokeWidth={2.3} />
+      </button>
+    {/if}
+
+    {#if !attachment.source_offline}
+      <div
+        role="button"
+        tabindex="0"
+        draggable={!inTauri}
+        onpointerdown={handleHandlePointerDown}
+        ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, attachment)}
+        class={`p-1 rounded-md text-[var(--ink-faint)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
+          preparingDrag ? 'text-[var(--accent)]' : ''
+        }`}
+        title={inTauri
+          ? selected && selectedGroup.length > 1
+            ? `Drag ${selectedGroup.length} selected files into DAW or Finder`
+            : 'Drag audio file into Ableton Live, REAPER, or Finder'
+          : 'Drag audio file to export'}
+        aria-label={`Drag ${attachment.filename} to export`}
+      >
+        <Icon name="grip" size={14} />
+      </div>
+    {/if}
+
     <button
       type="button"
-      onclick={togglePlay}
-      class="w-9 h-9 rounded-full bg-[#7c8aff]/18 hover:bg-[#7c8aff]/30 text-[#a5b0ff] flex items-center justify-center shrink-0 transition cursor-pointer"
+      onclick={(e) => {
+        e.stopPropagation();
+        togglePlay();
+      }}
+      class="w-8 h-8 rounded-full bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] flex items-center justify-center shrink-0 transition cursor-pointer"
       aria-label={playing ? 'Pause audio' : 'Play audio'}
     >
       {#if playing}
-        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-          <rect x="6" y="5" width="4" height="14" rx="1" />
-          <rect x="14" y="5" width="4" height="14" rx="1" />
-        </svg>
+        <Icon name="pause" size={12} />
       {:else}
-        <svg class="w-4 h-4 ml-0.5" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M7 5.5v13l11-6.5z" />
-        </svg>
+        <Icon name="play" size={12} class="ml-0.5" />
       {/if}
     </button>
 
     <div class="flex-1 min-w-0">
-      <div class="flex items-center justify-between gap-2 mb-1">
-        <span class="text-xs font-medium text-[#e4e7f0] truncate">{attachment.filename}</span>
-        <div class="flex items-center gap-2 shrink-0 font-mono-meta text-[11px] text-[#7a8296]">
+      <div class="flex items-center justify-between gap-2 mb-0.5">
+        <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
+        <div class="flex items-center gap-2 shrink-0 font-mono-meta text-[11px] text-[var(--ink-muted)]">
           {#if attachment.sample_rate}
             <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')}kHz</span>
           {/if}
@@ -128,33 +239,51 @@
 
       <canvas
         bind:this={canvasEl}
-        onclick={seek}
+        onclick={(e) => {
+          e.stopPropagation();
+          seek(e);
+        }}
         onmousemove={handleMouseMove}
         onmouseleave={() => (hoverRatio = null)}
-        class="w-full h-9 cursor-pointer block"
+        class="w-full h-8 cursor-pointer block"
       ></canvas>
     </div>
 
-    <a
-      href={`${attachment.content_url}?download=1`}
-      download={attachment.filename}
-      class="p-1.5 rounded-md text-[#7a8296] hover:text-[#e4e7f0] hover:bg-white/[0.06] transition shrink-0"
-      title="Download raw audio"
-    >
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
-      </svg>
-    </a>
+    {#if onDownload}
+      <button
+        type="button"
+        onclick={(e) => {
+          e.stopPropagation();
+          onDownload(attachment);
+        }}
+        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0 cursor-pointer"
+        title="Download raw audio"
+        aria-label={`Download ${attachment.filename}`}
+      >
+        <Icon name="download" size={14} />
+      </button>
+    {:else}
+      <a
+        href={getDownloadUrl(attachment.content_url)}
+        download={attachment.filename}
+        onclick={(e) => e.stopPropagation()}
+        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
+        title="Download raw audio"
+        aria-label={`Download ${attachment.filename}`}
+      >
+        <Icon name="download" size={14} />
+      </a>
+    {/if}
   </div>
 
-  <div class="flex items-center justify-between font-mono-meta text-[10px] text-[#6a7285] pl-12">
+  <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] pl-[66px] pr-1">
     <span>{formatDuration(currentTime * 1000)}</span>
     <span>{formatDuration(duration * 1000)}</span>
   </div>
 
   <audio
     bind:this={audioEl}
-    src={attachment.content_url}
+    src={audioSrc}
     preload="metadata"
     onplay={() => (playing = true)}
     onpause={() => (playing = false)}

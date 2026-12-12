@@ -1,0 +1,275 @@
+export type HotkeyActionId =
+  | 'quick_find'
+  | 'channel_find'
+  | 'toggle_view'
+  | 'toggle_pinned'
+  | 'toggle_sidebar'
+  | 'focus_composer'
+  | 'open_settings'
+  | 'open_hotkeys'
+  | 'escape';
+
+export interface HotkeyActionDef {
+  id: HotkeyActionId;
+  label: string;
+  description: string;
+  category: 'Navigation' | 'Workspace' | 'General';
+  defaultCombo: string;
+  allowInInput?: boolean;
+}
+
+export const HOTKEY_DEFS: HotkeyActionDef[] = [
+  {
+    id: 'quick_find',
+    label: 'Quick Find (All Channels)',
+    description: 'Search notes, filenames, links, and tags everywhere',
+    category: 'Navigation',
+    defaultCombo: 'Mod+K',
+    allowInInput: true
+  },
+  {
+    id: 'channel_find',
+    label: 'Find in Current Channel',
+    description: 'Open Quick Find pre-scoped to the active channel',
+    category: 'Navigation',
+    defaultCombo: 'Mod+F',
+    allowInInput: true
+  },
+  {
+    id: 'toggle_view',
+    label: 'Toggle Stream / Grid View',
+    description: 'Switch between chronological stream and visual media grid',
+    category: 'Workspace',
+    defaultCombo: 'Mod+Shift+G',
+    allowInInput: true
+  },
+  {
+    id: 'toggle_pinned',
+    label: 'Toggle Pinned Drawer',
+    description: 'Open or close pinned items for the current channel',
+    category: 'Workspace',
+    defaultCombo: 'Mod+Shift+P',
+    allowInInput: true
+  },
+  {
+    id: 'toggle_sidebar',
+    label: 'Toggle Sidebar',
+    description: 'Show or collapse the channel sidebar rail',
+    category: 'Workspace',
+    defaultCombo: 'Mod+\\',
+    allowInInput: true
+  },
+  {
+    id: 'focus_composer',
+    label: 'Focus Composer',
+    description: 'Jump directly to the drop bar to type or paste',
+    category: 'Workspace',
+    defaultCombo: '/',
+    allowInInput: false
+  },
+  {
+    id: 'open_settings',
+    label: 'Open Settings',
+    description: 'Open appearance, connection, hotkeys, and API token settings',
+    category: 'General',
+    defaultCombo: 'Mod+,',
+    allowInInput: true
+  },
+  {
+    id: 'open_hotkeys',
+    label: 'Keyboard Shortcuts',
+    description: 'Open the customizable keyboard shortcuts panel',
+    category: 'General',
+    defaultCombo: 'Shift+?',
+    allowInInput: false
+  },
+  {
+    id: 'escape',
+    label: 'Clear Selection / Close Panel',
+    description: 'Dismiss active modal, drawer, or clear selected files',
+    category: 'General',
+    defaultCombo: 'Escape',
+    allowInInput: true
+  }
+];
+
+export type HotkeyMap = Record<HotkeyActionId, string>;
+
+const STORAGE_KEY = 'wzyrm_hotkeys_v1';
+
+export const isMacPlatform =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
+export function defaultHotkeyMap(): HotkeyMap {
+  const out = {} as HotkeyMap;
+  for (const def of HOTKEY_DEFS) {
+    out[def.id] = def.defaultCombo;
+  }
+  return out;
+}
+
+export function loadSavedHotkeys(): HotkeyMap {
+  const base = defaultHotkeyMap();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Record<HotkeyActionId, string>>;
+    return mergeHotkeys(parsed);
+  } catch {
+    return base;
+  }
+}
+
+export function mergeHotkeys(override?: Partial<Record<string, unknown>> | null): HotkeyMap {
+  const out = defaultHotkeyMap();
+  if (!override || typeof override !== 'object') return out;
+  for (const def of HOTKEY_DEFS) {
+    const val = override[def.id];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      out[def.id] = normalizeComboString(val);
+    }
+  }
+  return out;
+}
+
+export function saveHotkeysLocal(map: HotkeyMap): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function canonicalKeyName(key: string): string {
+  if (key === ' ') return 'Space';
+  if (key === 'Esc') return 'Escape';
+  if (key.length === 1) {
+    return key.length === 1 && /[a-z]/i.test(key) ? key.toUpperCase() : key;
+  }
+  return key;
+}
+
+export function normalizeComboString(raw: string): string {
+  const parts = raw
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let hasMod = false;
+  let hasAlt = false;
+  let hasShift = false;
+  let mainKey = '';
+
+  for (const p of parts) {
+    const low = p.toLowerCase();
+    if (low === 'mod' || low === 'cmd' || low === 'meta' || low === 'ctrl' || low === 'control') {
+      hasMod = true;
+    } else if (low === 'alt' || low === 'option') {
+      hasAlt = true;
+    } else if (low === 'shift') {
+      hasShift = true;
+    } else {
+      mainKey = canonicalKeyName(p);
+    }
+  }
+
+  const out: string[] = [];
+  if (hasMod) out.push('Mod');
+  if (hasAlt) out.push('Alt');
+  if (hasShift) out.push('Shift');
+  if (mainKey) out.push(mainKey);
+  return out.join('+');
+}
+
+export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
+  const k = e.key;
+  if (k === 'Meta' || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Dead') {
+    return null;
+  }
+  const parts: string[] = [];
+  if (e.metaKey || e.ctrlKey) parts.push('Mod');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) {
+    // Keep Shift explicit for letters, arrows, function keys, and '?'
+    if (/[a-zA-Z]/.test(k) || k === '?' || k.length > 1) {
+      parts.push('Shift');
+    }
+  }
+  parts.push(canonicalKeyName(k));
+  return parts.join('+');
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return false;
+}
+
+export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = false): boolean {
+  if (!combo) return false;
+  const normalized = normalizeComboString(combo);
+  const parts = normalized.split('+');
+  const wantMod = parts.includes('Mod');
+  const wantAlt = parts.includes('Alt');
+  const wantShift = parts.includes('Shift');
+  const wantKey = parts[parts.length - 1];
+
+  const hasMod = e.metaKey || e.ctrlKey;
+  if (wantMod !== hasMod) return false;
+  if (wantAlt !== e.altKey) return false;
+
+  // Special handling for '?' which implies Shift+/ on US keyboards
+  if (wantKey === '?') {
+    if (e.key !== '?') return false;
+  } else {
+    if (wantShift !== e.shiftKey) return false;
+    if (canonicalKeyName(e.key) !== wantKey) return false;
+  }
+
+  if (!allowInInput && !wantMod && wantKey !== 'Escape' && isEditableTarget(e.target)) {
+    return false;
+  }
+  return true;
+}
+
+export function formatComboDisplay(combo: string): string {
+  if (!combo) return '';
+  const parts = normalizeComboString(combo).split('+');
+  if (isMacPlatform) {
+    return parts
+      .map((p) => {
+        if (p === 'Mod') return '⌘';
+        if (p === 'Shift') return '⇧';
+        if (p === 'Alt') return '⌥';
+        if (p === 'Escape') return 'Esc';
+        if (p === 'ArrowUp') return '↑';
+        if (p === 'ArrowDown') return '↓';
+        if (p === 'ArrowLeft') return '←';
+        if (p === 'ArrowRight') return '→';
+        if (p === 'Enter') return '↵';
+        return p;
+      })
+      .join('');
+  }
+  return parts
+    .map((p) => {
+      if (p === 'Mod') return 'Ctrl';
+      if (p === 'Escape') return 'Esc';
+      return p;
+    })
+    .join('+');
+}
+
+export function findHotkeyConflict(
+  map: HotkeyMap,
+  targetAction: HotkeyActionId,
+  candidateCombo: string
+): HotkeyActionDef | null {
+  const norm = normalizeComboString(candidateCombo);
+  for (const def of HOTKEY_DEFS) {
+    if (def.id === targetAction) continue;
+    if (normalizeComboString(map[def.id]) === norm) {
+      return def;
+    }
+  }
+  return null;
+}

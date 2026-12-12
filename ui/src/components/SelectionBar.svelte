@@ -1,0 +1,111 @@
+<script lang="ts">
+  import type { Attachment } from '../lib/types';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import Icon from './Icon.svelte';
+
+  let {
+    selected,
+    onDownloadAll,
+    onClear,
+    onDragError
+  }: {
+    selected: Attachment[];
+    onDownloadAll: () => void;
+    onClear: () => void;
+    onDragError?: (msg: string) => void;
+  } = $props();
+
+  let preparing = $state(false);
+  const inTauri = isTauri();
+
+  $effect(() => {
+    if (inTauri && selected.length > 0) {
+      prewarmDragAttachments(selected);
+    }
+  });
+
+  function handlePointerDown(e: PointerEvent) {
+    if (!inTauri) return;
+    beginNativePointerDrag(e, () => selected, {
+      onPreparingChange: (p) => (preparing = p),
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+
+  function handleBrowserDragStart(e: DragEvent) {
+    if (inTauri || selected.length === 0) return;
+    setBrowserAttachmentDragData(e, selected[0]);
+  }
+</script>
+
+{#if selected.length > 0}
+  <div
+    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1.5 text-xs select-none animate-item-in"
+    style="box-shadow: var(--shadow-popover);"
+    role="region"
+    aria-label="Selected files actions"
+  >
+    {#if inTauri}
+      <div
+        role="button"
+        tabindex="0"
+        onpointerdown={handlePointerDown}
+        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
+        title="Grab and drag directly into Figma, Ableton Live, REAPER, or Finder"
+      >
+        <Icon name="grip" size={13} />
+        <span class="tabular-nums">
+          {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
+        </span>
+        <span class="opacity-65 font-normal">
+          · {preparing ? 'Preparing...' : 'Drag anywhere to export'}
+        </span>
+      </div>
+    {:else if selected.length === 1}
+      <div
+        role="button"
+        tabindex="0"
+        draggable="true"
+        ondragstart={handleBrowserDragStart}
+        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
+        title="Drag file to desktop or another app (multi-file native drag available in desktop app)"
+      >
+        <Icon name="grip" size={13} />
+        <span class="tabular-nums">1 file selected</span>
+        <span class="opacity-65 font-normal">· Drag to export</span>
+      </div>
+    {:else}
+      <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">
+        <span class="tabular-nums">{selected.length} files selected</span>
+        <span class="hidden sm:inline opacity-65 font-normal">· Desktop app for multi-drag</span>
+      </div>
+    {/if}
+
+    <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
+
+    <button
+      type="button"
+      onclick={onDownloadAll}
+      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+      title={selected.length === 1 ? 'Download file' : `Download ${selected.length} files`}
+    >
+      <Icon name="download" size={13} />
+      <span>Download</span>
+    </button>
+
+    <button
+      type="button"
+      onclick={onClear}
+      class="inline-flex items-center gap-1 px-2 py-1 rounded-lg opacity-80 hover:opacity-100 hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+      title="Clear selection (Esc)"
+    >
+      <Icon name="x" size={13} />
+      <span class="hidden sm:inline">Clear</span>
+    </button>
+  </div>
+{/if}

@@ -1,15 +1,19 @@
 <script lang="ts">
   import type { Category, Channel, GlobalLens, NavTarget, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
+  import { formatComboDisplay } from '../lib/hotkeys';
+  import Icon, { type IconName } from './Icon.svelte';
 
   let {
     categories,
     channels,
     tags,
     activeNav,
-    wsConnected,
-    offlineCount,
+    collapsed = false,
     mobileOpen = false,
+    tauriMac = false,
+    quickFindCombo = 'Mod+K',
+    settingsCombo = 'Mod+,',
     onSelect,
     onOpenSearch,
     onOpenSettings,
@@ -23,9 +27,11 @@
     channels: Channel[];
     tags: Tag[];
     activeNav: NavTarget;
-    wsConnected: boolean;
-    offlineCount: number;
+    collapsed?: boolean;
     mobileOpen?: boolean;
+    tauriMac?: boolean;
+    quickFindCombo?: string;
+    settingsCombo?: string;
     onSelect: (nav: NavTarget) => void;
     onOpenSearch: () => void;
     onOpenSettings: () => void;
@@ -39,19 +45,18 @@
   let dragOverSlug = $state<string | null>(null);
   let showNewChannel = $state(false);
   let newChanName = $state('');
-  let newChanIcon = $state('');
   let newChanCategory = $state<string>('');
   let showNewCategory = $state(false);
   let newCatName = $state('');
   let tagsExpanded = $state(false);
 
-  const lenses: { id: GlobalLens; label: string; icon: string }[] = [
-    { id: 'everything', label: 'Everything', icon: '◈' },
-    { id: 'media', label: 'Media', icon: '▦' },
-    { id: 'audio', label: 'Audio', icon: '♫' },
-    { id: 'link', label: 'Links', icon: '↗' },
-    { id: 'file', label: 'Files', icon: '◫' },
-    { id: 'pinned', label: 'Pinned', icon: '★' }
+  const lenses: { id: GlobalLens; label: string; icon: IconName }[] = [
+    { id: 'everything', label: 'Everything', icon: 'layers' },
+    { id: 'media', label: 'Media', icon: 'image' },
+    { id: 'audio', label: 'Audio', icon: 'music' },
+    { id: 'link', label: 'Links', icon: 'link' },
+    { id: 'file', label: 'Files', icon: 'file' },
+    { id: 'pinned', label: 'Pinned', icon: 'pin' }
   ];
 
   const scratchpad = $derived(channels.find((c) => c.kind === 'scratchpad'));
@@ -79,9 +84,8 @@
     e.preventDefault();
     const name = newChanName.trim();
     if (!name) return;
-    await onCreateChannel(name, newChanIcon.trim(), newChanCategory || null);
+    await onCreateChannel(name, '', newChanCategory || null);
     newChanName = '';
-    newChanIcon = '';
     newChanCategory = '';
     showNewChannel = false;
   }
@@ -117,73 +121,66 @@
     type="button"
     aria-label="Close sidebar"
     onclick={onCloseMobile}
-    class="fixed inset-0 bg-black/60 backdrop-blur-xs z-30 md:hidden"
+    class="fixed inset-0 bg-[var(--bg-overlay)] z-30 md:hidden"
   ></button>
 {/if}
 
 <aside
-  class={`fixed md:static inset-y-0 left-0 z-40 w-[252px] shrink-0 bg-[#0b0c0f] border-r border-white/[0.065] flex flex-col transition-transform duration-150 ${
-    mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-  }`}
+  class={`fixed md:static inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
+    mobileOpen ? 'translate-x-0 w-[240px]' : '-translate-x-full md:translate-x-0'
+  } ${collapsed ? 'md:hidden' : 'md:w-[240px]'}`}
 >
-  <!-- Top brand + connection status -->
-  <div class="h-12 px-3.5 flex items-center justify-between border-b border-white/[0.06] shrink-0">
+  <!-- macOS Tauri Overlay Titlebar safe strip -->
+  {#if tauriMac}
+    <div data-tauri-drag-region class="h-9 shrink-0 w-full"></div>
+  {/if}
+
+  <!-- Top brand row -->
+  <div
+    data-tauri-drag-region={tauriMac ? '' : undefined}
+    class="h-11 px-3 flex items-center justify-between shrink-0"
+  >
     <div class="flex items-center gap-2">
-      <div class="w-5 h-5 rounded-md bg-[#7c8aff]/20 border border-[#7c8aff]/35 flex items-center justify-center text-[11px] font-bold text-[#a6b1ff]">
-        w
-      </div>
-      <span class="font-semibold tracking-tight text-sm text-[#f0f2f7]">wzyrm</span>
-      <span
-        class={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'}`}
-        title={wsConnected ? 'Connected live' : 'Offline / reconnecting'}
-      ></span>
-    </div>
-
-    <div class="flex items-center gap-1">
-      {#if offlineCount > 0}
-        <span
-          class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25"
-          title="Queued offline drops"
-        >
-          {offlineCount} queued
-        </span>
-      {/if}
-      <button
-        type="button"
-        onclick={onOpenSettings}
-        class="p-1.5 rounded-md text-[#788095] hover:text-[#eceef4] hover:bg-white/[0.06] transition cursor-pointer"
-        title="Settings & API Tokens"
-      >
-        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 110 4h-.09c-.66 0-1.25.4-1.51 1z" />
+      <div class="w-5 h-5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] flex items-center justify-center">
+        <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6l4.5 12L12 9l4.5 9L21 6" />
         </svg>
-      </button>
+      </div>
+      <span class="font-semibold tracking-[-0.015em] text-[14px] text-[var(--ink-primary)]">wzyrm</span>
     </div>
-  </div>
 
-  <!-- Cmd+K Search Trigger -->
-  <div class="p-2.5">
     <button
       type="button"
       onclick={onOpenSearch}
-      class="w-full px-2.5 py-1.5 rounded-lg bg-[#141720] hover:bg-[#191d28] border border-white/[0.07] text-xs text-[#7c8499] flex items-center justify-between transition cursor-pointer"
+      class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+      title={`Quick Find (${formatComboDisplay(quickFindCombo)})`}
+      aria-label="Quick Find"
     >
-      <span class="flex items-center gap-2">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="11" cy="11" r="7" />
-          <path d="M20 20l-3.5-3.5" />
-        </svg>
-        Search everything...
+      <Icon name="search" size={15} />
+    </button>
+  </div>
+
+  <!-- Quick Find Bar -->
+  <div class="px-2.5 pb-2">
+    <button
+      type="button"
+      onclick={onOpenSearch}
+      class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
+    >
+      <span class="flex items-center gap-2 truncate">
+        <Icon name="search" size={13} />
+        <span class="truncate">Quick Find...</span>
       </span>
-      <kbd class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9aa2b5]">⌘K</kbd>
+      <kbd class="font-mono-meta text-[10.5px] font-medium px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)]">
+        {formatComboDisplay(quickFindCombo)}
+      </kbd>
     </button>
   </div>
 
   <!-- Scrollable navigation -->
-  <div class="flex-1 overflow-y-auto px-2 pb-4 space-y-4">
-    <!-- Global Lenses -->
-    <div class="grid grid-cols-2 gap-1">
+  <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+    <!-- Global Lenses (Single-column calm vertical list) -->
+    <nav aria-label="Views" class="space-y-0.5">
       {#each lenses as l}
         <button
           type="button"
@@ -191,21 +188,25 @@
             onSelect({ kind: 'lens', lens: l.id });
             onCloseMobile();
           }}
-          class={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+          class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center gap-2.5 transition cursor-pointer ${
             isLensActive(l.id)
-              ? 'bg-[#7c8aff]/18 text-[#c7ceff] border border-[#7c8aff]/30'
-              : 'text-[#8c93a6] hover:text-[#e4e7f0] hover:bg-white/[0.04] border border-transparent'
+              ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
         >
-          <span class="text-[11px] opacity-80">{l.icon}</span>
-          <span>{l.label}</span>
+          <Icon
+            name={l.icon}
+            size={15}
+            class={isLensActive(l.id) ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}
+          />
+          <span class="truncate">{l.label}</span>
         </button>
       {/each}
-    </div>
+    </nav>
 
     <!-- Scratchpad #_ -->
     {#if scratchpad}
-      <div>
+      <div class="pt-1 border-t border-[var(--border-hairline)]">
         <button
           type="button"
           onclick={() => {
@@ -215,21 +216,23 @@
           ondragover={(e) => handleChannelDragOver(e, scratchpad.slug)}
           ondragleave={() => (dragOverSlug = null)}
           ondrop={(e) => handleChannelDrop(e, scratchpad.slug)}
-          class={`w-full px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between transition cursor-pointer ${
+          class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
             dragOverSlug === scratchpad.slug
-              ? 'bg-[#7c8aff]/30 ring-1 ring-[#7c8aff]'
+              ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
               : isChannelActive(scratchpad.slug)
-                ? 'bg-white/[0.09] text-[#f2f4fa] font-medium'
-                : 'text-[#9ea5b8] hover:text-[#eceef4] hover:bg-white/[0.04]'
+                ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
         >
           <span class="flex items-center gap-2 truncate">
-            <span class="text-[#7c8aff] font-mono-meta">#</span>
-            <span>{scratchpad.icon ? `${scratchpad.icon} ` : ''}{scratchpad.name}</span>
+            <Icon name="inbox" size={14} class="text-[var(--ink-muted)]" />
+            <span class="truncate">{scratchpad.name}</span>
           </span>
-          <span class="flex items-center gap-1.5 font-mono-meta text-[10px] text-[#6c7387]">
+          <span class="flex items-center gap-1.5 font-mono-meta text-[11px] text-[var(--ink-muted)]">
             {#if scratchpad.default_ttl_sec}
-              <span class="px-1 rounded bg-white/[0.05]">{formatTTL(scratchpad.default_ttl_sec)}</span>
+              <span class="px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[10px]">
+                {formatTTL(scratchpad.default_ttl_sec)}
+              </span>
             {/if}
             <span>{scratchpad.item_count}</span>
           </span>
@@ -237,49 +240,50 @@
       </div>
     {/if}
 
-    <!-- Channels header -->
+    <!-- Channels & Categories -->
     <div>
-      <div class="px-2 mb-1 flex items-center justify-between">
-        <span class="text-[10px] font-semibold uppercase tracking-wider text-[#5f6678]">Channels</span>
-        <div class="flex items-center gap-1">
+      <div class="px-2.5 mb-1 flex items-center justify-between">
+        <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
+        <div class="flex items-center gap-0.5">
           <button
             type="button"
-            onclick={() => (showNewCategory = !showNewCategory)}
-            class="text-[11px] px-1 rounded text-[#6f778c] hover:text-[#e4e7f0] hover:bg-white/[0.06] cursor-pointer"
+            onclick={() => {
+              showNewCategory = !showNewCategory;
+              if (showNewCategory) showNewChannel = false;
+            }}
+            class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             title="New category"
+            aria-label="New category"
           >
-            📁+
+            <Icon name="folder-plus" size={13} />
           </button>
           <button
             type="button"
-            onclick={() => (showNewChannel = !showNewChannel)}
-            class="text-sm leading-none px-1.5 py-0.5 rounded text-[#6f778c] hover:text-[#e4e7f0] hover:bg-white/[0.06] cursor-pointer"
+            onclick={() => {
+              showNewChannel = !showNewChannel;
+              if (showNewChannel) showNewCategory = false;
+            }}
+            class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
             title="New channel"
+            aria-label="New channel"
           >
-            +
+            <Icon name="plus" size={13} />
           </button>
         </div>
       </div>
 
       {#if showNewChannel}
-        <form onsubmit={submitChannel} class="mb-2 p-2 rounded-lg bg-[#141720] border border-white/[0.08] space-y-1.5">
-          <div class="flex gap-1.5">
-            <input
-              bind:value={newChanIcon}
-              placeholder="🔖"
-              class="w-10 px-1.5 py-1 rounded bg-[#0c0e13] border border-white/[0.08] text-xs text-center outline-none focus:border-[#7c8aff]"
-            />
-            <input
-              bind:value={newChanName}
-              placeholder="channel-name"
-              required
-              class="flex-1 min-w-0 px-2 py-1 rounded bg-[#0c0e13] border border-white/[0.08] text-xs text-[#eceef4] outline-none focus:border-[#7c8aff]"
-            />
-          </div>
+        <form onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
+          <input
+            bind:value={newChanName}
+            placeholder="channel-name"
+            required
+            class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
+          />
           {#if categories.length > 0}
             <select
               bind:value={newChanCategory}
-              class="w-full px-2 py-1 rounded bg-[#0c0e13] border border-white/[0.08] text-[11px] text-[#b4bac9] outline-none"
+              class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] outline-none"
             >
               <option value="">No category</option>
               {#each categories as cat}
@@ -288,10 +292,17 @@
             </select>
           {/if}
           <div class="flex justify-end gap-1.5">
-            <button type="button" onclick={() => (showNewChannel = false)} class="text-[11px] px-2 py-0.5 text-[#7f879b] hover:text-white cursor-pointer">
+            <button
+              type="button"
+              onclick={() => (showNewChannel = false)}
+              class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" class="text-[11px] px-2.5 py-0.5 rounded bg-[#7c8aff] text-[#0b0c0f] font-medium cursor-pointer">
+            <button
+              type="submit"
+              class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
+            >
               Add
             </button>
           </div>
@@ -299,18 +310,25 @@
       {/if}
 
       {#if showNewCategory}
-        <form onsubmit={submitCategory} class="mb-2 p-2 rounded-lg bg-[#141720] border border-white/[0.08] space-y-1.5">
+        <form onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
             bind:value={newCatName}
             placeholder="Category name (e.g. projects)"
             required
-            class="w-full px-2 py-1 rounded bg-[#0c0e13] border border-white/[0.08] text-xs text-[#eceef4] outline-none focus:border-[#7c8aff]"
+            class="w-full px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)]"
           />
           <div class="flex justify-end gap-1.5">
-            <button type="button" onclick={() => (showNewCategory = false)} class="text-[11px] px-2 py-0.5 text-[#7f879b] cursor-pointer">
+            <button
+              type="button"
+              onclick={() => (showNewCategory = false)}
+              class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" class="text-[11px] px-2.5 py-0.5 rounded bg-[#7c8aff] text-[#0b0c0f] font-medium cursor-pointer">
+            <button
+              type="submit"
+              class="text-[11px] px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
+            >
               Create
             </button>
           </div>
@@ -329,26 +347,25 @@
               ondragover={(e) => handleChannelDragOver(e, ch.slug)}
               ondragleave={() => (dragOverSlug = null)}
               ondrop={(e) => handleChannelDrop(e, ch.slug)}
-              class={`w-full px-2.5 py-1.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
+              class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
                 dragOverSlug === ch.slug
-                  ? 'bg-[#7c8aff]/30 ring-1 ring-[#7c8aff]'
+                  ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
                   : isChannelActive(ch.slug)
-                    ? 'bg-white/[0.09] text-[#f2f4fa] font-medium'
-                    : 'text-[#9aa1b4] hover:text-[#eceef4] hover:bg-white/[0.04]'
+                    ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <span class="flex items-center gap-1.5 truncate">
-                <span class="text-[#5d6478] font-mono-meta text-xs">#</span>
-                {#if ch.icon}<span class="text-xs">{ch.icon}</span>{/if}
+              <span class="flex items-center gap-2 truncate">
+                <Icon name="hash" size={13} class="text-[var(--ink-muted)]" />
                 <span class="truncate">{ch.name}</span>
               </span>
               {#if ch.item_count > 0}
-                <span class="font-mono-meta text-[10px] text-[#5e6578]">{ch.item_count}</span>
+                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]">{ch.item_count}</span>
               {/if}
             </button>
 
             {#if ch.threads && ch.threads.length > 0}
-              <div class="ml-4 pl-2 border-l border-white/[0.07] mt-0.5 space-y-0.5">
+              <div class="ml-4 pl-2 border-l border-[var(--border-hairline)] mt-0.5 space-y-0.5">
                 {#each ch.threads as th (th.id)}
                   <button
                     type="button"
@@ -356,15 +373,15 @@
                       onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id });
                       onCloseMobile();
                     }}
-                    class={`w-full px-2 py-1 rounded text-xs flex items-center justify-between transition cursor-pointer ${
+                    class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between transition cursor-pointer ${
                       isChannelActive(ch.slug, th.id)
-                        ? 'bg-[#7c8aff]/18 text-[#d0d6ff] font-medium'
-                        : 'text-[#838b9f] hover:text-[#e4e7f0] hover:bg-white/[0.04]'
+                        ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <span class="truncate">{th.icon ? `${th.icon} ` : ''}{th.title}</span>
+                    <span class="truncate">{th.title}</span>
                     {#if th.item_count > 0}
-                      <span class="font-mono-meta text-[10px] text-[#5e6578]">{th.item_count}</span>
+                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{th.item_count}</span>
                     {/if}
                   </button>
                 {/each}
@@ -380,10 +397,10 @@
           <button
             type="button"
             onclick={() => onToggleCategory(group.cat)}
-            class="w-full px-2 py-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#666e82] hover:text-[#b4bac9] cursor-pointer"
+            class="w-full px-2 py-1 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
-            <span class="text-[9px]">{group.cat.collapsed ? '▸' : '▾'}</span>
-            <span>{group.cat.name}</span>
+            <Icon name={group.cat.collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+            <span class="truncate">{group.cat.name}</span>
           </button>
           {#if !group.cat.collapsed}
             <div class="space-y-0.5 mt-0.5">
@@ -397,21 +414,20 @@
                   ondragover={(e) => handleChannelDragOver(e, ch.slug)}
                   ondragleave={() => (dragOverSlug = null)}
                   ondrop={(e) => handleChannelDrop(e, ch.slug)}
-                  class={`w-full px-2.5 py-1.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
+                  class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
                     dragOverSlug === ch.slug
-                      ? 'bg-[#7c8aff]/30 ring-1 ring-[#7c8aff]'
+                      ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
                       : isChannelActive(ch.slug)
-                        ? 'bg-white/[0.09] text-[#f2f4fa] font-medium'
-                        : 'text-[#9aa1b4] hover:text-[#eceef4] hover:bg-white/[0.04]'
+                        ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <span class="flex items-center gap-1.5 truncate">
-                    <span class="text-[#5d6478] font-mono-meta text-xs">#</span>
-                    {#if ch.icon}<span class="text-xs">{ch.icon}</span>{/if}
+                  <span class="flex items-center gap-2 truncate">
+                    <Icon name="hash" size={13} class="text-[var(--ink-muted)]" />
                     <span class="truncate">{ch.name}</span>
                   </span>
                   {#if ch.item_count > 0}
-                    <span class="font-mono-meta text-[10px] text-[#5e6578]">{ch.item_count}</span>
+                    <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]">{ch.item_count}</span>
                   {/if}
                 </button>
               {/each}
@@ -427,13 +443,13 @@
         <button
           type="button"
           onclick={() => (tagsExpanded = !tagsExpanded)}
-          class="w-full px-2 mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#5f6678] hover:text-[#9ea5b8] cursor-pointer"
+          class="w-full px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
         >
           <span>Tags ({tags.length})</span>
-          <span>{tagsExpanded ? '▾' : '▸'}</span>
+          <Icon name={tagsExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
         </button>
         {#if tagsExpanded || tags.length <= 12}
-          <div class="flex flex-wrap gap-1 px-1.5">
+          <div class="flex flex-wrap gap-1 px-2">
             {#each tags.slice(0, tagsExpanded ? 60 : 12) as tg (tg.id)}
               <button
                 type="button"
@@ -441,10 +457,10 @@
                   onSelect({ kind: 'tag', tag: tg.name });
                   onCloseMobile();
                 }}
-                class={`font-mono-meta text-[11px] px-1.5 py-0.5 rounded transition cursor-pointer ${
+                class={`font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm transition cursor-pointer ${
                   activeNav.kind === 'tag' && activeNav.tag === tg.name
-                    ? 'bg-[#7c8aff]/25 text-[#d1d7ff] border border-[#7c8aff]/40'
-                    : 'bg-white/[0.04] text-[#8d95a8] hover:bg-white/[0.08] hover:text-[#eceef4]'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                 }`}
               >
                 #{tg.name}
@@ -454,5 +470,25 @@
         {/if}
       </div>
     {/if}
+  </div>
+
+  <!-- Hermes-style bottom utility anchor -->
+  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0">
+    <button
+      type="button"
+      onclick={() => {
+        onOpenSettings();
+        onCloseMobile();
+      }}
+      class="w-full h-[30px] px-2.5 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
+    >
+      <span class="flex items-center gap-2.5">
+        <Icon name="settings" size={15} class="text-[var(--ink-muted)]" />
+        <span>Settings</span>
+      </span>
+      <kbd class="font-mono-meta text-[10px] text-[var(--ink-faint)]">
+        {formatComboDisplay(settingsCombo)}
+      </kbd>
+    </button>
   </div>
 </aside>

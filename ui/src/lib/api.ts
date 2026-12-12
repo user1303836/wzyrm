@@ -4,26 +4,128 @@ import type {
   Category,
   Channel,
   Item,
+  StatusResponse,
   Thread,
+  UserPrefs,
   WSEvent
 } from './types';
 import { detectDefaultDevice } from './format';
 
 const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024; // >= 8 MB uses resumable chunked upload
 const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+const HUB_URL_STORAGE_KEY = 'wzyrm_hub_url';
+const TOKEN_STORAGE_KEY = 'wzyrm_token';
 
-function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
+function isTauriOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.protocol === 'tauri:' ||
+    window.location.hostname === 'tauri.localhost' ||
+    '__TAURI_INTERNALS__' in window ||
+    '__TAURI__' in window
+  );
+}
+
+export function normalizeHubUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+export function getHubBaseUrl(): string {
+  try {
+    const saved = localStorage.getItem(HUB_URL_STORAGE_KEY);
+    if (saved !== null && saved.trim() !== '') {
+      return normalizeHubUrl(saved);
+    }
+  } catch {}
+  // In packaged Tauri webview (tauri://localhost or http://tauri.localhost), default to local hub
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')
+  ) {
+    return 'http://127.0.0.1:7433';
+  }
+  return '';
+}
+
+export function getEffectiveHubUrl(): string {
+  const base = getHubBaseUrl();
+  if (base) return base;
+  if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
+    // In Vite dev inside Tauri, Vite proxies /api to 127.0.0.1:7433; native Rust side needs real URL
+    if (isTauriOrigin() && window.location.port === '5173') {
+      return 'http://127.0.0.1:7433';
+    }
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:7433';
+}
+
+export function setHubBaseUrl(url: string): void {
+  try {
+    const norm = url.trim() ? normalizeHubUrl(url) : '';
+    if (norm) {
+      localStorage.setItem(HUB_URL_STORAGE_KEY, norm);
+    } else {
+      localStorage.removeItem(HUB_URL_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function getAuthToken(): string | null {
+  try {
+    const t = localStorage.getItem(TOKEN_STORAGE_KEY);
+    return t && t.trim() ? t.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token && token.trim()) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return '';
+  if (/^(https?:|blob:|data:)/i.test(path)) return path;
+  const base = getHubBaseUrl();
+  if (!base) return path;
+  return path.startsWith('/') ? `${base}${path}` : `${base}/${path}`;
+}
+
+export function resolveAssetUrl(path?: string): string {
+  if (!path) return '';
+  return resolveApiUrl(path);
+}
+
+export function getDownloadUrl(contentUrl: string): string {
+  const resolved = resolveAssetUrl(contentUrl);
+  const sep = resolved.includes('?') ? '&' : '?';
+  return `${resolved}${sep}download=1`;
+}
+
+function baseHeaders(extra: Record<string, string> = {}, overrideToken?: string | null): Record<string, string> {
   const h: Record<string, string> = {
     'X-Device-Name': detectDefaultDevice(),
     ...extra
   };
-  const tok = localStorage.getItem('wzyrm_token');
+  const tok = overrideToken !== undefined ? overrideToken : getAuthToken();
   if (tok) h['Authorization'] = `Bearer ${tok}`;
   return h;
 }
 
 async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const resp = await fetch(path, {
+  const resp = await fetch(resolveApiUrl(path), {
     ...init,
     headers: baseHeaders(init.headers as Record<string, string> | undefined)
   });
@@ -39,8 +141,50 @@ async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export async function testHubConnection(
+  hubUrl: string,
+  token?: string | null
+): Promise<{ ok: boolean; status?: StatusResponse; error?: string }> {
+  const base = normalizeHubUrl(hubUrl);
+  if (!base) return { ok: false, error: 'Enter a hub URL' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const resp = await fetch(`${base}/api/v1/status`, {
+      headers: baseHeaders({}, token ?? null),
+      signal: ctrl.signal
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `Hub returned HTTP ${resp.status}` };
+    }
+    const status = (await resp.json()) as StatusResponse;
+    return { ok: true, status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach hub';
+    return { ok: false, error: msg.includes('abort') ? 'Connection timed out' : msg };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchBootstrap(): Promise<BootstrapResponse> {
   return reqJSON<BootstrapResponse>('/api/v1/bootstrap');
+}
+
+export async function fetchStatus(refresh = false): Promise<StatusResponse> {
+  return reqJSON<StatusResponse>(refresh ? '/api/v1/status?refresh=1' : '/api/v1/status');
+}
+
+export async function fetchPrefs(): Promise<UserPrefs> {
+  return reqJSON<UserPrefs>('/api/v1/prefs');
+}
+
+export async function updatePrefs(patch: UserPrefs): Promise<UserPrefs> {
+  return reqJSON<UserPrefs>('/api/v1/prefs', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
 }
 
 export async function fetchGlobalItems(lens: string, before?: string, limit = 80): Promise<Item[]> {
@@ -161,7 +305,7 @@ export async function uploadFileChunked(
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK_SIZE_BYTES, file.size);
     const slice = file.slice(offset, end);
-    const resp = await fetch(`/api/v1/uploads/${encodeURIComponent(sess.id)}`, {
+    const resp = await fetch(resolveApiUrl(`/api/v1/uploads/${encodeURIComponent(sess.id)}`), {
       method: 'PATCH',
       headers: baseHeaders({ 'X-Upload-Offset': String(offset) }),
       body: slice
@@ -190,7 +334,6 @@ export async function postItem(
   const files = opts.files ?? [];
   const hasLarge = files.some((f) => f.file.size >= CHUNK_THRESHOLD_BYTES);
 
-  // Small/medium drops use a single fast multipart POST; large files stream via chunked upload sessions
   if (files.length > 0 && !hasLarge && !(opts.refItemIds && opts.refItemIds.length > 0)) {
     const form = new FormData();
     if (opts.body) form.append('body', opts.body);
@@ -290,6 +433,19 @@ export async function invokePluginAction(
   });
 }
 
+function buildWebSocketUrl(qs: URLSearchParams): string {
+  const base = getHubBaseUrl();
+  if (base) {
+    try {
+      const u = new URL(base);
+      const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${u.host}/api/v1/events?${qs.toString()}`;
+    } catch {}
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;
+}
+
 export function connectEventSocket(opts: {
   getSinceSeq: () => number;
   onEvent: (ev: WSEvent) => void;
@@ -302,14 +458,20 @@ export function connectEventSocket(opts: {
 
   function connect() {
     if (closed) return;
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const qs = new URLSearchParams();
     const seq = opts.getSinceSeq();
     if (seq > 0) qs.set('since_seq', String(seq));
-    const tok = localStorage.getItem('wzyrm_token');
+    const tok = getAuthToken();
     if (tok) qs.set('token', tok);
 
-    ws = new WebSocket(`${proto}//${location.host}/api/v1/events?${qs.toString()}`);
+    try {
+      ws = new WebSocket(buildWebSocketUrl(qs));
+    } catch {
+      opts.onStatusChange(false);
+      timer = setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 1.8, 12000);
+      return;
+    }
 
     ws.onopen = () => {
       retryMs = 800;

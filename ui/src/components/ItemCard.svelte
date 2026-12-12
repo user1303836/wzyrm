@@ -1,11 +1,23 @@
 <script lang="ts">
   import type { Attachment, Item } from '../lib/types';
-  import { formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
+  import { fileExtension, formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
+  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import {
+    beginNativePointerDrag,
+    isTauri,
+    prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
   import AudioPlayer from './AudioPlayer.svelte';
+  import Icon from './Icon.svelte';
 
   let {
     item,
     showChannelBadge = false,
+    highlighted = false,
+    selectedIds = new Set<string>(),
+    selectedAttachments = [],
+    themeKey = 'light',
     onOpenLightbox,
     onOpenThread,
     onJumpChannel,
@@ -13,10 +25,18 @@
     onTogglePin,
     onAddTag,
     onRemoveTag,
-    onDelete
+    onDelete,
+    onToggleSelectAttachment,
+    onRangeSelectAttachment,
+    onDownloadAttachment,
+    onDragError
   }: {
     item: Item;
     showChannelBadge?: boolean;
+    highlighted?: boolean;
+    selectedIds?: Set<string>;
+    selectedAttachments?: Attachment[];
+    themeKey?: string;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenThread: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
@@ -25,20 +45,40 @@
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
+    onToggleSelectAttachment?: (att: Attachment) => void;
+    onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
+    onDownloadAttachment?: (att: Attachment) => void;
+    onDragError?: (msg: string) => void;
   } = $props();
 
   let addingTag = $state(false);
   let tagDraft = $state('');
   let copied = $state(false);
+  let suppressClickAfterDrag = false;
+
+  const inTauri = isTauri();
+  const selectionMode = $derived(selectedIds.size > 0);
 
   const segments = $derived(parseBodySegments(item.body));
-  const images = $derived((item.attachments ?? []).filter((a) => a.kind === 'image'));
-  const videos = $derived((item.attachments ?? []).filter((a) => a.kind === 'video'));
-  const audios = $derived((item.attachments ?? []).filter((a) => a.kind === 'audio'));
-  const files = $derived((item.attachments ?? []).filter((a) => a.kind === 'document' || a.kind === 'file'));
+  const allAttachments = $derived(item.attachments ?? []);
+  const images = $derived(allAttachments.filter((a) => a.kind === 'image'));
+  const videos = $derived(allAttachments.filter((a) => a.kind === 'video'));
+  const audios = $derived(allAttachments.filter((a) => a.kind === 'audio'));
+  const files = $derived(allAttachments.filter((a) => a.kind === 'document' || a.kind === 'file'));
 
-  function handleDragStart(e: DragEvent) {
+  // Discord-inspired balanced image grid classes (4 images -> dedicated 2x2 mosaic!)
+  const imageGridClass = $derived.by(() => {
+    const n = images.length;
+    if (n === 1) return 'grid-cols-1 max-w-[440px]';
+    if (n === 2) return 'grid-cols-2 max-w-[500px]';
+    if (n === 3) return 'grid-cols-2 max-w-[500px]';
+    if (n === 4) return 'grid-cols-2 max-w-[480px]';
+    return 'grid-cols-3 max-w-[540px]';
+  });
+
+  function handleMoveItemDragStart(e: DragEvent) {
     if (item._queued) return;
+    e.stopPropagation();
     e.dataTransfer?.setData('application/x-wzyrm-item', item.id);
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
   }
@@ -62,25 +102,63 @@
       setTimeout(() => (copied = false), 1200);
     } catch {}
   }
+
+  function dragTargetsFor(att: Attachment): Attachment[] {
+    if (selectedIds.has(att.id) && selectedAttachments.length > 0) {
+      return selectedAttachments;
+    }
+    return [att];
+  }
+
+  function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {
+    if (!inTauri || att.source_offline) return;
+    beginNativePointerDrag(e, () => dragTargetsFor(att), {
+      onDragStart: () => {
+        suppressClickAfterDrag = true;
+        setTimeout(() => (suppressClickAfterDrag = false), 220);
+      },
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+
+  function handleImageTileClick(e: MouseEvent, img: Attachment) {
+    if (suppressClickAfterDrag) {
+      e.preventDefault();
+      return;
+    }
+    if (e.shiftKey && onRangeSelectAttachment) {
+      e.preventDefault();
+      onRangeSelectAttachment(img, images);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
+      e.preventDefault();
+      onToggleSelectAttachment(img);
+      return;
+    }
+    onOpenLightbox(img, item);
+  }
 </script>
 
 <article
-  draggable={!item._queued}
-  ondragstart={handleDragStart}
-  class={`group relative rounded-xl border transition px-3.5 py-2.5 animate-item-in ${
+  data-item-id={item.id}
+  class={`group relative rounded-lg px-3 py-2.5 transition animate-item-in ${
+    highlighted ? 'item-jump-highlight' : ''
+  } ${
     item._queued
-      ? 'bg-amber-500/[0.04] border-amber-500/25'
+      ? 'bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30'
       : item.pinned
-        ? 'bg-[#171a24] border-[#7c8aff]/30 hover:border-[#7c8aff]/45'
-        : 'bg-[#141720]/80 hover:bg-[#171b26] border-white/[0.055] hover:border-white/[0.11]'
+        ? "pl-3.5 hover:bg-[var(--bg-hover)]/50 before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[2px] before:rounded-full before:bg-[var(--accent)]"
+        : 'hover:bg-[var(--bg-hover)]/45'
   }`}
 >
-  <!-- Compact single-player metadata strip + hover actions -->
-  <div class="flex items-center justify-between gap-2 mb-1.5">
+  <!-- Compact single-player metadata line + hover action toolbar -->
+  <div class="flex items-center justify-between gap-2 mb-1">
     <div class="flex items-center flex-wrap gap-1.5 text-[11px]">
       {#if item.author_kind !== 'user'}
-        <span class="px-1.5 py-0.5 rounded bg-[#7c8aff]/18 text-[#b5beff] font-medium font-mono-meta">
-          {item.author_kind === 'agent' ? '⚡ ' : ''}{item.author_name || item.author_kind}
+        <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
+          <Icon name="cpu" size={11} />
+          <span>{item.author_name || item.author_kind}</span>
         </span>
       {/if}
 
@@ -88,89 +166,112 @@
         <button
           type="button"
           onclick={() => onJumpChannel(item.channel_slug!)}
-          class="font-mono-meta px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[#9aa2b5] hover:text-white transition cursor-pointer"
+          class="font-mono-meta px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
         >
           #{item.channel_slug}
         </button>
       {/if}
 
-      <span class="font-mono-meta text-[#62697d]">{formatTimeShort(item.created_at)}</span>
+      <span class="font-mono-meta text-[var(--ink-muted)]">{formatTimeShort(item.created_at)}</span>
 
       {#if item.source_device}
-        <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded bg-white/[0.04] text-[#6d758a] uppercase">
-          {item.source_device}
+        <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+          · {item.source_device.toLowerCase()}
         </span>
       {/if}
 
       {#if item.pinned}
-        <span class="text-[#7c8aff] text-[10px] font-mono-meta">★ pinned</span>
+        <span class="inline-flex items-center gap-1 text-[var(--accent)] text-[10.5px] font-mono-meta">
+          <Icon name="pin" size={11} />
+          <span>pinned</span>
+        </span>
       {/if}
 
       {#if item._queued}
-        <span class="text-amber-300 text-[10px] font-mono-meta bg-amber-500/15 px-1.5 py-0.5 rounded">
+        <span class="text-[var(--status-warn)] text-[10.5px] font-mono-meta bg-[var(--status-warn-soft)] px-1.5 py-0.5 rounded-sm">
           queued offline
         </span>
       {/if}
     </div>
 
     {#if !item._queued}
-      <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition bg-[#101218]/90 rounded-md p-0.5 border border-white/[0.06]">
+      <div
+        class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]"
+        style="box-shadow: var(--shadow-toolbar);"
+      >
+        <!-- Explicit channel-refile drag handle (so dragging media directly exports instead) -->
+        <div
+          role="button"
+          tabindex="0"
+          draggable="true"
+          ondragstart={handleMoveItemDragStart}
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
+          title="Drag onto a sidebar channel to move this item"
+          aria-label="Move item to another channel"
+        >
+          <Icon name="grip" size={13} />
+        </div>
         <button
           type="button"
           onclick={() => onTogglePin(item)}
-          class={`px-1.5 py-0.5 rounded text-[11px] hover:bg-white/[0.08] cursor-pointer ${
-            item.pinned ? 'text-[#7c8aff]' : 'text-[#848c9f]'
+          class={`p-1 rounded-sm hover:bg-[var(--bg-hover)] cursor-pointer transition ${
+            item.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
           }`}
-          title={item.pinned ? 'Unpin' : 'Pin (exempt from TTL)'}
+          title={item.pinned ? 'Unpin' : 'Pin to channel'}
+          aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
         >
-          ★
+          <Icon name={item.pinned ? 'pin-filled' : 'pin'} size={13} />
         </button>
         <button
           type="button"
           onclick={() => (addingTag = !addingTag)}
-          class="px-1.5 py-0.5 rounded text-[11px] text-[#848c9f] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
           title="Add tag"
+          aria-label="Add tag"
         >
-          #
+          <Icon name="tag" size={13} />
         </button>
         <button
           type="button"
           onclick={() => onOpenThread(item)}
-          class="px-1.5 py-0.5 rounded text-[11px] text-[#848c9f] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
           title="Open reply thread"
+          aria-label="Open reply thread"
         >
-          ↳
+          <Icon name="reply" size={13} />
         </button>
         <button
           type="button"
           onclick={copyContent}
-          class="px-1.5 py-0.5 rounded text-[11px] text-[#848c9f] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
           title="Copy"
+          aria-label="Copy content"
         >
-          {copied ? '✓' : '⎘'}
+          <Icon name={copied ? 'check' : 'copy'} size={13} />
         </button>
         <button
           type="button"
           onclick={() => onDelete(item)}
-          class="px-1.5 py-0.5 rounded text-[11px] text-[#848c9f] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer transition"
           title="Delete"
+          aria-label="Delete item"
         >
-          ✕
+          <Icon name="trash" size={13} />
         </button>
       </div>
     {/if}
   </div>
 
-  <!-- Body text -->
+  <!-- Body prose -->
   {#if item.body}
-    <div class="text-[13.5px] leading-relaxed text-[#e5e8f0] whitespace-pre-wrap break-words">
+    <div class="text-[13.5px] leading-[1.55] text-[var(--ink-primary)] whitespace-pre-wrap break-words">
       {#each segments as seg}
         {#if seg.kind === 'url'}
           <a
             href={seg.value}
             target="_blank"
             rel="noopener noreferrer"
-            class="text-[#8a98ff] hover:text-[#adb8ff] underline decoration-[#7c8aff]/40 underline-offset-2 break-all"
+            class="text-[var(--accent)] hover:underline underline-offset-2 break-all"
           >
             {seg.value}
           </a>
@@ -178,12 +279,12 @@
           <button
             type="button"
             onclick={() => onClickTag(seg.value)}
-            class="font-mono-meta text-[12px] text-[#8e9aff] hover:text-[#bfc7ff] bg-[#7c8aff]/12 px-1 py-0.2 rounded cursor-pointer"
+            class="font-mono-meta text-[12px] text-[var(--accent)] bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] px-1 py-0.2 rounded-sm cursor-pointer transition"
           >
             #{seg.value}
           </button>
         {:else if seg.kind === 'code'}
-          <code class="font-mono-meta text-[12px] px-1.5 py-0.5 rounded bg-black/40 border border-white/[0.07] text-[#c7d2fe]">
+          <code class="font-mono-meta text-[12px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-primary)]">
             {seg.value}
           </code>
         {:else}
@@ -202,26 +303,28 @@
             href={lk.canonical_url || lk.url}
             target="_blank"
             rel="noopener noreferrer"
-            class="flex flex-col sm:flex-row rounded-lg overflow-hidden border border-white/[0.07] bg-[#10131a] hover:border-[#7c8aff]/40 transition max-w-2xl"
+            class="flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition max-w-2xl"
           >
             <div class="p-3 flex-1 min-w-0 flex flex-col justify-center gap-1">
-              <div class="flex items-center gap-1.5 text-[11px] font-mono-meta text-[#7b8399]">
+              <div class="flex items-center gap-1.5 text-[11px] font-mono-meta text-[var(--ink-muted)]">
                 {#if lk.favicon_url}
-                  <img src={lk.favicon_url} alt="" class="w-3.5 h-3.5 rounded-xs object-contain" />
+                  <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain" />
+                {:else}
+                  <Icon name="globe" size={12} />
                 {/if}
                 <span class="truncate">{lk.domain}</span>
               </div>
               {#if lk.title}
-                <div class="text-[13.5px] font-medium text-[#edf0f7] line-clamp-2">{lk.title}</div>
+                <div class="text-[13px] font-medium text-[var(--ink-primary)] line-clamp-2">{lk.title}</div>
               {/if}
               {#if lk.description}
-                <div class="text-xs text-[#8c94a8] line-clamp-2">{lk.description}</div>
+                <div class="text-xs text-[var(--ink-secondary)] line-clamp-2">{lk.description}</div>
               {/if}
             </div>
             {#if lk.image_url}
-              <div class="sm:w-44 h-36 sm:h-auto shrink-0 bg-black/30 overflow-hidden">
+              <div class="sm:w-40 h-32 sm:h-auto shrink-0 bg-[var(--bg-subtle)] overflow-hidden">
                 <img
-                  src={lk.image_url}
+                  src={resolveAssetUrl(lk.image_url)}
                   alt={lk.title || lk.domain}
                   loading="lazy"
                   class="w-full h-full object-cover"
@@ -234,58 +337,179 @@
     </div>
   {/if}
 
-  <!-- Images -->
+  <!-- Images (Discord-inspired compact 2x2 / 3-up / single mosaic + multi-select + native drag-out) -->
   {#if images.length > 0}
-    <div class={`mt-2.5 grid gap-2 ${images.length === 1 ? 'grid-cols-1 max-w-xl' : 'grid-cols-2 sm:grid-cols-3 max-w-2xl'}`}>
-      {#each images as img (img.id)}
-        <button
-          type="button"
-          onclick={() => onOpenLightbox(img, item)}
-          class="group/img relative rounded-lg overflow-hidden border border-white/[0.07] bg-black/30 text-left cursor-zoom-in"
+    <div class={`mt-2 grid gap-1 ${imageGridClass}`}>
+      {#each images as img, imgIdx (img.id)}
+        {@const isSel = selectedIds.has(img.id)}
+        {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          draggable={!inTauri && !img.source_offline}
+          onpointerenter={() => inTauri && prewarmDragAttachments([img])}
+          onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, img)}
+          class={`group/img relative rounded-lg overflow-hidden border bg-[var(--bg-subtle)] transition select-none ${
+            spanThreeFirst ? 'row-span-2 h-full' : ''
+          } ${
+            isSel
+              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+              : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+          }`}
         >
-          <img
-            src={img.thumb_url || img.content_url}
-            alt={img.filename}
-            loading="lazy"
-            class={`w-full object-cover transition duration-150 group-hover/img:scale-[1.01] ${
-              images.length === 1 ? 'max-h-[420px]' : 'h-44'
-            }`}
-          />
-          <div class="absolute bottom-1.5 right-1.5 opacity-0 group-hover/img:opacity-100 transition font-mono-meta text-[10px] px-1.5 py-0.5 rounded bg-black/75 text-white/90">
+          <button
+            type="button"
+            onclick={(e) => handleImageTileClick(e, img)}
+            class="w-full h-full block text-left cursor-zoom-in"
+          >
+            <img
+              src={resolveAssetUrl(img.thumb_url || img.content_url)}
+              alt={img.filename}
+              loading="lazy"
+              draggable="false"
+              class={`w-full object-cover block ${
+                images.length === 1
+                  ? 'max-h-[380px]'
+                  : spanThreeFirst
+                    ? 'h-full min-h-[244px]'
+                    : images.length === 2
+                      ? 'aspect-[4/3]'
+                      : images.length === 4
+                        ? 'aspect-[4/3]'
+                        : images.length === 3
+                          ? 'h-[120px]'
+                          : 'aspect-square'
+              }`}
+            />
+          </button>
+
+          {#if onToggleSelectAttachment}
+            <button
+              type="button"
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                if (e.shiftKey && onRangeSelectAttachment) {
+                  onRangeSelectAttachment(img, images);
+                } else {
+                  onToggleSelectAttachment(img);
+                }
+              }}
+              class={`absolute top-2 left-2 w-[20px] h-[20px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
+                isSel
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                  : selectionMode
+                    ? 'bg-black/45 border-white/80 text-transparent opacity-100'
+                    : 'bg-black/45 border-white/80 text-transparent opacity-0 group-hover/img:opacity-100 focus:opacity-100'
+              }`}
+              aria-label={isSel ? `Deselect ${img.filename}` : `Select ${img.filename}`}
+              title="Select image (⌘/Ctrl+Click, Shift+Click range)"
+            >
+              <Icon name="check" size={12} strokeWidth={2.4} />
+            </button>
+          {/if}
+
+          <div class="pointer-events-none absolute bottom-1.5 right-1.5 opacity-0 group-hover/img:opacity-100 transition font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white/95">
             {#if img.width && img.height}{img.width}×{img.height} · {/if}{formatBytes(img.size_bytes)}
           </div>
-        </button>
+        </div>
       {/each}
     </div>
   {/if}
 
-  <!-- Videos (HTTP Range streaming, zero compression) -->
+  <!-- Videos (HTTP Range streaming + selection + drag-out handle) -->
   {#if videos.length > 0}
-    <div class="mt-2.5 space-y-2 max-w-2xl">
+    <div class="mt-2 space-y-2 max-w-[540px]">
       {#each videos as vid (vid.id)}
-        <div class="rounded-lg overflow-hidden border border-white/[0.07] bg-black/50">
+        {@const isSel = selectedIds.has(vid.id)}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          onpointerenter={() => inTauri && prewarmDragAttachments([vid])}
+          class={`group/vid relative rounded-lg overflow-hidden border transition ${
+            isSel
+              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+              : 'border-[var(--border-subtle)] bg-black'
+          }`}
+        >
+          {#if onToggleSelectAttachment}
+            <button
+              type="button"
+              onclick={(e) => {
+                e.stopPropagation();
+                onToggleSelectAttachment(vid);
+              }}
+              class={`absolute top-2 left-2 z-10 w-[20px] h-[20px] rounded-[5px] border flex items-center justify-center transition cursor-pointer ${
+                isSel
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                  : selectionMode
+                    ? 'bg-black/55 border-white/80 text-transparent opacity-100'
+                    : 'bg-black/55 border-white/80 text-transparent opacity-0 group-hover/vid:opacity-100 focus:opacity-100'
+              }`}
+              aria-label={isSel ? `Deselect ${vid.filename}` : `Select ${vid.filename}`}
+            >
+              <Icon name="check" size={12} strokeWidth={2.4} />
+            </button>
+          {/if}
+
           {#if vid.source_offline}
-            <div class="p-4 text-xs text-amber-300 font-mono-meta">
+            <div class="p-4 text-xs text-[var(--status-warn)] bg-[var(--status-warn-soft)] font-mono-meta">
               Linked source offline: {vid.linked_path}
             </div>
           {:else}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
-              src={vid.content_url}
-              poster={vid.thumb_url}
+              src={resolveAssetUrl(vid.content_url)}
+              poster={vid.thumb_url ? resolveAssetUrl(vid.thumb_url) : undefined}
               controls
               preload="metadata"
-              class="w-full max-h-[440px] bg-black"
+              class="w-full max-h-[400px] bg-black block"
             ></video>
           {/if}
-          <div class="px-3 py-1.5 bg-[#11141c] flex items-center justify-between text-[11px] font-mono-meta text-[#7d859a]">
-            <span class="truncate">{vid.filename}</span>
-            <div class="flex items-center gap-2.5 shrink-0">
+
+          <div class="px-2.5 py-1.5 bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)] border-t border-[var(--border-hairline)]">
+            <div class="flex items-center gap-1.5 min-w-0">
+              {#if !vid.source_offline}
+                <div
+                  role="button"
+                  tabindex="0"
+                  draggable={!inTauri}
+                  onpointerdown={(e) => {
+                    e.stopPropagation();
+                    handleAttachmentPointerDown(e, vid);
+                  }}
+                  ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, vid)}
+                  class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0"
+                  title="Drag video file to export"
+                  aria-label={`Drag ${vid.filename} to export`}
+                >
+                  <Icon name="grip" size={13} />
+                </div>
+              {/if}
+              <span class="truncate text-[var(--ink-secondary)]">{vid.filename}</span>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
               {#if vid.duration_ms}<span>{formatDuration(vid.duration_ms)}</span>{/if}
               <span>{formatBytes(vid.size_bytes)}</span>
-              <a href={`${vid.content_url}?download=1`} download={vid.filename} class="text-[#8a98ff] hover:underline">
-                Download
-              </a>
+              {#if onDownloadAttachment}
+                <button
+                  type="button"
+                  onclick={() => onDownloadAttachment(vid)}
+                  class="inline-flex items-center gap-1 text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  <Icon name="download" size={12} />
+                  <span>Save</span>
+                </button>
+              {:else}
+                <a
+                  href={getDownloadUrl(vid.content_url)}
+                  download={vid.filename}
+                  class="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                >
+                  <Icon name="download" size={12} />
+                  <span>Save</span>
+                </a>
+              {/if}
             </div>
           </div>
         </div>
@@ -295,31 +519,77 @@
 
   <!-- Audio Waveform Players -->
   {#if audios.length > 0}
-    <div class="mt-2.5 space-y-2">
+    <div class="mt-2 space-y-2">
       {#each audios as aud (aud.id)}
-        <AudioPlayer attachment={aud} />
+        <AudioPlayer
+          attachment={aud}
+          selected={selectedIds.has(aud.id)}
+          {selectionMode}
+          selectedGroup={selectedAttachments}
+          {themeKey}
+          onToggleSelect={onToggleSelectAttachment}
+          onDownload={onDownloadAttachment}
+          {onDragError}
+        />
       {/each}
     </div>
   {/if}
 
   <!-- Generic Documents / Files -->
   {#if files.length > 0}
-    <div class="mt-2.5 flex flex-wrap gap-2">
+    <div class="mt-2 flex flex-wrap gap-2">
       {#each files as f (f.id)}
-        <a
-          href={f.source_offline ? undefined : `${f.content_url}?download=1`}
-          download={f.filename}
-          class={`flex items-center gap-2.5 px-3 py-2 rounded-lg border transition max-w-md ${
+        {@const isSel = selectedIds.has(f.id)}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div
+          draggable={!inTauri && !f.source_offline}
+          onpointerenter={() => inTauri && prewarmDragAttachments([f])}
+          onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, f)}
+          onclick={(e) => {
+            if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
+              e.preventDefault();
+              onToggleSelectAttachment(f);
+            }
+          }}
+          class={`group/file flex items-center gap-2 px-2.5 py-2 rounded-lg border transition max-w-md select-none ${
             f.source_offline
-              ? 'border-amber-500/30 bg-amber-500/10 text-amber-200 cursor-not-allowed'
-              : 'border-white/[0.08] bg-[#11141c] hover:border-[#7c8aff]/40 text-[#e4e7f0]'
+              ? 'border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] text-[var(--status-warn)] cursor-not-allowed'
+              : isSel
+                ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)] cursor-grab'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)] cursor-grab'
           }`}
+          title={inTauri ? 'Drag directly into Finder or another app' : f.filename}
         >
-          <span class="text-base opacity-80">📄</span>
-          <div class="min-w-0">
-            <div class="text-xs font-medium truncate">{f.filename}</div>
-            <div class="font-mono-meta text-[10px] text-[#788096]">
-              {formatBytes(f.size_bytes)}
+          {#if onToggleSelectAttachment}
+            <button
+              type="button"
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                onToggleSelectAttachment(f);
+              }}
+              class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
+                isSel
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+                  : selectionMode
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/file:opacity-100 focus:opacity-100'
+              }`}
+              aria-label={isSel ? `Deselect ${f.filename}` : `Select ${f.filename}`}
+            >
+              <Icon name="check" size={11} strokeWidth={2.3} />
+            </button>
+          {/if}
+
+          <div class="w-8 h-8 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
+            <Icon name="file-text" size={15} />
+          </div>
+
+          <div class="min-w-0 flex-1">
+            <div class="text-xs font-medium text-[var(--ink-primary)] truncate">{f.filename}</div>
+            <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+              {fileExtension(f.filename)} · {formatBytes(f.size_bytes)}
               {#if f.storage_mode === 'linked'}
                 · linked {f.source_offline ? '(offline)' : ''}
               {:else if f.storage_mode === 'cow_clone'}
@@ -327,46 +597,76 @@
               {/if}
             </div>
           </div>
-        </a>
+
+          {#if !f.source_offline}
+            {#if onDownloadAttachment}
+              <button
+                type="button"
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onDownloadAttachment(f);
+                }}
+                class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
+                title="Download"
+                aria-label={`Download ${f.filename}`}
+              >
+                <Icon name="download" size={14} />
+              </button>
+            {:else}
+              <a
+                href={getDownloadUrl(f.content_url)}
+                download={f.filename}
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={(e) => e.stopPropagation()}
+                class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
+                title="Download"
+                aria-label={`Download ${f.filename}`}
+              >
+                <Icon name="download" size={14} />
+              </a>
+            {/if}
+          {/if}
+        </div>
       {/each}
     </div>
   {/if}
 
-  <!-- Cross-channel Item References (Agent / User Collections!) -->
+  <!-- Cross-channel Item References -->
   {#if item.refs && item.refs.length > 0}
-    <div class="mt-2.5 space-y-1.5 border-l-2 border-[#7c8aff]/40 pl-3">
+    <div class="mt-2 space-y-1.5 border-l-2 border-[var(--border-strong)] pl-3">
       {#each item.refs as ref (ref.target_item_id)}
         {#if ref.target}
-          <div class="rounded-lg border border-white/[0.07] bg-[#10131b] p-2.5 flex items-start gap-3">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-2.5 flex items-start gap-3">
             {#if ref.target.attachments?.[0]?.kind === 'image'}
               <button
                 type="button"
                 onclick={() => onOpenLightbox(ref.target!.attachments![0], ref.target!)}
-                class="w-14 h-14 rounded-md overflow-hidden shrink-0 bg-black/40 cursor-zoom-in"
+                class="w-12 h-12 rounded-md overflow-hidden shrink-0 bg-[var(--bg-subtle)] border border-[var(--border-hairline)] cursor-zoom-in"
               >
                 <img
-                  src={ref.target.attachments[0].thumb_url || ref.target.attachments[0].content_url}
+                  src={resolveAssetUrl(ref.target.attachments[0].thumb_url || ref.target.attachments[0].content_url)}
                   alt=""
                   class="w-full h-full object-cover"
                 />
               </button>
             {/if}
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 text-[10px] font-mono-meta text-[#7b8399] mb-0.5">
+              <div class="flex items-center gap-2 text-[10.5px] font-mono-meta text-[var(--ink-muted)] mb-0.5">
                 <button
                   type="button"
                   onclick={() => onJumpChannel(ref.target!.channel_slug || '')}
-                  class="text-[#919dff] hover:underline cursor-pointer"
+                  class="text-[var(--accent)] hover:underline cursor-pointer"
                 >
                   #{ref.target.channel_slug}
                 </button>
                 <span>{formatTimeShort(ref.target.created_at)}</span>
               </div>
               {#if ref.target.body}
-                <div class="text-xs text-[#d6dae6] line-clamp-2">{ref.target.body}</div>
+                <div class="text-xs text-[var(--ink-primary)] line-clamp-2">{ref.target.body}</div>
               {/if}
               {#if ref.target.attachments && ref.target.attachments.length > 0}
-                <div class="mt-1 font-mono-meta text-[10px] text-[#7a8296]">
+                <div class="mt-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
                   {ref.target.attachments.map((a) => a.filename).join(', ')}
                 </div>
               {/if}
@@ -381,18 +681,22 @@
   {#if (item.tags && item.tags.length > 0) || addingTag || (item.reply_count && item.reply_count > 0)}
     <div class="mt-2 flex items-center flex-wrap gap-1.5">
       {#each item.tags ?? [] as tg (tg.id)}
-        <span class="inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded bg-white/[0.045] text-[#9aa3ba]">
-          <button type="button" onclick={() => onClickTag(tg.name)} class="hover:text-white cursor-pointer">
+        <span class="inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+          <button
+            type="button"
+            onclick={() => onClickTag(tg.name)}
+            class="hover:text-[var(--ink-primary)] cursor-pointer"
+          >
             #{tg.name}
           </button>
           {#if !item._queued}
             <button
               type="button"
               onclick={() => onRemoveTag(item, tg.name)}
-              class="text-[#626a7d] hover:text-rose-400 cursor-pointer"
+              class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
               aria-label={`Remove tag ${tg.name}`}
             >
-              ×
+              <Icon name="x" size={10} />
             </button>
           {/if}
         </span>
@@ -403,7 +707,7 @@
           <input
             bind:value={tagDraft}
             placeholder="add tag..."
-            class="font-mono-meta text-[11px] w-24 px-1.5 py-0.5 rounded bg-[#0c0e13] border border-[#7c8aff]/50 text-white outline-none"
+            class="font-mono-meta text-[11px] w-24 px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
           />
         </form>
       {/if}
@@ -412,9 +716,10 @@
         <button
           type="button"
           onclick={() => onOpenThread(item)}
-          class="ml-auto font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-[#7c8aff]/14 hover:bg-[#7c8aff]/24 text-[#aeb7ff] transition cursor-pointer"
+          class="ml-auto inline-flex items-center gap-1 font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
         >
-          ↳ {item.reply_count} {item.reply_count === 1 ? 'reply' : 'replies'}
+          <Icon name="reply" size={12} />
+          <span>{item.reply_count} {item.reply_count === 1 ? 'reply' : 'replies'}</span>
         </button>
       {/if}
     </div>
