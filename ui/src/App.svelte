@@ -125,6 +125,7 @@
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
   let onboardingOpen = $state(false);
+  let autoOpenedOnboarding = $state(false);
   let windowDragOver = $state(false);
   let showNewThread = $state(false);
   let newThreadTitle = $state('');
@@ -556,10 +557,14 @@
     } else if (nav.kind === 'channel') {
       const ch = channels.find((c) => c.slug === nav.slug);
       viewMode = ch?.default_view === 'grid' ? 'grid' : 'stream';
-      history.replaceState(null, '', `#channel/${encodeURIComponent(nav.slug)}`);
+      try {
+        history.replaceState(null, '', `#channel/${encodeURIComponent(nav.slug)}`);
+      } catch {}
     } else if (nav.kind === 'lens') {
       viewMode = 'stream';
-      history.replaceState(null, '', `#lens/${nav.lens}`);
+      try {
+        history.replaceState(null, '', `#lens/${nav.lens}`);
+      } catch {}
     } else {
       viewMode = 'stream';
     }
@@ -898,11 +903,24 @@
       getSinceSeq: () => latestSeq,
       onEvent: handleWSEvent,
       onStatusChange: (connected) => {
+        const wasOfflineOrEmpty = isOffline || channels.length === 0;
         wsConnected = connected;
         if (connected) {
           isOffline = false;
+          if (autoOpenedOnboarding) {
+            onboardingOpen = false;
+            autoOpenedOnboarding = false;
+          }
           flushOfflineQueue();
           refreshStatus();
+          if (wasOfflineOrEmpty) {
+            refreshBootstrap().then((ok) => {
+              if (ok) {
+                loadFeed(activeNav);
+                fetchPrefs().then(applyPrefsObject).catch(() => {});
+              }
+            });
+          }
         }
       }
     });
@@ -968,15 +986,25 @@
 
     // 2. Sync Tauri hub config first if running in desktop app, then connect
     (async () => {
+      let tauriAutostart = false;
       if (inTauri) {
         const cfg = await getHubConfig();
         if (cfg?.url) {
           setHubBaseUrl(cfg.url);
-          if (cfg.token) setAuthToken(cfg.token);
+          setAuthToken(cfg.token ?? null);
+        }
+        tauriAutostart = Boolean(cfg?.autostart_local);
+      }
+
+      let ok = await refreshBootstrap();
+      // If Tauri just auto-started local wzyrmd, give it a brief window (~2.7s) to finish binding :7433
+      if (!ok && inTauri && tauriAutostart) {
+        for (let attempt = 0; attempt < 6 && !ok; attempt++) {
+          await new Promise((r) => setTimeout(r, 450));
+          ok = await refreshBootstrap();
         }
       }
 
-      const ok = await refreshBootstrap();
       await loadFeed(activeNav);
       if (ok) {
         refreshStatus();
@@ -985,6 +1013,7 @@
         const probe = await checkLocalHub();
         if (!probe?.reachable) {
           onboardingOpen = true;
+          autoOpenedOnboarding = true;
         }
       }
       reconnectSocket();
@@ -1005,7 +1034,12 @@
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
-    if ('serviceWorker' in navigator && !inTauri) {
+    if (
+      'serviceWorker' in navigator &&
+      !inTauri &&
+      window.location.protocol !== 'tauri:' &&
+      window.location.hostname !== 'tauri.localhost'
+    ) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
 
@@ -1459,6 +1493,7 @@
     {serverInfo}
     onOpenSetup={() => {
     refreshStatus(true);
+    autoOpenedOnboarding = false;
     onboardingOpen = true;
   }}
     onOpenSettings={() => openSettings('connection')}
@@ -1510,6 +1545,7 @@
   onUpdateHotkeys={handleUpdateHotkeys}
   onOpenSetup={() => {
     refreshStatus(true);
+    autoOpenedOnboarding = false;
     onboardingOpen = true;
   }}
 />
@@ -1518,6 +1554,9 @@
   open={onboardingOpen}
   status={statusInfo}
   {wsConnected}
-  onClose={() => (onboardingOpen = false)}
+  onClose={() => {
+    onboardingOpen = false;
+    autoOpenedOnboarding = false;
+  }}
   onConnected={handleHubReconnected}
 />

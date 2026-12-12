@@ -36,7 +36,7 @@ dev-desktop: build-go
 	if [ -x desktop/node_modules/.bin/tauri ]; then \
 		cd desktop && pnpm run dev; \
 	else \
-		cd desktop/src-tauri && cargo run; \
+		cd desktop/src-tauri && cargo run --no-default-features; \
 	fi
 
 test:

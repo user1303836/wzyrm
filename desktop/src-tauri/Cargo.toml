@@ -9,6 +9,14 @@ edition = "2021"
 name = "wzyrm_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Embed `../../ui/dist` by default so `cargo run` and `cargo build` render the
+# full UI out-of-the-box without requiring a separate Vite dev server.
+# Pass `--no-default-features` (e.g. `pnpm run dev` / `tauri dev`) for live
+# Vite HMR against `devUrl` (`http://127.0.0.1:5173`).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 # Aligned with tauri 2.11.x (compatible with drag 2.x's gdk 0.18 resolver graph)
 tauri-build = { version = "~2.6", features = [] }

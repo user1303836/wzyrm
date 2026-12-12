@@ -109,9 +109,11 @@ export function parseBodySegments(body: string): TextSegment[] {
 }
 
 export function detectDefaultDevice(): string {
-  const saved = localStorage.getItem('wzyrm_device');
-  if (saved) return saved;
-  const ua = navigator.userAgent || '';
+  try {
+    const saved = localStorage.getItem('wzyrm_device');
+    if (saved) return saved;
+  } catch {}
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   if (/Android/i.test(ua)) return 'android';
   if (/iPhone|iPad/i.test(ua)) return 'ios';
   if (/Macintosh|Mac OS/i.test(ua)) return 'mac';

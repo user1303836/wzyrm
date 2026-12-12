@@ -42,10 +42,13 @@ export function getHubBaseUrl(): string {
       return normalizeHubUrl(saved);
     }
   } catch {}
-  // In packaged Tauri webview (tauri://localhost or http://tauri.localhost), default to local hub
+  // In packaged Tauri webview (tauri://localhost, http://tauri.localhost, or custom Tauri scheme),
+  // default to the local wzyrmd hub instead of relative paths against the Tauri asset origin.
   if (
     typeof window !== 'undefined' &&
-    (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')
+    (window.location.protocol === 'tauri:' ||
+      window.location.hostname === 'tauri.localhost' ||
+      (isTauriOrigin() && window.location.port !== '5173'))
   ) {
     return 'http://127.0.0.1:7433';
   }
@@ -105,7 +108,15 @@ export function resolveApiUrl(path: string): string {
 
 export function resolveAssetUrl(path?: string): string {
   if (!path) return '';
-  return resolveApiUrl(path);
+  const resolved = resolveApiUrl(path);
+  if (/^(blob:|data:)/i.test(resolved)) return resolved;
+  // Media tags (<img>/<video>/<audio>) cannot attach Bearer headers; pass ?token= for /api/ assets when configured.
+  const tok = getAuthToken();
+  if (tok && resolved.includes('/api/')) {
+    const sep = resolved.includes('?') ? '&' : '?';
+    return `${resolved}${sep}token=${encodeURIComponent(tok)}`;
+  }
+  return resolved;
 }
 
 export function getDownloadUrl(contentUrl: string): string {
@@ -441,6 +452,16 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
       const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${wsProto}//${u.host}/api/v1/events?${qs.toString()}`;
     } catch {}
+  }
+  if (typeof window !== 'undefined' && (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')) {
+    const eff = getEffectiveHubUrl();
+    try {
+      const u = new URL(eff);
+      const wsProto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${u.host}/api/v1/events?${qs.toString()}`;
+    } catch {
+      return `ws://127.0.0.1:7433/api/v1/events?${qs.toString()}`;
+    }
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;

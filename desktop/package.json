@@ -4,7 +4,7 @@
   "private": true,
   "description": "Native Tauri v2 desktop app for wzyrm",
   "scripts": {
-    "dev": "tauri dev",
+    "dev": "tauri dev --no-default-features",
     "build": "tauri build",
     "check": "cargo check --manifest-path src-tauri/Cargo.toml",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
