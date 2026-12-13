@@ -10,12 +10,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GIT_DEFAULT_HASH: sha256
+  GOTOOLCHAIN: auto
+
 jobs:
   go:
     name: Go (test -race & build)
     runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: auto
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
