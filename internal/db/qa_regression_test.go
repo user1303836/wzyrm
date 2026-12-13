@@ -1,0 +1,158 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func openTestDB(t *testing.T) *DB {
+	t.Helper()
+	d, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+func TestSearchPunctuationAndNulBytesDoNotError(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatalf("get general: %v", err)
+	}
+	if _, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "alpha beta gamma",
+	}); err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+
+	queries := []string{
+		`***`,
+		`""`,
+		`"""`,
+		`---`,
+		`+++`,
+		`()`,
+		`^^^`,
+		`*** type:note`,
+		`"" in:#general`,
+		"\x00",
+		"a\x00b",
+		`"foo` + "\x00" + `bar"`,
+	}
+	for _, raw := range queries {
+		q := ParseSearchQuery(raw)
+		if _, err := d.Search(ctx, q); err != nil {
+			t.Errorf("Search(%q) returned unexpected error: %v", raw, err)
+		}
+	}
+}
+
+func TestChannelSlugValidation(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	badSlugs := []string{"../bad/slug", "..", "foo/bar", "a\\b", "-leading", "bad slug!", "a..b"}
+	for _, slug := range badSlugs {
+		_, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Bad", Slug: slug}, "tester")
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("CreateChannel(slug=%q) err = %v, want ErrInvalidInput", slug, err)
+		}
+	}
+
+	ch, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Good", Slug: "good_slug-2"}, "tester")
+	if err != nil {
+		t.Fatalf("CreateChannel valid slug: %v", err)
+	}
+	if ch.Slug != "good_slug-2" {
+		t.Fatalf("unexpected slug %q", ch.Slug)
+	}
+}
+
+func TestGetAttachmentExcludesSoftDeletedItem(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatalf("get general: %v", err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "with file",
+		Attachments: []CreateAttachmentInput{
+			{Kind: "file", Filename: "doc.txt", MimeType: "text/plain", SizeBytes: 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+	attID := item.Attachments[0].ID
+
+	if _, err := d.GetAttachment(ctx, attID); err != nil {
+		t.Fatalf("expected active attachment, got %v", err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, item.ID, "tester"); err != nil {
+		t.Fatalf("soft delete: %v", err)
+	}
+	if _, err := d.GetAttachment(ctx, attID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after parent soft-delete, got %v", err)
+	}
+}
+
+func TestEventLogReplayPopulatesPayloads(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+
+	ch, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Replay", Slug: "replay"}, "tester")
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	newName := "Replay Renamed"
+	if _, _, err := d.UpdateChannel(ctx, ch.ID, UpdateChannelInput{Name: &newName}, "tester"); err != nil {
+		t.Fatalf("update channel: %v", err)
+	}
+
+	item, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "initial body",
+		ActorID:   "tester",
+	})
+	if err != nil {
+		t.Fatalf("create item: %v", err)
+	}
+
+	newBody := "updated body"
+	if _, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{Body: &newBody}, "tester"); err != nil {
+		t.Fatalf("update item: %v", err)
+	}
+	if _, _, err := d.ModifyItemTags(ctx, item.ID, []string{"synth"}, nil, "manual", "tester"); err != nil {
+		t.Fatalf("tag item: %v", err)
+	}
+
+	evs, err := d.ListEventsSince(ctx, 0, "", 100)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, ev := range evs {
+		switch ev.Type {
+		case "channel.updated", "item.created", "item.updated", "item.tagged":
+			seen[ev.Type] = true
+			if ev.Payload == nil {
+				t.Errorf("event %s (seq=%d) had nil payload in event log", ev.Type, ev.Seq)
+			}
+		}
+	}
+	for _, typ := range []string{"channel.updated", "item.created", "item.updated", "item.tagged"} {
+		if !seen[typ] {
+			t.Errorf("expected event %s in replay log", typ)
+		}
+	}
+}

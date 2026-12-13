@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/autotag"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -475,5 +476,74 @@ func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
 	retryRec := doReq(h, http.MethodPost, "/api/v1/items/"+item.ID+"/retry-media", nil, nil)
 	if retryRec.Code != http.StatusOK {
 		t.Fatalf("POST retry-media %d: %s", retryRec.Code, retryRec.Body.String())
+	}
+}
+
+func TestWave2AutoTagAPIStatusAndDismissal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv, _ := newTestServer(t)
+	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{Mode: "serve"}
+	})
+	autoW := autotag.NewWorker(srv.db, srv.bus, autotag.NewPipeline(autotag.NewLocalTagger()))
+	autoW.Start(ctx)
+	srv.SetAutoTagger(autoW)
+	h := srv.Handler()
+
+	// Default status fields
+	stRec := doReq(h, http.MethodGet, "/api/v1/status", nil, nil)
+	var st model.SystemStatus
+	_ = json.Unmarshal(stRec.Body.Bytes(), &st)
+	if !st.Hub.AutoTagEnabled || st.Hub.AutoTagMax != 2 || st.Hub.AutoTagVocabularyOnly || st.Hub.AutoTagProvider != "local" {
+		t.Fatalf("unexpected default auto_tag status: %+v", st.Hub)
+	}
+
+	// Posting a Figma link triggers async auto-tag "design" with source="auto"
+	postRec := doReq(h, http.MethodPost, "/api/v1/channels/inspo/items",
+		bytes.NewBufferString(`{"body":"layout reference https://www.figma.com/file/abc123/ui-kit"}`),
+		map[string]string{"Content-Type": "application/json"})
+	var item model.Item
+	_ = json.Unmarshal(postRec.Body.Bytes(), &item)
+
+	deadline := time.Now().Add(3 * time.Second)
+	var tagged model.Item
+	for time.Now().Before(deadline) {
+		r := doReq(h, http.MethodGet, "/api/v1/items/"+item.ID, nil, nil)
+		_ = json.Unmarshal(r.Body.Bytes(), &tagged)
+		if len(tagged.Tags) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(tagged.Tags) != 1 || tagged.Tags[0].Name != "design" || tagged.Tags[0].Source != "auto" {
+		t.Fatalf("expected auto tag [design], got %+v", tagged.Tags)
+	}
+
+	// Dismissing via REST persists dismissal so subsequent ProcessItem never re-adds it
+	remRec := doReq(h, http.MethodPost, "/api/v1/items/"+item.ID+"/tags",
+		bytes.NewBufferString(`{"remove":["design"]}`),
+		map[string]string{"Content-Type": "application/json"})
+	if remRec.Code != http.StatusOK {
+		t.Fatalf("remove tag %d: %s", remRec.Code, remRec.Body.String())
+	}
+	autoW.ProcessItem(ctx, item.ID)
+	afterRec := doReq(h, http.MethodGet, "/api/v1/items/"+item.ID, nil, nil)
+	var after model.Item
+	_ = json.Unmarshal(afterRec.Body.Bytes(), &after)
+	if len(after.Tags) != 0 {
+		t.Fatalf("expected dismissed tag to stay absent, got %+v", after.Tags)
+	}
+
+	// Updating user_prefs reflects live in /api/v1/status
+	_ = doReq(h, http.MethodPut, "/api/v1/prefs",
+		bytes.NewBufferString(`{"auto_tag_enabled":false,"auto_tag_max":3,"auto_tag_vocabulary_only":true}`),
+		map[string]string{"Content-Type": "application/json"})
+	stRec2 := doReq(h, http.MethodGet, "/api/v1/status", nil, nil)
+	var st2 model.SystemStatus
+	_ = json.Unmarshal(stRec2.Body.Bytes(), &st2)
+	if st2.Hub.AutoTagEnabled || st2.Hub.AutoTagMax != 3 || !st2.Hub.AutoTagVocabularyOnly {
+		t.Fatalf("expected live prefs reflected in status, got %+v", st2.Hub)
 	}
 }

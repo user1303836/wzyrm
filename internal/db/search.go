@@ -84,7 +84,8 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 
 	where = append(where, "i.deleted_at IS NULL")
 
-	if ftsExpr := buildFTSQuery(q.Text); ftsExpr != "" {
+	ftsExpr := buildFTSQuery(q.Text)
+	if ftsExpr != "" {
 		joins = append(joins, "JOIN items_fts fts ON fts.item_id = i.id")
 		where = append(where, "items_fts MATCH ?")
 		args = append(args, ftsExpr)
@@ -159,7 +160,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	}
 
 	orderBy := "i.id DESC"
-	if q.Text != "" {
+	if ftsExpr != "" {
 		orderBy = "bm25(items_fts), i.id DESC"
 	}
 
@@ -255,6 +256,7 @@ func parseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
 
 // buildFTSQuery safely converts user input into an FTS5 prefix-capable query without syntax errors.
 func buildFTSQuery(text string) string {
+	text = strings.ReplaceAll(text, "\x00", " ")
 	tokens := tokenizeSearch(text)
 	var parts []string
 	for _, tok := range tokens {
@@ -263,14 +265,16 @@ func buildFTSQuery(text string) string {
 			continue
 		}
 		if strings.HasPrefix(tok, "\"") && strings.HasSuffix(tok, "\"") && len(tok) >= 2 {
-			inner := strings.ReplaceAll(tok[1:len(tok)-1], "\"", "\"\"")
-			if inner != "" {
-				parts = append(parts, `"`+inner+`"`)
+			rawInner := tok[1 : len(tok)-1]
+			if strings.TrimSpace(strings.ReplaceAll(rawInner, "\"", "")) == "" {
+				continue
 			}
+			inner := strings.ReplaceAll(rawInner, "\"", "\"\"")
+			parts = append(parts, `"`+inner+`"`)
 			continue
 		}
 		clean := strings.ReplaceAll(tok, "\"", "")
-		clean = strings.Trim(clean, "*^+-()")
+		clean = strings.TrimSpace(strings.Trim(clean, "*^+-()"))
 		if clean == "" {
 			continue
 		}

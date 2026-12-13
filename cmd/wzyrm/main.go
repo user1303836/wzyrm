@@ -26,27 +26,41 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	baseURL := envOr("WZYRM_URL", "http://127.0.0.1:7433")
+	baseURL := os.Getenv("WZYRM_URL")
 	token := os.Getenv("WZYRM_TOKEN")
 	device := os.Getenv("WZYRM_DEVICE")
 	jsonOut := false
 
-	// Parse leading global flags before subcommand
+	// Parse leading global flags before subcommand (supports both --flag val and --flag=val)
 	args := os.Args[1:]
 	for len(args) > 0 {
+		a := args[0]
 		switch {
-		case args[0] == "--json":
+		case a == "--json":
 			jsonOut = true
 			args = args[1:]
-		case args[0] == "--url" && len(args) > 1:
+		case strings.HasPrefix(a, "--json="):
+			v := strings.ToLower(strings.TrimPrefix(a, "--json="))
+			jsonOut = v == "1" || v == "true" || v == "yes"
+			args = args[1:]
+		case a == "--url" && len(args) > 1:
 			baseURL = args[1]
 			args = args[2:]
-		case args[0] == "--token" && len(args) > 1:
+		case strings.HasPrefix(a, "--url="):
+			baseURL = strings.TrimPrefix(a, "--url=")
+			args = args[1:]
+		case a == "--token" && len(args) > 1:
 			token = args[1]
 			args = args[2:]
-		case args[0] == "--device" && len(args) > 1:
+		case strings.HasPrefix(a, "--token="):
+			token = strings.TrimPrefix(a, "--token=")
+			args = args[1:]
+		case a == "--device" && len(args) > 1:
 			device = args[1]
 			args = args[2:]
+		case strings.HasPrefix(a, "--device="):
+			device = strings.TrimPrefix(a, "--device=")
+			args = args[1:]
 		default:
 			goto dispatch
 		}
@@ -129,12 +143,60 @@ Commands:
 `)
 }
 
+// parseFlagsInterleaved allows flags and positional arguments in any order before `--`.
+func parseFlagsInterleaved(fs *flag.FlagSet, args []string) error {
+	type boolFlagger interface{ IsBoolFlag() bool }
+	known := make(map[string]bool)
+	isBool := make(map[string]bool)
+	fs.VisitAll(func(f *flag.Flag) {
+		known[f.Name] = true
+		if bf, ok := f.Value.(boolFlagger); ok && bf.IsBoolFlag() {
+			isBool[f.Name] = true
+		}
+	})
+
+	var flagsPart, posPart []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posPart = append(posPart, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' {
+			name := strings.TrimLeft(a, "-")
+			hasEq := false
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				name = name[:eq]
+				hasEq = true
+			}
+			if known[name] || name == "h" || name == "help" || strings.HasPrefix(a, "--") {
+				flagsPart = append(flagsPart, a)
+				if !hasEq && known[name] && !isBool[name] && i+1 < len(args) {
+					i++
+					flagsPart = append(flagsPart, args[i])
+				}
+				continue
+			}
+		}
+		posPart = append(posPart, a)
+	}
+	reordered := make([]string, 0, len(flagsPart)+len(posPart)+1)
+	reordered = append(reordered, flagsPart...)
+	if len(posPart) > 0 {
+		reordered = append(reordered, "--")
+		reordered = append(reordered, posPart...)
+	}
+	return fs.Parse(reordered)
+}
+
 func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	fs := flag.NewFlagSet("ls", flag.ExitOnError)
+	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	lens := fs.String("lens", "", "Global/channel lens: media|image|video|audio|link|file|pinned")
 	limit := fs.Int("limit", 30, "Max items")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args)
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() == 0 && *lens == "" {
 		var chs []model.Channel
@@ -173,11 +235,7 @@ func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 }
 
 func cmdPost(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: wzyrm post <#channel> [body] [--file path] [--local path] [--link path] [--tag tag] [--thread id] [--ref id]")
-	}
-	chSlug := strings.TrimPrefix(args[0], "#")
-	fs := flag.NewFlagSet("post", flag.ExitOnError)
+	fs := flag.NewFlagSet("post", flag.ContinueOnError)
 	var files, locals, links, tags, refs multiFlag
 	fs.Var(&files, "file", "Upload file via chunked stream (repeatable)")
 	fs.Var(&locals, "local", "Ingest local hub file via CoW clone (repeatable)")
@@ -189,9 +247,15 @@ func cmdPost(ctx context.Context, c *Client, args []string, jsonOut bool) error 
 	authorName := fs.String("author-name", "", "Author name")
 	pinned := fs.Bool("pin", false, "Pin item (exempt from channel TTL)")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args[1:])
-
-	body := strings.Join(fs.Args(), " ")
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
+	pos := fs.Args()
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: wzyrm post <#channel> [body] [--file path] [--local path] [--link path] [--tag tag] [--thread id] [--ref id]")
+	}
+	chSlug := strings.TrimPrefix(pos[0], "#")
+	body := strings.Join(pos[1:], " ")
 	if body == "-" || (body == "" && len(files) == 0 && len(locals) == 0 && len(links) == 0 && len(refs) == 0 && isStdinPiped()) {
 		b, err := io.ReadAll(os.Stdin)
 		if err != nil {
@@ -236,10 +300,12 @@ func cmdPost(ctx context.Context, c *Client, args []string, jsonOut bool) error 
 }
 
 func cmdSearch(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	limit := fs.Int("limit", 40, "Max results")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args)
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
 	q := strings.Join(fs.Args(), " ")
 	if strings.TrimSpace(q) == "" {
 		return fmt.Errorf("search query required")
@@ -260,14 +326,16 @@ func cmdSearch(ctx context.Context, c *Client, args []string, jsonOut bool) erro
 }
 
 func cmdGet(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: wzyrm get <item-id> [--download dir]")
-	}
-	id := args[0]
-	fs := flag.NewFlagSet("get", flag.ExitOnError)
+	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	dlDir := fs.String("download", "", "Download attachments into directory")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args[1:])
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return fmt.Errorf("usage: wzyrm get <item-id> [--download dir]")
+	}
+	id := fs.Arg(0)
 
 	var item model.Item
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/items/"+url.PathEscape(id), nil, &item); err != nil {
@@ -292,12 +360,20 @@ func cmdGet(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 }
 
 func cmdTag(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	if len(args) < 2 {
+	var pos []string
+	for _, a := range args {
+		if a == "--json" {
+			jsonOut = true
+			continue
+		}
+		pos = append(pos, a)
+	}
+	if len(pos) < 2 {
 		return fmt.Errorf("usage: wzyrm tag <item-id> +tag1 -tag2")
 	}
-	id := args[0]
+	id := pos[0]
 	var add, rem []string
-	for _, tok := range args[1:] {
+	for _, tok := range pos[1:] {
 		if strings.HasPrefix(tok, "-") {
 			rem = append(rem, strings.TrimPrefix(tok, "-"))
 		} else {
@@ -318,21 +394,21 @@ func cmdTag(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 }
 
 func cmdRef(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: wzyrm ref <#channel> [--note text] [--thread id] <item-id>...")
-	}
-	chSlug := strings.TrimPrefix(args[0], "#")
-	fs := flag.NewFlagSet("ref", flag.ExitOnError)
+	fs := flag.NewFlagSet("ref", flag.ContinueOnError)
 	note := fs.String("note", "", "Optional header note")
 	threadID := fs.String("thread", "", "Optional thread ID")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args[1:])
-	if fs.NArg() == 0 {
-		return fmt.Errorf("at least one item ID required")
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
 	}
+	pos := fs.Args()
+	if len(pos) < 2 {
+		return fmt.Errorf("usage: wzyrm ref <#channel> [--note text] [--thread id] <item-id>...")
+	}
+	chSlug := strings.TrimPrefix(pos[0], "#")
 	payload := map[string]any{
 		"body":         *note,
-		"ref_item_ids": fs.Args(),
+		"ref_item_ids": pos[1:],
 	}
 	if *threadID != "" {
 		payload["thread_id"] = *threadID
@@ -356,16 +432,18 @@ func cmdChannel(ctx context.Context, c *Client, args []string, jsonOut bool) err
 	case "ls":
 		return cmdLS(ctx, c, args[1:], jsonOut)
 	case "create":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: wzyrm channel create <name> [--icon x] [--view stream|grid]")
-		}
-		name := args[1]
-		fs := flag.NewFlagSet("channel create", flag.ExitOnError)
+		fs := flag.NewFlagSet("channel create", flag.ContinueOnError)
 		icon := fs.String("icon", "", "Channel icon/emoji")
 		view := fs.String("view", "stream", "Default view: stream|grid")
 		ttlSec := fs.Int64("ttl-sec", 0, "Optional default TTL in seconds")
 		jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-		_ = fs.Parse(args[2:])
+		if err := parseFlagsInterleaved(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: wzyrm channel create <name> [--icon x] [--view stream|grid]")
+		}
+		name := fs.Arg(0)
 		payload := map[string]any{"name": name, "icon": *icon, "default_view": *view}
 		if *ttlSec > 0 {
 			payload["default_ttl_sec"] = *ttlSec
@@ -409,15 +487,17 @@ func cmdThread(ctx context.Context, c *Client, args []string, jsonOut bool) erro
 		}
 		return nil
 	case "create":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: wzyrm thread create <#channel> <title> [--icon x] [--parent item-id]")
-		}
-		title := args[2]
-		fs := flag.NewFlagSet("thread create", flag.ExitOnError)
+		fs := flag.NewFlagSet("thread create", flag.ContinueOnError)
 		icon := fs.String("icon", "", "Thread icon")
 		parent := fs.String("parent", "", "Parent item ID (creates reply thread)")
 		jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-		_ = fs.Parse(args[3:])
+		if err := parseFlagsInterleaved(fs, args[2:]); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: wzyrm thread create <#channel> <title> [--icon x] [--parent item-id]")
+		}
+		title := fs.Arg(0)
 		payload := map[string]any{"title": title, "icon": *icon}
 		if *parent != "" {
 			payload["parent_item_id"] = *parent
@@ -437,10 +517,12 @@ func cmdThread(ctx context.Context, c *Client, args []string, jsonOut bool) erro
 }
 
 func cmdWatch(ctx context.Context, c *Client, args []string) error {
-	fs := flag.NewFlagSet("watch", flag.ExitOnError)
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	ch := fs.String("channel", "", "Optional channel slug filter")
 	since := fs.Int64("since", 0, "Replay events after seq")
-	_ = fs.Parse(args)
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
 	return c.WatchEvents(ctx, *ch, *since, func(raw []byte) {
 		fmt.Println(string(raw))
 	})
@@ -468,14 +550,16 @@ func cmdToken(ctx context.Context, c *Client, args []string, jsonOut bool) error
 		}
 		return nil
 	case "create":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: wzyrm token create <name> [--scopes s1,s2]")
-		}
-		name := args[1]
-		fs := flag.NewFlagSet("token create", flag.ExitOnError)
+		fs := flag.NewFlagSet("token create", flag.ContinueOnError)
 		scopesStr := fs.String("scopes", "*", "Comma-separated scopes")
 		jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-		_ = fs.Parse(args[2:])
+		if err := parseFlagsInterleaved(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: wzyrm token create <name> [--scopes s1,s2]")
+		}
+		name := fs.Arg(0)
 		var scopes []string
 		for _, s := range strings.Split(*scopesStr, ",") {
 			if st := strings.TrimSpace(s); st != "" {
@@ -504,34 +588,50 @@ func cmdToken(ctx context.Context, c *Client, args []string, jsonOut bool) error
 }
 
 func cmdExport(ctx context.Context, c *Client, args []string) error {
-	if len(args) == 0 {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	onlyChannel := fs.String("channel", "", "Export a single channel slug")
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
 		return fmt.Errorf("usage: wzyrm export <output-dir> [--channel slug]")
 	}
-	outDir := args[0]
-	fs := flag.NewFlagSet("export", flag.ExitOnError)
-	onlyChannel := fs.String("channel", "", "Export a single channel slug")
-	_ = fs.Parse(args[1:])
+	outDir := fs.Arg(0)
 
 	var chs []model.Channel
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs); err != nil {
 		return err
 	}
+
+	wantSlug := strings.TrimPrefix(strings.TrimSpace(*onlyChannel), "#")
+	var selected []model.Channel
+	for _, ch := range chs {
+		if wantSlug != "" && ch.Slug != wantSlug {
+			continue
+		}
+		selected = append(selected, ch)
+	}
+	if wantSlug != "" && len(selected) == 0 {
+		return fmt.Errorf("channel %q not found", wantSlug)
+	}
+
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
 
-	for _, ch := range chs {
-		if *onlyChannel != "" && ch.Slug != strings.TrimPrefix(*onlyChannel, "#") {
-			continue
-		}
-		var items []model.Item
-		if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/api/v1/channels/%s/items?include_threads=true&limit=200", url.PathEscape(ch.Slug)), nil, &items); err != nil {
+	for _, ch := range selected {
+		items, err := fetchAllChannelItems(ctx, c, ch.Slug)
+		if err != nil {
 			return err
 		}
-		chDir := filepath.Join(outDir, ch.Slug)
+		safeSlug := sanitizeExportSegment(ch.Slug)
+		chDir := filepath.Join(outDir, safeSlug)
 		attDir := filepath.Join(chDir, "attachments")
-		_ = os.MkdirAll(chDir, 0o755)
+		if err := os.MkdirAll(chDir, 0o755); err != nil {
+			return err
+		}
 
+		usedNames := make(map[string]bool)
 		var md strings.Builder
 		md.WriteString(fmt.Sprintf("# #%s\n\n", ch.Name))
 		for i := len(items) - 1; i >= 0; i-- {
@@ -545,8 +645,9 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 				md.WriteString(it.Body + "\n\n")
 			}
 			for _, att := range it.Attachments {
-				if _, err := c.DownloadAttachment(ctx, att, attDir); err == nil {
-					md.WriteString(fmt.Sprintf("- ![[attachments/%s]]\n", filepath.Base(att.Filename)))
+				uniqueName := uniqueExportFilename(att.Filename, att.ID, usedNames)
+				if _, err := c.DownloadAttachmentAs(ctx, att, attDir, uniqueName); err == nil {
+					md.WriteString(fmt.Sprintf("- ![[attachments/%s]]\n", uniqueName))
 				}
 			}
 			if len(it.Tags) > 0 {
@@ -558,12 +659,83 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 			}
 			md.WriteString("\n---\n\n")
 		}
-		if err := os.WriteFile(filepath.Join(chDir, ch.Slug+".md"), []byte(md.String()), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(chDir, safeSlug+".md"), []byte(md.String()), 0o644); err != nil {
 			return err
 		}
 		fmt.Printf("exported #%s (%d items) -> %s\n", ch.Slug, len(items), chDir)
 	}
 	return nil
+}
+
+func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.Item, error) {
+	const pageSize = 200
+	var all []model.Item
+	var before string
+	for {
+		path := fmt.Sprintf("/api/v1/channels/%s/items?include_threads=true&limit=%d", url.PathEscape(slug), pageSize)
+		if before != "" {
+			path += "&before=" + url.QueryEscape(before)
+		}
+		var page []model.Item
+		if err := c.doJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		all = append(all, page...)
+		if len(page) < pageSize {
+			break
+		}
+		nextBefore := page[len(page)-1].ID
+		if nextBefore == "" || nextBefore == before {
+			break
+		}
+		before = nextBefore
+	}
+	return all, nil
+}
+
+func sanitizeExportSegment(slug string) string {
+	s := filepath.Base(strings.TrimSpace(slug))
+	if s == "" || s == "." || s == ".." || s == string(filepath.Separator) || strings.ContainsAny(s, "/\\") {
+		return "channel"
+	}
+	return s
+}
+
+func uniqueExportFilename(origName, attID string, used map[string]bool) string {
+	base := filepath.Base(strings.TrimSpace(origName))
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		base = "attachment"
+	}
+	if !used[strings.ToLower(base)] {
+		used[strings.ToLower(base)] = true
+		return base
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = "attachment"
+	}
+	shortID := attID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	if shortID != "" {
+		cand := fmt.Sprintf("%s_%s%s", stem, shortID, ext)
+		if !used[strings.ToLower(cand)] {
+			used[strings.ToLower(cand)] = true
+			return cand
+		}
+	}
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("%s_%d%s", stem, n, ext)
+		if !used[strings.ToLower(cand)] {
+			used[strings.ToLower(cand)] = true
+			return cand
+		}
+	}
 }
 
 func printItemsTable(items []model.Item) {

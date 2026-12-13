@@ -48,6 +48,13 @@ func NewS3Store(cfg config.S3Config, localCache *LocalStore) (*S3Store, error) {
 
 func (s *S3Store) BackendName() string { return "s3" }
 
+func (s *S3Store) normalizeHash(hash string) (string, error) {
+	if _, err := s.cache.BlobPath(hash); err != nil {
+		return "", ErrBlobNotFound
+	}
+	return strings.ToLower(strings.TrimSpace(hash)), nil
+}
+
 func (s *S3Store) objectKey(hash string) string {
 	prefix := strings.Trim(s.cfg.Prefix, "/")
 	key := path.Join(hash[0:2], hash[2:4], hash)
@@ -58,11 +65,15 @@ func (s *S3Store) objectKey(hash string) string {
 }
 
 func (s *S3Store) objectURL(hash string) (string, error) {
+	h, err := s.normalizeHash(hash)
+	if err != nil {
+		return "", err
+	}
 	u, err := url.Parse(strings.TrimRight(s.cfg.Endpoint, "/"))
 	if err != nil {
 		return "", err
 	}
-	key := s.objectKey(hash)
+	key := s.objectKey(h)
 	if s.cfg.ForcePathStyle {
 		u.Path = "/" + path.Join(s.cfg.Bucket, key)
 	} else {
@@ -164,12 +175,16 @@ func (s *S3Store) headRemote(ctx context.Context, hash string) (int64, error) {
 }
 
 func (s *S3Store) Open(ctx context.Context, hash string) (ReadSeekCloser, int64, error) {
+	h, err := s.normalizeHash(hash)
+	if err != nil {
+		return nil, 0, err
+	}
 	// 1. Check local hot cache first
-	if rsc, sz, err := s.cache.Open(ctx, hash); err == nil {
+	if rsc, sz, err := s.cache.Open(ctx, h); err == nil {
 		return rsc, sz, nil
 	}
 	// 2. Pull through from S3 into local hot cache for fast seeking & subsequent hits
-	objURL, err := s.objectURL(hash)
+	objURL, err := s.objectURL(h)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -192,19 +207,27 @@ func (s *S3Store) Open(ctx context.Context, hash string) (ReadSeekCloser, int64,
 	if _, _, err := s.cache.Put(ctx, resp.Body); err != nil {
 		return nil, 0, err
 	}
-	return s.cache.Open(ctx, hash)
+	return s.cache.Open(ctx, h)
 }
 
 func (s *S3Store) Stat(ctx context.Context, hash string) (int64, error) {
-	if sz, err := s.cache.Stat(ctx, hash); err == nil {
+	h, err := s.normalizeHash(hash)
+	if err != nil {
+		return 0, err
+	}
+	if sz, err := s.cache.Stat(ctx, h); err == nil {
 		return sz, nil
 	}
-	return s.headRemote(ctx, hash)
+	return s.headRemote(ctx, h)
 }
 
 func (s *S3Store) Delete(ctx context.Context, hash string) error {
-	_ = s.cache.Delete(ctx, hash)
-	objURL, err := s.objectURL(hash)
+	h, err := s.normalizeHash(hash)
+	if err != nil {
+		return err
+	}
+	_ = s.cache.Delete(ctx, h)
+	objURL, err := s.objectURL(h)
 	if err != nil {
 		return err
 	}

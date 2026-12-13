@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -29,6 +30,11 @@ import (
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
+)
+
+var (
+	ErrInvalidSliceRange  = errors.New("slice range out of bounds")
+	ErrUnprocessableMedia = errors.New("attachment has no playable audio stream")
 )
 
 type Processor struct {
@@ -60,7 +66,12 @@ func FindBinary(configured, name string) string {
 		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
 			return configured
 		}
-		return configured
+		if !strings.ContainsAny(configured, "/\\") {
+			if p, err := exec.LookPath(configured); err == nil && p != "" {
+				return p
+			}
+		}
+		return ""
 	}
 	if p, err := exec.LookPath(name); err == nil && p != "" {
 		return p
@@ -236,6 +247,10 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 		thumbPath,
 	)
 	if err := cmd.Run(); err != nil {
+		_ = os.Remove(thumbPath)
+		thumbPath = ""
+	} else if st, statErr := os.Stat(thumbPath); statErr != nil || st.Size() <= 0 {
+		_ = os.Remove(thumbPath)
 		thumbPath = ""
 	}
 
@@ -336,7 +351,20 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 		return "", "", "", fmt.Errorf("ffmpeg not available")
 	}
 	if startMs < 0 || endMs <= startMs {
-		return "", "", "", fmt.Errorf("invalid slice range")
+		return "", "", "", ErrInvalidSliceRange
+	}
+
+	sCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if p.ffprobePath != "" {
+		meta := p.probeMedia(sCtx, inputPath)
+		if !meta.OK || !meta.HasAudio {
+			return "", "", "", ErrUnprocessableMedia
+		}
+		if meta.DurationMs != nil && *meta.DurationMs > 0 && startMs >= *meta.DurationMs {
+			return "", "", "", ErrInvalidSliceRange
+		}
 	}
 
 	origBase := filepath.Base(origFilename)
@@ -391,17 +419,15 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 	startSec := fmt.Sprintf("%.3f", float64(startMs)/1000.0)
 	durSec := fmt.Sprintf("%.3f", float64(endMs-startMs)/1000.0)
 
-	sCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	args := []string{"-y", "-v", "error", "-i", inputPath, "-ss", startSec, "-t", durSec, "-vn"}
 	args = append(args, codecArgs...)
 	args = append(args, outPath)
 
+	triedPCM := len(codecArgs) == 2 && codecArgs[1] == "pcm_s16le"
 	if err := exec.CommandContext(sCtx, p.ffmpegPath, args...).Run(); err != nil {
-		// Fall back to lossless PCM WAV if codec encoder isn't compiled into host ffmpeg.
+		// Fall back to lossless PCM WAV when stream copy or codec encoder fails.
 		_ = os.Remove(outPath)
-		if outExt != ".wav" {
+		if !triedPCM {
 			outExt = ".wav"
 			outMime = "audio/wav"
 			tmp2, err2 := os.CreateTemp(outDir, "slice-*.wav")
@@ -413,10 +439,22 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 			fbArgs := []string{"-y", "-v", "error", "-i", inputPath, "-ss", startSec, "-t", durSec, "-vn", "-c:a", "pcm_s16le", outPath}
 			if err3 := exec.CommandContext(sCtx, p.ffmpegPath, fbArgs...).Run(); err3 != nil {
 				_ = os.Remove(outPath)
-				return "", "", "", fmt.Errorf("ffmpeg slice failed: %w", err3)
+				return "", "", "", fmt.Errorf("%w: %v", ErrUnprocessableMedia, err3)
 			}
 		} else {
-			return "", "", "", fmt.Errorf("ffmpeg slice failed: %w", err)
+			return "", "", "", fmt.Errorf("%w: %v", ErrUnprocessableMedia, err)
+		}
+	}
+
+	if st, statErr := os.Stat(outPath); statErr != nil || st.Size() <= 0 {
+		_ = os.Remove(outPath)
+		return "", "", "", ErrInvalidSliceRange
+	}
+	if p.ffprobePath != "" {
+		outMeta := p.probeMedia(sCtx, outPath)
+		if !outMeta.OK || !outMeta.HasAudio || outMeta.DurationMs == nil || *outMeta.DurationMs <= 0 {
+			_ = os.Remove(outPath)
+			return "", "", "", ErrInvalidSliceRange
 		}
 	}
 
@@ -443,6 +481,8 @@ type ffprobeOutput struct {
 }
 
 type probedMedia struct {
+	OK            bool
+	HasAudio      bool
 	Width         *int
 	Height        *int
 	DurationMs    *int64
@@ -467,6 +507,7 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return res
 	}
+	res.OK = true
 
 	if parsed.Format.Duration != "" {
 		if sec, err := strconv.ParseFloat(parsed.Format.Duration, 64); err == nil && sec > 0 {
@@ -481,6 +522,7 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 			res.Width, res.Height = &wv, &hv
 		}
 		if st.CodecType == "audio" {
+			res.HasAudio = true
 			if st.SampleRate != "" && res.SampleRate == nil {
 				if rate, err := strconv.Atoi(st.SampleRate); err == nil && rate > 0 {
 					res.SampleRate = &rate

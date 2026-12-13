@@ -294,6 +294,9 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
+	if len(ips) == 0 {
+		return nil, errors.New("no ip addresses resolved")
+	}
 	for _, ipAddr := range ips {
 		if isBlockedIP(ipAddr.IP) {
 			return nil, errors.New("blocked private/internal address")
@@ -303,19 +306,34 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 }
 
-var cgnatNet = func() *net.IPNet {
-	_, n, _ := net.ParseCIDR("100.64.0.0/10")
-	return n
-}()
+var (
+	cgnatNet = func() *net.IPNet {
+		_, n, _ := net.ParseCIDR("100.64.0.0/10")
+		return n
+	}()
+	thisNet = func() *net.IPNet {
+		_, n, _ := net.ParseCIDR("0.0.0.0/8")
+		return n
+	}()
+)
 
 func isBlockedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip.Equal(net.IPv4bcast) {
 		return true
 	}
 	if cgnatNet != nil && cgnatNet.Contains(ip) {
+		return true
+	}
+	if thisNet != nil && thisNet.Contains(ip) {
 		return true
 	}
 	return false

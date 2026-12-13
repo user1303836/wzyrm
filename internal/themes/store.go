@@ -107,25 +107,16 @@ func ParseHeader(css string) HeaderMeta {
 			}
 			switch key {
 			case "name":
-				if len(val) > 80 {
-					val = val[:80]
-				}
-				meta.Name = val
+				meta.Name = truncateRunes(val, 80)
 			case "author":
-				if len(val) > 80 {
-					val = val[:80]
-				}
-				meta.Author = val
+				meta.Author = truncateRunes(val, 80)
 			case "appearance":
 				v := strings.ToLower(val)
 				if v == "dark" || v == "light" {
 					meta.Appearance = v
 				}
 			case "description":
-				if len(val) > 200 {
-					val = val[:200]
-				}
-				meta.Description = val
+				meta.Description = truncateRunes(val, 200)
 			case "swatches":
 				var sw []string
 				for _, part := range strings.Split(val, ",") {
@@ -142,6 +133,17 @@ func ParseHeader(css string) HeaderMeta {
 		}
 		return meta
 	}
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 func (s *Store) List() ([]model.CustomTheme, error) {

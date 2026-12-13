@@ -40,8 +40,13 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if origin := r.Header.Get("Origin"); origin != "" && !s.isTrustedOrigin(origin, r) {
+		writeError(w, http.StatusForbidden, "origin not allowed")
+		return
+	}
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Tauri/PWA cross-origin over Tailscale
+		OriginPatterns: s.wsOriginPatterns(r),
 	})
 	if err != nil {
 		return

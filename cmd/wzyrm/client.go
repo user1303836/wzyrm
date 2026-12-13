@@ -20,16 +20,18 @@ import (
 )
 
 type Client struct {
-	BaseURL string
-	Token   string
-	Device  string
-	HTTP    *http.Client
+	BaseURL     string
+	ExplicitURL bool
+	Token       string
+	Device      string
+	HTTP        *http.Client
 }
 
 func NewClient(baseURL, token, device string) *Client {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:7433"
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	explicitURL := trimmed != ""
+	if trimmed == "" {
+		trimmed = "http://127.0.0.1:7433"
 	}
 	if device == "" {
 		if h, err := os.Hostname(); err == nil {
@@ -39,10 +41,11 @@ func NewClient(baseURL, token, device string) *Client {
 		}
 	}
 	return &Client{
-		BaseURL: baseURL,
-		Token:   token,
-		Device:  device,
-		HTTP:    &http.Client{Timeout: 0},
+		BaseURL:     trimmed,
+		ExplicitURL: explicitURL,
+		Token:       token,
+		Device:      device,
+		HTTP:        &http.Client{Timeout: 0},
 	}
 }
 
@@ -104,6 +107,9 @@ func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model
 	if err != nil {
 		return nil, err
 	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("%s is a directory, not a file", filePath)
+	}
 
 	var sess model.UploadSession
 	err = c.doJSON(ctx, http.MethodPost, "/api/v1/uploads", map[string]any{
@@ -153,6 +159,10 @@ func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model
 }
 
 func (c *Client) DownloadAttachment(ctx context.Context, att model.Attachment, dstDir string) (string, error) {
+	return c.DownloadAttachmentAs(ctx, att, dstDir, filepath.Base(att.Filename))
+}
+
+func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment, dstDir, filename string) (string, error) {
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return "", err
 	}
@@ -171,7 +181,11 @@ func (c *Client) DownloadAttachment(ctx context.Context, att model.Attachment, d
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
-	outPath := filepath.Join(dstDir, filepath.Base(att.Filename))
+	outName := filepath.Base(strings.TrimSpace(filename))
+	if outName == "" || outName == "." || outName == ".." {
+		outName = "attachment"
+	}
+	outPath := filepath.Join(dstDir, outName)
 	f, err := os.Create(outPath)
 	if err != nil {
 		return "", err

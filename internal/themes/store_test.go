@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseHeaderMetadata(t *testing.T) {
@@ -68,5 +69,28 @@ func TestStoreCRUDAndValidation(t *testing.T) {
 	}
 	if _, err := st.ReadCSS("warm-tape"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
+func TestParseHeaderTruncatesMultibyteUTF8Cleanly(t *testing.T) {
+	longJP := strings.Repeat("あ", 95)
+	longDesc := strings.Repeat("音", 230)
+	css := "/* @wzyrm-theme\nname: " + longJP + "\nauthor: " + longJP + "\ndescription: " + longDesc + "\n*/\n:root { --accent: #fff; }\n"
+
+	meta := ParseHeader(css)
+	for field, val := range map[string]string{
+		"name":        meta.Name,
+		"author":      meta.Author,
+		"description": meta.Description,
+	} {
+		if !utf8.ValidString(val) || strings.ContainsRune(val, '\ufffd') {
+			t.Errorf("%s produced invalid UTF-8: %q", field, val)
+		}
+	}
+	if len([]rune(meta.Name)) != 80 {
+		t.Errorf("expected 80 runes in Name, got %d", len([]rune(meta.Name)))
+	}
+	if len([]rune(meta.Description)) != 200 {
+		t.Errorf("expected 200 runes in Description, got %d", len([]rune(meta.Description)))
 	}
 }

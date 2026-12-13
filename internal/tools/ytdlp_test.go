@@ -161,3 +161,14 @@ func TestInstallOrUpdateRejectsSHA256MismatchWithZeroLeftover(t *testing.T) {
 		t.Fatalf("expected empty bin dir after mismatch, found %d files", len(entries))
 	}
 }
+
+func TestResolveRejectsNonexistentConfiguredPath(t *testing.T) {
+	mgr := NewManager(t.TempDir(), "/nonexistent/path/to/yt-dlp-missing")
+	if gotPath, managed := mgr.Resolve(); gotPath != "" || managed {
+		t.Fatalf("Resolve() = (%q, %v), want (\"\", false)", gotPath, managed)
+	}
+	st := mgr.Status(context.Background())
+	if st.Installed {
+		t.Fatalf("expected Installed=false for nonexistent configured yt-dlp, got %+v", st)
+	}
+}

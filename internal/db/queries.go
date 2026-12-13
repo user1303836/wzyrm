@@ -189,13 +189,22 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 	return channels, trows.Err()
 }
 
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, error) {
+	return d.getChannelQ(ctx, d.sql, idOrSlug)
+}
+
+func (d *DB) getChannelQ(ctx context.Context, q sqlQueryer, idOrSlug string) (*model.Channel, error) {
 	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
 	var ch model.Channel
 	var catID sql.NullString
 	var ttl sql.NullInt64
 	var settingsJSON, createdAt string
-	err := d.sql.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
 		       c.default_ttl_sec, c.settings_json, c.created_at,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count,
@@ -239,10 +248,16 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		return nil, nil, fmt.Errorf("channel name required")
+		return nil, nil, fmt.Errorf("%w: channel name required", ErrInvalidInput)
 	}
-	slug := strings.TrimSpace(in.Slug)
-	if slug == "" {
+	var slug string
+	if strings.TrimSpace(in.Slug) != "" {
+		var err error
+		slug, err = ValidateChannelSlug(in.Slug)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
 		slug = slugify(name)
 	}
 	kind := in.Kind
@@ -372,11 +387,16 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 		return nil, nil, err
 	}
 
+	updated, err := d.getChannelQ(ctx, tx, ch.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	ev := &model.Event{
 		Type:      "channel.updated",
 		ChannelID: ch.ID,
 		ActorID:   actorID,
 		Timestamp: time.Now().UTC(),
+		Payload:   updated,
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
@@ -384,12 +404,6 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-
-	updated, err := d.GetChannel(ctx, ch.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	ev.Payload = updated
 	return updated, ev, nil
 }
 
@@ -774,12 +788,12 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 
 	tagSet := make(map[string]string)
 	for _, t := range ParseInlineTags(in.Body) {
-		tagSet[t] = "auto"
+		tagSet[t] = "inline"
 	}
 	for _, t := range ruleTags {
 		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
 		if cleaned != "" {
-			tagSet[cleaned] = "auto"
+			tagSet[cleaned] = "rule"
 		}
 	}
 	for _, t := range in.Tags {
@@ -817,6 +831,11 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 
+	item, err := d.getItemQ(ctx, tx, itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	ev := &model.Event{
 		Seq:       seq,
 		Type:      "item.created",
@@ -825,7 +844,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		ItemID:    itemID,
 		ActorID:   in.ActorID,
 		Timestamp: now,
-		Payload:   map[string]string{"item_id": itemID, "channel_slug": chSlug},
+		Payload:   item,
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
@@ -834,12 +853,6 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-
-	item, err := d.GetItem(ctx, itemID)
-	if err != nil {
-		return nil, nil, err
-	}
-	ev.Payload = item
 	return item, ev, nil
 }
 
@@ -866,7 +879,11 @@ const itemSelectColumns = `
 		i.metadata_json, i.created_at, i.updated_at, i.deleted_at`
 
 func (d *DB) GetItem(ctx context.Context, id string) (*model.Item, error) {
-	items, err := d.queryAndHydrateItems(ctx, `
+	return d.getItemQ(ctx, d.sql, id)
+}
+
+func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item, error) {
+	items, err := d.queryAndHydrateItemsQ(ctx, q, `
 		SELECT `+itemSelectColumns+`
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
@@ -951,11 +968,14 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 }
 
 func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any, hydrateRefs bool) ([]model.Item, error) {
-	rows, err := d.sql.QueryContext(ctx, query, args...)
+	return d.queryAndHydrateItemsQ(ctx, d.sql, query, args, hydrateRefs)
+}
+
+func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query string, args []any, hydrateRefs bool) ([]model.Item, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	items := make([]model.Item, 0)
 	for rows.Next() {
@@ -968,6 +988,7 @@ func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any,
 			&it.AuthorKind, &it.AuthorName, &it.ActorID, &it.SourceDevice,
 			&it.Body, &pinned, &pinnedAt, &it.PinnedBy, &expiresAt, &metaJSON, &createdAt, &updatedAt, &deletedAt,
 		); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		if threadID.Valid {
@@ -984,19 +1005,21 @@ func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any,
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
+	rows.Close()
 	if len(items) == 0 {
 		return items, nil
 	}
 
-	if err := d.hydrateItems(ctx, items, hydrateRefs); err != nil {
+	if err := d.hydrateItemsQ(ctx, q, items, hydrateRefs); err != nil {
 		return nil, err
 	}
 	return items, nil
 }
 
-func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs bool) error {
+func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item, hydrateRefs bool) error {
 	ids := make([]any, len(items))
 	idxByID := make(map[string]int, len(items))
 	placeholders := make([]string, len(items))
@@ -1007,7 +1030,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	}
 	inClause := "(" + strings.Join(placeholders, ",") + ")"
 
-	arows, err := d.sql.QueryContext(ctx, `
+	arows, err := q.QueryContext(ctx, `
 		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 		       bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
@@ -1075,7 +1098,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	}
 	arows.Close()
 
-	lrows, err := d.sql.QueryContext(ctx, `
+	lrows, err := q.QueryContext(ctx, `
 		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
@@ -1106,7 +1129,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	lrows.Close()
 
 	// 3. Tags
-	trows, err := d.sql.QueryContext(ctx, `
+	trows, err := q.QueryContext(ctx, `
 		SELECT it.item_id, t.id, t.name, it.source
 		FROM item_tags it
 		JOIN tags t ON t.id = it.tag_id
@@ -1130,7 +1153,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	trows.Close()
 
 	// 4. Reply thread metadata
-	rrows, err := d.sql.QueryContext(ctx, `
+	rrows, err := q.QueryContext(ctx, `
 		SELECT t.parent_item_id, t.id,
 		       (SELECT COUNT(*) FROM items ri WHERE ri.thread_id = t.id AND ri.deleted_at IS NULL) AS cnt
 		FROM threads t
@@ -1155,7 +1178,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 
 	// 5. Cross-channel Item References (1-level deep hydration)
 	if hydrateRefs {
-		refRows, err := d.sql.QueryContext(ctx, `
+		refRows, err := q.QueryContext(ctx, `
 			SELECT source_item_id, target_item_id, relation, position
 			FROM item_refs
 			WHERE source_item_id IN `+inClause+`
@@ -1184,7 +1207,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 				targetIDs = append(targetIDs, tid)
 				tPlace = append(tPlace, "?")
 			}
-			targets, err := d.queryAndHydrateItems(ctx, `
+			targets, err := d.queryAndHydrateItemsQ(ctx, q, `
 				SELECT `+itemSelectColumns+`
 				FROM items i
 				JOIN channels c ON c.id = i.channel_id
@@ -1315,6 +1338,11 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		return nil, nil, err
 	}
 
+	updated, err := d.getItemQ(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var tidPtr *string
 	if curThreadID.Valid {
 		v := curThreadID.String
@@ -1328,6 +1356,7 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		ItemID:    id,
 		ActorID:   actorID,
 		Timestamp: now,
+		Payload:   updated,
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
@@ -1335,12 +1364,6 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-
-	updated, err := d.GetItem(ctx, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	ev.Payload = updated
 	return updated, ev, nil
 }
 
@@ -1559,11 +1582,13 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 	var w, h, sr, bd, ac, sf, dur sql.NullInt64
 	var wfJSON, createdAt string
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
-		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
-		       bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-		       waveform_json, extracted_text, created_at
-		FROM attachments WHERE id = ?
+		SELECT a.id, a.item_id, a.kind, a.storage_mode, a.storage_backend, a.blob_hash, a.linked_path,
+		       a.filename, a.mime_type, a.size_bytes, a.width, a.height, a.duration_ms, a.sample_rate,
+		       a.bit_depth, a.audio_channels, a.thumb_path, a.sprite_path, a.sprite_frames,
+		       a.waveform_json, a.extracted_text, a.created_at
+		FROM attachments a
+		JOIN items i ON i.id = a.item_id
+		WHERE a.id = ? AND i.deleted_at IS NULL
 	`, id).Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 		&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
 		&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &createdAt)
@@ -1907,9 +1932,9 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 	}
 	defer tx.Rollback()
 
-	var chID string
+	var chID, metaJSON string
 	var threadID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, itemID).Scan(&chID, &threadID)
+	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, metadata_json FROM items WHERE id = ? AND deleted_at IS NULL`, itemID).Scan(&chID, &threadID, &metaJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -1921,6 +1946,7 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 	if source == "" {
 		source = "manual"
 	}
+	var addedNames, removedNames []string
 	for _, raw := range addTags {
 		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
 		if name == "" {
@@ -1929,6 +1955,7 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 		if err := d.attachTagTx(ctx, tx, itemID, name, source, now); err != nil {
 			return nil, nil, err
 		}
+		addedNames = append(addedNames, name)
 	}
 	for _, raw := range removeTags {
 		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
@@ -1938,6 +1965,50 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 		_, _ = tx.ExecContext(ctx, `
 			DELETE FROM item_tags WHERE item_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
 		`, itemID, name)
+		removedNames = append(removedNames, name)
+	}
+
+	// Persist dismissed tags in item metadata so later enrichments (unfurl/OCR) never re-add removed auto-tags.
+	if source != "auto" && (len(removedNames) > 0 || len(addedNames) > 0) {
+		meta := make(map[string]any)
+		if strings.TrimSpace(metaJSON) != "" {
+			_ = json.Unmarshal([]byte(metaJSON), &meta)
+		}
+		dismissed := make(map[string]bool)
+		if rawList, ok := meta["dismissed_auto_tags"].([]any); ok {
+			for _, el := range rawList {
+				if s, ok := el.(string); ok && s != "" {
+					dismissed[strings.ToLower(s)] = true
+				}
+			}
+		}
+		changed := false
+		for _, n := range removedNames {
+			if !dismissed[n] {
+				dismissed[n] = true
+				changed = true
+			}
+		}
+		for _, n := range addedNames {
+			if dismissed[n] {
+				delete(dismissed, n)
+				changed = true
+			}
+		}
+		if changed {
+			if len(dismissed) == 0 {
+				delete(meta, "dismissed_auto_tags")
+			} else {
+				list := make([]string, 0, len(dismissed))
+				for k := range dismissed {
+					list = append(list, k)
+				}
+				meta["dismissed_auto_tags"] = list
+			}
+			if b, err := json.Marshal(meta); err == nil {
+				_, _ = tx.ExecContext(ctx, `UPDATE items SET metadata_json = ? WHERE id = ?`, string(b), itemID)
+			}
+		}
 	}
 
 	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
@@ -1949,6 +2020,11 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 		return nil, nil, err
 	}
 	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	updated, err := d.getItemQ(ctx, tx, itemID)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	var tidPtr *string
 	if threadID.Valid {
@@ -1963,6 +2039,7 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 		ItemID:    itemID,
 		ActorID:   actorID,
 		Timestamp: now,
+		Payload:   updated,
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
@@ -1970,12 +2047,6 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-
-	updated, err := d.GetItem(ctx, itemID)
-	if err != nil {
-		return nil, nil, err
-	}
-	ev.Payload = updated
 	return updated, ev, nil
 }
 

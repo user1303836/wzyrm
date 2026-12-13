@@ -156,8 +156,21 @@ func (m *Manager) dispatchEvent(ctx context.Context, ev model.Event) {
 	}
 
 	var chSlug string
-	if it, ok := ev.Payload.(*model.Item); ok && it != nil {
-		chSlug = it.ChannelSlug
+	switch p := ev.Payload.(type) {
+	case *model.Item:
+		if p != nil {
+			chSlug = p.ChannelSlug
+		}
+	case *model.Channel:
+		if p != nil {
+			chSlug = p.Slug
+		}
+	case map[string]string:
+		chSlug = p["channel_slug"]
+	case map[string]any:
+		if s, ok := p["channel_slug"].(string); ok {
+			chSlug = s
+		}
 	}
 
 	for _, mf := range manifests {
@@ -165,7 +178,7 @@ func (m *Manager) dispatchEvent(ctx context.Context, ev model.Event) {
 			if trig.Event != "*" && trig.Event != ev.Type {
 				continue
 			}
-			if trig.ChannelSlug != "" && chSlug != "" && trig.ChannelSlug != chSlug {
+			if trig.ChannelSlug != "" && trig.ChannelSlug != chSlug {
 				continue
 			}
 			go m.runTrigger(ctx, mf.Name, trig, payloadBytes)

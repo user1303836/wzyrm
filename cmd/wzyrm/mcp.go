@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,9 +20,13 @@ import (
 // wrapping wzyrm's REST API so external agents (Claude Code, Antigravity, Cursor, Hermes)
 // can navigate channels, search media/links/notes, tag items, and assemble cross-channel collections.
 func runMCPServer(ctx context.Context, client *Client) error {
-	scanner := bufio.NewScanner(os.Stdin)
+	return runMCPServerRW(ctx, client, os.Stdin, os.Stdout)
+}
+
+func runMCPServerRW(ctx context.Context, client *Client, in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -29,22 +35,34 @@ func runMCPServer(ctx context.Context, client *Client) error {
 		}
 		var req struct {
 			JSONRPC string          `json:"jsonrpc"`
-			ID      any             `json:"id"`
+			ID      json.RawMessage `json:"id"`
 			Method  string          `json:"method"`
 			Params  json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      nil,
+				"error": map[string]any{
+					"code":    -32700,
+					"message": "parse error",
+				},
+			})
 			continue
 		}
-		// Notifications have no ID and expect no response
-		if req.ID == nil && strings.HasPrefix(req.Method, "notifications/") {
+		trimmedID := bytes.TrimSpace(req.ID)
+		// JSON-RPC 2.0 notifications omit `id` (or use `notifications/*` with null id) and expect no response.
+		if len(trimmedID) == 0 || (bytes.Equal(trimmedID, []byte("null")) && strings.HasPrefix(req.Method, "notifications/")) {
 			continue
 		}
+
+		var idVal any
+		_ = json.Unmarshal(trimmedID, &idVal)
 
 		res, rpcErr := handleMCPMethod(ctx, client, req.Method, req.Params)
 		resp := map[string]any{
 			"jsonrpc": "2.0",
-			"id":      req.ID,
+			"id":      idVal,
 		}
 		if rpcErr != nil {
 			resp["error"] = rpcErr
@@ -69,6 +87,9 @@ func handleMCPMethod(ctx context.Context, client *Client, method string, params 
 				"version": api.Version,
 			},
 		}, nil
+
+	case "ping":
+		return map[string]any{}, nil
 
 	case "tools/list":
 		return map[string]any{"tools": mcpToolDefinitions()}, nil
@@ -232,8 +253,12 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 		return items, client.doJSON(ctx, http.MethodGet, path, nil, &items)
 
 	case "get_item":
+		id := strings.TrimSpace(strArg("id"))
+		if id == "" {
+			return nil, fmt.Errorf("id is required")
+		}
 		var item model.Item
-		return item, client.doJSON(ctx, http.MethodGet, "/api/v1/items/"+url.PathEscape(strArg("id")), nil, &item)
+		return item, client.doJSON(ctx, http.MethodGet, "/api/v1/items/"+url.PathEscape(id), nil, &item)
 
 	case "post_item":
 		ch := strings.TrimPrefix(strArg("channel"), "#")
@@ -258,8 +283,12 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 		return item, client.doJSON(ctx, http.MethodPost, "/api/v1/channels/"+url.PathEscape(ch)+"/items", payload, &item)
 
 	case "tag_item":
+		id := strings.TrimSpace(strArg("item_id"))
+		if id == "" {
+			return nil, fmt.Errorf("item_id is required")
+		}
 		var item model.Item
-		return item, client.doJSON(ctx, http.MethodPost, "/api/v1/items/"+url.PathEscape(strArg("item_id"))+"/tags", map[string]any{
+		return item, client.doJSON(ctx, http.MethodPost, "/api/v1/items/"+url.PathEscape(id)+"/tags", map[string]any{
 			"add":    strSliceArg("add"),
 			"remove": strSliceArg("remove"),
 			"source": "plugin",

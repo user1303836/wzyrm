@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -103,6 +105,10 @@ func (m *Manager) OpenAttachment(ctx context.Context, storageMode, blobHash, lin
 			f.Close()
 			return nil, 0, err
 		}
+		if st.IsDir() {
+			f.Close()
+			return nil, 0, ErrSourceOffline
+		}
 		return f, st.Size(), nil
 	}
 	return m.Store.Open(ctx, blobHash)
@@ -113,8 +119,8 @@ func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
 	if linkedPath == "" {
 		return false
 	}
-	_, err := os.Stat(linkedPath)
-	return err == nil
+	st, err := os.Stat(linkedPath)
+	return err == nil && !st.IsDir()
 }
 
 // EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
@@ -133,23 +139,35 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 		return
 	}
 
-	chDir := filepath.Join(m.ViewsDir, sanitizeName(channelSlug))
+	chDir := filepath.Join(m.ViewsDir, sanitizeChannelDir(channelSlug))
 	if err := os.MkdirAll(chDir, 0o755); err != nil {
 		return
 	}
 
-	safeFile := sanitizeName(filename)
+	rawBase := filepath.Base(strings.TrimSpace(filename))
+	rawExt := filepath.Ext(rawBase)
+	rawStem := strings.TrimSuffix(rawBase, rawExt)
+	if rawStem == "" && strings.HasPrefix(rawBase, ".") {
+		rawStem = rawBase
+		rawExt = ""
+	}
+	ext := sanitizeExt(rawExt)
+	base := sanitizeName(rawStem)
+	if len(base) > 64 {
+		base = base[:64]
+	}
+
 	shortHash := blobHash
 	if len(shortHash) > 8 {
 		shortHash = shortHash[:8]
 	}
 	if shortHash == "" {
-		shortHash = "link"
-	}
-	ext := filepath.Ext(safeFile)
-	base := strings.TrimSuffix(safeFile, ext)
-	if len(base) > 64 {
-		base = base[:64]
+		if linkedPath != "" {
+			sum := sha256.Sum256([]byte(linkedPath))
+			shortHash = hex.EncodeToString(sum[:4])
+		} else {
+			shortHash = "link"
+		}
 	}
 	linkName := fmt.Sprintf("%s_%s_%s%s", createdAt.UTC().Format("2006-01-02"), base, shortHash, ext)
 	linkPath := filepath.Join(chDir, linkName)
@@ -163,6 +181,26 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 }
 
 var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+func sanitizeChannelDir(slug string) string {
+	trimmed := strings.TrimSpace(slug)
+	if trimmed == "_" {
+		return "_"
+	}
+	return sanitizeName(trimmed)
+}
+
+func sanitizeExt(ext string) string {
+	if ext == "" || ext == "." {
+		return ""
+	}
+	clean := unsafeNameRe.ReplaceAllString(strings.TrimPrefix(ext, "."), "")
+	clean = strings.Trim(clean, "._-")
+	if clean == "" || len(clean) > 16 {
+		return ""
+	}
+	return "." + strings.ToLower(clean)
+}
 
 func sanitizeName(name string) string {
 	name = filepath.Base(strings.TrimSpace(name))

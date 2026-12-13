@@ -264,6 +264,7 @@ func (s *Server) handleGetThemeCSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
@@ -299,11 +300,21 @@ func (s *Server) handleSaveTheme(w http.ResponseWriter, r *http.Request) {
 			id = strings.TrimSuffix(filepath.Base(fh.Filename), ".css")
 		}
 	} else {
+		const maxThemeJSONBytes = themes.MaxCSSBytes + 65536
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxThemeJSONBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if len(rawBody) > maxThemeJSONBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, themes.ErrTooLarge.Error())
+			return
+		}
 		var req struct {
 			ID  string `json:"id"`
 			CSS string `json:"css"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, themes.MaxCSSBytes+65536)).Decode(&req); err != nil {
+		if err := json.Unmarshal(rawBody, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -632,16 +643,13 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", att.MimeType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filepath.Base(att.Filename)))
-	} else {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, filepath.Base(att.Filename)))
-	}
+	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
 	http.ServeContent(w, r, att.Filename, att.CreatedAt, rsc)
 }
 
 func writeShareStatusHTML(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(code)

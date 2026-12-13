@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/autotag"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -53,6 +55,7 @@ type Server struct {
 	media      *media.Processor
 	unfurl     *unfurl.Worker
 	xdl        *xdl.Worker
+	autotag    *autotag.Worker
 	plugins    *plugins.Manager
 	themes     *themes.Store
 	tools      *tools.Manager
@@ -62,8 +65,40 @@ type Server struct {
 	tsMu       sync.Mutex
 	tsProbe    TailscaleStatusProbe
 	tsCacheTTL time.Duration
-	tsCachedAt time.Time
-	tsCached   model.TailscaleStatus
+	tsCachedAt  time.Time
+	tsCached    model.TailscaleStatus
+	uploadMu    sync.Mutex
+	uploadLocks map[string]*uploadLockEntry
+}
+
+type uploadLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (s *Server) lockUpload(id string) func() {
+	s.uploadMu.Lock()
+	if s.uploadLocks == nil {
+		s.uploadLocks = make(map[string]*uploadLockEntry)
+	}
+	e, ok := s.uploadLocks[id]
+	if !ok {
+		e = &uploadLockEntry{}
+		s.uploadLocks[id] = e
+	}
+	e.refs++
+	s.uploadMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.uploadMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(s.uploadLocks, id)
+		}
+		s.uploadMu.Unlock()
+	}
 }
 
 func NewServer(
@@ -119,6 +154,17 @@ func (s *Server) SetToolsManager(m *tools.Manager) {
 	if m != nil {
 		s.tools = m
 	}
+}
+
+func (s *Server) SetAutoTagger(w *autotag.Worker) {
+	s.autotag = w
+}
+
+func (s *Server) autoTagSettings(ctx context.Context) autotag.Settings {
+	if s.autotag != nil {
+		return s.autotag.Settings(ctx)
+	}
+	return autotag.EffectiveSettings(ctx, s.db, nil)
 }
 
 func (s *Server) ytdlpStatus(ctx context.Context) tools.ToolStatus {
@@ -263,26 +309,39 @@ func (s *Server) registerRoutes() {
 	// Android PWA Web Share Target
 	s.mux.HandleFunc("POST /share-target", s.handleShareTarget)
 
+	// Return JSON 404 for unknown /api/* paths instead of falling through to SPA index.html
+	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+
 	// Embedded Web/PWA UI
 	s.mux.Handle("/", webui.Handler())
 }
 
 func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Allow Tauri desktop webview (tauri://localhost / http://tauri.localhost) and local dev servers
-		if origin := r.Header.Get("Origin"); origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+		cleanPath := path.Clean(r.URL.Path)
+		isAPI := strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/share-target"
+
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
+			if s.isTrustedOrigin(origin, r) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			} else if isAPI && (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+				writeError(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
-		cleanPath := path.Clean(r.URL.Path)
-		if !strings.HasPrefix(cleanPath, "/api/") && cleanPath != "/share-target" {
+		if !isAPI {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -299,6 +358,130 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), authCtxKey, auth)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Server) isTrustedOrigin(origin string, r *http.Request) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+
+	scheme := strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+
+	switch scheme {
+	case "tauri":
+		return hostname == "localhost"
+	case "chrome-extension", "moz-extension", "safari-web-extension":
+		return hostname != ""
+	case "http", "https":
+		if hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" || hostname == "tauri.localhost" {
+			return true
+		}
+		if sameOriginHost(u, r.Host) {
+			return true
+		}
+		if isLoopbackAddr(r.RemoteAddr) && s.cfg.Tailscale.TrustServeHeaders {
+			if fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwdHost != "" && sameOriginHost(u, fwdHost) {
+				return true
+			}
+		}
+		return s.isTrustedTailscaleHost(hostname)
+	default:
+		return false
+	}
+}
+
+func sameOriginHost(u *url.URL, reqHost string) bool {
+	reqHost = strings.TrimSpace(reqHost)
+	if reqHost == "" {
+		return false
+	}
+	return normalizeHostPort(u.Scheme, u.Host) == normalizeHostPort(u.Scheme, reqHost)
+}
+
+func normalizeHostPort(scheme, hostport string) string {
+	hostport = strings.ToLower(strings.TrimSpace(hostport))
+	h, p, err := net.SplitHostPort(hostport)
+	if err != nil {
+		h = strings.Trim(hostport, "[]")
+		switch strings.ToLower(scheme) {
+		case "https":
+			p = "443"
+		case "http":
+			p = "80"
+		}
+	}
+	return net.JoinHostPort(h, p)
+}
+
+func (s *Server) isTrustedTailscaleHost(hostname string) bool {
+	if hostname == "" {
+		return false
+	}
+	s.tsMu.Lock()
+	dnsName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.tsCached.DNSName), "."))
+	serveURL := strings.TrimSpace(s.tsCached.ServeURL)
+	s.tsMu.Unlock()
+
+	if dnsName != "" && hostname == dnsName {
+		return true
+	}
+	if serveURL != "" {
+		if su, err := url.Parse(serveURL); err == nil && strings.EqualFold(su.Hostname(), hostname) {
+			return true
+		}
+	}
+	if cfgHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.cfg.Tailscale.Hostname), ".")); cfgHost != "" {
+		if hostname == cfgHost || (strings.HasSuffix(hostname, ".ts.net") && strings.HasPrefix(hostname, cfgHost+".")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) wsOriginPatterns(r *http.Request) []string {
+	patterns := []string{
+		"tauri://localhost",
+		"http://tauri.localhost",
+		"https://tauri.localhost",
+		"http://localhost",
+		"http://localhost:*",
+		"https://localhost",
+		"https://localhost:*",
+		"http://127.0.0.1",
+		"http://127.0.0.1:*",
+		"https://127.0.0.1",
+		"https://127.0.0.1:*",
+		"http://[::1]",
+		"http://[::1]:*",
+		"https://[::1]",
+		"https://[::1]:*",
+		"chrome-extension://*",
+		"moz-extension://*",
+		"safari-web-extension://*",
+	}
+	s.tsMu.Lock()
+	dnsName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.tsCached.DNSName), "."))
+	serveURL := strings.TrimSpace(s.tsCached.ServeURL)
+	s.tsMu.Unlock()
+	if dnsName != "" {
+		patterns = append(patterns, "https://"+dnsName, "https://"+dnsName+":*", "http://"+dnsName, "http://"+dnsName+":*")
+	}
+	if serveURL != "" {
+		if su, err := url.Parse(serveURL); err == nil && su.Host != "" {
+			patterns = append(patterns, su.Scheme+"://"+su.Host)
+		}
+	}
+	if isLoopbackAddr(r.RemoteAddr) && s.cfg.Tailscale.TrustServeHeaders {
+		if fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
+			patterns = append(patterns, "https://"+fwdHost, "http://"+fwdHost)
+		}
+	}
+	return patterns
 }
 
 func (s *Server) authenticate(r *http.Request) (AuthInfo, bool) {
@@ -378,6 +561,20 @@ func requireAnyScope(w http.ResponseWriter, r *http.Request, scopes ...string) (
 	return a, false
 }
 
+func requireAnyItemWriteScope(w http.ResponseWriter, r *http.Request) (AuthInfo, bool) {
+	a := authFromCtx(r.Context())
+	if db.TokenHasScope(a.Scopes, "items:write") {
+		return a, true
+	}
+	for _, sc := range a.Scopes {
+		if strings.HasPrefix(sc, "items:write:") && len(sc) > len("items:write:") {
+			return a, true
+		}
+	}
+	writeError(w, http.StatusForbidden, "missing required scope: items:write")
+	return a, false
+}
+
 func isLoopbackAddr(remoteAddr string) bool {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
@@ -417,6 +614,10 @@ func mapDBError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, db.ErrConflict):
 		writeError(w, http.StatusConflict, "already exists")
+	case errors.Is(err, db.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case strings.Contains(err.Error(), "FOREIGN KEY constraint failed"):
+		writeError(w, http.StatusBadRequest, "referenced resource does not exist")
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}

@@ -25,8 +25,9 @@ import (
 var schemaSQL string
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound     = errors.New("not found")
+	ErrConflict     = errors.New("conflict")
+	ErrInvalidInput = errors.New("invalid input")
 )
 
 type DB struct {
@@ -474,6 +475,16 @@ func parseNullTime(ns sql.NullString) *time.Time {
 	return &t
 }
 
+var channelSlugRegex = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
+
+func ValidateChannelSlug(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+	if !channelSlugRegex.MatchString(s) {
+		return "", fmt.Errorf("%w: invalid channel slug %q", ErrInvalidInput, raw)
+	}
+	return s, nil
+}
+
 func slugify(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	if s == "_" {
@@ -493,6 +504,9 @@ func slugify(name string) string {
 		}
 	}
 	res := strings.Trim(b.String(), "-")
+	if len(res) > 64 {
+		res = strings.TrimRight(res[:64], "-")
+	}
 	if res == "" {
 		return "channel"
 	}

@@ -48,6 +48,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 	}
 	ms := s.mediaSettings(ctx)
 	yt := s.ytdlpStatus(ctx)
+	at := s.autoTagSettings(ctx)
 
 	return model.SystemStatus{
 		Tailscale: ts,
@@ -60,24 +61,28 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			CoWEnabled:  s.store.EnableCoWClone,
 		},
 		Hub: model.HubStatus{
-			Version:            Version,
-			Listen:             s.cfg.Server.Listen,
-			DataDir:            s.cfg.DataDir,
-			UptimeSec:          uptime,
-			FFmpegEnabled:      s.media.HasFFmpeg(),
-			YtdlpEnabled:       yt.Installed,
-			YtdlpManaged:       yt.Managed,
-			YtdlpVersion:       yt.Version,
-			YtdlpInstalling:    yt.Installing,
-			YtdlpPath:          yt.Path,
-			AutoDownloadMedia:  ms.AutoDownloadMedia,
-			AutoDownloadXMedia: ms.AutoDownloadXMedia,
-			MediaPlatforms:     ms.Platforms,
-			SupportedPlatforms: ms.Supported,
-			MaxDownloadMB:      ms.MaxDownloadMB,
-			ItemCount:          itemCount,
-			ChannelCount:       channelCount,
-			PinnedCount:        pinnedCount,
+			Version:               Version,
+			Listen:                s.cfg.Server.Listen,
+			DataDir:               s.cfg.DataDir,
+			UptimeSec:             uptime,
+			FFmpegEnabled:         s.media.HasFFmpeg(),
+			YtdlpEnabled:          yt.Installed,
+			YtdlpManaged:          yt.Managed,
+			YtdlpVersion:          yt.Version,
+			YtdlpInstalling:       yt.Installing,
+			YtdlpPath:             yt.Path,
+			AutoDownloadMedia:     ms.AutoDownloadMedia,
+			AutoDownloadXMedia:    ms.AutoDownloadXMedia,
+			MediaPlatforms:        ms.Platforms,
+			SupportedPlatforms:    ms.Supported,
+			MaxDownloadMB:         ms.MaxDownloadMB,
+			AutoTagEnabled:        at.Enabled,
+			AutoTagMax:            at.MaxTags,
+			AutoTagVocabularyOnly: at.VocabularyOnly,
+			AutoTagProvider:       at.Provider,
+			ItemCount:             itemCount,
+			ChannelCount:          channelCount,
+			PinnedCount:           pinnedCount,
 		},
 	}
 }
@@ -650,6 +655,12 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
+		if len(req.LocalPaths) > 0 || len(req.LinkedPaths) > 0 {
+			if _, ok := requireScope(w, r, "storage:local"); !ok {
+				return
+			}
+		}
+
 		// Local hub file ingest (CoW clone when on same volume)
 		for _, lp := range req.LocalPaths {
 			absPath, err := filepath.Abs(lp)
@@ -756,10 +767,24 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targetChannelID := req.ChannelID
-	if targetChannelID == nil && req.ChannelSlug != nil && *req.ChannelSlug != "" {
-		if ch, err := s.db.GetChannel(r.Context(), *req.ChannelSlug); err == nil {
-			targetChannelID = &ch.ID
+	if targetChannelID == nil && req.ChannelSlug != nil && strings.TrimSpace(*req.ChannelSlug) != "" {
+		ch, err := s.db.GetChannel(r.Context(), *req.ChannelSlug)
+		if err != nil {
+			mapDBError(w, err)
+			return
 		}
+		targetChannelID = &ch.ID
+	}
+	if targetChannelID != nil && *targetChannelID != existing.ChannelID {
+		targetCh, err := s.db.GetChannel(r.Context(), *targetChannelID)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		if _, ok := requireScope(w, r, "items:write:"+targetCh.Slug); !ok {
+			return
+		}
+		targetChannelID = &targetCh.ID
 	}
 
 	updated, ev, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
@@ -1028,7 +1053,6 @@ func (s *Server) handleInvokePluginAction(w http.ResponseWriter, r *http.Request
 // --- Android PWA Web Share Target ---
 
 func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
-	auth := authFromCtx(r.Context())
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid share payload")
 		return
@@ -1046,6 +1070,11 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ch = &chs[0]
+	}
+
+	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	if !ok {
+		return
 	}
 
 	var parts []string

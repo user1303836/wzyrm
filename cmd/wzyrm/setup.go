@@ -36,11 +36,13 @@ type doctorReport struct {
 }
 
 func cmdDoctor(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.toml")
 	dataDir := fs.String("data-dir", "", "Override data directory")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args)
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
 
 	report := runDoctor(ctx, c, *cfgPath, *dataDir)
 
@@ -101,9 +103,9 @@ func runDoctor(ctx context.Context, c *Client, cfgPath, dataDirOverride string) 
 	add(checkStorage(cfg))
 
 	// 3. Hub reachability
-	hubURL := c.BaseURL
-	if hubURL == "" {
-		hubURL = tailscale.NormalizeServeTarget(cfg.Server.Listen)
+	hubURL := tailscale.NormalizeServeTarget(cfg.Server.Listen)
+	if c != nil && c.ExplicitURL && c.BaseURL != "" {
+		hubURL = c.BaseURL
 	}
 	add(checkHubReachable(ctx, c, hubURL))
 
@@ -425,7 +427,7 @@ type setupResult struct {
 }
 
 func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error {
-	fs := flag.NewFlagSet("setup", flag.ExitOnError)
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	cfgFlag := fs.String("config", "", "Path to config.toml (default: ~/.wzyrm/config.toml)")
 	dataDirFlag := fs.String("data-dir", "", "Data directory (default: ~/.wzyrm)")
 	listenFlag := fs.String("listen", "", "Hub listen address (default: 127.0.0.1:7433)")
@@ -433,7 +435,9 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 	installYtdlp := fs.Bool("install-ytdlp", false, "Download and SHA-256 verify managed yt-dlp into <data_dir>/bin/")
 	nonInteractive := fs.Bool("yes", false, "Skip interactive prompts")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
-	_ = fs.Parse(args)
+	if err := parseFlagsInterleaved(fs, args); err != nil {
+		return err
+	}
 
 	// Determine data dir and config path cleanly.
 	rawDataDir := "~/.wzyrm"

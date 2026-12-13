@@ -9,15 +9,46 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
+
+func isActiveContentType(mimeType, filename string) bool {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch mt {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"application/javascript", "text/javascript", "application/ecmascript",
+		"text/xml", "application/xml":
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".html", ".htm", ".xhtml", ".svg", ".svgz", ".js", ".mjs", ".xml":
+		return true
+	}
+	return false
+}
+
+func setAttachmentSecurityHeaders(w http.ResponseWriter, mimeType, filename string, forceDownload bool) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	disp := "inline"
+	if forceDownload || isActiveContentType(mimeType, filename) {
+		disp = "attachment"
+	}
+	if filename != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename=%q`, disp, filepath.Base(filename)))
+	} else if disp == "attachment" {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+}
 
 // --- Resumable Chunked Uploads (handles multi-GB files with constant low RAM) ---
 
 func (s *Server) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "items:write"); !ok {
+	if _, ok := requireAnyItemWriteScope(w, r); !ok {
 		return
 	}
 	var req struct {
@@ -48,7 +79,7 @@ func (s *Server) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetUpload(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "items:write"); !ok {
+	if _, ok := requireAnyItemWriteScope(w, r); !ok {
 		return
 	}
 	sess, err := s.db.GetUploadSession(r.Context(), r.PathValue("id"))
@@ -60,10 +91,14 @@ func (s *Server) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "items:write"); !ok {
+	if _, ok := requireAnyItemWriteScope(w, r); !ok {
 		return
 	}
-	sess, err := s.db.GetUploadSession(r.Context(), r.PathValue("id"))
+	uploadID := r.PathValue("id")
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
+
+	sess, err := s.db.GetUploadSession(r.Context(), uploadID)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -97,16 +132,19 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	n, copyErr := io.Copy(f, r.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
+		_ = os.Truncate(sess.TempPath, sess.ReceivedBytes)
 		writeError(w, http.StatusInternalServerError, "chunk write error: "+copyErr.Error())
 		return
 	}
 	if closeErr != nil {
+		_ = os.Truncate(sess.TempPath, sess.ReceivedBytes)
 		writeError(w, http.StatusInternalServerError, closeErr.Error())
 		return
 	}
 
 	newReceived := sess.ReceivedBytes + n
 	if err := s.db.UpdateUploadProgress(r.Context(), sess.ID, newReceived); err != nil {
+		_ = os.Truncate(sess.TempPath, sess.ReceivedBytes)
 		mapDBError(w, err)
 		return
 	}
@@ -115,10 +153,14 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "items:write"); !ok {
+	if _, ok := requireAnyItemWriteScope(w, r); !ok {
 		return
 	}
-	sess, err := s.db.GetUploadSession(r.Context(), r.PathValue("id"))
+	uploadID := r.PathValue("id")
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
+
+	sess, err := s.db.GetUploadSession(r.Context(), uploadID)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -182,11 +224,7 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 		w.Header().Set("ETag", `"`+att.BlobHash+`"`)
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
-	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filepath.Base(att.Filename)))
-	} else {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, filepath.Base(att.Filename)))
-	}
+	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
 
 	// http.ServeContent handles HTTP Range (206 Partial Content), If-Range, Content-Length, and HEAD automatically!
 	http.ServeContent(w, r, att.Filename, att.CreatedAt, rsc)
@@ -208,6 +246,7 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, att.ID+".jpg", att.CreatedAt, f)
 }
@@ -228,6 +267,7 @@ func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Requ
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, att.ID+"_sprite.jpg", att.CreatedAt, f)
 }
@@ -250,6 +290,10 @@ func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Reque
 	endMs, err2 := strconv.ParseInt(r.URL.Query().Get("end_ms"), 10, 64)
 	if err1 != nil || err2 != nil || startMs < 0 || endMs <= startMs {
 		writeError(w, http.StatusBadRequest, "valid start_ms and end_ms query parameters required (end_ms > start_ms >= 0)")
+		return
+	}
+	if att.DurationMs != nil && *att.DurationMs > 0 && startMs >= *att.DurationMs {
+		writeError(w, http.StatusBadRequest, "start_ms exceeds attachment duration")
 		return
 	}
 	if !s.media.HasFFmpeg() {
@@ -286,7 +330,14 @@ func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Reque
 
 	outPath, outName, outMime, err := s.media.SliceAudio(r.Context(), inputPath, att.Filename, startMs, endMs, s.store.TempDir)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, media.ErrInvalidSliceRange):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, media.ErrUnprocessableMedia):
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	defer os.Remove(outPath)
@@ -299,6 +350,7 @@ func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Reque
 	defer f.Close()
 
 	w.Header().Set("Content-Type", outMime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, outName))
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, outName, att.CreatedAt, f)
@@ -341,7 +393,9 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 	var buf [512]byte
 	n, _ := rsc.Read(buf[:])
 	_, _ = rsc.Seek(0, io.SeekStart)
-	w.Header().Set("Content-Type", http.DetectContentType(buf[:n]))
+	sniffed := http.DetectContentType(buf[:n])
+	w.Header().Set("Content-Type", sniffed)
+	setAttachmentSecurityHeaders(w, sniffed, "", false)
 	w.Header().Set("ETag", `"`+hash+`"`)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, hash, time.Unix(0, 0), rsc)

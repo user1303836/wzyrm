@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/api"
+	"github.com/user1303836/wzyrm/internal/autotag"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -94,6 +95,9 @@ func main() {
 	folderWatcher := watch.NewWatcher(cfg.Watch, database, storeMgr, bus, mediaProc)
 	folderWatcher.Start(ctx)
 
+	autoTagger := autotag.NewWorker(database, bus, autotag.NewPipeline(autotag.NewLocalTagger()))
+	autoTagger.Start(ctx)
+
 	pluginMgr := plugins.NewManager(cfg.PluginsDir(), bus)
 	if err := pluginMgr.Load(); err != nil {
 		log.Printf("plugins: load warning: %v", err)
@@ -134,6 +138,7 @@ func main() {
 	}
 	apiSrv.SetToolsManager(toolsMgr)
 	apiSrv.SetXDownloader(xdlWorker)
+	apiSrv.SetAutoTagger(autoTagger)
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,

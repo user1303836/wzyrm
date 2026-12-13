@@ -133,7 +133,12 @@ func (m *Manager) Resolve() (path string, managed bool) {
 		if isExecutableFile(m.configuredPath) {
 			return m.configuredPath, false
 		}
-		return m.configuredPath, false
+		if !strings.ContainsAny(m.configuredPath, "/\\") {
+			if p, err := exec.LookPath(m.configuredPath); err == nil && p != "" {
+				return p, false
+			}
+		}
+		return "", false
 	}
 	mp := m.ManagedPath()
 	if isExecutableFile(mp) {
