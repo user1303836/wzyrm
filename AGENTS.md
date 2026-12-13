@@ -133,4 +133,4 @@ cd desktop/src-tauri && cargo check && cargo test
 * [docs/UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md) — Light/dark tokens, typography, icons, status strip, multi-select drag-out, Quick Find, and v0.1 audit checklist
 * [docs/IMAGE_QUICK_FIND.md](docs/IMAGE_QUICK_FIND.md) — Opt-in local OCR and visual image search architecture
 * [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) — Plain-English user setup walkthrough
-* [CHANGELOG.md](CHANGELOG.md) & [docs/RELEASING.md](docs/RELEASING.md) — Semantic release changelog and GitHub Actions release runbook
+* [CHANGELOG.md](CHANGELOG.md) & [docs/RELEASING.md](docs/RELEASING.md) — Semantic release changelog and GitHub Actions release runbook (only tag/publish a release or trigger multi-platform CI when explicitly requested; regular pushes to `main` run zero automatic GitHub Actions builds)

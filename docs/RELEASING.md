@@ -1,6 +1,6 @@
 # Releasing `wzyrm`
 
-`wzyrm` uses [Semantic Versioning](https://semver.org/) (`vX.Y.Z`) and automated GitHub Actions builds (`.github/workflows/release.yml`). Pushing a version tag builds and publishes all platform binaries, desktop installers, the Android APK, the browser extension bundle, and `SHA256SUMS.txt` automatically.
+`wzyrm` uses [Semantic Versioning](https://semver.org/) (`vX.Y.Z`) and automated GitHub Actions builds (`.github/workflows/release.yml`). Regular pushes to `main` intentionally trigger zero automatic GitHub Actions builds (`.github/workflows/ci.yml` runs only on PRs and manual `workflow_dispatch`); only cut/tag a release or trigger multi-platform builds when explicitly asked to publish. Pushing a version tag builds and publishes all platform binaries, desktop installers, the Android APK, the browser extension bundle, and `SHA256SUMS.txt` automatically.
 
 ---
 
