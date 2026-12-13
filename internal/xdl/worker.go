@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -29,16 +31,14 @@ import (
 )
 
 const (
-	PrefKeyAutoDownloadXMedia = "auto_download_x_media"
-
 	defaultFxAPIBase        = "https://api.fxtwitter.com"
-	defaultMaxDownloadBytes = 256 * 1024 * 1024 // 256 MB per attachment
-	defaultYtdlpTimeout     = 90 * time.Second
+	defaultBskyAPIBase      = "https://public.api.bsky.app"
+	defaultMaxDownloadBytes = 500 * 1024 * 1024
+	defaultYtdlpTimeout     = 120 * time.Second
 	defaultHTTPAPITimeout   = 10 * time.Second
-	defaultMediaDLTimeout   = 45 * time.Second
+	defaultMediaDLTimeout   = 60 * time.Second
 )
 
-// TweetRef represents a parsed X/Twitter status URL found in an item body.
 type TweetRef struct {
 	User         string
 	TweetID      string
@@ -56,7 +56,6 @@ var supportedTweetHosts = map[string]bool{
 	"fixupx.com":    true,
 }
 
-// ExtractTweetURLs finds unique X/Twitter status links in body text (deduplicated by tweet ID).
 func ExtractTweetURLs(body string) []TweetRef {
 	urls := db.ExtractURLs(body)
 	if len(urls) == 0 {
@@ -79,7 +78,6 @@ func ExtractTweetURLs(body string) []TweetRef {
 	return out
 }
 
-// ParseTweetURL parses a single URL if it points to an X/Twitter status.
 func ParseTweetURL(raw string) (TweetRef, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -122,29 +120,15 @@ func ParseTweetURL(raw string) (TweetRef, bool) {
 	}, true
 }
 
-// EffectiveAutoDownload resolves whether X/Twitter auto-media download is enabled by
-// checking user_prefs["auto_download_x_media"] first, then falling back to cfgDefault.
 func EffectiveAutoDownload(ctx context.Context, database *db.DB, cfgDefault bool) bool {
-	if database == nil {
-		return cfgDefault
-	}
-	prefs, err := database.GetUserPrefs(ctx)
-	if err != nil {
-		return cfgDefault
-	}
-	if raw, ok := prefs[PrefKeyAutoDownloadXMedia]; ok {
-		if b, isBool := raw.(bool); isBool {
-			return b
-		}
-	}
-	return cfgDefault
+	cfg := config.Default()
+	cfg.Media.AutoDownloadMedia = cfgDefault
+	cfg.Media.AutoDownloadXMedia = cfgDefault
+	return EffectiveSettings(ctx, database, cfg).AutoDownloadXMedia
 }
 
-// YtdlpRunner runs yt-dlp into outDir for tweetURL. Injectable for offline unit tests.
-type YtdlpRunner func(ctx context.Context, ytdlpPath, tweetURL, outDir string) error
+type YtdlpRunner func(ctx context.Context, ytdlpPath, mediaURL, outDir string) error
 
-// Worker asynchronously downloads video, GIF, and photo media from X/Twitter links
-// and attaches them natively to the originating wzyrm item.
 type Worker struct {
 	cfg              *config.Config
 	db               *db.DB
@@ -154,7 +138,8 @@ type Worker struct {
 	ytdlpPath        string
 	client           *http.Client
 	fxAPIBase        string
-	maxDownloadBytes int64
+	bskyAPIBase      string
+	maxDownloadBytes int64 // non-zero override for tests; otherwise derived from EffectiveSettings.MaxDownloadMB
 	ytdlpTimeout     time.Duration
 	runYtdlp         YtdlpRunner
 	queue            chan string
@@ -169,16 +154,16 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		IdleConnTimeout: 30 * time.Second,
 	}
 	w := &Worker{
-		cfg:              cfg,
-		db:               database,
-		store:            store,
-		bus:              bus,
-		media:            mediaProc,
-		ytdlpPath:        ytdlp,
-		fxAPIBase:        defaultFxAPIBase,
-		maxDownloadBytes: defaultMaxDownloadBytes,
-		ytdlpTimeout:     defaultYtdlpTimeout,
-		queue:            make(chan string, 128),
+		cfg:          cfg,
+		db:           database,
+		store:        store,
+		bus:          bus,
+		media:        mediaProc,
+		ytdlpPath:    ytdlp,
+		fxAPIBase:    defaultFxAPIBase,
+		bskyAPIBase:  defaultBskyAPIBase,
+		ytdlpTimeout: defaultYtdlpTimeout,
+		queue:        make(chan string, 128),
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   defaultMediaDLTimeout,
@@ -190,7 +175,6 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 			},
 		},
 	}
-	w.runYtdlp = w.execYtdlp
 	return w
 }
 
@@ -202,7 +186,14 @@ func (w *Worker) IsEnabled(ctx context.Context) bool {
 	if w == nil || w.cfg == nil {
 		return false
 	}
-	return EffectiveAutoDownload(ctx, w.db, w.cfg.Media.AutoDownloadXMedia)
+	return EffectiveSettings(ctx, w.db, w.cfg).AutoDownloadMedia
+}
+
+func (w *Worker) Settings(ctx context.Context) MediaSettings {
+	if w == nil {
+		return EffectiveSettings(ctx, nil, nil)
+	}
+	return EffectiveSettings(ctx, w.db, w.cfg)
 }
 
 func (w *Worker) Start(ctx context.Context) {
@@ -235,10 +226,22 @@ func (w *Worker) loop(ctx context.Context) {
 	}
 }
 
-// ProcessItem downloads any X/Twitter media referenced in the item's body and attaches
-// them directly to the item. Safe to invoke synchronously in tests.
+func (w *Worker) effectiveMaxBytes(settings MediaSettings) int64 {
+	if w.maxDownloadBytes > 0 {
+		return w.maxDownloadBytes
+	}
+	if settings.MaxDownloadMB > 0 {
+		return settings.MaxDownloadMB * 1024 * 1024
+	}
+	return defaultMaxDownloadBytes
+}
+
 func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
-	if w == nil || !w.IsEnabled(ctx) {
+	if w == nil || w.cfg == nil {
+		return
+	}
+	settings := EffectiveSettings(ctx, w.db, w.cfg)
+	if !settings.AutoDownloadMedia {
 		return
 	}
 
@@ -247,8 +250,8 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		return
 	}
 
-	tweets := ExtractTweetURLs(item.Body)
-	if len(tweets) == 0 {
+	links := ExtractMediaURLs(item.Body)
+	if len(links) == 0 {
 		return
 	}
 
@@ -259,52 +262,104 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		}
 	}
 
-	for _, tw := range tweets {
+	maxBytes := w.effectiveMaxBytes(settings)
+	for _, link := range links {
 		if ctx.Err() != nil {
 			return
 		}
-		w.processTweet(ctx, item, tw, existingHashes)
+		if !settings.Platforms[link.Platform] {
+			continue
+		}
+		w.processMediaLink(ctx, item, link, existingHashes, maxBytes)
 	}
 }
 
-func (w *Worker) processTweet(ctx context.Context, item *model.Item, tw TweetRef, existingHashes map[string]bool) {
+func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
 	ytdlpAttached := 0
-
-	// 1. Try yt-dlp first when installed (best for X videos / GIFs / multi-video posts).
-	if w.ytdlpPath != "" && w.runYtdlp != nil {
-		ytdlpAttached = w.downloadWithYtdlp(ctx, item, tw, existingHashes)
+	if w.ytdlpPath != "" {
+		ytdlpAttached = w.downloadWithYtdlp(ctx, item, link, existingHashes, maxBytes)
 	}
 
-	// 2. Query fxtwitter API for photo-only tweets, mixed photo+video tweets, yt-dlp-absent video fallback,
-	//    and clean link_embed author/text enrichment.
-	fxTweet, err := w.fetchFxTwitter(ctx, tw)
-	if err != nil || fxTweet == nil {
-		return
-	}
-
-	w.enrichLinkEmbed(ctx, item, tw, fxTweet)
-
-	mediaItems := collectFxMedia(fxTweet, ytdlpAttached > 0)
-	if len(mediaItems) == 0 {
-		return
-	}
-
-	screenName := tw.User
-	if fxTweet.Author != nil && strings.TrimSpace(fxTweet.Author.ScreenName) != "" {
-		screenName = strings.TrimSpace(fxTweet.Author.ScreenName)
-	}
-
-	for idx, m := range mediaItems {
-		if ctx.Err() != nil {
+	switch link.Platform {
+	case "x":
+		tw := TweetRef{
+			User:         link.User,
+			TweetID:      link.ItemID,
+			OriginalURL:  link.OriginalURL,
+			CanonicalURL: link.CanonicalURL,
+		}
+		fxTweet, err := w.fetchFxTwitter(ctx, tw)
+		if err != nil || fxTweet == nil {
 			return
 		}
-		if err := w.downloadAndAttachMedia(ctx, item, screenName, tw.TweetID, idx+1, m, existingHashes); err != nil {
-			log.Printf("xdl: media download %s (%s): %v", tw.TweetID, m.URL, err)
+		w.enrichLinkEmbed(ctx, item, tw, fxTweet)
+		mediaItems := collectFxMedia(fxTweet, ytdlpAttached > 0)
+		screenName := tw.User
+		if fxTweet.Author != nil && strings.TrimSpace(fxTweet.Author.ScreenName) != "" {
+			screenName = strings.TrimSpace(fxTweet.Author.ScreenName)
+		}
+		for idx, m := range mediaItems {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := w.downloadAndAttachMedia(ctx, item, "x", screenName, tw.TweetID, idx+1, m, existingHashes, maxBytes); err != nil {
+				log.Printf("xdl: x media download %s: %v", tw.TweetID, err)
+			}
+		}
+
+	case "bluesky":
+		if ytdlpAttached > 0 {
+			return
+		}
+		imgs := w.fetchBlueskyPhotos(ctx, link)
+		for idx, m := range imgs {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := w.downloadAndAttachMedia(ctx, item, "bsky", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
+				log.Printf("xdl: bluesky image download %s: %v", link.ItemID, err)
+			}
+		}
+
+	case "reddit":
+		if ytdlpAttached > 0 {
+			return
+		}
+		imgs := w.fetchRedditPhotos(ctx, link)
+		for idx, m := range imgs {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := w.downloadAndAttachMedia(ctx, item, "reddit", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
+				log.Printf("xdl: reddit image download %s: %v", link.ItemID, err)
+			}
+		}
+
+	case "pinterest":
+		if ytdlpAttached > 0 {
+			return
+		}
+		imgs := w.fetchPinterestPhotos(ctx, link)
+		for idx, m := range imgs {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := w.downloadAndAttachMedia(ctx, item, "pin", "pin", link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
+				log.Printf("xdl: pinterest image download %s: %v", link.ItemID, err)
+			}
+		}
+
+	case "instagram":
+		if ytdlpAttached > 0 {
+			return
+		}
+		if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
+			_ = w.downloadAndAttachMedia(ctx, item, "ig", "ig", link.ItemID, 1, fxMediaItem{Type: "photo", URL: imgURL}, existingHashes, maxBytes)
 		}
 	}
 }
 
-func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw TweetRef, existingHashes map[string]bool) int {
+func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) int {
 	tmpDir, err := os.MkdirTemp(w.store.TempDir, "xdl-*")
 	if err != nil {
 		return 0
@@ -314,8 +369,13 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 	ytCtx, cancel := context.WithTimeout(ctx, w.ytdlpTimeout)
 	defer cancel()
 
-	if err := w.runYtdlp(ytCtx, w.ytdlpPath, tw.CanonicalURL, tmpDir); err != nil {
-		// Photo-only tweets routinely return a "No video could be found" error; fxtwitter handles them next.
+	var runErr error
+	if w.runYtdlp != nil {
+		runErr = w.runYtdlp(ytCtx, w.ytdlpPath, link.CanonicalURL, tmpDir)
+	} else {
+		runErr = w.execYtdlpForPlatform(ytCtx, w.ytdlpPath, link, tmpDir, maxBytes)
+	}
+	if runErr != nil {
 		return 0
 	}
 
@@ -325,12 +385,24 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
+		if !e.IsDir() {
+			names = append(names, e.Name())
 		}
-		names = append(names, e.Name())
 	}
 	sort.Strings(names)
+
+	var captionParts []string
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".vtt") || strings.HasSuffix(lower, ".srt") {
+			if raw, err := os.ReadFile(filepath.Join(tmpDir, name)); err == nil {
+				if parsed := ParseSubtitleText(string(raw)); parsed != "" {
+					captionParts = append(captionParts, parsed)
+				}
+			}
+		}
+	}
+	extractedTranscript := strings.Join(captionParts, "\n")
 
 	attached := 0
 	for _, name := range names {
@@ -339,7 +411,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 		}
 		fp := filepath.Join(tmpDir, name)
 		st, err := os.Stat(fp)
-		if err != nil || st.Size() <= 0 || st.Size() > w.maxDownloadBytes {
+		if err != nil || st.Size() <= 0 || st.Size() > maxBytes {
 			continue
 		}
 
@@ -352,8 +424,15 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 			continue
 		}
 
-		filename := sanitizeFilename(name, fmt.Sprintf("x_%s_%s_%d%s", tw.User, tw.TweetID, attached+1, filepath.Ext(name)))
+		fallbackName := fmt.Sprintf("%s_%s_%d%s", link.Platform, sanitizeUserToken(link.ItemID), attached+1, filepath.Ext(name))
+		filename := sanitizeFilename(name, fallbackName)
 		kind, normMime := storage.ClassifyAttachment(filename, "")
+
+		transcript := ""
+		if attached == 0 && extractedTranscript != "" {
+			transcript = extractedTranscript
+		}
+
 		att, ev, err := w.db.AddAttachmentToItem(ctx, item.ID, db.CreateAttachmentInput{
 			Kind:           kind,
 			StorageMode:    mode,
@@ -362,6 +441,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 			Filename:       filename,
 			MimeType:       normMime,
 			SizeBytes:      size,
+			ExtractedText:  transcript,
 		}, "system:xdl")
 		if err != nil {
 			log.Printf("xdl: attach yt-dlp file %s: %v", filename, err)
@@ -381,14 +461,11 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, tw Twe
 	return attached
 }
 
-func (w *Worker) execYtdlp(ctx context.Context, ytdlpPath, tweetURL, outDir string) error {
-	formatExpr := "best[ext=mp4]/best"
-	if w.media != nil && w.media.HasFFmpeg() {
-		formatExpr = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best"
-	}
-	maxMB := w.maxDownloadBytes / (1024 * 1024)
+func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
+	spec := platformByID[link.Platform]
+	maxMB := maxBytes / (1024 * 1024)
 	if maxMB <= 0 {
-		maxMB = 256
+		maxMB = 1
 	}
 
 	args := []string{
@@ -397,19 +474,23 @@ func (w *Worker) execYtdlp(ctx context.Context, ytdlpPath, tweetURL, outDir stri
 		"--no-progress",
 		"--no-call-home",
 		"--max-filesize", fmt.Sprintf("%dM", maxMB),
-		"-f", formatExpr,
-		"-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"),
 	}
-	if w.media != nil && w.media.HasFFmpeg() {
-		args = append(args, "--merge-output-format", "mp4")
-	}
-	args = append(args, tweetURL)
 
-	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
-	return cmd.Run()
+	if spec.AudioOnly {
+		args = append(args, "-f", "bestaudio/best")
+	} else if w.media != nil && w.media.HasFFmpeg() {
+		args = append(args, "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best", "--merge-output-format", "mp4")
+	} else {
+		args = append(args, "-f", "best[ext=mp4]/best")
+	}
+
+	if link.Platform == "youtube" {
+		args = append(args, "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt/srt/best")
+	}
+
+	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
+	return exec.CommandContext(ctx, ytdlpPath, args...).Run()
 }
-
-// --- fxtwitter API fallback & metadata enrichment ---
 
 type fxAPIResponse struct {
 	Code    int      `json:"code"`
@@ -438,7 +519,7 @@ type fxMedia struct {
 }
 
 type fxMediaItem struct {
-	Type         string `json:"type"` // "photo" | "video" | "gif"
+	Type         string `json:"type"`
 	URL          string `json:"url"`
 	Width        int    `json:"width"`
 	Height       int    `json:"height"`
@@ -524,13 +605,248 @@ func collectFxMedia(t *fxTweet, photosOnly bool) []fxMediaItem {
 	return out
 }
 
+func (w *Worker) fetchBlueskyPhotos(ctx context.Context, link MediaLink) []fxMediaItem {
+	apiCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
+	defer cancel()
+
+	atURI := fmt.Sprintf("at://%s/app.bsky.feed.post/%s", link.User, link.ItemID)
+	endpoint := fmt.Sprintf("%s/xrpc/app.bsky.feed.getPostThread?uri=%s&depth=0",
+		strings.TrimRight(w.bskyAPIBase, "/"), url.QueryEscape(atURI))
+	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+
+	var parsed struct {
+		Thread struct {
+			Post struct {
+				Embed struct {
+					Images []struct {
+						Fullsize    string `json:"fullsize"`
+						AspectRatio *struct {
+							Width  int `json:"width"`
+							Height int `json:"height"`
+						} `json:"aspectRatio"`
+					} `json:"images"`
+					Media *struct {
+						Images []struct {
+							Fullsize    string `json:"fullsize"`
+							AspectRatio *struct {
+								Width  int `json:"width"`
+								Height int `json:"height"`
+							} `json:"aspectRatio"`
+						} `json:"images"`
+					} `json:"media"`
+				} `json:"embed"`
+			} `json:"post"`
+		} `json:"thread"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&parsed); err != nil {
+		return nil
+	}
+
+	var out []fxMediaItem
+	for _, img := range parsed.Thread.Post.Embed.Images {
+		if img.Fullsize == "" {
+			continue
+		}
+		item := fxMediaItem{Type: "photo", URL: img.Fullsize}
+		if img.AspectRatio != nil {
+			item.Width = img.AspectRatio.Width
+			item.Height = img.AspectRatio.Height
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 && parsed.Thread.Post.Embed.Media != nil {
+		for _, img := range parsed.Thread.Post.Embed.Media.Images {
+			if img.Fullsize == "" {
+				continue
+			}
+			item := fxMediaItem{Type: "photo", URL: img.Fullsize}
+			if img.AspectRatio != nil {
+				item.Width = img.AspectRatio.Width
+				item.Height = img.AspectRatio.Height
+			}
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (w *Worker) fetchRedditPhotos(ctx context.Context, link MediaLink) []fxMediaItem {
+	apiCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
+	defer cancel()
+
+	jsonURL := strings.TrimRight(link.CanonicalURL, "/") + ".json?raw_json=1"
+	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, jsonURL, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "wzyrm/0.1 (personal archiver)")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if img := w.fetchOGImage(ctx, link.CanonicalURL); img != "" {
+			return []fxMediaItem{{Type: "photo", URL: img}}
+		}
+		return nil
+	}
+
+	var listings []struct {
+		Data struct {
+			Children []struct {
+				Data struct {
+					URL         string `json:"url"`
+					PostHint    string `json:"post_hint"`
+					IsGallery   bool   `json:"is_gallery"`
+					GalleryData *struct {
+						Items []struct {
+							MediaID string `json:"media_id"`
+						} `json:"items"`
+					} `json:"gallery_data"`
+					MediaMetadata map[string]struct {
+						S struct {
+							U string `json:"u"`
+							X int    `json:"x"`
+							Y int    `json:"y"`
+						} `json:"s"`
+					} `json:"media_metadata"`
+				} `json:"data"`
+			} `json:"children"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&listings); err != nil || len(listings) == 0 || len(listings[0].Data.Children) == 0 {
+		return nil
+	}
+
+	post := listings[0].Data.Children[0].Data
+	var out []fxMediaItem
+	if post.IsGallery && post.GalleryData != nil {
+		for _, gi := range post.GalleryData.Items {
+			meta, ok := post.MediaMetadata[gi.MediaID]
+			if !ok || meta.S.U == "" {
+				continue
+			}
+			out = append(out, fxMediaItem{Type: "photo", URL: meta.S.U, Width: meta.S.X, Height: meta.S.Y})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if post.PostHint == "image" || strings.Contains(strings.ToLower(post.URL), "i.redd.it/") {
+		if post.URL != "" {
+			return []fxMediaItem{{Type: "photo", URL: post.URL}}
+		}
+	}
+	return nil
+}
+
+var pinimgSizeRe = regexp.MustCompile(`/(236x|474x|564x|736x)/`)
+
+func (w *Worker) fetchPinterestPhotos(ctx context.Context, link MediaLink) []fxMediaItem {
+	imgURL := w.fetchOGImage(ctx, link.CanonicalURL)
+	if imgURL == "" {
+		return nil
+	}
+	if strings.Contains(imgURL, "pinimg.com/") && pinimgSizeRe.MatchString(imgURL) {
+		orig := pinimgSizeRe.ReplaceAllString(imgURL, "/originals/")
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		req, err := http.NewRequestWithContext(hctx, http.MethodHead, orig, nil)
+		if err == nil {
+			if resp, err := w.client.Do(req); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					imgURL = orig
+				}
+			}
+		}
+		cancel()
+	}
+	return []fxMediaItem{{Type: "photo", URL: imgURL}}
+}
+
+func (w *Worker) fetchOGImage(ctx context.Context, pageURL string) string {
+	hctx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(hctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/0.1)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+
+	doc, err := html.Parse(io.LimitReader(resp.Body, 1*1024*1024))
+	if err != nil {
+		return ""
+	}
+	var imgURL string
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if imgURL != "" {
+			return
+		}
+		if n.Type == html.ElementNode && strings.EqualFold(n.Data, "meta") {
+			var prop, name, content string
+			for _, a := range n.Attr {
+				switch strings.ToLower(a.Key) {
+				case "property":
+					prop = strings.ToLower(a.Val)
+				case "name":
+					name = strings.ToLower(a.Val)
+				case "content":
+					content = strings.TrimSpace(a.Val)
+				}
+			}
+			if content != "" && (prop == "og:image" || prop == "og:image:secure_url" || name == "twitter:image") {
+				if u, err := url.Parse(content); err == nil {
+					u = resp.Request.URL.ResolveReference(u)
+					if u.Scheme == "http" || u.Scheme == "https" {
+						imgURL = u.String()
+						return
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return imgURL
+}
+
 func (w *Worker) downloadAndAttachMedia(
 	ctx context.Context,
 	item *model.Item,
-	screenName, tweetID string,
+	prefix, user, refID string,
 	idx int,
 	m fxMediaItem,
 	existingHashes map[string]bool,
+	maxBytes int64,
 ) error {
 	dlCtx, cancel := context.WithTimeout(ctx, defaultMediaDLTimeout)
 	defer cancel()
@@ -550,11 +866,10 @@ func (w *Worker) downloadAndAttachMedia(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > w.maxDownloadBytes {
-		return fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, w.maxDownloadBytes)
+	if resp.ContentLength > maxBytes {
+		return fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, maxBytes)
 	}
 
-	// Stream into a bounded temp file first so we enforce maxDownloadBytes cleanly before storing.
 	tmpFile, err := os.CreateTemp(w.store.TempDir, "xdl-media-*")
 	if err != nil {
 		return err
@@ -562,7 +877,7 @@ func (w *Worker) downloadAndAttachMedia(
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
-	limited := io.LimitReader(resp.Body, w.maxDownloadBytes+1)
+	limited := io.LimitReader(resp.Body, maxBytes+1)
 	written, copyErr := io.Copy(tmpFile, limited)
 	closeErr := tmpFile.Close()
 	if copyErr != nil {
@@ -574,8 +889,8 @@ func (w *Worker) downloadAndAttachMedia(
 	if written <= 0 {
 		return errors.New("empty response body")
 	}
-	if written > w.maxDownloadBytes {
-		return fmt.Errorf("download exceeded max size (%d bytes)", w.maxDownloadBytes)
+	if written > maxBytes {
+		return fmt.Errorf("download exceeded max size (%d bytes)", maxBytes)
 	}
 
 	hash, size, mode, err := w.store.Store.PutFromFile(ctx, tmpPath, false)
@@ -588,8 +903,8 @@ func (w *Worker) downloadAndAttachMedia(
 
 	ct := resp.Header.Get("Content-Type")
 	ext := inferMediaExt(m.URL, m.Type, ct)
-	safeUser := sanitizeUserToken(screenName)
-	filename := fmt.Sprintf("x_%s_%s_%d%s", safeUser, tweetID, idx, ext)
+	safeUser := sanitizeUserToken(user)
+	filename := fmt.Sprintf("%s_%s_%s_%d%s", prefix, safeUser, sanitizeUserToken(refID), idx, ext)
 	kind, normMime := storage.ClassifyAttachment(filename, ct)
 
 	var widthPtr, heightPtr *int
@@ -732,7 +1047,7 @@ func sanitizeUserToken(s string) string {
 		}
 	}
 	if b.Len() == 0 {
-		return "tweet"
+		return "media"
 	}
 	return b.String()
 }
@@ -744,8 +1059,6 @@ func sanitizeFilename(name, fallback string) string {
 	}
 	return base
 }
-
-// --- SSRF-safe dialer (mirrors internal/unfurl) ---
 
 var cgnatNet = func() *net.IPNet {
 	_, n, _ := net.ParseCIDR("100.64.0.0/10")

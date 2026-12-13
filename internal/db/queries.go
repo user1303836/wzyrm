@@ -610,7 +610,11 @@ type CreateAttachmentInput struct {
 	Height         *int
 	DurationMs     *int64
 	SampleRate     *int
+	BitDepth       *int
+	AudioChannels  *int
 	ThumbPath      string
+	SpritePath     string
+	SpriteFrames   *int
 	Waveform       []float32
 	ExtractedText  string
 }
@@ -642,15 +646,27 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 	defer tx.Rollback()
 
-	// Resolve channel + default TTL
+	targetChannelID := in.ChannelID
 	var chSlug string
 	var defaultTTL sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT slug, default_ttl_sec FROM channels WHERE id = ?`, in.ChannelID).Scan(&chSlug, &defaultTTL)
+	err = tx.QueryRowContext(ctx, `SELECT slug, default_ttl_sec FROM channels WHERE id = ?`, targetChannelID).Scan(&chSlug, &defaultTTL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+
+	extractedURLs := ExtractURLs(in.Body)
+	routedSlug, ruleTags := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
+	if routedSlug != "" && !strings.EqualFold(routedSlug, chSlug) && (in.ThreadID == nil || *in.ThreadID == "") {
+		var newID, newSlug string
+		var newTTL sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT id, slug, default_ttl_sec FROM channels WHERE slug = ?`, routedSlug).Scan(&newID, &newSlug, &newTTL); err == nil {
+			targetChannelID = newID
+			chSlug = newSlug
+			defaultTTL = newTTL
+		}
 	}
 
 	now := time.Now().UTC()
@@ -695,7 +711,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		INSERT INTO items (id, seq, channel_id, thread_id, author_kind, author_name, actor_id, source_device,
 		                   body, pinned, pinned_at, pinned_by, expires_at, metadata_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, itemID, seq, in.ChannelID, in.ThreadID, authorKind, authorName, in.ActorID, in.SourceDevice,
+	`, itemID, seq, targetChannelID, in.ThreadID, authorKind, authorName, in.ActorID, in.SourceDevice,
 		in.Body, pinnedInt, pinnedAt, pinnedBy, formatTimePtr(expiresAt), string(metaBytes),
 		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
@@ -730,18 +746,19 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 			                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
-			                         thumb_path, waveform_json, extracted_text, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
+			                         waveform_json, extracted_text, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 			att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
-			att.ThumbPath, wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+			att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
+			wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
-	// Insert pending link embeds for extracted URLs
-	for _, rawURL := range ExtractURLs(in.Body) {
+	for _, rawURL := range extractedURLs {
 		domain := ""
 		if u, err := url.Parse(rawURL); err == nil {
 			domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
@@ -755,10 +772,15 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		}
 	}
 
-	// Combine explicit tags + conservative inline #tags
-	tagSet := make(map[string]string) // name -> source
+	tagSet := make(map[string]string)
 	for _, t := range ParseInlineTags(in.Body) {
 		tagSet[t] = "auto"
+	}
+	for _, t := range ruleTags {
+		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if cleaned != "" {
+			tagSet[cleaned] = "auto"
+		}
 	}
 	for _, t := range in.Tags {
 		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
@@ -798,7 +820,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	ev := &model.Event{
 		Seq:       seq,
 		Type:      "item.created",
-		ChannelID: in.ChannelID,
+		ChannelID: targetChannelID,
 		ThreadID:  in.ThreadID,
 		ItemID:    itemID,
 		ActorID:   in.ActorID,
@@ -985,11 +1007,11 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	}
 	inClause := "(" + strings.Join(placeholders, ",") + ")"
 
-	// 1. Attachments
 	arows, err := d.sql.QueryContext(ctx, `
 		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
-		       thumb_path, waveform_json, extracted_text, created_at
+		       bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
+		       waveform_json, extracted_text, created_at
 		FROM attachments
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -999,12 +1021,12 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	}
 	for arows.Next() {
 		var a model.Attachment
-		var w, h, sr sql.NullInt64
+		var w, h, sr, bd, ac, sf sql.NullInt64
 		var dur sql.NullInt64
 		var wfJSON, createdAt string
 		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 			&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
-			&a.ThumbPath, &wfJSON, &a.ExtractedText, &createdAt); err != nil {
+			&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &createdAt); err != nil {
 			arows.Close()
 			return err
 		}
@@ -1024,12 +1046,27 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 			v := int(sr.Int64)
 			a.SampleRate = &v
 		}
+		if bd.Valid {
+			v := int(bd.Int64)
+			a.BitDepth = &v
+		}
+		if ac.Valid {
+			v := int(ac.Int64)
+			a.AudioChannels = &v
+		}
+		if sf.Valid {
+			v := int(sf.Int64)
+			a.SpriteFrames = &v
+		}
 		if wfJSON != "" {
 			_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
 		}
 		a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
 		if a.ThumbPath != "" {
 			a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
+		}
+		if a.SpritePath != "" {
+			a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite"
 		}
 		a.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[a.ItemID]; ok {
@@ -1038,9 +1075,8 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 	}
 	arows.Close()
 
-	// 2. Link embeds
 	lrows, err := d.sql.QueryContext(ctx, `
-		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, status, created_at
+		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -1052,7 +1088,7 @@ func (d *DB) hydrateItems(ctx context.Context, items []model.Item, hydrateRefs b
 		var l model.LinkEmbed
 		var createdAt string
 		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
-			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.Status, &createdAt); err != nil {
+			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.Status, &createdAt); err != nil {
 			lrows.Close()
 			return err
 		}
@@ -1441,11 +1477,13 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
-		                         thumb_path, waveform_json, extracted_text, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
+		                         waveform_json, extracted_text, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 		att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
-		att.ThumbPath, wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+		att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
+		wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1475,7 +1513,11 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		Height:         att.Height,
 		DurationMs:     att.DurationMs,
 		SampleRate:     att.SampleRate,
+		BitDepth:       att.BitDepth,
+		AudioChannels:  att.AudioChannels,
 		ThumbPath:      att.ThumbPath,
+		SpritePath:     att.SpritePath,
+		SpriteFrames:   att.SpriteFrames,
 		ContentURL:     "/api/v1/attachments/" + attID + "/content",
 		Waveform:       att.Waveform,
 		ExtractedText:  att.ExtractedText,
@@ -1483,6 +1525,9 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 	}
 	if resAtt.ThumbPath != "" {
 		resAtt.ThumbURL = "/api/v1/attachments/" + attID + "/thumb"
+	}
+	if resAtt.SpritePath != "" {
+		resAtt.SpriteURL = "/api/v1/attachments/" + attID + "/sprite"
 	}
 
 	var tidPtr *string
@@ -1511,16 +1556,17 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 
 func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, error) {
 	var a model.Attachment
-	var w, h, sr, dur sql.NullInt64
+	var w, h, sr, bd, ac, sf, dur sql.NullInt64
 	var wfJSON, createdAt string
 	err := d.sql.QueryRowContext(ctx, `
 		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
-		       thumb_path, waveform_json, extracted_text, created_at
+		       bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
+		       waveform_json, extracted_text, created_at
 		FROM attachments WHERE id = ?
 	`, id).Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 		&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
-		&a.ThumbPath, &wfJSON, &a.ExtractedText, &createdAt)
+		&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1543,6 +1589,18 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		v := int(sr.Int64)
 		a.SampleRate = &v
 	}
+	if bd.Valid {
+		v := int(bd.Int64)
+		a.BitDepth = &v
+	}
+	if ac.Valid {
+		v := int(ac.Int64)
+		a.AudioChannels = &v
+	}
+	if sf.Valid {
+		v := int(sf.Int64)
+		a.SpriteFrames = &v
+	}
 	if wfJSON != "" {
 		_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
 	}
@@ -1550,11 +1608,38 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 	if a.ThumbPath != "" {
 		a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
 	}
+	if a.SpritePath != "" {
+		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite"
+	}
 	a.CreatedAt = parseTime(createdAt)
 	return &a, nil
 }
 
+type MediaMetaUpdate struct {
+	Width         *int
+	Height        *int
+	DurationMs    *int64
+	SampleRate    *int
+	BitDepth      *int
+	AudioChannels *int
+	ThumbPath     string
+	SpritePath    string
+	SpriteFrames  *int
+	Waveform      []float32
+}
+
 func (d *DB) UpdateAttachmentMedia(ctx context.Context, attID string, width, height *int, durationMs *int64, sampleRate *int, thumbPath string, waveform []float32) (*model.Event, error) {
+	return d.UpdateAttachmentMediaDetails(ctx, attID, MediaMetaUpdate{
+		Width:      width,
+		Height:     height,
+		DurationMs: durationMs,
+		SampleRate: sampleRate,
+		ThumbPath:  thumbPath,
+		Waveform:   waveform,
+	})
+}
+
+func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u MediaMetaUpdate) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -1579,8 +1664,8 @@ func (d *DB) UpdateAttachmentMedia(ctx context.Context, attID string, width, hei
 	}
 
 	wfJSON := ""
-	if len(waveform) > 0 {
-		if b, err := json.Marshal(waveform); err == nil {
+	if len(u.Waveform) > 0 {
+		if b, err := json.Marshal(u.Waveform); err == nil {
 			wfJSON = string(b)
 		}
 	}
@@ -1591,10 +1676,15 @@ func (d *DB) UpdateAttachmentMedia(ctx context.Context, attID string, width, hei
 		    height = COALESCE(?, height),
 		    duration_ms = COALESCE(?, duration_ms),
 		    sample_rate = COALESCE(?, sample_rate),
+		    bit_depth = COALESCE(?, bit_depth),
+		    audio_channels = COALESCE(?, audio_channels),
 		    thumb_path = CASE WHEN ? != '' THEN ? ELSE thumb_path END,
+		    sprite_path = CASE WHEN ? != '' THEN ? ELSE sprite_path END,
+		    sprite_frames = COALESCE(?, sprite_frames),
 		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END
 		WHERE id = ?
-	`, width, height, durationMs, sampleRate, thumbPath, thumbPath, wfJSON, wfJSON, attID)
+	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
+		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, attID)
 	if err != nil {
 		return nil, err
 	}
@@ -1705,6 +1795,10 @@ func (d *DB) ListPendingLinks(ctx context.Context, limit int) ([]model.LinkEmbed
 }
 
 func (d *DB) UpdateLinkEmbed(ctx context.Context, id, canonicalURL, domain, title, desc, imgHash, favHash, status string) (*model.Event, error) {
+	return d.UpdateLinkEmbedWithArticle(ctx, id, canonicalURL, domain, title, desc, imgHash, favHash, "", "", status)
+}
+
+func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, domain, title, desc, imgHash, favHash, articleMarkdown, articleText, status string) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -1731,9 +1825,12 @@ func (d *DB) UpdateLinkEmbed(ctx context.Context, id, canonicalURL, domain, titl
 	_, err = tx.ExecContext(ctx, `
 		UPDATE link_embeds
 		SET canonical_url = ?, domain = COALESCE(NULLIF(?, ''), domain), title = ?, description = ?,
-		    image_blob_hash = ?, favicon_hash = ?, status = ?
+		    image_blob_hash = ?, favicon_hash = ?,
+		    article_markdown = CASE WHEN ? != '' THEN ? ELSE article_markdown END,
+		    article_text = CASE WHEN ? != '' THEN ? ELSE article_text END,
+		    status = ?
 		WHERE id = ?
-	`, canonicalURL, domain, title, desc, imgHash, favHash, status, id)
+	`, canonicalURL, domain, title, desc, imgHash, favHash, articleMarkdown, articleMarkdown, articleText, articleText, status, id)
 	if err != nil {
 		return nil, err
 	}

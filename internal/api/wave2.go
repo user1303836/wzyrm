@@ -1,0 +1,663 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/themes"
+)
+
+func (s *Server) handleListViews(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	views, err := s.db.ListSavedViews(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (s *Server) handleCreateView(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name     string `json:"name"`
+		Icon     string `json:"icon"`
+		Query    string `json:"query"`
+		Position *int   `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	v, ev, err := s.db.CreateSavedView(r.Context(), db.CreateSavedViewInput{
+		Name:     req.Name,
+		Icon:     req.Icon,
+		Query:    req.Query,
+		Position: req.Position,
+	}, auth.ActorID)
+	if err != nil {
+		if strings.Contains(err.Error(), "required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, v)
+}
+
+func (s *Server) handleUpdateView(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name     *string `json:"name"`
+		Icon     *string `json:"icon"`
+		Query    *string `json:"query"`
+		Position *int    `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	v, ev, err := s.db.UpdateSavedView(r.Context(), r.PathValue("id"), db.UpdateSavedViewInput{
+		Name:     req.Name,
+		Icon:     req.Icon,
+		Query:    req.Query,
+		Position: req.Position,
+	}, auth.ActorID)
+	if err != nil {
+		if strings.Contains(err.Error(), "cannot be empty") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) handleDeleteView(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	ev, err := s.db.DeleteSavedView(r.Context(), r.PathValue("id"), auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListRules(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	rules, err := s.db.ListRoutingRules(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
+}
+
+func (s *Server) handleCreateRule(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name              string   `json:"name"`
+		Enabled           *bool    `json:"enabled"`
+		Priority          int      `json:"priority"`
+		MatchChannel      string   `json:"match_channel"`
+		MatchDomain       string   `json:"match_domain"`
+		MatchKind         string   `json:"match_kind"`
+		MatchExt          string   `json:"match_ext"`
+		MatchContains     string   `json:"match_contains"`
+		ActionChannelSlug string   `json:"action_channel_slug"`
+		ActionAddTags     []string `json:"action_add_tags"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	rule, ev, err := s.db.CreateRoutingRule(r.Context(), db.CreateRoutingRuleInput{
+		Name:              req.Name,
+		Enabled:           req.Enabled,
+		Priority:          req.Priority,
+		MatchChannel:      req.MatchChannel,
+		MatchDomain:       req.MatchDomain,
+		MatchKind:         req.MatchKind,
+		MatchExt:          req.MatchExt,
+		MatchContains:     req.MatchContains,
+		ActionChannelSlug: req.ActionChannelSlug,
+		ActionAddTags:     req.ActionAddTags,
+	}, auth.ActorID)
+	if err != nil {
+		if strings.Contains(err.Error(), "required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusCreated, rule)
+}
+
+func (s *Server) handleUpdateRule(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name              *string  `json:"name"`
+		Enabled           *bool    `json:"enabled"`
+		Priority          *int     `json:"priority"`
+		MatchChannel      *string  `json:"match_channel"`
+		MatchDomain       *string  `json:"match_domain"`
+		MatchKind         *string  `json:"match_kind"`
+		MatchExt          *string  `json:"match_ext"`
+		MatchContains     *string  `json:"match_contains"`
+		ActionChannelSlug *string  `json:"action_channel_slug"`
+		ActionAddTags     []string `json:"action_add_tags"`
+	}
+	rawBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || json.Unmarshal(rawBytes, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var rawMap map[string]json.RawMessage
+	_ = json.Unmarshal(rawBytes, &rawMap)
+	_, setTags := rawMap["action_add_tags"]
+
+	rule, ev, err := s.db.UpdateRoutingRule(r.Context(), r.PathValue("id"), db.UpdateRoutingRuleInput{
+		Name:              req.Name,
+		Enabled:           req.Enabled,
+		Priority:          req.Priority,
+		MatchChannel:      req.MatchChannel,
+		MatchDomain:       req.MatchDomain,
+		MatchKind:         req.MatchKind,
+		MatchExt:          req.MatchExt,
+		MatchContains:     req.MatchContains,
+		ActionChannelSlug: req.ActionChannelSlug,
+		ActionAddTags:     req.ActionAddTags,
+		SetActionAddTags:  setTags,
+	}, auth.ActorID)
+	if err != nil {
+		if strings.Contains(err.Error(), "cannot be empty") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, rule)
+}
+
+func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	ev, err := s.db.DeleteRoutingRule(r.Context(), r.PathValue("id"), auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListThemes(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	list, err := s.themes.List()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleGetThemeCSS(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	file := r.PathValue("file")
+	if !strings.HasSuffix(file, ".css") {
+		writeError(w, http.StatusNotFound, "theme not found")
+		return
+	}
+	id := strings.TrimSuffix(file, ".css")
+	raw, err := s.themes.ReadCSS(id)
+	if err != nil {
+		if errors.Is(err, themes.ErrNotFound) || errors.Is(err, themes.ErrInvalidSlug) {
+			writeError(w, http.StatusNotFound, "theme not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleSaveTheme(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+
+	var id, css string
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(2 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart form")
+			return
+		}
+		id = strings.TrimSpace(r.FormValue("id"))
+		f, fh, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing file field")
+			return
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, themes.MaxCSSBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read file")
+			return
+		}
+		css = string(raw)
+		if id == "" && fh != nil {
+			id = strings.TrimSuffix(filepath.Base(fh.Filename), ".css")
+		}
+	} else {
+		var req struct {
+			ID  string `json:"id"`
+			CSS string `json:"css"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, themes.MaxCSSBytes+65536)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		id = strings.TrimSpace(req.ID)
+		css = req.CSS
+	}
+
+	saved, err := s.themes.Save(id, css)
+	if err != nil {
+		if errors.Is(err, themes.ErrInvalidSlug) || errors.Is(err, themes.ErrEmptyCSS) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, themes.ErrTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	all, _ := s.themes.List()
+	if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
+		s.bus.Publish(ev)
+	}
+	writeJSON(w, http.StatusCreated, saved)
+}
+
+func (s *Server) handleDeleteTheme(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "prefs:write", "channels:write")
+	if !ok {
+		return
+	}
+	id := strings.TrimSuffix(r.PathValue("id"), ".css")
+	if err := s.themes.Delete(id); err != nil {
+		if errors.Is(err, themes.ErrNotFound) || errors.Is(err, themes.ErrInvalidSlug) {
+			writeError(w, http.StatusNotFound, "theme not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	all, _ := s.themes.List()
+	if ev, err := s.db.AppendEvent(r.Context(), "themes.updated", auth.ActorID, all); err == nil {
+		s.bus.Publish(ev)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	shares, err := s.db.ListShares(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, shares)
+}
+
+func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "shares:write", "channels:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		ItemIDs []string `json:"item_ids"`
+		TTLSec  *int64   `json:"ttl_sec"`
+		Title   string   `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if len(req.ItemIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids required")
+		return
+	}
+
+	ttlSec := int64(86400)
+	if req.TTLSec != nil {
+		ttlSec = *req.TTLSec
+		if ttlSec < 60 {
+			ttlSec = 60
+		}
+		if ttlSec > 30*86400 {
+			ttlSec = 30 * 86400
+		}
+	}
+
+	sh, err := s.db.CreateShare(r.Context(), req.ItemIDs, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, sh)
+}
+
+func (s *Server) handleRevokeShare(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "shares:write", "channels:write"); !ok {
+		return
+	}
+	if err := s.db.RevokeShare(r.Context(), r.PathValue("id")); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) resolveActiveShare(w http.ResponseWriter, r *http.Request) (*model.Share, bool) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		writeShareStatusHTML(w, http.StatusNotFound, "Share link not found")
+		return nil, false
+	}
+	sh, err := s.db.GetShareByToken(r.Context(), token)
+	if err != nil {
+		writeShareStatusHTML(w, http.StatusNotFound, "Share link not found")
+		return nil, false
+	}
+	if sh.RevokedAt != nil || time.Now().UTC().After(sh.ExpiresAt) {
+		writeShareStatusHTML(w, http.StatusGone, "This share link has expired or been revoked.")
+		return nil, false
+	}
+	return sh, true
+}
+
+func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
+	sh, ok := s.resolveActiveShare(w, r)
+	if !ok {
+		return
+	}
+
+	type shareAttachmentVM struct {
+		ID          string
+		Kind        string
+		Filename    string
+		SizeLabel   string
+		ViewURL     string
+		DownloadURL string
+	}
+	type shareLinkVM struct {
+		URL         string
+		Domain      string
+		Title       string
+		Description string
+	}
+	type shareItemVM struct {
+		Body        string
+		CreatedAt   string
+		Attachments []shareAttachmentVM
+		Links       []shareLinkVM
+	}
+	type sharePageVM struct {
+		Title     string
+		ExpiresAt string
+		Items     []shareItemVM
+	}
+
+	vm := sharePageVM{
+		Title:     sh.Title,
+		ExpiresAt: sh.ExpiresAt.UTC().Format("Jan 2, 2006 15:04 UTC"),
+	}
+	if vm.Title == "" {
+		vm.Title = "Shared from wzyrm"
+	}
+
+	for _, id := range sh.ItemIDs {
+		it, err := s.db.GetItem(r.Context(), id)
+		if err != nil {
+			continue
+		}
+		ivm := shareItemVM{
+			Body:      it.Body,
+			CreatedAt: it.CreatedAt.UTC().Format("Jan 2, 2006 · 15:04 UTC"),
+		}
+		for _, att := range it.Attachments {
+			base := "/s/" + url.PathEscape(sh.Token) + "/a/" + url.PathEscape(att.ID)
+			ivm.Attachments = append(ivm.Attachments, shareAttachmentVM{
+				ID:          att.ID,
+				Kind:        att.Kind,
+				Filename:    att.Filename,
+				SizeLabel:   formatShareBytes(att.SizeBytes),
+				ViewURL:     base,
+				DownloadURL: base + "?download=1",
+			})
+		}
+		for _, l := range it.Links {
+			if !isSafeHTTPURL(l.URL) {
+				continue
+			}
+			title := l.Title
+			if title == "" {
+				title = l.URL
+			}
+			ivm.Links = append(ivm.Links, shareLinkVM{
+				URL:         l.URL,
+				Domain:      l.Domain,
+				Title:       title,
+				Description: l.Description,
+			})
+		}
+		vm.Items = append(vm.Items, ivm)
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_ = sharePageTemplate.Execute(w, vm)
+}
+
+func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Request) {
+	sh, ok := s.resolveActiveShare(w, r)
+	if !ok {
+		return
+	}
+
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("attID"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	allowed := false
+	for _, itemID := range sh.ItemIDs {
+		if itemID == att.ItemID {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
+
+	rsc, _, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
+	if err != nil {
+		if errors.Is(err, storage.ErrSourceOffline) {
+			http.Error(w, "attachment source offline", http.StatusServiceUnavailable)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	defer rsc.Close()
+
+	w.Header().Set("Content-Type", att.MimeType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filepath.Base(att.Filename)))
+	} else {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename=%q`, filepath.Base(att.Filename)))
+	}
+	http.ServeContent(w, r, att.Filename, att.CreatedAt, rsc)
+}
+
+func writeShareStatusHTML(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.WriteHeader(code)
+	_ = shareErrorTemplate.Execute(w, struct {
+		Code    int
+		Message string
+	}{Code: code, Message: msg})
+}
+
+func isSafeHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+func formatShareBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+var shareErrorTemplate = template.Must(template.New("share_err").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Code}} · wzyrm</title>
+<style>
+body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}
+.box{background:#fff;border:1px solid #dfdfe6;border-radius:10px;padding:24px 28px;max-width:420px;width:100%}
+h1{margin:0 0 8px;font-size:16px;font-weight:600}
+p{margin:0;color:#52525b}
+</style></head><body><div class="box"><h1>{{.Code}}</h1><p>{{.Message}}</p></div></body></html>`))
+
+var sharePageTemplate = template.Must(template.New("share_page").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · wzyrm</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:720px;margin:0 auto;padding:32px 20px 56px}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #eaeaef}
+header h1{margin:0;font-size:17px;font-weight:600;letter-spacing:-0.01em}
+header .exp{font-size:12px;color:#666670;white-space:nowrap}
+.card{background:#fff;border:1px solid #dfdfe6;border-radius:10px;padding:18px 20px;margin-bottom:14px}
+.meta{font-size:12px;color:#666670;margin-bottom:10px}
+.body{white-space:pre-wrap;word-break:break-word;margin:0 0 12px}
+.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px}
+.att{border:1px solid #eaeaef;border-radius:8px;overflow:hidden;background:#fafafa}
+.att img,.att video{display:block;width:100%;max-height:420px;object-fit:contain;background:#f2f2f5}
+.att audio{width:100%;display:block;padding:10px}
+.att-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;font-size:12px;border-top:1px solid #eaeaef;background:#fff}
+.att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#18181b;font-weight:500}
+.att-dl{color:#2b4bf2;text-decoration:none;white-space:nowrap;font-weight:500}
+.att-dl:hover{text-decoration:underline}
+.link{display:block;border:1px solid #eaeaef;border-radius:8px;padding:10px 12px;margin-top:10px;text-decoration:none;color:inherit;background:#fafafa}
+.link:hover{border-color:#ccccd6;background:#f2f2f5}
+.link-dom{font-size:11px;color:#666670;margin-bottom:2px}
+.link-title{font-weight:500;color:#18181b}
+.link-desc{font-size:12.5px;color:#52525b;margin-top:4px}
+footer{margin-top:28px;text-align:center;font-size:12px;color:#666670}
+</style></head><body>
+<div class="wrap">
+<header><h1>{{.Title}}</h1><span class="exp">Read-only · Expires {{.ExpiresAt}}</span></header>
+{{range .Items}}
+<article class="card">
+  <div class="meta">{{.CreatedAt}}</div>
+  {{if .Body}}<div class="body">{{.Body}}</div>{{end}}
+  {{if .Attachments}}
+  <div class="media">
+    {{range .Attachments}}
+    <div class="att">
+      {{if eq .Kind "image"}}<a href="{{.ViewURL}}" target="_blank" rel="noopener"><img src="{{.ViewURL}}" alt="{{.Filename}}"></a>
+      {{else if eq .Kind "video"}}<video controls preload="metadata" src="{{.ViewURL}}"></video>
+      {{else if eq .Kind "audio"}}<audio controls preload="metadata" src="{{.ViewURL}}"></audio>
+      {{end}}
+      <div class="att-foot"><span class="att-name">{{.Filename}} · {{.SizeLabel}}</span><a class="att-dl" href="{{.DownloadURL}}">Download</a></div>
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+  {{range .Links}}
+  <a class="link" href="{{.URL}}" target="_blank" rel="noopener noreferrer">
+    <div class="link-dom">{{.Domain}}</div>
+    <div class="link-title">{{.Title}}</div>
+    {{if .Description}}<div class="link-desc">{{.Description}}</div>{{end}}
+  </a>
+  {{end}}
+</article>
+{{end}}
+<footer>Shared via wzyrm</footer>
+</div></body></html>`))

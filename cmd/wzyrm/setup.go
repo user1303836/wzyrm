@@ -304,19 +304,19 @@ func checkYtdlp(cfg *config.Config) doctorCheck {
 			Detail: fmt.Sprintf("Available (%s)", ytdlp),
 		}
 	}
-	installHint := "Optional — install yt-dlp for X/Twitter video & GIF auto-downloads"
+	installHint := "Optional — install yt-dlp for multi-platform video/audio auto-downloads (YouTube, X, Instagram, TikTok, SoundCloud, Bandcamp, etc.)"
 	switch runtime.GOOS {
 	case "darwin":
-		installHint = "Optional — run 'brew install yt-dlp' for X/Twitter video & GIF auto-downloads"
+		installHint = "Optional — run 'brew install yt-dlp' for multi-platform video/audio auto-downloads"
 	case "linux":
-		installHint = "Optional — install yt-dlp (e.g. 'pipx install yt-dlp') for X/Twitter video & GIF auto-downloads"
+		installHint = "Optional — install yt-dlp (e.g. 'pipx install yt-dlp') for multi-platform video/audio auto-downloads"
 	case "windows":
-		installHint = "Optional — run 'winget install yt-dlp.yt-dlp' for X/Twitter video & GIF auto-downloads"
+		installHint = "Optional — run 'winget install yt-dlp.yt-dlp' for multi-platform video/audio auto-downloads"
 	}
 	return doctorCheck{
 		Name:   "ytdlp",
 		Status: "warn",
-		Detail: "Not found (X/Twitter photo tweets still auto-download; videos/GIFs use yt-dlp when installed)",
+		Detail: "Not found (X/Bluesky/Pinterest/Reddit photo posts still auto-download; video/audio links use yt-dlp when installed)",
 		Hint:   installHint,
 	}
 }
@@ -639,7 +639,9 @@ enable_cow_clone = true
 [media]
 enable_processing = true
 enable_unfurl = true
+auto_download_media = true
 auto_download_x_media = true
+max_download_mb = 500
 
 [ttl]
 sweep_interval_seconds = 300

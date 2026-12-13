@@ -16,6 +16,15 @@ type Config struct {
 	Storage   StorageConfig   `toml:"storage"`
 	Media     MediaConfig     `toml:"media"`
 	TTL       TTLConfig       `toml:"ttl"`
+	Watch     []WatchConfig   `toml:"watch"`
+}
+
+type WatchConfig struct {
+	Path            string   `toml:"path"`
+	Channel         string   `toml:"channel"`
+	Tags            []string `toml:"tags"`
+	Mode            string   `toml:"mode"` // "cow" | "linked"
+	IntervalSeconds int      `toml:"interval_seconds"`
 }
 
 type ServerConfig struct {
@@ -53,12 +62,15 @@ type S3Config struct {
 }
 
 type MediaConfig struct {
-	FFmpegPath         string `toml:"ffmpeg_path"`
-	FFprobePath        string `toml:"ffprobe_path"`
-	YtdlpPath          string `toml:"ytdlp_path"`
-	EnableProcessing   bool   `toml:"enable_processing"`
-	EnableUnfurl       bool   `toml:"enable_unfurl"`
-	AutoDownloadXMedia bool   `toml:"auto_download_x_media"`
+	FFmpegPath         string          `toml:"ffmpeg_path"`
+	FFprobePath        string          `toml:"ffprobe_path"`
+	YtdlpPath          string          `toml:"ytdlp_path"`
+	EnableProcessing   bool            `toml:"enable_processing"`
+	EnableUnfurl       bool            `toml:"enable_unfurl"`
+	AutoDownloadMedia  bool            `toml:"auto_download_media"`
+	AutoDownloadXMedia bool            `toml:"auto_download_x_media"`
+	MediaPlatforms     map[string]bool `toml:"media_platforms"`
+	MaxDownloadMB      int64           `toml:"max_download_mb"`
 }
 
 type TTLConfig struct {
@@ -91,7 +103,9 @@ func Default() *Config {
 		Media: MediaConfig{
 			EnableProcessing:   true,
 			EnableUnfurl:       true,
+			AutoDownloadMedia:  true,
 			AutoDownloadXMedia: true,
+			MaxDownloadMB:      500,
 		},
 		TTL: TTLConfig{
 			SweepIntervalSeconds: 300,
@@ -168,6 +182,14 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("WZYRM_YTDLP_PATH"); v != "" {
 		cfg.Media.YtdlpPath = v
 	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_AUTO_DOWNLOAD_MEDIA"))); v != "" {
+		switch v {
+		case "1", "true", "yes", "on":
+			cfg.Media.AutoDownloadMedia = true
+		case "0", "false", "no", "off":
+			cfg.Media.AutoDownloadMedia = false
+		}
+	}
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_AUTO_DOWNLOAD_X_MEDIA"))); v != "" {
 		switch v {
 		case "1", "true", "yes", "on":
@@ -202,6 +224,23 @@ func (c *Config) Normalize() {
 	if c.Tailscale.Mode == "" {
 		c.Tailscale.Mode = "serve"
 	}
+	if c.Media.MaxDownloadMB <= 0 {
+		c.Media.MaxDownloadMB = 500
+	}
+	for i := range c.Watch {
+		c.Watch[i].Path = expandHome(strings.TrimSpace(c.Watch[i].Path))
+		if strings.TrimSpace(c.Watch[i].Channel) == "" {
+			c.Watch[i].Channel = "_"
+		}
+		mode := strings.ToLower(strings.TrimSpace(c.Watch[i].Mode))
+		if mode != "linked" {
+			mode = "cow"
+		}
+		c.Watch[i].Mode = mode
+		if c.Watch[i].IntervalSeconds <= 0 {
+			c.Watch[i].IntervalSeconds = 5
+		}
+	}
 }
 
 // SetDataDir overrides DataDir and re-derives BlobDir and Tailscale.StateDir whenever they
@@ -229,6 +268,7 @@ func (c *Config) DerivedDir() string  { return filepath.Join(c.DataDir, "derived
 func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views") }
 func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
 func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
+func (c *Config) ThemesDir() string   { return filepath.Join(c.DataDir, "themes") }
 
 // ExpandHome expands a leading "~" or "~/" into the current user's home directory.
 func ExpandHome(p string) string {

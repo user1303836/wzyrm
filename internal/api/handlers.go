@@ -46,6 +46,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 	if uptime < 0 {
 		uptime = 0
 	}
+	ms := s.mediaSettings(ctx)
 
 	return model.SystemStatus{
 		Tailscale: ts,
@@ -64,7 +65,11 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			UptimeSec:          uptime,
 			FFmpegEnabled:      s.media.HasFFmpeg(),
 			YtdlpEnabled:       s.hasYtdlp(),
-			AutoDownloadXMedia: s.autoDownloadXMediaEnabled(ctx),
+			AutoDownloadMedia:  ms.AutoDownloadMedia,
+			AutoDownloadXMedia: ms.AutoDownloadXMedia,
+			MediaPlatforms:     ms.Platforms,
+			SupportedPlatforms: ms.Supported,
+			MaxDownloadMB:      ms.MaxDownloadMB,
 			ItemCount:          itemCount,
 			ChannelCount:       channelCount,
 			PinnedCount:        pinnedCount,
@@ -137,6 +142,20 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	views, err := s.db.ListSavedViews(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	rules, err := s.db.ListRoutingRules(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	customThemes, _ := s.themes.List()
+	if customThemes == nil {
+		customThemes = []model.CustomTheme{}
+	}
 	prefs, err := s.db.GetUserPrefs(ctx)
 	if err != nil {
 		mapDBError(w, err)
@@ -149,6 +168,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"categories":     categories,
 		"channels":       channels,
 		"tags":           tags,
+		"views":          views,
+		"rules":          rules,
+		"custom_themes":  customThemes,
 		"prefs":          prefs,
 		"status":         status,
 		"plugin_actions": s.plugins.ListActions(),
@@ -158,6 +180,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			TailscaleMode:      s.cfg.Tailscale.Mode,
 			FFmpegEnabled:      s.media.HasFFmpeg(),
 			YtdlpEnabled:       status.Hub.YtdlpEnabled,
+			AutoDownloadMedia:  status.Hub.AutoDownloadMedia,
 			AutoDownloadXMedia: status.Hub.AutoDownloadXMedia,
 			ActorID:            auth.ActorID,
 		},
@@ -684,15 +707,14 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Maintain views/ symlinks + kick off async media processing & link unfurling
 	for _, att := range item.Attachments {
-		s.store.EnsureViewSymlink(ch.Slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
+		s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
 		s.media.Enqueue(att.ID)
 	}
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
 	}
-	if s.xdl != nil && len(xdl.ExtractTweetURLs(item.Body)) > 0 {
+	if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
 		s.xdl.Enqueue(item.ID)
 	}
 
@@ -1070,13 +1092,13 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(in.Body) != "" || len(in.Attachments) > 0 {
 		if item, ev, err := s.db.CreateItem(r.Context(), in); err == nil {
 			for _, att := range item.Attachments {
-				s.store.EnsureViewSymlink(ch.Slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
+				s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
 				s.media.Enqueue(att.ID)
 			}
 			if len(item.Links) > 0 {
 				s.unfurl.Trigger()
 			}
-			if s.xdl != nil && len(xdl.ExtractTweetURLs(item.Body)) > 0 {
+			if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
 				s.xdl.Enqueue(item.ID)
 			}
 			s.bus.Publish(ev)

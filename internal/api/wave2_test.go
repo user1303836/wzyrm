@@ -1,0 +1,374 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/media"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/plugins"
+	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/unfurl"
+)
+
+func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{Mode: "serve"}
+	})
+	h := srv.Handler()
+
+	sub := srv.bus.Subscribe(nil, 32)
+	defer srv.bus.Unsubscribe(sub)
+
+	// 1. Saved Views CRUD + views.updated event
+	vCreate := doReq(h, http.MethodPost, "/api/v1/views",
+		bytes.NewBufferString(`{"name":"Pinned Audio","icon":"audio","query":"type:audio pinned:true"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if vCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/views %d: %s", vCreate.Code, vCreate.Body.String())
+	}
+	var view model.SavedView
+	_ = json.Unmarshal(vCreate.Body.Bytes(), &view)
+	if view.ID == "" || view.Query != "type:audio pinned:true" {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+
+	vPatch := doReq(h, http.MethodPatch, "/api/v1/views/"+view.ID,
+		bytes.NewBufferString(`{"name":"Top Audio"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if vPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/views %d: %s", vPatch.Code, vPatch.Body.String())
+	}
+
+	// 2. Routing Rules CRUD + deterministic CreateItem re-routing & auto-tagging
+	r1 := doReq(h, http.MethodPost, "/api/v1/rules",
+		bytes.NewBufferString(`{"name":"Audio to #audio","priority":1,"match_channel":"_","match_kind":"audio","action_channel_slug":"audio","action_add_tags":["auto-audio"]}`),
+		map[string]string{"Content-Type": "application/json"})
+	if r1.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/rules 1 %d: %s", r1.Code, r1.Body.String())
+	}
+	r2 := doReq(h, http.MethodPost, "/api/v1/rules",
+		bytes.NewBufferString(`{"name":"GitHub tag","priority":2,"match_domain":"github.com","action_add_tags":["dev"]}`),
+		map[string]string{"Content-Type": "application/json"})
+	if r2.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/rules 2 %d: %s", r2.Code, r2.Body.String())
+	}
+
+	// Drop an audio file into #_ -> should route automatically to #audio with #auto-audio and NO 14d scratchpad TTL
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("files", "kick_loop.wav")
+	_, _ = fw.Write([]byte("fake-wav-data"))
+	mw.Close()
+	routedRec := doReq(h, http.MethodPost, "/api/v1/channels/_/items", &mp, map[string]string{
+		"Content-Type": mw.FormDataContentType(),
+	})
+	if routedRec.Code != http.StatusCreated {
+		t.Fatalf("routed item create %d: %s", routedRec.Code, routedRec.Body.String())
+	}
+	var routedItem model.Item
+	_ = json.Unmarshal(routedRec.Body.Bytes(), &routedItem)
+	if routedItem.ChannelSlug != "audio" {
+		t.Fatalf("expected rule to route audio from #_ to #audio, got #%s", routedItem.ChannelSlug)
+	}
+	if routedItem.ExpiresAt != nil {
+		t.Fatalf("expected routed #audio item to have no scratchpad TTL, got %v", routedItem.ExpiresAt)
+	}
+	hasAutoTag := false
+	for _, tg := range routedItem.Tags {
+		if tg.Name == "auto-audio" {
+			hasAutoTag = true
+		}
+	}
+	if !hasAutoTag {
+		t.Fatalf("expected auto-audio tag from routing rule, got %+v", routedItem.Tags)
+	}
+
+	// Post a GitHub link -> gets #dev tag automatically
+	ghRec := doReq(h, http.MethodPost, "/api/v1/channels/general/items",
+		bytes.NewBufferString(`{"body":"check https://github.com/golang/go"}`),
+		map[string]string{"Content-Type": "application/json"})
+	var ghItem model.Item
+	_ = json.Unmarshal(ghRec.Body.Bytes(), &ghItem)
+	hasDev := false
+	for _, tg := range ghItem.Tags {
+		if tg.Name == "dev" {
+			hasDev = true
+		}
+	}
+	if !hasDev {
+		t.Fatalf("expected dev tag from github.com rule, got %+v", ghItem.Tags)
+	}
+
+	// 3. Custom Themes API (JSON save, CSS fetch, traversal block, bootstrap exposure, delete)
+	tSave := doReq(h, http.MethodPost, "/api/v1/themes",
+		bytes.NewBufferString(`{"id":"studio-glass","css":"/* @wzyrm-theme\nname: Studio Glass\nappearance: light\nswatches: #ffffff, #2b4bf2\n*/\n:root { --accent: #2b4bf2; }"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if tSave.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/themes %d: %s", tSave.Code, tSave.Body.String())
+	}
+	tCSS := doReq(h, http.MethodGet, "/api/v1/themes/studio-glass.css", nil, nil)
+	if tCSS.Code != http.StatusOK || !strings.Contains(tCSS.Header().Get("Content-Type"), "text/css") || !strings.Contains(tCSS.Body.String(), "--accent") {
+		t.Fatalf("GET /api/v1/themes/studio-glass.css failed: %d ct=%s body=%q", tCSS.Code, tCSS.Header().Get("Content-Type"), tCSS.Body.String())
+	}
+	tBad := doReq(h, http.MethodPost, "/api/v1/themes",
+		bytes.NewBufferString(`{"id":"../evil","css":":root{}"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if tBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid theme slug, got %d", tBad.Code)
+	}
+
+	// 4. Bootstrap & Status include views, rules, custom_themes, and 11 supported platforms
+	bootRec := doReq(h, http.MethodGet, "/api/v1/bootstrap", nil, nil)
+	var boot model.WorkspaceBootstrap
+	if err := json.Unmarshal(bootRec.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if len(boot.Views) != 1 || len(boot.Rules) != 2 || len(boot.CustomThemes) != 1 {
+		t.Fatalf("expected bootstrap views=1 rules=2 custom_themes=1, got %d/%d/%d", len(boot.Views), len(boot.Rules), len(boot.CustomThemes))
+	}
+	if boot.Status == nil || len(boot.Status.Hub.SupportedPlatforms) != 11 || boot.Status.Hub.MaxDownloadMB != 500 {
+		t.Fatalf("expected 11 supported platforms and 500 MB max in status, got %+v", boot.Status)
+	}
+
+	// Delete view & theme cleanly
+	if delV := doReq(h, http.MethodDelete, "/api/v1/views/"+view.ID, nil, nil); delV.Code != http.StatusOK {
+		t.Fatalf("DELETE view %d", delV.Code)
+	}
+	if delT := doReq(h, http.MethodDelete, "/api/v1/themes/studio-glass", nil, nil); delT.Code != http.StatusOK {
+		t.Fatalf("DELETE theme %d", delT.Code)
+	}
+}
+
+func TestWave2ExpiringSharesAndIsolation(t *testing.T) {
+	srv, database := newTestServer(t)
+	h := srv.Handler()
+
+	// Create two items with attachments: itemA will be shared, itemB will NOT be shared.
+	makeItemWithFile := func(body, filename, content string) model.Item {
+		var mp bytes.Buffer
+		mw := multipart.NewWriter(&mp)
+		_ = mw.WriteField("body", body)
+		fw, _ := mw.CreateFormFile("files", filename)
+		_, _ = fw.Write([]byte(content))
+		mw.Close()
+		rec := doReq(h, http.MethodPost, "/api/v1/channels/general/items", &mp, map[string]string{
+			"Content-Type": mw.FormDataContentType(),
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s failed %d: %s", filename, rec.Code, rec.Body.String())
+		}
+		var it model.Item
+		_ = json.Unmarshal(rec.Body.Bytes(), &it)
+		return it
+	}
+
+	itemA := makeItemWithFile("Shared synth stem notes", "shared_stem.txt", "SHARED-CONTENT-AAA")
+	itemB := makeItemWithFile("Private secret note", "private_secret.txt", "PRIVATE-CONTENT-BBB")
+
+	// Mint 24h share for itemA only
+	shBody, _ := json.Marshal(map[string]any{
+		"item_ids": []string{itemA.ID},
+		"title":    "Synth Demo Pack",
+		"ttl_sec":  3600,
+	})
+	shRec := doReq(h, http.MethodPost, "/api/v1/shares", bytes.NewReader(shBody), map[string]string{
+		"Content-Type": "application/json",
+	})
+	if shRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/shares %d: %s", shRec.Code, shRec.Body.String())
+	}
+	var sh model.Share
+	_ = json.Unmarshal(shRec.Body.Bytes(), &sh)
+	if sh.Token == "" || sh.URL != "/s/"+sh.Token {
+		t.Fatalf("unexpected share: %+v", sh)
+	}
+
+	// Simulate an unauthenticated public internet/Funnel visitor (non-loopback IP, no token)
+	doPublic := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "203.0.113.55:44444"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Private API must remain strictly blocked (401)
+	if apiRec := doPublic("/api/v1/channels"); apiRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /api/v1/channels, got %d", apiRec.Code)
+	}
+
+	// Public share page renders ONLY itemA
+	pageRec := doPublic("/s/" + sh.Token)
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("GET /s/{token} %d: %s", pageRec.Code, pageRec.Body.String())
+	}
+	htmlBody := pageRec.Body.String()
+	if !strings.Contains(htmlBody, "Synth Demo Pack") || !strings.Contains(htmlBody, "Shared synth stem notes") {
+		t.Fatalf("expected shared item on public share page")
+	}
+	if strings.Contains(htmlBody, "Private secret note") {
+		t.Fatalf("unshared item leaked onto public share page")
+	}
+
+	// Shared attachment streams cleanly
+	attARec := doPublic("/s/" + sh.Token + "/a/" + itemA.Attachments[0].ID)
+	if attARec.Code != http.StatusOK || attARec.Body.String() != "SHARED-CONTENT-AAA" {
+		t.Fatalf("expected shared attachment bytes, got %d %q", attARec.Code, attARec.Body.String())
+	}
+
+	// Unshared attachment MUST be strictly blocked (404)
+	attBRec := doPublic("/s/" + sh.Token + "/a/" + itemB.Attachments[0].ID)
+	if attBRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unshared attachment via share token, got %d", attBRec.Code)
+	}
+
+	// Unknown token -> 404
+	if miss := doPublic("/s/nonexistent-token"); miss.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown share token, got %d", miss.Code)
+	}
+
+	// Revoke share -> 410 Gone for both page and attachment
+	if rev := doReq(h, http.MethodDelete, "/api/v1/shares/"+sh.ID, nil, nil); rev.Code != http.StatusOK {
+		t.Fatalf("DELETE share %d", rev.Code)
+	}
+	if gonePage := doPublic("/s/" + sh.Token); gonePage.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone after revoke, got %d", gonePage.Code)
+	}
+	if goneAtt := doPublic("/s/" + sh.Token + "/a/" + itemA.Attachments[0].ID); goneAtt.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone on revoked share attachment, got %d", goneAtt.Code)
+	}
+
+	// Expired share -> 410 Gone
+	expShare, err := database.CreateShare(context.Background(), []string{itemA.ID}, "Expired", "owner", 15*time.Millisecond)
+	if err != nil {
+		t.Fatalf("CreateShare expired: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if expRec := doPublic("/s/" + expShare.Token); expRec.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone for expired share, got %d", expRec.Code)
+	}
+}
+
+func TestWave2AudioSliceVideoSpriteAndMetadata(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.SetDataDir(tmp)
+	cfg.Media.EnableProcessing = true
+	cfg.Media.EnableUnfurl = false
+
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer database.Close()
+
+	storeMgr, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatalf("storage.NewManager: %v", err)
+	}
+	bus := events.NewBus()
+	mediaProc := media.NewProcessor(cfg, database, storeMgr, bus)
+	if !mediaProc.HasFFmpeg() {
+		t.Skip("ffmpeg not installed; skipping real audio slice & video sprite test")
+	}
+	mediaProc.Start(ctx)
+
+	unfurlW := unfurl.NewWorker(false, database, storeMgr, bus)
+	pluginMgr := plugins.NewManager(cfg.PluginsDir(), bus)
+	srv := NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlW, pluginMgr, nil)
+	h := srv.Handler()
+
+	// 1. Generate real 2s 48kHz stereo 24-bit WAV -> verify rich audio metadata + slice export
+	wavPath := filepath.Join(tmp, "acid_loop.wav")
+	if err := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", wavPath).Run(); err != nil {
+		t.Fatalf("generate test wav: %v", err)
+	}
+	body, _ := json.Marshal(map[string]any{"body": "stereo 24-bit bounce", "local_paths": []string{wavPath}})
+	postAudio := doReq(h, http.MethodPost, "/api/v1/channels/audio/items", bytes.NewReader(body), map[string]string{
+		"Content-Type": "application/json",
+	})
+	var audioItem model.Item
+	_ = json.Unmarshal(postAudio.Body.Bytes(), &audioItem)
+
+	deadline := time.Now().Add(8 * time.Second)
+	var readyAudio model.Item
+	for time.Now().Before(deadline) {
+		r := doReq(h, http.MethodGet, "/api/v1/items/"+audioItem.ID, nil, nil)
+		_ = json.Unmarshal(r.Body.Bytes(), &readyAudio)
+		if len(readyAudio.Attachments) == 1 && readyAudio.Attachments[0].BitDepth != nil && readyAudio.Attachments[0].AudioChannels != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(readyAudio.Attachments) != 1 || readyAudio.Attachments[0].BitDepth == nil || *readyAudio.Attachments[0].BitDepth != 24 ||
+		readyAudio.Attachments[0].AudioChannels == nil || *readyAudio.Attachments[0].AudioChannels != 2 {
+		t.Fatalf("expected 24-bit stereo audio metadata, got %+v", readyAudio.Attachments)
+	}
+
+	attID := readyAudio.Attachments[0].ID
+	badSlice := doReq(h, http.MethodGet, "/api/v1/attachments/"+attID+"/slice?start_ms=1000&end_ms=500", nil, nil)
+	if badSlice.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid slice range, got %d", badSlice.Code)
+	}
+
+	sliceRec := doReq(h, http.MethodGet, "/api/v1/attachments/"+attID+"/slice?start_ms=500&end_ms=1500", nil, nil)
+	if sliceRec.Code != http.StatusOK {
+		t.Fatalf("GET slice %d: %s", sliceRec.Code, sliceRec.Body.String())
+	}
+	if !strings.Contains(sliceRec.Header().Get("Content-Disposition"), "acid_loop_slice.wav") {
+		t.Fatalf("unexpected Content-Disposition: %q", sliceRec.Header().Get("Content-Disposition"))
+	}
+	if sliceRec.Body.Len() < 1000 || !bytes.HasPrefix(sliceRec.Body.Bytes(), []byte("RIFF")) {
+		t.Fatalf("expected valid sliced RIFF WAV output, got %d bytes", sliceRec.Body.Len())
+	}
+
+	// 2. Generate real 2s MP4 video -> verify hover-scrub sprite sheet + /sprite endpoint
+	mp4Path := filepath.Join(tmp, "clip.mp4")
+	if err := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=10",
+		"-pix_fmt", "yuv420p", mp4Path).Run(); err != nil {
+		t.Fatalf("generate test mp4: %v", err)
+	}
+	vbody, _ := json.Marshal(map[string]any{"body": "motion test", "local_paths": []string{mp4Path}})
+	postVid := doReq(h, http.MethodPost, "/api/v1/channels/inspo/items", bytes.NewReader(vbody), map[string]string{
+		"Content-Type": "application/json",
+	})
+	var vidItem model.Item
+	_ = json.Unmarshal(postVid.Body.Bytes(), &vidItem)
+
+	deadline = time.Now().Add(10 * time.Second)
+	var readyVid model.Item
+	for time.Now().Before(deadline) {
+		r := doReq(h, http.MethodGet, "/api/v1/items/"+vidItem.ID, nil, nil)
+		_ = json.Unmarshal(r.Body.Bytes(), &readyVid)
+		if len(readyVid.Attachments) == 1 && readyVid.Attachments[0].SpriteURL != "" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(readyVid.Attachments) != 1 || readyVid.Attachments[0].SpriteURL == "" ||
+		readyVid.Attachments[0].SpriteFrames == nil || *readyVid.Attachments[0].SpriteFrames != 10 {
+		t.Fatalf("expected 10-frame video sprite sheet, got %+v", readyVid.Attachments)
+	}
+	spRec := doReq(h, http.MethodGet, readyVid.Attachments[0].SpriteURL, nil, nil)
+	if spRec.Code != http.StatusOK || spRec.Header().Get("Content-Type") != "image/jpeg" || spRec.Body.Len() < 500 {
+		t.Fatalf("expected 200 image/jpeg sprite, got %d ct=%s bytes=%d", spRec.Code, spRec.Header().Get("Content-Type"), spRec.Body.Len())
+	}
+}

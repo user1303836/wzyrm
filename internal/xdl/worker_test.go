@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -310,5 +311,157 @@ func TestWorkerRespectsUserPrefAndMaxSize(t *testing.T) {
 	gotAfterGuard, _ := database.GetItem(ctx, item.ID)
 	if len(gotAfterGuard.Attachments) != 0 {
 		t.Fatalf("expected oversized media to be rejected, got %d attachments", len(gotAfterGuard.Attachments))
+	}
+}
+
+func TestExtractMediaURLsAllPlatforms(t *testing.T) {
+	body := `
+https://x.com/alice/status/1899999999999999999
+https://www.youtube.com/watch?v=dQw4w9WgXcQ
+https://youtu.be/dQw4w9WgXcQ
+https://www.instagram.com/reel/C8xYz12345/
+https://www.tiktok.com/@synth/video/7399999999999999999
+https://soundcloud.com/aphextwin/xtal
+https://boards.bandcamp.com/track/roygbiv
+https://www.pinterest.com/pin/1234567890123/
+https://www.reddit.com/r/synthesizers/comments/1abcde/cool_patch/
+https://bsky.app/profile/alice.bsky.social/post/3kxy12345
+https://vimeo.com/987654321
+https://clips.twitch.tv/FunClipSlug
+https://example.com/plain-article`
+
+	links := ExtractMediaURLs(body)
+	want := []string{"x", "youtube", "instagram", "tiktok", "soundcloud", "bandcamp", "pinterest", "reddit", "bluesky", "vimeo", "twitch"}
+	if len(links) != len(want) {
+		t.Fatalf("expected %d deduplicated platform links, got %d: %+v", len(want), len(links), links)
+	}
+	for i, p := range want {
+		if links[i].Platform != p {
+			t.Errorf("links[%d].Platform = %q, want %q", i, links[i].Platform, p)
+		}
+	}
+}
+
+func TestParseSubtitleTextWebVTTAndSRT(t *testing.T) {
+	vtt := `WEBVTT
+Kind: captions
+Language: en
+
+00:00:01.000 --> 00:00:03.000
+welcome to<00:00:01.500><c> modular</c> synthesis
+
+00:00:03.000 --> 00:00:05.000
+welcome to modular synthesis
+today we patch a resonant filter
+
+00:00:05.000 --> 00:00:07.000
+today we patch a resonant filter &amp; delay`
+
+	got := ParseSubtitleText(vtt)
+	if !strings.Contains(got, "welcome to modular synthesis") || !strings.Contains(got, "resonant filter & delay") {
+		t.Fatalf("unexpected parsed VTT transcript: %q", got)
+	}
+	if strings.Contains(got, "WEBVTT") || strings.Contains(got, "-->") || strings.Contains(got, "<c>") {
+		t.Fatalf("expected cue metadata stripped, got %q", got)
+	}
+}
+
+func TestWorkerYouTubeCaptionsIndexedInFTS(t *testing.T) {
+	ctx := context.Background()
+	w, database, _, _ := newTestWorkerEnv(t)
+
+	w.ytdlpPath = "/mock/yt-dlp"
+	w.runYtdlp = func(ctx context.Context, ytdlpPath, mediaURL, outDir string) error {
+		if err := os.WriteFile(filepath.Join(outDir, "abc123_1.mp4"), []byte("fake-youtube-video"), 0o644); err != nil {
+			return err
+		}
+		vtt := "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nSecret spoken phrase polyrhythmQuadrature in this tutorial\n"
+		return os.WriteFile(filepath.Join(outDir, "abc123_1.en.vtt"), []byte(vtt), 0o644)
+	}
+
+	ch, _ := database.GetChannel(ctx, "dev-inspo")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "great talk https://www.youtube.com/watch?v=abc123XYZ",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	w.ProcessItem(ctx, item.ID)
+
+	updated, _ := database.GetItem(ctx, item.ID)
+	if len(updated.Attachments) != 1 || !strings.Contains(updated.Attachments[0].ExtractedText, "polyrhythmQuadrature") {
+		t.Fatalf("expected YouTube caption transcript attached, got %+v", updated.Attachments)
+	}
+
+	hits, err := database.Search(ctx, db.ParseSearchQuery("polyrhythmQuadrature"))
+	if err != nil || len(hits) != 1 || hits[0].ID != item.ID {
+		t.Fatalf("expected FTS5 search to find YouTube caption text, got hits=%d err=%v", len(hits), err)
+	}
+}
+
+func TestWorkerBlueskyFallbackAndPlatformToggles(t *testing.T) {
+	ctx := context.Background()
+	w, database, _, _ := newTestWorkerEnv(t)
+	w.ytdlpPath = ""
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/xrpc/app.bsky.feed.getPostThread":
+			rw.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(rw).Encode(map[string]any{
+				"thread": map[string]any{
+					"post": map[string]any{
+						"embed": map[string]any{
+							"images": []map[string]any{
+								{"fullsize": srv.URL + "/bsky1.jpg", "aspectRatio": map[string]int{"width": 1000, "height": 750}},
+								{"fullsize": srv.URL + "/bsky2.png", "aspectRatio": map[string]int{"width": 800, "height": 800}},
+							},
+						},
+					},
+				},
+			})
+		case "/bsky1.jpg":
+			rw.Header().Set("Content-Type", "image/jpeg")
+			_, _ = rw.Write([]byte("bsky-img-1"))
+		case "/bsky2.png":
+			rw.Header().Set("Content-Type", "image/png")
+			_, _ = rw.Write([]byte("bsky-img-2"))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+	w.bskyAPIBase = srv.URL
+
+	ch, _ := database.GetChannel(ctx, "inspo")
+	it1, _, _ := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://bsky.app/profile/artist.bsky.social/post/3kxy999",
+	})
+	w.ProcessItem(ctx, it1.ID)
+
+	got1, _ := database.GetItem(ctx, it1.ID)
+	if len(got1.Attachments) != 2 {
+		t.Fatalf("expected 2 Bluesky photo attachments, got %d", len(got1.Attachments))
+	}
+
+	// Disable bluesky specifically via user_prefs.media_platforms
+	_, _, err := database.UpdateUserPrefs(ctx, map[string]any{
+		PrefKeyMediaPlatforms: map[string]any{"bluesky": false},
+	}, "owner")
+	if err != nil {
+		t.Fatalf("UpdateUserPrefs: %v", err)
+	}
+	it2, _, _ := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://bsky.app/profile/artist.bsky.social/post/3kxy888",
+	})
+	w.ProcessItem(ctx, it2.ID)
+	got2, _ := database.GetItem(ctx, it2.ID)
+	if len(got2.Attachments) != 0 {
+		t.Fatalf("expected 0 attachments when bluesky platform disabled, got %d", len(got2.Attachments))
 	}
 }

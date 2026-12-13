@@ -202,14 +202,14 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	w, h, durMs, _ := p.probeMedia(probeCtx, inputPath)
+	meta := p.probeMedia(probeCtx, inputPath)
 
 	thumbPath := filepath.Join(p.store.DerivedDir, att.ID+".jpg")
 	ffCtx, cancel2 := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel2()
 
 	seek := "00:00:01"
-	if isImage || (durMs != nil && *durMs < 1500) {
+	if isImage || (meta.DurationMs != nil && *meta.DurationMs < 1500) {
 		seek = "00:00:00"
 	}
 
@@ -224,9 +224,65 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 		thumbPath = ""
 	}
 
-	if ev, err := p.db.UpdateAttachmentMedia(ctx, att.ID, w, h, durMs, nil, thumbPath, nil); err == nil && ev != nil {
+	var spritePath string
+	var spriteFrames *int
+	if !isImage {
+		sp, frames := p.generateVideoSprite(ctx, att.ID, inputPath, meta.DurationMs)
+		if sp != "" && frames > 0 {
+			spritePath = sp
+			spriteFrames = &frames
+		}
+	}
+
+	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+		Width:        meta.Width,
+		Height:       meta.Height,
+		DurationMs:   meta.DurationMs,
+		ThumbPath:    thumbPath,
+		SpritePath:   spritePath,
+		SpriteFrames: spriteFrames,
+	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
+}
+
+func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath string, durMs *int64) (string, int) {
+	if p.ffmpegPath == "" {
+		return "", 0
+	}
+	const targetFrames = 10
+	spritePath := filepath.Join(p.store.DerivedDir, attID+"_sprite.jpg")
+
+	vf := "scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile=10x1"
+	if durMs != nil && *durMs > 0 {
+		durSec := float64(*durMs) / 1000.0
+		fps := float64(targetFrames) / durSec
+		if fps < 0.01 {
+			fps = 0.01
+		}
+		vf = fmt.Sprintf("fps=%.6f,scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile=%dx1", fps, targetFrames)
+	}
+
+	sCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(sCtx, p.ffmpegPath,
+		"-y", "-v", "error", "-i", inputPath,
+		"-frames:v", "1",
+		"-vf", vf,
+		"-q:v", "5",
+		spritePath,
+	)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(spritePath)
+		return "", 0
+	}
+	st, err := os.Stat(spritePath)
+	if err != nil || st.Size() <= 0 {
+		_ = os.Remove(spritePath)
+		return "", 0
+	}
+	return spritePath, targetFrames
 }
 
 func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
@@ -241,75 +297,226 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_, _, durMs, sampleRate := p.probeMedia(probeCtx, inputPath)
+	meta := p.probeMedia(probeCtx, inputPath)
 
-	// Extract compact 120-bin RMS waveform peaks via 8kHz mono s16le downmix
 	wfCtx, cancel2 := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel2()
 	waveform := p.computeAudioWaveform(wfCtx, inputPath, 120)
 
-	if ev, err := p.db.UpdateAttachmentMedia(ctx, att.ID, nil, nil, durMs, sampleRate, "", waveform); err == nil && ev != nil {
+	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+		DurationMs:    meta.DurationMs,
+		SampleRate:    meta.SampleRate,
+		BitDepth:      meta.BitDepth,
+		AudioChannels: meta.AudioChannels,
+		Waveform:      waveform,
+	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
 }
 
+// SliceAudio trims [startMs, endMs] from inputPath into a temp file in outDir.
+// Caller is responsible for removing outPath after serving.
+func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename string, startMs, endMs int64, outDir string) (outPath, outFilename, outMime string, err error) {
+	if p.ffmpegPath == "" {
+		return "", "", "", fmt.Errorf("ffmpeg not available")
+	}
+	if startMs < 0 || endMs <= startMs {
+		return "", "", "", fmt.Errorf("invalid slice range")
+	}
+
+	origBase := filepath.Base(origFilename)
+	origExt := strings.ToLower(filepath.Ext(origBase))
+	stem := strings.TrimSuffix(origBase, filepath.Ext(origBase))
+	if stem == "" {
+		stem = "audio"
+	}
+
+	outExt := origExt
+	outMime = "audio/wav"
+	codecArgs := []string{"-c:a", "copy"}
+
+	switch origExt {
+	case ".wav", ".wave":
+		outExt = ".wav"
+		outMime = "audio/wav"
+		codecArgs = []string{"-c:a", "copy"}
+	case ".aif", ".aiff":
+		outExt = ".aiff"
+		outMime = "audio/aiff"
+		codecArgs = []string{"-c:a", "copy"}
+	case ".flac":
+		outExt = ".flac"
+		outMime = "audio/flac"
+		codecArgs = []string{"-c:a", "flac"}
+	case ".mp3":
+		outExt = ".mp3"
+		outMime = "audio/mpeg"
+		codecArgs = []string{"-c:a", "libmp3lame", "-q:a", "2"}
+	case ".m4a":
+		outExt = ".m4a"
+		outMime = "audio/mp4"
+		codecArgs = []string{"-c:a", "aac", "-b:a", "192k"}
+	case ".ogg":
+		outExt = ".ogg"
+		outMime = "audio/ogg"
+		codecArgs = []string{"-c:a", "libvorbis", "-q:a", "5"}
+	default:
+		outExt = ".wav"
+		outMime = "audio/wav"
+		codecArgs = []string{"-c:a", "pcm_s16le"}
+	}
+
+	tmp, err := os.CreateTemp(outDir, "slice-*"+outExt)
+	if err != nil {
+		return "", "", "", err
+	}
+	outPath = tmp.Name()
+	tmp.Close()
+
+	startSec := fmt.Sprintf("%.3f", float64(startMs)/1000.0)
+	durSec := fmt.Sprintf("%.3f", float64(endMs-startMs)/1000.0)
+
+	sCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	args := []string{"-y", "-v", "error", "-i", inputPath, "-ss", startSec, "-t", durSec, "-vn"}
+	args = append(args, codecArgs...)
+	args = append(args, outPath)
+
+	if err := exec.CommandContext(sCtx, p.ffmpegPath, args...).Run(); err != nil {
+		// Fall back to lossless PCM WAV if codec encoder isn't compiled into host ffmpeg.
+		_ = os.Remove(outPath)
+		if outExt != ".wav" {
+			outExt = ".wav"
+			outMime = "audio/wav"
+			tmp2, err2 := os.CreateTemp(outDir, "slice-*.wav")
+			if err2 != nil {
+				return "", "", "", err2
+			}
+			outPath = tmp2.Name()
+			tmp2.Close()
+			fbArgs := []string{"-y", "-v", "error", "-i", inputPath, "-ss", startSec, "-t", durSec, "-vn", "-c:a", "pcm_s16le", outPath}
+			if err3 := exec.CommandContext(sCtx, p.ffmpegPath, fbArgs...).Run(); err3 != nil {
+				_ = os.Remove(outPath)
+				return "", "", "", fmt.Errorf("ffmpeg slice failed: %w", err3)
+			}
+		} else {
+			return "", "", "", fmt.Errorf("ffmpeg slice failed: %w", err)
+		}
+	}
+
+	outFilename = fmt.Sprintf("%s_slice%s", stem, outExt)
+	return outPath, outFilename, outMime, nil
+}
+
 type ffprobeOutput struct {
 	Streams []struct {
-		CodecType  string `json:"codec_type"`
-		Width      int    `json:"width"`
-		Height     int    `json:"height"`
-		SampleRate string `json:"sample_rate"`
-		Duration   string `json:"duration"`
+		CodecType        string `json:"codec_type"`
+		CodecName        string `json:"codec_name"`
+		Width            int    `json:"width"`
+		Height           int    `json:"height"`
+		SampleRate       string `json:"sample_rate"`
+		Channels         int    `json:"channels"`
+		BitsPerSample    int    `json:"bits_per_sample"`
+		BitsPerRawSample string `json:"bits_per_raw_sample"`
+		SampleFmt        string `json:"sample_fmt"`
+		Duration         string `json:"duration"`
 	} `json:"streams"`
 	Format struct {
 		Duration string `json:"duration"`
 	} `json:"format"`
 }
 
-func (p *Processor) probeMedia(ctx context.Context, inputPath string) (*int, *int, *int64, *int) {
+type probedMedia struct {
+	Width         *int
+	Height        *int
+	DurationMs    *int64
+	SampleRate    *int
+	BitDepth      *int
+	AudioChannels *int
+}
+
+func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedia {
+	var res probedMedia
 	if p.ffprobePath == "" {
-		return nil, nil, nil, nil
+		return res
 	}
 	cmd := exec.CommandContext(ctx, p.ffprobePath,
 		"-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", inputPath,
 	)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, nil, nil, nil
+		return res
 	}
 	var parsed ffprobeOutput
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		return nil, nil, nil, nil
+		return res
 	}
-
-	var w, h, sr *int
-	var durMs *int64
 
 	if parsed.Format.Duration != "" {
 		if sec, err := strconv.ParseFloat(parsed.Format.Duration, 64); err == nil && sec > 0 {
 			ms := int64(sec * 1000)
-			durMs = &ms
+			res.DurationMs = &ms
 		}
 	}
 
 	for _, st := range parsed.Streams {
-		if st.CodecType == "video" && st.Width > 0 && st.Height > 0 && w == nil {
+		if st.CodecType == "video" && st.Width > 0 && st.Height > 0 && res.Width == nil {
 			wv, hv := st.Width, st.Height
-			w, h = &wv, &hv
+			res.Width, res.Height = &wv, &hv
 		}
-		if st.CodecType == "audio" && st.SampleRate != "" && sr == nil {
-			if rate, err := strconv.Atoi(st.SampleRate); err == nil && rate > 0 {
-				sr = &rate
+		if st.CodecType == "audio" {
+			if st.SampleRate != "" && res.SampleRate == nil {
+				if rate, err := strconv.Atoi(st.SampleRate); err == nil && rate > 0 {
+					res.SampleRate = &rate
+				}
+			}
+			if st.Channels > 0 && res.AudioChannels == nil {
+				ch := st.Channels
+				res.AudioChannels = &ch
+			}
+			if res.BitDepth == nil {
+				if bd := detectBitDepth(st.BitsPerSample, st.BitsPerRawSample, st.CodecName, st.SampleFmt); bd > 0 {
+					res.BitDepth = &bd
+				}
 			}
 		}
-		if durMs == nil && st.Duration != "" {
+		if res.DurationMs == nil && st.Duration != "" {
 			if sec, err := strconv.ParseFloat(st.Duration, 64); err == nil && sec > 0 {
 				ms := int64(sec * 1000)
-				durMs = &ms
+				res.DurationMs = &ms
 			}
 		}
 	}
-	return w, h, durMs, sr
+	return res
+}
+
+func detectBitDepth(bitsPerSample int, bitsPerRawSample, codecName, sampleFmt string) int {
+	if bitsPerSample > 0 {
+		return bitsPerSample
+	}
+	if bitsPerRawSample != "" {
+		if n, err := strconv.Atoi(bitsPerRawSample); err == nil && n > 0 {
+			return n
+		}
+	}
+	codec := strings.ToLower(codecName)
+	isLossless := strings.HasPrefix(codec, "pcm_") || codec == "flac" || codec == "alac" || codec == "wavpack"
+	if !isLossless {
+		return 0
+	}
+	switch strings.ToLower(sampleFmt) {
+	case "u8", "u8p":
+		return 8
+	case "s16", "s16p":
+		return 16
+	case "s32", "s32p", "flt", "fltp":
+		return 32
+	case "dbl", "dblp":
+		return 64
+	default:
+		return 0
+	}
 }
 
 func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, bins int) []float32 {

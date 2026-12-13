@@ -1,0 +1,886 @@
+package db
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, name, icon, query, position, created_at
+		FROM saved_views
+		ORDER BY position ASC, created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.SavedView, 0)
+	for rows.Next() {
+		var v model.SavedView
+		var createdAt string
+		if err := rows.Scan(&v.ID, &v.Name, &v.Icon, &v.Query, &v.Position, &createdAt); err != nil {
+			return nil, err
+		}
+		v.CreatedAt = parseTime(createdAt)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+type CreateSavedViewInput struct {
+	Name     string
+	Icon     string
+	Query    string
+	Position *int
+}
+
+func (d *DB) CreateSavedView(ctx context.Context, in CreateSavedViewInput, actorID string) (*model.SavedView, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	name := strings.TrimSpace(in.Name)
+	query := strings.TrimSpace(in.Query)
+	if name == "" || query == "" {
+		return nil, nil, fmt.Errorf("name and query required")
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	pos := 0
+	if in.Position != nil {
+		pos = *in.Position
+	} else {
+		var maxPos sql.NullInt64
+		_ = tx.QueryRowContext(ctx, `SELECT MAX(position) FROM saved_views`).Scan(&maxPos)
+		if maxPos.Valid {
+			pos = int(maxPos.Int64) + 1
+		}
+	}
+
+	now := time.Now().UTC()
+	v := &model.SavedView{
+		ID:        d.NewID(),
+		Name:      name,
+		Icon:      strings.TrimSpace(in.Icon),
+		Query:     query,
+		Position:  pos,
+		CreatedAt: now,
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO saved_views (id, name, icon, query, position, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, v.ID, v.Name, v.Icon, v.Query, v.Position, now.Format(time.RFC3339Nano)); err != nil {
+		return nil, nil, err
+	}
+
+	allViews, err := listSavedViewsTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev := &model.Event{
+		Type:      "views.updated",
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   allViews,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return v, ev, nil
+}
+
+type UpdateSavedViewInput struct {
+	Name     *string
+	Icon     *string
+	Query    *string
+	Position *int
+}
+
+func (d *DB) UpdateSavedView(ctx context.Context, id string, in UpdateSavedViewInput, actorID string) (*model.SavedView, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var sets []string
+	var args []any
+	if in.Name != nil {
+		n := strings.TrimSpace(*in.Name)
+		if n == "" {
+			return nil, nil, fmt.Errorf("name cannot be empty")
+		}
+		sets = append(sets, "name = ?")
+		args = append(args, n)
+	}
+	if in.Icon != nil {
+		sets = append(sets, "icon = ?")
+		args = append(args, strings.TrimSpace(*in.Icon))
+	}
+	if in.Query != nil {
+		q := strings.TrimSpace(*in.Query)
+		if q == "" {
+			return nil, nil, fmt.Errorf("query cannot be empty")
+		}
+		sets = append(sets, "query = ?")
+		args = append(args, q)
+	}
+	if in.Position != nil {
+		sets = append(sets, "position = ?")
+		args = append(args, *in.Position)
+	}
+	if len(sets) > 0 {
+		args = append(args, id)
+		res, err := tx.ExecContext(ctx, `UPDATE saved_views SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return nil, nil, ErrNotFound
+		}
+	}
+
+	var updated model.SavedView
+	var createdAt string
+	err = tx.QueryRowContext(ctx, `SELECT id, name, icon, query, position, created_at FROM saved_views WHERE id = ?`, id).
+		Scan(&updated.ID, &updated.Name, &updated.Icon, &updated.Query, &updated.Position, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	updated.CreatedAt = parseTime(createdAt)
+
+	allViews, err := listSavedViewsTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev := &model.Event{
+		Type:      "views.updated",
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   allViews,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return &updated, ev, nil
+}
+
+func (d *DB) DeleteSavedView(ctx context.Context, id, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM saved_views WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+
+	allViews, err := listSavedViewsTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	ev := &model.Event{
+		Type:      "views.updated",
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   allViews,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+func listSavedViewsTx(ctx context.Context, tx *sql.Tx) ([]model.SavedView, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name, icon, query, position, created_at
+		FROM saved_views
+		ORDER BY position ASC, created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.SavedView, 0)
+	for rows.Next() {
+		var v model.SavedView
+		var createdAt string
+		if err := rows.Scan(&v.ID, &v.Name, &v.Icon, &v.Query, &v.Position, &createdAt); err != nil {
+			return nil, err
+		}
+		v.CreatedAt = parseTime(createdAt)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) ListRoutingRules(ctx context.Context) ([]model.RoutingRule, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, name, enabled, priority, match_channel, match_domain, match_kind, match_ext,
+		       match_contains, action_channel_slug, action_add_tags_json, created_at
+		FROM routing_rules
+		ORDER BY priority ASC, created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRoutingRules(rows)
+}
+
+func scanRoutingRules(rows *sql.Rows) ([]model.RoutingRule, error) {
+	out := make([]model.RoutingRule, 0)
+	for rows.Next() {
+		var r model.RoutingRule
+		var enabled int
+		var tagsJSON, createdAt string
+		if err := rows.Scan(&r.ID, &r.Name, &enabled, &r.Priority, &r.MatchChannel, &r.MatchDomain,
+			&r.MatchKind, &r.MatchExt, &r.MatchContains, &r.ActionChannelSlug, &tagsJSON, &createdAt); err != nil {
+			return nil, err
+		}
+		r.Enabled = enabled != 0
+		r.ActionAddTags = make([]string, 0)
+		_ = json.Unmarshal([]byte(tagsJSON), &r.ActionAddTags)
+		r.CreatedAt = parseTime(createdAt)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+type CreateRoutingRuleInput struct {
+	Name              string
+	Enabled           *bool
+	Priority          int
+	MatchChannel      string
+	MatchDomain       string
+	MatchKind         string
+	MatchExt          string
+	MatchContains     string
+	ActionChannelSlug string
+	ActionAddTags     []string
+}
+
+func (d *DB) CreateRoutingRule(ctx context.Context, in CreateRoutingRuleInput, actorID string) (*model.RoutingRule, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, nil, fmt.Errorf("rule name required")
+	}
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	enabledInt := 0
+	if enabled {
+		enabledInt = 1
+	}
+
+	tags := normalizeRuleTags(in.ActionAddTags)
+	tagsBytes, _ := json.Marshal(tags)
+	now := time.Now().UTC()
+
+	r := &model.RoutingRule{
+		ID:                d.NewID(),
+		Name:              name,
+		Enabled:           enabled,
+		Priority:          in.Priority,
+		MatchChannel:      strings.TrimPrefix(strings.TrimSpace(in.MatchChannel), "#"),
+		MatchDomain:       strings.TrimSpace(in.MatchDomain),
+		MatchKind:         strings.TrimSpace(in.MatchKind),
+		MatchExt:          strings.TrimSpace(in.MatchExt),
+		MatchContains:     strings.TrimSpace(in.MatchContains),
+		ActionChannelSlug: strings.TrimPrefix(strings.TrimSpace(in.ActionChannelSlug), "#"),
+		ActionAddTags:     tags,
+		CreatedAt:         now,
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO routing_rules (id, name, enabled, priority, match_channel, match_domain, match_kind,
+		                           match_ext, match_contains, action_channel_slug, action_add_tags_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.Name, enabledInt, r.Priority, r.MatchChannel, r.MatchDomain, r.MatchKind,
+		r.MatchExt, r.MatchContains, r.ActionChannelSlug, string(tagsBytes), now.Format(time.RFC3339Nano)); err != nil {
+		return nil, nil, err
+	}
+
+	allRules, err := listRoutingRulesTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev := &model.Event{
+		Type:      "rules.updated",
+		ActorID:   actorID,
+		Timestamp: now,
+		Payload:   allRules,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return r, ev, nil
+}
+
+type UpdateRoutingRuleInput struct {
+	Name              *string
+	Enabled           *bool
+	Priority          *int
+	MatchChannel      *string
+	MatchDomain       *string
+	MatchKind         *string
+	MatchExt          *string
+	MatchContains     *string
+	ActionChannelSlug *string
+	ActionAddTags     []string
+	SetActionAddTags  bool
+}
+
+func (d *DB) UpdateRoutingRule(ctx context.Context, id string, in UpdateRoutingRuleInput, actorID string) (*model.RoutingRule, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var sets []string
+	var args []any
+	if in.Name != nil {
+		n := strings.TrimSpace(*in.Name)
+		if n == "" {
+			return nil, nil, fmt.Errorf("rule name cannot be empty")
+		}
+		sets = append(sets, "name = ?")
+		args = append(args, n)
+	}
+	if in.Enabled != nil {
+		v := 0
+		if *in.Enabled {
+			v = 1
+		}
+		sets = append(sets, "enabled = ?")
+		args = append(args, v)
+	}
+	if in.Priority != nil {
+		sets = append(sets, "priority = ?")
+		args = append(args, *in.Priority)
+	}
+	if in.MatchChannel != nil {
+		sets = append(sets, "match_channel = ?")
+		args = append(args, strings.TrimPrefix(strings.TrimSpace(*in.MatchChannel), "#"))
+	}
+	if in.MatchDomain != nil {
+		sets = append(sets, "match_domain = ?")
+		args = append(args, strings.TrimSpace(*in.MatchDomain))
+	}
+	if in.MatchKind != nil {
+		sets = append(sets, "match_kind = ?")
+		args = append(args, strings.TrimSpace(*in.MatchKind))
+	}
+	if in.MatchExt != nil {
+		sets = append(sets, "match_ext = ?")
+		args = append(args, strings.TrimSpace(*in.MatchExt))
+	}
+	if in.MatchContains != nil {
+		sets = append(sets, "match_contains = ?")
+		args = append(args, strings.TrimSpace(*in.MatchContains))
+	}
+	if in.ActionChannelSlug != nil {
+		sets = append(sets, "action_channel_slug = ?")
+		args = append(args, strings.TrimPrefix(strings.TrimSpace(*in.ActionChannelSlug), "#"))
+	}
+	if in.SetActionAddTags {
+		tags := normalizeRuleTags(in.ActionAddTags)
+		b, _ := json.Marshal(tags)
+		sets = append(sets, "action_add_tags_json = ?")
+		args = append(args, string(b))
+	}
+	if len(sets) > 0 {
+		args = append(args, id)
+		res, err := tx.ExecContext(ctx, `UPDATE routing_rules SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return nil, nil, ErrNotFound
+		}
+	}
+
+	var updated model.RoutingRule
+	var enabled int
+	var tagsJSON, createdAt string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, name, enabled, priority, match_channel, match_domain, match_kind, match_ext,
+		       match_contains, action_channel_slug, action_add_tags_json, created_at
+		FROM routing_rules WHERE id = ?
+	`, id).Scan(&updated.ID, &updated.Name, &enabled, &updated.Priority, &updated.MatchChannel, &updated.MatchDomain,
+		&updated.MatchKind, &updated.MatchExt, &updated.MatchContains, &updated.ActionChannelSlug, &tagsJSON, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	updated.Enabled = enabled != 0
+	updated.ActionAddTags = make([]string, 0)
+	_ = json.Unmarshal([]byte(tagsJSON), &updated.ActionAddTags)
+	updated.CreatedAt = parseTime(createdAt)
+
+	allRules, err := listRoutingRulesTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ev := &model.Event{
+		Type:      "rules.updated",
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   allRules,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return &updated, ev, nil
+}
+
+func (d *DB) DeleteRoutingRule(ctx context.Context, id, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM routing_rules WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+
+	allRules, err := listRoutingRulesTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	ev := &model.Event{
+		Type:      "rules.updated",
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   allRules,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+func listRoutingRulesTx(ctx context.Context, tx *sql.Tx) ([]model.RoutingRule, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name, enabled, priority, match_channel, match_domain, match_kind, match_ext,
+		       match_contains, action_channel_slug, action_add_tags_json, created_at
+		FROM routing_rules
+		ORDER BY priority ASC, created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRoutingRules(rows)
+}
+
+func normalizeRuleTags(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, t := range raw {
+		clean := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelSlug string, in CreateItemInput, extractedURLs []string) (targetChannelSlug string, addTags []string) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name, enabled, priority, match_channel, match_domain, match_kind, match_ext,
+		       match_contains, action_channel_slug, action_add_tags_json, created_at
+		FROM routing_rules
+		WHERE enabled = 1
+		ORDER BY priority ASC, created_at ASC
+	`)
+	if err != nil {
+		return "", nil
+	}
+	rules, err := scanRoutingRules(rows)
+	rows.Close()
+	if err != nil || len(rules) == 0 {
+		return "", nil
+	}
+
+	domains := make([]string, 0, len(extractedURLs))
+	for _, raw := range extractedURLs {
+		if u, err := url.Parse(raw); err == nil {
+			h := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			if h != "" {
+				domains = append(domains, h)
+			}
+		}
+	}
+
+	kinds := make(map[string]bool)
+	exts := make(map[string]bool)
+	lowerFilenames := make([]string, 0, len(in.Attachments))
+	for _, att := range in.Attachments {
+		if att.Kind != "" {
+			kinds[strings.ToLower(att.Kind)] = true
+		}
+		if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(att.Filename)), "."); ext != "" {
+			exts[ext] = true
+		}
+		if att.Filename != "" {
+			lowerFilenames = append(lowerFilenames, strings.ToLower(att.Filename))
+		}
+	}
+	if len(domains) > 0 {
+		kinds["link"] = true
+	}
+	if strings.TrimSpace(in.Body) != "" && len(in.Attachments) == 0 {
+		kinds["note"] = true
+	}
+
+	lowerBody := strings.ToLower(in.Body)
+	lowerSrcSlug := strings.ToLower(srcChannelSlug)
+	seenTags := make(map[string]struct{})
+
+	for _, rule := range rules {
+		if !ruleMatches(rule, lowerSrcSlug, domains, kinds, exts, lowerBody, lowerFilenames) {
+			continue
+		}
+		if targetChannelSlug == "" && rule.ActionChannelSlug != "" {
+			targetChannelSlug = rule.ActionChannelSlug
+		}
+		for _, t := range rule.ActionAddTags {
+			if _, ok := seenTags[t]; !ok {
+				seenTags[t] = struct{}{}
+				addTags = append(addTags, t)
+			}
+		}
+	}
+	return targetChannelSlug, addTags
+}
+
+func ruleMatches(r model.RoutingRule, srcSlug string, domains []string, kinds, exts map[string]bool, lowerBody string, lowerFilenames []string) bool {
+	if r.MatchChannel == "" && r.MatchDomain == "" && r.MatchKind == "" && r.MatchExt == "" && r.MatchContains == "" {
+		return false
+	}
+
+	if r.MatchChannel != "" {
+		matched := false
+		for _, p := range splitCSV(r.MatchChannel) {
+			if strings.EqualFold(strings.TrimPrefix(p, "#"), srcSlug) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	if r.MatchDomain != "" {
+		matched := false
+		for _, want := range splitCSV(r.MatchDomain) {
+			w := strings.TrimPrefix(strings.ToLower(want), "www.")
+			for _, d := range domains {
+				if d == w || strings.HasSuffix(d, "."+w) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	if r.MatchKind != "" {
+		matched := false
+		for _, want := range splitCSV(r.MatchKind) {
+			if kinds[normalizeTypeAlias(want)] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	if r.MatchExt != "" {
+		matched := false
+		for _, want := range splitCSV(r.MatchExt) {
+			w := strings.TrimPrefix(strings.ToLower(want), ".")
+			if exts[w] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	if r.MatchContains != "" {
+		needle := strings.ToLower(r.MatchContains)
+		matched := strings.Contains(lowerBody, needle)
+		if !matched {
+			for _, fn := range lowerFilenames {
+				if strings.Contains(fn, needle) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy string, ttl time.Duration) (*model.Share, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	seen := make(map[string]struct{}, len(itemIDs))
+	cleaned := make([]string, 0, len(itemIDs))
+	for _, id := range itemIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		return nil, fmt.Errorf("at least one item_id required")
+	}
+
+	for _, id := range cleaned {
+		var exists int
+		err := d.sql.QueryRowContext(ctx, `SELECT 1 FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+
+	tokBytes := make([]byte, 24)
+	if _, err := rand.Read(tokBytes); err != nil {
+		return nil, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(tokBytes)
+
+	now := time.Now().UTC()
+	exp := now.Add(ttl)
+	idsJSON, _ := json.Marshal(cleaned)
+
+	sh := &model.Share{
+		ID:        d.NewID(),
+		Token:     token,
+		URL:       "/s/" + token,
+		ItemIDs:   cleaned,
+		Title:     strings.TrimSpace(title),
+		CreatedBy: createdBy,
+		ExpiresAt: exp,
+		CreatedAt: now,
+	}
+
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO shares (id, token, item_ids_json, title, created_by, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, sh.ID, sh.Token, string(idsJSON), sh.Title, sh.CreatedBy,
+		exp.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	return sh, nil
+}
+
+func (d *DB) ListShares(ctx context.Context) ([]model.Share, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, token, item_ids_json, title, created_by, expires_at, revoked_at, created_at
+		FROM shares
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Share, 0)
+	for rows.Next() {
+		var sh model.Share
+		var idsJSON, expStr, createdStr string
+		var revokedStr sql.NullString
+		if err := rows.Scan(&sh.ID, &sh.Token, &idsJSON, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr); err != nil {
+			return nil, err
+		}
+		sh.URL = "/s/" + sh.Token
+		_ = json.Unmarshal([]byte(idsJSON), &sh.ItemIDs)
+		sh.ExpiresAt = parseTime(expStr)
+		sh.RevokedAt = parseNullTime(revokedStr)
+		sh.CreatedAt = parseTime(createdStr)
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetShareByToken(ctx context.Context, token string) (*model.Share, error) {
+	var sh model.Share
+	var idsJSON, expStr, createdStr string
+	var revokedStr sql.NullString
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT id, token, item_ids_json, title, created_by, expires_at, revoked_at, created_at
+		FROM shares WHERE token = ?
+	`, token).Scan(&sh.ID, &sh.Token, &idsJSON, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	sh.URL = "/s/" + sh.Token
+	_ = json.Unmarshal([]byte(idsJSON), &sh.ItemIDs)
+	sh.ExpiresAt = parseTime(expStr)
+	sh.RevokedAt = parseNullTime(revokedStr)
+	sh.CreatedAt = parseTime(createdStr)
+	return &sh, nil
+}
+
+func (d *DB) RevokeShare(ctx context.Context, id string) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	res, err := d.sql.ExecContext(ctx, `
+		UPDATE shares SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL
+	`, time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (d *DB) GetWatchedFile(ctx context.Context, absPath string) (mtimeNs, sizeBytes int64, blobHash string, found bool, err error) {
+	err = d.sql.QueryRowContext(ctx, `
+		SELECT mtime_ns, size_bytes, blob_hash FROM watched_files WHERE path = ?
+	`, absPath).Scan(&mtimeNs, &sizeBytes, &blobHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, "", false, nil
+	}
+	if err != nil {
+		return 0, 0, "", false, err
+	}
+	return mtimeNs, sizeBytes, blobHash, true, nil
+}
+
+func (d *DB) RecordWatchedFile(ctx context.Context, absPath string, mtimeNs, sizeBytes int64, blobHash, itemID string) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO watched_files (path, mtime_ns, size_bytes, blob_hash, item_id, ingested_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(path) DO UPDATE SET
+			mtime_ns = excluded.mtime_ns,
+			size_bytes = excluded.size_bytes,
+			blob_hash = excluded.blob_hash,
+			item_id = excluded.item_id,
+			ingested_at = excluded.ingested_at
+	`, absPath, mtimeNs, sizeBytes, blobHash, itemID, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}

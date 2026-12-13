@@ -212,6 +212,98 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 	http.ServeContent(w, r, att.ID+".jpg", att.CreatedAt, f)
 }
 
+func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "attachments:read"); !ok {
+		return
+	}
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil || att.SpritePath == "" {
+		writeError(w, http.StatusNotFound, "sprite not ready")
+		return
+	}
+	f, err := os.Open(att.SpritePath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "sprite missing")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	http.ServeContent(w, r, att.ID+"_sprite.jpg", att.CreatedAt, f)
+}
+
+func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "attachments:read"); !ok {
+		return
+	}
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if att.Kind != "audio" && att.Kind != "video" {
+		writeError(w, http.StatusBadRequest, "slice export requires an audio or video attachment")
+		return
+	}
+
+	startMs, err1 := strconv.ParseInt(r.URL.Query().Get("start_ms"), 10, 64)
+	endMs, err2 := strconv.ParseInt(r.URL.Query().Get("end_ms"), 10, 64)
+	if err1 != nil || err2 != nil || startMs < 0 || endMs <= startMs {
+		writeError(w, http.StatusBadRequest, "valid start_ms and end_ms query parameters required (end_ms > start_ms >= 0)")
+		return
+	}
+	if !s.media.HasFFmpeg() {
+		writeError(w, http.StatusServiceUnavailable, "ffmpeg is required for audio slice export")
+		return
+	}
+
+	var inputPath string
+	if att.StorageMode == "linked" {
+		if !s.store.CheckLinkedOnline(att.LinkedPath) {
+			writeError(w, http.StatusServiceUnavailable, "source_offline")
+			return
+		}
+		inputPath = att.LinkedPath
+	} else {
+		if lp, ok := s.store.Store.LocalPath(att.BlobHash); ok {
+			inputPath = lp
+		} else {
+			rsc, _, err := s.store.Store.Open(r.Context(), att.BlobHash)
+			if err != nil {
+				writeError(w, http.StatusNotFound, "attachment content not found")
+				return
+			}
+			rsc.Close()
+			if lp, ok := s.store.Store.LocalPath(att.BlobHash); ok {
+				inputPath = lp
+			}
+		}
+	}
+	if inputPath == "" {
+		writeError(w, http.StatusNotFound, "attachment file unavailable")
+		return
+	}
+
+	outPath, outName, outMime, err := s.media.SliceAudio(r.Context(), inputPath, att.Filename, startMs, endMs, s.store.TempDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer os.Remove(outPath)
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "open slice output failed")
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", outMime)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, outName))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, outName, att.CreatedAt, f)
+}
+
 func (s *Server) handleUpdateAttachmentText(w http.ResponseWriter, r *http.Request) {
 	auth, ok := requireScope(w, r, "items:write")
 	if !ok {

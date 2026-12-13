@@ -82,8 +82,13 @@ type Attachment struct {
 	Height         *int      `json:"height,omitempty"`
 	DurationMs     *int64    `json:"duration_ms,omitempty"`
 	SampleRate     *int      `json:"sample_rate,omitempty"`
+	BitDepth       *int      `json:"bit_depth,omitempty"`
+	AudioChannels  *int      `json:"audio_channels,omitempty"`
 	ThumbPath      string    `json:"-"`
 	ThumbURL       string    `json:"thumb_url,omitempty"`
+	SpritePath     string    `json:"-"`
+	SpriteURL      string    `json:"sprite_url,omitempty"`
+	SpriteFrames   *int      `json:"sprite_frames,omitempty"`
 	ContentURL     string    `json:"content_url"`
 	Waveform       []float32 `json:"waveform,omitempty"`
 	ExtractedText  string    `json:"extracted_text,omitempty"`
@@ -91,19 +96,21 @@ type Attachment struct {
 }
 
 type LinkEmbed struct {
-	ID            string    `json:"id"`
-	ItemID        string    `json:"item_id"`
-	URL           string    `json:"url"`
-	CanonicalURL  string    `json:"canonical_url,omitempty"`
-	Domain        string    `json:"domain"`
-	Title         string    `json:"title,omitempty"`
-	Description   string    `json:"description,omitempty"`
-	ImageBlobHash string    `json:"-"`
-	ImageURL      string    `json:"image_url,omitempty"`
-	FaviconHash   string    `json:"-"`
-	FaviconURL    string    `json:"favicon_url,omitempty"`
-	Status        string    `json:"status"` // "pending" | "ready" | "failed"
-	CreatedAt     time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	ItemID          string    `json:"item_id"`
+	URL             string    `json:"url"`
+	CanonicalURL    string    `json:"canonical_url,omitempty"`
+	Domain          string    `json:"domain"`
+	Title           string    `json:"title,omitempty"`
+	Description     string    `json:"description,omitempty"`
+	ImageBlobHash   string    `json:"-"`
+	ImageURL        string    `json:"image_url,omitempty"`
+	FaviconHash     string    `json:"-"`
+	FaviconURL      string    `json:"favicon_url,omitempty"`
+	ArticleMarkdown string    `json:"article_markdown,omitempty"`
+	ArticleText     string    `json:"-"`
+	Status          string    `json:"status"` // "pending" | "ready" | "failed"
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 type Tag struct {
@@ -169,14 +176,73 @@ type SearchQuery struct {
 	Offset       int
 }
 
+type SavedView struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Icon      string    `json:"icon"`
+	Query     string    `json:"query"`
+	Position  int       `json:"position"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type RoutingRule struct {
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Enabled           bool      `json:"enabled"`
+	Priority          int       `json:"priority"`
+	MatchChannel      string    `json:"match_channel"`
+	MatchDomain       string    `json:"match_domain"`
+	MatchKind         string    `json:"match_kind"`
+	MatchExt          string    `json:"match_ext"`
+	MatchContains     string    `json:"match_contains"`
+	ActionChannelSlug string    `json:"action_channel_slug"`
+	ActionAddTags     []string  `json:"action_add_tags"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+type Share struct {
+	ID        string     `json:"id"`
+	Token     string     `json:"token"`
+	URL       string     `json:"url"`
+	ItemIDs   []string   `json:"item_ids"`
+	Title     string     `json:"title"`
+	CreatedBy string     `json:"created_by,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type PlatformInfo struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Enabled     bool   `json:"enabled"`
+	NeedsYtdlp  bool   `json:"needs_ytdlp"`
+	HasFallback bool   `json:"has_fallback"`
+}
+
+type CustomTheme struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Author      string    `json:"author,omitempty"`
+	Appearance  string    `json:"appearance"`
+	Description string    `json:"description,omitempty"`
+	Swatches    []string  `json:"swatches,omitempty"`
+	CSSURL      string    `json:"css_url"`
+	SizeBytes   int64     `json:"size_bytes"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type WorkspaceBootstrap struct {
-	LatestSeq  int64          `json:"latest_seq"`
-	Categories []Category     `json:"categories"`
-	Channels   []Channel      `json:"channels"`
-	Tags       []Tag          `json:"tags"`
-	Prefs      map[string]any `json:"prefs"`
-	Status     *SystemStatus  `json:"status,omitempty"`
-	ServerInfo ServerInfo     `json:"server_info"`
+	LatestSeq    int64          `json:"latest_seq"`
+	Categories   []Category     `json:"categories"`
+	Channels     []Channel      `json:"channels"`
+	Tags         []Tag          `json:"tags"`
+	Views        []SavedView    `json:"views"`
+	Rules        []RoutingRule  `json:"rules"`
+	CustomThemes []CustomTheme  `json:"custom_themes"`
+	Prefs        map[string]any `json:"prefs"`
+	Status       *SystemStatus  `json:"status,omitempty"`
+	ServerInfo   ServerInfo     `json:"server_info"`
 }
 
 type ServerInfo struct {
@@ -185,6 +251,7 @@ type ServerInfo struct {
 	TailscaleMode      string `json:"tailscale_mode"`
 	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
 	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
+	AutoDownloadMedia  bool   `json:"auto_download_media"`
 	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
 	ActorID            string `json:"actor_id,omitempty"`
 }
@@ -209,16 +276,20 @@ type StorageStatus struct {
 }
 
 type HubStatus struct {
-	Version            string `json:"version"`
-	Listen             string `json:"listen"`
-	DataDir            string `json:"data_dir"`
-	UptimeSec          int64  `json:"uptime_sec"`
-	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
-	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
-	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
-	ItemCount          int64  `json:"item_count"`
-	ChannelCount       int64  `json:"channel_count"`
-	PinnedCount        int64  `json:"pinned_count"`
+	Version            string          `json:"version"`
+	Listen             string          `json:"listen"`
+	DataDir            string          `json:"data_dir"`
+	UptimeSec          int64           `json:"uptime_sec"`
+	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`
+	YtdlpEnabled       bool            `json:"ytdlp_enabled"`
+	AutoDownloadMedia  bool            `json:"auto_download_media"`
+	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
+	MediaPlatforms     map[string]bool `json:"media_platforms"`
+	SupportedPlatforms []PlatformInfo  `json:"supported_platforms"`
+	MaxDownloadMB      int64           `json:"max_download_mb"`
+	ItemCount          int64           `json:"item_count"`
+	ChannelCount       int64           `json:"channel_count"`
+	PinnedCount        int64           `json:"pinned_count"`
 }
 
 type SystemStatus struct {

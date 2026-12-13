@@ -85,12 +85,12 @@ func Open(path string) (*DB, error) {
 	return d, nil
 }
 
-func (d *DB) migrate(ctx context.Context) error {
-	// Check existing columns on items via PRAGMA table_info so older wzyrm.db files migrate safely without data loss.
-	rows, err := d.sql.QueryContext(ctx, `PRAGMA table_info(items)`)
+func (d *DB) tableColumns(ctx context.Context, table string) (map[string]bool, error) {
+	rows, err := d.sql.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
-		return fmt.Errorf("pragma table_info(items): %w", err)
+		return nil, fmt.Errorf("pragma table_info(%s): %w", table, err)
 	}
+	defer rows.Close()
 	cols := make(map[string]bool)
 	for rows.Next() {
 		var (
@@ -102,29 +102,35 @@ func (d *DB) migrate(ctx context.Context) error {
 			pk         int
 		)
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
-			rows.Close()
-			return err
+			return nil, err
 		}
 		cols[strings.ToLower(name)] = true
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	return cols, rows.Err()
+}
+
+func (d *DB) ensureColumn(ctx context.Context, table string, cols map[string]bool, col, alterDDL string) error {
+	if cols[col] {
+		return nil
+	}
+	if _, err := d.sql.ExecContext(ctx, alterDDL); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, col, err)
+	}
+	return nil
+}
+
+func (d *DB) migrate(ctx context.Context) error {
+	itemCols, err := d.tableColumns(ctx, "items")
+	if err != nil {
 		return err
 	}
-	rows.Close()
-
-	if !cols["pinned_at"] {
-		if _, err := d.sql.ExecContext(ctx, `ALTER TABLE items ADD COLUMN pinned_at TEXT`); err != nil {
-			return fmt.Errorf("add items.pinned_at: %w", err)
-		}
+	if err := d.ensureColumn(ctx, "items", itemCols, "pinned_at", `ALTER TABLE items ADD COLUMN pinned_at TEXT`); err != nil {
+		return err
 	}
-	if !cols["pinned_by"] {
-		if _, err := d.sql.ExecContext(ctx, `ALTER TABLE items ADD COLUMN pinned_by TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("add items.pinned_by: %w", err)
-		}
+	if err := d.ensureColumn(ctx, "items", itemCols, "pinned_by", `ALTER TABLE items ADD COLUMN pinned_by TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
 	}
 
-	// Backfill pinned_at for any legacy pinned items that existed before pinned_at was tracked.
 	if _, err := d.sql.ExecContext(ctx, `
 		UPDATE items
 		SET pinned_at = updated_at
@@ -133,7 +139,6 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("backfill items.pinned_at: %w", err)
 	}
 
-	// Create pinned index only after pinned_at is guaranteed to exist.
 	if _, err := d.sql.ExecContext(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_items_pinned
 		ON items(channel_id, pinned, pinned_at DESC, id DESC)
@@ -142,18 +147,49 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("create idx_items_pinned: %w", err)
 	}
 
-	// Ensure user_prefs exists even on DBs opened with custom setup.
-	if _, err := d.sql.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS user_prefs (
-			key TEXT PRIMARY KEY,
-			value_json TEXT NOT NULL,
-			updated_at TEXT NOT NULL
-		)
-	`); err != nil {
-		return fmt.Errorf("ensure user_prefs: %w", err)
+	attCols, err := d.tableColumns(ctx, "attachments")
+	if err != nil {
+		return err
+	}
+	for _, spec := range [][2]string{
+		{"sprite_path", `ALTER TABLE attachments ADD COLUMN sprite_path TEXT NOT NULL DEFAULT ''`},
+		{"sprite_frames", `ALTER TABLE attachments ADD COLUMN sprite_frames INTEGER`},
+		{"bit_depth", `ALTER TABLE attachments ADD COLUMN bit_depth INTEGER`},
+		{"audio_channels", `ALTER TABLE attachments ADD COLUMN audio_channels INTEGER`},
+	} {
+		if err := d.ensureColumn(ctx, "attachments", attCols, spec[0], spec[1]); err != nil {
+			return err
+		}
 	}
 
-	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')`)
+	linkCols, err := d.tableColumns(ctx, "link_embeds")
+	if err != nil {
+		return err
+	}
+	for _, spec := range [][2]string{
+		{"article_markdown", `ALTER TABLE link_embeds ADD COLUMN article_markdown TEXT NOT NULL DEFAULT ''`},
+		{"article_text", `ALTER TABLE link_embeds ADD COLUMN article_text TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := d.ensureColumn(ctx, "link_embeds", linkCols, spec[0], spec[1]); err != nil {
+			return err
+		}
+	}
+
+	extraDDL := []string{
+		`CREATE TABLE IF NOT EXISTS user_prefs (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS saved_views (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', query TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS routing_rules (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0, match_channel TEXT NOT NULL DEFAULT '', match_domain TEXT NOT NULL DEFAULT '', match_kind TEXT NOT NULL DEFAULT '', match_ext TEXT NOT NULL DEFAULT '', match_contains TEXT NOT NULL DEFAULT '', action_channel_slug TEXT NOT NULL DEFAULT '', action_add_tags_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, item_ids_json TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_shares_token ON shares(token)`,
+		`CREATE TABLE IF NOT EXISTS watched_files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, blob_hash TEXT NOT NULL DEFAULT '', item_id TEXT NOT NULL, ingested_at TEXT NOT NULL)`,
+	}
+	for _, ddl := range extraDDL {
+		if _, err := d.sql.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("migrate ddl: %w", err)
+		}
+	}
+
+	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')`)
 	return nil
 }
 
@@ -181,6 +217,31 @@ func (d *DB) LatestSeq(ctx context.Context) (int64, error) {
 	var cur int64
 	err := d.sql.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&cur)
 	return cur, err
+}
+
+func (d *DB) AppendEvent(ctx context.Context, evType, actorID string, payload any) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	ev := &model.Event{
+		Type:      evType,
+		ActorID:   actorID,
+		Timestamp: time.Now().UTC(),
+		Payload:   payload,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
 }
 
 func (d *DB) appendEventTx(ctx context.Context, tx *sql.Tx, ev *model.Event) error {
@@ -284,14 +345,14 @@ func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error
 	rows.Close()
 
 	var linkParts []string
-	lrows, err := tx.QueryContext(ctx, `SELECT url, domain, title, description FROM link_embeds WHERE item_id = ?`, itemID)
+	lrows, err := tx.QueryContext(ctx, `SELECT url, domain, title, description, article_text FROM link_embeds WHERE item_id = ?`, itemID)
 	if err != nil {
 		return err
 	}
 	for lrows.Next() {
-		var u, dom, title, desc string
-		if err := lrows.Scan(&u, &dom, &title, &desc); err == nil {
-			linkParts = append(linkParts, u, dom, title, desc)
+		var u, dom, title, desc, articleText string
+		if err := lrows.Scan(&u, &dom, &title, &desc, &articleText); err == nil {
+			linkParts = append(linkParts, u, dom, title, desc, articleText)
 		}
 	}
 	lrows.Close()

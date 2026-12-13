@@ -83,7 +83,11 @@ CREATE TABLE IF NOT EXISTS attachments (
     height INTEGER,
     duration_ms INTEGER,
     sample_rate INTEGER,
+    bit_depth INTEGER,
+    audio_channels INTEGER,
     thumb_path TEXT NOT NULL DEFAULT '',
+    sprite_path TEXT NOT NULL DEFAULT '',
+    sprite_frames INTEGER,
     waveform_json TEXT NOT NULL DEFAULT '',
     extracted_text TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
@@ -103,6 +107,8 @@ CREATE TABLE IF NOT EXISTS link_embeds (
     description TEXT NOT NULL DEFAULT '',
     image_blob_hash TEXT NOT NULL DEFAULT '',
     favicon_hash TEXT NOT NULL DEFAULT '',
+    article_markdown TEXT NOT NULL DEFAULT '',
+    article_text TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL
 );
@@ -164,6 +170,52 @@ CREATE TABLE IF NOT EXISTS user_prefs (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_views (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '',
+    query TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS routing_rules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    priority INTEGER NOT NULL DEFAULT 0,
+    match_channel TEXT NOT NULL DEFAULT '',
+    match_domain TEXT NOT NULL DEFAULT '',
+    match_kind TEXT NOT NULL DEFAULT '',
+    match_ext TEXT NOT NULL DEFAULT '',
+    match_contains TEXT NOT NULL DEFAULT '',
+    action_channel_slug TEXT NOT NULL DEFAULT '',
+    action_add_tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shares (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    item_ids_json TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_shares_token ON shares(token);
+
+CREATE TABLE IF NOT EXISTS watched_files (
+    path TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    blob_hash TEXT NOT NULL DEFAULT '',
+    item_id TEXT NOT NULL,
+    ingested_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (

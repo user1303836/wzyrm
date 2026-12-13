@@ -123,11 +123,20 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 		return
 	}
 
-	meta := parseHTMLMeta(io.LimitReader(resp.Body, 2*1024*1024), resp.Request.URL)
+	doc, err := html.Parse(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, resp.Request.URL.String(), cleanDomain(resp.Request.URL), "", "", "", "", "ready")
+		w.bus.Publish(ev)
+		return
+	}
+
+	meta := parseHTMLMetaNode(doc, resp.Request.URL)
 	if meta.CanonicalURL == "" {
 		meta.CanonicalURL = resp.Request.URL.String()
 	}
 	domain := cleanDomain(resp.Request.URL)
+
+	articleMD, articleText := extractArticleFromNode(doc, resp.Request.URL)
 
 	var imgHash, favHash string
 	if meta.ImageURL != "" {
@@ -137,7 +146,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 		favHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
 	}
 
-	ev, err := w.db.UpdateLinkEmbed(ctx, l.ID, meta.CanonicalURL, domain, meta.Title, meta.Description, imgHash, favHash, "ready")
+	ev, err := w.db.UpdateLinkEmbedWithArticle(ctx, l.ID, meta.CanonicalURL, domain, meta.Title, meta.Description, imgHash, favHash, articleMD, articleText, "ready")
 	if err == nil && ev != nil {
 		w.bus.Publish(ev)
 	}
@@ -177,11 +186,15 @@ type pageMeta struct {
 }
 
 func parseHTMLMeta(r io.Reader, base *url.URL) pageMeta {
-	var m pageMeta
 	doc, err := html.Parse(r)
 	if err != nil {
-		return m
+		return pageMeta{}
 	}
+	return parseHTMLMetaNode(doc, base)
+}
+
+func parseHTMLMetaNode(doc *html.Node, base *url.URL) pageMeta {
+	var m pageMeta
 
 	var fallbackTitle string
 	var walk func(*html.Node)

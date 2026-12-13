@@ -19,6 +19,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
 	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/watch"
 	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
@@ -85,6 +86,9 @@ func main() {
 
 	xdlWorker := xdl.NewWorker(cfg, database, storeMgr, bus, mediaProc)
 	xdlWorker.Start(ctx)
+
+	folderWatcher := watch.NewWatcher(cfg.Watch, database, storeMgr, bus, mediaProc)
+	folderWatcher.Start(ctx)
 
 	pluginMgr := plugins.NewManager(cfg.PluginsDir(), bus)
 	if err := pluginMgr.Load(); err != nil {

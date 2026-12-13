@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/plugins"
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
+	"github.com/user1303836/wzyrm/internal/themes"
 	"github.com/user1303836/wzyrm/internal/unfurl"
 	"github.com/user1303836/wzyrm/internal/webui"
 	"github.com/user1303836/wzyrm/internal/xdl"
@@ -51,6 +53,7 @@ type Server struct {
 	unfurl     *unfurl.Worker
 	xdl        *xdl.Worker
 	plugins    *plugins.Manager
+	themes     *themes.Store
 	resolver   IdentityResolver
 	mux        *http.ServeMux
 	startedAt  time.Time
@@ -79,6 +82,7 @@ func NewServer(
 		media:      mediaProc,
 		unfurl:     unfurlWorker,
 		plugins:    pluginMgr,
+		themes:     themes.NewStore(cfg.ThemesDir()),
 		resolver:   resolver,
 		mux:        http.NewServeMux(),
 		startedAt:  time.Now(),
@@ -116,11 +120,11 @@ func (s *Server) hasYtdlp() bool {
 	return media.FindBinary(s.cfg.Media.YtdlpPath, "yt-dlp") != ""
 }
 
-func (s *Server) autoDownloadXMediaEnabled(ctx context.Context) bool {
+func (s *Server) mediaSettings(ctx context.Context) xdl.MediaSettings {
 	if s.xdl != nil {
-		return s.xdl.IsEnabled(ctx)
+		return s.xdl.Settings(ctx)
 	}
-	return xdl.EffectiveAutoDownload(ctx, s.db, s.cfg.Media.AutoDownloadXMedia)
+	return xdl.EffectiveSettings(ctx, s.db, s.cfg)
 }
 
 func (s *Server) probeTailscale(ctx context.Context, refresh bool) model.TailscaleStatus {
@@ -199,11 +203,37 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/uploads/{id}", s.handleUploadChunk)
 	s.mux.HandleFunc("POST /api/v1/uploads/{id}/complete", s.handleCompleteUpload)
 
-	// Attachments & Blobs (HTTP Range streaming + derived thumbnails + OCR text)
+	// Attachments & Blobs (HTTP Range streaming + derived thumbnails/sprites + audio slice + OCR text)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/content", s.handleServeAttachmentContent)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/thumb", s.handleServeAttachmentThumb)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/sprite", s.handleServeAttachmentSprite)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/slice", s.handleSliceAudioAttachment)
 	s.mux.HandleFunc("PATCH /api/v1/attachments/{id}/text", s.handleUpdateAttachmentText)
 	s.mux.HandleFunc("GET /api/v1/blobs/{hash}", s.handleServeBlob)
+
+	// Saved views & auto-routing rules
+	s.mux.HandleFunc("GET /api/v1/views", s.handleListViews)
+	s.mux.HandleFunc("POST /api/v1/views", s.handleCreateView)
+	s.mux.HandleFunc("PATCH /api/v1/views/{id}", s.handleUpdateView)
+	s.mux.HandleFunc("DELETE /api/v1/views/{id}", s.handleDeleteView)
+
+	s.mux.HandleFunc("GET /api/v1/rules", s.handleListRules)
+	s.mux.HandleFunc("POST /api/v1/rules", s.handleCreateRule)
+	s.mux.HandleFunc("PATCH /api/v1/rules/{id}", s.handleUpdateRule)
+	s.mux.HandleFunc("DELETE /api/v1/rules/{id}", s.handleDeleteRule)
+
+	// Custom user themes
+	s.mux.HandleFunc("GET /api/v1/themes", s.handleListThemes)
+	s.mux.HandleFunc("GET /api/v1/themes/{file}", s.handleGetThemeCSS)
+	s.mux.HandleFunc("POST /api/v1/themes", s.handleSaveTheme)
+	s.mux.HandleFunc("DELETE /api/v1/themes/{id}", s.handleDeleteTheme)
+
+	// Expiring read-only shares (authenticated management + public /s/* read-only routes)
+	s.mux.HandleFunc("GET /api/v1/shares", s.handleListShares)
+	s.mux.HandleFunc("POST /api/v1/shares", s.handleCreateShare)
+	s.mux.HandleFunc("DELETE /api/v1/shares/{id}", s.handleRevokeShare)
+	s.mux.HandleFunc("GET /s/{token}", s.handlePublicSharePage)
+	s.mux.HandleFunc("GET /s/{token}/a/{attID}", s.handlePublicShareAttachment)
 
 	// Search & Tags
 	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
@@ -239,12 +269,12 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		// Static UI assets & health check don't require API auth
-		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/share-target" {
+		cleanPath := path.Clean(r.URL.Path)
+		if !strings.HasPrefix(cleanPath, "/api/") && cleanPath != "/share-target" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.Path == "/api/v1/health" {
+		if cleanPath == "/api/v1/health" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -1,0 +1,361 @@
+package xdl
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+const (
+	PrefKeyAutoDownloadMedia  = "auto_download_media"
+	PrefKeyAutoDownloadXMedia = "auto_download_x_media"
+	PrefKeyMediaPlatforms     = "media_platforms"
+	PrefKeyMaxDownloadMB      = "max_download_mb"
+)
+
+type PlatformSpec struct {
+	ID          string
+	Label       string
+	NeedsYtdlp  bool
+	HasFallback bool
+	AudioOnly   bool
+}
+
+var SupportedPlatforms = []PlatformSpec{
+	{ID: "x", Label: "X / Twitter", NeedsYtdlp: false, HasFallback: true},
+	{ID: "youtube", Label: "YouTube", NeedsYtdlp: true, HasFallback: false},
+	{ID: "instagram", Label: "Instagram", NeedsYtdlp: true, HasFallback: true},
+	{ID: "tiktok", Label: "TikTok", NeedsYtdlp: true, HasFallback: false},
+	{ID: "soundcloud", Label: "SoundCloud", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
+	{ID: "bandcamp", Label: "Bandcamp", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
+	{ID: "pinterest", Label: "Pinterest", NeedsYtdlp: false, HasFallback: true},
+	{ID: "reddit", Label: "Reddit", NeedsYtdlp: true, HasFallback: true},
+	{ID: "bluesky", Label: "Bluesky", NeedsYtdlp: false, HasFallback: true},
+	{ID: "vimeo", Label: "Vimeo", NeedsYtdlp: true, HasFallback: false},
+	{ID: "twitch", Label: "Twitch Clips", NeedsYtdlp: true, HasFallback: false},
+}
+
+var platformByID = func() map[string]PlatformSpec {
+	m := make(map[string]PlatformSpec, len(SupportedPlatforms))
+	for _, p := range SupportedPlatforms {
+		m[p.ID] = p
+	}
+	return m
+}()
+
+type MediaLink struct {
+	Platform     string
+	Key          string
+	User         string
+	ItemID       string
+	OriginalURL  string
+	CanonicalURL string
+}
+
+type MediaSettings struct {
+	AutoDownloadMedia  bool
+	AutoDownloadXMedia bool
+	Platforms          map[string]bool
+	Supported          []model.PlatformInfo
+	MaxDownloadMB      int64
+}
+
+func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config) MediaSettings {
+	master := true
+	xCfgDefault := true
+	var cfgPlatforms map[string]bool
+	maxMB := int64(500)
+
+	if cfg != nil {
+		master = cfg.Media.AutoDownloadMedia
+		xCfgDefault = cfg.Media.AutoDownloadXMedia
+		cfgPlatforms = cfg.Media.MediaPlatforms
+		if cfg.Media.MaxDownloadMB > 0 {
+			maxMB = cfg.Media.MaxDownloadMB
+		}
+	}
+
+	platforms := make(map[string]bool, len(SupportedPlatforms))
+	for _, spec := range SupportedPlatforms {
+		enabled := true
+		if cfgPlatforms != nil {
+			if v, ok := cfgPlatforms[spec.ID]; ok {
+				enabled = v
+			}
+		}
+		if spec.ID == "x" && !xCfgDefault {
+			if cfgPlatforms == nil {
+				enabled = false
+			} else if _, explicit := cfgPlatforms["x"]; !explicit {
+				enabled = false
+			}
+		}
+		platforms[spec.ID] = enabled
+	}
+
+	if database != nil {
+		if prefs, err := database.GetUserPrefs(ctx); err == nil {
+			if v, ok := prefs[PrefKeyAutoDownloadMedia].(bool); ok {
+				master = v
+			}
+			explicitXInMap := false
+			if rawMap, ok := prefs[PrefKeyMediaPlatforms].(map[string]any); ok {
+				for id, rawVal := range rawMap {
+					if b, isBool := rawVal.(bool); isBool {
+						if _, valid := platformByID[id]; valid {
+							platforms[id] = b
+							if id == "x" {
+								explicitXInMap = true
+							}
+						}
+					}
+				}
+			}
+			// Preserve Wave 1 user_prefs.auto_download_x_media toggle when media_platforms.x isn't set explicitly.
+			if !explicitXInMap {
+				if v, ok := prefs[PrefKeyAutoDownloadXMedia].(bool); ok {
+					platforms["x"] = v
+				}
+			}
+			if rawMax, ok := prefs[PrefKeyMaxDownloadMB].(float64); ok && rawMax >= 1 {
+				maxMB = int64(rawMax)
+			}
+		}
+	}
+
+	supported := make([]model.PlatformInfo, 0, len(SupportedPlatforms))
+	for _, spec := range SupportedPlatforms {
+		supported = append(supported, model.PlatformInfo{
+			ID:          spec.ID,
+			Label:       spec.Label,
+			Enabled:     platforms[spec.ID],
+			NeedsYtdlp:  spec.NeedsYtdlp,
+			HasFallback: spec.HasFallback,
+		})
+	}
+
+	return MediaSettings{
+		AutoDownloadMedia:  master,
+		AutoDownloadXMedia: master && platforms["x"],
+		Platforms:          platforms,
+		Supported:          supported,
+		MaxDownloadMB:      maxMB,
+	}
+}
+
+func ExtractMediaURLs(body string) []MediaLink {
+	urls := db.ExtractURLs(body)
+	if len(urls) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(urls))
+	var out []MediaLink
+	for _, raw := range urls {
+		ml, ok := ParseMediaURL(raw)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[ml.Key]; dup {
+			continue
+		}
+		seen[ml.Key] = struct{}{}
+		out = append(out, ml)
+	}
+	return out
+}
+
+var (
+	digitsOnlyRe = regexp.MustCompile(`^[0-9]+$`)
+	vttTagRe     = regexp.MustCompile(`<[^>]+>`)
+	vttTimeRe    = regexp.MustCompile(`^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->`)
+)
+
+func ParseMediaURL(raw string) (MediaLink, bool) {
+	if tw, ok := ParseTweetURL(raw); ok {
+		return MediaLink{
+			Platform:     "x",
+			Key:          "x:" + tw.TweetID,
+			User:         tw.User,
+			ItemID:       tw.TweetID,
+			OriginalURL:  tw.OriginalURL,
+			CanonicalURL: tw.CanonicalURL,
+		}, true
+	}
+
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return MediaLink{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	cleanHost := strings.TrimPrefix(host, "www.")
+	cleanHost = strings.TrimPrefix(cleanHost, "m.")
+	cleanHost = strings.TrimPrefix(cleanHost, "mobile.")
+
+	segs := splitPathSegs(u.Path)
+
+	switch {
+	case cleanHost == "youtu.be" && len(segs) >= 1:
+		id := segs[0]
+		return MediaLink{Platform: "youtube", Key: "youtube:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: "https://www.youtube.com/watch?v=" + id}, true
+
+	case cleanHost == "youtube.com" || cleanHost == "music.youtube.com":
+		if len(segs) >= 1 && segs[0] == "watch" {
+			if id := strings.TrimSpace(u.Query().Get("v")); id != "" {
+				return MediaLink{Platform: "youtube", Key: "youtube:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: "https://www.youtube.com/watch?v=" + id}, true
+			}
+		}
+		if len(segs) >= 2 && (segs[0] == "shorts" || segs[0] == "live" || segs[0] == "embed") {
+			id := segs[1]
+			return MediaLink{Platform: "youtube", Key: "youtube:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: "https://www.youtube.com/watch?v=" + id}, true
+		}
+
+	case cleanHost == "instagram.com":
+		if len(segs) >= 2 && (segs[0] == "p" || segs[0] == "reel" || segs[0] == "reels" || segs[0] == "tv") {
+			id := segs[1]
+			return MediaLink{Platform: "instagram", Key: "instagram:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: fmt.Sprintf("https://www.instagram.com/%s/%s/", segs[0], id)}, true
+		}
+
+	case cleanHost == "tiktok.com" || cleanHost == "vm.tiktok.com" || cleanHost == "vt.tiktok.com":
+		if (cleanHost == "vm.tiktok.com" || cleanHost == "vt.tiktok.com") && len(segs) >= 1 {
+			id := segs[0]
+			return MediaLink{Platform: "tiktok", Key: "tiktok:" + id, ItemID: id, OriginalURL: raw, CanonicalURL: raw}, true
+		}
+		if len(segs) >= 3 && (segs[1] == "video" || segs[1] == "photo") {
+			id := segs[2]
+			return MediaLink{Platform: "tiktok", Key: "tiktok:" + id, User: strings.TrimPrefix(segs[0], "@"), ItemID: id, OriginalURL: raw, CanonicalURL: raw}, true
+		}
+
+	case cleanHost == "soundcloud.com" || cleanHost == "on.soundcloud.com":
+		if cleanHost == "on.soundcloud.com" && len(segs) >= 1 {
+			return MediaLink{Platform: "soundcloud", Key: "soundcloud:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: raw}, true
+		}
+		if len(segs) >= 2 && segs[0] != "discover" && segs[0] != "search" && segs[0] != "feed" && segs[1] != "sets" {
+			key := segs[0] + "/" + segs[1]
+			return MediaLink{Platform: "soundcloud", Key: "soundcloud:" + key, User: segs[0], ItemID: segs[1], OriginalURL: raw, CanonicalURL: "https://soundcloud.com/" + key}, true
+		}
+
+	case strings.HasSuffix(cleanHost, ".bandcamp.com"):
+		if len(segs) >= 2 && (segs[0] == "track" || segs[0] == "album") {
+			artist := strings.TrimSuffix(cleanHost, ".bandcamp.com")
+			key := artist + "/" + segs[0] + "/" + segs[1]
+			return MediaLink{Platform: "bandcamp", Key: "bandcamp:" + key, User: artist, ItemID: segs[1], OriginalURL: raw, CanonicalURL: fmt.Sprintf("https://%s/%s/%s", cleanHost, segs[0], segs[1])}, true
+		}
+
+	case cleanHost == "pin.it" && len(segs) >= 1:
+		return MediaLink{Platform: "pinterest", Key: "pinterest:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: raw}, true
+
+	case cleanHost == "pinterest.com" || strings.HasPrefix(cleanHost, "pinterest."):
+		if len(segs) >= 2 && segs[0] == "pin" {
+			return MediaLink{Platform: "pinterest", Key: "pinterest:" + segs[1], ItemID: segs[1], OriginalURL: raw, CanonicalURL: "https://www.pinterest.com/pin/" + segs[1] + "/"}, true
+		}
+
+	case cleanHost == "reddit.com" || cleanHost == "old.reddit.com" || cleanHost == "np.reddit.com":
+		if len(segs) >= 4 && segs[0] == "r" && segs[2] == "comments" {
+			id := segs[3]
+			return MediaLink{Platform: "reddit", Key: "reddit:" + id, User: segs[1], ItemID: id, OriginalURL: raw, CanonicalURL: fmt.Sprintf("https://www.reddit.com/r/%s/comments/%s", segs[1], id)}, true
+		}
+	case cleanHost == "redd.it" && len(segs) >= 1:
+		return MediaLink{Platform: "reddit", Key: "reddit:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: "https://www.reddit.com/comments/" + segs[0]}, true
+	case cleanHost == "v.redd.it" && len(segs) >= 1:
+		return MediaLink{Platform: "reddit", Key: "reddit:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: raw}, true
+
+	case cleanHost == "bsky.app":
+		if len(segs) >= 4 && segs[0] == "profile" && segs[2] == "post" {
+			return MediaLink{Platform: "bluesky", Key: "bluesky:" + segs[1] + ":" + segs[3], User: segs[1], ItemID: segs[3], OriginalURL: raw, CanonicalURL: fmt.Sprintf("https://bsky.app/profile/%s/post/%s", segs[1], segs[3])}, true
+		}
+
+	case cleanHost == "vimeo.com" && len(segs) >= 1 && digitsOnlyRe.MatchString(segs[0]):
+		return MediaLink{Platform: "vimeo", Key: "vimeo:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: "https://vimeo.com/" + segs[0]}, true
+	case cleanHost == "player.vimeo.com" && len(segs) >= 2 && segs[0] == "video" && digitsOnlyRe.MatchString(segs[1]):
+		return MediaLink{Platform: "vimeo", Key: "vimeo:" + segs[1], ItemID: segs[1], OriginalURL: raw, CanonicalURL: "https://vimeo.com/" + segs[1]}, true
+
+	case cleanHost == "clips.twitch.tv" && len(segs) >= 1:
+		return MediaLink{Platform: "twitch", Key: "twitch:" + segs[0], ItemID: segs[0], OriginalURL: raw, CanonicalURL: raw}, true
+	case cleanHost == "twitch.tv":
+		if len(segs) >= 3 && segs[1] == "clip" {
+			return MediaLink{Platform: "twitch", Key: "twitch:" + segs[2], User: segs[0], ItemID: segs[2], OriginalURL: raw, CanonicalURL: raw}, true
+		}
+		if len(segs) >= 2 && segs[0] == "videos" && digitsOnlyRe.MatchString(segs[1]) {
+			return MediaLink{Platform: "twitch", Key: "twitch:" + segs[1], ItemID: segs[1], OriginalURL: raw, CanonicalURL: raw}, true
+		}
+	}
+
+	return MediaLink{}, false
+}
+
+func splitPathSegs(p string) []string {
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.Split(trimmed, "/")
+	out := make([]string, 0, len(parts))
+	for _, s := range parts {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// ParseSubtitleText strips WebVTT/SRT cue metadata and collapses rolling auto-caption duplicates.
+func ParseSubtitleText(raw string) string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.TrimPrefix(raw, "\xef\xbb\xbf")
+
+	var lines []string
+	var prev string
+	inHeaderNote := false
+
+	for _, line := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			inHeaderNote = false
+			continue
+		}
+		upper := strings.ToUpper(t)
+		if strings.HasPrefix(upper, "WEBVTT") || strings.HasPrefix(upper, "KIND:") ||
+			strings.HasPrefix(upper, "LANGUAGE:") || strings.HasPrefix(upper, "STYLE") ||
+			strings.HasPrefix(upper, "NOTE") {
+			inHeaderNote = strings.HasPrefix(upper, "STYLE") || strings.HasPrefix(upper, "NOTE")
+			continue
+		}
+		if inHeaderNote {
+			continue
+		}
+		if digitsOnlyRe.MatchString(t) || vttTimeRe.MatchString(t) {
+			continue
+		}
+		cleaned := vttTagRe.ReplaceAllString(t, "")
+		cleaned = html.UnescapeString(cleaned)
+		cleaned = strings.Join(strings.Fields(cleaned), " ")
+		if cleaned == "" || cleaned == prev {
+			continue
+		}
+		// YouTube auto-captions often repeat the previous line as a prefix of the next cue line.
+		if prev != "" && strings.HasPrefix(cleaned, prev+" ") {
+			suffix := strings.TrimSpace(strings.TrimPrefix(cleaned, prev))
+			if suffix != "" {
+				lines = append(lines, suffix)
+			}
+			prev = cleaned
+			continue
+		}
+		lines = append(lines, cleaned)
+		prev = cleaned
+	}
+
+	text := strings.Join(lines, " ")
+	const maxCaptionBytes = 120 * 1024
+	if len(text) > maxCaptionBytes {
+		text = text[:maxCaptionBytes]
+	}
+	return text
+}

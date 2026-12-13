@@ -51,13 +51,38 @@ local_cache_max_mb = 4096
 ffmpeg_path = ""
 ffprobe_path = ""
 ytdlp_path = ""
-# Generate image thumbnails, video poster frames, and audio waveform peaks asynchronously
+# Generate image thumbnails, video poster frames, hover sprites, and audio waveform peaks asynchronously
 enable_processing = true
-# Enable OpenGraph link unfurling + local OG thumbnail caching
+# Enable OpenGraph link unfurling + readable article archiving
 enable_unfurl = true
-# Automatically download X/Twitter videos & photos as native attachments (can also be toggled in Settings)
+# Automatically download media from supported links (can also be toggled in Settings)
+auto_download_media = true
 auto_download_x_media = true
+# Max single-file media download size in MB (guards against oversized streams)
+max_download_mb = 500
+
+# Optional per-platform overrides (all supported platforms default to true)
+# [media.media_platforms]
+# x = true
+# youtube = true
+# instagram = true
+# tiktok = true
+# soundcloud = true
+# bandcamp = true
+# pinterest = true
+# reddit = true
+# bluesky = true
+# vimeo = true
+# twitch = true
 
 [ttl]
 # How often to sweep expired unpinned items (e.g. scratchpad #_ channel)
 sweep_interval_seconds = 300
+
+# Optional watched local folders (auto-ingest new files via CoW clone or linked mode)
+# [[watch]]
+# path = "~/Desktop/Screenshots"
+# channel = "inspo"
+# tags = ["screenshot"]
+# mode = "cow"
+# interval_seconds = 5
