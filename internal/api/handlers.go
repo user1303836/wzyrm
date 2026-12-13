@@ -15,13 +15,14 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/version"
 	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
-		"version": Version,
+		"version": version.Normalized(),
 	})
 }
 
@@ -61,7 +62,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			CoWEnabled:  s.store.EnableCoWClone,
 		},
 		Hub: model.HubStatus{
-			Version:               Version,
+			Version:               version.Normalized(),
 			Listen:                s.cfg.Server.Listen,
 			DataDir:               s.cfg.DataDir,
 			UptimeSec:             uptime,
@@ -185,7 +186,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"status":         status,
 		"plugin_actions": s.plugins.ListActions(),
 		"server_info": model.ServerInfo{
-			Version:            Version,
+			Version:            version.Normalized(),
 			StorageBackend:     s.store.Store.BackendName(),
 			TailscaleMode:      s.cfg.Tailscale.Mode,
 			FFmpegEnabled:      s.media.HasFFmpeg(),

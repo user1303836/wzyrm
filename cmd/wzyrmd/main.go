@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
@@ -21,12 +22,14 @@ import (
 	"github.com/user1303836/wzyrm/internal/tailscale"
 	"github.com/user1303836/wzyrm/internal/tools"
 	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/version"
 	"github.com/user1303836/wzyrm/internal/watch"
 	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func main() {
 	var (
+		showVersion    = flag.Bool("version", false, "Print version and exit")
 		configPath     = flag.String("config", "", "Path to config.toml")
 		dataDir        = flag.String("data-dir", "", "Override data directory")
 		listenAddr     = flag.String("listen", "", "Override HTTP listen address (e.g. 127.0.0.1:7433)")
@@ -37,6 +40,11 @@ func main() {
 		noViews        = flag.Bool("no-views", false, "Disable views/ symlink mirror")
 	)
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(version.String("wzyrmd"))
+		return
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -144,7 +152,7 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	log.Printf("wzyrmd v%s listening on %s", api.Version, transport.PublicHint)
+	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), transport.PublicHint)
 	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
 		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
 

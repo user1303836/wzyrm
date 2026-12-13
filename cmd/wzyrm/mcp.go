@@ -12,8 +12,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/user1303836/wzyrm/internal/api"
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/version"
 )
 
 // runMCPServer implements a clean, zero-dependency stdio JSON-RPC 2.0 MCP server
@@ -84,7 +84,7 @@ func handleMCPMethod(ctx context.Context, client *Client, method string, params 
 			},
 			"serverInfo": map[string]any{
 				"name":    "wzyrm",
-				"version": api.Version,
+				"version": version.Normalized(),
 			},
 		}, nil
 

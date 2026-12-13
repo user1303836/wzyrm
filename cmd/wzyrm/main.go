@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/version"
 )
 
 type multiFlag []string
@@ -105,6 +106,21 @@ dispatch:
 		err = cmdExport(ctx, client, rest)
 	case "mcp":
 		err = runMCPServer(ctx, client)
+	case "version", "--version", "-version", "-V":
+		for _, a := range rest {
+			if a == "--json" {
+				jsonOut = true
+			}
+		}
+		if jsonOut {
+			err = printJSON(map[string]string{
+				"version": version.Normalized(),
+				"commit":  version.Commit,
+				"date":    version.Date,
+			})
+		} else {
+			fmt.Println(version.String("wzyrm"))
+		}
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -140,6 +156,7 @@ Commands:
   token <ls|create|revoke>            Manage scoped API tokens (for agents/Hermes/plugins)
   export <out-dir> [--channel slug]   Export channels to Obsidian-friendly Markdown + files
   mcp                                 Run stdio MCP server for external agents
+  version                             Print CLI version
 `)
 }
 

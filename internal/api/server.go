@@ -24,11 +24,12 @@ import (
 	"github.com/user1303836/wzyrm/internal/themes"
 	"github.com/user1303836/wzyrm/internal/tools"
 	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/version"
 	"github.com/user1303836/wzyrm/internal/webui"
 	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
-const Version = "0.1.0"
+var Version = version.Normalized()
 
 type ctxKey string
 
