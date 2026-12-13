@@ -273,48 +273,48 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Locate the `wzyrmd` daemon binary next to the desktop app, in the repository
-/// `bin/` directory, standard Homebrew/local user bin paths, or `PATH`.
-pub fn find_wzyrmd_binary() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let bin_name = "wzyrmd.exe";
-    #[cfg(not(target_os = "windows"))]
-    let bin_name = "wzyrmd";
-
+pub fn wzyrmd_search_candidates(
+    explicit_env: Option<&str>,
+    exe_path: Option<&Path>,
+    appdir: Option<&Path>,
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+    bin_name: &str,
+) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    // 1. Explicit environment override
-    if let Ok(explicit) = std::env::var("WZYRM_DAEMON_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if !p.as_os_str().is_empty() {
-            candidates.push(p);
-        }
+    if let Some(explicit) = explicit_env.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(PathBuf::from(explicit));
     }
 
-    // 2. Relative to current executable (app bundle or target/debug)
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join(bin_name));
-            candidates.push(exe_dir.join("../Resources").join(bin_name));
-            candidates.push(exe_dir.join("../bin").join(bin_name));
-            candidates.push(exe_dir.join("../../bin").join(bin_name));
-            candidates.push(exe_dir.join("../../../bin").join(bin_name));
-            candidates.push(exe_dir.join("../../../../bin").join(bin_name));
-            candidates.push(exe_dir.join("../../../../../bin").join(bin_name));
-        }
+    // Bundled sidecar locations take strict priority over dev/PATH binaries across all OSes:
+    // macOS (`Contents/MacOS/wzyrmd`), Windows (`<install>/wzyrmd.exe`), Linux (`.deb`/`$APPDIR/usr/bin/wzyrmd`).
+    if let Some(exe_dir) = exe_path.and_then(Path::parent) {
+        candidates.push(exe_dir.join(bin_name));
+        candidates.push(exe_dir.join("../Resources").join(bin_name));
+    }
+    if let Some(dir) = appdir {
+        candidates.push(dir.join("usr/bin").join(bin_name));
     }
 
-    // 3. Relative to current working directory (common during `tauri dev` / `cargo run`)
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("bin").join(bin_name));
-        candidates.push(cwd.join("../bin").join(bin_name));
-        candidates.push(cwd.join("../../bin").join(bin_name));
+    if let Some(exe_dir) = exe_path.and_then(Path::parent) {
+        candidates.push(exe_dir.join("../bin").join(bin_name));
+        candidates.push(exe_dir.join("../../bin").join(bin_name));
+        candidates.push(exe_dir.join("../../../bin").join(bin_name));
+        candidates.push(exe_dir.join("../../../../bin").join(bin_name));
+        candidates.push(exe_dir.join("../../../../../bin").join(bin_name));
     }
 
-    // 4. Common user / Homebrew install locations
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join(".local/bin").join(bin_name));
-        candidates.push(PathBuf::from(&home).join("go/bin").join(bin_name));
+    if let Some(dir) = cwd {
+        candidates.push(dir.join("bin").join(bin_name));
+        candidates.push(dir.join("../bin").join(bin_name));
+        candidates.push(dir.join("../../bin").join(bin_name));
+    }
+
+    if let Some(home_dir) = home {
+        candidates.push(home_dir.join(".local/bin").join(bin_name));
+        candidates.push(home_dir.join("go/bin").join(bin_name));
     }
     #[cfg(unix)]
     {
@@ -322,12 +322,37 @@ pub fn find_wzyrmd_binary() -> Option<PathBuf> {
         candidates.push(PathBuf::from("/usr/local/bin").join(bin_name));
     }
 
-    // 5. System PATH
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+    if let Some(pv) = path_var {
+        for dir in std::env::split_paths(pv) {
             candidates.push(dir.join(bin_name));
         }
     }
+
+    candidates
+}
+
+pub fn find_wzyrmd_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let bin_name = "wzyrmd.exe";
+    #[cfg(not(target_os = "windows"))]
+    let bin_name = "wzyrmd";
+
+    let explicit = std::env::var("WZYRM_DAEMON_BIN").ok();
+    let exe = std::env::current_exe().ok();
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let path_var = std::env::var_os("PATH");
+
+    let candidates = wzyrmd_search_candidates(
+        explicit.as_deref(),
+        exe.as_deref(),
+        appdir.as_deref(),
+        cwd.as_deref(),
+        home.as_deref(),
+        path_var.as_deref(),
+        bin_name,
+    );
 
     for candidate in candidates {
         if is_executable_file(&candidate) {
@@ -733,5 +758,72 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn wzyrmd_search_prioritizes_bundled_sidecar_over_dev_and_path() {
+        let mac_exe = Path::new("/Applications/wzyrm.app/Contents/MacOS/wzyrm");
+        let path_env = std::ffi::OsStr::new("/usr/local/bin:/usr/bin");
+        let mac_list = wzyrmd_search_candidates(
+            None,
+            Some(mac_exe),
+            None,
+            Some(Path::new("/Users/tester/wzyrm")),
+            Some(Path::new("/Users/tester")),
+            Some(path_env),
+            "wzyrmd",
+        );
+        assert_eq!(
+            mac_list[0],
+            PathBuf::from("/Applications/wzyrm.app/Contents/MacOS/wzyrmd")
+        );
+        assert_eq!(
+            mac_list[1],
+            PathBuf::from("/Applications/wzyrm.app/Contents/MacOS/../Resources/wzyrmd")
+        );
+
+        let appimage_list = wzyrmd_search_candidates(
+            None,
+            Some(Path::new("/tmp/.mount_wzyrm/usr/bin/wzyrm")),
+            Some(Path::new("/tmp/.mount_wzyrm")),
+            Some(Path::new("/home/tester")),
+            Some(Path::new("/home/tester")),
+            Some(path_env),
+            "wzyrmd",
+        );
+        let bundled_idx = appimage_list
+            .iter()
+            .position(|p| p == Path::new("/tmp/.mount_wzyrm/usr/bin/wzyrmd"))
+            .unwrap();
+        let path_idx = appimage_list
+            .iter()
+            .position(|p| p == Path::new("/usr/bin/wzyrmd"))
+            .unwrap();
+        assert!(bundled_idx < path_idx);
+
+        let win_list = wzyrmd_search_candidates(
+            None,
+            Some(Path::new("C:/Program Files/wzyrm/wzyrm.exe")),
+            None,
+            None,
+            None,
+            Some(std::ffi::OsStr::new("C:/Windows/System32")),
+            "wzyrmd.exe",
+        );
+        assert_eq!(
+            win_list[0],
+            PathBuf::from("C:/Program Files/wzyrm/wzyrmd.exe")
+        );
+
+        let override_list = wzyrmd_search_candidates(
+            Some("/custom/wzyrmd"),
+            Some(mac_exe),
+            None,
+            None,
+            None,
+            None,
+            "wzyrmd",
+        );
+        assert_eq!(override_list[0], PathBuf::from("/custom/wzyrmd"));
     }
 }
