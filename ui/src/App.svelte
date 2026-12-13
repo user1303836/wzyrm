@@ -18,6 +18,7 @@
     WSEvent
   } from './lib/types';
   import {
+    batchItems,
     connectEventSocket,
     createCategory,
     createChannel,
@@ -36,10 +37,12 @@
     HttpError,
     installYtdlp,
     invokePluginAction,
+    isSameHubOrigin,
     listCustomThemes,
     listSavedViews,
     modifyItemTags,
     postItem,
+    retryItemMedia,
     searchItems,
     setAuthToken,
     setHubBaseUrl,
@@ -90,6 +93,7 @@
     isTauri,
     isTauriMacOS,
     listenTauriEvent,
+    openExternalUrl,
     openFloatWindow,
     prewarmDragAttachments,
     revealInFinder,
@@ -100,6 +104,10 @@
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import ItemCard from './components/ItemCard.svelte';
+  import TabDumpCard from './components/TabDumpCard.svelte';
+  import TabDumpView from './components/TabDumpView.svelte';
+  import TabDumpModal from './components/TabDumpModal.svelte';
+  import DragPreview from './components/DragPreview.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
   import QuickFind from './components/QuickFind.svelte';
@@ -172,6 +180,15 @@
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let installingYtdlp = $state(false);
   let ytdlpInstallError = $state<string | null>(null);
+  let activeDownloads = $state<
+    Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>
+  >({});
+
+  let activeTabDumpId = $state<string | null>(null);
+  let tabDumpRefreshNonce = $state(0);
+  let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
+  let tabDumpModalOpen = $state(false);
 
   let highlightedItemId = $state<string | null>(null);
   let focusedItemId = $state<string | null>(null);
@@ -295,6 +312,47 @@
     toastTimer = setTimeout(() => {
       toast = null;
     }, opts?.durationMs ?? 3200);
+  }
+
+  function scheduleTabDumpRefresh() {
+    if (!activeTabDumpId) return;
+    if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
+    tabDumpRefreshTimer = setTimeout(() => {
+      tabDumpRefreshTimer = null;
+      tabDumpRefreshNonce += 1;
+    }, 180);
+  }
+
+  function openTabDump(id: string) {
+    activeTabDumpId = id;
+    pinnedDrawerOpen = false;
+    activeReplyParent = null;
+    clearSelection();
+  }
+
+  function clearActiveDownload(itemId: string) {
+    if (!activeDownloads[itemId]) return;
+    const next = { ...activeDownloads };
+    delete next[itemId];
+    activeDownloads = next;
+  }
+
+  async function handleRetryItemMedia(target: Item) {
+    const prevLabel = activeDownloads[target.id]?.platformLabel || 'media';
+    activeDownloads = {
+      ...activeDownloads,
+      [target.id]: { platformLabel: prevLabel, status: 'downloading' }
+    };
+    try {
+      await retryItemMedia(target.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Retry failed';
+      activeDownloads = {
+        ...activeDownloads,
+        [target.id]: { platformLabel: prevLabel, status: 'failed', error: msg }
+      };
+      showToast(msg);
+    }
   }
 
   async function syncCustomThemeIfActive(mode: ThemeMode, cacheBust = false) {
@@ -581,7 +639,9 @@
     } else {
       showToast(`24h share created: ${path}`, {
         actionLabel: 'Open',
-        onAction: () => window.open(fullUrl, '_blank', 'noopener'),
+        onAction: () => {
+          openExternalUrl(fullUrl).catch(() => {});
+        },
         durationMs: 6000
       });
     }
@@ -819,6 +879,7 @@
 
   async function selectNav(nav: NavTarget) {
     activeNav = nav;
+    activeTabDumpId = null;
     typeFilter = 'all';
     showNewThread = false;
     focusedItemId = null;
@@ -981,6 +1042,12 @@
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
     selectedAttachments = selectedAttachments.filter((a) => a.item_id !== itemId);
+    clearActiveDownload(itemId);
+    if (activeTabDumpId === itemId) {
+      activeTabDumpId = null;
+    } else if (activeTabDumpId) {
+      scheduleTabDumpRefresh();
+    }
     if (activeReplyParent?.id === itemId) {
       activeReplyParent = null;
       activeReplyThreadId = null;
@@ -1008,6 +1075,51 @@
 
     if (ev.type === 'status.updated') {
       refreshStatus(false);
+      return;
+    }
+
+    if (ev.type === 'xdl.started') {
+      const p = (ev.payload ?? {}) as {
+        item_id?: string;
+        platform?: string;
+        platform_label?: string;
+      };
+      const id = p.item_id || ev.item_id;
+      if (id) {
+        activeDownloads = {
+          ...activeDownloads,
+          [id]: {
+            platformLabel: p.platform_label || p.platform || 'media',
+            status: 'downloading'
+          }
+        };
+      }
+      return;
+    }
+
+    if (ev.type === 'xdl.finished') {
+      const p = (ev.payload ?? {}) as {
+        item_id?: string;
+        platform?: string;
+        platform_label?: string;
+        status?: string;
+        error?: string;
+      };
+      const id = p.item_id || ev.item_id;
+      if (id) {
+        if (p.status === 'failed') {
+          activeDownloads = {
+            ...activeDownloads,
+            [id]: {
+              platformLabel: p.platform_label || p.platform || 'media',
+              status: 'failed',
+              error: p.error
+            }
+          };
+        } else {
+          clearActiveDownload(id);
+        }
+      }
       return;
     }
 
@@ -1104,6 +1216,12 @@
         ev.type === 'attachment.added' ||
         ev.type === 'link.ready')
     ) {
+      if (ev.type === 'attachment.added') {
+        clearActiveDownload(ev.item_id);
+      }
+      if (activeTabDumpId) {
+        scheduleTabDumpRefresh();
+      }
       try {
         const fresh = await fetchItem(ev.item_id);
         upsertLocalItem(fresh);
@@ -1219,7 +1337,12 @@
     if (windowMode === 'quick-capture' || windowMode === 'float') return;
 
     const modalActive =
-      quickFindOpen || settingsOpen || onboardingOpen || Boolean(lightboxEntry) || Boolean(readerLink);
+      quickFindOpen ||
+      settingsOpen ||
+      onboardingOpen ||
+      tabDumpModalOpen ||
+      Boolean(lightboxEntry) ||
+      Boolean(readerLink);
 
     // Space Quick Look toggle (closes active Lightbox/Reader, or opens preview / toggles audio on focused item)
     if (
@@ -1232,7 +1355,9 @@
       !isInteractiveControl(document.activeElement) &&
       !quickFindOpen &&
       !settingsOpen &&
-      !onboardingOpen
+      !onboardingOpen &&
+      !tabDumpModalOpen &&
+      !activeTabDumpId
     ) {
       if (lightboxEntry) {
         e.preventDefault();
@@ -1291,6 +1416,7 @@
     }
 
     for (const def of HOTKEY_DEFS) {
+      if (def.id === 'quick_capture_channel') continue;
       const combo = hotkeys[def.id];
       if (!combo) continue;
       if (!matchesHotkey(e, combo, Boolean(def.allowInInput))) continue;
@@ -1302,6 +1428,9 @@
         } else if (readerLink) {
           readerLink = null;
           e.preventDefault();
+        } else if (tabDumpModalOpen) {
+          tabDumpModalOpen = false;
+          e.preventDefault();
         } else if (quickFindOpen) {
           quickFindOpen = false;
           e.preventDefault();
@@ -1311,6 +1440,11 @@
           e.preventDefault();
         } else if (settingsOpen) {
           settingsOpen = false;
+          e.preventDefault();
+        } else if (activeTabDumpId) {
+          if (!tabDumpViewRef?.clearSelection()) {
+            activeTabDumpId = null;
+          }
           e.preventDefault();
         } else if (selectedAttachments.length > 0) {
           clearSelection();
@@ -1405,7 +1539,15 @@
 
   function handleWindowPaste(e: ClipboardEvent) {
     if (windowMode === 'quick-capture' || windowMode === 'float') return;
-    if (quickFindOpen || settingsOpen || onboardingOpen || readerLink !== null || lightboxEntry !== null) {
+    if (
+      quickFindOpen ||
+      settingsOpen ||
+      onboardingOpen ||
+      tabDumpModalOpen ||
+      activeTabDumpId !== null ||
+      readerLink !== null ||
+      lightboxEntry !== null
+    ) {
       return;
     }
     if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
@@ -1489,11 +1631,37 @@
       (res) => (resolvedTheme = res)
     );
 
+    const onExternalLinkClick = (e: MouseEvent) => {
+      if (!inTauri || e.defaultPrevented || e.button !== 0) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
+      if (!anchor || anchor.hasAttribute('download')) return;
+      const href = anchor.href;
+      if (!href || !/^https?:\/\//i.test(href)) return;
+      try {
+        const u = new URL(href);
+        if (isSameHubOrigin(href) && u.pathname.startsWith('/api/')) return;
+      } catch {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      openExternalUrl(href).catch(() => {});
+    };
+
+    if (inTauri) {
+      document.addEventListener('click', onExternalLinkClick, true);
+    }
+
     if (windowMode === 'quick-capture' || windowMode === 'float') {
       if (isCustomThemeMode(themeMode)) {
         syncCustomThemeIfActive(themeMode, false);
       }
-      return () => unwatchTheme();
+      return () => {
+        unwatchTheme();
+        if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
+      };
     }
 
     const initNav = parseInitialHash();
@@ -1585,6 +1753,8 @@
     return () => {
       unwatchTheme();
       unlistenStash?.();
+      if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
+      if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
       window.removeEventListener('online', onOnline);
@@ -1641,6 +1811,22 @@
           try {
             await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
             showToast(`Moved to #${targetSlug}`);
+            scheduleTabDumpRefresh();
+            await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
+          } catch {
+            showToast('Move failed');
+          }
+        }}
+        onDropItemsOnChannel={async (itemIds, targetSlug) => {
+          try {
+            const res = await batchItems({
+              item_ids: itemIds,
+              action: 'move',
+              channel_slug: targetSlug,
+              clear_thread: true
+            });
+            showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
+            scheduleTabDumpRefresh();
             await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
           } catch {
             showToast('Move failed');
@@ -1650,6 +1836,28 @@
       />
 
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
+        {#if activeTabDumpId}
+          <TabDumpView
+            bind:this={tabDumpViewRef}
+            itemId={activeTabDumpId}
+            {channels}
+            {sidebarCollapsed}
+            {tauriMac}
+            refreshNonce={tabDumpRefreshNonce}
+            onBack={() => {
+              activeTabDumpId = null;
+              loadFeed(activeNav);
+            }}
+            onToggleSidebar={toggleSidebar}
+            onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
+            onOpenReader={(lk) => (readerLink = lk)}
+            onMutated={() => {
+              refreshBootstrap();
+              loadFeed(activeNav);
+            }}
+            onToast={(msg) => showToast(msg)}
+          />
+        {:else}
         <header
           data-wzyrm-part="header"
           data-tauri-drag-region={tauriMac ? '' : undefined}
@@ -1751,6 +1959,19 @@
                   {act.label}
                 </button>
               {/each}
+            {/if}
+
+            {#if tauriMac && activeChannel}
+              <button
+                type="button"
+                onclick={() => (tabDumpModalOpen = true)}
+                class="h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                title="Dump open browser tabs into this channel"
+                aria-label="Dump Tabs"
+              >
+                <Icon name="app-window" size={13} />
+                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'hidden lg:inline'}>Dump Tabs</span>
+              </button>
             {/if}
 
             {#if activeChannel}
@@ -1894,45 +2115,66 @@
                     </div>
                   {/if}
 
-                  <ItemCard
-                    item={it}
-                    showChannelBadge={activeNav.kind !== 'channel'}
-                    highlighted={highlightedItemId === it.id}
-                    focused={focusedItemId === it.id}
-                    auditionActive={focusedItemId === it.id}
-                    {auditionNonce}
-                    {auditionToggleNonce}
-                    {selectedIds}
-                    {selectedAttachments}
-                    themeKey={resolvedTheme}
-                    onFocusItem={(target) => (focusedItemId = target.id)}
-                    onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
-                    onOpenReader={(lk) => (readerLink = lk)}
-                    onOpenThread={openReplyThread}
-                    onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-                    onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-                    onTogglePin={handleTogglePin}
-                    onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
-                    onAddTag={async (target, tag) => {
-                      const updated = await modifyItemTags(target.id, [tag]);
-                      upsertLocalItem(updated);
-                      refreshBootstrap();
-                    }}
-                    onRemoveTag={async (target, tag) => {
-                      const updated = await modifyItemTags(target.id, [], [tag]);
-                      upsertLocalItem(updated);
-                      refreshBootstrap();
-                    }}
-                    onDelete={async (target) => {
-                      await deleteItem(target.id);
-                      handleItemRemoved(target.id);
-                      refreshBootstrap();
-                    }}
-                    onToggleSelectAttachment={toggleSelectAttachment}
-                    onRangeSelectAttachment={rangeSelectAttachment}
-                    onDownloadAttachment={handleDownloadSingleAttachment}
-                    onDragError={(msg) => showToast(msg)}
-                  />
+                  {#if it.metadata?.kind === 'tab_dump'}
+                    <TabDumpCard
+                      item={it}
+                      showChannelBadge={activeNav.kind !== 'channel'}
+                      highlighted={highlightedItemId === it.id}
+                      focused={focusedItemId === it.id}
+                      onOpen={(target) => openTabDump(target.id)}
+                      onFocusItem={(target) => (focusedItemId = target.id)}
+                      onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                      onTogglePin={handleTogglePin}
+                      onDelete={async (target) => {
+                        await deleteItem(target.id);
+                        handleItemRemoved(target.id);
+                        refreshBootstrap();
+                      }}
+                      onToast={(msg) => showToast(msg)}
+                    />
+                  {:else}
+                    <ItemCard
+                      item={it}
+                      showChannelBadge={activeNav.kind !== 'channel'}
+                      highlighted={highlightedItemId === it.id}
+                      focused={focusedItemId === it.id}
+                      auditionActive={focusedItemId === it.id}
+                      {auditionNonce}
+                      {auditionToggleNonce}
+                      {selectedIds}
+                      {selectedAttachments}
+                      themeKey={resolvedTheme}
+                      downloadState={activeDownloads[it.id] ?? null}
+                      onFocusItem={(target) => (focusedItemId = target.id)}
+                      onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+                      onOpenReader={(lk) => (readerLink = lk)}
+                      onOpenThread={openReplyThread}
+                      onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                      onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+                      onTogglePin={handleTogglePin}
+                      onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
+                      onAddTag={async (target, tag) => {
+                        const updated = await modifyItemTags(target.id, [tag]);
+                        upsertLocalItem(updated);
+                        refreshBootstrap();
+                      }}
+                      onRemoveTag={async (target, tag) => {
+                        const updated = await modifyItemTags(target.id, [], [tag]);
+                        upsertLocalItem(updated);
+                        refreshBootstrap();
+                      }}
+                      onDelete={async (target) => {
+                        await deleteItem(target.id);
+                        handleItemRemoved(target.id);
+                        refreshBootstrap();
+                      }}
+                      onRetryMedia={handleRetryItemMedia}
+                      onToggleSelectAttachment={toggleSelectAttachment}
+                      onRangeSelectAttachment={rangeSelectAttachment}
+                      onDownloadAttachment={handleDownloadSingleAttachment}
+                      onDragError={(msg) => showToast(msg)}
+                    />
+                  {/if}
                 {/each}
               </div>
             {/if}
@@ -1961,6 +2203,7 @@
           bind:stagedFiles
           onSubmit={handleSendDrop}
         />
+        {/if}
 
         {#if windowDragOver}
           <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
@@ -2028,6 +2271,8 @@
         {selectedIds}
         {selectedAttachments}
         themeKey={resolvedTheme}
+        {activeDownloads}
+        onRetryMedia={handleRetryItemMedia}
         onClose={() => (activeReplyParent = null)}
         onSendReply={handleSendReply}
         onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
@@ -2089,6 +2334,7 @@
     entry={lightboxEntry}
     hasPrev={lightboxIdx > 0}
     hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
+    {tauriMac}
     onClose={() => (lightboxEntry = null)}
     onPrev={() => {
       if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
@@ -2151,4 +2397,23 @@
     }}
     onConnected={handleHubReconnected}
   />
+
+  <TabDumpModal
+    open={tabDumpModalOpen}
+    {channels}
+    defaultChannelSlug={composeChannelSlug}
+    onClose={() => (tabDumpModalOpen = false)}
+    onCreated={(created, tabCount) => {
+      upsertLocalItem(created);
+      refreshBootstrap();
+      showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
+        actionLabel: 'Open',
+        onAction: () => openTabDump(created.id),
+        durationMs: 5000
+      });
+    }}
+    onToast={(msg) => showToast(msg)}
+  />
+
+  <DragPreview />
 {/if}

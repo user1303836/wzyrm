@@ -48,6 +48,7 @@
     | 'server'
     | 'smartphone'
     | 'arrow-right'
+    | 'arrow-left'
     | 'clock'
     | 'key'
     | 'check-circle'
@@ -61,7 +62,9 @@
     | 'sliders'
     | 'pip'
     | 'arrow-up'
-    | 'volume';
+    | 'volume'
+    | 'app-window'
+    | 'filter';
 
   let {
     name,
@@ -289,6 +292,9 @@
   {:else if name === 'arrow-right'}
     <path d="M5 12h14" />
     <path d="m12 5 7 7-7 7" />
+  {:else if name === 'arrow-left'}
+    <path d="M19 12H5" />
+    <path d="m12 19-7-7 7-7" />
   {:else if name === 'clock'}
     <circle cx="12" cy="12" r="10" />
     <polyline points="12 6 12 12 16 14" />
@@ -346,5 +352,12 @@
     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
     <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
     <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  {:else if name === 'app-window'}
+    <rect x="2" y="4" width="20" height="16" rx="2" />
+    <path d="M2 9h20" />
+    <path d="M6 6.5h.01" />
+    <path d="M9.5 6.5h.01" />
+  {:else if name === 'filter'}
+    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
   {/if}
 </svg>

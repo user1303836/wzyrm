@@ -9,11 +9,17 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_HUB_URL,
   buildPageBody,
+  buildTabDumpPayload,
   createMultipartItem,
+  createTabDump,
   createTextItem,
   dataUrlToBlob,
+  defaultTabDumpTitle,
+  detectBrowserName,
   fetchChannels,
+  filterDumpableTabs,
   inferImageFilename,
+  isDumpableTabUrl,
   isRestrictedTabUrl,
   makeSnapFilename,
   normalizeHubUrl,
@@ -48,7 +54,7 @@ await test('manifest.json is valid MV3 with required permissions and cross-brows
   assert.equal(typeof manifest.name, 'string');
   assert.equal(typeof manifest.version, 'string');
 
-  for (const perm of ['activeTab', 'contextMenus', 'storage', 'scripting']) {
+  for (const perm of ['activeTab', 'contextMenus', 'storage', 'scripting', 'tabs']) {
     assert.ok(manifest.permissions.includes(perm), `missing permission: ${perm}`);
   }
   for (const host of ['http://127.0.0.1/*', 'http://localhost/*', 'https://*.ts.net/*', '<all_urls>']) {
@@ -88,6 +94,10 @@ await test('popup.html references only existing local assets and has zero emoji 
 
   for (const ref of refs) {
     assert.ok(fs.existsSync(path.join(rootDir, ref)), `missing asset referenced by popup.html: ${ref}`);
+  }
+
+  for (const id of ['tab-tabs', 'panel-tabs', 'tabs-keep-pinned', 'tabs-confirm-bar', 'btn-dump-keep', 'btn-dump-close']) {
+    assert.ok(html.includes(`id="${id}"`), `popup.html missing Tab Dump element #${id}`);
   }
 
   const uiFiles = ['popup.html', 'popup.css', 'popup.js', 'content/snap.js'];
@@ -184,6 +194,11 @@ await test('lib/api.js talks cleanly to wzyrm REST endpoints (channels, JSON ite
       }
 
       if (req.method === 'POST' && req.url.startsWith('/api/v1/channels/')) {
+        if (req.url.endsWith('/tab-dumps')) {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ item: { id: 'dump-1' }, thread: { id: 'th-1' }, tab_count: 2, app_tab_count: 1 }));
+          return;
+        }
         res.writeHead(201, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ id: 'item-1', ok: true }));
         return;
@@ -220,6 +235,28 @@ await test('lib/api.js talks cleanly to wzyrm REST endpoints (channels, JSON ite
     assert.ok(requests[2].body.includes('filename="one.png"'));
     assert.ok(requests[2].body.includes('filename="two.jpg"'));
     assert.ok(requests[2].body.includes('https://example.com/gallery'));
+
+    const dumpRes = await createTabDump(config, 'design', {
+      title: '12/13/2026 Tab Dump',
+      browser: 'Chrome',
+      tabs: [
+        { url: 'https://linear.app/inbox', title: 'Linear', favicon_url: 'https://linear.app/favicon.ico', pinned: true },
+        { url: 'https://example.com/article', title: 'Article', pinned: false }
+      ]
+    });
+    assert.equal(dumpRes.tab_count, 2);
+    assert.equal(requests[3].url, '/api/v1/channels/design/tab-dumps');
+    assert.equal(requests[3].headers.authorization, 'Bearer tok_secret_123');
+    assert.equal(requests[3].headers['x-device-name'], 'browser');
+    assert.deepEqual(JSON.parse(requests[3].body), {
+      title: '12/13/2026 Tab Dump',
+      source_device: 'browser',
+      browser: 'Chrome',
+      tabs: [
+        { url: 'https://linear.app/inbox', title: 'Linear', favicon_url: 'https://linear.app/favicon.ico', pinned: true },
+        { url: 'https://example.com/article', title: 'Article', pinned: false }
+      ]
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -293,6 +330,42 @@ await test('content/harvest.js discovers srcset with commas, picture, CSS backgr
   const inlineSvg = result.images.find((i) => i.alt === 'Inline SVG');
   assert.ok(inlineSvg && inlineSvg.format === 'svg', 'failed to detect uppercase DATA:IMAGE/SVG+XML');
   assert.equal(result.images[0].url, 'https://cdn.example.com/w_1600,q_80/card.jpg', 'expected largest image first');
+});
+
+await test('tab dump filtering strips internal/hub pages and preserves pinned tabs cleanly', () => {
+  const hubUrl = 'http://127.0.0.1:7433';
+  assert.equal(isDumpableTabUrl('chrome://extensions', hubUrl), false);
+  assert.equal(isDumpableTabUrl('about:blank', hubUrl), false);
+  assert.equal(isDumpableTabUrl('edge://settings', hubUrl), false);
+  assert.equal(isDumpableTabUrl('brave://newtab', hubUrl), false);
+  assert.equal(isDumpableTabUrl('chrome-extension://abc/popup.html', hubUrl), false);
+  assert.equal(isDumpableTabUrl('moz-extension://xyz/popup.html', hubUrl), false);
+  assert.equal(isDumpableTabUrl('http://127.0.0.1:7433/#_', hubUrl), false);
+  assert.equal(isDumpableTabUrl('https://example.com/doc', hubUrl), true);
+
+  const filtered = filterDumpableTabs([
+    { id: 1, url: 'chrome://settings', title: 'Settings', pinned: false },
+    { id: 2, url: 'http://127.0.0.1:7433/', title: 'wzyrm', pinned: true },
+    { id: 3, url: 'https://mail.google.com/mail/u/0/', title: 'Inbox', favIconUrl: 'https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico', pinned: true },
+    { id: 4, url: 'https://example.com/a', title: 'Alpha', favIconUrl: 'chrome://favicon/https://example.com', pinned: false },
+    { id: 5, url: 'https://example.com/a', title: 'Alpha dup', pinned: false },
+    { id: 6, url: 'https://example.com/b', title: 'Beta', pinned: false }
+  ], hubUrl);
+
+  assert.deepEqual(filtered.map((t) => t.id), [3, 4, 5, 6]);
+  assert.equal(filtered[0].favicon_url, 'https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico');
+  assert.equal(filtered[1].favicon_url, '');
+
+  const kept = buildTabDumpPayload(filtered, { keepPinned: true });
+  assert.equal(kept.tabs.length, 3);
+  assert.deepEqual(kept.tabIdsToClose, [4, 5, 6]);
+
+  const closeAll = buildTabDumpPayload(filtered, { keepPinned: false });
+  assert.deepEqual(closeAll.tabIdsToClose, [3, 4, 5, 6]);
+
+  assert.equal(defaultTabDumpTitle(new Date(2026, 11, 13)), '12/13/2026 Tab Dump');
+  assert.equal(detectBrowserName('Mozilla/5.0 Chrome/130.0.0.0 Edg/130.0.0.0'), 'Edge');
+  assert.equal(detectBrowserName('Mozilla/5.0 Gecko/20100101 Firefox/132.0'), 'Firefox');
 });
 
 await test('content/snap.js clamps to client viewport, measures dim badge width, and hides HUD before size guard', () => {

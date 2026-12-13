@@ -78,14 +78,14 @@
 
       <div class="mode-tabs" role="tablist" aria-label="Clip mode">
         <button type="button" class="mode-tab active" role="tab" aria-selected="true" data-mode="page" id="tab-page">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
             <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
           </svg>
-          <span>Page</span>
+          <span>Save</span>
         </button>
         <button type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="harvest" id="tab-harvest">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
             <circle cx="9" cy="9" r="2"/>
             <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
@@ -94,11 +94,20 @@
           <span class="tab-count" id="harvest-tab-count" hidden>0</span>
         </button>
         <button type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="snap" id="tab-snap">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M6 2v14a2 2 0 0 0 2 2h14"/>
             <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
           </svg>
           <span>Snap</span>
+        </button>
+        <button type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="tabs" id="tab-tabs">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
+            <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
+            <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>
+          </svg>
+          <span>Tabs</span>
+          <span class="tab-count" id="tabs-tab-count" hidden>0</span>
         </button>
       </div>
     </div>
@@ -182,6 +191,45 @@
         </div>
         <input class="text-input" id="snap-note" type="text" placeholder="Optional note or inline #tags...">
         <button type="button" class="btn-primary full" id="btn-start-snap">Start element snap</button>
+      </section>
+
+      <section class="panel" id="panel-tabs" role="tabpanel" aria-labelledby="tab-tabs" hidden>
+        <div class="tabs-meta">
+          <span class="mono muted" id="tabs-summary">Loading window tabs...</span>
+          <div class="tabs-meta-actions">
+            <button type="button" class="link-btn" id="btn-tabs-select-all">Select all</button>
+            <button type="button" class="icon-btn" id="btn-refresh-tabs" aria-label="Refresh window tabs" title="Refresh window tabs">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <polyline points="21 3 21 9 15 9"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="tabs-list" id="tabs-list"></div>
+        <div class="empty-state" id="tabs-empty" hidden>No web tabs in this window to dump.</div>
+
+        <label class="checkbox-row" for="tabs-keep-pinned">
+          <input type="checkbox" id="tabs-keep-pinned" checked>
+          <span>Keep pinned tabs open</span>
+          <span class="mono muted" id="tabs-pinned-count" hidden></span>
+        </label>
+
+        <input class="text-input" id="tabs-title" type="text" placeholder="Tab Dump title">
+
+        <div class="confirm-bar" id="tabs-confirm-bar" hidden>
+          <span id="tabs-confirm-text">Close tabs after saving?</span>
+          <div class="confirm-actions">
+            <button type="button" class="btn-secondary" id="btn-tabs-cancel-close">Cancel</button>
+            <button type="button" class="btn-primary compact" id="btn-tabs-confirm-close">Confirm</button>
+          </div>
+        </div>
+
+        <div class="tabs-actions">
+          <button type="button" class="btn-secondary full" id="btn-dump-keep" disabled>Dump (Keep Open)</button>
+          <button type="button" class="btn-primary full" id="btn-dump-close" disabled>Dump &amp; Close Tabs</button>
+        </div>
       </section>
     </main>
 

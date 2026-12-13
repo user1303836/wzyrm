@@ -1,14 +1,20 @@
 import type {
   APIToken,
+  AutoExtractResponse,
+  BatchItemsPayload,
+  BatchItemsResponse,
   BootstrapResponse,
   Category,
   Channel,
+  CreateTabDumpPayload,
+  CreateTabDumpResponse,
   InstallYtdlpResponse,
   Item,
   RoutingRule,
   SavedView,
   ShareLink,
   StatusResponse,
+  TabDumpDetailResponse,
   Thread,
   UserPrefs,
   WSEvent
@@ -612,6 +618,44 @@ export async function installYtdlp(retryItemId?: string): Promise<InstallYtdlpRe
 export async function retryItemMedia(itemId: string): Promise<{ ok?: boolean }> {
   return reqJSON<{ ok?: boolean }>(`/api/v1/items/${encodeURIComponent(itemId)}/retry-media`, {
     method: 'POST'
+  });
+}
+
+export async function createTabDump(
+  channelIdOrSlug: string,
+  payload: CreateTabDumpPayload
+): Promise<CreateTabDumpResponse> {
+  return reqJSON<CreateTabDumpResponse>(
+    `/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/tab-dumps`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        source_device: payload.source_device || detectDefaultDevice()
+      })
+    }
+  );
+}
+
+export async function fetchTabDump(itemId: string): Promise<TabDumpDetailResponse> {
+  return reqJSON<TabDumpDetailResponse>(`/api/v1/tab-dumps/${encodeURIComponent(itemId)}`);
+}
+
+export async function autoExtractTabDump(itemId: string): Promise<AutoExtractResponse> {
+  return reqJSON<AutoExtractResponse>(
+    `/api/v1/tab-dumps/${encodeURIComponent(itemId)}/auto-extract`,
+    {
+      method: 'POST'
+    }
+  );
+}
+
+export async function batchItems(payload: BatchItemsPayload): Promise<BatchItemsResponse> {
+  return reqJSON<BatchItemsResponse>('/api/v1/items/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
   });
 }
 

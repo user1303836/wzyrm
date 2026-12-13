@@ -322,3 +322,62 @@ export interface QueuedDrop {
   createdAt: string;
   sourceDevice: string;
 }
+
+export interface TabDumpTabInput {
+  url: string;
+  title?: string;
+  favicon_url?: string;
+  group?: string;
+  pinned?: boolean;
+}
+
+export interface CreateTabDumpPayload {
+  title?: string;
+  source_device?: string;
+  browser?: string;
+  tabs: TabDumpTabInput[];
+}
+
+export interface CreateTabDumpResponse {
+  item: Item;
+  thread: Thread;
+  tab_count: number;
+  app_tab_count: number;
+}
+
+export interface TabDumpStats {
+  total: number;
+  unfiled: number;
+  archived: number;
+  pending: number;
+  app_tabs: number;
+  domains: number;
+}
+
+export interface TabDumpDetailResponse {
+  item: Item;
+  thread: Thread;
+  tabs: Item[];
+  stats: TabDumpStats;
+}
+
+export interface AutoExtractResponse {
+  moved: number;
+  remaining: number;
+  moved_ids: string[];
+}
+
+export interface BatchItemsPayload {
+  item_ids: string[];
+  action: 'move' | 'tag' | 'delete';
+  channel_slug?: string;
+  channel_id?: string;
+  clear_thread?: boolean;
+  add_tags?: string[];
+  remove_tags?: string[];
+}
+
+export interface BatchItemsResponse {
+  ok: boolean;
+  affected: number;
+}

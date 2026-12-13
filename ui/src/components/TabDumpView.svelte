@@ -1,0 +1,1046 @@
+<script lang="ts">
+  import type { Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
+  import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, updateItem } from '../lib/api';
+  import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
+  import { openUrlsInNewBrowserWindow } from '../lib/native';
+  import Icon from './Icon.svelte';
+
+  type GroupMode = 'chronological' | 'site' | 'tag' | 'type';
+
+  interface TabGroup {
+    key: string;
+    label: string;
+    items: Item[];
+  }
+
+  const MEDIA_HOSTS = new Set([
+    'youtube.com',
+    'youtu.be',
+    'soundcloud.com',
+    'vimeo.com',
+    'bandcamp.com',
+    'spotify.com',
+    'open.spotify.com',
+    'tiktok.com',
+    'instagram.com',
+    'x.com',
+    'twitter.com',
+    'twitch.tv',
+    'music.apple.com'
+  ]);
+
+  let {
+    itemId,
+    channels,
+    sidebarCollapsed = false,
+    tauriMac = false,
+    refreshNonce = 0,
+    onBack,
+    onToggleSidebar,
+    onOpenMobileSidebar,
+    onOpenReader,
+    onMutated,
+    onToast
+  }: {
+    itemId: string;
+    channels: Channel[];
+    sidebarCollapsed?: boolean;
+    tauriMac?: boolean;
+    refreshNonce?: number;
+    onBack: () => void;
+    onToggleSidebar: () => void;
+    onOpenMobileSidebar: () => void;
+    onOpenReader: (link: LinkEmbed) => void;
+    onMutated: () => void;
+    onToast: (msg: string) => void;
+  } = $props();
+
+  let detail = $state<TabDumpDetailResponse | null>(null);
+  let loading = $state(true);
+  let loadError = $state<string | null>(null);
+  let groupBy = $state<GroupMode>('chronological');
+  let filterText = $state('');
+  let selectedIds = $state<Set<string>>(new Set());
+  let lastCheckedId = $state<string | null>(null);
+
+  let autoExtracting = $state(false);
+  let openingWindow = $state(false);
+  let busyBatch = $state(false);
+  let bulkMoveSlug = $state('');
+  let bulkTagOpen = $state(false);
+  let bulkTagInput = $state('');
+
+  let addingTagItemId = $state<string | null>(null);
+  let inlineTagDraft = $state('');
+  let brokenFavicons = $state<Set<string>>(new Set());
+
+  const tabs = $derived(detail?.tabs ?? []);
+  const stats = $derived(
+    detail?.stats ?? { total: 0, unfiled: 0, archived: 0, pending: 0, app_tabs: 0, domains: 0 }
+  );
+  const sourceSlug = $derived(detail?.item.channel_slug || '_');
+  const dumpTitle = $derived(detail?.item.body?.trim() || detail?.thread.title || 'Tab Dump');
+
+  function tabUrl(it: Item): string {
+    const lk = it.links?.[0];
+    if (lk?.canonical_url) return lk.canonical_url;
+    if (lk?.url) return lk.url;
+    if (typeof it.metadata?.tab_url === 'string' && it.metadata.tab_url) return it.metadata.tab_url;
+    return it.body.trim();
+  }
+
+  function tabDomain(it: Item): string {
+    const lk = it.links?.[0];
+    if (lk?.domain) return lk.domain.toLowerCase();
+    try {
+      return new URL(tabUrl(it)).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+      return 'other';
+    }
+  }
+
+  function tabTitle(it: Item): string {
+    const lk = it.links?.[0];
+    if (lk?.title?.trim()) return lk.title.trim();
+    if (typeof it.metadata?.tab_title === 'string' && it.metadata.tab_title.trim()) {
+      return it.metadata.tab_title.trim();
+    }
+    return tabDomain(it) || tabUrl(it);
+  }
+
+  function tabPathDisplay(it: Item): string {
+    const raw = tabUrl(it);
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.replace(/^www\./, '');
+      const path = u.pathname === '/' ? '' : u.pathname;
+      return `${host}${path}${u.search ? '…' : ''}`;
+    } catch {
+      return raw;
+    }
+  }
+
+  function tabFavicon(it: Item): string | null {
+    if (brokenFavicons.has(it.id)) return null;
+    const lk = it.links?.[0];
+    if (lk?.favicon_url) return resolveAssetUrl(lk.favicon_url);
+    if (typeof it.metadata?.favicon_url === 'string' && it.metadata.favicon_url) {
+      return it.metadata.favicon_url;
+    }
+    return null;
+  }
+
+  function isAppTab(it: Item): boolean {
+    return it.metadata?.tab_kind === 'app';
+  }
+
+  function tabTypeBucket(it: Item): 'Articles' | 'Media' | 'Links' | 'App Tabs' {
+    if (isAppTab(it)) return 'App Tabs';
+    const dom = tabDomain(it);
+    if ((it.attachments?.length ?? 0) > 0 || MEDIA_HOSTS.has(dom)) return 'Media';
+    if (it.links?.some((l) => Boolean(l.article_markdown))) return 'Articles';
+    return 'Links';
+  }
+
+  const filteredTabs = $derived.by(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return tabs;
+    const cleanTag = q.startsWith('#') ? q.slice(1) : q;
+    return tabs.filter((it) => {
+      if (tabTitle(it).toLowerCase().includes(q)) return true;
+      if (tabDomain(it).toLowerCase().includes(q)) return true;
+      if (tabUrl(it).toLowerCase().includes(q)) return true;
+      if (it.tags?.some((t) => t.name.toLowerCase().includes(cleanTag))) return true;
+      if (typeof it.metadata?.tab_group === 'string' && it.metadata.tab_group.toLowerCase().includes(q)) {
+        return true;
+      }
+      return false;
+    });
+  });
+
+  const groups = $derived.by((): TabGroup[] => {
+    const list = filteredTabs;
+    if (groupBy === 'chronological') {
+      return [{ key: 'all', label: 'All tabs', items: list }];
+    }
+
+    if (groupBy === 'site') {
+      const map = new Map<string, Item[]>();
+      for (const it of list) {
+        const d = tabDomain(it);
+        const bucket = map.get(d);
+        if (bucket) bucket.push(it);
+        else map.set(d, [it]);
+      }
+      return [...map.entries()]
+        .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+        .map(([dom, items]) => ({ key: `site:${dom}`, label: dom, items }));
+    }
+
+    if (groupBy === 'tag') {
+      const map = new Map<string, Item[]>();
+      for (const it of list) {
+        const primaryTag = it.tags?.[0]?.name ? `#${it.tags[0].name}` : 'Untagged';
+        const bucket = map.get(primaryTag);
+        if (bucket) bucket.push(it);
+        else map.set(primaryTag, [it]);
+      }
+      return [...map.entries()]
+        .sort((a, b) => {
+          if (a[0] === 'Untagged') return 1;
+          if (b[0] === 'Untagged') return -1;
+          return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+        })
+        .map(([tag, items]) => ({ key: `tag:${tag}`, label: tag, items }));
+    }
+
+    const order: ('Articles' | 'Media' | 'Links' | 'App Tabs')[] = [
+      'Articles',
+      'Media',
+      'Links',
+      'App Tabs'
+    ];
+    const byType = new Map<string, Item[]>(order.map((k) => [k, []]));
+    for (const it of list) {
+      byType.get(tabTypeBucket(it))!.push(it);
+    }
+    return order
+      .map((label) => ({ key: `type:${label}`, label, items: byType.get(label)! }))
+      .filter((g) => g.items.length > 0);
+  });
+
+  const visibleOrderIds = $derived(groups.flatMap((g) => g.items.map((it) => it.id)));
+  const selectedCount = $derived(selectedIds.size);
+  const allFilteredSelected = $derived(
+    filteredTabs.length > 0 && filteredTabs.every((it) => selectedIds.has(it.id))
+  );
+
+  async function loadDump(silent = false) {
+    if (!silent) {
+      loading = true;
+      loadError = null;
+    }
+    try {
+      const res = await fetchTabDump(itemId);
+      detail = res;
+      const validIds = new Set(res.tabs.map((t) => t.id));
+      let pruned = false;
+      const nextSel = new Set<string>();
+      for (const id of selectedIds) {
+        if (validIds.has(id)) nextSel.add(id);
+        else pruned = true;
+      }
+      if (pruned) selectedIds = nextSel;
+    } catch (err) {
+      if (!silent) {
+        loadError = err instanceof Error ? err.message : 'Failed to load tab dump';
+      }
+    } finally {
+      if (!silent) loading = false;
+    }
+  }
+
+  let loadedForId = '';
+  let lastNonce = -1;
+  $effect(() => {
+    const curId = itemId;
+    const curNonce = refreshNonce;
+    if (curId !== loadedForId) {
+      loadedForId = curId;
+      lastNonce = curNonce;
+      selectedIds = new Set();
+      lastCheckedId = null;
+      filterText = '';
+      loadDump(false);
+    } else if (curNonce !== lastNonce) {
+      lastNonce = curNonce;
+      loadDump(true);
+    }
+  });
+
+  $effect(() => {
+    if (!bulkMoveSlug && channels.length > 0) {
+      const alt = channels.find((c) => c.slug !== sourceSlug && c.kind !== 'scratchpad') ?? channels[0];
+      bulkMoveSlug = alt.slug;
+    }
+  });
+
+  export function clearSelection(): boolean {
+    if (selectedIds.size === 0) return false;
+    selectedIds = new Set();
+    lastCheckedId = null;
+    bulkTagOpen = false;
+    return true;
+  }
+
+  function toggleRow(id: string, shiftKey = false) {
+    const next = new Set(selectedIds);
+    if (shiftKey && lastCheckedId) {
+      const a = visibleOrderIds.indexOf(lastCheckedId);
+      const b = visibleOrderIds.indexOf(id);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        for (let i = lo; i <= hi; i++) next.add(visibleOrderIds[i]);
+        selectedIds = next;
+        lastCheckedId = id;
+        return;
+      }
+    }
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    selectedIds = next;
+    lastCheckedId = id;
+  }
+
+  function toggleAllFiltered() {
+    if (allFilteredSelected) {
+      selectedIds = new Set();
+      lastCheckedId = null;
+    } else {
+      selectedIds = new Set(filteredTabs.map((t) => t.id));
+    }
+  }
+
+  function toggleGroup(groupItems: Item[]) {
+    const allIn = groupItems.every((it) => selectedIds.has(it.id));
+    const next = new Set(selectedIds);
+    for (const it of groupItems) {
+      if (allIn) next.delete(it.id);
+      else next.add(it.id);
+    }
+    selectedIds = next;
+  }
+
+  function handleTabDragStart(e: DragEvent, it: Item) {
+    e.stopPropagation();
+    const draggingSelected = selectedIds.has(it.id) && selectedIds.size > 1;
+    const ids = draggingSelected ? [...selectedIds] : [it.id];
+    if (e.dataTransfer) {
+      if (ids.length > 1) {
+        e.dataTransfer.setData('application/x-wzyrm-items', JSON.stringify(ids));
+      } else {
+        e.dataTransfer.setData('application/x-wzyrm-item', it.id);
+      }
+      e.dataTransfer.effectAllowed = 'move';
+    }
+    setTransparentDragImage(e);
+    startDragPreview(
+      {
+        kind: ids.length > 1 ? 'group' : 'tab',
+        title: ids.length > 1 ? `${ids.length} tabs` : tabTitle(it),
+        subtitle: ids.length > 1 ? 'Drop on a channel to extract' : `${tabDomain(it)} · Drop on a channel`,
+        thumbUrl: ids.length === 1 ? tabFavicon(it) : null,
+        icon: ids.length > 1 ? 'layers' : 'link',
+        count: ids.length
+      },
+      e.clientX,
+      e.clientY
+    );
+  }
+
+  async function handleAutoExtract() {
+    if (autoExtracting) return;
+    autoExtracting = true;
+    try {
+      const res = await autoExtractTabDump(itemId);
+      await loadDump(true);
+      onMutated();
+      if (res.moved > 0) {
+        onToast(`Auto-extracted ${res.moved} ${res.moved === 1 ? 'tab' : 'tabs'} · ${res.remaining} remaining`);
+      } else {
+        onToast('No tabs matched active routing rules or channel tags');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Auto-extract failed');
+    } finally {
+      autoExtracting = false;
+    }
+  }
+
+  async function handleOpenInWindow(targetTabs?: Item[]) {
+    if (openingWindow) return;
+    const source =
+      targetTabs ??
+      (selectedIds.size > 0 ? tabs.filter((t) => selectedIds.has(t.id)) : filteredTabs);
+    const urls = source
+      .map(tabUrl)
+      .filter((u) => /^https?:\/\//i.test(u));
+    if (urls.length === 0) {
+      onToast('No valid http(s) URLs to open');
+      return;
+    }
+    openingWindow = true;
+    try {
+      const opened = await openUrlsInNewBrowserWindow(urls);
+      onToast(`Opened ${opened} ${opened === 1 ? 'tab' : 'tabs'} in a new browser window`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to open tabs');
+    } finally {
+      openingWindow = false;
+    }
+  }
+
+  async function extractIdsToChannel(ids: string[], targetSlug: string) {
+    if (!targetSlug || ids.length === 0 || busyBatch) return;
+    busyBatch = true;
+    try {
+      const res = await batchItems({
+        item_ids: ids,
+        action: 'move',
+        channel_slug: targetSlug,
+        clear_thread: true
+      });
+      const movedSet = new Set(ids);
+      const nextSel = new Set([...selectedIds].filter((id) => !movedSet.has(id)));
+      selectedIds = nextSel;
+      await loadDump(true);
+      onMutated();
+      onToast(`Extracted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'} to #${targetSlug}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Extract failed');
+    } finally {
+      busyBatch = false;
+    }
+  }
+
+  async function handleBulkTagSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    const tags = bulkTagInput
+      .split(/[,\s]+/)
+      .map((s) => s.trim().replace(/^#/, ''))
+      .filter(Boolean);
+    if (tags.length === 0 || selectedIds.size === 0 || busyBatch) return;
+    busyBatch = true;
+    try {
+      const res = await batchItems({
+        item_ids: [...selectedIds],
+        action: 'tag',
+        add_tags: tags
+      });
+      bulkTagInput = '';
+      bulkTagOpen = false;
+      await loadDump(true);
+      onMutated();
+      onToast(`Tagged ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Batch tag failed');
+    } finally {
+      busyBatch = false;
+    }
+  }
+
+  async function handleBulkDelete() {
+    if (selectedIds.size === 0 || busyBatch) return;
+    busyBatch = true;
+    try {
+      const res = await batchItems({
+        item_ids: [...selectedIds],
+        action: 'delete'
+      });
+      selectedIds = new Set();
+      await loadDump(true);
+      onMutated();
+      onToast(`Deleted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Batch delete failed');
+    } finally {
+      busyBatch = false;
+    }
+  }
+
+  async function handleMoveSingle(it: Item, targetSlug: string) {
+    if (!targetSlug) return;
+    try {
+      await updateItem(it.id, { channel_slug: targetSlug, clear_thread: true });
+      const next = new Set(selectedIds);
+      next.delete(it.id);
+      selectedIds = next;
+      await loadDump(true);
+      onMutated();
+      onToast(`Moved to #${targetSlug}`);
+    } catch {
+      onToast('Move failed');
+    }
+  }
+
+  async function handleDeleteSingle(it: Item) {
+    try {
+      await deleteItem(it.id);
+      const next = new Set(selectedIds);
+      next.delete(it.id);
+      selectedIds = next;
+      await loadDump(true);
+      onMutated();
+    } catch {
+      onToast('Delete failed');
+    }
+  }
+
+  async function handleAddSingleTag(e: SubmitEvent, it: Item) {
+    e.preventDefault();
+    const tag = inlineTagDraft.trim().replace(/^#/, '');
+    addingTagItemId = null;
+    inlineTagDraft = '';
+    if (!tag) return;
+    try {
+      await modifyItemTags(it.id, [tag]);
+      await loadDump(true);
+      onMutated();
+    } catch {
+      onToast('Failed to add tag');
+    }
+  }
+
+  async function handleRemoveSingleTag(it: Item, tagName: string) {
+    try {
+      await modifyItemTags(it.id, [], [tagName]);
+      await loadDump(true);
+      onMutated();
+    } catch {}
+  }
+
+  const groupOptions: { id: GroupMode; label: string }[] = [
+    { id: 'chronological', label: 'Chronological' },
+    { id: 'site', label: 'By Site' },
+    { id: 'tag', label: 'By Tag' },
+    { id: 'type', label: 'By Type' }
+  ];
+</script>
+
+<div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
+  <!-- Full-canvas header matching App.svelte height + macOS traffic-light clearance -->
+  <header
+    data-wzyrm-part="header"
+    data-tauri-drag-region={tauriMac ? '' : undefined}
+    class={`h-[44px] pr-3 sm:pr-4 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 shrink-0 select-none ${
+      tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
+    }`}
+  >
+    <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+      <button
+        type="button"
+        onclick={onOpenMobileSidebar}
+        class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
+        aria-label="Open channels"
+      >
+        <Icon name="menu" size={16} />
+      </button>
+
+      <button
+        type="button"
+        onclick={onToggleSidebar}
+        class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
+        title="Toggle sidebar"
+        aria-label="Toggle sidebar"
+      >
+        <Icon name="sidebar" size={15} />
+      </button>
+
+      <button
+        type="button"
+        onclick={onBack}
+        class="h-7 px-2 rounded-md text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+        title={`Back to #${sourceSlug}`}
+      >
+        <Icon name="arrow-left" size={13} />
+        <span class="font-mono-meta hidden sm:inline">#{sourceSlug}</span>
+      </button>
+
+      <span class="text-[var(--border-strong)] shrink-0">/</span>
+
+      <h1 class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+        {dumpTitle}
+      </h1>
+
+      <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline shrink-0 tabular-nums">
+        {tabs.length}{stats.total > tabs.length ? `/${stats.total}` : ''}
+      </span>
+
+      {#if stats.pending > 0}
+        <span class="hidden md:inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
+          <svg class="w-3 h-3 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>Archiving {stats.pending}…</span>
+        </span>
+      {/if}
+    </div>
+
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        disabled={autoExtracting || tabs.length === 0}
+        onclick={handleAutoExtract}
+        class="h-7 px-2.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
+        title="Run routing rules and channel-tag matching to auto-file tabs"
+      >
+        <Icon name="sliders" size={12} />
+        <span class="hidden sm:inline">{autoExtracting ? 'Extracting…' : 'Auto-Extract (Rules)'}</span>
+        <span class="sm:hidden">Rules</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={openingWindow || tabs.length === 0}
+        onclick={() => handleOpenInWindow()}
+        class="h-7 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
+        title={selectedCount > 0 ? `Open ${selectedCount} selected tabs in a new browser window` : 'Open all remaining tabs in a new browser window'}
+      >
+        <Icon name="external-link" size={12} />
+        <span class="hidden md:inline">
+          {selectedCount > 0 ? `Open ${selectedCount} in Window` : 'Open in New Window'}
+        </span>
+        <span class="md:hidden">Open</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Sub-toolbar: Group By pills + instant filter + select all -->
+  <div class="px-3 sm:px-6 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 flex-wrap shrink-0">
+    <div class="flex items-center gap-2 flex-wrap">
+      <div class="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]">
+        {#each groupOptions as opt (opt.id)}
+          <button
+            type="button"
+            onclick={() => (groupBy = opt.id)}
+            class={`h-6 px-2.5 rounded-sm text-[11.5px] transition cursor-pointer ${
+              groupBy === opt.id
+                ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+
+      <span class="hidden lg:inline font-mono-meta text-[11px] text-[var(--ink-muted)] tabular-nums">
+        {stats.domains} {stats.domains === 1 ? 'site' : 'sites'}
+        {#if stats.app_tabs > 0}
+          · {stats.app_tabs} app {stats.app_tabs === 1 ? 'tab' : 'tabs'}
+        {/if}
+      </span>
+    </div>
+
+    <div class="flex items-center gap-2 min-w-0">
+      <div class="relative flex items-center">
+        <Icon name="search" size={12} class="absolute left-2 text-[var(--ink-muted)] pointer-events-none" />
+        <input
+          bind:value={filterText}
+          placeholder="Filter tabs…"
+          aria-label="Filter tabs"
+          class="h-7 w-40 sm:w-52 pl-7 pr-6 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] focus:border-[var(--accent-border)] text-[11.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+        />
+        {#if filterText}
+          <button
+            type="button"
+            onclick={() => (filterText = '')}
+            class="absolute right-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            aria-label="Clear filter"
+          >
+            <Icon name="x" size={11} />
+          </button>
+        {/if}
+      </div>
+
+      {#if filteredTabs.length > 0}
+        <button
+          type="button"
+          onclick={toggleAllFiltered}
+          class="h-7 px-2 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer whitespace-nowrap"
+        >
+          {allFilteredSelected ? 'Deselect all' : 'Select all'}
+        </button>
+      {/if}
+    </div>
+  </div>
+
+  <!-- Main scrollable tab triage workspace -->
+  <div class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+    <div class="max-w-4xl mx-auto pb-16 space-y-5">
+      {#if loading && !detail}
+        <div class="py-16 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
+          <svg class="w-3.5 h-3.5 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span>Loading tab dump…</span>
+        </div>
+      {:else if loadError}
+        <div class="py-16 text-center space-y-2">
+          <div class="text-xs text-[var(--status-danger)]">{loadError}</div>
+          <button
+            type="button"
+            onclick={() => loadDump(false)}
+            class="px-3 py-1 rounded-md border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      {:else if tabs.length === 0}
+        <div class="py-16 text-center space-y-2">
+          <div class="w-10 h-10 mx-auto rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--status-ok)]">
+            <Icon name="check-circle" size={18} />
+          </div>
+          <div class="text-[14px] font-semibold text-[var(--ink-primary)]">All tabs triaged</div>
+          <p class="text-xs text-[var(--ink-muted)]">Every tab in this dump has been extracted or removed.</p>
+          <div class="pt-2">
+            <button
+              type="button"
+              onclick={onBack}
+              class="h-7 px-3 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer"
+            >
+              Back to #{sourceSlug}
+            </button>
+          </div>
+        </div>
+      {:else if filteredTabs.length === 0}
+        <div class="py-14 text-center text-xs text-[var(--ink-muted)]">
+          No tabs match "{filterText}".
+        </div>
+      {:else}
+        {#each groups as grp (grp.key)}
+          {@const grpAllSelected = grp.items.length > 0 && grp.items.every((it) => selectedIds.has(it.id))}
+          {@const grpSomeSelected = grp.items.some((it) => selectedIds.has(it.id))}
+          <section class="space-y-1.5">
+            {#if groupBy !== 'chronological'}
+              <div class="flex items-center justify-between gap-2 pb-1 border-b border-[var(--border-hairline)]">
+                <div class="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onclick={() => toggleGroup(grp.items)}
+                    class={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      grpAllSelected
+                        ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)]'
+                        : grpSomeSelected
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent hover:border-[var(--ink-secondary)]'
+                    }`}
+                    aria-label={`Select all in ${grp.label}`}
+                  >
+                    <Icon name="check" size={10} strokeWidth={2.4} />
+                  </button>
+                  <span class="text-[12px] font-semibold text-[var(--ink-primary)] truncate">{grp.label}</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] tabular-nums">{grp.items.length}</span>
+                </div>
+
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onclick={() => handleOpenInWindow(grp.items)}
+                    class="px-2 py-0.5 rounded-sm text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                    title={`Open ${grp.items.length} tabs from ${grp.label}`}
+                  >
+                    Open
+                  </button>
+                  <select
+                    aria-label={`Extract ${grp.label} to channel`}
+                    onchange={(e) => {
+                      const slug = e.currentTarget.value;
+                      e.currentTarget.value = '';
+                      if (slug) extractIdsToChannel(grp.items.map((x) => x.id), slug);
+                    }}
+                    class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-mono-meta text-[var(--ink-secondary)] outline-none cursor-pointer"
+                  >
+                    <option value="">Extract group →</option>
+                    {#each channels as ch (ch.id)}
+                      <option value={ch.slug}>#{ch.slug}</option>
+                    {/each}
+                  </select>
+                </div>
+              </div>
+            {/if}
+
+            <div class="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+              {#each grp.items as tab (tab.id)}
+                {@const isSel = selectedIds.has(tab.id)}
+                {@const appTab = isAppTab(tab)}
+                {@const url = tabUrl(tab)}
+                {@const title = tabTitle(tab)}
+                {@const fav = tabFavicon(tab)}
+                {@const lk = tab.links?.[0]}
+                {@const pinnedTab = tab.metadata?.pinned === true}
+                {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
+                <div
+                  class={`group flex items-start gap-2.5 px-3 py-2 transition ${
+                    isSel
+                      ? 'bg-[var(--accent-soft)]/50'
+                      : appTab
+                        ? 'bg-[var(--bg-subtle)]/35 hover:bg-[var(--bg-hover)]/45'
+                        : 'hover:bg-[var(--bg-hover)]/40'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onclick={(e) => toggleRow(tab.id, e.shiftKey)}
+                    class={`mt-1 w-4 h-4 rounded-[4px] border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      isSel
+                        ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent hover:border-[var(--ink-secondary)]'
+                    }`}
+                    aria-label={isSel ? `Deselect ${title}` : `Select ${title}`}
+                  >
+                    <Icon name="check" size={10} strokeWidth={2.4} />
+                  </button>
+
+                  <div
+                    role="button"
+                    tabindex="0"
+                    draggable="true"
+                    ondragstart={(e) => handleTabDragStart(e, tab)}
+                    class="mt-0.5 p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing shrink-0"
+                    title="Drag onto a sidebar channel to extract"
+                    aria-label={`Drag ${title} to a channel`}
+                  >
+                    <Icon name="grip" size={13} />
+                  </div>
+
+                  <div class="mt-0.5 w-4 h-4 flex items-center justify-center shrink-0">
+                    {#if fav}
+                      <img
+                        src={fav}
+                        alt=""
+                        onerror={() => {
+                          brokenFavicons = new Set([...brokenFavicons, tab.id]);
+                        }}
+                        class="w-4 h-4 rounded-[3px] object-contain"
+                      />
+                    {:else}
+                      <Icon name="globe" size={13} class="text-[var(--ink-muted)]" />
+                    {/if}
+                  </div>
+
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class={`text-[13px] leading-snug truncate max-w-full hover:underline underline-offset-2 ${
+                          appTab
+                            ? 'text-[var(--ink-secondary)] font-normal'
+                            : 'text-[var(--ink-primary)] font-medium hover:text-[var(--accent)]'
+                        }`}
+                      >
+                        {title}
+                      </a>
+
+                      {#if appTab}
+                        <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-muted)] shrink-0">
+                          App tab
+                        </span>
+                      {/if}
+                      {#if pinnedTab}
+                        <span class="font-mono-meta text-[10px] px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] inline-flex items-center gap-0.5 shrink-0">
+                          <Icon name="pin" size={9} />
+                          <span>pinned</span>
+                        </span>
+                      {/if}
+                      {#if tabGroupName}
+                        <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] shrink-0">
+                          {tabGroupName}
+                        </span>
+                      {/if}
+                      {#if lk?.status === 'pending'}
+                        <span class="font-mono-meta text-[10px] text-[var(--ink-faint)] shrink-0">archiving…</span>
+                      {/if}
+                    </div>
+
+                    <div class="font-mono-meta text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+                      {tabPathDisplay(tab)}
+                    </div>
+
+                    {#if (tab.tags && tab.tags.length > 0) || addingTagItemId === tab.id}
+                      <div class="mt-1.5 flex items-center flex-wrap gap-1">
+                        {#each tab.tags ?? [] as tg (tg.id)}
+                          {@const isAuto = tg.source === 'auto'}
+                          <span
+                            class={`inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.2 rounded-sm ${
+                              isAuto
+                                ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                                : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                            }`}
+                          >
+                            <span>#{tg.name}</span>
+                            <button
+                              type="button"
+                              onclick={() => handleRemoveSingleTag(tab, tg.name)}
+                              class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                              aria-label={`Remove tag ${tg.name}`}
+                            >
+                              <Icon name="x" size={9} />
+                            </button>
+                          </span>
+                        {/each}
+
+                        {#if addingTagItemId === tab.id}
+                          <form onsubmit={(e) => handleAddSingleTag(e, tab)} class="inline-flex">
+                            <input
+                              bind:value={inlineTagDraft}
+                              placeholder="tag…"
+                              onblur={() => (addingTagItemId = null)}
+                              class="font-mono-meta text-[10.5px] w-20 px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
+                            />
+                          </form>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+
+                  <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                    {#if lk?.article_markdown}
+                      <button
+                        type="button"
+                        onclick={() => onOpenReader(lk)}
+                        class="h-6 px-2 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 transition cursor-pointer"
+                        title="Open offline archived reader copy"
+                      >
+                        <Icon name="book-open" size={11} />
+                        <span>Read</span>
+                      </button>
+                    {/if}
+
+                    <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition">
+                      <select
+                        aria-label={`Move ${title} to channel`}
+                        onchange={(e) => {
+                          const slug = e.currentTarget.value;
+                          e.currentTarget.value = '';
+                          if (slug) handleMoveSingle(tab, slug);
+                        }}
+                        class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[10.5px] text-[var(--ink-secondary)] outline-none cursor-pointer max-w-[100px]"
+                      >
+                        <option value="">Move →</option>
+                        {#each channels as ch (ch.id)}
+                          <option value={ch.slug}>#{ch.slug}</option>
+                        {/each}
+                      </select>
+
+                      <button
+                        type="button"
+                        onclick={() => {
+                          addingTagItemId = addingTagItemId === tab.id ? null : tab.id;
+                          inlineTagDraft = '';
+                        }}
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        title="Add tag"
+                        aria-label="Add tag"
+                      >
+                        <Icon name="tag" size={12} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onclick={() => handleDeleteSingle(tab)}
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                        title="Delete tab"
+                        aria-label={`Delete ${title}`}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/each}
+      {/if}
+    </div>
+  </div>
+
+  <!-- Floating Bottom-Center Bulk Toolbar when >= 1 tab selected -->
+  {#if selectedCount > 0}
+    <div
+      class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1.5 text-xs select-none animate-item-in flex-wrap"
+      style="box-shadow: var(--shadow-popover);"
+      role="region"
+      aria-label="Bulk tab actions"
+    >
+      <span class="font-mono-meta font-medium px-1.5 tabular-nums whitespace-nowrap">
+        {selectedCount} selected
+      </span>
+
+      <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
+
+      <div class="inline-flex items-center gap-1">
+        <select
+          bind:value={bulkMoveSlug}
+          aria-label="Extract target channel"
+          class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
+        >
+          {#each channels as ch (ch.id)}
+            <option value={ch.slug}>#{ch.slug}</option>
+          {/each}
+        </select>
+        <button
+          type="button"
+          disabled={busyBatch || !bulkMoveSlug}
+          onclick={() => extractIdsToChannel([...selectedIds], bulkMoveSlug)}
+          class="h-6 px-2 rounded-md border border-current/25 hover:opacity-85 font-medium transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+        >
+          Extract
+        </button>
+      </div>
+
+      {#if bulkTagOpen}
+        <form onsubmit={handleBulkTagSubmit} class="inline-flex items-center gap-1">
+          <input
+            bind:value={bulkTagInput}
+            placeholder="tag1, tag2"
+            class="h-6 w-24 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] placeholder:text-[var(--ink-muted)] font-mono-meta text-[11px] outline-none"
+          />
+          <button
+            type="submit"
+            disabled={busyBatch}
+            class="h-6 px-2 rounded-md border border-current/25 hover:opacity-85 font-medium cursor-pointer"
+          >
+            Apply
+          </button>
+        </form>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (bulkTagOpen = true)}
+          class="h-6 px-2 rounded-md hover:opacity-80 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+        >
+          <Icon name="tag" size={12} />
+          <span>Tag</span>
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        disabled={openingWindow}
+        onclick={() => handleOpenInWindow()}
+        class="h-6 px-2 rounded-md hover:opacity-80 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+        title="Open selected tabs in a new browser window"
+      >
+        <Icon name="external-link" size={12} />
+        <span class="hidden sm:inline">Open</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={busyBatch}
+        onclick={handleBulkDelete}
+        class="h-6 px-2 rounded-md hover:opacity-80 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+        title="Delete selected tabs"
+      >
+        <Icon name="trash" size={12} />
+        <span class="hidden sm:inline">Delete</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={clearSelection}
+        class="p-1 rounded-md opacity-80 hover:opacity-100 transition cursor-pointer"
+        title="Clear selection (Esc)"
+        aria-label="Clear selection"
+      >
+        <Icon name="x" size={13} />
+      </button>
+    </div>
+  {/if}
+</div>

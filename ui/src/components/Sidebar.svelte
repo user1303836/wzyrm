@@ -23,6 +23,7 @@
     onToggleCategory,
     onDeleteView,
     onDropItemOnChannel,
+    onDropItemsOnChannel,
     onCloseMobile
   }: {
     categories: Category[];
@@ -43,6 +44,7 @@
     onToggleCategory: (cat: Category) => Promise<void>;
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
+    onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onCloseMobile: () => void;
   } = $props();
 
@@ -108,7 +110,10 @@
   }
 
   function handleChannelDragOver(e: DragEvent, slug: string) {
-    if (e.dataTransfer?.types.includes('application/x-wzyrm-item')) {
+    if (
+      e.dataTransfer?.types.includes('application/x-wzyrm-item') ||
+      e.dataTransfer?.types.includes('application/x-wzyrm-items')
+    ) {
       e.preventDefault();
       dragOverSlug = slug;
     }
@@ -116,6 +121,21 @@
 
   async function handleChannelDrop(e: DragEvent, slug: string) {
     dragOverSlug = null;
+    const rawMulti = e.dataTransfer?.getData('application/x-wzyrm-items');
+    if (rawMulti) {
+      e.preventDefault();
+      try {
+        const ids = JSON.parse(rawMulti) as string[];
+        if (Array.isArray(ids) && ids.length > 0) {
+          if (onDropItemsOnChannel) {
+            await onDropItemsOnChannel(ids, slug);
+          } else {
+            for (const id of ids) await onDropItemOnChannel(id, slug);
+          }
+          return;
+        }
+      } catch {}
+    }
     const itemId = e.dataTransfer?.getData('application/x-wzyrm-item');
     if (itemId) {
       e.preventDefault();

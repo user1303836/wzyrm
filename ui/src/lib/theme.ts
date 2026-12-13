@@ -55,7 +55,7 @@ export const BUILTIN_THEMES: BuiltinThemeDef[] = [
     description: 'Neutral graphite',
     appearance: 'dark',
     themeColor: '#0F1013',
-    swatches: ['#121317', '#16181d', '#768eff']
+    swatches: ['#121317', '#16181d', '#8ea3ff']
   },
   {
     id: 'charcoal',

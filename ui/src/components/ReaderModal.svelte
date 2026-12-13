@@ -261,7 +261,7 @@
                       href={tok.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="text-[var(--accent)] hover:underline underline-offset-2 break-all"
+                      class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline underline-offset-2 break-all"
                     >
                       {tok.text}
                     </a>
@@ -288,7 +288,7 @@
                       {:else if tok.kind === 'code'}
                         <code class="font-mono-meta text-[12.5px] px-1 py-0.5 rounded-sm bg-[var(--bg-subtle)]">{tok.value}</code>
                       {:else if tok.kind === 'link'}
-                        <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:underline">
+                        <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline">
                           {tok.text}
                         </a>
                       {:else}
@@ -310,7 +310,7 @@
                       {:else if tok.kind === 'code'}
                         <code class="font-mono-meta text-[12.5px] px-1 py-0.5 rounded-sm bg-[var(--bg-subtle)]">{tok.value}</code>
                       {:else if tok.kind === 'link'}
-                        <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:underline">
+                        <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline">
                           {tok.text}
                         </a>
                       {:else}

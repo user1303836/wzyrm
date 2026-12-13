@@ -12,6 +12,7 @@
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     themeKey = 'light',
+    activeDownloads = {},
     onClose,
     onSendReply,
     onOpenLightbox,
@@ -23,6 +24,7 @@
     onAddTag,
     onRemoveTag,
     onDelete,
+    onRetryMedia,
     onToggleSelectAttachment,
     onDownloadAttachment,
     onDragError
@@ -34,6 +36,7 @@
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     themeKey?: string;
+    activeDownloads?: Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>;
     onClose: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
     onOpenLightbox: (att: Attachment, item: Item) => void;
@@ -45,6 +48,7 @@
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
+    onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
@@ -93,6 +97,7 @@
           {selectedIds}
           {selectedAttachments}
           {themeKey}
+          downloadState={activeDownloads[parentItem.id] ?? null}
           {onOpenLightbox}
           {onOpenReader}
           onOpenThread={() => {}}
@@ -103,6 +108,7 @@
           {onAddTag}
           {onRemoveTag}
           {onDelete}
+          {onRetryMedia}
           {onToggleSelectAttachment}
           {onDownloadAttachment}
           {onDragError}
@@ -120,6 +126,7 @@
             {selectedIds}
             {selectedAttachments}
             {themeKey}
+            downloadState={activeDownloads[r.id] ?? null}
             {onOpenLightbox}
             {onOpenReader}
             onOpenThread={() => {}}
@@ -130,6 +137,7 @@
             {onAddTag}
             {onRemoveTag}
             {onDelete}
+            {onRetryMedia}
             {onToggleSelectAttachment}
             {onDownloadAttachment}
             {onDragError}

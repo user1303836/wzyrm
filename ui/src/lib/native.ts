@@ -1,5 +1,6 @@
 import type { Attachment } from './types';
 import { getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
+import { setTransparentDragImage, startDragPreview, stopDragPreview } from './dragPreview';
 
 export interface DragAttachment {
   id: string;
@@ -37,6 +38,18 @@ export interface LocalHubStatus {
   binary_path: string | null;
   version: string | null;
   error: string | null;
+}
+
+export interface DetectedTab {
+  url: string;
+  title: string;
+  pinned: boolean;
+}
+
+export interface BrowserWindowTabs {
+  browser: string;
+  window_title: string;
+  tabs: DetectedTab[];
 }
 
 type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -159,6 +172,7 @@ export function prewarmDragAttachments(attachments: Attachment[]): void {
 
 export async function startNativeDrag(paths: string[], iconPath?: string | null): Promise<void> {
   if (!isTauri() || paths.length === 0) return;
+  stopDragPreview();
   await invokeTauri<void>('start_native_drag', {
     paths,
     iconPath: iconPath ?? null
@@ -217,11 +231,32 @@ export function beginNativePointerDrag(
       fired = true;
       cleanup();
       opts?.onDragStart?.();
+      const valid = targets.filter((a) => !a.source_offline);
+      const allCached = valid.length > 0 && valid.every((a) => preparedPathCache.has(dragCacheKey(a)));
+      if (!allCached && valid.length > 0) {
+        const first = valid[0];
+        startDragPreview(
+          {
+            kind: 'file',
+            title: valid.length === 1 ? first.filename : `${valid.length} files`,
+            subtitle: 'Preparing native drag…',
+            thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
+            icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
+            count: valid.length
+          },
+          me.clientX,
+          me.clientY
+        );
+      }
       startNativeDragForAttachments(targets, {
         onPreparingChange: opts?.onPreparingChange
-      }).catch((err) => {
-        opts?.onError?.(err instanceof Error ? err.message : 'Native drag failed');
-      });
+      })
+        .catch((err) => {
+          opts?.onError?.(err instanceof Error ? err.message : 'Native drag failed');
+        })
+        .finally(() => {
+          stopDragPreview();
+        });
     }
   };
 
@@ -248,6 +283,19 @@ export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): voi
     e.dataTransfer.setData('text/plain', absUrl);
     e.dataTransfer.effectAllowed = 'copy';
   } catch {}
+  setTransparentDragImage(e);
+  startDragPreview(
+    {
+      kind: 'file',
+      title: att.filename,
+      subtitle: att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
+      thumbUrl: att.kind === 'image' ? resolveAssetUrl(att.thumb_url || att.content_url) : null,
+      icon: att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text',
+      count: 1
+    },
+    e.clientX,
+    e.clientY
+  );
 }
 
 export async function revealInFinder(path: string): Promise<void> {
@@ -403,4 +451,46 @@ export async function getFloatPayload(label: string): Promise<FloatPayload | nul
 export async function closeFloatWindow(label: string): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('close_float_window', { label });
+}
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (isTauri()) {
+    await invokeTauri<void>('open_external_url', { url });
+    return true;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
+export async function openUrlsInNewBrowserWindow(urls: string[]): Promise<number> {
+  const valid = urls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 200);
+  if (valid.length === 0) return 0;
+  if (isTauri()) {
+    return invokeTauri<number>('open_urls_in_new_browser_window', { urls: valid });
+  }
+  let opened = 0;
+  for (const u of valid) {
+    const w = window.open(u, '_blank', 'noopener,noreferrer');
+    if (w) opened++;
+  }
+  return opened;
+}
+
+export async function detectBrowserTabs(): Promise<BrowserWindowTabs[]> {
+  if (!isTauri()) return [];
+  return invokeTauri<BrowserWindowTabs[]>('detect_browser_tabs');
+}
+
+export async function closeBrowserWindow(
+  browser: string,
+  urlsToClose: string[],
+  keepPinned: boolean
+): Promise<number> {
+  if (!isTauri()) return 0;
+  return invokeTauri<number>('close_browser_window', {
+    browser,
+    urlsToClose,
+    keepPinned
+  });
 }

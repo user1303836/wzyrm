@@ -244,6 +244,118 @@ export async function createMultipartItem(config, channelSlug, { body = '', tags
   return res.json();
 }
 
+export function isDumpableTabUrl(rawUrl, hubUrl = '') {
+  if (!rawUrl) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (hubUrl) {
+    try {
+      const hubOrigin = new URL(normalizeHubUrl(hubUrl)).origin;
+      if (parsed.origin === hubOrigin) return false;
+    } catch {}
+  }
+  return true;
+}
+
+export function filterDumpableTabs(rawTabs, hubUrl = '') {
+  const out = [];
+  for (const tab of Array.isArray(rawTabs) ? rawTabs : []) {
+    const url = String(tab?.url || '').trim();
+    if (!isDumpableTabUrl(url, hubUrl)) continue;
+    let domain = '';
+    try {
+      domain = new URL(url).hostname.replace(/^www\./i, '');
+    } catch {}
+    const rawFavicon = String(tab?.favIconUrl || tab?.favicon_url || '').trim();
+    const faviconUrl = /^https?:\/\//i.test(rawFavicon) ? rawFavicon : '';
+    out.push({
+      id: tab?.id ?? null,
+      url,
+      title: String(tab?.title || '').trim(),
+      favicon_url: faviconUrl,
+      pinned: Boolean(tab?.pinned),
+      domain
+    });
+  }
+  return out;
+}
+
+export function buildTabDumpPayload(selectedTabs, { keepPinned = true } = {}) {
+  const deduped = [];
+  const byUrl = new Map();
+  const tabIdsToClose = [];
+
+  for (const tab of selectedTabs) {
+    if (!tab?.url) continue;
+    const existing = byUrl.get(tab.url);
+    if (existing) {
+      if (tab.pinned) existing.pinned = true;
+      if (!existing.title && tab.title) existing.title = tab.title;
+      if (!existing.favicon_url && tab.favicon_url) existing.favicon_url = tab.favicon_url;
+    } else {
+      const entry = {
+        url: tab.url,
+        title: tab.title || '',
+        pinned: Boolean(tab.pinned)
+      };
+      if (tab.favicon_url) entry.favicon_url = tab.favicon_url;
+      byUrl.set(tab.url, entry);
+      deduped.push(entry);
+    }
+    if (tab.id != null && !(keepPinned && tab.pinned)) {
+      tabIdsToClose.push(tab.id);
+    }
+  }
+
+  return { tabs: deduped, tabIdsToClose };
+}
+
+export function defaultTabDumpTitle(date = new Date()) {
+  return `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()} Tab Dump`;
+}
+
+export function detectBrowserName(userAgent = globalThis.navigator?.userAgent || '') {
+  const ua = String(userAgent || '');
+  if (globalThis.navigator?.brave) return 'Brave';
+  if (/Edg\//i.test(ua)) return 'Edge';
+  if (/Firefox\//i.test(ua)) return 'Firefox';
+  if (/Vivaldi\//i.test(ua)) return 'Vivaldi';
+  if (/OPR\//i.test(ua)) return 'Opera';
+  if (/Chrome\//i.test(ua)) return 'Chrome';
+  if (/Safari\//i.test(ua)) return 'Safari';
+  return 'Browser';
+}
+
+export async function createTabDump(config, channelSlug, { title = '', browser = '', tabs = [] }) {
+  const base = normalizeHubUrl(config.hubUrl);
+  const slug = encodeURIComponent(channelSlug || DEFAULT_CHANNEL);
+  const payload = {
+    title: String(title || '').trim(),
+    source_device: 'browser',
+    browser: String(browser || detectBrowserName()).trim(),
+    tabs
+  };
+
+  const res = await fetchWithTimeout(
+    `${base}/api/v1/channels/${slug}/tab-dumps`,
+    {
+      method: 'POST',
+      headers: buildHeaders(config.apiToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    },
+    20000
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return res.json();
+}
+
 export function buildPageBody({ title, url, note }) {
   const cleanTitle = String(title ?? '').trim();
   const cleanUrl = String(url ?? '').trim();

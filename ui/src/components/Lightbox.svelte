@@ -5,6 +5,7 @@
   import {
     beginNativePointerDrag,
     isTauri,
+    isTauriMacOS,
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
@@ -14,6 +15,7 @@
     entry,
     hasPrev = false,
     hasNext = false,
+    tauriMac = isTauriMacOS(),
     onClose,
     onPrev,
     onNext,
@@ -24,6 +26,7 @@
     entry: { att: Attachment; item: Item } | null;
     hasPrev?: boolean;
     hasNext?: boolean;
+    tauriMac?: boolean;
     onClose: () => void;
     onPrev: () => void;
     onNext: () => void;
@@ -33,8 +36,10 @@
   } = $props();
 
   const inTauri = isTauri();
+  let pointerStartedInsideMedia = false;
 
   $effect(() => {
+    pointerStartedInsideMedia = false;
     if (inTauri && entry?.att) {
       prewarmDragAttachments([entry.att]);
     }
@@ -46,13 +51,30 @@
     else if (e.key === 'ArrowLeft' && hasPrev) onPrev();
     else if (e.key === 'ArrowRight' && hasNext) onNext();
   }
+
+  function handleStagePointerDown(e: PointerEvent) {
+    pointerStartedInsideMedia = e.target !== e.currentTarget;
+  }
+
+  function handleStageClick(e: MouseEvent) {
+    const startedInside = pointerStartedInsideMedia;
+    pointerStartedInsideMedia = false;
+    if (!startedInside && e.target === e.currentTarget) {
+      onClose();
+    }
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
 {#if entry}
   <div class="fixed inset-0 z-50 bg-black/88 flex flex-col" role="dialog" aria-modal="true" aria-label={entry.att.filename}>
-    <div class="h-12 px-4 flex items-center justify-between border-b border-white/10 shrink-0 text-white">
+    <div
+      data-tauri-drag-region={tauriMac ? '' : undefined}
+      class={`h-[44px] pr-4 flex items-center justify-between gap-3 border-b border-white/10 shrink-0 text-white select-none ${
+        tauriMac ? 'pl-[84px]' : 'pl-4'
+      }`}
+    >
       <div class="flex items-center gap-3 min-w-0">
         <span class="text-xs font-medium text-white truncate">{entry.att.filename}</span>
         <span class="font-mono-meta text-[11px] text-white/65 shrink-0">
@@ -66,7 +88,7 @@
               onJumpChannel(entry.item.channel_slug!);
               onClose();
             }}
-            class="font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-white/90 transition cursor-pointer"
+            class="font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-white/90 transition cursor-pointer shrink-0"
           >
             #{entry.item.channel_slug}
           </button>
@@ -125,11 +147,20 @@
       </div>
     </div>
 
-    <div class="flex-1 relative flex items-center justify-center p-4 min-h-0">
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      data-lightbox-backdrop
+      onpointerdown={handleStagePointerDown}
+      onclick={handleStageClick}
+      class="flex-1 relative flex items-center justify-center p-4 min-h-0"
+    >
       {#if hasPrev}
         <button
           type="button"
-          onclick={onPrev}
+          onclick={(e) => {
+            e.stopPropagation();
+            onPrev();
+          }}
           class="absolute left-4 z-10 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center transition cursor-pointer"
           aria-label="Previous"
         >
@@ -151,14 +182,17 @@
           src={resolveAssetUrl(entry.att.content_url)}
           alt={entry.att.filename}
           draggable="false"
-          class="max-w-full max-h-full object-contain rounded-lg"
+          class="max-w-full max-h-full object-contain rounded-lg select-none"
         />
       {/if}
 
       {#if hasNext}
         <button
           type="button"
-          onclick={onNext}
+          onclick={(e) => {
+            e.stopPropagation();
+            onNext();
+          }}
           class="absolute right-4 z-10 w-9 h-9 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center transition cursor-pointer"
           aria-label="Next"
         >

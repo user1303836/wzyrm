@@ -2,10 +2,15 @@ import {
   DEFAULT_CHANNEL,
   DEFAULT_HUB_URL,
   buildPageBody,
+  buildTabDumpPayload,
   createMultipartItem,
+  createTabDump,
   createTextItem,
   dataUrlToBlob,
+  defaultTabDumpTitle,
+  detectBrowserName,
   fetchChannels,
+  filterDumpableTabs,
   hostLabel,
   inferImageFilename,
   isRestrictedTabUrl,
@@ -30,7 +35,12 @@ const state = {
   selectedUrls: new Set(),
   failedHostOrigins: [],
   savingPage: false,
-  uploadingHarvest: false
+  uploadingHarvest: false,
+  windowTabs: [],
+  tabsScanned: false,
+  excludedTabKeys: new Set(),
+  confirmingTabClose: false,
+  dumpingTabs: false
 };
 
 const els = {
@@ -47,13 +57,15 @@ const els = {
   btnRefreshChannels: document.getElementById('btn-refresh-channels'),
   modeTabs: Array.from(document.querySelectorAll('.mode-tab')),
   harvestTabCount: document.getElementById('harvest-tab-count'),
+  tabsTabCount: document.getElementById('tabs-tab-count'),
   offlineBanner: document.getElementById('offline-banner'),
   offlineBannerText: document.getElementById('offline-banner-text'),
   btnOpenSettingsInline: document.getElementById('btn-open-settings-inline'),
   panels: {
     page: document.getElementById('panel-page'),
     harvest: document.getElementById('panel-harvest'),
-    snap: document.getElementById('panel-snap')
+    snap: document.getElementById('panel-snap'),
+    tabs: document.getElementById('panel-tabs')
   },
   pageTitle: document.getElementById('page-title'),
   pageUrl: document.getElementById('page-url'),
@@ -74,6 +86,20 @@ const els = {
   btnUploadHarvest: document.getElementById('btn-upload-harvest'),
   snapNote: document.getElementById('snap-note'),
   btnStartSnap: document.getElementById('btn-start-snap'),
+  tabsSummary: document.getElementById('tabs-summary'),
+  btnTabsSelectAll: document.getElementById('btn-tabs-select-all'),
+  btnRefreshTabs: document.getElementById('btn-refresh-tabs'),
+  tabsList: document.getElementById('tabs-list'),
+  tabsEmpty: document.getElementById('tabs-empty'),
+  tabsKeepPinned: document.getElementById('tabs-keep-pinned'),
+  tabsPinnedCount: document.getElementById('tabs-pinned-count'),
+  tabsTitle: document.getElementById('tabs-title'),
+  tabsConfirmBar: document.getElementById('tabs-confirm-bar'),
+  tabsConfirmText: document.getElementById('tabs-confirm-text'),
+  btnTabsCancelClose: document.getElementById('btn-tabs-cancel-close'),
+  btnTabsConfirmClose: document.getElementById('btn-tabs-confirm-close'),
+  btnDumpKeep: document.getElementById('btn-dump-keep'),
+  btnDumpClose: document.getElementById('btn-dump-close'),
   statusMsg: document.getElementById('status-msg'),
   openHubLink: document.getElementById('open-hub-link')
 };
@@ -91,6 +117,7 @@ function updateChannelCtas() {
   const ch = activeChannel();
   els.btnSavePage.textContent = `Save to #${ch}`;
   updateHarvestUploadButton();
+  if (state.tabsScanned) syncTabsChrome();
 }
 
 function updateConnectionHeader(status, detail = '') {
@@ -196,6 +223,9 @@ function setMode(nextMode) {
   }
   if (nextMode === 'harvest' && !state.harvestScanned) {
     void scanPageImages();
+  }
+  if (nextMode === 'tabs' && !state.tabsScanned) {
+    void loadWindowTabs();
   }
 }
 
@@ -630,6 +660,186 @@ async function handleStartSnap() {
   }
 }
 
+function tabItemKey(tab) {
+  return tab.id != null ? String(tab.id) : tab.url;
+}
+
+function selectedWindowTabs() {
+  return state.windowTabs.filter((tab) => !state.excludedTabKeys.has(tabItemKey(tab)));
+}
+
+function syncTabsChrome() {
+  const total = state.windowTabs.length;
+  const pinnedTotal = state.windowTabs.filter((t) => t.pinned).length;
+  const selected = selectedWindowTabs();
+  const keepPinned = els.tabsKeepPinned.checked;
+  const { tabs: payloadTabs, tabIdsToClose } = buildTabDumpPayload(selected, { keepPinned });
+
+  els.tabsTabCount.textContent = String(total);
+  els.tabsTabCount.hidden = total === 0;
+
+  const summaryParts = [`${total} ${total === 1 ? 'tab' : 'tabs'} in this window`];
+  if (pinnedTotal > 0) summaryParts.push(`${pinnedTotal} pinned`);
+  if (selected.length !== total) summaryParts.push(`${selected.length} selected`);
+  els.tabsSummary.textContent = summaryParts.join(' · ');
+
+  els.tabsPinnedCount.textContent = pinnedTotal > 0 ? `(${pinnedTotal})` : '';
+  els.tabsPinnedCount.hidden = pinnedTotal === 0;
+
+  els.btnTabsSelectAll.disabled = total === 0;
+  els.btnTabsSelectAll.textContent = total > 0 && selected.length === total
+    ? 'Clear all'
+    : 'Select all';
+
+  els.tabsEmpty.hidden = total > 0;
+  els.btnDumpKeep.disabled = state.dumpingTabs || payloadTabs.length === 0;
+  els.btnDumpClose.disabled = state.dumpingTabs || payloadTabs.length === 0 || tabIdsToClose.length === 0;
+  els.btnDumpClose.title = payloadTabs.length > 0 && tabIdsToClose.length === 0
+    ? 'All selected tabs are pinned — uncheck "Keep pinned tabs open" or use Dump (Keep Open)'
+    : '';
+
+  if (state.confirmingTabClose) {
+    if (tabIdsToClose.length === 0) {
+      state.confirmingTabClose = false;
+      els.tabsConfirmBar.hidden = true;
+    } else {
+      const n = tabIdsToClose.length;
+      els.tabsConfirmText.textContent = `Close ${n} ${n === 1 ? 'tab' : 'tabs'} after saving to #${activeChannel()}?`;
+      els.tabsConfirmBar.hidden = false;
+    }
+  } else {
+    els.tabsConfirmBar.hidden = true;
+  }
+
+  return { payloadTabs, tabIdsToClose };
+}
+
+function syncTabRowCheckboxes() {
+  for (const row of els.tabsList.children) {
+    const cb = row.querySelector('input[type="checkbox"]');
+    if (cb) cb.checked = !state.excludedTabKeys.has(row.dataset.key);
+  }
+}
+
+function renderTabsList() {
+  els.tabsList.innerHTML = '';
+  syncTabsChrome();
+  if (state.windowTabs.length === 0) return;
+
+  const frag = document.createDocumentFragment();
+  for (const tab of state.windowTabs) {
+    const key = tabItemKey(tab);
+    const row = document.createElement('label');
+    row.className = 'tab-row';
+    row.dataset.key = key;
+    row.title = tab.url;
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !state.excludedTabKeys.has(key);
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.excludedTabKeys.delete(key);
+      else state.excludedTabKeys.add(key);
+      syncTabsChrome();
+    });
+
+    const info = document.createElement('div');
+    info.className = 'tab-row-info';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'tab-row-title';
+    titleEl.textContent = tab.title || tab.domain || tab.url;
+
+    const domainEl = document.createElement('span');
+    domainEl.className = 'tab-row-domain mono';
+    domainEl.textContent = tab.domain || tab.url;
+
+    info.appendChild(titleEl);
+    info.appendChild(domainEl);
+
+    row.appendChild(cb);
+    row.appendChild(info);
+
+    if (tab.pinned) {
+      const pinBadge = document.createElement('span');
+      pinBadge.className = 'tab-pin-badge';
+      pinBadge.textContent = 'Pinned';
+      row.appendChild(pinBadge);
+    }
+
+    frag.appendChild(row);
+  }
+  els.tabsList.appendChild(frag);
+}
+
+async function loadWindowTabs() {
+  state.tabsScanned = true;
+  state.excludedTabKeys.clear();
+  state.confirmingTabClose = false;
+  els.tabsConfirmBar.hidden = true;
+  els.tabsTitle.placeholder = defaultTabDumpTitle();
+
+  try {
+    const rawTabs = await ext.tabs.query({ currentWindow: true });
+    state.windowTabs = filterDumpableTabs(rawTabs, state.config.hubUrl);
+  } catch (err) {
+    state.windowTabs = [];
+    els.tabsSummary.textContent = 'Unable to read window tabs';
+    setStatus(err?.message || 'Unable to read tabs', 'err');
+  }
+  renderTabsList();
+}
+
+async function handleDumpTabs({ closeAfter }) {
+  if (state.dumpingTabs) return;
+  const selected = selectedWindowTabs();
+  const keepPinned = els.tabsKeepPinned.checked;
+  const { tabs: payloadTabs, tabIdsToClose } = buildTabDumpPayload(selected, { keepPinned });
+  if (payloadTabs.length === 0) return;
+
+  const ch = activeChannel();
+  const title = els.tabsTitle.value.trim() || defaultTabDumpTitle();
+  state.dumpingTabs = true;
+  state.confirmingTabClose = false;
+  els.tabsConfirmBar.hidden = true;
+  els.btnDumpKeep.disabled = true;
+  els.btnDumpClose.disabled = true;
+  setStatus(`Dumping ${payloadTabs.length} ${payloadTabs.length === 1 ? 'tab' : 'tabs'} to #${ch}...`);
+
+  try {
+    const res = await createTabDump(state.config, ch, {
+      title,
+      browser: detectBrowserName(),
+      tabs: payloadTabs
+    });
+    markHubReachable();
+    const savedCount = Number(res?.tab_count) || payloadTabs.length;
+
+    // Never close tabs until wzyrmd confirms persistence with a 2xx response.
+    if (closeAfter && tabIdsToClose.length > 0) {
+      let closedCount = tabIdsToClose.length;
+      try {
+        await ext.tabs.remove(tabIdsToClose);
+      } catch {
+        const settled = await Promise.allSettled(tabIdsToClose.map((id) => ext.tabs.remove(id)));
+        closedCount = settled.filter((r) => r.status === 'fulfilled').length;
+      }
+      els.tabsTitle.value = '';
+      setStatus(`Dumped ${savedCount} tabs & closed ${closedCount} to #${ch}`, 'ok');
+      await loadWindowTabs();
+    } else {
+      els.tabsTitle.value = '';
+      setStatus(`Dumped ${savedCount} ${savedCount === 1 ? 'tab' : 'tabs'} to #${ch}`, 'ok');
+    }
+  } catch (err) {
+    syncHubError(err);
+    setStatus(err?.message || 'Tab dump failed', 'err');
+  } finally {
+    state.dumpingTabs = false;
+    syncTabsChrome();
+  }
+}
+
 async function handleSaveSettings() {
   let normalizedUrl;
   try {
@@ -645,6 +855,7 @@ async function handleSaveSettings() {
   });
   toggleSettings(false);
   await refreshConnection();
+  if (state.tabsScanned) await loadWindowTabs();
 }
 
 async function handleResetSettings() {
@@ -726,6 +937,30 @@ function bindEvents() {
   els.btnUploadHarvest.addEventListener('click', () => void handleUploadHarvest());
   els.btnGrantRetry.addEventListener('click', () => void handleGrantAndRetry());
   els.btnStartSnap.addEventListener('click', () => void handleStartSnap());
+
+  els.btnRefreshTabs.addEventListener('click', () => void loadWindowTabs());
+  els.tabsKeepPinned.addEventListener('change', () => syncTabsChrome());
+  els.btnTabsSelectAll.addEventListener('click', () => {
+    if (state.windowTabs.length === 0) return;
+    if (selectedWindowTabs().length === state.windowTabs.length) {
+      for (const tab of state.windowTabs) state.excludedTabKeys.add(tabItemKey(tab));
+    } else {
+      state.excludedTabKeys.clear();
+    }
+    syncTabRowCheckboxes();
+    syncTabsChrome();
+  });
+  els.btnDumpKeep.addEventListener('click', () => void handleDumpTabs({ closeAfter: false }));
+  els.btnDumpClose.addEventListener('click', () => {
+    state.confirmingTabClose = true;
+    syncTabsChrome();
+    els.btnTabsConfirmClose.focus();
+  });
+  els.btnTabsCancelClose.addEventListener('click', () => {
+    state.confirmingTabClose = false;
+    syncTabsChrome();
+  });
+  els.btnTabsConfirmClose.addEventListener('click', () => void handleDumpTabs({ closeAfter: true }));
 }
 
 async function init() {

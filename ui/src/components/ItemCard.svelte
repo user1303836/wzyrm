@@ -8,6 +8,7 @@
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
+  import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
   import AudioPlayer from './AudioPlayer.svelte';
   import Icon from './Icon.svelte';
 
@@ -22,6 +23,7 @@
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     themeKey = 'light',
+    downloadState = null,
     onFocusItem,
     onOpenLightbox,
     onOpenReader,
@@ -33,6 +35,7 @@
     onAddTag,
     onRemoveTag,
     onDelete,
+    onRetryMedia,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
     onDownloadAttachment,
@@ -48,6 +51,7 @@
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     themeKey?: string;
+    downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
     onFocusItem?: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
@@ -59,6 +63,7 @@
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
+    onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
@@ -95,6 +100,27 @@
     e.stopPropagation();
     e.dataTransfer?.setData('application/x-wzyrm-item', item.id);
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    setTransparentDragImage(e);
+    const firstImg = images[0];
+    const firstAtt = allAttachments[0];
+    const firstLink = item.links?.[0];
+    const title =
+      firstLink?.title ||
+      firstAtt?.filename ||
+      item.body.trim().split('\n')[0]?.slice(0, 60) ||
+      'Move item';
+    startDragPreview(
+      {
+        kind: 'item',
+        title,
+        subtitle: 'Drop on a channel',
+        thumbUrl: firstImg ? resolveAssetUrl(firstImg.thumb_url || firstImg.content_url) : null,
+        icon: firstLink ? 'link' : firstAtt?.kind === 'audio' ? 'music' : firstAtt ? 'file-text' : 'grip',
+        count: 1
+      },
+      e.clientX,
+      e.clientY
+    );
   }
 
   function submitTag(e: SubmitEvent) {
@@ -301,7 +327,7 @@
             href={seg.value}
             target="_blank"
             rel="noopener noreferrer"
-            class="text-[var(--accent)] hover:underline underline-offset-2 break-all"
+            class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline underline-offset-2 break-all"
           >
             {seg.value}
           </a>
@@ -386,6 +412,33 @@
           </div>
         {/if}
       {/each}
+    </div>
+  {/if}
+
+  {#if downloadState}
+    <div class="mt-2 inline-flex items-center gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+      {#if downloadState.status === 'downloading'}
+        <svg class="w-3 h-3 text-[var(--ink-muted)] wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+          <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <span>Downloading from {downloadState.platformLabel}…</span>
+      {:else}
+        <Icon name="alert-circle" size={12} class="text-[var(--status-danger)]" />
+        <span title={downloadState.error || undefined}>
+          {downloadState.platformLabel ? `${downloadState.platformLabel} download failed` : 'Download failed'}
+        </span>
+        {#if onRetryMedia}
+          <span>·</span>
+          <button
+            type="button"
+            onclick={() => onRetryMedia(item)}
+            class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline cursor-pointer"
+          >
+            Retry
+          </button>
+        {/if}
+      {/if}
     </div>
   {/if}
 

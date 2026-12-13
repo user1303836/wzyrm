@@ -171,12 +171,12 @@
   --action-primary-hover: #d8dce4;
   --action-primary-ink: #121317;
 
-  --accent: #768eff;
-  --accent-hover: #8ea3ff;
+  --accent: #8ea3ff;
+  --accent-hover: #a7b8ff;
   --accent-fg: #0f1013;
-  --accent-soft: rgba(118, 142, 255, 0.16);
-  --accent-soft-hover: rgba(118, 142, 255, 0.24);
-  --accent-border: rgba(118, 142, 255, 0.4);
+  --accent-soft: rgba(142, 163, 255, 0.16);
+  --accent-soft-hover: rgba(142, 163, 255, 0.24);
+  --accent-border: rgba(142, 163, 255, 0.42);
 
   --status-ok: #34d399;
   --status-ok-soft: rgba(52, 211, 153, 0.14);
@@ -186,7 +186,7 @@
   --status-danger-soft: rgba(248, 113, 113, 0.14);
 
   --wave-idle: rgba(255, 255, 255, 0.22);
-  --wave-hover: rgba(118, 142, 255, 0.5);
+  --wave-hover: rgba(142, 163, 255, 0.55);
   --wave-played: #eceef2;
 
   --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
@@ -329,4 +329,20 @@ mark.qf-mark {
   font-weight: 600;
   border-radius: 2px;
   padding: 0 1px;
+}
+
+@keyframes wzyrmSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.wzyrm-spin {
+  animation: wzyrmSpin 0.85s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wzyrm-spin {
+    animation-duration: 3s;
+  }
 }

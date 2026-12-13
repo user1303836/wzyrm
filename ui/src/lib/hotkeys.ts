@@ -5,6 +5,7 @@ export type HotkeyActionId =
   | 'toggle_pinned'
   | 'toggle_sidebar'
   | 'focus_composer'
+  | 'quick_capture_channel'
   | 'open_settings'
   | 'open_hotkeys'
   | 'escape';
@@ -66,6 +67,14 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
     category: 'Workspace',
     defaultCombo: '/',
     allowInInput: false
+  },
+  {
+    id: 'quick_capture_channel',
+    label: 'Quick Capture Channel',
+    description: 'Open fuzzy channel switcher inside the Quick Capture window',
+    category: 'Workspace',
+    defaultCombo: 'Mod+J',
+    allowInInput: true
   },
   {
     id: 'open_settings',

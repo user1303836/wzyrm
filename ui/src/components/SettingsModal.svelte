@@ -507,7 +507,7 @@
         </button>
       </div>
 
-      <div class="px-4 pt-2 border-b border-[var(--border-hairline)] flex items-center gap-1 overflow-x-auto shrink-0">
+      <div class="px-4 pt-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0">
         {#each tabs as tab}
           <button
             type="button"
@@ -516,7 +516,7 @@
               recordingAction = null;
               pendingConflict = null;
             }}
-            class={`px-2.5 py-2 text-[12.5px] flex items-center gap-1.5 border-b-2 -mb-px transition whitespace-nowrap cursor-pointer ${
+            class={`px-2.5 py-2 text-[12.5px] flex items-center gap-1.5 border-b-2 transition whitespace-nowrap cursor-pointer shrink-0 ${
               activeTab === tab.id
                 ? 'border-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
                 : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
