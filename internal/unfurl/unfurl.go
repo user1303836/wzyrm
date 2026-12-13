@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
@@ -84,15 +85,30 @@ func (w *Worker) Start(ctx context.Context) {
 }
 
 func (w *Worker) drain(ctx context.Context) {
-	links, err := w.db.ListPendingLinks(ctx, 20)
-	if err != nil {
-		return
-	}
-	for _, l := range links {
+	const maxConcurrency = 3
+	for {
 		if ctx.Err() != nil {
 			return
 		}
-		w.processLink(ctx, l)
+		links, err := w.db.ListPendingLinks(ctx, 30)
+		if err != nil || len(links) == 0 {
+			return
+		}
+		sem := make(chan struct{}, maxConcurrency)
+		var wg sync.WaitGroup
+		for _, l := range links {
+			if ctx.Err() != nil {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(link model.LinkEmbed) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				w.processLink(ctx, link)
+			}(l)
+		}
+		wg.Wait()
 	}
 }
 

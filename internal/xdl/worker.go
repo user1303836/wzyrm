@@ -166,7 +166,7 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		fxAPIBase:    defaultFxAPIBase,
 		bskyAPIBase:  defaultBskyAPIBase,
 		ytdlpTimeout: defaultYtdlpTimeout,
-		queue:        make(chan string, 128),
+		queue:        make(chan string, 512),
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   defaultMediaDLTimeout,
@@ -318,11 +318,14 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 }
 
 func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
-	ytdlpAttached := 0
+	spec := platformByID[link.Platform]
+	platformLabel := spec.Label
+	if platformLabel == "" {
+		platformLabel = link.Platform
+	}
+
 	ytdlpBin := w.resolveYtdlpPath()
-	if ytdlpBin != "" {
-		ytdlpAttached = w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
-	} else if spec := platformByID[link.Platform]; spec.NeedsYtdlp && !spec.HasFallback {
+	if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
 		log.Printf("xdl: skipping %s (%s): yt-dlp not found (install via Settings or 'wzyrm setup --install-ytdlp')", link.Platform, link.CanonicalURL)
 		if w.bus != nil {
 			w.bus.Publish(&model.Event{
@@ -336,10 +339,74 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 				Payload: map[string]string{
 					"tool":           "yt-dlp",
 					"platform":       spec.ID,
-					"platform_label": spec.Label,
+					"platform_label": platformLabel,
 					"item_id":        item.ID,
 				},
 			})
+		}
+		return
+	}
+
+	if w.bus != nil {
+		w.bus.Publish(&model.Event{
+			Seq:       0,
+			Type:      "xdl.started",
+			ChannelID: item.ChannelID,
+			ThreadID:  item.ThreadID,
+			ItemID:    item.ID,
+			ActorID:   "system:xdl",
+			Timestamp: time.Now().UTC(),
+			Payload: map[string]any{
+				"item_id":        item.ID,
+				"platform":       link.Platform,
+				"platform_label": platformLabel,
+				"url":            link.CanonicalURL,
+			},
+		})
+	}
+
+	attached := 0
+	var lastErr error
+	defer func() {
+		if w.bus == nil {
+			return
+		}
+		status := "skipped"
+		errMsg := ""
+		if attached > 0 {
+			status = "ok"
+		} else if lastErr != nil {
+			status = "failed"
+			errMsg = trimErrMsg(lastErr.Error(), 240)
+		}
+		payload := map[string]any{
+			"item_id":        item.ID,
+			"platform":       link.Platform,
+			"platform_label": platformLabel,
+			"status":         status,
+		}
+		if errMsg != "" {
+			payload["error"] = errMsg
+		}
+		w.bus.Publish(&model.Event{
+			Seq:       0,
+			Type:      "xdl.finished",
+			ChannelID: item.ChannelID,
+			ThreadID:  item.ThreadID,
+			ItemID:    item.ID,
+			ActorID:   "system:xdl",
+			Timestamp: time.Now().UTC(),
+			Payload:   payload,
+		})
+	}()
+
+	ytdlpAttached := 0
+	if ytdlpBin != "" {
+		n, err := w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		ytdlpAttached = n
+		attached += n
+		if err != nil {
+			lastErr = err
 		}
 	}
 
@@ -353,6 +420,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		}
 		fxTweet, err := w.fetchFxTwitter(ctx, tw)
 		if err != nil || fxTweet == nil {
+			if err != nil && attached == 0 {
+				lastErr = err
+			}
 			return
 		}
 		w.enrichLinkEmbed(ctx, item, tw, fxTweet)
@@ -367,6 +437,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			}
 			if err := w.downloadAndAttachMedia(ctx, item, "x", screenName, tw.TweetID, idx+1, m, existingHashes, maxBytes); err != nil {
 				log.Printf("xdl: x media download %s: %v", tw.TweetID, err)
+				lastErr = err
+			} else {
+				attached++
 			}
 		}
 
@@ -381,6 +454,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			}
 			if err := w.downloadAndAttachMedia(ctx, item, "bsky", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
 				log.Printf("xdl: bluesky image download %s: %v", link.ItemID, err)
+				lastErr = err
+			} else {
+				attached++
 			}
 		}
 
@@ -395,6 +471,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			}
 			if err := w.downloadAndAttachMedia(ctx, item, "reddit", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
 				log.Printf("xdl: reddit image download %s: %v", link.ItemID, err)
+				lastErr = err
+			} else {
+				attached++
 			}
 		}
 
@@ -409,6 +488,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			}
 			if err := w.downloadAndAttachMedia(ctx, item, "pin", "pin", link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
 				log.Printf("xdl: pinterest image download %s: %v", link.ItemID, err)
+				lastErr = err
+			} else {
+				attached++
 			}
 		}
 
@@ -417,15 +499,28 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			return
 		}
 		if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
-			_ = w.downloadAndAttachMedia(ctx, item, "ig", "ig", link.ItemID, 1, fxMediaItem{Type: "photo", URL: imgURL}, existingHashes, maxBytes)
+			if err := w.downloadAndAttachMedia(ctx, item, "ig", "ig", link.ItemID, 1, fxMediaItem{Type: "photo", URL: imgURL}, existingHashes, maxBytes); err != nil {
+				lastErr = err
+			} else {
+				attached++
+			}
 		}
 	}
 }
 
-func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) int {
+func trimErrMsg(s string, max int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) (int, error) {
 	tmpDir, err := os.MkdirTemp(w.store.TempDir, "xdl-*")
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -440,12 +535,12 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	}
 	if runErr != nil {
 		log.Printf("xdl: yt-dlp failed for %s (%s): %v", link.Platform, link.CanonicalURL, runErr)
-		return 0
+		return 0, runErr
 	}
 
 	entries, err := os.ReadDir(tmpDir)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -522,7 +617,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			w.bus.Publish(ev)
 		}
 	}
-	return attached
+	return attached, nil
 }
 
 func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) []string {

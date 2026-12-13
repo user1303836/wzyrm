@@ -134,14 +134,23 @@ func TestWorkerYtdlpVideoAndDeduplication(t *testing.T) {
 		t.Fatalf("unexpected attachment: %+v", updated.Attachments[0])
 	}
 
-	// Verify attachment.added WS event was published
-	select {
-	case ev := <-sub.C:
-		if ev.Type != "attachment.added" || ev.ItemID != item.ID {
-			t.Fatalf("unexpected event: %+v", ev)
+	// Verify xdl.started, attachment.added, and xdl.finished WS events were published
+	seen := map[string]bool{}
+drain:
+	for {
+		select {
+		case ev := <-sub.C:
+			if ev.ItemID == item.ID {
+				seen[ev.Type] = true
+			}
+		default:
+			break drain
 		}
-	default:
-		t.Fatalf("expected attachment.added event on bus")
+	}
+	for _, typ := range []string{"xdl.started", "attachment.added", "xdl.finished"} {
+		if !seen[typ] {
+			t.Fatalf("expected %s event on bus, saw %+v", typ, seen)
+		}
 	}
 
 	// Running ProcessItem a second time must NOT duplicate the same blob hash

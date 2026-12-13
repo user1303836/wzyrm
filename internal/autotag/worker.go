@@ -66,7 +66,7 @@ func NewWorker(database *db.DB, bus *events.Bus, pipeline *Pipeline) *Worker {
 		db:       database,
 		bus:      bus,
 		pipeline: pipeline,
-		queue:    make(chan string, 256),
+		queue:    make(chan string, 512),
 	}
 }
 
@@ -146,6 +146,9 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 	if err != nil {
 		return
 	}
+	if kind, _ := item.Metadata["kind"].(string); kind == "tab_dump" {
+		return
+	}
 
 	existingAuto := 0
 	for _, tg := range item.Tags {
@@ -158,6 +161,15 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		return
 	}
 
+	channelSlug := item.ChannelSlug
+	channelName := ""
+	if ch, err := w.db.GetChannel(ctx, item.ChannelID); err == nil && ch != nil {
+		if ch.Slug != "" {
+			channelSlug = ch.Slug
+		}
+		channelName = ch.Name
+	}
+
 	vocab, _ := w.db.ListUserVocabulary(ctx)
 	dbDocs, _ := w.db.ListTaggedCorpus(ctx, item.ID, 1500)
 	corpus := make([]CorpusDoc, 0, len(dbDocs))
@@ -168,6 +180,8 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 
 	suggestions := w.pipeline.Suggest(ctx, Input{
 		Item:           item,
+		ChannelSlug:    channelSlug,
+		ChannelName:    channelName,
 		ArticleTexts:   articles,
 		UserVocabulary: vocab,
 		TaggedCorpus:   corpus,

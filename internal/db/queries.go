@@ -1849,13 +1849,17 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE link_embeds
-		SET canonical_url = ?, domain = COALESCE(NULLIF(?, ''), domain), title = ?, description = ?,
-		    image_blob_hash = ?, favicon_hash = ?,
+		SET canonical_url = CASE WHEN ? != '' THEN ? ELSE canonical_url END,
+		    domain = COALESCE(NULLIF(?, ''), domain),
+		    title = CASE WHEN ? != '' THEN ? ELSE title END,
+		    description = CASE WHEN ? != '' THEN ? ELSE description END,
+		    image_blob_hash = CASE WHEN ? != '' THEN ? ELSE image_blob_hash END,
+		    favicon_hash = CASE WHEN ? != '' THEN ? ELSE favicon_hash END,
 		    article_markdown = CASE WHEN ? != '' THEN ? ELSE article_markdown END,
 		    article_text = CASE WHEN ? != '' THEN ? ELSE article_text END,
 		    status = ?
 		WHERE id = ?
-	`, canonicalURL, domain, title, desc, imgHash, favHash, articleMarkdown, articleMarkdown, articleText, articleText, status, id)
+	`, canonicalURL, canonicalURL, domain, title, title, desc, desc, imgHash, imgHash, favHash, favHash, articleMarkdown, articleMarkdown, articleText, articleText, status, id)
 	if err != nil {
 		return nil, err
 	}

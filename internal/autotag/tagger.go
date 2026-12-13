@@ -22,6 +22,8 @@ type CorpusDoc struct {
 
 type Input struct {
 	Item           *model.Item
+	ChannelSlug    string
+	ChannelName    string
 	ArticleTexts   []string
 	UserVocabulary []string
 	TaggedCorpus   []CorpusDoc
@@ -84,6 +86,11 @@ func (p *Pipeline) Suggest(ctx context.Context, in Input) []Suggestion {
 		existing[strings.ToLower(strings.TrimSpace(tg.Name))] = true
 	}
 
+	channelSlug := normalizeTagName(in.ChannelSlug)
+	if channelSlug == "" {
+		channelSlug = normalizeTagName(in.Item.ChannelSlug)
+	}
+
 	p.mu.RLock()
 	taggers := append([]Tagger(nil), p.taggers...)
 	p.mu.RUnlock()
@@ -107,7 +114,7 @@ func (p *Pipeline) Suggest(ctx context.Context, in Input) []Suggestion {
 		})
 		for _, c := range candidates {
 			norm := normalizeTagName(c.Tag)
-			if norm == "" || isBlockedTag(norm) || existing[norm] || in.Dismissed[norm] || seen[norm] {
+			if norm == "" || isBlockedTag(norm) || (channelSlug != "" && norm == channelSlug) || existing[norm] || in.Dismissed[norm] || seen[norm] {
 				continue
 			}
 			seen[norm] = true
