@@ -1,0 +1,13 @@
+name = "apple-vision-ocr"
+description = "On-device macOS Apple Vision OCR for screenshots and images (0 MB model download)"
+
+[[triggers]]
+event = "attachment.ready"
+command = ["/bin/sh", "-c", "exec \"${WZYRM_DATA_DIR:-$HOME/.wzyrm}/plugins/apple-vision-ocr/run.sh\""]
+
+[[actions]]
+id = "backfill"
+label = "OCR Unscanned Images"
+description = "Extract searchable text from unscanned images in this channel using Apple Vision"
+scope = "channel"
+command = ["/bin/sh", "-c", "exec \"${WZYRM_DATA_DIR:-$HOME/.wzyrm}/plugins/apple-vision-ocr/run.sh\" --backfill"]

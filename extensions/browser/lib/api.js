@@ -1,0 +1,336 @@
+export const DEFAULT_HUB_URL = 'http://127.0.0.1:7433';
+export const DEFAULT_CHANNEL = '_';
+
+const MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/x-icon': 'ico',
+  'image/vnd.microsoft.icon': 'ico'
+};
+
+const VALID_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'svg', 'bmp', 'ico']);
+
+function getExtApi() {
+  return globalThis.chrome ?? globalThis.browser ?? null;
+}
+
+export function normalizeHubUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return DEFAULT_HUB_URL;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Hub URL must start with http:// or https://');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hub URL must use http:// or https://');
+  }
+  return parsed.href.replace(/\/+$/, '');
+}
+
+export function originPatternForUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    // MV3 host match patterns reject explicit port numbers.
+    return `${parsed.protocol}//${parsed.hostname}/*`;
+  } catch {
+    return null;
+  }
+}
+
+export function hostLabel(hubUrl) {
+  try {
+    const parsed = new URL(hubUrl);
+    return parsed.host;
+  } catch {
+    return hubUrl;
+  }
+}
+
+export function isRestrictedTabUrl(url) {
+  if (!url) return true;
+  const lower = url.toLowerCase();
+  const blockedPrefixes = [
+    'chrome://',
+    'chrome-extension://',
+    'edge://',
+    'brave://',
+    'arc://',
+    'about:',
+    'moz-extension://',
+    'devtools://',
+    'view-source:',
+    'https://chromewebstore.google.com/',
+    'https://chrome.google.com/webstore',
+    'https://addons.mozilla.org/'
+  ];
+  return blockedPrefixes.some((p) => lower.startsWith(p));
+}
+
+export async function loadConfig() {
+  const ext = getExtApi();
+  let syncData = {};
+  let localData = {};
+
+  if (ext?.storage?.sync) {
+    try {
+      syncData = await ext.storage.sync.get(['hubUrl', 'lastChannel']);
+    } catch {}
+  }
+  if (ext?.storage?.local) {
+    try {
+      localData = await ext.storage.local.get(['hubUrl', 'apiToken', 'lastChannel']);
+    } catch {}
+  }
+
+  let hubUrl = DEFAULT_HUB_URL;
+  try {
+    hubUrl = normalizeHubUrl(localData.hubUrl || syncData.hubUrl || DEFAULT_HUB_URL);
+  } catch {
+    hubUrl = DEFAULT_HUB_URL;
+  }
+
+  return {
+    hubUrl,
+    apiToken: String(localData.apiToken ?? '').trim(),
+    lastChannel: String(localData.lastChannel || syncData.lastChannel || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL
+  };
+}
+
+export async function saveConfig(partial) {
+  const ext = getExtApi();
+  const current = await loadConfig();
+  const next = {
+    hubUrl: partial.hubUrl !== undefined ? normalizeHubUrl(partial.hubUrl) : current.hubUrl,
+    apiToken: partial.apiToken !== undefined ? String(partial.apiToken).trim() : current.apiToken,
+    lastChannel: partial.lastChannel !== undefined
+      ? (String(partial.lastChannel).trim() || DEFAULT_CHANNEL)
+      : current.lastChannel
+  };
+
+  if (ext?.storage?.local) {
+    await ext.storage.local.set({
+      hubUrl: next.hubUrl,
+      apiToken: next.apiToken,
+      lastChannel: next.lastChannel
+    });
+  }
+  if (ext?.storage?.sync) {
+    try {
+      await ext.storage.sync.set({
+        hubUrl: next.hubUrl,
+        lastChannel: next.lastChannel
+      });
+    } catch {}
+  }
+
+  return next;
+}
+
+export function buildHeaders(apiToken, extra = {}) {
+  const headers = new Headers(extra);
+  headers.set('X-Device-Name', 'browser');
+  if (apiToken) {
+    headers.set('Authorization', `Bearer ${apiToken}`);
+  }
+  return headers;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error('Request timed out');
+      timeoutErr.status = 0;
+      throw timeoutErr;
+    }
+    const netErr = new Error('Hub unreachable');
+    netErr.status = 0;
+    throw netErr;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseErrorResponse(res) {
+  let msg = `HTTP ${res.status}`;
+  try {
+    const data = await res.json();
+    if (data?.error) msg = data.error;
+  } catch {}
+  if (res.status === 401 || res.status === 403) {
+    msg = 'Unauthorized — check API token';
+  }
+  const err = new Error(msg);
+  err.status = res.status;
+  return err;
+}
+
+export async function fetchChannels(config, timeoutMs = 5000) {
+  const base = normalizeHubUrl(config.hubUrl);
+  const res = await fetchWithTimeout(
+    `${base}/api/v1/channels`,
+    {
+      method: 'GET',
+      headers: buildHeaders(config.apiToken)
+    },
+    timeoutMs
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  const channels = await res.json();
+  if (!Array.isArray(channels)) return [];
+
+  return [...channels].sort((a, b) => {
+    if (a.slug === DEFAULT_CHANNEL && b.slug !== DEFAULT_CHANNEL) return -1;
+    if (b.slug === DEFAULT_CHANNEL && a.slug !== DEFAULT_CHANNEL) return 1;
+    return 0;
+  });
+}
+
+export async function createTextItem(config, channelSlug, { body, tags = [] }) {
+  const base = normalizeHubUrl(config.hubUrl);
+  const slug = encodeURIComponent(channelSlug || DEFAULT_CHANNEL);
+  const payload = { body: String(body ?? '') };
+  if (tags.length > 0) payload.tags = tags;
+
+  const res = await fetchWithTimeout(
+    `${base}/api/v1/channels/${slug}/items`,
+    {
+      method: 'POST',
+      headers: buildHeaders(config.apiToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    },
+    15000
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return res.json();
+}
+
+export async function createMultipartItem(config, channelSlug, { body = '', tags = [], files = [] }) {
+  const base = normalizeHubUrl(config.hubUrl);
+  const slug = encodeURIComponent(channelSlug || DEFAULT_CHANNEL);
+  const form = new FormData();
+  if (body) form.append('body', body);
+  if (tags.length > 0) form.append('tags', tags.join(','));
+  form.append('source_device', 'browser');
+
+  for (let i = 0; i < files.length; i++) {
+    const entry = files[i];
+    const name = entry.filename || `image-${i + 1}.png`;
+    form.append('files', entry.blob, name);
+  }
+
+  const res = await fetchWithTimeout(
+    `${base}/api/v1/channels/${slug}/items`,
+    {
+      method: 'POST',
+      headers: buildHeaders(config.apiToken),
+      body: form
+    },
+    45000
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return res.json();
+}
+
+export function buildPageBody({ title, url, note }) {
+  const cleanTitle = String(title ?? '').trim();
+  const cleanUrl = String(url ?? '').trim();
+  const cleanNote = String(note ?? '').trim();
+  const lines = [];
+
+  if (cleanTitle && cleanTitle !== cleanUrl) {
+    lines.push(cleanTitle);
+  }
+  if (cleanUrl) {
+    lines.push(cleanUrl);
+  }
+  if (cleanNote) {
+    if (lines.length > 0) lines.push('');
+    lines.push(cleanNote);
+  }
+  return lines.join('\n').trim();
+}
+
+export function inferImageFilename(rawUrl, mimeType = '', index = 0) {
+  const normMime = String(mimeType).split(';')[0].trim().toLowerCase();
+  const mimeExt = MIME_TO_EXT[normMime] || '';
+  let baseName = '';
+
+  if (rawUrl && !rawUrl.startsWith('data:')) {
+    try {
+      const parsed = new URL(rawUrl);
+      const lastSeg = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
+      baseName = lastSeg.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+      if (baseName.length > 80) {
+        const dot = baseName.lastIndexOf('.');
+        if (dot > 0 && baseName.length - dot <= 6) {
+          baseName = baseName.slice(0, 72) + baseName.slice(dot);
+        } else {
+          baseName = baseName.slice(0, 80);
+        }
+      }
+    } catch {}
+  }
+
+  if (!baseName) {
+    return `image-${index + 1}.${mimeExt || 'png'}`;
+  }
+
+  const dot = baseName.lastIndexOf('.');
+  const rawExt = dot > 0 ? baseName.slice(dot + 1).toLowerCase() : '';
+  if (VALID_IMAGE_EXTS.has(rawExt)) {
+    return baseName;
+  }
+  return `${baseName}.${mimeExt || 'png'}`;
+}
+
+export function makeSnapFilename(pageUrl, elementHint = '') {
+  let host = 'page';
+  try {
+    host = new URL(pageUrl).hostname.replace(/^www\./, '');
+  } catch {}
+  const hostSlug = host.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'page';
+  const hintSlug = String(elementHint || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const now = new Date();
+  const stamp = [
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+    String(now.getSeconds()).padStart(2, '0')
+  ].join('');
+  return hintSlug ? `snap-${hostSlug}-${hintSlug}-${stamp}.png` : `snap-${hostSlug}-${stamp}.png`;
+}
+
+export function dataUrlToBlob(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma === -1) throw new Error('Invalid data URL');
+  const header = dataUrl.slice(5, comma);
+  const payload = dataUrl.slice(comma + 1);
+  const isBase64 = header.endsWith(';base64');
+  const mime = (isBase64 ? header.slice(0, -7) : header).split(';')[0] || 'application/octet-stream';
+
+  if (isBase64) {
+    const bin = atob(payload);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(payload)], { type: mime });
+}

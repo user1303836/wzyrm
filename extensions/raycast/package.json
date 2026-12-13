@@ -1,0 +1,68 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "wzyrm",
+  "title": "wzyrm",
+  "description": "Search, browse media, and quick-capture into your self-hosted wzyrm personal hub.",
+  "icon": "icon.png",
+  "author": "wzyrm",
+  "categories": [
+    "Productivity",
+    "Media"
+  ],
+  "license": "MIT",
+  "commands": [
+    {
+      "name": "search-wzyrm",
+      "title": "Search wzyrm",
+      "subtitle": "wzyrm",
+      "description": "Search notes, links, files, and screenshot OCR text across all channels",
+      "mode": "view"
+    },
+    {
+      "name": "media-grid",
+      "title": "Browse Media",
+      "subtitle": "wzyrm",
+      "description": "Browse images and videos across all wzyrm channels",
+      "mode": "view"
+    },
+    {
+      "name": "quick-capture",
+      "title": "Quick Capture",
+      "subtitle": "wzyrm",
+      "description": "Capture a note, link, or clipboard item into a wzyrm channel",
+      "mode": "view"
+    }
+  ],
+  "preferences": [
+    {
+      "name": "hubUrl",
+      "type": "textfield",
+      "title": "Hub URL",
+      "description": "Base URL of your wzyrmd hub (local or Tailscale)",
+      "placeholder": "http://127.0.0.1:7433",
+      "default": "http://127.0.0.1:7433",
+      "required": true
+    },
+    {
+      "name": "apiToken",
+      "type": "password",
+      "title": "API Token",
+      "description": "Optional Bearer token for remote or scoped hub access",
+      "required": false
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.104.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.0.10",
+    "typescript": "^5.8.0"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "lint": "ray lint",
+    "typecheck": "tsc --noEmit"
+  }
+}
