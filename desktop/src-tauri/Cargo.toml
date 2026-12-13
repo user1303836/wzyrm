@@ -17,11 +17,12 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 # Aligned with tauri 2.11.x (compatible with drag 2.x's gdk 0.18 resolver graph)
-tauri-build = { version = "~2.6", features = [] }
+tauri-build = { version = "~2.6.3", features = [] }
+tauri-codegen = "~2.6.3"
 
 [dependencies]
 tauri = { version = "~2.11", features = ["tray-icon", "image-png"] }
-# Keep tauri-macros aligned with tauri 2.11.x (tauri-macros 2.7+ targets tauri 2.12+)
+# Keep tauri-macros & tauri-codegen aligned with tauri 2.11.x (2.7+ targets tauri 2.12+ Windows/menu APIs)
 tauri-macros = "~2.6.3"
 tauri-plugin-global-shortcut = "~2.3"
 serde = { version = "1", features = ["derive"] }
