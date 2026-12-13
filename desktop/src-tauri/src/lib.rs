@@ -1,12 +1,14 @@
 pub mod clipboard;
 pub mod drag;
 pub mod hub;
+pub mod links;
+pub mod tabs;
 pub mod tray;
 pub mod windows;
 
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WebviewWindowBuilder};
 
 pub struct AppState {
     pub http_client: reqwest::Client,
@@ -40,6 +42,12 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
+            // Build `main` from tauri.conf.json here so external link navigation & target=_blank handlers attach.
+            if let Some(main_cfg) = app.config().app.windows.first().cloned() {
+                let builder = WebviewWindowBuilder::from_config(app.handle(), &main_cfg)?;
+                links::attach_external_link_handlers(builder).build()?;
+            }
+
             tray::setup_tray(app)?;
 
             let cfg = hub::load_hub_config(app.handle());
@@ -100,6 +108,10 @@ pub fn run() {
             windows::stash_files_to_hub,
             clipboard::get_double_copy_enabled,
             clipboard::set_double_copy_enabled,
+            links::open_external_url,
+            tabs::open_urls_in_new_browser_window,
+            tabs::detect_browser_tabs,
+            tabs::close_browser_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while building wzyrm desktop application");

@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::drag::{sanitize_filename, DragAttachment};
 use crate::hub::{load_hub_config, normalize_hub_url, update_hub_config};
+use crate::links::attach_external_link_handlers;
 use crate::tray::flash_tray_tooltip;
 use crate::AppState;
 
@@ -126,20 +127,22 @@ fn ensure_quick_capture_window(app: &AppHandle) -> Result<tauri::WebviewWindow, 
         return Ok(existing);
     }
 
-    let win = WebviewWindowBuilder::new(
-        app,
-        QUICK_CAPTURE_LABEL,
-        WebviewUrl::App("index.html?mode=quick-capture".into()),
+    let win = attach_external_link_handlers(
+        WebviewWindowBuilder::new(
+            app,
+            QUICK_CAPTURE_LABEL,
+            WebviewUrl::App("index.html?mode=quick-capture".into()),
+        )
+        .title("wzyrm Quick Capture")
+        .inner_size(560.0, 210.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .center()
+        .skip_taskbar(true)
+        .disable_drag_drop_handler()
+        .visible(false),
     )
-    .title("wzyrm Quick Capture")
-    .inner_size(560.0, 210.0)
-    .resizable(false)
-    .decorations(false)
-    .always_on_top(true)
-    .center()
-    .skip_taskbar(true)
-    .disable_drag_drop_handler()
-    .visible(false)
     .build()
     .map_err(|e| format!("failed to build quick-capture window: {e}"))?;
 
@@ -281,15 +284,17 @@ pub async fn open_float_window(
     }
 
     let url = WebviewUrl::App(format!("index.html?mode=float&label={label}").into());
-    let win = match WebviewWindowBuilder::new(&app, &label, url)
-        .title("wzyrm Float")
-        .inner_size(460.0, 360.0)
-        .min_inner_size(240.0, 180.0)
-        .resizable(true)
-        .decorations(false)
-        .always_on_top(true)
-        .center()
-        .build()
+    let win = match attach_external_link_handlers(
+        WebviewWindowBuilder::new(&app, &label, url)
+            .title("wzyrm Float")
+            .inner_size(460.0, 360.0)
+            .min_inner_size(240.0, 180.0)
+            .resizable(true)
+            .decorations(false)
+            .always_on_top(true)
+            .center(),
+    )
+    .build()
     {
         Ok(w) => w,
         Err(e) => {
