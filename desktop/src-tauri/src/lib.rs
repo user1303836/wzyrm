@@ -1,6 +1,8 @@
+pub mod clipboard;
 pub mod drag;
 pub mod hub;
 pub mod tray;
+pub mod windows;
 
 use std::time::Duration;
 
@@ -9,6 +11,9 @@ use tauri::{Manager, RunEvent};
 pub struct AppState {
     pub http_client: reqwest::Client,
     pub hub: hub::HubManager,
+    pub windows: windows::WindowManager,
+    pub clipboard: clipboard::ClipboardWatcher,
+    pub tray: tray::TrayState,
 }
 
 impl AppState {
@@ -22,6 +27,9 @@ impl AppState {
         Self {
             http_client,
             hub: hub::HubManager::new(),
+            windows: windows::WindowManager::new(),
+            clipboard: clipboard::ClipboardWatcher::new(),
+            tray: tray::TrayState::new(),
         }
     }
 }
@@ -29,16 +37,44 @@ impl AppState {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
             tray::setup_tray(app)?;
 
-            // Auto-start local wzyrmd silently when configured for local mode.
             let cfg = hub::load_hub_config(app.handle());
+
+            if !cfg.quick_capture_shortcut.is_empty() {
+                if let Err(err) =
+                    windows::register_quick_capture_shortcut(app.handle(), &cfg.quick_capture_shortcut)
+                {
+                    eprintln!("wzyrm-desktop: global shortcut registration warning: {err}");
+                }
+            }
+
+            if cfg.double_copy_enabled {
+                app.state::<AppState>()
+                    .clipboard
+                    .set_enabled(app.handle(), true);
+            }
+
             if cfg.autostart_local && hub::is_loopback_url(&cfg.url) {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = hub::ensure_local_hub_running(&handle).await;
+                });
+            }
+
+            // Support passing local files via CLI args (e.g. dropping onto Windows .exe).
+            let cli_files: Vec<std::path::PathBuf> = std::env::args_os()
+                .skip(1)
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file())
+                .collect();
+            if !cli_files.is_empty() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = windows::upload_files_to_hub(&handle, cli_files, None, "desktop-drop").await;
                 });
             }
 
@@ -54,13 +90,40 @@ pub fn run() {
             hub::check_local_hub,
             hub::start_local_hub,
             hub::stop_local_hub,
+            windows::show_quick_capture,
+            windows::hide_quick_capture,
+            windows::get_quick_capture_shortcut,
+            windows::set_quick_capture_shortcut,
+            windows::open_float_window,
+            windows::get_float_payload,
+            windows::close_float_window,
+            windows::stash_files_to_hub,
+            clipboard::get_double_copy_enabled,
+            clipboard::set_double_copy_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building wzyrm desktop application");
 
     app.run(|app_handle, event| match event {
         RunEvent::Exit => {
-            app_handle.state::<AppState>().hub.stop_managed();
+            let state = app_handle.state::<AppState>();
+            state.clipboard.stop();
+            state.hub.stop_managed();
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let paths: Vec<std::path::PathBuf> = urls
+                .into_iter()
+                .filter_map(|u| u.to_file_path().ok())
+                .filter(|p| p.is_file())
+                .collect();
+            if !paths.is_empty() {
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ =
+                        windows::upload_files_to_hub(&handle, paths, None, "desktop-drop").await;
+                });
+            }
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {

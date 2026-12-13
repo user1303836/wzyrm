@@ -11,9 +11,14 @@ use url::Url;
 use crate::AppState;
 
 pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7433";
+pub const DEFAULT_QUICK_CAPTURE_SHORTCUT: &str = "CommandOrControl+Shift+Space";
 
 fn default_autostart() -> bool {
     true
+}
+
+fn default_quick_capture_shortcut() -> String {
+    DEFAULT_QUICK_CAPTURE_SHORTCUT.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +27,10 @@ pub struct HubConfig {
     pub token: Option<String>,
     #[serde(default = "default_autostart", alias = "autostartLocal")]
     pub autostart_local: bool,
+    #[serde(default = "default_quick_capture_shortcut", alias = "quickCaptureShortcut")]
+    pub quick_capture_shortcut: String,
+    #[serde(default, alias = "doubleCopyEnabled")]
+    pub double_copy_enabled: bool,
 }
 
 impl Default for HubConfig {
@@ -30,6 +39,8 @@ impl Default for HubConfig {
             url: DEFAULT_HUB_URL.to_string(),
             token: None,
             autostart_local: true,
+            quick_capture_shortcut: default_quick_capture_shortcut(),
+            double_copy_enabled: false,
         }
     }
 }
@@ -226,6 +237,22 @@ pub fn load_hub_config(app: &AppHandle) -> HubConfig {
     }
 }
 
+pub fn update_hub_config<F>(app: &AppHandle, mutate: F) -> Result<HubConfig, String>
+where
+    F: FnOnce(&mut HubConfig),
+{
+    let path = config_file_path(app)?;
+    let mut cfg = load_hub_config_from_path(&path);
+    mutate(&mut cfg);
+    cfg.url = normalize_hub_url(&cfg.url);
+    cfg.token = cfg
+        .token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    save_hub_config_to_path(&path, &cfg)?;
+    Ok(cfg)
+}
+
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -347,7 +374,6 @@ pub fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
     Ok(load_hub_config(&app))
 }
 
-/// Persist desktop hub configuration (`url`, `token`, `autostart_local`).
 #[tauri::command]
 pub fn set_hub_config(
     app: AppHandle,
@@ -355,16 +381,11 @@ pub fn set_hub_config(
     token: Option<String>,
     autostart_local: bool,
 ) -> Result<HubConfig, String> {
-    let cfg = HubConfig {
-        url: normalize_hub_url(&url),
-        token: token
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty()),
-        autostart_local,
-    };
-    let path = config_file_path(&app)?;
-    save_hub_config_to_path(&path, &cfg)?;
-    Ok(cfg)
+    update_hub_config(&app, |cfg| {
+        cfg.url = url;
+        cfg.token = token;
+        cfg.autostart_local = autostart_local;
+    })
 }
 
 /// Probe whether the configured hub is reachable, whether a desktop-managed
@@ -595,9 +616,21 @@ mod tests {
             url: "https://mac-mini.tail1234.ts.net".to_string(),
             token: Some("wz_test_token".to_string()),
             autostart_local: false,
+            quick_capture_shortcut: "CommandOrControl+Alt+Space".to_string(),
+            double_copy_enabled: true,
         };
         save_hub_config_to_path(&path, &custom).unwrap();
         assert_eq!(load_hub_config_from_path(&path), custom);
+
+        // Legacy hub.json without Wave 2 fields must deserialize cleanly with defaults.
+        std::fs::write(
+            &path,
+            r#"{"url":"http://127.0.0.1:7433","token":null,"autostart_local":true}"#,
+        )
+        .unwrap();
+        let legacy = load_hub_config_from_path(&path);
+        assert_eq!(legacy.quick_capture_shortcut, DEFAULT_QUICK_CAPTURE_SHORTCUT);
+        assert!(!legacy.double_copy_enabled);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

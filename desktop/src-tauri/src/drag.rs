@@ -185,9 +185,27 @@ fn drag_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(cache_base.join("drag-cache"))
 }
 
+fn fnv1a_hash8(content_url: &str, filename: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in content_url.as_bytes().iter().chain(&[0u8]).chain(filename.as_bytes()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let folded = ((hash >> 32) ^ hash) as u32;
+    format!("{folded:08x}")
+}
+
 fn cached_attachment_path(cache_root: &Path, att: &DragAttachment) -> PathBuf {
+    let safe_id = sanitize_id(&att.id);
+    // Include a content_url+filename hash when query params are present (e.g.
+    // trimmed `/slice?start_ms=...&end_ms=...`) so distinct slices never collide.
+    let dir_name = if att.content_url.contains('?') {
+        format!("{safe_id}_{}", fnv1a_hash8(&att.content_url, &att.filename))
+    } else {
+        safe_id
+    };
     cache_root
-        .join(sanitize_id(&att.id))
+        .join(dir_name)
         .join(sanitize_filename(&att.filename))
 }
 
@@ -734,5 +752,40 @@ mod tests {
         assert_eq!(entries.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_attachment_path_isolates_distinct_audio_slices() {
+        let root = PathBuf::from("/tmp/wzyrm-cache-test");
+        let base_att = DragAttachment {
+            id: "att_42".to_string(),
+            filename: "acid_loop.wav".to_string(),
+            content_url: "/api/v1/attachments/att_42/content".to_string(),
+        };
+        assert_eq!(
+            cached_attachment_path(&root, &base_att),
+            root.join("att_42").join("acid_loop.wav")
+        );
+
+        let slice_a = DragAttachment {
+            id: "att_42".to_string(),
+            filename: "acid_loop_slice.wav".to_string(),
+            content_url: "/api/v1/attachments/att_42/slice?start_ms=1000&end_ms=4000".to_string(),
+        };
+        let slice_b = DragAttachment {
+            id: "att_42".to_string(),
+            filename: "acid_loop_slice.wav".to_string(),
+            content_url: "/api/v1/attachments/att_42/slice?start_ms=5000&end_ms=9000".to_string(),
+        };
+        let path_a = cached_attachment_path(&root, &slice_a);
+        let path_b = cached_attachment_path(&root, &slice_b);
+
+        assert_ne!(path_a, path_b);
+        assert_eq!(path_a.file_name().unwrap(), "acid_loop_slice.wav");
+        assert_eq!(path_b.file_name().unwrap(), "acid_loop_slice.wav");
+        assert_eq!(path_a, cached_attachment_path(&root, &slice_a));
+        let parent_name = path_a.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        assert!(parent_name.starts_with("att_42_"));
+        assert_eq!(parent_name.len(), "att_42_".len() + 8);
     }
 }

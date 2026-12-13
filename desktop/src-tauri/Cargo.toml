@@ -10,10 +10,8 @@ name = "wzyrm_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Embed `../../ui/dist` by default so `cargo run` and `cargo build` render the
-# full UI out-of-the-box without requiring a separate Vite dev server.
-# Pass `--no-default-features` (e.g. `pnpm run dev` / `tauri dev`) for live
-# Vite HMR against `devUrl` (`http://127.0.0.1:5173`).
+# Embed `../../ui/dist` by default so `cargo run` renders without Vite; pass
+# `--no-default-features` for Vite HMR (`devUrl: http://127.0.0.1:5173`).
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -25,15 +23,24 @@ tauri-build = { version = "~2.6", features = [] }
 tauri = { version = "~2.11", features = ["tray-icon", "image-png"] }
 # Keep tauri-macros aligned with tauri 2.11.x (tauri-macros 2.7+ targets tauri 2.12+)
 tauri-macros = "~2.6.3"
+tauri-plugin-global-shortcut = "~2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json", "stream"] }
-tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "rt-multi-thread"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json", "stream", "multipart"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time", "rt-multi-thread"] }
 futures-util = "0.3"
 url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 drag = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSBitmapImageRep", "NSImageRep"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSDictionary"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_Foundation"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "net"] }

@@ -1,11 +1,57 @@
-use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager};
+use std::sync::Mutex;
+use std::time::Duration;
 
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, AppHandle, Manager, Wry};
+
+use crate::clipboard::apply_double_copy_setting;
+use crate::hub::load_hub_config;
+use crate::windows::toggle_quick_capture_window;
 use crate::AppState;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-icon.png");
+pub const TRAY_ID: &str = "wzyrm-tray";
+
+pub struct TrayState {
+    double_copy_item: Mutex<Option<CheckMenuItem<Wry>>>,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TrayState {
+    pub fn new() -> Self {
+        Self {
+            double_copy_item: Mutex::new(None),
+        }
+    }
+}
+
+pub fn sync_double_copy_menu(app: &AppHandle, enabled: bool) {
+    if let Ok(guard) = app.state::<AppState>().tray.double_copy_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_checked(enabled);
+        }
+    }
+}
+
+pub fn flash_tray_tooltip(app: &AppHandle, message: String) {
+    let app_handle = app.clone();
+    if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(message));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+                let _ = tray.set_tooltip(Some("wzyrm"));
+            }
+        });
+    }
+}
 
 fn toggle_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
@@ -34,11 +80,48 @@ pub fn show_main_window(app: &AppHandle) {
 }
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
-    let toggle_item = MenuItem::with_id(app, "toggle", "Show / Hide wzyrm", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit wzyrm", true, None::<&str>)?;
+    let cfg = load_hub_config(app.handle());
 
-    let menu = Menu::with_items(app, &[&toggle_item, &separator, &quit_item])?;
+    #[cfg(target_os = "macos")]
+    let qc_label = "Quick Capture (⌘⇧Space)";
+    #[cfg(not(target_os = "macos"))]
+    let qc_label = "Quick Capture (Ctrl+Shift+Space)";
+
+    #[cfg(target_os = "macos")]
+    let dc_label = "Double-⌘C Stash";
+    #[cfg(not(target_os = "macos"))]
+    let dc_label = "Double-Ctrl+C Stash";
+
+    let quick_capture_item =
+        MenuItem::with_id(app, "quick_capture", qc_label, true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "toggle", "Show wzyrm", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let double_copy_item = CheckMenuItem::with_id(
+        app,
+        "double_copy",
+        dc_label,
+        true,
+        cfg.double_copy_enabled,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+
+    if let Ok(mut guard) = app.state::<AppState>().tray.double_copy_item.lock() {
+        *guard = Some(double_copy_item.clone());
+    }
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &quick_capture_item,
+            &show_item,
+            &sep1,
+            &double_copy_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
 
     let icon = Image::from_bytes(TRAY_ICON_PNG).or_else(|_| {
         app.default_window_icon()
@@ -46,15 +129,22 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))
     })?;
 
-    let mut builder = TrayIconBuilder::with_id("wzyrm-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("wzyrm")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "toggle" => toggle_main_window(app),
+            "quick_capture" => toggle_quick_capture_window(app),
+            "toggle" => show_main_window(app),
+            "double_copy" => {
+                let next = !app.state::<AppState>().clipboard.is_enabled();
+                let _ = apply_double_copy_setting(app, next, true);
+            }
             "quit" => {
-                app.state::<AppState>().hub.stop_managed();
+                let state = app.state::<AppState>();
+                state.clipboard.stop();
+                state.hub.stop_managed();
                 app.exit(0);
             }
             _ => {}
