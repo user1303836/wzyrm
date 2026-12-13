@@ -1,4 +1,4 @@
-.PHONY: all build build-ui build-go build-desktop dev-desktop test test-desktop test-extensions clean
+.PHONY: all build build-ui build-go build-desktop build-android dev-desktop test test-desktop test-extensions clean
 
 BIN_DIR := bin
 
@@ -22,6 +22,9 @@ build: build-ui build-go
 build-desktop: build-ui build-go
 	cd desktop && (pnpm install --frozen-lockfile || pnpm install)
 	cd desktop && pnpm run build
+
+build-android:
+	cd mobile/android && ./gradlew testDebugUnitTest assembleDebug
 
 dev-desktop: build-go
 	cd ui && (pnpm install --frozen-lockfile || pnpm install)

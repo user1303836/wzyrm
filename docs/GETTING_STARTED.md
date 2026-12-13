@@ -24,7 +24,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ### Global Quick-Capture, Dock Drop & Double-`Cmd+C` (Desktop)
 
-- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Pick a channel (defaults to `#_`), paste or type, hit `Enter` to save and dismiss (`Esc` to cancel). Customize or disable the shortcut in **Settings -> General**.
+- **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.
 - **Menu-Bar / Dock Drop:** Drag files directly onto the `wzyrm` macOS Dock icon (or open via tray) to stash them straight into `#_`.
 - **Opt-In Double-`Cmd+C` Silent Stash:** Disabled by default. Enable it anytime from the menu-bar/tray icon or **Settings -> General**. When enabled, pressing `Cmd+C` twice quickly on text, a URL, or an image in any app silently stashes it into `#_` with zero Accessibility permission prompts.
 
@@ -46,7 +46,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
    ```
    `wzyrm setup` creates `~/.wzyrm/config.toml` if absent (preserving existing settings), configures `tailscale serve --bg http://127.0.0.1:7433`, and prints your private URL (e.g. `https://mac-mini.your-tailnet.ts.net`). You can copy it anytime from the bottom status strip or **Settings -> Connection**.
 3. **Connect each device:**
-   - **Android (PWA + Native Share Sheet):** Open your `https://...ts.net` URL in Chrome, tap the **three-dot menu**, and choose **Add to Home screen** / **Install app**. `wzyrm` now appears directly in Android's **Share** menu from X, Chrome, Photos, YouTube, and Files—and queues offline drops until you reconnect.
+   - **Android (PWA or Native APK):** Open your `https://...ts.net` URL in Chrome, tap the **three-dot menu**, and choose **Add to Home screen** / **Install app** for instant Share Sheet support and offline queueing. For sharing multi-GB 4K videos reliably in the background with the screen off, build & sideload the native Kotlin app in [mobile/android/README.md](../mobile/android/README.md) (`make build-android`).
    - **iPhone / iPad:** Open the same URL in Safari -> **Share** -> **Add to Home Screen**.
    - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste your `https://...ts.net` URL.
 
@@ -86,10 +86,17 @@ Open **Settings -> General** to pick between 5 built-in WCAG-AA themes (`Light`,
 
 ---
 
-## 5. Auto-Routing Rules, Watched Folders & 24h Share Links
+## 5. Tab Dump, Auto-Routing, Watched Folders & 24h Share Links
 
-### Deterministic Auto-Routing Rules
-Open **Settings -> Rules** to route drops automatically as they arrive—for example, sending any `.wav` dropped in `#_` straight to `#audio`, or tagging every `github.com` link with `#dev`.
+### Tab Dump (Browser Extension & macOS Desktop)
+Clear a cluttered browser window in one move without losing tabs:
+- **Browser Extension (`Tabs` tab):** Click the toolbar icon -> **Tabs**, optionally uncheck tabs or toggle **Keep pinned tabs open** (on by default), and click **Dump & Close Tabs** or **Dump (Keep Open)**. Tabs are only closed after the hub confirms they are safely saved.
+- **macOS Desktop (`Dump Tabs`):** Click **Dump Tabs** in any channel header to detect tabs from your running browser (Chrome, Brave, Arc, Safari, Edge, Vivaldi, or Dia), review the count, and save + close safely.
+- **Triage Workspace:** Click any collapsed Tab Dump card in your feed to group tabs by **Chronological**, **Site**, **Tag**, or **Type** (Articles, Media, Links, App Tabs), drag tabs into sidebar channels, run **Auto-Extract (Rules)**, or reopen selected tabs in a fresh browser window.
+
+### Local Auto-Tagging & Deterministic Routing Rules
+- **Auto-Tagging:** Lightweight local tagging runs with zero models (capped at 2 tags by default; auto-tags show a subtle dashed outline and dismiss in 1 click). Configure or switch to existing-tags-only mode under **Settings -> General**.
+- **Auto-Routing Rules:** Open **Settings -> Rules** to route drops automatically as they arrive—for example, sending any `.wav` dropped in `#_` straight to `#audio`, or tagging every `github.com` link with `#dev`.
 
 ### Watched Local Folders (`[[watch]]`)
 To automatically ingest screenshots or audio bounces from a local folder on your hub computer without duplicating disk space, add one or more `[[watch]]` blocks to `~/.wzyrm/config.toml` and restart `wzyrmd`:
@@ -121,7 +128,7 @@ Zero build step—load directly from `extensions/browser/`:
 2. Click **Load unpacked** and select `extensions/browser/`.
 3. Click the **wzyrm** toolbar icon. It connects automatically to `http://127.0.0.1:7433` (click the gear icon to set a Tailscale URL and optional token). For Firefox, open `about:debugging#/runtime/this-firefox` -> **Load Temporary Add-on...** -> `extensions/browser/manifest.json`.
 
-Supports **Save Page**, **Images** (harvest & multi-select high-res images from any page into one drop), **Snap** (hover any DOM element and click for a Retina-cropped PNG), and right-click context menus.
+Supports **Save Page**, **Images** (harvest & multi-select high-res images from any page into one drop), **Snap** (hover any DOM element and click for a Retina-cropped PNG), **Tabs** (safe Tab Dump), and right-click context menus.
 
 ### macOS Apple Vision OCR Plugin (0 MB On-Device)
 Automatically extracts text from dropped screenshots using macOS `Vision` so captionless screenshots appear in `Cmd/Ctrl+K` search:

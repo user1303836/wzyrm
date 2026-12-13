@@ -48,7 +48,7 @@
 
 1. Install and sign in to [Tailscale](https://tailscale.com/download) on your hub computer and on your phone / second computer.
 2. Enable private HTTPS routing on your hub (`./bin/wzyrm setup --enable-serve`), then open the printed `https://<your-computer>.<your-tailnet>.ts.net` address:
-   - **Android:** Open in Chrome and tap **Add to Home screen** to add `wzyrm` directly to the Android Share menu (with offline capture queueing).
+   - **Android:** Open in Chrome and tap **Add to Home screen** for instant PWA Share Sheet support (with offline capture queueing), or sideload the native Kotlin [Android app](./mobile/android/) for background resumable multi-GB video/photo Share Sheet uploads.
    - **iPhone / iPad:** Open in Safari and tap **Share -> Add to Home Screen**.
    - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste that URL.
 
@@ -72,6 +72,9 @@ make dev-desktop
 make build && ./bin/wzyrmd
 # Then open http://127.0.0.1:7433
 
+# Build native Android debug APK (requires JDK 17 + Android SDK; see mobile/android/README.md)
+make build-android
+
 # Check hub, storage, Tailscale, ffmpeg, and yt-dlp status
 ./bin/wzyrm doctor
 
@@ -89,10 +92,11 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ### Capture Without Friction
 - **Zero-ceremony drop bar:** Paste anywhere (`Cmd/Ctrl+V`), drag files in with live image/video previews, add inline `#tags`, organize with reply threads or standalone sub-threads, and dump temporary notes into the auto-expiring `#_` scratchpad.
-- **Global Quick-Capture & Double-`Cmd+C` (Desktop):** Hit `Cmd/Ctrl+Shift+Space` from any app to open a borderless floating capture bar, drop files onto the Dock/tray icon, or enable opt-in **Double-`Cmd+C` Silent Stash** to copy twice quickly and save directly to `#_`.
+- **Global Quick-Capture & Double-`Cmd+C` (Desktop):** Hit `Cmd/Ctrl+Shift+Space` from any app to open a borderless floating capture bar with fuzzy keyboard channel switching (`Cmd/Ctrl+J`), drop files onto the Dock/tray icon, or enable opt-in **Double-`Cmd+C` Silent Stash** to copy twice quickly and save directly to `#_`.
+- **Tab Dump:** Capture an entire browser window into one collapsed Tab Dump card (via the Browser Extension's `Tabs` mode or the macOS desktop **Dump Tabs** button, closing tabs only after confirmed save while keeping pinned tabs open). Triage in a full-canvas workspace grouped by Site, Tag, or Type, auto-extract via rules, or reopen tabs in a fresh browser window.
 - **Readable article archiving:** Web links automatically archive clean Markdown article text so you can read distraction-free (`Read`) and search full article bodies offline in `Cmd/Ctrl+K`.
-- **Multi-platform media archiving:** Dropping links from X/Twitter, YouTube (including auto-captions indexed for search), Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Reddit, Bluesky, Vimeo, or Twitch automatically downloads media as native attachments (1-click SHA-256-verified `yt-dlp` install in **Settings -> General**, on-paste prompt, or `wzyrm setup --install-ytdlp`, with clean fallbacks and per-platform toggles).
-- **Auto-routing rules & watched folders:** Route incoming drops to channels and apply tags deterministically (**Settings -> Rules**), or auto-ingest local folders like `~/Desktop/Screenshots` via `[[watch]]` config blocks with zero-copy CoW clones.
+- **Multi-platform media archiving:** Dropping links from X/Twitter, YouTube (including auto-captions indexed for search), Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Reddit, Bluesky, Vimeo, or Twitch automatically downloads media as native attachments with live progress (1-click SHA-256-verified `yt-dlp` install in **Settings -> General**, on-paste prompt, or `wzyrm setup --install-ytdlp`, with clean fallbacks and per-platform toggles).
+- **Local auto-tagging, routing rules & watched folders:** Zero-model local auto-tagging (capped at 2 tags, 1-click dismissible), deterministic auto-routing rules (**Settings -> Rules**), and `[[watch]]` local folders with zero-copy CoW clones.
 
 ### Instant Recall
 - **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), and Save (`Cmd/Ctrl+D`).
@@ -111,7 +115,8 @@ make test-extensions # Browser extension MV3 manifest + script tests
 ### Optional Extensions & Plugins
 `wzyrm` works completely standalone—every add-on below is 100% optional:
 
-- **[Browser Extension](./extensions/browser/):** Zero-build MV3 clipper for Chrome, Arc, Brave, Edge, and Firefox—Save Page, Page Image Harvester (multi-select high-res images into one drop), Element Region Snap, and right-click context menu.
+- **[Browser Extension](./extensions/browser/):** Zero-build MV3 clipper for Chrome, Arc, Brave, Edge, and Firefox—Save Page, Page Image Harvester (multi-select high-res images into one drop), Element Region Snap, **Tab Dump**, and right-click context menu.
+- **[Android App](./mobile/android/):** Sideloadable native Kotlin client (Android 10–16 / Galaxy S25) with edge-to-edge WebView, adaptive Mana Wyrm icon, and background 4 MiB resumable chunked Share Sheet uploads for multi-GB videos and photos.
 - **[Apple Vision OCR Plugin](./plugins/apple-vision-ocr/):** 0 MB on-device macOS screenshot text extraction via native `Vision`—makes captionless screenshots immediately searchable in `Cmd/Ctrl+K`.
 - **[Raycast Extension](./extensions/raycast/):** Native `Search wzyrm`, `Browse Media` grid, and `Quick Capture` commands.
 
