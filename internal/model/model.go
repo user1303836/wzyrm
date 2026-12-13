@@ -288,10 +288,14 @@ type HubStatus struct {
 	YtdlpPath          string          `json:"ytdlp_path"`
 	AutoDownloadMedia  bool            `json:"auto_download_media"`
 	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
-	MediaPlatforms     map[string]bool `json:"media_platforms"`
-	SupportedPlatforms []PlatformInfo  `json:"supported_platforms"`
-	MaxDownloadMB      int64           `json:"max_download_mb"`
-	ItemCount          int64           `json:"item_count"`
+	MediaPlatforms        map[string]bool `json:"media_platforms"`
+	SupportedPlatforms    []PlatformInfo  `json:"supported_platforms"`
+	MaxDownloadMB         int64           `json:"max_download_mb"`
+	AutoTagEnabled        bool            `json:"auto_tag_enabled"`
+	AutoTagMax            int             `json:"auto_tag_max"`
+	AutoTagVocabularyOnly bool            `json:"auto_tag_vocabulary_only"`
+	AutoTagProvider       string          `json:"auto_tag_provider"`
+	ItemCount             int64           `json:"item_count"`
 	ChannelCount       int64           `json:"channel_count"`
 	PinnedCount        int64           `json:"pinned_count"`
 }

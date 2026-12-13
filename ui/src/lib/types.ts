@@ -228,6 +228,10 @@ export interface HubRuntimeStatus {
   media_platforms?: Record<string, boolean>;
   supported_platforms?: SupportedPlatformStatus[];
   max_download_mb?: number;
+  auto_tag_enabled?: boolean;
+  auto_tag_max?: number;
+  auto_tag_vocabulary_only?: boolean;
+  auto_tag_provider?: string;
   item_count: number;
   channel_count: number;
   pinned_count: number;
@@ -256,6 +260,9 @@ export interface UserPrefs {
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
   media_platforms?: Record<string, boolean>;
+  auto_tag_enabled?: boolean;
+  auto_tag_max?: number;
+  auto_tag_vocabulary_only?: boolean;
   [key: string]: unknown;
 }
 

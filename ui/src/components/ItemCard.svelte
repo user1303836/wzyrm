@@ -736,7 +736,15 @@
   {#if (item.tags && item.tags.length > 0) || addingTag || (item.reply_count && item.reply_count > 0)}
     <div class="mt-2 flex items-center flex-wrap gap-1.5">
       {#each item.tags ?? [] as tg (tg.id)}
-        <span class="inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+        {@const isAuto = tg.source === 'auto'}
+        <span
+          title={isAuto ? 'Auto-tagged · click × to dismiss' : undefined}
+          class={`inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
+            isAuto
+              ? 'border border-dashed border-[var(--border-subtle)] bg-transparent text-[var(--ink-muted)]'
+              : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+          }`}
+        >
           <button
             type="button"
             onclick={() => onClickTag(tg.name)}
@@ -749,7 +757,7 @@
               type="button"
               onclick={() => onRemoveTag(item, tg.name)}
               class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-              aria-label={`Remove tag ${tg.name}`}
+              aria-label={isAuto ? `Dismiss auto-tag ${tg.name}` : `Remove tag ${tg.name}`}
             >
               <Icon name="x" size={10} />
             </button>
