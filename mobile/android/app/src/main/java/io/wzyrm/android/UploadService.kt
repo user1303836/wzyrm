@@ -64,8 +64,9 @@ class UploadService : Service() {
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, EXTRA_URIS, Uri::class.java).orEmpty()
                 val fallbackMime = intent.getStringExtra(EXTRA_FALLBACK_MIME)
 
-                val foregroundNotif = if (activeJob?.isActive == true && lastProgressNotif != null) {
-                    lastProgressNotif!!
+                val existingNotif = lastProgressNotif
+                val foregroundNotif = if (activeJob?.isActive == true && existingNotif != null) {
+                    existingNotif
                 } else {
                     UploadNotifications.buildProgress(
                         context = this,

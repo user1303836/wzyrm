@@ -38,6 +38,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var mainRoot: View
@@ -445,7 +446,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun tokenFingerprint(token: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
-        return digest.take(8).joinToString("") { "%02x".format(it) }
+        return digest.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     private fun extractChosenUris(data: Intent): Array<Uri>? {

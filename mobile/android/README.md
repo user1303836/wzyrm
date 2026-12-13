@@ -33,13 +33,16 @@ cd mobile/android
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-Output APK:
-`mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+Output APKs:
+- Debug: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+- Release (R8-minified, sideloadable): `./gradlew assembleRelease` -> `mobile/android/app/build/outputs/apk/release/app-release.apk`
+  - Optional version overrides: `-PversionName=0.2.0 -PversionCode=2`
+  - Optional release signing env vars: `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (falls back to debug signing when unset so APKs stay directly installable)
 
 Install over USB (with USB Debugging enabled on your Galaxy S25):
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Or drop `app-debug.apk` into your `#_` wzyrm channel / Taildrop and tap to install directly on your phone.
+Or drop the `.apk` into your `#_` wzyrm channel / Taildrop and tap to install directly on your phone.
