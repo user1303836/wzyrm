@@ -1,6 +1,7 @@
 package xdl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
@@ -34,7 +36,7 @@ const (
 	defaultFxAPIBase        = "https://api.fxtwitter.com"
 	defaultBskyAPIBase      = "https://public.api.bsky.app"
 	defaultMaxDownloadBytes = 500 * 1024 * 1024
-	defaultYtdlpTimeout     = 120 * time.Second
+	defaultYtdlpTimeout     = 10 * time.Minute
 	defaultHTTPAPITimeout   = 10 * time.Second
 	defaultMediaDLTimeout   = 60 * time.Second
 )
@@ -135,11 +137,12 @@ type Worker struct {
 	store            *storage.Manager
 	bus              *events.Bus
 	media            *media.Processor
+	binMu            sync.RWMutex
 	ytdlpPath        string
 	client           *http.Client
 	fxAPIBase        string
 	bskyAPIBase      string
-	maxDownloadBytes int64 // non-zero override for tests; otherwise derived from EffectiveSettings.MaxDownloadMB
+	maxDownloadBytes int64
 	ytdlpTimeout     time.Duration
 	runYtdlp         YtdlpRunner
 	queue            chan string
@@ -178,8 +181,30 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 	return w
 }
 
+func (w *Worker) resolveYtdlpPath() string {
+	if w == nil {
+		return ""
+	}
+	w.binMu.RLock()
+	p := w.ytdlpPath
+	w.binMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	if w.cfg == nil {
+		return ""
+	}
+	found := media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
+	if found != "" {
+		w.binMu.Lock()
+		w.ytdlpPath = found
+		w.binMu.Unlock()
+	}
+	return found
+}
+
 func (w *Worker) HasYtdlp() bool {
-	return w != nil && w.ytdlpPath != ""
+	return w.resolveYtdlpPath() != ""
 }
 
 func (w *Worker) IsEnabled(ctx context.Context) bool {
@@ -276,8 +301,11 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 
 func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
 	ytdlpAttached := 0
-	if w.ytdlpPath != "" {
-		ytdlpAttached = w.downloadWithYtdlp(ctx, item, link, existingHashes, maxBytes)
+	ytdlpBin := w.resolveYtdlpPath()
+	if ytdlpBin != "" {
+		ytdlpAttached = w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	} else if spec := platformByID[link.Platform]; spec.NeedsYtdlp && !spec.HasFallback {
+		log.Printf("xdl: skipping %s (%s): yt-dlp not found (install via 'brew install yt-dlp' or set media.ytdlp_path)", link.Platform, link.CanonicalURL)
 	}
 
 	switch link.Platform {
@@ -359,7 +387,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	}
 }
 
-func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) int {
+func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) int {
 	tmpDir, err := os.MkdirTemp(w.store.TempDir, "xdl-*")
 	if err != nil {
 		return 0
@@ -371,11 +399,12 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, link M
 
 	var runErr error
 	if w.runYtdlp != nil {
-		runErr = w.runYtdlp(ytCtx, w.ytdlpPath, link.CanonicalURL, tmpDir)
+		runErr = w.runYtdlp(ytCtx, ytdlpBin, link.CanonicalURL, tmpDir)
 	} else {
-		runErr = w.execYtdlpForPlatform(ytCtx, w.ytdlpPath, link, tmpDir, maxBytes)
+		runErr = w.execYtdlpForPlatform(ytCtx, ytdlpBin, link, tmpDir, maxBytes)
 	}
 	if runErr != nil {
+		log.Printf("xdl: yt-dlp failed for %s (%s): %v", link.Platform, link.CanonicalURL, runErr)
 		return 0
 	}
 
@@ -461,7 +490,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, item *model.Item, link M
 	return attached
 }
 
-func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
+func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) []string {
 	spec := platformByID[link.Platform]
 	maxMB := maxBytes / (1024 * 1024)
 	if maxMB <= 0 {
@@ -472,12 +501,18 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 		"--no-playlist",
 		"--no-warnings",
 		"--no-progress",
-		"--no-call-home",
 		"--max-filesize", fmt.Sprintf("%dM", maxMB),
 	}
 
+	if w.media != nil {
+		if ff := w.media.FFmpegPath(); ff != "" {
+			args = append(args, "--ffmpeg-location", filepath.Dir(ff))
+		}
+	}
+
 	if spec.AudioOnly {
-		args = append(args, "-f", "bestaudio/best")
+		// Prefer MP3/M4A/FLAC so SoundCloud/Bandcamp downloads play natively in macOS WKWebView and DAWs.
+		args = append(args, "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio[ext=flac]/bestaudio/best")
 	} else if w.media != nil && w.media.HasFFmpeg() {
 		args = append(args, "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best", "--merge-output-format", "mp4")
 	} else {
@@ -489,7 +524,25 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 	}
 
 	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
-	return exec.CommandContext(ctx, ytdlpPath, args...).Run()
+	return args
+}
+
+func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
+	args := w.buildYtdlpArgs(link, outDir, maxBytes)
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(stderr.String())
+		if len(tail) > 400 {
+			tail = tail[len(tail)-400:]
+		}
+		if tail != "" {
+			return fmt.Errorf("%w: %s", err, tail)
+		}
+		return err
+	}
+	return nil
 }
 
 type fxAPIResponse struct {

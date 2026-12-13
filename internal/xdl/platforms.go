@@ -238,7 +238,11 @@ func ParseMediaURL(raw string) (MediaLink, bool) {
 		}
 		if len(segs) >= 2 && segs[0] != "discover" && segs[0] != "search" && segs[0] != "feed" && segs[1] != "sets" {
 			key := segs[0] + "/" + segs[1]
-			return MediaLink{Platform: "soundcloud", Key: "soundcloud:" + key, User: segs[0], ItemID: segs[1], OriginalURL: raw, CanonicalURL: "https://soundcloud.com/" + key}, true
+			canon := "https://soundcloud.com/" + key
+			if len(segs) >= 3 && strings.HasPrefix(segs[2], "s-") {
+				canon += "/" + segs[2]
+			}
+			return MediaLink{Platform: "soundcloud", Key: "soundcloud:" + key, User: segs[0], ItemID: segs[1], OriginalURL: raw, CanonicalURL: canon}, true
 		}
 
 	case strings.HasSuffix(cleanHost, ".bandcamp.com"):

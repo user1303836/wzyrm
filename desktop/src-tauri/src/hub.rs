@@ -336,6 +336,35 @@ pub fn find_wzyrmd_binary() -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub fn enriched_unix_path(
+    current_path: Option<&std::ffi::OsStr>,
+    home_dir: Option<&Path>,
+) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = current_path
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+
+    let mut extras = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/sbin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = home_dir {
+        extras.push(home.join(".local/bin"));
+    }
+
+    for extra in extras {
+        if !dirs.iter().any(|existing| existing == &extra) {
+            dirs.push(extra);
+        }
+    }
+
+    std::env::join_paths(dirs).unwrap_or_else(|_| {
+        std::ffi::OsString::from("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    })
+}
+
 async fn probe_hub_health(
     client: &reqwest::Client,
     hub_url: &str,
@@ -456,6 +485,14 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
     let mut cmd = Command::new(&bin_path);
     if let Some(listen) = extract_listen_addr(&target_url) {
         cmd.arg("--listen").arg(listen);
+    }
+
+    // macOS GUI launches inherit a stripped PATH lacking Homebrew/user bins needed by yt-dlp/ffmpeg.
+    #[cfg(target_os = "macos")]
+    {
+        let current = std::env::var_os("PATH");
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        cmd.env("PATH", enriched_unix_path(current.as_deref(), home.as_deref()));
     }
 
     // Redirect daemon output to a log file so stdout/stderr pipes never block.
@@ -663,5 +700,34 @@ mod tests {
         assert!(reachable);
         assert_eq!(version.as_deref(), Some("0.1.0"));
         assert!(err.is_none());
+    }
+
+    #[test]
+    fn enriched_unix_path_appends_homebrew_and_deduplicates() {
+        let minimal = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+        let enriched = enriched_unix_path(Some(minimal), Some(Path::new("/Users/tester")));
+        let parts: Vec<PathBuf> = std::env::split_paths(&enriched).collect();
+        assert_eq!(parts[0], PathBuf::from("/usr/bin"));
+        assert!(parts.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(parts.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(parts.contains(&PathBuf::from("/Users/tester/.local/bin")));
+
+        let already = std::ffi::OsStr::new("/opt/homebrew/bin:/usr/bin:/usr/local/bin");
+        let deduped = enriched_unix_path(Some(already), None);
+        let deduped_parts: Vec<PathBuf> = std::env::split_paths(&deduped).collect();
+        assert_eq!(
+            deduped_parts
+                .iter()
+                .filter(|p| *p == &PathBuf::from("/opt/homebrew/bin"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            deduped_parts
+                .iter()
+                .filter(|p| *p == &PathBuf::from("/usr/local/bin"))
+                .count(),
+            1
+        );
     }
 }

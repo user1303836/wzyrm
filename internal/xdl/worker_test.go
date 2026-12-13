@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
@@ -463,5 +465,83 @@ func TestWorkerBlueskyFallbackAndPlatformToggles(t *testing.T) {
 	got2, _ := database.GetItem(ctx, it2.ID)
 	if len(got2.Attachments) != 0 {
 		t.Fatalf("expected 0 attachments when bluesky platform disabled, got %d", len(got2.Attachments))
+	}
+}
+
+func TestSoundCloudLongMixArgsAndAttachment(t *testing.T) {
+	ctx := context.Background()
+	w, database, _, _ := newTestWorkerEnv(t)
+
+	mixURL := "https://soundcloud.com/ilian-tape/itps104-seba"
+	ml, ok := ParseMediaURL(mixURL)
+	if !ok || ml.Platform != "soundcloud" || ml.CanonicalURL != mixURL {
+		t.Fatalf("ParseMediaURL(%q) = %+v, ok=%v", mixURL, ml, ok)
+	}
+
+	// Private SoundCloud share token preserved
+	privURL := "https://soundcloud.com/ilian-tape/unreleased/s-AbCd1234?si=tracking"
+	pml, ok := ParseMediaURL(privURL)
+	if !ok || pml.Platform != "soundcloud" || pml.CanonicalURL != "https://soundcloud.com/ilian-tape/unreleased/s-AbCd1234" {
+		t.Fatalf("private SoundCloud token lost: %+v", pml)
+	}
+
+	if w.ytdlpTimeout < 5*time.Minute {
+		t.Fatalf("expected >=5m yt-dlp timeout for long mixes, got %v", w.ytdlpTimeout)
+	}
+
+	args := w.buildYtdlpArgs(ml, "/tmp/out", 500*1024*1024)
+	if !slices.Contains(args, "--no-playlist") || !slices.Contains(args, "--max-filesize") || !slices.Contains(args, "500M") {
+		t.Fatalf("missing safety flags in yt-dlp args: %v", args)
+	}
+	if slices.Contains(args, "--no-call-home") {
+		t.Fatalf("deprecated --no-call-home should not be passed: %v", args)
+	}
+	if !slices.Contains(args, "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio[ext=flac]/bestaudio/best") {
+		t.Fatalf("expected MP3/M4A/FLAC-first audio format priority in args: %v", args)
+	}
+	if w.media.FFmpegPath() != "" && !slices.Contains(args, "--ffmpeg-location") {
+		t.Fatalf("expected --ffmpeg-location when ffmpeg is available: %v", args)
+	}
+	if args[len(args)-1] != mixURL {
+		t.Fatalf("expected mix URL last in args, got %q", args[len(args)-1])
+	}
+
+	// Simulate yt-dlp downloading the SoundCloud mix as MP3 and attaching it cleanly
+	w.ytdlpPath = "/mock/yt-dlp"
+	w.runYtdlp = func(ctx context.Context, ytdlpPath, mediaURL, outDir string) error {
+		if mediaURL != mixURL {
+			t.Errorf("unexpected mediaURL %q", mediaURL)
+		}
+		return os.WriteFile(filepath.Join(outDir, "itps104-seba_1.mp3"), []byte("fake-mp3-mix-stream"), 0o644)
+	}
+
+	ch, _ := database.GetChannel(ctx, "audio")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "weekend listening " + mixURL,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	w.ProcessItem(ctx, item.ID)
+
+	got, _ := database.GetItem(ctx, item.ID)
+	if len(got.Attachments) != 1 || got.Attachments[0].Kind != "audio" || got.Attachments[0].MimeType != "audio/mpeg" {
+		t.Fatalf("expected 1 audio/mpeg attachment from SoundCloud, got %+v", got.Attachments)
+	}
+}
+
+func TestDynamicYtdlpBinaryReDetection(t *testing.T) {
+	w, _, _, _ := newTestWorkerEnv(t)
+	w.ytdlpPath = ""
+
+	fakeBin := filepath.Join(t.TempDir(), "yt-dlp")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake yt-dlp: %v", err)
+	}
+	w.cfg.Media.YtdlpPath = fakeBin
+	if !w.HasYtdlp() || w.resolveYtdlpPath() != fakeBin {
+		t.Fatalf("expected dynamic re-detection of yt-dlp at %q", fakeBin)
 	}
 }

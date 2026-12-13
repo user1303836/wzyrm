@@ -55,7 +55,6 @@ func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, b
 	}
 }
 
-// FindBinary resolves an external media binary from explicit config, PATH, or common Homebrew/system locations.
 func FindBinary(configured, name string) string {
 	if configured != "" {
 		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
@@ -67,7 +66,16 @@ func FindBinary(configured, name string) string {
 		return p
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"} {
+		dirs := []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dirs = append(dirs,
+				filepath.Join(home, ".local", "bin"),
+				filepath.Join(home, "bin"),
+				filepath.Join(home, ".pyenv", "shims"),
+				filepath.Join(home, ".nix-profile", "bin"),
+			)
+		}
+		for _, dir := range dirs {
 			candidate := filepath.Join(dir, name)
 			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
 				return candidate
@@ -79,6 +87,13 @@ func FindBinary(configured, name string) string {
 
 func (p *Processor) HasFFmpeg() bool {
 	return p.ffmpegPath != "" && p.ffprobePath != ""
+}
+
+func (p *Processor) FFmpegPath() string {
+	if p == nil {
+		return ""
+	}
+	return p.ffmpegPath
 }
 
 func (p *Processor) Start(ctx context.Context) {
