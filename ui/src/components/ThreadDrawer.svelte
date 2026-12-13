@@ -49,6 +49,18 @@
     onDownloadAttachment?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
   } = $props();
+
+  let composerRef:
+    | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
+    | undefined = $state();
+
+  export function pasteFiles(files: File[]) {
+    composerRef?.appendFiles(files);
+  }
+
+  export function pasteText(text: string) {
+    composerRef?.appendText(text);
+  }
 </script>
 
 {#if parentItem}
@@ -127,6 +139,7 @@
     </div>
 
     <Composer
+      bind:this={composerRef}
       placeholder="Reply in thread..."
       {sending}
       {offline}

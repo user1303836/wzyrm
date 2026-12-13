@@ -170,7 +170,12 @@
   let auditionNonce = $state(0);
   let auditionToggleNonce = $state(0);
   let feedViewportEl: HTMLDivElement | undefined = $state();
-  let composerRef: { focus: () => void } | undefined = $state();
+  let composerRef:
+    | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
+    | undefined = $state();
+  let threadDrawerRef:
+    | { pasteFiles: (files: File[]) => void; pasteText: (text: string) => void }
+    | undefined = $state();
 
   let selectedAttachments = $state<Attachment[]>([]);
   let lastSelectedAttId = $state<string | null>(null);
@@ -1208,6 +1213,57 @@
     }
   }
 
+  function handleWindowPaste(e: ClipboardEvent) {
+    if (windowMode === 'quick-capture' || windowMode === 'float') return;
+    if (quickFindOpen || settingsOpen || onboardingOpen || readerLink !== null || lightboxEntry !== null) {
+      return;
+    }
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+
+    const dt = e.clipboardData;
+    if (!dt) return;
+
+    const files: File[] = [];
+    if (dt.items) {
+      for (const item of dt.items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    }
+    if (files.length === 0 && dt.files?.length) {
+      files.push(...Array.from(dt.files));
+    }
+
+    const inThreadDrawer =
+      activeReplyParent !== null &&
+      ((e.target instanceof HTMLElement && Boolean(e.target.closest('[data-wzyrm-part="thread-drawer"]'))) ||
+        (document.activeElement instanceof HTMLElement &&
+          Boolean(document.activeElement.closest('[data-wzyrm-part="thread-drawer"]'))));
+
+    if (files.length > 0) {
+      e.preventDefault();
+      if (inThreadDrawer && threadDrawerRef) {
+        threadDrawerRef.pasteFiles(files);
+      } else {
+        stagedFiles = [...stagedFiles, ...files];
+        requestAnimationFrame(() => composerRef?.focus());
+      }
+      return;
+    }
+
+    const text = dt.getData('text/plain');
+    if (text) {
+      e.preventDefault();
+      if (inThreadDrawer && threadDrawerRef) {
+        threadDrawerRef.pasteText(text);
+      } else {
+        composerRef?.appendText(text);
+      }
+    }
+  }
+
   let dragDepth = 0;
   function onWinDragEnter(e: DragEvent) {
     if (windowMode) return;
@@ -1349,6 +1405,7 @@
 
 <svelte:window
   onkeydown={handleWindowKeydown}
+  onpaste={handleWindowPaste}
   ondragenter={onWinDragEnter}
   ondragleave={onWinDragLeave}
   ondragover={onWinDragOver}
@@ -1765,6 +1822,7 @@
       />
 
       <ThreadDrawer
+        bind:this={threadDrawerRef}
         parentItem={activeReplyParent}
         replies={threadReplies}
         sending={sendingReply}

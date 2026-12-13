@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import type { UploadProgress } from '../lib/api';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
   import Icon from './Icon.svelte';
@@ -34,6 +34,23 @@
 
   export function focus() {
     textareaEl?.focus();
+    if (textareaEl) {
+      const len = textareaEl.value.length;
+      textareaEl.setSelectionRange(len, len);
+    }
+  }
+
+  export function appendFiles(files: File[]) {
+    addFiles(files);
+    requestAnimationFrame(() => focus());
+  }
+
+  export async function appendText(text: string) {
+    if (!text) return;
+    body = body && !/\s$/.test(body) ? `${body} ${text}` : `${body}${text}`;
+    await tick();
+    autoResize();
+    focus();
   }
 
   function classifyFile(f: File): 'image' | 'video' | 'audio' | 'file' {
@@ -202,14 +219,19 @@
   }
 
   function handlePaste(e: ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
     const files: File[] = [];
-    for (const item of items) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile();
-        if (f) files.push(f);
+    if (dt.items) {
+      for (const item of dt.items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
       }
+    }
+    if (files.length === 0 && dt.files?.length) {
+      files.push(...Array.from(dt.files));
     }
     if (files.length > 0) {
       e.preventDefault();

@@ -3,6 +3,7 @@
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { fileExtension, formatBytes } from '../lib/format';
+  import { isEditableTarget } from '../lib/hotkeys';
   import { getHubConfig, hideQuickCapture, isTauri, listenTauriEvent } from '../lib/native';
   import Icon from './Icon.svelte';
 
@@ -100,19 +101,45 @@
     }
   }
 
-  function handlePaste(e: ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
+  function extractClipboardFiles(dt: DataTransfer | null): File[] {
+    if (!dt) return [];
     const files: File[] = [];
-    for (const item of items) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile();
-        if (f) files.push(f);
+    if (dt.items) {
+      for (const item of dt.items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
       }
     }
+    if (files.length === 0 && dt.files?.length) {
+      files.push(...Array.from(dt.files));
+    }
+    return files;
+  }
+
+  function handlePaste(e: ClipboardEvent) {
+    const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0) {
       e.preventDefault();
       addFiles(files);
+    }
+  }
+
+  function handleWindowPaste(e: ClipboardEvent) {
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+    const files = extractClipboardFiles(e.clipboardData);
+    if (files.length > 0) {
+      e.preventDefault();
+      addFiles(files);
+      focusInput();
+      return;
+    }
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (text) {
+      e.preventDefault();
+      body = body && !/\s$/.test(body) ? `${body} ${text}` : `${body}${text}`;
+      focusInput();
     }
   }
 
@@ -150,6 +177,8 @@
     };
   });
 </script>
+
+<svelte:window onpaste={handleWindowPaste} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
