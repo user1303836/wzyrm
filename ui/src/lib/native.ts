@@ -11,6 +11,23 @@ export interface HubConfig {
   url: string;
   token: string | null;
   autostart_local: boolean;
+  quick_capture_shortcut?: string;
+  double_copy_enabled?: boolean;
+}
+
+export interface FloatPayload {
+  label: string;
+  hub_url: string;
+  token: string | null;
+  items: DragAttachment[];
+}
+
+export interface StashEventPayload {
+  channel: string;
+  count: number;
+  item_id: string | null;
+  kind: 'text' | 'image' | 'files';
+  source: 'double-copy' | 'desktop-drop';
 }
 
 export interface LocalHubStatus {
@@ -23,6 +40,10 @@ export interface LocalHubStatus {
 }
 
 type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+type TauriListenFn = <T>(
+  event: string,
+  handler: (ev: { payload: T }) => void
+) => Promise<() => void>;
 
 function getTauriInvoke(): TauriInvokeFn | null {
   if (typeof window === 'undefined') return null;
@@ -31,6 +52,14 @@ function getTauriInvoke(): TauriInvokeFn | null {
     __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
   };
   return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke ?? null;
+}
+
+function getTauriListen(): TauriListenFn | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    __TAURI__?: { event?: { listen?: TauriListenFn } };
+  };
+  return w.__TAURI__?.event?.listen ?? null;
 }
 
 export function isTauri(): boolean {
@@ -50,11 +79,28 @@ async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Prom
   return fn<T>(cmd, args);
 }
 
-// Local in-memory map of attachment.id -> prepared local disk path for instant drag-out
+export async function listenTauriEvent<T>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  const listen = getTauriListen();
+  if (!listen) return () => {};
+  try {
+    return await listen<T>(event, (ev) => handler(ev.payload));
+  } catch {
+    return () => {};
+  }
+}
+
+// Key by id + content_url so trimmed audio slices with query params never collide with the full file.
 const preparedPathCache = new Map<string, string>();
 const inflightPrepares = new Map<string, Promise<string | null>>();
 
-function toDragAttachment(att: Attachment): DragAttachment {
+function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url'>): string {
+  return `${att.id}::${att.content_url}`;
+}
+
+function toDragAttachment(att: Pick<Attachment, 'id' | 'filename' | 'content_url'>): DragAttachment {
   return {
     id: att.id,
     filename: att.filename,
@@ -70,7 +116,7 @@ export function clearDragCache(): void {
 export async function prepareDragFiles(attachments: Attachment[]): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
 
-  const missing = attachments.filter((a) => !preparedPathCache.has(a.id) && !a.source_offline);
+  const missing = attachments.filter((a) => !preparedPathCache.has(dragCacheKey(a)) && !a.source_offline);
   if (missing.length > 0) {
     const hubUrl = getEffectiveHubUrl();
     const token = getAuthToken();
@@ -81,38 +127,34 @@ export async function prepareDragFiles(attachments: Attachment[]): Promise<strin
     });
     missing.forEach((att, idx) => {
       if (paths[idx]) {
-        preparedPathCache.set(att.id, paths[idx]);
+        preparedPathCache.set(dragCacheKey(att), paths[idx]);
       }
     });
   }
 
   return attachments
-    .map((a) => preparedPathCache.get(a.id))
+    .map((a) => preparedPathCache.get(dragCacheKey(a)))
     .filter((p): p is string => Boolean(p));
 }
 
 export function prewarmDragAttachments(attachments: Attachment[]): void {
   if (!isTauri() || attachments.length === 0) return;
-  const toWarm = attachments.filter(
-    (a) => !a.source_offline && !preparedPathCache.has(a.id) && !inflightPrepares.has(a.id)
-  );
+  const toWarm = attachments.filter((a) => {
+    const key = dragCacheKey(a);
+    return !a.source_offline && !preparedPathCache.has(key) && !inflightPrepares.has(key);
+  });
   if (toWarm.length === 0) return;
 
   const p = prepareDragFiles(toWarm)
     .then(() => null)
     .catch(() => null)
     .finally(() => {
-      for (const a of toWarm) inflightPrepares.delete(a.id);
+      for (const a of toWarm) inflightPrepares.delete(dragCacheKey(a));
     });
 
   for (const a of toWarm) {
-    inflightPrepares.set(a.id, p);
+    inflightPrepares.set(dragCacheKey(a), p);
   }
-}
-
-export function areAttachmentsPrepared(attachments: Attachment[]): boolean {
-  if (!isTauri() || attachments.length === 0) return false;
-  return attachments.every((a) => preparedPathCache.has(a.id));
 }
 
 export async function startNativeDrag(paths: string[], iconPath?: string | null): Promise<void> {
@@ -123,10 +165,6 @@ export async function startNativeDrag(paths: string[], iconPath?: string | null)
   });
 }
 
-/**
- * Initiates a native Tauri OS file drag for 1 or more attachments.
- * Uses pre-warmed cache paths immediately when ready; otherwise prepares first.
- */
 export async function startNativeDragForAttachments(
   attachments: Attachment[],
   opts?: { onPreparingChange?: (preparing: boolean) => void }
@@ -136,9 +174,9 @@ export async function startNativeDragForAttachments(
   const valid = attachments.filter((a) => !a.source_offline);
   if (valid.length === 0) return false;
 
-  const allCached = valid.every((a) => preparedPathCache.has(a.id));
+  const allCached = valid.every((a) => preparedPathCache.has(dragCacheKey(a)));
   if (allCached) {
-    const paths = valid.map((a) => preparedPathCache.get(a.id)!);
+    const paths = valid.map((a) => preparedPathCache.get(dragCacheKey(a))!);
     await startNativeDrag(paths, null);
     return true;
   }
@@ -154,10 +192,6 @@ export async function startNativeDragForAttachments(
   }
 }
 
-/**
- * Pointer-threshold native drag gesture helper for Tauri desktop.
- * Call from onpointerdown on any draggable attachment or SelectionBar handle.
- */
 export function beginNativePointerDrag(
   e: PointerEvent,
   getTargets: () => Attachment[],
@@ -171,7 +205,6 @@ export function beginNativePointerDrag(
   const targets = getTargets();
   if (targets.length === 0) return;
 
-  // Pre-warm immediately on press
   prewarmDragAttachments(targets);
 
   const startX = e.clientX;
@@ -180,9 +213,7 @@ export function beginNativePointerDrag(
 
   const onMove = (me: PointerEvent) => {
     if (fired) return;
-    const dx = me.clientX - startX;
-    const dy = me.clientY - startY;
-    if (Math.hypot(dx, dy) >= 6) {
+    if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 6) {
       fired = true;
       cleanup();
       opts?.onDragStart?.();
@@ -205,10 +236,6 @@ export function beginNativePointerDrag(
   window.addEventListener('pointercancel', cleanup);
 }
 
-/**
- * Browser fallback: populates HTML5 DataTransfer with DownloadURL (Chromium drag-to-desktop/DAW/Figma)
- * and URI list for a single attachment.
- */
 export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): void {
   if (!e.dataTransfer || att.source_offline) return;
   e.stopPropagation();
@@ -265,7 +292,7 @@ export async function downloadAttachments(
   return { count, lastPath };
 }
 
-export function triggerBrowserDownload(att: Attachment): void {
+export function triggerBrowserDownload(att: Pick<Attachment, 'content_url' | 'filename'>): void {
   const a = document.createElement('a');
   a.href = getDownloadUrl(att.content_url);
   a.download = att.filename;
@@ -313,4 +340,67 @@ export async function startLocalHub(): Promise<LocalHubStatus> {
 export async function stopLocalHub(): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('stop_local_hub');
+}
+
+export async function showQuickCapture(): Promise<void> {
+  if (!isTauri()) return;
+  await invokeTauri<void>('show_quick_capture');
+}
+
+export async function hideQuickCapture(): Promise<void> {
+  if (!isTauri()) return;
+  await invokeTauri<void>('hide_quick_capture');
+}
+
+export async function getQuickCaptureShortcut(): Promise<string> {
+  if (!isTauri()) return 'CommandOrControl+Shift+Space';
+  try {
+    return await invokeTauri<string>('get_quick_capture_shortcut');
+  } catch {
+    return 'CommandOrControl+Shift+Space';
+  }
+}
+
+export async function setQuickCaptureShortcut(shortcut: string): Promise<string> {
+  if (!isTauri()) return shortcut;
+  await invokeTauri<void>('set_quick_capture_shortcut', { shortcut });
+  return shortcut;
+}
+
+export async function getDoubleCopyEnabled(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    return await invokeTauri<boolean>('get_double_copy_enabled');
+  } catch {
+    return false;
+  }
+}
+
+export async function setDoubleCopyEnabled(enabled: boolean): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invokeTauri<boolean>('set_double_copy_enabled', { enabled });
+}
+
+export async function openFloatWindow(attachments: Attachment[]): Promise<string | null> {
+  if (!isTauri() || attachments.length === 0) return null;
+  const items = attachments.slice(0, 8).map(toDragAttachment);
+  return invokeTauri<string>('open_float_window', {
+    hubUrl: getEffectiveHubUrl(),
+    token: getAuthToken(),
+    items
+  });
+}
+
+export async function getFloatPayload(label: string): Promise<FloatPayload | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invokeTauri<FloatPayload>('get_float_payload', { label });
+  } catch {
+    return null;
+  }
+}
+
+export async function closeFloatWindow(label: string): Promise<void> {
+  if (!isTauri()) return;
+  await invokeTauri<void>('close_float_window', { label });
 }

@@ -1,6 +1,20 @@
 <script lang="ts">
-  import type { APIToken, ServerInfo, StatusResponse } from '../lib/types';
-  import type { ThemeMode } from '../lib/theme';
+  import { onMount } from 'svelte';
+  import type {
+    APIToken,
+    Channel,
+    RoutingRule,
+    ServerInfo,
+    ShareLink,
+    StatusResponse
+  } from '../lib/types';
+  import {
+    BUILTIN_THEMES,
+    CUSTOM_THEME_STARTER_TEMPLATE,
+    isCustomThemeMode,
+    type CustomThemeMeta,
+    type ThemeMode
+  } from '../lib/theme';
   import {
     comboFromKeyboardEvent,
     defaultHotkeyMap,
@@ -11,53 +25,126 @@
     type HotkeyActionId,
     type HotkeyMap
   } from '../lib/hotkeys';
-  import { createToken, getEffectiveHubUrl, listTokens, revokeToken } from '../lib/api';
-  import { detectDefaultDevice, formatBytes } from '../lib/format';
+  import {
+    createRoutingRule,
+    createToken,
+    deleteCustomTheme,
+    deleteRoutingRule,
+    deleteShare,
+    getEffectiveHubUrl,
+    listRoutingRules,
+    listShares,
+    listTokens,
+    revokeToken,
+    updateRoutingRule,
+    uploadCustomTheme
+  } from '../lib/api';
+  import {
+    getDoubleCopyEnabled,
+    getQuickCaptureShortcut,
+    isTauri,
+    listenTauriEvent,
+    setDoubleCopyEnabled,
+    setQuickCaptureShortcut
+  } from '../lib/native';
+  import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
 
-  export type SettingsTab = 'general' | 'connection' | 'hotkeys' | 'tokens';
+  export type SettingsTab = 'general' | 'rules' | 'connection' | 'hotkeys' | 'tokens';
+
+  const MEDIA_PLATFORM_DEFS: { id: string; label: string; hint?: string }[] = [
+    { id: 'x', label: 'X / Twitter' },
+    { id: 'youtube', label: 'YouTube', hint: 'captions' },
+    { id: 'instagram', label: 'Instagram' },
+    { id: 'tiktok', label: 'TikTok' },
+    { id: 'soundcloud', label: 'SoundCloud' },
+    { id: 'bandcamp', label: 'Bandcamp' },
+    { id: 'pinterest', label: 'Pinterest' },
+    { id: 'reddit', label: 'Reddit' },
+    { id: 'bluesky', label: 'Bluesky' },
+    { id: 'vimeo', label: 'Vimeo' },
+    { id: 'twitch', label: 'Twitch' }
+  ];
 
   let {
     open,
     initialTab = 'general',
     themeMode,
-    autoDownloadXMedia,
+    customThemes = [],
+    autoDownloadMedia,
+    mediaPlatforms = {},
     hotkeys,
+    channels = [],
+    routingRules = [],
     serverInfo,
     status,
     wsConnected,
     onClose,
     onChangeTheme,
-    onToggleAutoDownloadXMedia,
+    onRefreshThemes,
+    onReloadActiveCustomTheme,
+    onToggleAutoDownloadMedia,
+    onToggleMediaPlatform,
     onUpdateHotkeys,
+    onRulesChanged,
     onOpenSetup
   }: {
     open: boolean;
     initialTab?: SettingsTab;
     themeMode: ThemeMode;
-    autoDownloadXMedia: boolean;
+    customThemes?: CustomThemeMeta[];
+    autoDownloadMedia: boolean;
+    mediaPlatforms?: Record<string, boolean>;
     hotkeys: HotkeyMap;
+    channels?: Channel[];
+    routingRules?: RoutingRule[];
     serverInfo: ServerInfo | null;
     status: StatusResponse | null;
     wsConnected: boolean;
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
-    onToggleAutoDownloadXMedia: (enabled: boolean) => void;
+    onRefreshThemes: () => Promise<void>;
+    onReloadActiveCustomTheme: () => Promise<void>;
+    onToggleAutoDownloadMedia: (enabled: boolean) => void;
+    onToggleMediaPlatform: (platform: string, enabled: boolean) => void;
     onUpdateHotkeys: (next: HotkeyMap) => void;
+    onRulesChanged: (rules: RoutingRule[]) => void;
     onOpenSetup: () => void;
   } = $props();
+
+  const inTauri = isTauri();
 
   let activeTab = $state<SettingsTab>('general');
   let deviceName = $state(detectDefaultDevice());
   let tokens = $state<APIToken[]>([]);
+  let shares = $state<ShareLink[]>([]);
+  let rules = $state<RoutingRule[]>([]);
   let newTokName = $state('');
   let newTokScopes = $state('channels:read,search:read,attachments:read,items:write:*');
   let revealedToken = $state<string | null>(null);
   let savedMsg = $state(false);
-  let copiedUrl = $state(false);
-  let copiedToken = $state(false);
+  let copiedKey = $state<string | null>(null);
 
-  // Hotkey recorder state
+  let themeFileInput: HTMLInputElement | undefined = $state();
+  let themeError = $state<string | null>(null);
+  let importingTheme = $state(false);
+
+  let doubleCopyEnabled = $state(false);
+  let quickCaptureShortcut = $state('CommandOrControl+Shift+Space');
+  let shortcutSaved = $state(false);
+  let shortcutError = $state<string | null>(null);
+
+  // Add routing rule draft
+  let ruleName = $state('');
+  let ruleMatchChannel = $state('');
+  let ruleMatchKind = $state('');
+  let ruleMatchDomain = $state('');
+  let ruleMatchExt = $state('');
+  let ruleMatchContains = $state('');
+  let ruleActionChannel = $state('');
+  let ruleActionTags = $state('');
+  let ruleError = $state<string | null>(null);
+
   let recordingAction = $state<HotkeyActionId | null>(null);
   let pendingConflict = $state<{
     action: HotkeyActionId;
@@ -67,15 +154,10 @@
 
   const tabs: { id: SettingsTab; label: string; icon: IconName }[] = [
     { id: 'general', label: 'General', icon: 'settings' },
+    { id: 'rules', label: 'Rules', icon: 'sliders' },
     { id: 'connection', label: 'Connection', icon: 'globe' },
     { id: 'hotkeys', label: 'Hotkeys', icon: 'keyboard' },
-    { id: 'tokens', label: 'Tokens & Agents', icon: 'key' }
-  ];
-
-  const themeOptions: { id: ThemeMode; label: string; icon: IconName }[] = [
-    { id: 'light', label: 'Light', icon: 'sun' },
-    { id: 'dark', label: 'Dark', icon: 'moon' },
-    { id: 'system', label: 'System', icon: 'monitor' }
+    { id: 'tokens', label: 'Tokens & Shares', icon: 'key' }
   ];
 
   const hotkeyGroups = $derived.by(() => {
@@ -87,7 +169,11 @@
   });
 
   const ytdlpDetected = $derived(
-    status?.hub?.ytdlp_enabled ?? serverInfo?.ytdlp_enabled ?? null
+    status?.media?.ytdlp_enabled ?? status?.hub?.ytdlp_enabled ?? serverInfo?.ytdlp_enabled ?? null
+  );
+
+  const maxDownloadMb = $derived(
+    status?.media?.max_download_mb ?? status?.hub?.max_download_mb ?? 500
   );
 
   const remoteShareUrl = $derived.by(() => {
@@ -99,6 +185,26 @@
     return null;
   });
 
+  function isPlatformEnabled(id: string): boolean {
+    if (typeof mediaPlatforms[id] === 'boolean') return mediaPlatforms[id];
+    const fromStatus = status?.media?.platforms?.[id] ?? status?.hub?.media_platforms?.[id];
+    if (typeof fromStatus === 'boolean') return fromStatus;
+    return true;
+  }
+
+  onMount(() => {
+    if (!inTauri) return;
+    let unlisten: (() => void) | null = null;
+    listenTauriEvent<{ enabled: boolean }>('wzyrm://double-copy-changed', (p) => {
+      if (typeof p?.enabled === 'boolean') doubleCopyEnabled = p.enabled;
+    }).then((fn) => (unlisten = fn));
+    return () => unlisten?.();
+  });
+
+  $effect(() => {
+    rules = routingRules;
+  });
+
   $effect(() => {
     if (open) {
       activeTab = initialTab;
@@ -106,9 +212,27 @@
       revealedToken = null;
       recordingAction = null;
       pendingConflict = null;
+      themeError = null;
+      ruleError = null;
+      shortcutError = null;
+
       listTokens()
         .then((t) => (tokens = t))
         .catch(() => {});
+      listShares()
+        .then((s) => (shares = s))
+        .catch(() => {});
+      listRoutingRules()
+        .then((r) => {
+          rules = r;
+          onRulesChanged(r);
+        })
+        .catch(() => {});
+
+      if (inTauri) {
+        getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
+        getQuickCaptureShortcut().then((s) => (quickCaptureShortcut = s));
+      }
     }
   });
 
@@ -118,16 +242,155 @@
     setTimeout(() => (savedMsg = false), 1400);
   }
 
-  async function copyText(text: string, which: 'url' | 'token') {
+  async function copyText(text: string, key: string) {
     try {
       await navigator.clipboard.writeText(text);
-      if (which === 'url') {
-        copiedUrl = true;
-        setTimeout(() => (copiedUrl = false), 1400);
-      } else {
-        copiedToken = true;
-        setTimeout(() => (copiedToken = false), 1400);
+      copiedKey = key;
+      setTimeout(() => {
+        if (copiedKey === key) copiedKey = null;
+      }, 1500);
+    } catch {}
+  }
+
+  async function handleThemeImport(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    importingTheme = true;
+    themeError = null;
+    try {
+      const css = await file.text();
+      const baseId = file.name
+        .replace(/\.css$/i, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      const created = await uploadCustomTheme({ id: baseId || undefined, css });
+      await onRefreshThemes();
+      onChangeTheme(`custom:${created.id}`);
+    } catch (err) {
+      themeError = err instanceof Error ? err.message : 'Failed to import CSS theme';
+    } finally {
+      importingTheme = false;
+    }
+  }
+
+  async function handleDeleteTheme(t: CustomThemeMeta) {
+    try {
+      await deleteCustomTheme(t.id);
+      if (themeMode === `custom:${t.id}`) {
+        onChangeTheme('light');
       }
+      await onRefreshThemes();
+    } catch (err) {
+      themeError = err instanceof Error ? err.message : 'Failed to delete theme';
+    }
+  }
+
+  async function handleToggleDoubleCopy() {
+    const next = !doubleCopyEnabled;
+    doubleCopyEnabled = next;
+    try {
+      doubleCopyEnabled = await setDoubleCopyEnabled(next);
+    } catch {
+      doubleCopyEnabled = !next;
+    }
+  }
+
+  async function handleSaveQuickCaptureShortcut(e: SubmitEvent) {
+    e.preventDefault();
+    shortcutError = null;
+    try {
+      await setQuickCaptureShortcut(quickCaptureShortcut.trim());
+      shortcutSaved = true;
+      setTimeout(() => (shortcutSaved = false), 1400);
+    } catch (err) {
+      shortcutError = err instanceof Error ? err.message : 'Invalid shortcut';
+    }
+  }
+
+  async function handleCreateRule(e: SubmitEvent) {
+    e.preventDefault();
+    ruleError = null;
+    const addTags = ruleActionTags
+      .split(',')
+      .map((s) => s.trim().replace(/^#/, ''))
+      .filter(Boolean);
+
+    if (!ruleActionChannel && addTags.length === 0) {
+      ruleError = 'Pick a target channel or at least one tag to add.';
+      return;
+    }
+
+    try {
+      const created = await createRoutingRule({
+        name: ruleName.trim() || 'Auto-route rule',
+        enabled: true,
+        match_channel: ruleMatchChannel || undefined,
+        match_kind: ruleMatchKind || undefined,
+        match_domain: ruleMatchDomain.trim() || undefined,
+        match_ext: ruleMatchExt.trim() || undefined,
+        match_contains: ruleMatchContains.trim() || undefined,
+        action_channel_slug: ruleActionChannel || undefined,
+        action_add_tags: addTags
+      });
+      rules = [...rules, created];
+      onRulesChanged(rules);
+      ruleName = '';
+      ruleMatchChannel = '';
+      ruleMatchKind = '';
+      ruleMatchDomain = '';
+      ruleMatchExt = '';
+      ruleMatchContains = '';
+      ruleActionChannel = '';
+      ruleActionTags = '';
+    } catch (err) {
+      ruleError = err instanceof Error ? err.message : 'Failed to create rule';
+    }
+  }
+
+  async function handleToggleRule(rule: RoutingRule) {
+    try {
+      const updated = await updateRoutingRule(rule.id, { enabled: !rule.enabled });
+      rules = rules.map((r) => (r.id === rule.id ? updated : r));
+      onRulesChanged(rules);
+    } catch {}
+  }
+
+  async function handleDeleteRule(id: string) {
+    try {
+      await deleteRoutingRule(id);
+      rules = rules.filter((r) => r.id !== id);
+      onRulesChanged(rules);
+    } catch {}
+  }
+
+  function ruleSummary(r: RoutingRule): string {
+    const conds: string[] = [];
+    if (r.match_channel) conds.push(`in:#${r.match_channel}`);
+    if (r.match_kind) conds.push(`type:${r.match_kind}`);
+    if (r.match_domain) conds.push(`domain:${r.match_domain}`);
+    if (r.match_ext) conds.push(`ext:${r.match_ext}`);
+    if (r.match_contains) conds.push(`"${r.match_contains}"`);
+    const acts: string[] = [];
+    if (r.action_channel_slug) acts.push(`#${r.action_channel_slug}`);
+    if (r.action_add_tags?.length) acts.push(r.action_add_tags.map((t) => `#${t}`).join(' '));
+    return `${conds.length ? conds.join(' · ') : 'any drop'} → ${acts.join(' + ')}`;
+  }
+
+  function fullShareUrl(s: ShareLink): string {
+    const base = remoteShareUrl || getEffectiveHubUrl();
+    const path = s.url || `/s/${s.token}`;
+    return path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
+  }
+
+  async function handleRevokeShare(id: string) {
+    try {
+      await deleteShare(id);
+      shares = shares.filter((s) => s.id !== id);
     } catch {}
   }
 
@@ -165,11 +428,7 @@
 
     const conflict = findHotkeyConflict(hotkeys, recordingAction, combo);
     if (conflict) {
-      pendingConflict = {
-        action: recordingAction,
-        combo,
-        conflictWith: conflict
-      };
+      pendingConflict = { action: recordingAction, combo, conflictWith: conflict };
       recordingAction = null;
       return;
     }
@@ -183,12 +442,7 @@
   function applyConflictReplace() {
     if (!pendingConflict) return;
     const { action, combo, conflictWith } = pendingConflict;
-    const next: HotkeyMap = {
-      ...hotkeys,
-      [action]: combo,
-      [conflictWith.id]: ''
-    };
-    onUpdateHotkeys(next);
+    onUpdateHotkeys({ ...hotkeys, [action]: combo, [conflictWith.id]: '' });
     pendingConflict = null;
   }
 
@@ -211,10 +465,10 @@
     <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
 
     <div
-      class="relative z-10 w-full max-w-[580px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[84vh] animate-item-in"
+      data-wzyrm-part="modal"
+      class="relative z-10 w-full max-w-[620px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <!-- Header -->
       <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
         <span class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">Settings</span>
         <button
@@ -227,7 +481,6 @@
         </button>
       </div>
 
-      <!-- Horizontal Tabs -->
       <div class="px-4 pt-2 border-b border-[var(--border-hairline)] flex items-center gap-1 overflow-x-auto shrink-0">
         {#each tabs as tab}
           <button
@@ -249,74 +502,283 @@
         {/each}
       </div>
 
-      <!-- Tab Content -->
       <div class="p-4 overflow-y-auto flex-1 text-xs space-y-5">
         {#if activeTab === 'general'}
-          <!-- Appearance -->
-          <div class="space-y-2">
-            <div>
-              <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Appearance</div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Light theme is the default; synced across your devices.
-              </p>
+          <!-- Appearance: 5 Curated Themes + System + Custom CSS Themes -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Appearance</div>
+                <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
+                  Five curated themes plus shareable custom CSS. Synced across devices.
+                </p>
+              </div>
+              <button
+                type="button"
+                onclick={() => onChangeTheme('system')}
+                class={`px-2.5 py-1 rounded-md border text-[11.5px] inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                  themeMode === 'system'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Icon name="monitor" size={12} />
+                <span>System</span>
+              </button>
             </div>
-            <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-              {#each themeOptions as opt}
+
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {#each BUILTIN_THEMES as th (th.id)}
+                {@const active = themeMode === th.id}
                 <button
                   type="button"
-                  onclick={() => onChangeTheme(opt.id)}
-                  class={`px-3 py-1.5 rounded-md text-xs flex items-center gap-1.5 transition cursor-pointer ${
-                    themeMode === opt.id
-                      ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium border border-[var(--border-hairline)]'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border border-transparent'
+                  onclick={() => onChangeTheme(th.id)}
+                  class={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                    active
+                      ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/50'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
                   }`}
                 >
-                  <Icon name={opt.icon} size={13} />
-                  <span>{opt.label}</span>
+                  <div class="h-7 rounded-sm border border-black/10 overflow-hidden flex mb-1.5">
+                    <div class="w-1/3 h-full" style={`background:${th.swatches[0]};`}></div>
+                    <div class="flex-1 h-full relative" style={`background:${th.swatches[1]};`}>
+                      <span
+                        class="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full"
+                        style={`background:${th.swatches[2]};`}
+                      ></span>
+                    </div>
+                  </div>
+                  <div class="text-[12px] font-medium text-[var(--ink-primary)] leading-tight">{th.name}</div>
+                  <div class="text-[10px] text-[var(--ink-muted)] truncate mt-0.5">{th.description}</div>
                 </button>
               {/each}
             </div>
+
+            <!-- Custom CSS Themes -->
+            <div class="pt-2 space-y-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11.5px] font-medium text-[var(--ink-secondary)]">Custom CSS Themes</span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onclick={() => copyText(CUSTOM_THEME_STARTER_TEMPLATE, 'template')}
+                    class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Icon name={copiedKey === 'template' ? 'check' : 'copy'} size={11} />
+                    <span>{copiedKey === 'template' ? 'Template Copied' : 'Copy Starter CSS'}</span>
+                  </button>
+                  {#if isCustomThemeMode(themeMode)}
+                    <button
+                      type="button"
+                      onclick={onReloadActiveCustomTheme}
+                      class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                      title="Hot-reload active CSS theme from hub"
+                    >
+                      <Icon name="refresh" size={11} />
+                      <span>Reload</span>
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    disabled={importingTheme}
+                    onclick={() => themeFileInput?.click()}
+                    class="px-2.5 py-1 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Icon name="upload" size={11} />
+                    <span>{importingTheme ? 'Importing...' : 'Import .css'}</span>
+                  </button>
+                  <input
+                    bind:this={themeFileInput}
+                    type="file"
+                    accept=".css,text/css"
+                    class="hidden"
+                    onchange={handleThemeImport}
+                  />
+                </div>
+              </div>
+
+              {#if themeError}
+                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-[11px]">
+                  {themeError}
+                </div>
+              {/if}
+
+              {#if customThemes.length > 0}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {#each customThemes as ct (ct.id)}
+                    {@const active = themeMode === `custom:${ct.id}`}
+                    <div
+                      class={`p-2 rounded-lg border flex items-center justify-between gap-2 transition ${
+                        active
+                          ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/50'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onclick={() => onChangeTheme(`custom:${ct.id}`)}
+                        class="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        <div class="flex items-center -space-x-1 shrink-0">
+                          {#each (ct.swatches && ct.swatches.length > 0
+                            ? ct.swatches.slice(0, 3)
+                            : ct.appearance === 'dark'
+                              ? ['#121317', '#16181d', '#768eff']
+                              : ['#f6f6f8', '#ffffff', '#2b4bf2']) as sw}
+                            <span
+                              class="w-3.5 h-3.5 rounded-full border border-black/15"
+                              style={`background:${sw};`}
+                            ></span>
+                          {/each}
+                        </div>
+                        <div class="min-w-0">
+                          <div class="text-[12px] font-medium text-[var(--ink-primary)] truncate">{ct.name}</div>
+                          <div class="text-[10px] text-[var(--ink-muted)] truncate">
+                            {ct.author ? `${ct.author} · ` : ''}{ct.appearance}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => handleDeleteTheme(ct)}
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer shrink-0"
+                        title={`Delete ${ct.name}`}
+                        aria-label={`Delete ${ct.name}`}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           </div>
 
-          <!-- Media: Auto-download X / Twitter media -->
-          <div class="pt-4 border-t border-[var(--border-hairline)] space-y-2">
+          <!-- Multi-Platform Auto-Download Media -->
+          <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">
             <div class="flex items-start justify-between gap-4">
               <div class="space-y-0.5">
-                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] flex items-center gap-2">
-                  <span>Auto-download X / Twitter media</span>
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] flex items-center gap-2 flex-wrap">
+                  <span>Auto-download Media Links</span>
                   {#if ytdlpDetected === true}
                     <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)]">
-                      yt-dlp ready
+                      yt-dlp ready · max {maxDownloadMb} MB
                     </span>
                   {:else if ytdlpDetected === false}
                     <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
-                      yt-dlp not found
+                      yt-dlp not found (photo fallbacks active)
                     </span>
                   {/if}
                 </div>
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                  Automatically save videos and photos from X/Twitter links directly as native attachments (uses <span class="font-mono-meta">yt-dlp</span> when installed on your hub). Turn off to keep standard link embeds.
+                  Automatically save videos, photos, audio, and YouTube captions as native attachments when you paste supported links.
                 </p>
               </div>
 
               <button
                 type="button"
                 role="switch"
-                aria-checked={autoDownloadXMedia}
-                aria-label="Auto-download X / Twitter media"
-                onclick={() => onToggleAutoDownloadXMedia(!autoDownloadXMedia)}
+                aria-checked={autoDownloadMedia}
+                aria-label="Auto-download Media Links"
+                onclick={() => onToggleAutoDownloadMedia(!autoDownloadMedia)}
                 class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
-                  autoDownloadXMedia ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                  autoDownloadMedia ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
                 }`}
               >
                 <span
                   class={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                    autoDownloadXMedia ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                    autoDownloadMedia ? 'translate-x-[18px]' : 'translate-x-[2px]'
                   }`}
                 ></span>
               </button>
             </div>
+
+            {#if autoDownloadMedia}
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {#each MEDIA_PLATFORM_DEFS as plat (plat.id)}
+                  {@const enabled = isPlatformEnabled(plat.id)}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    onclick={() => onToggleMediaPlatform(plat.id, !enabled)}
+                    class={`px-2.5 py-1.5 rounded-md border text-left flex items-center justify-between gap-1.5 transition cursor-pointer ${
+                      enabled
+                        ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    <span class="truncate text-[11.5px]">
+                      {plat.label}
+                      {#if plat.hint}
+                        <span class="text-[10px] text-[var(--ink-muted)]"> ({plat.hint})</span>
+                      {/if}
+                    </span>
+                    <span
+                      class={`w-2 h-2 rounded-full shrink-0 ${
+                        enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--border-strong)]'
+                      }`}
+                    ></span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
           </div>
+
+          <!-- Desktop-only Capture Preferences -->
+          {#if inTauri}
+            <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">
+              <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Desktop Quick Capture</div>
+
+              <div class="flex items-start justify-between gap-4">
+                <div class="space-y-0.5">
+                  <div class="text-[12px] font-medium text-[var(--ink-primary)]">Double-⌘C Silent Stash</div>
+                  <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                    Tap <span class="font-mono-meta">⌘C</span> twice quickly in any app to silently save text, URLs, or screenshots into <span class="font-mono-meta">#_</span>. No Accessibility permission required.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={doubleCopyEnabled}
+                  aria-label="Double-Cmd+C Silent Stash"
+                  onclick={handleToggleDoubleCopy}
+                  class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
+                    doubleCopyEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                  }`}
+                >
+                  <span
+                    class={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                      doubleCopyEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                    }`}
+                  ></span>
+                </button>
+              </div>
+
+              <form onsubmit={handleSaveQuickCaptureShortcut} class="space-y-1.5">
+                <label for="qc-shortcut" class="block text-[12px] font-medium text-[var(--ink-primary)]">
+                  Global Quick-Capture Shortcut
+                </label>
+                <div class="flex gap-2 max-w-md">
+                  <input
+                    id="qc-shortcut"
+                    bind:value={quickCaptureShortcut}
+                    placeholder="CommandOrControl+Shift+Space"
+                    class="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+                  />
+                  <button
+                    type="submit"
+                    class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
+                  >
+                    {shortcutSaved ? 'Saved' : 'Apply'}
+                  </button>
+                </div>
+                {#if shortcutError}
+                  <div class="text-[11px] text-[var(--status-danger)]">{shortcutError}</div>
+                {/if}
+              </form>
+            </div>
+          {/if}
 
           <!-- Device Label -->
           <div class="pt-4 border-t border-[var(--border-hairline)] space-y-2">
@@ -344,8 +806,148 @@
               </button>
             </div>
           </div>
+        {:else if activeTab === 'rules'}
+          <div class="space-y-4">
+            <div>
+              <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Auto-Routing Rules</div>
+              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
+                Deterministically move incoming drops to a channel or attach tags—zero AI, zero delay.
+              </p>
+            </div>
+
+            {#if rules.length > 0}
+              <div class="space-y-1.5">
+                {#each rules as rule (rule.id)}
+                  <div class="px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                    <div class="min-w-0">
+                      <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{rule.name}</div>
+                      <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate mt-0.5">
+                        {ruleSummary(rule)}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rule.enabled}
+                        aria-label={`Toggle rule ${rule.name}`}
+                        onclick={() => handleToggleRule(rule)}
+                        class={`relative w-8 h-4.5 rounded-full transition cursor-pointer ${
+                          rule.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                        }`}
+                      >
+                        <span
+                          class={`block w-3.5 h-3.5 rounded-full bg-white transition-transform ${
+                            rule.enabled ? 'translate-x-[16px]' : 'translate-x-[2px]'
+                          }`}
+                        ></span>
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => handleDeleteRule(rule.id)}
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                        aria-label={`Delete rule ${rule.name}`}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {:else}
+              <div class="p-3 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-muted)]">
+                No rules yet. Example: route any <span class="font-mono-meta">audio</span> dropped into <span class="font-mono-meta">#_</span> straight to <span class="font-mono-meta">#audio</span>.
+              </div>
+            {/if}
+
+            <form onsubmit={handleCreateRule} class="p-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5">
+              <div class="text-[12px] font-medium text-[var(--ink-primary)]">Add Rule</div>
+
+              <input
+                bind:value={ruleName}
+                placeholder="Rule name (e.g. Route audio loops)"
+                required
+                class="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+              />
+
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <select
+                  bind:value={ruleMatchChannel}
+                  aria-label="Match source channel"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none"
+                >
+                  <option value="">Any source channel</option>
+                  {#each channels as ch}
+                    <option value={ch.slug}>From #{ch.slug}</option>
+                  {/each}
+                </select>
+
+                <select
+                  bind:value={ruleMatchKind}
+                  aria-label="Match attachment kind"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none"
+                >
+                  <option value="">Any media type</option>
+                  <option value="image">Image</option>
+                  <option value="video">Video</option>
+                  <option value="audio">Audio</option>
+                  <option value="link">Link</option>
+                  <option value="file">File</option>
+                </select>
+
+                <input
+                  bind:value={ruleMatchDomain}
+                  placeholder="Domain (github.com)"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+                />
+
+                <input
+                  bind:value={ruleMatchExt}
+                  placeholder="Ext (wav,flac)"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+                />
+
+                <input
+                  bind:value={ruleMatchContains}
+                  placeholder="Text contains..."
+                  class="sm:col-span-2 px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+                />
+              </div>
+
+              <div class="pt-1.5 border-t border-[var(--border-hairline)] grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  bind:value={ruleActionChannel}
+                  aria-label="Route to channel"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none"
+                >
+                  <option value="">Keep original channel</option>
+                  {#each channels as ch}
+                    <option value={ch.slug}>Move to #{ch.slug}</option>
+                  {/each}
+                </select>
+
+                <input
+                  bind:value={ruleActionTags}
+                  placeholder="Add tags (comma-separated, e.g. dev, sample)"
+                  class="px-2 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+                />
+              </div>
+
+              {#if ruleError}
+                <div class="text-[11px] text-[var(--status-danger)]">{ruleError}</div>
+              {/if}
+
+              <div class="flex justify-end">
+                <button
+                  type="submit"
+                  class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
+                >
+                  Create Rule
+                </button>
+              </div>
+            </form>
+          </div>
         {:else if activeTab === 'connection'}
-          <!-- Hub Connection Summary -->
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-3.5 space-y-3">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
@@ -390,7 +992,6 @@
             </div>
           </div>
 
-          <!-- Phone / Remote URL copy card -->
           {#if remoteShareUrl}
             <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
               <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
@@ -409,14 +1010,13 @@
                   onclick={() => copyText(remoteShareUrl!, 'url')}
                   class="px-2.5 py-1.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
-                  <Icon name={copiedUrl ? 'check' : 'copy'} size={12} />
-                  <span>{copiedUrl ? 'Copied' : 'Copy'}</span>
+                  <Icon name={copiedKey === 'url' ? 'check' : 'copy'} size={12} />
+                  <span>{copiedKey === 'url' ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
             </div>
           {/if}
 
-          <!-- Storage summary -->
           {#if status?.storage}
             <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
               <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
@@ -529,18 +1129,67 @@
             </div>
           {/if}
 
-          <div class="space-y-3">
+          <!-- Active 24h Share Links -->
+          <div class="space-y-2">
+            <div>
+              <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Active Read-Only Share Links</div>
+              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
+                Expiring links expose only the selected items at <span class="font-mono-meta">/s/&lt;token&gt;</span>.
+              </p>
+            </div>
+
+            {#if shares.length === 0}
+              <div class="p-2.5 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-muted)]">
+                No active share links. Use the share button on any item or selection.
+              </div>
+            {:else}
+              <div class="space-y-1.5">
+                {#each shares as s (s.id)}
+                  {@const url = fullShareUrl(s)}
+                  <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                    <div class="min-w-0">
+                      <div class="font-medium text-[var(--ink-primary)] truncate">
+                        {s.title || `${s.item_ids.length} shared ${s.item_ids.length === 1 ? 'item' : 'items'}`}
+                      </div>
+                      <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+                        /s/{s.token.slice(0, 10)}… · created {formatRelativeDate(s.created_at)}
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onclick={() => copyText(url, `share-${s.id}`)}
+                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--ink-primary)] cursor-pointer"
+                      >
+                        {copiedKey === `share-${s.id}` ? 'Copied' : 'Copy'}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => handleRevokeShare(s.id)}
+                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] cursor-pointer"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Scoped API Tokens -->
+          <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Scoped API Tokens</div>
               <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Mint least-privilege tokens for the CLI, Hermes, MCP servers, or scripts.
+                Mint least-privilege tokens for the CLI, browser extension, Raycast, Hermes, or MCP.
               </p>
             </div>
 
             <form onsubmit={handleCreateToken} class="space-y-2">
               <input
                 bind:value={newTokName}
-                placeholder="Token name (e.g. hermes, laptop-cli)"
+                placeholder="Token name (e.g. hermes, browser-ext, raycast)"
                 required
                 class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               />
@@ -566,7 +1215,7 @@
                     onclick={() => copyText(revealedToken!, 'token')}
                     class="text-[11px] px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--ink-primary)] cursor-pointer"
                   >
-                    {copiedToken ? 'Copied' : 'Copy'}
+                    {copiedKey === 'token' ? 'Copied' : 'Copy'}
                   </button>
                 </div>
                 <div class="font-mono-meta text-[11px] break-all text-[var(--ink-primary)] select-all">

@@ -22,6 +22,28 @@ export function formatDuration(ms?: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatDurationPrecise(ms: number): string {
+  const clamped = Math.max(0, ms);
+  const totalSec = clamped / 1000;
+  const m = Math.floor(totalSec / 60);
+  const s = Math.floor(totalSec % 60);
+  const d = Math.floor((clamped % 1000) / 100);
+  return `${m}:${String(s).padStart(2, '0')}.${d}`;
+}
+
+export function makeSliceFilename(filename: string): string {
+  const idx = filename.lastIndexOf('.');
+  if (idx <= 0 || idx === filename.length - 1) return `${filename}_slice.wav`;
+  return `${filename.slice(0, idx)}_slice${filename.slice(idx)}`;
+}
+
+export function formatAudioChannels(ch?: number): string {
+  if (!ch || ch <= 0) return '';
+  if (ch === 1) return 'Mono';
+  if (ch === 2) return 'Stereo';
+  return `${ch}ch`;
+}
+
 export function formatTimeShort(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

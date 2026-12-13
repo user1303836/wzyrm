@@ -21,6 +21,7 @@
     onSelectItem,
     onCopyItem,
     onDownloadAttachment,
+    onPinView,
     onDragError
   }: {
     open: boolean;
@@ -32,6 +33,7 @@
     onSelectItem: (item: Item) => void;
     onCopyItem: (item: Item) => void;
     onDownloadAttachment: (att: Attachment) => void;
+    onPinView?: (name: string, query: string) => Promise<void>;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -40,10 +42,18 @@
   let serverResults = $state<Item[]>([]);
   let loading = $state(false);
   let selectedIdx = $state(0);
+  let pinningView = $state(false);
+  let pinViewName = $state('');
   let inputEl: HTMLInputElement | undefined = $state();
   let listEl: HTMLDivElement | undefined = $state();
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
+
+  const effectiveSaveQuery = $derived.by(() => {
+    const raw = query.trim();
+    if (!raw) return '';
+    return activeScope && !raw.includes('in:') ? `in:${activeScope} ${raw}` : raw;
+  });
 
   const inTauri = isTauri();
   const modLabel = isMacPlatform ? '⌘' : 'Ctrl+';
@@ -55,12 +65,16 @@
     if (open) {
       activeScope = scopeChannelSlug ?? null;
       selectedIdx = 0;
+      pinningView = false;
+      pinViewName = '';
       setTimeout(() => inputEl?.focus(), 10);
     } else {
       query = '';
       serverResults = [];
       selectedIdx = 0;
       loading = false;
+      pinningView = false;
+      pinViewName = '';
     }
   });
 
@@ -185,6 +199,15 @@
     });
   }
 
+  async function submitPinView(e: SubmitEvent) {
+    e.preventDefault();
+    if (!onPinView || !effectiveSaveQuery) return;
+    const name = pinViewName.trim() || effectiveSaveQuery.slice(0, 32);
+    await onPinView(name, effectiveSaveQuery);
+    pinningView = false;
+    pinViewName = '';
+  }
+
   function appendChip(chip: string) {
     query = query.trim() ? `${query.trim()} ${chip} ` : `${chip} `;
     inputEl?.focus();
@@ -284,6 +307,7 @@
     <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
 
     <div
+      data-wzyrm-part="quick-find"
       class="relative z-10 w-full max-w-2xl rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[76vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
@@ -338,16 +362,57 @@
           </kbd>
         </div>
 
-        <div class="mt-2 flex items-center flex-wrap gap-1">
-          {#each quickChips as chip}
-            <button
-              type="button"
-              onclick={() => appendChip(chip)}
-              class="font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
-            >
-              {chip}
-            </button>
-          {/each}
+        <div class="mt-2 flex items-center justify-between gap-2 flex-wrap">
+          <div class="flex items-center flex-wrap gap-1">
+            {#each quickChips as chip}
+              <button
+                type="button"
+                onclick={() => appendChip(chip)}
+                class="font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+              >
+                {chip}
+              </button>
+            {/each}
+          </div>
+
+          {#if onPinView && effectiveSaveQuery}
+            {#if pinningView}
+              <form onsubmit={submitPinView} class="inline-flex items-center gap-1">
+                <input
+                  bind:value={pinViewName}
+                  placeholder="View name..."
+                  class="px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[11px] text-[var(--ink-primary)] outline-none w-32"
+                />
+                <button
+                  type="submit"
+                  class="px-2 py-0.5 rounded-sm bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-[11px] font-medium cursor-pointer"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (pinningView = false)}
+                  class="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  aria-label="Cancel pin view"
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              </form>
+            {:else}
+              <button
+                type="button"
+                onclick={() => {
+                  pinViewName = query.trim().slice(0, 28);
+                  pinningView = true;
+                }}
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer shrink-0"
+                title="Save this search as a pinned view in the sidebar"
+              >
+                <Icon name="bookmark" size={11} />
+                <span>Pin View</span>
+              </button>
+            {/if}
+          {/if}
         </div>
       </div>
 

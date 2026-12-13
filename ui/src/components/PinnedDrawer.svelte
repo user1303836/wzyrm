@@ -69,6 +69,7 @@
 
 {#if open && channel}
   <aside
+    data-wzyrm-part="pinned-drawer"
     class="w-full sm:w-[360px] lg:w-[380px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
     aria-label={`Pinned items in #${channel.slug}`}
   >

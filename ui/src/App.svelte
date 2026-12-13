@@ -6,8 +6,11 @@
     Channel,
     GlobalLens,
     Item,
+    LinkEmbed,
     NavTarget,
     PluginAction,
+    RoutingRule,
+    SavedView,
     ServerInfo,
     StatusResponse,
     Tag,
@@ -18,15 +21,21 @@
     connectEventSocket,
     createCategory,
     createChannel,
+    createSavedView,
+    createShare,
     createThread,
     deleteItem,
+    deleteSavedView,
     fetchBootstrap,
     fetchChannelItems,
     fetchGlobalItems,
     fetchItem,
     fetchPrefs,
     fetchStatus,
+    getEffectiveHubUrl,
     invokePluginAction,
+    listCustomThemes,
+    listSavedViews,
     modifyItemTags,
     postItem,
     searchItems,
@@ -49,10 +58,21 @@
     saveCachedFeed
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
-  import { applyTheme, loadSavedTheme, watchSystemTheme, type ThemeMode } from './lib/theme';
+  import {
+    applyTheme,
+    isCustomThemeMode,
+    isValidThemeMode,
+    loadAndApplyCustomTheme,
+    loadSavedTheme,
+    watchSystemTheme,
+    type BuiltinThemeId,
+    type CustomThemeMeta,
+    type ThemeMode
+  } from './lib/theme';
   import {
     formatComboDisplay,
     HOTKEY_DEFS,
+    isEditableTarget,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -66,9 +86,12 @@
     getHubConfig,
     isTauri,
     isTauriMacOS,
+    listenTauriEvent,
+    openFloatWindow,
     prewarmDragAttachments,
     revealInFinder,
-    saveAttachmentToDownloads
+    saveAttachmentToDownloads,
+    type StashEventPayload
   } from './lib/native';
 
   import Icon from './components/Icon.svelte';
@@ -80,10 +103,16 @@
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
   import Lightbox from './components/Lightbox.svelte';
+  import ReaderModal from './components/ReaderModal.svelte';
   import SettingsModal, { type SettingsTab } from './components/SettingsModal.svelte';
   import OnboardingModal from './components/OnboardingModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
+  import QuickCaptureView from './components/QuickCaptureView.svelte';
+  import FloatBoardView from './components/FloatBoardView.svelte';
+
+  const windowMode =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
 
   const inTauri = isTauri();
   const tauriMac = isTauriMacOS();
@@ -91,17 +120,20 @@
   let categories = $state<Category[]>([]);
   let channels = $state<Channel[]>([]);
   let tags = $state<Tag[]>([]);
+  let savedViews = $state<SavedView[]>([]);
+  let routingRules = $state<RoutingRule[]>([]);
+  let customThemes = $state<CustomThemeMeta[]>([]);
   let pluginActions = $state<PluginAction[]>([]);
   let serverInfo = $state<ServerInfo | null>(null);
   let statusInfo = $state<StatusResponse | null>(null);
   let latestSeq = $state(0);
 
-  // User preferences (light default!)
   const initialTheme = loadSavedTheme();
   let themeMode = $state<ThemeMode>(initialTheme);
-  let resolvedTheme = $state<'light' | 'dark'>(applyTheme(initialTheme));
+  let resolvedTheme = $state<BuiltinThemeId>(applyTheme(initialTheme));
   let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
-  let autoDownloadXMedia = $state<boolean>(true);
+  let autoDownloadMedia = $state<boolean>(true);
+  let mediaPlatforms = $state<Record<string, boolean>>({});
   let sidebarCollapsed = $state<boolean>(false);
 
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: '_', threadId: null });
@@ -130,36 +162,32 @@
   let showNewThread = $state(false);
   let newThreadTitle = $state('');
 
-  // Toast with optional action (e.g. Reveal in Finder)
   let toast = $state<{ msg: string; actionLabel?: string; onAction?: () => void } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Highlighted item for Jump-to-item
   let highlightedItemId = $state<string | null>(null);
+  let focusedItemId = $state<string | null>(null);
+  let auditionNonce = $state(0);
+  let auditionToggleNonce = $state(0);
   let feedViewportEl: HTMLDivElement | undefined = $state();
   let composerRef: { focus: () => void } | undefined = $state();
 
-  // Multi-select attachments (ordered list + fast lookup set)
   let selectedAttachments = $state<Attachment[]>([]);
   let lastSelectedAttId = $state<string | null>(null);
   const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
 
-  // Channel Pinned Drawer state (mutually exclusive with Reply Thread Drawer)
   let pinnedDrawerOpen = $state(false);
   let pinnedItems = $state<Item[]>([]);
   let loadingPinned = $state(false);
 
-  // Reply thread drawer state
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
   let threadReplies = $state<Item[]>([]);
   let sendingReply = $state(false);
 
-  // Agent status indicator
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
-
-  // Lightbox state
   let lightboxEntry = $state<{ att: Attachment; item: Item } | null>(null);
+  let readerLink = $state<LinkEmbed | null>(null);
 
   let disconnectWS: (() => void) | null = null;
 
@@ -200,8 +228,11 @@
     });
   });
 
-  // Chronological oldest -> newest for stream, newest -> oldest for visual Grid
   const streamItems = $derived([...filteredItems].reverse());
+
+  const isAudioAuditionContext = $derived(
+    (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
+  );
 
   const lightboxList = $derived.by(() => {
     const list: { att: Attachment; item: Item }[] = [];
@@ -226,6 +257,7 @@
       return activeChannel?.name ?? activeNav.slug;
     }
     if (activeNav.kind === 'tag') return `#${activeNav.tag}`;
+    if (activeNav.kind === 'view') return activeNav.view.name;
     const labels: Record<GlobalLens, string> = {
       everything: 'Everything',
       media: 'Media',
@@ -240,6 +272,7 @@
   function feedCacheKey(nav: NavTarget): string {
     if (nav.kind === 'channel') return `ch:${nav.slug}:${nav.threadId ?? ''}`;
     if (nav.kind === 'tag') return `tag:${nav.tag}`;
+    if (nav.kind === 'view') return `view:${nav.view.id}`;
     return `lens:${nav.lens}`;
   }
 
@@ -251,18 +284,34 @@
     }, opts?.durationMs ?? 3200);
   }
 
+  async function syncCustomThemeIfActive(mode: ThemeMode, cacheBust = false) {
+    if (!isCustomThemeMode(mode)) return;
+    const slug = mode.slice(7);
+    const meta = customThemes.find((t) => t.id === slug) ?? null;
+    resolvedTheme = await loadAndApplyCustomTheme(slug, meta, cacheBust);
+  }
+
   function applyPrefsObject(prefs?: UserPrefs | null) {
     if (!prefs || typeof prefs !== 'object') return;
-    if (prefs.theme === 'light' || prefs.theme === 'dark' || prefs.theme === 'system') {
+    if (isValidThemeMode(prefs.theme)) {
       themeMode = prefs.theme;
-      resolvedTheme = applyTheme(prefs.theme);
+      if (isCustomThemeMode(prefs.theme)) {
+        syncCustomThemeIfActive(prefs.theme, false);
+      } else {
+        resolvedTheme = applyTheme(prefs.theme);
+      }
     }
     if (prefs.hotkeys && typeof prefs.hotkeys === 'object') {
       hotkeys = mergeHotkeys(prefs.hotkeys);
       saveHotkeysLocal(hotkeys);
     }
-    if (typeof prefs.auto_download_x_media === 'boolean') {
-      autoDownloadXMedia = prefs.auto_download_x_media;
+    if (typeof prefs.auto_download_media === 'boolean') {
+      autoDownloadMedia = prefs.auto_download_media;
+    } else if (typeof prefs.auto_download_x_media === 'boolean') {
+      autoDownloadMedia = prefs.auto_download_x_media;
+    }
+    if (prefs.media_platforms && typeof prefs.media_platforms === 'object') {
+      mediaPlatforms = { ...prefs.media_platforms };
     }
     if (typeof prefs.sidebar_collapsed === 'boolean') {
       sidebarCollapsed = prefs.sidebar_collapsed;
@@ -272,21 +321,41 @@
   async function persistPrefs(patch: UserPrefs) {
     try {
       await updatePrefs(patch);
-    } catch {
-      // Offline or older backend; localStorage fallback already updated
-    }
+    } catch {}
   }
 
   function handleChangeTheme(mode: ThemeMode) {
     themeMode = mode;
-    resolvedTheme = applyTheme(mode);
+    if (isCustomThemeMode(mode)) {
+      syncCustomThemeIfActive(mode, true);
+    } else {
+      resolvedTheme = applyTheme(mode);
+    }
     persistPrefs({ theme: mode });
   }
 
-  function handleToggleAutoDownloadXMedia(enabled: boolean) {
-    autoDownloadXMedia = enabled;
-    persistPrefs({ auto_download_x_media: enabled });
-    showToast(enabled ? 'Auto-download X/Twitter media enabled' : 'Auto-download X/Twitter media disabled');
+  async function refreshCustomThemesList() {
+    try {
+      customThemes = await listCustomThemes();
+      if (isCustomThemeMode(themeMode)) {
+        const slug = themeMode.slice(7);
+        if (customThemes.some((t) => t.id === slug)) {
+          await syncCustomThemeIfActive(themeMode, true);
+        }
+      }
+    } catch {}
+  }
+
+  function handleToggleAutoDownloadMedia(enabled: boolean) {
+    autoDownloadMedia = enabled;
+    persistPrefs({ auto_download_media: enabled, auto_download_x_media: enabled });
+    showToast(enabled ? 'Auto-download media enabled' : 'Auto-download media disabled');
+  }
+
+  function handleToggleMediaPlatform(platform: string, enabled: boolean) {
+    const next = { ...mediaPlatforms, [platform]: enabled };
+    mediaPlatforms = next;
+    persistPrefs({ media_platforms: next });
   }
 
   function handleUpdateHotkeys(next: HotkeyMap) {
@@ -300,7 +369,6 @@
     persistPrefs({ sidebar_collapsed: sidebarCollapsed });
   }
 
-  // Multi-select attachment helpers
   function toggleSelectAttachment(att: Attachment) {
     const exists = selectedAttachments.some((a) => a.id === att.id);
     if (exists) {
@@ -380,6 +448,56 @@
     }
   }
 
+  async function handleFloatImages(images: Attachment[]) {
+    if (images.length === 0) return;
+    try {
+      await openFloatWindow(images);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to open float window');
+    }
+  }
+
+  async function handleShareItemIds(itemIds: string[], title?: string) {
+    const unique = [...new Set(itemIds.filter(Boolean))];
+    if (unique.length === 0) return;
+    try {
+      const created = await createShare({ item_ids: unique, ttl_sec: 86400, title });
+      const base =
+        statusInfo?.tailscale?.serve_url ||
+        (statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.dns_name
+          ? `https://${statusInfo.tailscale.dns_name.replace(/\.$/, '')}`
+          : getEffectiveHubUrl());
+      const path = created.url || `/s/${created.token}`;
+      const fullUrl = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
+      await navigator.clipboard.writeText(fullUrl);
+      showToast('24h read-only link copied');
+    } catch {
+      showToast('Failed to create share link');
+    }
+  }
+
+  async function handlePinView(name: string, query: string) {
+    try {
+      const created = await createSavedView({ name, query });
+      savedViews = [...savedViews, created];
+      showToast(`Saved view "${created.name}"`);
+    } catch {
+      showToast('Failed to save view');
+    }
+  }
+
+  async function handleDeleteView(view: SavedView) {
+    try {
+      await deleteSavedView(view.id);
+      savedViews = savedViews.filter((v) => v.id !== view.id);
+      if (activeNav.kind === 'view' && activeNav.view.id === view.id) {
+        await selectNav({ kind: 'lens', lens: 'everything' });
+      }
+    } catch {
+      showToast('Failed to remove view');
+    }
+  }
+
   async function handleCopyItem(item: Item) {
     const text = item.body || item.links?.[0]?.url || item.attachments?.[0]?.filename || '';
     if (!text) return;
@@ -406,8 +524,14 @@
   async function refreshStatus(forceRefresh = false) {
     try {
       statusInfo = await fetchStatus(forceRefresh);
-      if (typeof statusInfo.hub?.auto_download_x_media === 'boolean') {
-        autoDownloadXMedia = statusInfo.hub.auto_download_x_media;
+      const effEnabled =
+        statusInfo.media?.enabled ??
+        statusInfo.hub?.auto_download_media ??
+        statusInfo.hub?.auto_download_x_media;
+      if (typeof effEnabled === 'boolean') autoDownloadMedia = effEnabled;
+      const effPlatforms = statusInfo.media?.platforms ?? statusInfo.hub?.media_platforms;
+      if (effPlatforms && typeof effPlatforms === 'object') {
+        mediaPlatforms = { ...effPlatforms };
       }
     } catch {}
   }
@@ -418,14 +542,25 @@
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
+      savedViews = boot.saved_views ?? boot.views ?? savedViews;
+      routingRules = boot.routing_rules ?? boot.rules ?? routingRules;
+      if (boot.custom_themes) customThemes = boot.custom_themes;
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
       if (boot.status) statusInfo = boot.status;
-      if (typeof boot.status?.hub?.auto_download_x_media === 'boolean') {
-        autoDownloadXMedia = boot.status.hub.auto_download_x_media;
-      } else if (typeof boot.server_info?.auto_download_x_media === 'boolean') {
-        autoDownloadXMedia = boot.server_info.auto_download_x_media;
+
+      const effEnabled =
+        boot.status?.media?.enabled ??
+        boot.status?.hub?.auto_download_media ??
+        boot.status?.hub?.auto_download_x_media ??
+        boot.server_info?.auto_download_media ??
+        boot.server_info?.auto_download_x_media;
+      if (typeof effEnabled === 'boolean') autoDownloadMedia = effEnabled;
+      const effPlatforms = boot.status?.media?.platforms ?? boot.status?.hub?.media_platforms;
+      if (effPlatforms && typeof effPlatforms === 'object') {
+        mediaPlatforms = { ...effPlatforms };
       }
+
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
@@ -459,7 +594,7 @@
     }
     pinnedDrawerOpen = !pinnedDrawerOpen;
     if (pinnedDrawerOpen) {
-      activeReplyParent = null; // Mutually exclusive right drawers
+      activeReplyParent = null;
       await loadPinnedForActiveChannel();
     }
   }
@@ -481,6 +616,8 @@
         fresh = await fetchGlobalItems(nav.lens, undefined, 120);
       } else if (nav.kind === 'tag') {
         fresh = await searchItems(`tag:${nav.tag}`, 100);
+      } else if (nav.kind === 'view') {
+        fresh = await searchItems(nav.view.query, 100);
       }
       await saveCachedFeed(key, fresh);
       items = await mergeQueuedItems(nav, fresh);
@@ -546,6 +683,7 @@
     activeNav = nav;
     typeFilter = 'all';
     showNewThread = false;
+    focusedItemId = null;
     clearSelection();
 
     if (nav.kind !== 'channel') {
@@ -595,6 +733,7 @@
       items = [item, ...items];
     }
 
+    focusedItemId = item.id;
     await tick();
     const el = feedViewportEl?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(item.id)}"]`);
     if (el) {
@@ -709,6 +848,38 @@
       return;
     }
 
+    if (ev.type === 'views.updated') {
+      if (Array.isArray(ev.payload)) {
+        savedViews = ev.payload as SavedView[];
+      } else {
+        listSavedViews()
+          .then((v) => (savedViews = v))
+          .catch(() => refreshBootstrap());
+      }
+      return;
+    }
+
+    if (ev.type === 'rules.updated') {
+      if (Array.isArray(ev.payload)) {
+        routingRules = ev.payload as RoutingRule[];
+      } else {
+        refreshBootstrap();
+      }
+      return;
+    }
+
+    if (ev.type === 'themes.updated') {
+      if (Array.isArray(ev.payload)) {
+        customThemes = ev.payload as CustomThemeMeta[];
+        if (isCustomThemeMode(themeMode)) {
+          await syncCustomThemeIfActive(themeMode, true);
+        }
+      } else {
+        await refreshCustomThemesList();
+      }
+      return;
+    }
+
     if (ev.type === 'agent.status') {
       const p = ev.payload as { agent?: string; status?: string };
       if (p?.status === 'working' && ev.channel_id) {
@@ -761,7 +932,7 @@
   }
 
   async function openReplyThread(item: Item) {
-    pinnedDrawerOpen = false; // Mutually exclusive right drawers
+    pinnedDrawerOpen = false;
     activeReplyParent = item;
     if (item.reply_thread_id) {
       activeReplyThreadId = item.reply_thread_id;
@@ -827,9 +998,102 @@
     quickFindOpen = true;
   }
 
+  function stepFocusedItem(delta: number, autoAudition: boolean) {
+    const pool = autoAudition
+      ? streamItems.filter((it) => (it.attachments ?? []).some((a) => a.kind === 'audio'))
+      : streamItems;
+    if (pool.length === 0) return;
+
+    const curIdx = focusedItemId ? pool.findIndex((it) => it.id === focusedItemId) : -1;
+    const nextIdx =
+      curIdx < 0
+        ? delta > 0
+          ? 0
+          : pool.length - 1
+        : (curIdx + delta + pool.length) % pool.length;
+
+    const target = pool[nextIdx];
+    focusedItemId = target.id;
+    if (autoAudition) auditionNonce += 1;
+
+    requestAnimationFrame(() => {
+      const el = feedViewportEl?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(target.id)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
-    // Allow modals to handle their own keystrokes except Escape fallback
-    const modalActive = quickFindOpen || settingsOpen || onboardingOpen || Boolean(lightboxEntry);
+    if (windowMode === 'quick-capture' || windowMode === 'float') return;
+
+    const modalActive =
+      quickFindOpen || settingsOpen || onboardingOpen || Boolean(lightboxEntry) || Boolean(readerLink);
+
+    // Space Quick Look toggle (closes active Lightbox/Reader, or opens preview / toggles audio on focused item)
+    if (
+      e.key === ' ' &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !isEditableTarget(e.target) &&
+      !quickFindOpen &&
+      !settingsOpen &&
+      !onboardingOpen
+    ) {
+      if (lightboxEntry) {
+        e.preventDefault();
+        lightboxEntry = null;
+        return;
+      }
+      if (readerLink) {
+        e.preventDefault();
+        readerLink = null;
+        return;
+      }
+      const focused = focusedItemId ? streamItems.find((it) => it.id === focusedItemId) : null;
+      if (focused) {
+        const audio = focused.attachments?.find((a) => a.kind === 'audio');
+        const visual = focused.attachments?.find((a) => a.kind === 'image' || a.kind === 'video');
+        const readable = focused.links?.find((l) => Boolean(l.article_markdown));
+
+        if (isAudioAuditionContext && audio) {
+          e.preventDefault();
+          auditionToggleNonce += 1;
+          return;
+        }
+        if (visual) {
+          e.preventDefault();
+          lightboxEntry = { att: visual, item: focused };
+          return;
+        }
+        if (readable) {
+          e.preventDefault();
+          readerLink = readable;
+          return;
+        }
+        if (audio) {
+          e.preventDefault();
+          auditionToggleNonce += 1;
+          return;
+        }
+      }
+    }
+
+    // Arrow-key navigation (+ Auto-Audition in Audio lens / filter)
+    if (
+      (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !modalActive &&
+      viewMode === 'stream' &&
+      !isEditableTarget(e.target)
+    ) {
+      if (isAudioAuditionContext || focusedItemId) {
+        e.preventDefault();
+        stepFocusedItem(e.key === 'ArrowDown' ? 1 : -1, isAudioAuditionContext);
+        return;
+      }
+    }
 
     for (const def of HOTKEY_DEFS) {
       const combo = hotkeys[def.id];
@@ -840,11 +1104,15 @@
         if (lightboxEntry) {
           lightboxEntry = null;
           e.preventDefault();
+        } else if (readerLink) {
+          readerLink = null;
+          e.preventDefault();
         } else if (quickFindOpen) {
           quickFindOpen = false;
           e.preventDefault();
         } else if (onboardingOpen) {
           onboardingOpen = false;
+          autoOpenedOnboarding = false;
           e.preventDefault();
         } else if (settingsOpen) {
           settingsOpen = false;
@@ -857,6 +1125,9 @@
           e.preventDefault();
         } else if (activeReplyParent) {
           activeReplyParent = null;
+          e.preventDefault();
+        } else if (focusedItemId) {
+          focusedItemId = null;
           e.preventDefault();
         }
         return;
@@ -931,7 +1202,7 @@
     latestSeq = 0;
     const ok = await refreshBootstrap();
     if (ok) {
-      await Promise.all([loadFeed(activeNav), refreshStatus()]);
+      await Promise.all([loadFeed(activeNav), refreshStatus(), refreshCustomThemesList()]);
       reconnectSocket();
       showToast('Connected to hub');
     }
@@ -939,21 +1210,25 @@
 
   let dragDepth = 0;
   function onWinDragEnter(e: DragEvent) {
+    if (windowMode) return;
     if (e.dataTransfer?.types.includes('Files')) {
       dragDepth++;
       windowDragOver = true;
     }
   }
   function onWinDragLeave(e: DragEvent) {
+    if (windowMode) return;
     if (e.dataTransfer?.types.includes('Files')) {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) windowDragOver = false;
     }
   }
   function onWinDragOver(e: DragEvent) {
+    if (windowMode) return;
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
   }
   function onWinDrop(e: DragEvent) {
+    if (windowMode) return;
     dragDepth = 0;
     windowDragOver = false;
     if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
@@ -963,20 +1238,29 @@
   }
 
   onMount(() => {
-    const initNav = parseInitialHash();
-    if (initNav) activeNav = initNav;
-
     const unwatchTheme = watchSystemTheme(
       () => themeMode,
       (res) => (resolvedTheme = res)
     );
 
-    // 1. Instant boot from IndexedDB cache
+    if (windowMode === 'quick-capture' || windowMode === 'float') {
+      if (isCustomThemeMode(themeMode)) {
+        syncCustomThemeIfActive(themeMode, false);
+      }
+      return () => unwatchTheme();
+    }
+
+    const initNav = parseInitialHash();
+    if (initNav) activeNav = initNav;
+
     loadCachedBootstrap().then((cached) => {
       if (cached) {
         categories = cached.categories;
         channels = cached.channels;
         tags = cached.tags;
+        savedViews = cached.saved_views ?? cached.views ?? [];
+        routingRules = cached.routing_rules ?? cached.rules ?? [];
+        if (cached.custom_themes) customThemes = cached.custom_themes;
         serverInfo = cached.server_info;
         if (cached.status) statusInfo = cached.status;
         if (cached.prefs) applyPrefsObject(cached.prefs);
@@ -984,7 +1268,8 @@
       }
     });
 
-    // 2. Sync Tauri hub config first if running in desktop app, then connect
+    let unlistenStash: (() => void) | null = null;
+
     (async () => {
       let tauriAutostart = false;
       if (inTauri) {
@@ -994,10 +1279,17 @@
           setAuthToken(cfg.token ?? null);
         }
         tauriAutostart = Boolean(cfg?.autostart_local);
+
+        unlistenStash = await listenTauriEvent<StashEventPayload>('wzyrm://stashed', (payload) => {
+          const label =
+            payload.count > 1
+              ? `Stashed ${payload.count} files to #${payload.channel}`
+              : `Stashed to #${payload.channel}`;
+          showToast(label);
+        });
       }
 
       let ok = await refreshBootstrap();
-      // If Tauri just auto-started local wzyrmd, give it a brief window (~2.7s) to finish binding :7433
       if (!ok && inTauri && tauriAutostart) {
         for (let attempt = 0; attempt < 6 && !ok; attempt++) {
           await new Promise((r) => setTimeout(r, 450));
@@ -1009,6 +1301,7 @@
       if (ok) {
         refreshStatus();
         fetchPrefs().then(applyPrefsObject).catch(() => {});
+        refreshCustomThemesList();
       } else if (inTauri) {
         const probe = await checkLocalHub();
         if (!probe?.reachable) {
@@ -1045,6 +1338,7 @@
 
     return () => {
       unwatchTheme();
+      unlistenStash?.();
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
       window.removeEventListener('online', onOnline);
@@ -1061,502 +1355,534 @@
   ondrop={onWinDrop}
 />
 
-<div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-  <!-- Main split workspace above bottom status strip -->
-  <div class="flex-1 min-h-0 flex overflow-hidden">
-    <Sidebar
-      {categories}
-      {channels}
-      {tags}
-      {activeNav}
-      collapsed={sidebarCollapsed}
-      mobileOpen={mobileSidebarOpen}
-      {tauriMac}
-      quickFindCombo={hotkeys.quick_find}
-      settingsCombo={hotkeys.open_settings}
-      onSelect={selectNav}
-      onOpenSearch={() => openQuickFind(null)}
-      onOpenSettings={() => openSettings('general')}
-      onCreateChannel={async (name, icon, categoryId) => {
-        const ch = await createChannel({ name, icon, category_id: categoryId });
-        await refreshBootstrap();
-        await selectNav({ kind: 'channel', slug: ch.slug });
-      }}
-      onCreateCategory={async (name) => {
-        await createCategory(name);
-        await refreshBootstrap();
-      }}
-      onToggleCategory={async (cat) => {
-        await updateCategory(cat.id, { collapsed: !cat.collapsed });
-        await refreshBootstrap();
-      }}
-      onDropItemOnChannel={async (itemId, targetSlug) => {
-        try {
-          await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
-          showToast(`Moved to #${targetSlug}`);
-          await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
-        } catch {
-          showToast('Move failed');
-        }
-      }}
-      onCloseMobile={() => (mobileSidebarOpen = false)}
-    />
+{#if windowMode === 'quick-capture'}
+  <QuickCaptureView />
+{:else if windowMode === 'float'}
+  <FloatBoardView />
+{:else}
+  <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div class="flex-1 min-h-0 flex overflow-hidden">
+      <Sidebar
+        {categories}
+        {channels}
+        {tags}
+        {savedViews}
+        {activeNav}
+        collapsed={sidebarCollapsed}
+        mobileOpen={mobileSidebarOpen}
+        {tauriMac}
+        quickFindCombo={hotkeys.quick_find}
+        settingsCombo={hotkeys.open_settings}
+        onSelect={selectNav}
+        onOpenSearch={() => openQuickFind(null)}
+        onOpenSettings={() => openSettings('general')}
+        onCreateChannel={async (name, icon, categoryId) => {
+          const ch = await createChannel({ name, icon, category_id: categoryId });
+          await refreshBootstrap();
+          await selectNav({ kind: 'channel', slug: ch.slug });
+        }}
+        onCreateCategory={async (name) => {
+          await createCategory(name);
+          await refreshBootstrap();
+        }}
+        onToggleCategory={async (cat) => {
+          await updateCategory(cat.id, { collapsed: !cat.collapsed });
+          await refreshBootstrap();
+        }}
+        onDeleteView={handleDeleteView}
+        onDropItemOnChannel={async (itemId, targetSlug) => {
+          try {
+            await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
+            showToast(`Moved to #${targetSlug}`);
+            await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
+          } catch {
+            showToast('Move failed');
+          }
+        }}
+        onCloseMobile={() => (mobileSidebarOpen = false)}
+      />
 
-    <!-- Center Workspace Column -->
-    <main class="flex-1 min-w-0 flex flex-col h-full relative bg-[var(--bg-canvas)]">
-      <!-- Top Header (44px, crisp hairline rule, Tauri drag region + traffic-light safe padding when sidebar collapsed) -->
-      <header
-        data-tauri-drag-region={tauriMac ? '' : undefined}
-        class={`h-[44px] pr-3 sm:pr-4 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 shrink-0 select-none ${
-          tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
-        }`}
-      >
-        <div class="flex items-center gap-1.5 min-w-0">
-          <!-- Mobile sidebar button -->
-          <button
-            type="button"
-            onclick={() => (mobileSidebarOpen = true)}
-            class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            aria-label="Open channels"
-          >
-            <Icon name="menu" size={16} />
-          </button>
-
-          <!-- Desktop sidebar collapse/expand button -->
-          <button
-            type="button"
-            onclick={toggleSidebar}
-            class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}
-            aria-label="Toggle sidebar"
-          >
-            <Icon name="sidebar" size={15} />
-          </button>
-
-          <div class="flex items-center gap-1.5 min-w-[72px] ml-0.5">
-            {#if activeNav.kind === 'channel'}
-              <Icon name="hash" size={14} class="text-[var(--ink-muted)]" />
-            {/if}
-            <h1 class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
-              {headerTitle}
-            </h1>
-            <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline ml-0.5 shrink-0">
-              {filteredItems.length}
-            </span>
-          </div>
-
-          {#if activeChannel && !activeThread}
+      <main class="flex-1 min-w-0 flex flex-col h-full relative bg-[var(--bg-canvas)]">
+        <header
+          data-wzyrm-part="header"
+          data-tauri-drag-region={tauriMac ? '' : undefined}
+          class={`h-[44px] pr-3 sm:pr-4 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 shrink-0 select-none ${
+            tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
+          }`}
+        >
+          <div class="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
-              onclick={() => (showNewThread = !showNewThread)}
-              class="ml-1 text-[11.5px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
-              title="Create standalone sub-thread"
-              aria-label="Create sub-thread"
+              onclick={() => (mobileSidebarOpen = true)}
+              class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              aria-label="Open channels"
             >
-              <Icon name="plus" size={12} />
-              <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'inline'}>Thread</span>
+              <Icon name="menu" size={16} />
             </button>
-          {/if}
-        </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
-          <!-- Quick Type Filter Segmented Track (hides cleanly when right drawer is open at <=1535px so header title breathes) -->
-          <div
-            class={`items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)] ${
-              rightDrawerOpen ? 'hidden 2xl:flex' : 'hidden xl:flex'
-            }`}
-          >
-            {#each ['all', 'image', 'video', 'audio', 'link', 'file'] as tf}
-              <button
-                type="button"
-                onclick={() => (typeFilter = tf as typeof typeFilter)}
-                class={`px-2 py-0.5 rounded-sm text-[11.5px] capitalize transition cursor-pointer ${
-                  typeFilter === tf
-                    ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium shadow-2xs'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {tf}
-              </button>
-            {/each}
-          </div>
-
-          <!-- Plugin UI Actions (when installed) -->
-          {#if activeChannel && pluginActions.filter((a) => a.scope === 'channel').length > 0}
-            {#each pluginActions.filter((a) => a.scope === 'channel') as act (act.plugin + act.id)}
-              <button
-                type="button"
-                onclick={async () => {
-                  try {
-                    const res = await invokePluginAction(act.plugin, act.id, {
-                      channel_id: activeChannel.id,
-                      channel_slug: activeChannel.slug
-                    });
-                    showToast(res.output || `${act.label} complete`);
-                  } catch {
-                    showToast(`${act.label} failed`);
-                  }
-                }}
-                class="text-[11.5px] font-medium px-2 py-1 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--ink-primary)] transition cursor-pointer"
-              >
-                {act.label}
-              </button>
-            {/each}
-          {/if}
-
-          <!-- Channel Pinned Drawer Trigger -->
-          {#if activeChannel}
             <button
               type="button"
-              onclick={togglePinnedDrawer}
-              class={`h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                pinnedDrawerOpen
-                  ? 'bg-[var(--bg-selected)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
-                  : 'bg-transparent border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-              }`}
-              title={`Pinned items (${formatComboDisplay(hotkeys.toggle_pinned)})`}
-              aria-label="Pinned items"
+              onclick={toggleSidebar}
+              class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}
+              aria-label="Toggle sidebar"
             >
-              <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={13} />
-              <span class="hidden sm:inline">Pinned</span>
-              {#if activeChannelPinnedCount > 0}
-                <span class="font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
-                  {activeChannelPinnedCount}
+              <Icon name="sidebar" size={15} />
+            </button>
+
+            <div class="flex items-center gap-1.5 min-w-[72px] ml-0.5">
+              {#if activeNav.kind === 'channel'}
+                <Icon name="hash" size={14} class="text-[var(--ink-muted)]" />
+              {:else if activeNav.kind === 'view'}
+                <Icon name="bookmark" size={14} class="text-[var(--ink-muted)]" />
+              {/if}
+              <h1 class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+                {headerTitle}
+              </h1>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline ml-0.5 shrink-0">
+                {filteredItems.length}
+              </span>
+              {#if activeNav.kind === 'view'}
+                <span class="hidden lg:inline font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] truncate max-w-[200px]">
+                  {activeNav.view.query}
                 </span>
               {/if}
-            </button>
-          {/if}
+            </div>
 
-          <!-- Stream / Grid Toggle -->
-          <div class="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]">
-            <button
-              type="button"
-              onclick={() => (viewMode = 'stream')}
-              class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
-                viewMode === 'stream'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
-              title="Chronological Stream"
-            >
-              <Icon name="list" size={12} />
-              <span class="hidden sm:inline">Stream</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => (viewMode = 'grid')}
-              class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
-                viewMode === 'grid'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
-              title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
-            >
-              <Icon name="grid" size={12} />
-              <span class="hidden sm:inline">Grid</span>
-            </button>
+            {#if activeChannel && !activeThread}
+              <button
+                type="button"
+                onclick={() => (showNewThread = !showNewThread)}
+                class="ml-1 text-[11.5px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
+                title="Create standalone sub-thread"
+                aria-label="Create sub-thread"
+              >
+                <Icon name="plus" size={12} />
+                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'inline'}>Thread</span>
+              </button>
+            {/if}
           </div>
-        </div>
-      </header>
 
-      {#if showNewThread && activeChannel}
-        <form
-          onsubmit={handleCreateStandaloneThread}
-          class="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 flex items-center gap-2 shrink-0"
-        >
-          <input
-            bind:value={newThreadTitle}
-            placeholder="Sub-thread name (e.g. Cron: DSP, Research)..."
-            required
-            class="flex-1 max-w-sm px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
-          />
-          <button
-            type="submit"
-            class="text-xs px-3 py-1 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
-          >
-            Create
-          </button>
-          <button
-            type="button"
-            onclick={() => (showNewThread = false)}
-            class="text-xs px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-          >
-            Cancel
-          </button>
-        </form>
-      {/if}
+          <div class="flex items-center gap-1.5 shrink-0">
+            <div
+              class={`items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)] ${
+                rightDrawerOpen ? 'hidden 2xl:flex' : 'hidden xl:flex'
+              }`}
+            >
+              {#each ['all', 'image', 'video', 'audio', 'link', 'file'] as tf}
+                <button
+                  type="button"
+                  onclick={() => (typeFilter = tf as typeof typeFilter)}
+                  class={`px-2 py-0.5 rounded-sm text-[11.5px] capitalize transition cursor-pointer ${
+                    typeFilter === tf
+                      ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium shadow-2xs'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {tf}
+                </button>
+              {/each}
+            </div>
 
-      <!-- Live Agent Working Indicator (static, calm, no pulsing slop) -->
-      {#if agentStatus && activeChannel && agentStatus.channel_id === activeChannel.id}
-        <div class="px-4 py-1.5 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] text-xs text-[var(--accent)] flex items-center gap-2 shrink-0">
-          <Icon name="cpu" size={13} />
-          <span>{agentStatus.agent} is {agentStatus.status}...</span>
-        </div>
-      {/if}
+            {#if activeChannel && pluginActions.filter((a) => a.scope === 'channel').length > 0}
+              {#each pluginActions.filter((a) => a.scope === 'channel') as act (act.plugin + act.id)}
+                <button
+                  type="button"
+                  onclick={async () => {
+                    try {
+                      const res = await invokePluginAction(act.plugin, act.id, {
+                        channel_id: activeChannel.id,
+                        channel_slug: activeChannel.slug
+                      });
+                      showToast(res.output || `${act.label} complete`);
+                    } catch {
+                      showToast(`${act.label} failed`);
+                    }
+                  }}
+                  class="text-[11.5px] font-medium px-2 py-1 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--ink-primary)] transition cursor-pointer"
+                >
+                  {act.label}
+                </button>
+              {/each}
+            {/if}
 
-      <!-- Feed / Grid Viewport Wrapper (keeps SelectionBar floating cleanly above Composer regardless of Composer height) -->
-      <div class="relative flex-1 min-h-0 flex flex-col">
-        <div bind:this={feedViewportEl} class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
-          {#if loadingFeed && items.length === 0}
-            <div class="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
-              Loading...
-            </div>
-          {:else if filteredItems.length === 0}
-            <div class="h-full flex flex-col items-center justify-center text-center px-6">
-              <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
-                <Icon name="inbox" size={19} />
-              </div>
-              <div class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                Nothing here yet
-              </div>
-              <p class="text-xs text-[var(--ink-muted)] mt-1 max-w-sm leading-relaxed">
-                Drop any file, paste a screenshot or link below, or share straight from your phone.
-              </p>
-            </div>
-          {:else if viewMode === 'grid'}
-            <div class="max-w-6xl mx-auto pb-14">
-              <MediaGrid
-                items={filteredItems}
-                {selectedIds}
-                {selectedAttachments}
-                onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
-                onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-                onToggleSelectAttachment={toggleSelectAttachment}
-                onRangeSelectAttachment={rangeSelectAttachment}
-                onDownloadAttachment={handleDownloadSingleAttachment}
-                onDragError={(msg) => showToast(msg)}
-              />
-            </div>
-          {:else}
-            <div class="max-w-3xl mx-auto space-y-1.5 pb-14">
-              {#each streamItems as it, idx (it.id)}
-                {@const curDay = formatDateDivider(it.created_at)}
-                {@const prevDay = idx > 0 ? formatDateDivider(streamItems[idx - 1].created_at) : null}
-                {#if curDay !== prevDay}
-                  <div class="flex items-center gap-3 py-2.5">
-                    <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
-                    <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{curDay}</span>
-                    <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
-                  </div>
+            {#if activeChannel}
+              <button
+                type="button"
+                onclick={togglePinnedDrawer}
+                class={`h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                  pinnedDrawerOpen
+                    ? 'bg-[var(--bg-selected)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
+                    : 'bg-transparent border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+                title={`Pinned items (${formatComboDisplay(hotkeys.toggle_pinned)})`}
+                aria-label="Pinned items"
+              >
+                <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={13} />
+                <span class="hidden sm:inline">Pinned</span>
+                {#if activeChannelPinnedCount > 0}
+                  <span class="font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                    {activeChannelPinnedCount}
+                  </span>
                 {/if}
+              </button>
+            {/if}
 
-                <ItemCard
-                  item={it}
-                  showChannelBadge={activeNav.kind !== 'channel'}
-                  highlighted={highlightedItemId === it.id}
+            <div class="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]">
+              <button
+                type="button"
+                onclick={() => (viewMode = 'stream')}
+                class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+                  viewMode === 'stream'
+                    ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+                title="Chronological Stream"
+              >
+                <Icon name="list" size={12} />
+                <span class="hidden sm:inline">Stream</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => (viewMode = 'grid')}
+                class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+                  viewMode === 'grid'
+                    ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+                title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
+              >
+                <Icon name="grid" size={12} />
+                <span class="hidden sm:inline">Grid</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {#if showNewThread && activeChannel}
+          <form
+            onsubmit={handleCreateStandaloneThread}
+            class="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 flex items-center gap-2 shrink-0"
+          >
+            <input
+              bind:value={newThreadTitle}
+              placeholder="Sub-thread name (e.g. Cron: DSP, Research)..."
+              required
+              class="flex-1 max-w-sm px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
+            />
+            <button
+              type="submit"
+              class="text-xs px-3 py-1 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium cursor-pointer"
+            >
+              Create
+            </button>
+            <button
+              type="button"
+              onclick={() => (showNewThread = false)}
+              class="text-xs px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        {/if}
+
+        {#if agentStatus && activeChannel && agentStatus.channel_id === activeChannel.id}
+          <div class="px-4 py-1.5 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] text-xs text-[var(--accent)] flex items-center gap-2 shrink-0">
+            <Icon name="cpu" size={13} />
+            <span>{agentStatus.agent} is {agentStatus.status}...</span>
+          </div>
+        {/if}
+
+        {#if isAudioAuditionContext && streamItems.length > 0 && viewMode === 'stream'}
+          <div class="px-4 py-1 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 text-[11px] font-mono-meta text-[var(--ink-muted)] flex items-center justify-between gap-2 shrink-0">
+            <span class="inline-flex items-center gap-1.5">
+              <Icon name="volume" size={12} />
+              <span>↑/↓ auto-audition · Space pause/resume · Shift+drag waveform to slice</span>
+            </span>
+          </div>
+        {/if}
+
+        <div class="relative flex-1 min-h-0 flex flex-col">
+          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+            {#if loadingFeed && items.length === 0}
+              <div class="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
+                Loading...
+              </div>
+            {:else if filteredItems.length === 0}
+              <div class="h-full flex flex-col items-center justify-center text-center px-6">
+                <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
+                  <Icon name="inbox" size={19} />
+                </div>
+                <div class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                  Nothing here yet
+                </div>
+                <p class="text-xs text-[var(--ink-muted)] mt-1 max-w-sm leading-relaxed">
+                  Drop any file, paste a screenshot or link below, or share straight from your phone.
+                </p>
+              </div>
+            {:else if viewMode === 'grid'}
+              <div class="max-w-6xl mx-auto pb-14">
+                <MediaGrid
+                  items={filteredItems}
                   {selectedIds}
                   {selectedAttachments}
-                  themeKey={resolvedTheme}
                   onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
-                  onOpenThread={openReplyThread}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-                  onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-                  onTogglePin={handleTogglePin}
-                  onAddTag={async (target, tag) => {
-                    const updated = await modifyItemTags(target.id, [tag]);
-                    upsertLocalItem(updated);
-                    refreshBootstrap();
-                  }}
-                  onRemoveTag={async (target, tag) => {
-                    const updated = await modifyItemTags(target.id, [], [tag]);
-                    upsertLocalItem(updated);
-                    refreshBootstrap();
-                  }}
-                  onDelete={async (target) => {
-                    await deleteItem(target.id);
-                    items = items.filter((x) => x.id !== target.id);
-                    pinnedItems = pinnedItems.filter((x) => x.id !== target.id);
-                    refreshBootstrap();
-                  }}
                   onToggleSelectAttachment={toggleSelectAttachment}
                   onRangeSelectAttachment={rangeSelectAttachment}
                   onDownloadAttachment={handleDownloadSingleAttachment}
                   onDragError={(msg) => showToast(msg)}
                 />
-              {/each}
-            </div>
-          {/if}
+              </div>
+            {:else}
+              <div class="max-w-3xl mx-auto space-y-1.5 pb-14">
+                {#each streamItems as it, idx (it.id)}
+                  {@const curDay = formatDateDivider(it.created_at)}
+                  {@const prevDay = idx > 0 ? formatDateDivider(streamItems[idx - 1].created_at) : null}
+                  {#if curDay !== prevDay}
+                    <div class="flex items-center gap-3 py-2.5">
+                      <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
+                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{curDay}</span>
+                      <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
+                    </div>
+                  {/if}
+
+                  <ItemCard
+                    item={it}
+                    showChannelBadge={activeNav.kind !== 'channel'}
+                    highlighted={highlightedItemId === it.id}
+                    focused={focusedItemId === it.id}
+                    auditionActive={focusedItemId === it.id}
+                    {auditionNonce}
+                    {auditionToggleNonce}
+                    {selectedIds}
+                    {selectedAttachments}
+                    themeKey={resolvedTheme}
+                    onFocusItem={(target) => (focusedItemId = target.id)}
+                    onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+                    onOpenReader={(lk) => (readerLink = lk)}
+                    onOpenThread={openReplyThread}
+                    onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                    onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+                    onTogglePin={handleTogglePin}
+                    onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
+                    onAddTag={async (target, tag) => {
+                      const updated = await modifyItemTags(target.id, [tag]);
+                      upsertLocalItem(updated);
+                      refreshBootstrap();
+                    }}
+                    onRemoveTag={async (target, tag) => {
+                      const updated = await modifyItemTags(target.id, [], [tag]);
+                      upsertLocalItem(updated);
+                      refreshBootstrap();
+                    }}
+                    onDelete={async (target) => {
+                      await deleteItem(target.id);
+                      items = items.filter((x) => x.id !== target.id);
+                      pinnedItems = pinnedItems.filter((x) => x.id !== target.id);
+                      refreshBootstrap();
+                    }}
+                    onToggleSelectAttachment={toggleSelectAttachment}
+                    onRangeSelectAttachment={rangeSelectAttachment}
+                    onDownloadAttachment={handleDownloadSingleAttachment}
+                    onDragError={(msg) => showToast(msg)}
+                  />
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          <SelectionBar
+            selected={selectedAttachments}
+            onDownloadAll={handleDownloadSelected}
+            onFloatImages={handleFloatImages}
+            onShareSelected={() =>
+              handleShareItemIds(selectedAttachments.map((a) => a.item_id))
+            }
+            onClear={clearSelection}
+            onDragError={(msg) => showToast(msg)}
+          />
         </div>
 
-        <!-- Floating Bottom-Center Multi-Select & Native Drag-Out Pill -->
-        <SelectionBar
-          selected={selectedAttachments}
-          onDownloadAll={handleDownloadSelected}
-          onClear={clearSelection}
-          onDragError={(msg) => showToast(msg)}
+        <Composer
+          bind:this={composerRef}
+          placeholder={activeNav.kind === 'channel'
+            ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}... (paste images, links, or #tags)`
+            : `Quick drop into #${composeChannelSlug}... (paste images, links, or files)`}
+          {sending}
+          progress={uploadProgress}
+          offline={isOffline}
+          bind:stagedFiles
+          onSubmit={handleSendDrop}
         />
-      </div>
 
-      <!-- Bottom Drop / Composer Bar -->
-      <Composer
-        bind:this={composerRef}
-        placeholder={activeNav.kind === 'channel'
-          ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}... (paste images, links, or #tags)`
-          : `Quick drop into #${composeChannelSlug}... (paste images, links, or files)`}
-        {sending}
-        progress={uploadProgress}
-        offline={isOffline}
-        bind:stagedFiles
-        onSubmit={handleSendDrop}
+        {#if windowDragOver}
+          <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
+            <div class="w-10 h-10 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mb-2.5">
+              <Icon name="upload" size={20} />
+            </div>
+            <div class="text-sm font-semibold text-[var(--ink-primary)]">Drop into #{composeChannelSlug}</div>
+            <div class="text-xs text-[var(--ink-muted)] mt-1">Raw original files · resumable multi-GB uploads</div>
+          </div>
+        {/if}
+
+        {#if toast}
+          <div
+            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2.5 animate-item-in"
+            style="box-shadow: var(--shadow-popover);"
+          >
+            <span>{toast.msg}</span>
+            {#if toast.actionLabel && toast.onAction}
+              <button
+                type="button"
+                onclick={() => {
+                  toast?.onAction?.();
+                  toast = null;
+                }}
+                class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer"
+              >
+                {toast.actionLabel}
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </main>
+
+      <PinnedDrawer
+        open={pinnedDrawerOpen}
+        channel={activeChannel}
+        items={pinnedItems}
+        loading={loadingPinned}
+        {selectedIds}
+        {selectedAttachments}
+        onClose={() => (pinnedDrawerOpen = false)}
+        onJumpItem={jumpToItem}
+        onUnpin={handleTogglePin}
+        onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+        onToggleSelectAttachment={toggleSelectAttachment}
+        onDownloadAttachment={handleDownloadSingleAttachment}
+        onDragError={(msg) => showToast(msg)}
       />
 
-      <!-- Full-Window Drag-and-Drop Overlay -->
-      {#if windowDragOver}
-        <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
-          <div class="w-10 h-10 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mb-2.5">
-            <Icon name="upload" size={20} />
-          </div>
-          <div class="text-sm font-semibold text-[var(--ink-primary)]">Drop into #{composeChannelSlug}</div>
-          <div class="text-xs text-[var(--ink-muted)] mt-1">Raw original files · resumable multi-GB uploads</div>
-        </div>
-      {/if}
+      <ThreadDrawer
+        parentItem={activeReplyParent}
+        replies={threadReplies}
+        sending={sendingReply}
+        offline={isOffline}
+        {selectedIds}
+        {selectedAttachments}
+        themeKey={resolvedTheme}
+        onClose={() => (activeReplyParent = null)}
+        onSendReply={handleSendReply}
+        onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+        onOpenReader={(lk) => (readerLink = lk)}
+        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+        onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+        onTogglePin={handleTogglePin}
+        onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
+        onAddTag={async (target, tag) => {
+          const updated = await modifyItemTags(target.id, [tag]);
+          upsertLocalItem(updated);
+        }}
+        onRemoveTag={async (target, tag) => {
+          const updated = await modifyItemTags(target.id, [], [tag]);
+          upsertLocalItem(updated);
+        }}
+        onDelete={async (target) => {
+          await deleteItem(target.id);
+          threadReplies = threadReplies.filter((x) => x.id !== target.id);
+          items = items.filter((x) => x.id !== target.id);
+        }}
+        onToggleSelectAttachment={toggleSelectAttachment}
+        onDownloadAttachment={handleDownloadSingleAttachment}
+        onDragError={(msg) => showToast(msg)}
+      />
+    </div>
 
-      {#if toast}
-        <div
-          class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2.5 animate-item-in"
-          style="box-shadow: var(--shadow-popover);"
-        >
-          <span>{toast.msg}</span>
-          {#if toast.actionLabel && toast.onAction}
-            <button
-              type="button"
-              onclick={() => {
-                toast?.onAction?.();
-                toast = null;
-              }}
-              class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer"
-            >
-              {toast.actionLabel}
-            </button>
-          {/if}
-        </div>
-      {/if}
-    </main>
-
-    <!-- Right Channel Pinned Drawer -->
-    <PinnedDrawer
-      open={pinnedDrawerOpen}
-      channel={activeChannel}
-      items={pinnedItems}
-      loading={loadingPinned}
-      {selectedIds}
-      {selectedAttachments}
-      onClose={() => (pinnedDrawerOpen = false)}
-      onJumpItem={jumpToItem}
-      onUnpin={handleTogglePin}
-      onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
-      onToggleSelectAttachment={toggleSelectAttachment}
-      onDownloadAttachment={handleDownloadSingleAttachment}
-      onDragError={(msg) => showToast(msg)}
-    />
-
-    <!-- Right Inline Reply Thread Drawer -->
-    <ThreadDrawer
-      parentItem={activeReplyParent}
-      replies={threadReplies}
-      sending={sendingReply}
-      offline={isOffline}
-      {selectedIds}
-      {selectedAttachments}
-      themeKey={resolvedTheme}
-      onClose={() => (activeReplyParent = null)}
-      onSendReply={handleSendReply}
-      onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
-      onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-      onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-      onTogglePin={handleTogglePin}
-      onAddTag={async (target, tag) => {
-        const updated = await modifyItemTags(target.id, [tag]);
-        upsertLocalItem(updated);
+    <StatusStrip
+      {wsConnected}
+      {isOffline}
+      {offlineCount}
+      status={statusInfo}
+      {serverInfo}
+      onOpenSetup={() => {
+        refreshStatus(true);
+        autoOpenedOnboarding = false;
+        onboardingOpen = true;
       }}
-      onRemoveTag={async (target, tag) => {
-        const updated = await modifyItemTags(target.id, [], [tag]);
-        upsertLocalItem(updated);
-      }}
-      onDelete={async (target) => {
-        await deleteItem(target.id);
-        threadReplies = threadReplies.filter((x) => x.id !== target.id);
-        items = items.filter((x) => x.id !== target.id);
-      }}
-      onToggleSelectAttachment={toggleSelectAttachment}
-      onDownloadAttachment={handleDownloadSingleAttachment}
-      onDragError={(msg) => showToast(msg)}
+      onOpenSettings={() => openSettings('connection')}
+      onOpenHotkeys={() => openSettings('hotkeys')}
     />
   </div>
 
-  <!-- Hermes-Inspired Persistent Bottom Status Strip -->
-  <StatusStrip
-    {wsConnected}
-    {isOffline}
-    {offlineCount}
-    status={statusInfo}
-    {serverInfo}
-    onOpenSetup={() => {
-    refreshStatus(true);
-    autoOpenedOnboarding = false;
-    onboardingOpen = true;
-  }}
-    onOpenSettings={() => openSettings('connection')}
-    onOpenHotkeys={() => openSettings('hotkeys')}
+  <QuickFind
+    open={quickFindOpen}
+    scopeChannelSlug={quickFindScope}
+    {channels}
+    recentItems={items}
+    onClose={() => (quickFindOpen = false)}
+    onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
+    onSelectItem={jumpToItem}
+    onCopyItem={handleCopyItem}
+    onDownloadAttachment={handleDownloadSingleAttachment}
+    onPinView={handlePinView}
+    onDragError={(msg) => showToast(msg)}
   />
-</div>
 
-<QuickFind
-  open={quickFindOpen}
-  scopeChannelSlug={quickFindScope}
-  {channels}
-  recentItems={items}
-  onClose={() => (quickFindOpen = false)}
-  onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
-  onSelectItem={jumpToItem}
-  onCopyItem={handleCopyItem}
-  onDownloadAttachment={handleDownloadSingleAttachment}
-  onDragError={(msg) => showToast(msg)}
-/>
+  <Lightbox
+    entry={lightboxEntry}
+    hasPrev={lightboxIdx > 0}
+    hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
+    onClose={() => (lightboxEntry = null)}
+    onPrev={() => {
+      if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
+    }}
+    onNext={() => {
+      if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
+    }}
+    onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+    onDownload={handleDownloadSingleAttachment}
+    onDragError={(msg) => showToast(msg)}
+  />
 
-<Lightbox
-  entry={lightboxEntry}
-  hasPrev={lightboxIdx > 0}
-  hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
-  onClose={() => (lightboxEntry = null)}
-  onPrev={() => {
-    if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
-  }}
-  onNext={() => {
-    if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
-  }}
-  onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-  onDownload={handleDownloadSingleAttachment}
-  onDragError={(msg) => showToast(msg)}
-/>
+  <ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
 
-<SettingsModal
-  open={settingsOpen}
-  initialTab={settingsTab}
-  {themeMode}
-  {autoDownloadXMedia}
-  {hotkeys}
-  {serverInfo}
-  status={statusInfo}
-  {wsConnected}
-  onClose={() => (settingsOpen = false)}
-  onChangeTheme={handleChangeTheme}
-  onToggleAutoDownloadXMedia={handleToggleAutoDownloadXMedia}
-  onUpdateHotkeys={handleUpdateHotkeys}
-  onOpenSetup={() => {
-    refreshStatus(true);
-    autoOpenedOnboarding = false;
-    onboardingOpen = true;
-  }}
-/>
+  <SettingsModal
+    open={settingsOpen}
+    initialTab={settingsTab}
+    {themeMode}
+    {customThemes}
+    {autoDownloadMedia}
+    {mediaPlatforms}
+    {hotkeys}
+    {channels}
+    {routingRules}
+    {serverInfo}
+    status={statusInfo}
+    {wsConnected}
+    onClose={() => (settingsOpen = false)}
+    onChangeTheme={handleChangeTheme}
+    onRefreshThemes={refreshCustomThemesList}
+    onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
+    onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
+    onToggleMediaPlatform={handleToggleMediaPlatform}
+    onUpdateHotkeys={handleUpdateHotkeys}
+    onRulesChanged={(r) => (routingRules = r)}
+    onOpenSetup={() => {
+      refreshStatus(true);
+      autoOpenedOnboarding = false;
+      onboardingOpen = true;
+    }}
+  />
 
-<OnboardingModal
-  open={onboardingOpen}
-  status={statusInfo}
-  {wsConnected}
-  onClose={() => {
-    onboardingOpen = false;
-    autoOpenedOnboarding = false;
-  }}
-  onConnected={handleHubReconnected}
-/>
+  <OnboardingModal
+    open={onboardingOpen}
+    status={statusInfo}
+    {wsConnected}
+    onClose={() => {
+      onboardingOpen = false;
+      autoOpenedOnboarding = false;
+    }}
+    onConnected={handleHubReconnected}
+  />
+{/if}

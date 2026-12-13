@@ -4,11 +4,15 @@ import type {
   Category,
   Channel,
   Item,
+  RoutingRule,
+  SavedView,
+  ShareLink,
   StatusResponse,
   Thread,
   UserPrefs,
   WSEvent
 } from './types';
+import type { CustomThemeMeta } from './theme';
 import { detectDefaultDevice } from './format';
 
 const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024; // >= 8 MB uses resumable chunked upload
@@ -430,6 +434,114 @@ export async function createToken(
 
 export async function revokeToken(id: string): Promise<void> {
   await reqJSON(`/api/v1/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listSavedViews(): Promise<SavedView[]> {
+  return reqJSON<SavedView[]>('/api/v1/views');
+}
+
+export async function createSavedView(payload: {
+  name: string;
+  query: string;
+  icon?: string;
+}): Promise<SavedView> {
+  return reqJSON<SavedView>('/api/v1/views', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteSavedView(id: string): Promise<void> {
+  await reqJSON(`/api/v1/views/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listRoutingRules(): Promise<RoutingRule[]> {
+  return reqJSON<RoutingRule[]>('/api/v1/rules');
+}
+
+export async function createRoutingRule(payload: {
+  name: string;
+  enabled?: boolean;
+  priority?: number;
+  match_channel?: string;
+  match_domain?: string;
+  match_kind?: string;
+  match_ext?: string;
+  match_contains?: string;
+  action_channel_slug?: string;
+  action_add_tags?: string[];
+}): Promise<RoutingRule> {
+  return reqJSON<RoutingRule>('/api/v1/rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateRoutingRule(
+  id: string,
+  patch: Partial<{
+    name: string;
+    enabled: boolean;
+    priority: number;
+    match_channel: string;
+    match_domain: string;
+    match_kind: string;
+    match_ext: string;
+    match_contains: string;
+    action_channel_slug: string;
+    action_add_tags: string[];
+  }>
+): Promise<RoutingRule> {
+  return reqJSON<RoutingRule>(`/api/v1/rules/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+}
+
+export async function deleteRoutingRule(id: string): Promise<void> {
+  await reqJSON(`/api/v1/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listShares(): Promise<ShareLink[]> {
+  return reqJSON<ShareLink[]>('/api/v1/shares');
+}
+
+export async function createShare(payload: {
+  item_ids: string[];
+  ttl_sec?: number;
+  title?: string;
+}): Promise<ShareLink> {
+  return reqJSON<ShareLink>('/api/v1/shares', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteShare(id: string): Promise<void> {
+  await reqJSON(`/api/v1/shares/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listCustomThemes(): Promise<CustomThemeMeta[]> {
+  return reqJSON<CustomThemeMeta[]>('/api/v1/themes');
+}
+
+export async function uploadCustomTheme(payload: {
+  id?: string;
+  css: string;
+}): Promise<CustomThemeMeta> {
+  return reqJSON<CustomThemeMeta>('/api/v1/themes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteCustomTheme(id: string): Promise<void> {
+  await reqJSON(`/api/v1/themes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function invokePluginAction(

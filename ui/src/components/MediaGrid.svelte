@@ -40,6 +40,7 @@
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
   let suppressClickAfterDrag = false;
+  let scrubState = $state<{ attId: string; ratio: number } | null>(null);
 
   const tiles = $derived.by(() => {
     const out: GridTile[] = [];
@@ -127,7 +128,17 @@
           <button
             type="button"
             onclick={(e) => handleMediaClick(e, tile.att, tile.item)}
-            class="w-full h-full block cursor-zoom-in"
+            onpointermove={(e) => {
+              if (tile.att.kind === 'video' && tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                scrubState = { attId: tile.att.id, ratio };
+              }
+            }}
+            onpointerleave={() => {
+              if (scrubState?.attId === tile.att.id) scrubState = null;
+            }}
+            class="w-full h-full block cursor-zoom-in relative"
           >
             {#if tile.att.kind === 'image'}
               <img
@@ -137,6 +148,20 @@
                 draggable="false"
                 class="w-full h-full object-cover"
               />
+            {:else if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubState?.attId === tile.att.id}
+              {@const frames = tile.att.sprite_frames!}
+              {@const idx = Math.min(frames - 1, Math.floor(scrubState.ratio * frames))}
+              {@const posPct = frames > 1 ? (idx / (frames - 1)) * 100 : 0}
+              <div
+                class="w-full h-full bg-no-repeat bg-black"
+                style={`background-image: url("${resolveAssetUrl(tile.att.sprite_url)}"); background-size: ${frames * 100}% 100%; background-position: ${posPct}% 0%;`}
+              ></div>
+              <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
+                <div
+                  class="h-full bg-[var(--accent)]"
+                  style={`width: ${Math.round(scrubState.ratio * 100)}%`}
+                ></div>
+              </div>
             {:else if tile.att.thumb_url}
               <img
                 src={resolveAssetUrl(tile.att.thumb_url)}

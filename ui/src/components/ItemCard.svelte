@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Attachment, Item } from '../lib/types';
+  import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
@@ -15,14 +15,21 @@
     item,
     showChannelBadge = false,
     highlighted = false,
+    focused = false,
+    auditionActive = false,
+    auditionNonce = 0,
+    auditionToggleNonce = 0,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     themeKey = 'light',
+    onFocusItem,
     onOpenLightbox,
+    onOpenReader,
     onOpenThread,
     onJumpChannel,
     onClickTag,
     onTogglePin,
+    onShareItem,
     onAddTag,
     onRemoveTag,
     onDelete,
@@ -34,14 +41,21 @@
     item: Item;
     showChannelBadge?: boolean;
     highlighted?: boolean;
+    focused?: boolean;
+    auditionActive?: boolean;
+    auditionNonce?: number;
+    auditionToggleNonce?: number;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     themeKey?: string;
+    onFocusItem?: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
+    onOpenReader?: (link: LinkEmbed) => void;
     onOpenThread: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
+    onShareItem?: (item: Item) => void;
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
@@ -140,10 +154,15 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
+  data-wzyrm-part="card"
   data-item-id={item.id}
+  onclick={() => onFocusItem?.(item)}
   class={`group relative rounded-lg px-3 py-2.5 transition animate-item-in ${
     highlighted ? 'item-jump-highlight' : ''
+  } ${
+    focused ? 'ring-1 ring-[var(--accent-border)] bg-[var(--bg-hover)]/45' : ''
   } ${
     item._queued
       ? 'bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30'
@@ -249,6 +268,17 @@
         >
           <Icon name={copied ? 'check' : 'copy'} size={13} />
         </button>
+        {#if onShareItem}
+          <button
+            type="button"
+            onclick={() => onShareItem(item)}
+            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
+            title="Create 24h read-only share link"
+            aria-label="Share item"
+          >
+            <Icon name="share" size={13} />
+          </button>
+        {/if}
         <button
           type="button"
           onclick={() => onDelete(item)}
@@ -294,25 +324,26 @@
     </div>
   {/if}
 
-  <!-- Locally cached rich OpenGraph link embeds -->
   {#if item.links && item.links.length > 0}
     <div class="mt-2 space-y-2">
       {#each item.links as lk (lk.id)}
-        {#if lk.title || lk.description || lk.image_url}
-          <a
-            href={lk.canonical_url || lk.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition max-w-2xl"
-          >
-            <div class="p-3 flex-1 min-w-0 flex flex-col justify-center gap-1">
-              <div class="flex items-center gap-1.5 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-                {#if lk.favicon_url}
-                  <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain" />
-                {:else}
-                  <Icon name="globe" size={12} />
-                {/if}
-                <span class="truncate">{lk.domain}</span>
+        {#if lk.title || lk.description || lk.image_url || lk.article_markdown}
+          <div class="flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition max-w-2xl">
+            <a
+              href={lk.canonical_url || lk.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="p-3 flex-1 min-w-0 flex flex-col justify-center gap-1"
+            >
+              <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+                <span class="flex items-center gap-1.5 min-w-0">
+                  {#if lk.favicon_url}
+                    <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain" />
+                  {:else}
+                    <Icon name="globe" size={12} />
+                  {/if}
+                  <span class="truncate">{lk.domain}</span>
+                </span>
               </div>
               {#if lk.title}
                 <div class="text-[13px] font-medium text-[var(--ink-primary)] line-clamp-2">{lk.title}</div>
@@ -320,18 +351,39 @@
               {#if lk.description}
                 <div class="text-xs text-[var(--ink-secondary)] line-clamp-2">{lk.description}</div>
               {/if}
-            </div>
+              {#if lk.article_markdown && onOpenReader}
+                <div class="pt-1">
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenReader(lk);
+                    }}
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                  >
+                    <Icon name="book-open" size={11} />
+                    <span>Read</span>
+                  </button>
+                </div>
+              {/if}
+            </a>
             {#if lk.image_url}
-              <div class="sm:w-40 h-32 sm:h-auto shrink-0 bg-[var(--bg-subtle)] overflow-hidden">
+              <a
+                href={lk.canonical_url || lk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="sm:w-40 h-32 sm:h-auto shrink-0 bg-[var(--bg-subtle)] overflow-hidden block"
+              >
                 <img
                   src={resolveAssetUrl(lk.image_url)}
                   alt={lk.title || lk.domain}
                   loading="lazy"
                   class="w-full h-full object-cover"
                 />
-              </div>
+              </a>
             {/if}
-          </a>
+          </div>
         {/if}
       {/each}
     </div>
@@ -520,13 +572,16 @@
   <!-- Audio Waveform Players -->
   {#if audios.length > 0}
     <div class="mt-2 space-y-2">
-      {#each audios as aud (aud.id)}
+      {#each audios as aud, aIdx (aud.id)}
         <AudioPlayer
           attachment={aud}
           selected={selectedIds.has(aud.id)}
           {selectionMode}
           selectedGroup={selectedAttachments}
           {themeKey}
+          auditionActive={auditionActive && aIdx === 0}
+          auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
+          auditionToggleNonce={auditionActive && aIdx === 0 ? auditionToggleNonce : 0}
           onToggleSelect={onToggleSelectAttachment}
           onDownload={onDownloadAttachment}
           {onDragError}

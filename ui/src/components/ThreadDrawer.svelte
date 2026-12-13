@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Attachment, Item } from '../lib/types';
+  import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import ItemCard from './ItemCard.svelte';
   import Composer from './Composer.svelte';
   import Icon from './Icon.svelte';
@@ -15,9 +15,11 @@
     onClose,
     onSendReply,
     onOpenLightbox,
+    onOpenReader,
     onJumpChannel,
     onClickTag,
     onTogglePin,
+    onShareItem,
     onAddTag,
     onRemoveTag,
     onDelete,
@@ -35,9 +37,11 @@
     onClose: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
     onOpenLightbox: (att: Attachment, item: Item) => void;
+    onOpenReader?: (link: LinkEmbed) => void;
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
+    onShareItem?: (item: Item) => void;
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
@@ -48,7 +52,10 @@
 </script>
 
 {#if parentItem}
-  <aside class="w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full">
+  <aside
+    data-wzyrm-part="thread-drawer"
+    class="w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+  >
     <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
       <div class="flex items-center gap-2 min-w-0">
         <Icon name="reply" size={14} class="text-[var(--ink-secondary)]" />
@@ -75,10 +82,12 @@
           {selectedAttachments}
           {themeKey}
           {onOpenLightbox}
+          {onOpenReader}
           onOpenThread={() => {}}
           {onJumpChannel}
           {onClickTag}
           {onTogglePin}
+          {onShareItem}
           {onAddTag}
           {onRemoveTag}
           {onDelete}
@@ -100,10 +109,12 @@
             {selectedAttachments}
             {themeKey}
             {onOpenLightbox}
+            {onOpenReader}
             onOpenThread={() => {}}
             {onJumpChannel}
             {onClickTag}
             {onTogglePin}
+            {onShareItem}
             {onAddTag}
             {onRemoveTag}
             {onDelete}

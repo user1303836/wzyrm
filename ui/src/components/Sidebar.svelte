@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Category, Channel, GlobalLens, NavTarget, Tag } from '../lib/types';
+  import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
   import Icon, { type IconName } from './Icon.svelte';
@@ -8,6 +8,7 @@
     categories,
     channels,
     tags,
+    savedViews = [],
     activeNav,
     collapsed = false,
     mobileOpen = false,
@@ -20,12 +21,14 @@
     onCreateChannel,
     onCreateCategory,
     onToggleCategory,
+    onDeleteView,
     onDropItemOnChannel,
     onCloseMobile
   }: {
     categories: Category[];
     channels: Channel[];
     tags: Tag[];
+    savedViews?: SavedView[];
     activeNav: NavTarget;
     collapsed?: boolean;
     mobileOpen?: boolean;
@@ -38,6 +41,7 @@
     onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
+    onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onCloseMobile: () => void;
   } = $props();
@@ -72,6 +76,10 @@
 
   function isLensActive(l: GlobalLens): boolean {
     return activeNav.kind === 'lens' && activeNav.lens === l;
+  }
+
+  function isViewActive(viewId: string): boolean {
+    return activeNav.kind === 'view' && activeNav.view.id === viewId;
   }
 
   function isChannelActive(slug: string, threadId?: string | null): boolean {
@@ -126,6 +134,7 @@
 {/if}
 
 <aside
+  data-wzyrm-part="rail"
   class={`fixed md:static inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
     mobileOpen ? 'translate-x-0 w-[240px]' : '-translate-x-full md:translate-x-0'
   } ${collapsed ? 'md:hidden' : 'md:w-[240px]'}`}
@@ -203,6 +212,53 @@
         </button>
       {/each}
     </nav>
+
+    {#if savedViews.length > 0}
+      <div>
+        <div class="px-2.5 mb-1 flex items-center justify-between">
+          <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Views</span>
+        </div>
+        <div class="space-y-0.5">
+          {#each savedViews as vw (vw.id)}
+            <div
+              class={`group/vw w-full h-[30px] pl-2.5 pr-1.5 rounded-md text-[13px] flex items-center justify-between gap-1 transition ${
+                isViewActive(vw.id)
+                  ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <button
+                type="button"
+                onclick={() => {
+                  onSelect({ kind: 'view', view: vw });
+                  onCloseMobile();
+                }}
+                class="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                title={vw.query}
+              >
+                <Icon
+                  name="bookmark"
+                  size={13}
+                  class={isViewActive(vw.id) ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}
+                />
+                <span class="truncate">{vw.name}</span>
+              </button>
+              {#if onDeleteView}
+                <button
+                  type="button"
+                  onclick={() => onDeleteView(vw)}
+                  class="opacity-0 group-hover/vw:opacity-100 focus:opacity-100 p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--bg-canvas)] transition cursor-pointer shrink-0"
+                  title="Remove saved view"
+                  aria-label={`Remove view ${vw.name}`}
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
 
     <!-- Scratchpad #_ -->
     {#if scratchpad}

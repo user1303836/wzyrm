@@ -13,19 +13,43 @@
       (function () {
         try {
           var mode = localStorage.getItem('wzyrm_theme') || 'light';
-          var resolved =
-            mode === 'system'
-              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'dark'
-                : 'light'
-              : mode === 'dark'
+          var themeColors = {
+            light: '#F4F4F6',
+            paper: '#ECE9DC',
+            mono: '#ECECEC',
+            dark: '#0F1013',
+            charcoal: '#100F0F'
+          };
+          var resolved = 'light';
+          var customSlug = '';
+          if (mode.indexOf('custom:') === 0) {
+            customSlug = mode.slice(7);
+            var app = localStorage.getItem('wzyrm_custom_theme_appearance') || 'light';
+            resolved = app === 'dark' ? 'dark' : 'light';
+          } else if (mode === 'system') {
+            resolved =
+              window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
                 ? 'dark'
                 : 'light';
+          } else if (themeColors[mode]) {
+            resolved = mode;
+          }
+          var isDark = resolved === 'dark' || resolved === 'charcoal';
           document.documentElement.dataset.theme = resolved;
-          if (resolved === 'dark') document.documentElement.classList.add('dark');
-          document.documentElement.style.colorScheme = resolved;
+          if (customSlug) {
+            document.documentElement.dataset.customTheme = customSlug;
+            var cachedCss = localStorage.getItem('wzyrm_custom_theme_css:' + customSlug);
+            if (cachedCss) {
+              var style = document.createElement('style');
+              style.id = 'wzyrm-custom-theme';
+              style.textContent = cachedCss;
+              document.head.appendChild(style);
+            }
+          }
+          if (isDark) document.documentElement.classList.add('dark');
+          document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0F1013' : '#F4F4F6');
+          if (meta) meta.setAttribute('content', themeColors[resolved] || '#F4F4F6');
         } catch (e) {}
       })();
     </script>

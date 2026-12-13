@@ -218,7 +218,7 @@
   }
 </script>
 
-<div class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0">
+<div data-wzyrm-part="composer" class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0">
   {#if progress}
     <div class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs">
       <span class="truncate text-[var(--ink-primary)]">Uploading {progress.filename}</span>

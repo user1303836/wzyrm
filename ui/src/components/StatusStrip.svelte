@@ -79,6 +79,7 @@
 </script>
 
 <footer
+  data-wzyrm-part="status-strip"
   class="h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 flex items-center justify-between gap-3 text-[11px] text-[var(--ink-muted)] select-none z-20"
 >
   <div class="flex items-center gap-1.5 min-w-0">

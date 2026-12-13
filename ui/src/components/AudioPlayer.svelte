@@ -1,6 +1,13 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { Attachment } from '../lib/types';
-  import { formatBytes, formatDuration } from '../lib/format';
+  import {
+    formatAudioChannels,
+    formatBytes,
+    formatDuration,
+    formatDurationPrecise,
+    makeSliceFilename
+  } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     beginNativePointerDrag,
@@ -16,6 +23,9 @@
     selectionMode = false,
     selectedGroup = [],
     themeKey = 'light',
+    auditionActive = false,
+    auditionNonce = 0,
+    auditionToggleNonce = 0,
     onToggleSelect,
     onDownload,
     onDragError
@@ -25,6 +35,9 @@
     selectionMode?: boolean;
     selectedGroup?: Attachment[];
     themeKey?: string;
+    auditionActive?: boolean;
+    auditionNonce?: number;
+    auditionToggleNonce?: number;
     onToggleSelect?: (att: Attachment) => void;
     onDownload?: (att: Attachment) => void;
     onDragError?: (msg: string) => void;
@@ -37,6 +50,17 @@
   let loadedDuration = $state<number | null>(null);
   let hoverRatio = $state<number | null>(null);
   let preparingDrag = $state(false);
+  let themeTick = $state(0);
+
+  let trimMode = $state(false);
+  let sliceStart = $state<number | null>(null);
+  let sliceEnd = $state<number | null>(null);
+  let loopSlice = $state(true);
+  let draggingRegion = false;
+  let regionAnchor = 0;
+
+  let lastAuditionNonce = 0;
+  let lastToggleNonce = 0;
 
   const inTauri = isTauri();
   const audioSrc = $derived(resolveAssetUrl(attachment.content_url));
@@ -53,16 +77,73 @@
 
   const progress = $derived(duration > 0 ? Math.min(1, currentTime / duration) : 0);
 
+  const sliceRangeMs = $derived.by(() => {
+    if (sliceStart === null || sliceEnd === null || duration <= 0) return null;
+    const lo = Math.min(sliceStart, sliceEnd);
+    const hi = Math.max(sliceStart, sliceEnd);
+    const startMs = Math.round(lo * duration * 1000);
+    const endMs = Math.round(hi * duration * 1000);
+    if (endMs - startMs < 100) return null;
+    return { lo, hi, startMs, endMs };
+  });
+
+  const sliceAttachment = $derived.by((): Attachment | null => {
+    if (!sliceRangeMs) return null;
+    return {
+      ...attachment,
+      filename: makeSliceFilename(attachment.filename),
+      content_url: `/api/v1/attachments/${encodeURIComponent(attachment.id)}/slice?start_ms=${sliceRangeMs.startMs}&end_ms=${sliceRangeMs.endMs}`
+    };
+  });
+
+  const channelLabel = $derived(formatAudioChannels(attachment.audio_channels));
+
+  onMount(() => {
+    const onThemeChanged = () => {
+      themeTick += 1;
+    };
+    window.addEventListener('wzyrm-theme-changed', onThemeChanged);
+    return () => window.removeEventListener('wzyrm-theme-changed', onThemeChanged);
+  });
+
+  $effect(() => {
+    if (auditionActive && auditionNonce > 0 && auditionNonce !== lastAuditionNonce) {
+      lastAuditionNonce = auditionNonce;
+      if (audioEl) {
+        audioEl.currentTime = sliceRangeMs ? sliceRangeMs.startMs / 1000 : 0;
+        audioEl.play().catch(() => {});
+      }
+    } else if (!auditionActive && playing && lastAuditionNonce > 0) {
+      audioEl?.pause();
+    }
+  });
+
+  $effect(() => {
+    if (auditionActive && auditionToggleNonce > 0 && auditionToggleNonce !== lastToggleNonce) {
+      lastToggleNonce = auditionToggleNonce;
+      togglePlay();
+    }
+  });
+
+  $effect(() => {
+    if (inTauri && sliceAttachment) {
+      prewarmDragAttachments([sliceAttachment]);
+    }
+  });
+
   $effect(() => {
     void themeKey;
+    void themeTick;
     const canvas = canvasEl;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const styles = getComputedStyle(document.documentElement);
+    const accentColor = styles.getPropertyValue('--accent').trim() || '#2b4bf2';
+    const accentSoft = styles.getPropertyValue('--accent-soft').trim() || 'rgba(43, 75, 242, 0.12)';
     const playedColor = playing
-      ? styles.getPropertyValue('--accent').trim() || '#2b4bf2'
+      ? accentColor
       : styles.getPropertyValue('--wave-played').trim() || '#1f1f23';
     const hoverColor = styles.getPropertyValue('--wave-hover').trim() || '#9ca8f8';
     const idleColor = styles.getPropertyValue('--wave-idle').trim() || '#d4d4dc';
@@ -79,6 +160,15 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
+    if (sliceRangeMs) {
+      const rx = sliceRangeMs.lo * w;
+      const rw = Math.max(2, (sliceRangeMs.hi - sliceRangeMs.lo) * w);
+      ctx.fillStyle = accentSoft;
+      ctx.beginPath();
+      ctx.roundRect(rx, 0, rw, h, 3);
+      ctx.fill();
+    }
+
     const n = peaks.length;
     const gap = 2;
     const barW = Math.max(1.5, (w - gap * (n - 1)) / n);
@@ -90,9 +180,13 @@
       const barH = Math.max(3, amp * (h - 6));
       const x = i * (barW + gap);
       const y = (h - barH) / 2;
+      const barRatio = (x + barW / 2) / w;
+      const inSlice = sliceRangeMs && barRatio >= sliceRangeMs.lo && barRatio <= sliceRangeMs.hi;
 
       if (x + barW <= progX) {
         ctx.fillStyle = playedColor;
+      } else if (inSlice) {
+        ctx.fillStyle = accentColor;
       } else if (hovX >= 0 && x <= hovX) {
         ctx.fillStyle = hoverColor;
       } else {
@@ -103,6 +197,12 @@
       ctx.roundRect(x, y, barW, barH, 1.5);
       ctx.fill();
     }
+
+    if (sliceRangeMs) {
+      ctx.fillStyle = accentColor;
+      ctx.fillRect(sliceRangeMs.lo * w, 0, 1.5, h);
+      ctx.fillRect(Math.max(0, sliceRangeMs.hi * w - 1.5), 0, 1.5, h);
+    }
   });
 
   function togglePlay() {
@@ -110,14 +210,38 @@
     if (playing) {
       audioEl.pause();
     } else {
+      if (sliceRangeMs) {
+        const s = sliceRangeMs.startMs / 1000;
+        const e = sliceRangeMs.endMs / 1000;
+        if (audioEl.currentTime < s || audioEl.currentTime >= e) {
+          audioEl.currentTime = s;
+        }
+      }
       audioEl.play().catch(() => {});
     }
   }
 
-  function seek(e: MouseEvent) {
-    if (!canvasEl || !audioEl) return;
+  function ratioFromPointer(e: MouseEvent | PointerEvent): number {
+    if (!canvasEl) return 0;
     const rect = canvasEl.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    return Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  }
+
+  function handleCanvasPointerDown(e: PointerEvent) {
+    if (!canvasEl || e.button !== 0) return;
+    e.stopPropagation();
+    const ratio = ratioFromPointer(e);
+
+    if (e.shiftKey || trimMode) {
+      draggingRegion = true;
+      regionAnchor = ratio;
+      sliceStart = ratio;
+      sliceEnd = ratio;
+      canvasEl.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (!audioEl) return;
     const targetDur = audioEl.duration || duration;
     if (targetDur > 0 && Number.isFinite(targetDur)) {
       audioEl.currentTime = ratio * targetDur;
@@ -126,10 +250,36 @@
     }
   }
 
-  function handleMouseMove(e: MouseEvent) {
-    if (!canvasEl) return;
-    const rect = canvasEl.getBoundingClientRect();
-    hoverRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  function handleCanvasPointerMove(e: PointerEvent) {
+    const ratio = ratioFromPointer(e);
+    hoverRatio = ratio;
+    if (draggingRegion) {
+      sliceStart = Math.min(regionAnchor, ratio);
+      sliceEnd = Math.max(regionAnchor, ratio);
+    }
+  }
+
+  function handleCanvasPointerUp(e: PointerEvent) {
+    if (!draggingRegion) return;
+    draggingRegion = false;
+    try {
+      canvasEl?.releasePointerCapture(e.pointerId);
+    } catch {}
+
+    if (sliceRangeMs && audioEl) {
+      audioEl.currentTime = sliceRangeMs.startMs / 1000;
+      currentTime = audioEl.currentTime;
+      audioEl.play().catch(() => {});
+    } else {
+      sliceStart = null;
+      sliceEnd = null;
+    }
+  }
+
+  function clearSlice() {
+    sliceStart = null;
+    sliceEnd = null;
+    trimMode = false;
   }
 
   function dragTargets(): Attachment[] {
@@ -148,6 +298,15 @@
     });
   }
 
+  function handleSliceDragPointerDown(e: PointerEvent) {
+    if (!inTauri || !sliceAttachment) return;
+    e.stopPropagation();
+    beginNativePointerDrag(e, () => (sliceAttachment ? [sliceAttachment] : []), {
+      onPreparingChange: (p) => (preparingDrag = p),
+      onError: (msg) => onDragError?.(msg)
+    });
+  }
+
   function handleCardClick(e: MouseEvent) {
     if ((e.metaKey || e.ctrlKey) && onToggleSelect) {
       e.preventDefault();
@@ -161,10 +320,12 @@
 <div
   onclick={handleCardClick}
   onpointerenter={() => inTauri && prewarmDragAttachments([attachment])}
-  class={`group/aud relative rounded-lg border p-2.5 flex flex-col gap-1.5 max-w-[520px] transition ${
+  class={`group/aud relative rounded-lg border p-2.5 flex flex-col gap-1.5 max-w-[540px] transition ${
     selected
       ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]'
-      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
+      : auditionActive
+        ? 'border-[var(--accent-border)] bg-[var(--bg-subtle)]'
+        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
   }`}
 >
   <div class="flex items-center gap-2">
@@ -229,57 +390,165 @@
     <div class="flex-1 min-w-0">
       <div class="flex items-center justify-between gap-2 mb-0.5">
         <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
-        <div class="flex items-center gap-2 shrink-0 font-mono-meta text-[11px] text-[var(--ink-muted)]">
+        <div class="flex items-center gap-1.5 shrink-0 font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
           {#if attachment.sample_rate}
             <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')}kHz</span>
           {/if}
-          <span>{formatBytes(attachment.size_bytes)}</span>
+          {#if attachment.bit_depth}
+            <span>· {attachment.bit_depth}-bit</span>
+          {/if}
+          {#if channelLabel}
+            <span class="hidden sm:inline">· {channelLabel}</span>
+          {/if}
+          <span>· {formatBytes(attachment.size_bytes)}</span>
         </div>
       </div>
 
       <canvas
         bind:this={canvasEl}
-        onclick={(e) => {
-          e.stopPropagation();
-          seek(e);
+        onpointerdown={handleCanvasPointerDown}
+        onpointermove={handleCanvasPointerMove}
+        onpointerup={handleCanvasPointerUp}
+        onpointerleave={() => {
+          if (!draggingRegion) hoverRatio = null;
         }}
-        onmousemove={handleMouseMove}
-        onmouseleave={() => (hoverRatio = null)}
-        class="w-full h-8 cursor-pointer block"
+        class={`w-full h-8 block touch-none ${trimMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
+        title={trimMode ? 'Drag on waveform to select a slice' : 'Click to seek · Shift+drag to select a slice'}
       ></canvas>
     </div>
 
-    {#if onDownload}
-      <button
-        type="button"
-        onclick={(e) => {
-          e.stopPropagation();
-          onDownload(attachment);
-        }}
-        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0 cursor-pointer"
-        title="Download raw audio"
-        aria-label={`Download ${attachment.filename}`}
-      >
-        <Icon name="download" size={14} />
-      </button>
-    {:else}
-      <a
-        href={getDownloadUrl(attachment.content_url)}
-        download={attachment.filename}
-        onclick={(e) => e.stopPropagation()}
-        class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
-        title="Download raw audio"
-        aria-label={`Download ${attachment.filename}`}
-      >
-        <Icon name="download" size={14} />
-      </a>
-    {/if}
+    <div class="flex items-center gap-0.5 shrink-0">
+      {#if !attachment.source_offline}
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            trimMode = !trimMode;
+            if (!trimMode && !sliceRangeMs) {
+              sliceStart = null;
+              sliceEnd = null;
+            }
+          }}
+          class={`p-1.5 rounded-md transition cursor-pointer ${
+            trimMode || sliceRangeMs
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+          }`}
+          title="Slice audio region (or Shift+drag waveform)"
+          aria-label="Toggle slice selection"
+        >
+          <Icon name="scissors" size={13} />
+        </button>
+      {/if}
+
+      {#if onDownload}
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            onDownload(attachment);
+          }}
+          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+          title="Download raw audio"
+          aria-label={`Download ${attachment.filename}`}
+        >
+          <Icon name="download" size={14} />
+        </button>
+      {:else}
+        <a
+          href={getDownloadUrl(attachment.content_url)}
+          download={attachment.filename}
+          onclick={(e) => e.stopPropagation()}
+          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition"
+          title="Download raw audio"
+          aria-label={`Download ${attachment.filename}`}
+        >
+          <Icon name="download" size={14} />
+        </a>
+      {/if}
+    </div>
   </div>
 
   <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] pl-[66px] pr-1">
     <span>{formatDuration(currentTime * 1000)}</span>
+    {#if trimMode && !sliceRangeMs}
+      <span class="text-[var(--accent)]">Drag waveform to select region</span>
+    {/if}
     <span>{formatDuration(duration * 1000)}</span>
   </div>
+
+  {#if sliceRangeMs && sliceAttachment}
+    <div class="mt-0.5 pt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 flex-wrap pl-[38px]">
+      <div class="flex items-center gap-2 font-mono-meta text-[11px] text-[var(--ink-primary)]">
+        <span class="px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
+          {formatDurationPrecise(sliceRangeMs.startMs)} – {formatDurationPrecise(sliceRangeMs.endMs)}
+        </span>
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            loopSlice = !loopSlice;
+          }}
+          class={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[11px] transition cursor-pointer ${
+            loopSlice
+              ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          }`}
+          title="Loop selected region"
+        >
+          <Icon name="repeat" size={11} />
+          <span>Loop</span>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-1">
+        <div
+          role="button"
+          tabindex="0"
+          draggable={!inTauri}
+          onpointerdown={handleSliceDragPointerDown}
+          ondragstart={(e) => !inTauri && sliceAttachment && setBrowserAttachmentDragData(e, sliceAttachment)}
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium cursor-grab active:cursor-grabbing transition"
+          title="Drag trimmed audio slice straight into Ableton Live, REAPER, or Finder"
+        >
+          <Icon name="grip" size={11} />
+          <span>{preparingDrag ? 'Trimming...' : 'Drag slice'}</span>
+        </div>
+
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            if (sliceAttachment && onDownload) onDownload(sliceAttachment);
+            else if (sliceAttachment) {
+              const a = document.createElement('a');
+              a.href = getDownloadUrl(sliceAttachment.content_url);
+              a.download = sliceAttachment.filename;
+              a.click();
+            }
+          }}
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="Download trimmed slice"
+          aria-label="Download trimmed slice"
+        >
+          <Icon name="download" size={12} />
+        </button>
+
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            clearSlice();
+          }}
+          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="Clear slice"
+          aria-label="Clear slice"
+        >
+          <Icon name="x" size={12} />
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <audio
     bind:this={audioEl}
@@ -292,7 +561,20 @@
       currentTime = 0;
     }}
     ontimeupdate={() => {
-      if (audioEl) currentTime = audioEl.currentTime;
+      if (!audioEl) return;
+      currentTime = audioEl.currentTime;
+      if (sliceRangeMs) {
+        const endSec = sliceRangeMs.endMs / 1000;
+        const startSec = sliceRangeMs.startMs / 1000;
+        if (audioEl.currentTime >= endSec) {
+          if (loopSlice) {
+            audioEl.currentTime = startSec;
+            currentTime = startSec;
+          } else {
+            audioEl.pause();
+          }
+        }
+      }
     }}
     onloadedmetadata={() => {
       if (audioEl && Number.isFinite(audioEl.duration)) loadedDuration = audioEl.duration;

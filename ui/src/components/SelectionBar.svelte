@@ -11,17 +11,22 @@
   let {
     selected,
     onDownloadAll,
+    onFloatImages,
+    onShareSelected,
     onClear,
     onDragError
   }: {
     selected: Attachment[];
     onDownloadAll: () => void;
+    onFloatImages?: (images: Attachment[]) => void;
+    onShareSelected?: () => void;
     onClear: () => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
   let preparing = $state(false);
   const inTauri = isTauri();
+  const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
   $effect(() => {
     if (inTauri && selected.length > 0) {
@@ -45,7 +50,7 @@
 
 {#if selected.length > 0}
   <div
-    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1.5 text-xs select-none animate-item-in"
+    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     role="region"
     aria-label="Selected files actions"
@@ -73,7 +78,7 @@
         draggable="true"
         ondragstart={handleBrowserDragStart}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
-        title="Drag file to desktop or another app (multi-file native drag available in desktop app)"
+        title="Drag file to desktop or another app"
       >
         <Icon name="grip" size={13} />
         <span class="tabular-nums">1 file selected</span>
@@ -88,10 +93,34 @@
 
     <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
+    {#if inTauri && selectedImages.length > 0 && onFloatImages}
+      <button
+        type="button"
+        onclick={() => onFloatImages(selectedImages)}
+        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+        title="Float selected images in an always-on-top reference window"
+      >
+        <Icon name="pip" size={13} />
+        <span>Float</span>
+      </button>
+    {/if}
+
+    {#if onShareSelected}
+      <button
+        type="button"
+        onclick={onShareSelected}
+        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+        title="Create 24h read-only share link for selected items"
+      >
+        <Icon name="share" size={13} />
+        <span class="hidden sm:inline">Share</span>
+      </button>
+    {/if}
+
     <button
       type="button"
       onclick={onDownloadAll}
-      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
       title={selected.length === 1 ? 'Download file' : `Download ${selected.length} files`}
     >
       <Icon name="download" size={13} />

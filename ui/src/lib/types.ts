@@ -1,4 +1,4 @@
-import type { ThemeMode } from './theme';
+import type { CustomThemeMeta, ThemeMode } from './theme';
 
 export interface Category {
   id: string;
@@ -52,7 +52,11 @@ export interface Attachment {
   height?: number;
   duration_ms?: number;
   sample_rate?: number;
+  bit_depth?: number;
+  audio_channels?: number;
   thumb_url?: string;
+  sprite_url?: string;
+  sprite_frames?: number;
   content_url: string;
   waveform?: number[];
   extracted_text?: string;
@@ -69,6 +73,7 @@ export interface LinkEmbed {
   description?: string;
   image_url?: string;
   favicon_url?: string;
+  article_markdown?: string;
   status: 'pending' | 'ready' | 'failed';
   created_at: string;
 }
@@ -125,6 +130,50 @@ export interface PluginAction {
   scope: 'channel' | 'thread' | 'item';
 }
 
+export interface SavedView {
+  id: string;
+  name: string;
+  icon?: string;
+  query: string;
+  position: number;
+  created_at: string;
+}
+
+export interface RoutingRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  match_channel?: string;
+  match_domain?: string;
+  match_kind?: string;
+  match_ext?: string;
+  match_contains?: string;
+  action_channel_slug?: string;
+  action_add_tags?: string[];
+  created_at: string;
+}
+
+export interface ShareLink {
+  id: string;
+  token: string;
+  url?: string;
+  item_ids: string[];
+  title?: string;
+  created_by?: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface MediaDownloaderStatus {
+  enabled: boolean;
+  ytdlp_enabled: boolean;
+  max_download_mb?: number;
+  platforms?: Record<string, boolean>;
+  supported_platforms?: string[];
+}
+
 export interface ServerInfo {
   version: string;
   storage_backend: string;
@@ -132,6 +181,7 @@ export interface ServerInfo {
   ffmpeg_enabled: boolean;
   ytdlp_enabled?: boolean;
   auto_download_x_media?: boolean;
+  auto_download_media?: boolean;
   actor_id?: string;
 }
 
@@ -154,6 +204,14 @@ export interface StorageStatus {
   cow_enabled: boolean;
 }
 
+export interface SupportedPlatformStatus {
+  id: string;
+  label: string;
+  enabled: boolean;
+  needs_ytdlp: boolean;
+  has_fallback: boolean;
+}
+
 export interface HubRuntimeStatus {
   version: string;
   listen: string;
@@ -162,6 +220,10 @@ export interface HubRuntimeStatus {
   ffmpeg_enabled: boolean;
   ytdlp_enabled?: boolean;
   auto_download_x_media?: boolean;
+  auto_download_media?: boolean;
+  media_platforms?: Record<string, boolean>;
+  supported_platforms?: SupportedPlatformStatus[];
+  max_download_mb?: number;
   item_count: number;
   channel_count: number;
   pinned_count: number;
@@ -171,6 +233,7 @@ export interface StatusResponse {
   tailscale: TailscaleStatus;
   storage: StorageStatus;
   hub: HubRuntimeStatus;
+  media?: MediaDownloaderStatus;
 }
 
 export interface UserPrefs {
@@ -179,6 +242,8 @@ export interface UserPrefs {
   onboarding_complete?: boolean;
   sidebar_collapsed?: boolean;
   auto_download_x_media?: boolean;
+  auto_download_media?: boolean;
+  media_platforms?: Record<string, boolean>;
   [key: string]: unknown;
 }
 
@@ -187,6 +252,11 @@ export interface BootstrapResponse {
   categories: Category[];
   channels: Channel[];
   tags: Tag[];
+  saved_views?: SavedView[];
+  views?: SavedView[];
+  routing_rules?: RoutingRule[];
+  rules?: RoutingRule[];
+  custom_themes?: CustomThemeMeta[];
   plugin_actions: PluginAction[];
   server_info: ServerInfo;
   prefs?: UserPrefs;
@@ -220,7 +290,8 @@ export type GlobalLens = 'everything' | 'media' | 'audio' | 'link' | 'file' | 'p
 export type NavTarget =
   | { kind: 'lens'; lens: GlobalLens }
   | { kind: 'channel'; slug: string; threadId?: string | null }
-  | { kind: 'tag'; tag: string };
+  | { kind: 'tag'; tag: string }
+  | { kind: 'view'; view: SavedView };
 
 export interface QueuedDrop {
   id: string;

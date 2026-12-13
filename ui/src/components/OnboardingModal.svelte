@@ -164,6 +164,7 @@
     <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
 
     <div
+      data-wzyrm-part="modal"
       class="relative z-10 w-full max-w-[500px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[88vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
