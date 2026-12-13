@@ -1,0 +1,45 @@
+# wzyrm for Android
+
+Lean, native Kotlin Android client targeting Android 10–16 (API 29–35, including Samsung Galaxy S25). Sideloadable directly as an APK with no Play Store account or keystore setup required.
+
+## What's Included
+
+- **Edge-to-edge WebView hub client (`MainActivity`):** Connects to your Tailscale Serve (`https://<host>.ts.net`) or LAN `wzyrmd` hub with live light/dark status-bar sync, pull-to-refresh, `<input type="file">` picker, external off-hub links opening in Chrome/default browser, and native `DownloadManager` downloads.
+- **Native Android Share Sheet (`ShareActivity` + `UploadService` + `ChunkedUploader`):** Accepts `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (links, text, images, 4K videos, audio, files) from Gallery, X, YouTube, SoundCloud, and Chrome. Streams files in resumable **4 MiB chunks** (`POST /api/v1/uploads` -> `PATCH /api/v1/uploads/{id}` -> `POST /api/v1/uploads/{id}/complete` -> `POST /api/v1/channels/{slug}/items` with `X-Device-Name: android`) inside a foreground `dataSync` service with a live progress notification—even with the screen off.
+- **First-run Hub Setup (`SetupActivity`):** Paste your Tailscale/LAN URL + optional API token once, test live against `GET /api/v1/status`, and launch (re-accessible anytime via long-pressing the launcher icon -> **Hub Settings**, or from the offline screen).
+- **Adaptive Mana Wyrm Icon:** Crisp vector adaptive + Android 13+/One UI themed monochrome icon matching `docs/assets/logo.svg`.
+
+## Build & Sideload from macOS (2 Steps)
+
+### 1. Install JDK 17, Gradle, and Android Command-Line Tools
+
+```bash
+brew install openjdk@17 gradle
+brew install --cask android-commandlinetools
+
+export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+mkdir -p "$ANDROID_HOME"
+yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+```
+
+### 2. Run Unit Tests, Build APK & Install on Phone
+
+```bash
+cd mobile/android
+./gradlew testDebugUnitTest assembleDebug
+```
+
+Output APK:
+`mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+
+Install over USB (with USB Debugging enabled on your Galaxy S25):
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Or drop `app-debug.apk` into your `#_` wzyrm channel / Taildrop and tap to install directly on your phone.

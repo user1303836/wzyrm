@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_frame">#0F1013</color>
+    <color name="bg_canvas">#16181D</color>
+    <color name="bg_elevated">#1D2028</color>
+    <color name="bg_subtle">#1C1F26</color>
+    <color name="bg_selected">#282C37</color>
+    <color name="border_hairline">#12FFFFFF</color>
+    <color name="border_subtle">#1AFFFFFF</color>
+    <color name="border_strong">#2EFFFFFF</color>
+    <color name="ink_primary">#ECEEF2</color>
+    <color name="ink_secondary">#A5ABB9</color>
+    <color name="ink_muted">#8C93A4</color>
+    <color name="action_primary_bg">#ECEEF2</color>
+    <color name="action_primary_ink">#121317</color>
+    <color name="ripple_on_primary">#26000000</color>
+    <color name="accent">#768EFF</color>
+    <color name="status_ok">#34D399</color>
+    <color name="status_danger">#F87171</color>
+    <color name="scrim_overlay">#A6000000</color>
+</resources>

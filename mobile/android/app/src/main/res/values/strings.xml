@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">wzyrm</string>
+    <string name="shortcut_hub_settings_short">Hub Settings</string>
+    <string name="shortcut_hub_settings_long">Configure wzyrm Hub URL</string>
+
+    <string name="setup_title">Connect to wzyrm</string>
+    <string name="setup_subtitle">Paste your Tailscale Serve address or local network hub URL.</string>
+    <string name="setup_hub_url_label">Hub URL</string>
+    <string name="setup_hub_url_hint">https://mac-mini.your-tailnet.ts.net</string>
+    <string name="setup_token_label">API Token (optional)</string>
+    <string name="setup_token_hint">Leave blank on Tailscale or local network</string>
+    <string name="setup_test_button">Test Connection</string>
+    <string name="setup_save_button">Connect</string>
+    <string name="setup_testing">Checking hub…</string>
+    <string name="setup_connected">Connected · v%1$s (%2$d channels)</string>
+    <string name="setup_error_empty_url">Enter a hub URL first.</string>
+    <string name="setup_error_invalid_url">Enter a valid http:// or https:// hub URL.</string>
+
+    <string name="offline_title">Hub unreachable</string>
+    <string name="offline_subtitle">Make sure Tailscale is connected and wzyrmd is running.</string>
+    <string name="offline_retry">Retry</string>
+    <string name="offline_change_hub">Hub Settings</string>
+
+    <string name="share_title">Drop to wzyrm</string>
+    <string name="share_channel_label">Channel</string>
+    <string name="share_note_hint">Add a note (optional)</string>
+    <string name="share_tags_hint">Tags, comma separated (optional)</string>
+    <string name="share_drop_button">Drop</string>
+    <string name="share_close_desc">Close</string>
+    <string name="share_setup_needed">Connect your wzyrm hub to share items from Android.</string>
+    <string name="share_setup_button">Connect Hub</string>
+    <string name="share_enqueued">Uploading to #%1$s…</string>
+    <string name="share_dropped_text">Dropping to #%1$s…</string>
+    <string name="share_nothing_to_send">Nothing to drop.</string>
+
+    <string name="notif_channel_uploads">Uploads</string>
+    <string name="notif_channel_uploads_desc">Background uploads shared to wzyrm</string>
+    <string name="notif_uploading_title">Uploading to #%1$s</string>
+    <string name="notif_uploading_file_count">Uploading %1$d of %2$d to #%3$s</string>
+    <string name="notif_saving_title">Saving to #%1$s</string>
+    <string name="notif_done_title">Dropped to #%1$s</string>
+    <string name="notif_failed_title">Upload failed</string>
+    <string name="notif_cancelled_title">Upload cancelled</string>
+    <string name="notif_action_cancel">Cancel</string>
+
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_failed">Unable to start download</string>
+</resources>

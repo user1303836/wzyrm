@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="hub_settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_settings"
+        android:shortcutShortLabel="@string/shortcut_hub_settings_short"
+        android:shortcutLongLabel="@string/shortcut_hub_settings_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.wzyrm.android"
+            android:targetClass="io.wzyrm.android.SetupActivity" />
+    </shortcut>
+</shortcuts>

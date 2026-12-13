@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+APP_HOME=$(cd "$(dirname "$0")" && pwd)
+WRAPPER_JAR="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+
+if [ -f "$WRAPPER_JAR" ]; then
+    JAVA_CMD="java"
+    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+        JAVA_CMD="$JAVA_HOME/bin/java"
+    fi
+    exec "$JAVA_CMD" -classpath "$WRAPPER_JAR" org.gradle.wrapper.GradleWrapperMain "$@"
+fi
+
+if command -v gradle >/dev/null 2>&1; then
+    exec gradle -p "$APP_HOME" "$@"
+fi
+
+echo "error: gradle-wrapper.jar is not generated yet and 'gradle' is not on PATH." >&2
+echo "Install prerequisites on macOS:" >&2
+echo "  brew install openjdk@17 gradle && brew install --cask android-commandlinetools" >&2
+echo "Or run 'gradle wrapper' once to generate gradle-wrapper.jar." >&2
+exit 1

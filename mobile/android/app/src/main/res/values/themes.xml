@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Wzyrm" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/bg_frame</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="colorPrimary">@color/action_primary_bg</item>
+        <item name="colorOnPrimary">@color/action_primary_ink</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSurface">@color/bg_canvas</item>
+        <item name="colorOnSurface">@color/ink_primary</item>
+    </style>
+
+    <style name="Theme.Wzyrm.ShareSheet" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="colorPrimary">@color/action_primary_bg</item>
+        <item name="colorOnPrimary">@color/action_primary_ink</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSurface">@color/bg_elevated</item>
+        <item name="colorOnSurface">@color/ink_primary</item>
+    </style>
+</resources>
