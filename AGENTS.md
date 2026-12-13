@@ -88,6 +88,10 @@ Read [docs/UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md) before editing anything 
 
 ## 4. Engineering Guardrails
 
+### Documentation & Code Hygiene
+* **Documentation hygiene:** Keep existing docs (`README.md`, `AGENTS.md`, `docs/*.md`) accurate and updated whenever features, CLI commands, or API/IPC contracts change, **but do NOT spam new markdown docs unnecessarily**. Avoid bloating agent context and the repository with redundant specs, changelogs, or summary files.
+* **Minimal code comments:** Keep code comments to what is minimally, absolutely necessary—only non-obvious invariants, edge-case traps, concurrency/lifecycle rules, or public contract caveats. Never narrate obvious code, restate symbol names, or add decorative banner comments.
+
 ### Go Backend (`internal/`, `cmd/`)
 * **Zero-CGO purity:** Keep `wzyrmd` and `wzyrm` pure Go (`modernc.org/sqlite`). Heavy optional tooling (ffmpeg, OCR, visual embeddings) runs out-of-process with graceful degradation.
 * **Migration-safe SQLite:** Never assume a fresh database. When adding columns to existing tables, check `PRAGMA table_info(<table>)` before running `ALTER TABLE` so existing `~/.wzyrm/wzyrm.db` files upgrade losslessly.

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="wzyrm logo">
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#18181B" stroke="#2E2E36" stroke-width="2"/>
+  <circle cx="64" cy="30" r="6" fill="#2B4BF2"/>
+  <path d="M26 44 L44 92 L64 56 L84 92 L102 44" fill="none" stroke="#FFFFFF" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

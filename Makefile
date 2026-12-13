@@ -1,4 +1,4 @@
-.PHONY: all build build-ui build-go build-desktop dev-desktop test test-desktop clean
+.PHONY: all build build-ui build-go build-desktop dev-desktop test test-desktop test-extensions clean
 
 BIN_DIR := bin
 
@@ -44,6 +44,9 @@ test:
 
 test-desktop:
 	cd desktop/src-tauri && cargo check && cargo test
+
+test-extensions:
+	cd extensions/browser && node test/manifest.test.mjs
 
 clean:
 	rm -rf $(BIN_DIR) ui/dist internal/webui/dist/*
