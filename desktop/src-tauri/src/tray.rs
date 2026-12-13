@@ -129,6 +129,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))
     })?;
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("wzyrm")

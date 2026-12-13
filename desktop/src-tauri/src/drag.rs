@@ -8,7 +8,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{oneshot, Semaphore};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tokio::sync::oneshot;
+use tokio::sync::Semaphore;
 use url::Url;
 
 use crate::AppState;

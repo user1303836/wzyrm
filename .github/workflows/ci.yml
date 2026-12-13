@@ -20,6 +20,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Build & embed web UI
+        run: |
+          cd ui
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm run build
+          cd ..
+          rm -rf internal/webui/dist
+          mkdir -p internal/webui/dist
+          cp -R ui/dist/. internal/webui/dist/
+          touch internal/webui/dist/.gitkeep
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -50,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-22.04]
+        os: [macos-15, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

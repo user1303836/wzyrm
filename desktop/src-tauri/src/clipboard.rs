@@ -15,6 +15,7 @@ use crate::AppState;
 const POLL_INTERVAL_MS: u64 = 150;
 const DOUBLE_COPY_WINDOW_MS: u64 = 450;
 const STASH_COOLDOWN_MS: u64 = 1500;
+#[cfg(target_os = "macos")]
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

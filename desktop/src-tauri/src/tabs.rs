@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use url::Url;
 
-use crate::hub::{load_hub_config, normalize_hub_url, DEFAULT_HUB_URL};
+#[cfg(target_os = "macos")]
+use crate::hub::load_hub_config;
+use crate::hub::{normalize_hub_url, DEFAULT_HUB_URL};
 use crate::links::{open_url_in_browser, validate_http_url};
 
 const MAX_OPEN_URLS: usize = 200;

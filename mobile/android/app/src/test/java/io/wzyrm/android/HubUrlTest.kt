@@ -26,10 +26,13 @@ class HubUrlTest {
     @Test
     fun isValidRejectsBlankAndUnsupportedSchemes() {
         assertTrue(HubUrl.isValid("mac-mini.tail1234.ts.net"))
+        assertTrue(HubUrl.isValid("mac-mini.tail1234.ts.net:8443"))
         assertTrue(HubUrl.isValid("http://192.168.1.10:7433"))
         assertFalse(HubUrl.isValid(""))
         assertFalse(HubUrl.isValid("   "))
         assertFalse(HubUrl.isValid("ftp://example.com"))
+        assertFalse(HubUrl.isValid("file:///etc/passwd"))
+        assertFalse(HubUrl.isValid("javascript:alert(1)"))
         assertFalse(HubUrl.isValid("http://"))
     }
 

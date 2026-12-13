@@ -4,14 +4,15 @@ import java.net.URI
 import java.util.Locale
 
 object HubUrl {
-    private val SCHEME_REGEX = Regex("^https?://", RegexOption.IGNORE_CASE)
+    private val EXPLICIT_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+    private val NON_PORT_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\\d+(/|$))")
     private val IPV4_172_REGEX = Regex("^172\\.(\\d+)\\.")
     private val IPV4_100_REGEX = Regex("^100\\.(\\d+)\\.")
 
     fun normalize(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
-        if (SCHEME_REGEX.containsMatchIn(trimmed)) {
+        if (EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) || NON_PORT_SCHEME_REGEX.containsMatchIn(trimmed)) {
             return trimmed
         }
         val scheme = if (isLocalOrTailnetIpHost(trimmed)) "http" else "https"

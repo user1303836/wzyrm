@@ -363,7 +363,7 @@ pub fn find_wzyrmd_binary() -> Option<PathBuf> {
     None
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub fn enriched_unix_path(
     current_path: Option<&std::ffi::OsStr>,
     home_dir: Option<&Path>,
@@ -731,6 +731,7 @@ mod tests {
         assert!(err.is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn enriched_unix_path_appends_homebrew_and_deduplicates() {
         let minimal = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");

@@ -179,14 +179,14 @@ jobs:
       matrix:
         include:
           - name: macos-arm64
-            os: macos-14
+            os: macos-15
             rust_target: aarch64-apple-darwin
             goos: darwin
             goarch: arm64
             sidecar: wzyrmd-aarch64-apple-darwin
             bundles: dmg
           - name: macos-x64
-            os: macos-14
+            os: macos-15
             rust_target: x86_64-apple-darwin
             goos: darwin
             goarch: amd64
