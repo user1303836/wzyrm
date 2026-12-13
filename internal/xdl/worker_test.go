@@ -545,3 +545,43 @@ func TestDynamicYtdlpBinaryReDetection(t *testing.T) {
 		t.Fatalf("expected dynamic re-detection of yt-dlp at %q", fakeBin)
 	}
 }
+
+func TestWorkerEmitsMissingToolEventForSoundCloud(t *testing.T) {
+	ctx := context.Background()
+	w, database, _, bus := newTestWorkerEnv(t)
+	w.ytdlpPath = ""
+	w.tools = nil
+	w.cfg.Media.YtdlpPath = ""
+
+	// Skip only if host actually has system yt-dlp installed
+	if w.resolveYtdlpPath() != "" {
+		t.Skip("system yt-dlp present on host")
+	}
+
+	sub := bus.Subscribe(nil, 8)
+	defer bus.Unsubscribe(sub)
+
+	ch, _ := database.GetChannel(ctx, "audio")
+	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://soundcloud.com/ilian-tape/itps104-seba",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	w.ProcessItem(ctx, item.ID)
+
+	select {
+	case ev := <-sub.C:
+		if ev.Type != "xdl.missing_tool" || ev.ItemID != item.ID || ev.ChannelID != ch.ID {
+			t.Fatalf("unexpected missing_tool event: %+v", ev)
+		}
+		payload, _ := ev.Payload.(map[string]string)
+		if payload["tool"] != "yt-dlp" || payload["platform"] != "soundcloud" || payload["platform_label"] != "SoundCloud" || payload["item_id"] != item.ID {
+			t.Fatalf("unexpected missing_tool payload: %+v", ev.Payload)
+		}
+	default:
+		t.Fatalf("expected xdl.missing_tool event when yt-dlp missing for SoundCloud")
+	}
+}

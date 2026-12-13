@@ -20,6 +20,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
 	"github.com/user1303836/wzyrm/internal/themes"
+	"github.com/user1303836/wzyrm/internal/tools"
 	"github.com/user1303836/wzyrm/internal/unfurl"
 	"github.com/user1303836/wzyrm/internal/webui"
 	"github.com/user1303836/wzyrm/internal/xdl"
@@ -54,6 +55,7 @@ type Server struct {
 	xdl        *xdl.Worker
 	plugins    *plugins.Manager
 	themes     *themes.Store
+	tools      *tools.Manager
 	resolver   IdentityResolver
 	mux        *http.ServeMux
 	startedAt  time.Time
@@ -83,6 +85,7 @@ func NewServer(
 		unfurl:     unfurlWorker,
 		plugins:    pluginMgr,
 		themes:     themes.NewStore(cfg.ThemesDir()),
+		tools:      tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
 		resolver:   resolver,
 		mux:        http.NewServeMux(),
 		startedAt:  time.Now(),
@@ -108,16 +111,21 @@ func (s *Server) SetTailscaleCacheTTL(ttl time.Duration) {
 	s.tsCachedAt = time.Time{}
 }
 
-// SetXDownloader attaches the async X/Twitter media download worker.
 func (s *Server) SetXDownloader(w *xdl.Worker) {
 	s.xdl = w
 }
 
-func (s *Server) hasYtdlp() bool {
-	if s.xdl != nil {
-		return s.xdl.HasYtdlp()
+func (s *Server) SetToolsManager(m *tools.Manager) {
+	if m != nil {
+		s.tools = m
 	}
-	return media.FindBinary(s.cfg.Media.YtdlpPath, "yt-dlp") != ""
+}
+
+func (s *Server) ytdlpStatus(ctx context.Context) tools.ToolStatus {
+	if s.tools != nil {
+		return s.tools.Status(ctx)
+	}
+	return tools.NewManager(s.cfg.DataDir, s.cfg.Media.YtdlpPath).Status(ctx)
 }
 
 func (s *Server) mediaSettings(ctx context.Context) xdl.MediaSettings {
@@ -196,6 +204,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/items/{id}", s.handleDeleteItem)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/tags", s.handleModifyItemTags)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/attachments", s.handleAddAttachment)
+	s.mux.HandleFunc("POST /api/v1/items/{id}/retry-media", s.handleRetryItemMedia)
+
+	// Managed tools (yt-dlp SHA-256 verified install/update)
+	s.mux.HandleFunc("POST /api/v1/tools/ytdlp/install", s.handleInstallYtdlp)
 
 	// Chunked resumable uploads
 	s.mux.HandleFunc("POST /api/v1/uploads", s.handleCreateUpload)

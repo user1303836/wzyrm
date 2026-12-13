@@ -30,6 +30,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/tools"
 )
 
 const (
@@ -137,8 +138,9 @@ type Worker struct {
 	store            *storage.Manager
 	bus              *events.Bus
 	media            *media.Processor
+	tools            *tools.Manager
 	binMu            sync.RWMutex
-	ytdlpPath        string
+	ytdlpPath        string // explicit test override only
 	client           *http.Client
 	fxAPIBase        string
 	bskyAPIBase      string
@@ -149,8 +151,6 @@ type Worker struct {
 }
 
 func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus *events.Bus, mediaProc *media.Processor) *Worker {
-	ytdlp := media.FindBinary(cfg.Media.YtdlpPath, "yt-dlp")
-
 	transport := &http.Transport{
 		DialContext:     safeDialContext,
 		MaxIdleConns:    16,
@@ -162,7 +162,7 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		store:        store,
 		bus:          bus,
 		media:        mediaProc,
-		ytdlpPath:    ytdlp,
+		tools:        tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
 		fxAPIBase:    defaultFxAPIBase,
 		bskyAPIBase:  defaultBskyAPIBase,
 		ytdlpTimeout: defaultYtdlpTimeout,
@@ -181,30 +181,48 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 	return w
 }
 
+func (w *Worker) SetToolsManager(m *tools.Manager) {
+	if w != nil && m != nil {
+		w.binMu.Lock()
+		w.tools = m
+		w.binMu.Unlock()
+	}
+}
+
 func (w *Worker) resolveYtdlpPath() string {
 	if w == nil {
 		return ""
 	}
 	w.binMu.RLock()
-	p := w.ytdlpPath
+	override := w.ytdlpPath
+	tm := w.tools
 	w.binMu.RUnlock()
-	if p != "" {
-		return p
+	if override != "" {
+		return override
 	}
-	if w.cfg == nil {
-		return ""
+	if w.cfg != nil && strings.TrimSpace(w.cfg.Media.YtdlpPath) != "" {
+		return media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
 	}
-	found := media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
-	if found != "" {
-		w.binMu.Lock()
-		w.ytdlpPath = found
-		w.binMu.Unlock()
+	if tm != nil {
+		if p, _ := tm.Resolve(); p != "" {
+			return p
+		}
 	}
-	return found
+	if w.cfg != nil {
+		return media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
+	}
+	return ""
 }
 
 func (w *Worker) HasYtdlp() bool {
 	return w.resolveYtdlpPath() != ""
+}
+
+func (w *Worker) EnqueueItem(item *model.Item) {
+	if w == nil || item == nil || item.ID == "" {
+		return
+	}
+	w.Enqueue(item.ID)
 }
 
 func (w *Worker) IsEnabled(ctx context.Context) bool {
@@ -305,7 +323,24 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	if ytdlpBin != "" {
 		ytdlpAttached = w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
 	} else if spec := platformByID[link.Platform]; spec.NeedsYtdlp && !spec.HasFallback {
-		log.Printf("xdl: skipping %s (%s): yt-dlp not found (install via 'brew install yt-dlp' or set media.ytdlp_path)", link.Platform, link.CanonicalURL)
+		log.Printf("xdl: skipping %s (%s): yt-dlp not found (install via Settings or 'wzyrm setup --install-ytdlp')", link.Platform, link.CanonicalURL)
+		if w.bus != nil {
+			w.bus.Publish(&model.Event{
+				Seq:       0,
+				Type:      "xdl.missing_tool",
+				ChannelID: item.ChannelID,
+				ThreadID:  item.ThreadID,
+				ItemID:    item.ID,
+				ActorID:   "system:xdl",
+				Timestamp: time.Now().UTC(),
+				Payload: map[string]string{
+					"tool":           "yt-dlp",
+					"platform":       spec.ID,
+					"platform_label": spec.Label,
+					"item_id":        item.ID,
+				},
+			})
+		}
 	}
 
 	switch link.Platform {

@@ -33,6 +33,7 @@
     fetchPrefs,
     fetchStatus,
     getEffectiveHubUrl,
+    installYtdlp,
     invokePluginAction,
     listCustomThemes,
     listSavedViews,
@@ -164,6 +165,8 @@
 
   let toast = $state<{ msg: string; actionLabel?: string; onAction?: () => void } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let installingYtdlp = $state(false);
+  let ytdlpInstallError = $state<string | null>(null);
 
   let highlightedItemId = $state<string | null>(null);
   let focusedItemId = $state<string | null>(null);
@@ -361,6 +364,30 @@
     const next = { ...mediaPlatforms, [platform]: enabled };
     mediaPlatforms = next;
     persistPrefs({ media_platforms: next });
+  }
+
+  async function handleInstallYtdlp(retryItemId?: string) {
+    if (installingYtdlp) return;
+    installingYtdlp = true;
+    ytdlpInstallError = null;
+    if (retryItemId) {
+      showToast('Installing yt-dlp…', { durationMs: 20000 });
+    }
+    try {
+      const res = await installYtdlp(retryItemId);
+      await refreshStatus(true);
+      const ver = res.version ? ` (${res.version})` : '';
+      showToast(
+        retryItemId ? `yt-dlp${ver} installed — downloading media…` : `yt-dlp${ver} installed`,
+        { durationMs: 3600 }
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to install yt-dlp';
+      ytdlpInstallError = msg;
+      showToast(`yt-dlp install failed: ${msg}`, { durationMs: 5000 });
+    } finally {
+      installingYtdlp = false;
+    }
   }
 
   function handleUpdateHotkeys(next: HotkeyMap) {
@@ -843,6 +870,30 @@
 
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
+
+    if (ev.type === 'status.updated') {
+      refreshStatus(false);
+      return;
+    }
+
+    if (ev.type === 'xdl.missing_tool') {
+      const p = (ev.payload ?? {}) as {
+        tool?: string;
+        platform?: string;
+        platform_label?: string;
+        item_id?: string;
+      };
+      const label = p.platform_label || p.platform || 'this';
+      const targetItemId = p.item_id || ev.item_id;
+      showToast(`Install yt-dlp to auto-save ${label} media`, {
+        actionLabel: 'Install & download',
+        onAction: () => {
+          handleInstallYtdlp(targetItemId);
+        },
+        durationMs: 12000
+      });
+      return;
+    }
 
     if (ev.type === 'prefs.updated') {
       if (ev.payload && typeof ev.payload === 'object') {
@@ -1785,7 +1836,7 @@
 
         {#if toast}
           <div
-            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2.5 animate-item-in"
+            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
             <span>{toast.msg}</span>
@@ -1793,12 +1844,21 @@
               <button
                 type="button"
                 onclick={() => {
-                  toast?.onAction?.();
+                  const fn = toast?.onAction;
                   toast = null;
+                  fn?.();
                 }}
-                class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer"
+                class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer shrink-0"
               >
                 {toast.actionLabel}
+              </button>
+              <button
+                type="button"
+                onclick={() => (toast = null)}
+                class="p-0.5 rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer shrink-0"
+                aria-label="Dismiss"
+              >
+                <Icon name="x" size={12} />
               </button>
             {/if}
           </div>
@@ -1918,12 +1978,15 @@
     {serverInfo}
     status={statusInfo}
     {wsConnected}
+    {installingYtdlp}
+    {ytdlpInstallError}
     onClose={() => (settingsOpen = false)}
     onChangeTheme={handleChangeTheme}
     onRefreshThemes={refreshCustomThemesList}
     onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
     onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
     onToggleMediaPlatform={handleToggleMediaPlatform}
+    onInstallYtdlp={() => handleInstallYtdlp()}
     onUpdateHotkeys={handleUpdateHotkeys}
     onRulesChanged={(r) => (routingRules = r)}
     onOpenSetup={() => {
@@ -1937,6 +2000,9 @@
     open={onboardingOpen}
     status={statusInfo}
     {wsConnected}
+    {installingYtdlp}
+    {ytdlpInstallError}
+    onInstallYtdlp={() => handleInstallYtdlp()}
     onClose={() => {
       onboardingOpen = false;
       autoOpenedOnboarding = false;

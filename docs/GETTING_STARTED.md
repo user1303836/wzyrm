@@ -56,7 +56,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 Run `./bin/wzyrm doctor` anytime (add `--json` for scripts) to check `data_dir`, `storage`, `hub`, `ffmpeg`, `ytdlp`, `tailscale`, and `tailscale_serve` with plain-English pass/warn/fail fix hints.
 
-Both `ffmpeg` and `yt-dlp` are optional—`wzyrm` detects them automatically once installed on your hub computer:
+Both `ffmpeg` and `yt-dlp` are optional—`wzyrm` detects them automatically once installed. You can also install or update a SHA-256-verified managed `yt-dlp` binary in one click from **Settings -> General** (or via `./bin/wzyrm setup --install-ytdlp`), with zero manual PATH setup:
 
 | Platform | `ffmpeg` (waveforms, audio slices, video thumbs/sprites) | `yt-dlp` (multi-platform video/audio & YouTube captions) |
 | :--- | :--- | :--- |

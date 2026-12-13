@@ -269,6 +269,7 @@ func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views")
 func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
 func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
 func (c *Config) ThemesDir() string   { return filepath.Join(c.DataDir, "themes") }
+func (c *Config) BinDir() string      { return filepath.Join(c.DataDir, "bin") }
 
 // ExpandHome expands a leading "~" or "~/" into the current user's home directory.
 func ExpandHome(p string) string {

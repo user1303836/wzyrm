@@ -3,6 +3,7 @@ import type {
   BootstrapResponse,
   Category,
   Channel,
+  InstallYtdlpResponse,
   Item,
   RoutingRule,
   SavedView,
@@ -542,6 +543,20 @@ export async function uploadCustomTheme(payload: {
 
 export async function deleteCustomTheme(id: string): Promise<void> {
   await reqJSON(`/api/v1/themes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function installYtdlp(retryItemId?: string): Promise<InstallYtdlpResponse> {
+  return reqJSON<InstallYtdlpResponse>('/api/v1/tools/ytdlp/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(retryItemId ? { retry_item_id: retryItemId } : {})
+  });
+}
+
+export async function retryItemMedia(itemId: string): Promise<{ ok?: boolean }> {
+  return reqJSON<{ ok?: boolean }>(`/api/v1/items/${encodeURIComponent(itemId)}/retry-media`, {
+    method: 'POST'
+  });
 }
 
 export async function invokePluginAction(

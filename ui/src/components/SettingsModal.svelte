@@ -79,12 +79,15 @@
     serverInfo,
     status,
     wsConnected,
+    installingYtdlp = false,
+    ytdlpInstallError = null,
     onClose,
     onChangeTheme,
     onRefreshThemes,
     onReloadActiveCustomTheme,
     onToggleAutoDownloadMedia,
     onToggleMediaPlatform,
+    onInstallYtdlp,
     onUpdateHotkeys,
     onRulesChanged,
     onOpenSetup
@@ -101,12 +104,15 @@
     serverInfo: ServerInfo | null;
     status: StatusResponse | null;
     wsConnected: boolean;
+    installingYtdlp?: boolean;
+    ytdlpInstallError?: string | null;
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
     onRefreshThemes: () => Promise<void>;
     onReloadActiveCustomTheme: () => Promise<void>;
     onToggleAutoDownloadMedia: (enabled: boolean) => void;
     onToggleMediaPlatform: (platform: string, enabled: boolean) => void;
+    onInstallYtdlp?: () => Promise<void>;
     onUpdateHotkeys: (next: HotkeyMap) => void;
     onRulesChanged: (rules: RoutingRule[]) => void;
     onOpenSetup: () => void;
@@ -171,6 +177,10 @@
   const ytdlpDetected = $derived(
     status?.media?.ytdlp_enabled ?? status?.hub?.ytdlp_enabled ?? serverInfo?.ytdlp_enabled ?? null
   );
+
+  const ytdlpManaged = $derived(Boolean(status?.hub?.ytdlp_managed));
+  const ytdlpVersion = $derived(status?.hub?.ytdlp_version?.trim() || '');
+  const ytdlpBusy = $derived(installingYtdlp || Boolean(status?.hub?.ytdlp_installing));
 
   const maxDownloadMb = $derived(
     status?.media?.max_download_mb ?? status?.hub?.max_download_mb ?? 500
@@ -662,14 +672,39 @@
                   <span>Auto-download Media Links</span>
                   {#if ytdlpDetected === true}
                     <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)]">
-                      yt-dlp ready · max {maxDownloadMb} MB
+                      yt-dlp {ytdlpVersion || 'ready'}{ytdlpManaged ? '' : ' (system)'} · max {maxDownloadMb} MB
                     </span>
+                    {#if ytdlpManaged && onInstallYtdlp}
+                      <button
+                        type="button"
+                        disabled={ytdlpBusy}
+                        onclick={onInstallYtdlp}
+                        class="px-2 py-0.5 rounded-sm border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
+                      >
+                        {ytdlpBusy ? 'Updating…' : 'Update'}
+                      </button>
+                    {/if}
                   {:else if ytdlpDetected === false}
-                    <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
-                      yt-dlp not found (photo fallbacks active)
-                    </span>
+                    {#if onInstallYtdlp}
+                      <button
+                        type="button"
+                        disabled={ytdlpBusy}
+                        onclick={onInstallYtdlp}
+                        class="px-2 py-0.5 rounded-sm bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[10.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Icon name="download" size={11} />
+                        <span>{ytdlpBusy ? 'Installing…' : 'Install yt-dlp'}</span>
+                      </button>
+                    {:else}
+                      <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
+                        yt-dlp not found
+                      </span>
+                    {/if}
                   {/if}
                 </div>
+                {#if ytdlpInstallError}
+                  <div class="text-[11px] text-[var(--status-danger)]">{ytdlpInstallError}</div>
+                {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
                   Automatically save videos, photos, audio, and YouTube captions as native attachments when you paste supported links.
                 </p>

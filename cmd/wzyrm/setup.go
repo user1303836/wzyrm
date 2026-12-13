@@ -17,6 +17,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
+	"github.com/user1303836/wzyrm/internal/tools"
 )
 
 type doctorCheck struct {
@@ -109,8 +110,8 @@ func runDoctor(ctx context.Context, c *Client, cfgPath, dataDirOverride string) 
 	// 4. FFmpeg / FFprobe
 	add(checkFFmpeg(cfg))
 
-	// 5. yt-dlp (optional X/Twitter video/GIF auto-downloader)
-	add(checkYtdlp(cfg))
+	// 5. yt-dlp (optional multi-platform video/audio auto-downloader)
+	add(checkYtdlp(ctx, cfg))
 
 	// 6. Tailscale CLI & connection + 7. Tailscale Serve
 	ts := tailscale.ProbeCLI(ctx, cfg.Tailscale.Mode, cfg.Server.Listen)
@@ -295,29 +296,28 @@ func checkFFmpeg(cfg *config.Config) doctorCheck {
 	}
 }
 
-func checkYtdlp(cfg *config.Config) doctorCheck {
-	ytdlp := media.FindBinary(cfg.Media.YtdlpPath, "yt-dlp")
-	if ytdlp != "" {
+func checkYtdlp(ctx context.Context, cfg *config.Config) doctorCheck {
+	st := tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath).Status(ctx)
+	if st.Installed {
+		origin := "system"
+		if st.Managed {
+			origin = "managed"
+		}
+		ver := ""
+		if st.Version != "" {
+			ver = " " + st.Version
+		}
 		return doctorCheck{
 			Name:   "ytdlp",
 			Status: "ok",
-			Detail: fmt.Sprintf("Available (%s)", ytdlp),
+			Detail: fmt.Sprintf("Available%s (%s · %s)", ver, origin, st.Path),
 		}
-	}
-	installHint := "Optional — install yt-dlp for multi-platform video/audio auto-downloads (YouTube, X, Instagram, TikTok, SoundCloud, Bandcamp, etc.)"
-	switch runtime.GOOS {
-	case "darwin":
-		installHint = "Optional — run 'brew install yt-dlp' for multi-platform video/audio auto-downloads"
-	case "linux":
-		installHint = "Optional — install yt-dlp (e.g. 'pipx install yt-dlp') for multi-platform video/audio auto-downloads"
-	case "windows":
-		installHint = "Optional — run 'winget install yt-dlp.yt-dlp' for multi-platform video/audio auto-downloads"
 	}
 	return doctorCheck{
 		Name:   "ytdlp",
 		Status: "warn",
 		Detail: "Not found (X/Bluesky/Pinterest/Reddit photo posts still auto-download; video/audio links use yt-dlp when installed)",
-		Hint:   installHint,
+		Hint:   "Optional — click 'Install yt-dlp' in Settings, or run 'wzyrm setup --install-ytdlp'",
 	}
 }
 
@@ -418,6 +418,10 @@ type setupResult struct {
 	Tailscale       model.TailscaleStatus `json:"tailscale"`
 	ServeConfigured bool                  `json:"serve_configured"`
 	ServeError      string                `json:"serve_error,omitempty"`
+	YtdlpInstalled  bool                  `json:"ytdlp_installed,omitempty"`
+	YtdlpVersion    string                `json:"ytdlp_version,omitempty"`
+	YtdlpPath       string                `json:"ytdlp_path,omitempty"`
+	YtdlpError      string                `json:"ytdlp_error,omitempty"`
 }
 
 func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error {
@@ -426,6 +430,7 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 	dataDirFlag := fs.String("data-dir", "", "Data directory (default: ~/.wzyrm)")
 	listenFlag := fs.String("listen", "", "Hub listen address (default: 127.0.0.1:7433)")
 	enableServe := fs.Bool("enable-serve", false, "Configure 'tailscale serve --bg' for private HTTPS access on phone/PC")
+	installYtdlp := fs.Bool("install-ytdlp", false, "Download and SHA-256 verify managed yt-dlp into <data_dir>/bin/")
 	nonInteractive := fs.Bool("yes", false, "Skip interactive prompts")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
 	_ = fs.Parse(args)
@@ -549,6 +554,21 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 	}
 	res.Tailscale = ts
 
+	if *installYtdlp {
+		if !*jsonFlag {
+			fmt.Println("Installing SHA-256 verified yt-dlp...")
+		}
+		tm := tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath)
+		ytSt, ytErr := tm.InstallOrUpdate(ctx)
+		if ytErr != nil {
+			res.YtdlpError = ytErr.Error()
+		} else {
+			res.YtdlpInstalled = ytSt.Installed
+			res.YtdlpVersion = ytSt.Version
+			res.YtdlpPath = ytSt.Path
+		}
+	}
+
 	if *jsonFlag {
 		return printJSON(res)
 	}
@@ -557,6 +577,9 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 
 	if *enableServe && res.ServeError != "" {
 		return fmt.Errorf("enable tailscale serve: %s", res.ServeError)
+	}
+	if *installYtdlp && res.YtdlpError != "" {
+		return fmt.Errorf("install yt-dlp: %s", res.YtdlpError)
 	}
 	return nil
 }
@@ -591,6 +614,11 @@ func printSetupSummary(res setupResult) {
 	if res.ServeError != "" {
 		fmt.Printf("\n  Note: Could not configure Tailscale Serve automatically:\n  %s\n", res.ServeError)
 		fmt.Printf("  Try running manually: tailscale serve --bg %s\n", res.LocalURL)
+	}
+	if res.YtdlpInstalled {
+		fmt.Printf("  yt-dlp:     Installed %s (%s)\n", res.YtdlpVersion, res.YtdlpPath)
+	} else if res.YtdlpError != "" {
+		fmt.Printf("\n  Note: Could not install yt-dlp: %s\n", res.YtdlpError)
 	}
 
 	fmt.Println()

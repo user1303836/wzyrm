@@ -47,6 +47,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 		uptime = 0
 	}
 	ms := s.mediaSettings(ctx)
+	yt := s.ytdlpStatus(ctx)
 
 	return model.SystemStatus{
 		Tailscale: ts,
@@ -64,7 +65,11 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			DataDir:            s.cfg.DataDir,
 			UptimeSec:          uptime,
 			FFmpegEnabled:      s.media.HasFFmpeg(),
-			YtdlpEnabled:       s.hasYtdlp(),
+			YtdlpEnabled:       yt.Installed,
+			YtdlpManaged:       yt.Managed,
+			YtdlpVersion:       yt.Version,
+			YtdlpInstalling:    yt.Installing,
+			YtdlpPath:          yt.Path,
 			AutoDownloadMedia:  ms.AutoDownloadMedia,
 			AutoDownloadXMedia: ms.AutoDownloadXMedia,
 			MediaPlatforms:     ms.Platforms,

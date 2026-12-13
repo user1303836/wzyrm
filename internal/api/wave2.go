@@ -353,6 +353,82 @@ func (s *Server) handleDeleteTheme(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleInstallYtdlp(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "channels:write", "prefs:write")
+	if !ok {
+		return
+	}
+
+	var req struct {
+		RetryItemID string `json:"retry_item_id"`
+	}
+	if r.Body != nil {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if len(strings.TrimSpace(string(b))) > 0 {
+			if err := json.Unmarshal(b, &req); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON")
+				return
+			}
+		}
+	}
+
+	publishStatus := func() {
+		if s.bus != nil {
+			s.bus.Publish(&model.Event{
+				Seq:       0,
+				Type:      "status.updated",
+				ActorID:   auth.ActorID,
+				Timestamp: time.Now().UTC(),
+				Payload:   s.buildSystemStatus(r.Context(), false),
+			})
+		}
+	}
+
+	st, err := s.tools.InstallOrUpdate(r.Context())
+	publishStatus()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	retryID := strings.TrimSpace(req.RetryItemID)
+	if retryID != "" && s.xdl != nil {
+		if item, err := s.db.GetItem(r.Context(), retryID); err == nil {
+			s.xdl.EnqueueItem(item)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"installed": st.Installed,
+		"managed":   st.Managed,
+		"version":   st.Version,
+		"path":      st.Path,
+	})
+}
+
+func (s *Server) handleRetryItemMedia(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	item, err := s.db.GetItem(r.Context(), itemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if _, ok := requireScope(w, r, "items:write:"+item.ChannelSlug); !ok {
+		return
+	}
+	if s.xdl != nil {
+		s.xdl.EnqueueItem(item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"item_id": item.ID,
+	})
+}
+
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return

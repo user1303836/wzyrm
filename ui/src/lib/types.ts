@@ -219,6 +219,10 @@ export interface HubRuntimeStatus {
   uptime_sec: number;
   ffmpeg_enabled: boolean;
   ytdlp_enabled?: boolean;
+  ytdlp_managed?: boolean;
+  ytdlp_version?: string;
+  ytdlp_installing?: boolean;
+  ytdlp_path?: string;
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
   media_platforms?: Record<string, boolean>;
@@ -227,6 +231,14 @@ export interface HubRuntimeStatus {
   item_count: number;
   channel_count: number;
   pinned_count: number;
+}
+
+export interface InstallYtdlpResponse {
+  ok: boolean;
+  installed: boolean;
+  managed: boolean;
+  version?: string;
+  path?: string;
 }
 
 export interface StatusResponse {

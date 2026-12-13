@@ -282,6 +282,10 @@ type HubStatus struct {
 	UptimeSec          int64           `json:"uptime_sec"`
 	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`
 	YtdlpEnabled       bool            `json:"ytdlp_enabled"`
+	YtdlpManaged       bool            `json:"ytdlp_managed"`
+	YtdlpVersion       string          `json:"ytdlp_version"`
+	YtdlpInstalling    bool            `json:"ytdlp_installing"`
+	YtdlpPath          string          `json:"ytdlp_path"`
 	AutoDownloadMedia  bool            `json:"auto_download_media"`
 	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
 	MediaPlatforms     map[string]bool `json:"media_platforms"`

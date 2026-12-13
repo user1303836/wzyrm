@@ -21,12 +21,18 @@
     open,
     status,
     wsConnected,
+    installingYtdlp = false,
+    ytdlpInstallError = null,
+    onInstallYtdlp,
     onClose,
     onConnected
   }: {
     open: boolean;
     status: StatusResponse | null;
     wsConnected: boolean;
+    installingYtdlp?: boolean;
+    ytdlpInstallError?: string | null;
+    onInstallYtdlp?: () => Promise<void>;
     onClose: () => void;
     onConnected: () => Promise<void>;
   } = $props();
@@ -330,6 +336,33 @@
         {#if successMsg}
           <div class="p-2.5 rounded-lg bg-[var(--status-ok-soft)] border border-[var(--status-ok)]/30 text-xs text-[var(--status-ok)]">
             {successMsg}
+          </div>
+        {/if}
+
+        {#if wsConnected && status?.hub && !status.hub.ytdlp_enabled && onInstallYtdlp}
+          <div class="pt-3 border-t border-[var(--border-hairline)]">
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5 flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-[var(--ink-primary)]">
+                  Save YouTube, SoundCloud &amp; X media automatically
+                </div>
+                <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                  Optional 1-click SHA-256 verified <span class="font-mono-meta">yt-dlp</span> download.
+                </div>
+                {#if ytdlpInstallError}
+                  <div class="text-[11px] text-[var(--status-danger)] mt-1">{ytdlpInstallError}</div>
+                {/if}
+              </div>
+              <button
+                type="button"
+                disabled={installingYtdlp || Boolean(status.hub.ytdlp_installing)}
+                onclick={onInstallYtdlp}
+                class="px-2.5 py-1.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Icon name="download" size={12} />
+                <span>{installingYtdlp || status.hub.ytdlp_installing ? 'Installing…' : 'Install yt-dlp'}</span>
+              </button>
+            </div>
           </div>
         {/if}
 

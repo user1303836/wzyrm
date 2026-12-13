@@ -18,6 +18,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/plugins"
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/tailscale"
+	"github.com/user1303836/wzyrm/internal/tools"
 	"github.com/user1303836/wzyrm/internal/unfurl"
 	"github.com/user1303836/wzyrm/internal/watch"
 	"github.com/user1303836/wzyrm/internal/xdl"
@@ -84,7 +85,10 @@ func main() {
 	unfurlWorker := unfurl.NewWorker(cfg.Media.EnableUnfurl, database, storeMgr, bus)
 	unfurlWorker.Start(ctx)
 
+	toolsMgr := tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath)
+
 	xdlWorker := xdl.NewWorker(cfg, database, storeMgr, bus, mediaProc)
+	xdlWorker.SetToolsManager(toolsMgr)
 	xdlWorker.Start(ctx)
 
 	folderWatcher := watch.NewWatcher(cfg.Watch, database, storeMgr, bus, mediaProc)
@@ -128,6 +132,7 @@ func main() {
 	if transport.StatusProbe != nil {
 		apiSrv.SetTailscaleProbe(transport.StatusProbe)
 	}
+	apiSrv.SetToolsManager(toolsMgr)
 	apiSrv.SetXDownloader(xdlWorker)
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),

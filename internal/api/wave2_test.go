@@ -3,12 +3,16 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +24,9 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/plugins"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/tools"
 	"github.com/user1303836/wzyrm/internal/unfurl"
+	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
@@ -370,5 +376,104 @@ func TestWave2AudioSliceVideoSpriteAndMetadata(t *testing.T) {
 	spRec := doReq(h, http.MethodGet, readyVid.Attachments[0].SpriteURL, nil, nil)
 	if spRec.Code != http.StatusOK || spRec.Header().Get("Content-Type") != "image/jpeg" || spRec.Body.Len() < 500 {
 		t.Fatalf("expected 200 image/jpeg sprite, got %d ct=%s bytes=%d", spRec.Code, spRec.Header().Get("Content-Type"), spRec.Body.Len())
+	}
+}
+
+type apiRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f apiRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{Mode: "serve"}
+	})
+
+	// Mock official GitHub Release download serving a real tiny shell script printing a version
+	script := []byte("#!/bin/sh\necho 2026.05.12\n")
+	sum := sha256.Sum256(script)
+	sumHex := hex.EncodeToString(sum[:])
+	asset := tools.AssetName(runtime.GOOS, runtime.GOARCH)
+
+	tm := tools.NewManager(srv.cfg.DataDir, "")
+	tm.SetReleaseBaseURL("https://mock.releases/yt-dlp")
+	tm.SetHTTPClient(&http.Client{
+		Transport: apiRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/SHA2-256SUMS") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(sumHex + "  " + asset + "\n")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(script)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	})
+	xdlW := xdl.NewWorker(srv.cfg, srv.db, srv.store, srv.bus, srv.media)
+	xdlW.SetToolsManager(tm)
+	srv.SetToolsManager(tm)
+	srv.SetXDownloader(xdlW)
+	h := srv.Handler()
+
+	// Create an item to test retry_item_id and POST /api/v1/items/{id}/retry-media
+	postRec := doReq(h, http.MethodPost, "/api/v1/channels/audio/items",
+		bytes.NewBufferString(`{"body":"https://soundcloud.com/ilian-tape/itps104-seba"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("create item %d: %s", postRec.Code, postRec.Body.String())
+	}
+	var item model.Item
+	_ = json.Unmarshal(postRec.Body.Bytes(), &item)
+
+	sub := srv.bus.Subscribe(nil, 16)
+	defer srv.bus.Unsubscribe(sub)
+
+	// Install yt-dlp via API with retry_item_id
+	instRec := doReq(h, http.MethodPost, "/api/v1/tools/ytdlp/install",
+		bytes.NewBufferString(`{"retry_item_id":"`+item.ID+`"}`),
+		map[string]string{"Content-Type": "application/json"})
+	if instRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tools/ytdlp/install %d: %s", instRec.Code, instRec.Body.String())
+	}
+	var instResp struct {
+		OK        bool   `json:"ok"`
+		Installed bool   `json:"installed"`
+		Managed   bool   `json:"managed"`
+		Version   string `json:"version"`
+		Path      string `json:"path"`
+	}
+	if err := json.Unmarshal(instRec.Body.Bytes(), &instResp); err != nil {
+		t.Fatalf("decode install resp: %v", err)
+	}
+	if !instResp.OK || !instResp.Installed || !instResp.Managed || instResp.Version != "2026.05.12" || instResp.Path == "" {
+		t.Fatalf("unexpected install response: %+v", instResp)
+	}
+
+	// Confirm status.updated event emitted
+	select {
+	case ev := <-sub.C:
+		if ev.Type != "status.updated" {
+			t.Fatalf("expected status.updated event, got %+v", ev)
+		}
+	default:
+		t.Fatalf("expected status.updated WS event after install")
+	}
+
+	// Confirm /api/v1/status reflects ytdlp_managed, ytdlp_version, ytdlp_path, ytdlp_enabled
+	stRec := doReq(h, http.MethodGet, "/api/v1/status", nil, nil)
+	var st model.SystemStatus
+	_ = json.Unmarshal(stRec.Body.Bytes(), &st)
+	if !st.Hub.YtdlpEnabled || !st.Hub.YtdlpManaged || st.Hub.YtdlpVersion != "2026.05.12" || st.Hub.YtdlpPath != instResp.Path || st.Hub.YtdlpInstalling {
+		t.Fatalf("unexpected hub status after yt-dlp install: %+v", st.Hub)
+	}
+
+	// Confirm POST /api/v1/items/{id}/retry-media succeeds
+	retryRec := doReq(h, http.MethodPost, "/api/v1/items/"+item.ID+"/retry-media", nil, nil)
+	if retryRec.Code != http.StatusOK {
+		t.Fatalf("POST retry-media %d: %s", retryRec.Code, retryRec.Body.String())
 	}
 }
