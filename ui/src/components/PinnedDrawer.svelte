@@ -15,9 +15,11 @@
     channel,
     items,
     loading = false,
+    error = null,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     onClose,
+    onRetry,
     onJumpItem,
     onUnpin,
     onOpenLightbox,
@@ -29,9 +31,11 @@
     channel: Channel | null;
     items: Item[];
     loading?: boolean;
+    error?: string | null;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     onClose: () => void;
+    onRetry?: () => void;
     onJumpItem: (item: Item) => void;
     onUnpin: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
@@ -79,9 +83,11 @@
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
           Pinned
         </span>
-        <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
-          {sortedItems.length}
-        </span>
+        {#if !loading && !error}
+          <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
+            {sortedItems.length}
+          </span>
+        {/if}
       </div>
       <button
         type="button"
@@ -96,8 +102,31 @@
 
     <div class="flex-1 overflow-y-auto p-3 space-y-2.5">
       {#if loading && sortedItems.length === 0}
-        <div class="py-12 text-center text-xs text-[var(--ink-muted)]">Loading pinned items...</div>
-      {:else if sortedItems.length === 0}
+        <div class="py-12 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
+          <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span class="font-mono-meta text-[11.5px]">Loading pinned items…</span>
+        </div>
+      {:else if error && sortedItems.length === 0}
+        <div class="py-14 px-6 flex flex-col items-center justify-center text-center">
+          <div class="w-9 h-9 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-2.5">
+            <Icon name="alert-circle" size={16} />
+          </div>
+          <div class="text-[13px] font-medium text-[var(--ink-primary)]">Couldn't load pinned items</div>
+          <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1 max-w-[240px]">{error}</p>
+          {#if onRetry}
+            <button
+              type="button"
+              onclick={onRetry}
+              class="mt-3 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+            >
+              Retry
+            </button>
+          {/if}
+        </div>
+      {:else if !loading && !error && sortedItems.length === 0}
         <div class="py-14 px-6 flex flex-col items-center justify-center text-center">
           <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
             <Icon name="pin" size={18} />

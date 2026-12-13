@@ -155,7 +155,9 @@
   let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file'>('all');
 
   let items = $state<Item[]>([]);
-  let loadingFeed = $state(false);
+  let loadingFeed = $state(true);
+  let feedError = $state<string | null>(null);
+  let feedRequestSeq = 0;
   let sending = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   let stagedFiles = $state<File[]>([]);
@@ -209,10 +211,15 @@
   let pinnedDrawerOpen = $state(false);
   let pinnedItems = $state<Item[]>([]);
   let loadingPinned = $state(false);
+  let pinnedError = $state<string | null>(null);
+  let pinnedRequestSeq = 0;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
   let threadReplies = $state<Item[]>([]);
+  let loadingReplies = $state(false);
+  let repliesError = $state<string | null>(null);
+  let repliesRequestSeq = 0;
   let sendingReply = $state(false);
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
@@ -765,18 +772,34 @@
     }
   }
 
-  async function loadPinnedForActiveChannel() {
-    if (!activeChannel) {
+  async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
+    const targetSlug = activeChannel?.slug;
+    if (!targetSlug) {
+      pinnedRequestSeq += 1;
       pinnedItems = [];
+      pinnedError = null;
+      loadingPinned = false;
       return;
     }
-    loadingPinned = true;
+    const reqSeq = ++pinnedRequestSeq;
+    if (!opts?.silent) {
+      loadingPinned = true;
+      pinnedError = null;
+    }
     try {
-      pinnedItems = await fetchChannelItems(activeChannel.slug, { lens: 'pinned', limit: 100 });
-    } catch {
-      pinnedItems = items.filter((it) => it.pinned);
+      const fresh = await fetchChannelItems(targetSlug, { lens: 'pinned', limit: 100 });
+      if (reqSeq !== pinnedRequestSeq) return;
+      pinnedItems = fresh;
+      pinnedError = null;
+    } catch (err) {
+      if (reqSeq !== pinnedRequestSeq) return;
+      if (!opts?.silent || pinnedItems.length === 0) {
+        pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
+      }
     } finally {
-      loadingPinned = false;
+      if (reqSeq === pinnedRequestSeq) {
+        loadingPinned = false;
+      }
     }
   }
 
@@ -785,20 +808,36 @@
       await selectNav({ kind: 'lens', lens: 'pinned' });
       return;
     }
-    pinnedDrawerOpen = !pinnedDrawerOpen;
     if (pinnedDrawerOpen) {
-      activeReplyParent = null;
-      await loadPinnedForActiveChannel();
+      pinnedDrawerOpen = false;
+      return;
     }
+    activeReplyParent = null;
+    pinnedItems = [];
+    pinnedError = null;
+    loadingPinned = true;
+    pinnedDrawerOpen = true;
+    await loadPinnedForActiveChannel();
   }
 
-  async function loadFeed(nav: NavTarget) {
+  async function loadFeed(nav: NavTarget, opts?: { silent?: boolean }) {
+    const reqSeq = ++feedRequestSeq;
     const key = feedCacheKey(nav);
-    const cached = await loadCachedFeed(key);
-    if (cached && cached.length > 0) {
-      items = await mergeQueuedItems(nav, cached);
-    } else {
+    if (!opts?.silent) {
       loadingFeed = true;
+      feedError = null;
+    }
+
+    let cached: Item[] | null = null;
+    try {
+      cached = await loadCachedFeed(key);
+    } catch {}
+    if (reqSeq !== feedRequestSeq) return;
+
+    if (cached && cached.length > 0 && !opts?.silent) {
+      const mergedCached = await mergeQueuedItems(nav, cached);
+      if (reqSeq !== feedRequestSeq) return;
+      items = mergedCached;
     }
 
     try {
@@ -812,14 +851,29 @@
       } else if (nav.kind === 'view') {
         fresh = await searchItems(nav.view.query, 100);
       }
+      if (reqSeq !== feedRequestSeq) return;
       await saveCachedFeed(key, fresh);
-      items = await mergeQueuedItems(nav, fresh);
+      if (reqSeq !== feedRequestSeq) return;
+      const mergedFresh = await mergeQueuedItems(nav, fresh);
+      if (reqSeq !== feedRequestSeq) return;
+      items = mergedFresh;
       isOffline = false;
-    } catch {
+      feedError = null;
+    } catch (err) {
+      if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
-      if (!cached) items = await mergeQueuedItems(nav, []);
+      if (!cached || cached.length === 0) {
+        const mergedQueued = await mergeQueuedItems(nav, []);
+        if (reqSeq !== feedRequestSeq) return;
+        items = mergedQueued;
+        if (!opts?.silent || items.length === 0) {
+          feedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
+        }
+      }
     } finally {
-      loadingFeed = false;
+      if (reqSeq === feedRequestSeq) {
+        loadingFeed = false;
+      }
     }
   }
 
@@ -870,7 +924,7 @@
       offlineCount = remaining.length;
       if (sentAny) {
         showToast('Synced offline queue');
-        await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
+        await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
       }
     } finally {
       flushingQueue = false;
@@ -884,9 +938,16 @@
     showNewThread = false;
     focusedItemId = null;
     clearSelection();
+    loadingFeed = true;
+    feedError = null;
+    items = [];
 
     if (nav.kind !== 'channel') {
       pinnedDrawerOpen = false;
+    } else if (pinnedDrawerOpen) {
+      pinnedItems = [];
+      pinnedError = null;
+      loadingPinned = true;
     }
 
     if (nav.kind === 'lens' && nav.lens === 'media') {
@@ -1008,6 +1069,7 @@
         (it.thread_id ?? null) === (activeNav.threadId ?? null));
 
     if (matchesCurrent) {
+      feedError = null;
       const idx = items.findIndex((x) => x.id === it.id);
       if (idx >= 0) {
         items = items.map((x) => (x.id === it.id ? it : x));
@@ -1066,7 +1128,7 @@
     upsertLocalItem(updated);
     refreshBootstrap();
     if (pinnedDrawerOpen) {
-      loadPinnedForActiveChannel();
+      loadPinnedForActiveChannel({ silent: true });
     }
   }
 
@@ -1236,16 +1298,31 @@
   }
 
   async function openReplyThread(item: Item) {
+    const reqSeq = ++repliesRequestSeq;
     pinnedDrawerOpen = false;
     activeReplyParent = item;
+    repliesError = null;
+    threadReplies = [];
     if (item.reply_thread_id) {
       activeReplyThreadId = item.reply_thread_id;
+      loadingReplies = true;
       const slug = item.channel_slug || activeChannel?.slug || '_';
-      const list = await fetchChannelItems(slug, { threadId: item.reply_thread_id, limit: 100 });
-      threadReplies = [...list].reverse();
+      try {
+        const list = await fetchChannelItems(slug, { threadId: item.reply_thread_id, limit: 100 });
+        if (reqSeq !== repliesRequestSeq) return;
+        threadReplies = [...list].reverse();
+        repliesError = null;
+      } catch (err) {
+        if (reqSeq !== repliesRequestSeq) return;
+        repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
+      } finally {
+        if (reqSeq === repliesRequestSeq) {
+          loadingReplies = false;
+        }
+      }
     } else {
       activeReplyThreadId = null;
-      threadReplies = [];
+      loadingReplies = false;
     }
   }
 
@@ -1503,7 +1580,7 @@
       getSinceSeq: () => latestSeq,
       onEvent: handleWSEvent,
       onStatusChange: (connected) => {
-        const wasOfflineOrEmpty = isOffline || channels.length === 0;
+        const wasOfflineOrEmpty = isOffline || channels.length === 0 || Boolean(feedError);
         wsConnected = connected;
         if (connected) {
           isOffline = false;
@@ -1516,7 +1593,7 @@
           if (wasOfflineOrEmpty) {
             refreshBootstrap().then((ok) => {
               if (ok) {
-                loadFeed(activeNav);
+                loadFeed(activeNav, { silent: items.length > 0 });
                 fetchPrefs().then(applyPrefsObject).catch(() => {});
               }
             });
@@ -1529,11 +1606,17 @@
   async function handleHubReconnected() {
     clearDragCache();
     latestSeq = 0;
+    items = [];
+    loadingFeed = true;
+    feedError = null;
     const ok = await refreshBootstrap();
     if (ok) {
       await Promise.all([loadFeed(activeNav), refreshStatus(), refreshCustomThemesList()]);
       reconnectSocket();
       showToast('Connected to hub');
+    } else {
+      loadingFeed = false;
+      feedError = 'Unable to reach hub';
     }
   }
 
@@ -1812,7 +1895,7 @@
             await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
             showToast(`Moved to #${targetSlug}`);
             scheduleTabDumpRefresh();
-            await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
+            await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
           } catch {
             showToast('Move failed');
           }
@@ -1827,7 +1910,7 @@
             });
             showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
             scheduleTabDumpRefresh();
-            await Promise.all([refreshBootstrap(), loadFeed(activeNav)]);
+            await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
           } catch {
             showToast('Move failed');
           }
@@ -1846,14 +1929,14 @@
             refreshNonce={tabDumpRefreshNonce}
             onBack={() => {
               activeTabDumpId = null;
-              loadFeed(activeNav);
+              loadFeed(activeNav, { silent: items.length > 0 });
             }}
             onToggleSidebar={toggleSidebar}
             onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
             onOpenReader={(lk) => (readerLink = lk)}
             onMutated={() => {
               refreshBootstrap();
-              loadFeed(activeNav);
+              loadFeed(activeNav, { silent: true });
             }}
             onToast={(msg) => showToast(msg)}
           />
@@ -1894,9 +1977,11 @@
               <h1 class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
                 {headerTitle}
               </h1>
-              <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline ml-0.5 shrink-0">
-                {filteredItems.length}
-              </span>
+              {#if !loadingFeed && !feedError}
+                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline ml-0.5 shrink-0">
+                  {filteredItems.length}
+                </span>
+              {/if}
               {#if activeNav.kind === 'view'}
                 <span class="hidden lg:inline font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] truncate max-w-[200px]">
                   {activeNav.view.query}
@@ -2073,10 +2158,47 @@
         <div class="relative flex-1 min-h-0 flex flex-col">
           <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
             {#if loadingFeed && items.length === 0}
-              <div class="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
-                Loading...
+              <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
+                <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span class="font-mono-meta text-[11.5px]">
+                  {activeNav.kind === 'channel' ? `Loading #${activeNav.slug}…` : 'Loading history…'}
+                </span>
               </div>
-            {:else if filteredItems.length === 0}
+            {:else if feedError && items.length === 0}
+              <div class="h-full flex flex-col items-center justify-center text-center px-6">
+                <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
+                  <Icon name="alert-circle" size={18} />
+                </div>
+                <div class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                  Couldn't load history
+                </div>
+                <p class="font-mono-meta text-[11.5px] text-[var(--ink-muted)] mt-1 max-w-sm leading-relaxed">
+                  {feedError}
+                </p>
+                <div class="mt-3.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onclick={() => loadFeed(activeNav)}
+                    class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => {
+                      autoOpenedOnboarding = false;
+                      onboardingOpen = true;
+                    }}
+                    class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                  >
+                    Hub Setup
+                  </button>
+                </div>
+              </div>
+            {:else if !loadingFeed && !feedError && items.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
                   <Icon name="inbox" size={19} />
@@ -2087,6 +2209,19 @@
                 <p class="text-xs text-[var(--ink-muted)] mt-1 max-w-sm leading-relaxed">
                   Drop any file, paste a screenshot or link below, or share straight from your phone.
                 </p>
+              </div>
+            {:else if filteredItems.length === 0}
+              <div class="h-full flex flex-col items-center justify-center text-center px-6">
+                <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  No {typeFilter} items in {headerTitle}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => (typeFilter = 'all')}
+                  class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                >
+                  Show all
+                </button>
               </div>
             {:else if viewMode === 'grid'}
               <div class="max-w-6xl mx-auto pb-14">
@@ -2251,9 +2386,11 @@
         channel={activeChannel}
         items={pinnedItems}
         loading={loadingPinned}
+        error={pinnedError}
         {selectedIds}
         {selectedAttachments}
         onClose={() => (pinnedDrawerOpen = false)}
+        onRetry={() => loadPinnedForActiveChannel()}
         onJumpItem={jumpToItem}
         onUnpin={handleTogglePin}
         onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
@@ -2266,6 +2403,8 @@
         bind:this={threadDrawerRef}
         parentItem={activeReplyParent}
         replies={threadReplies}
+        loading={loadingReplies}
+        error={repliesError}
         sending={sendingReply}
         offline={isOffline}
         {selectedIds}
@@ -2273,7 +2412,12 @@
         themeKey={resolvedTheme}
         {activeDownloads}
         onRetryMedia={handleRetryItemMedia}
-        onClose={() => (activeReplyParent = null)}
+        onClose={() => {
+          activeReplyParent = null;
+          loadingReplies = false;
+          repliesError = null;
+        }}
+        onRetry={() => activeReplyParent && openReplyThread(activeReplyParent)}
         onSendReply={handleSendReply}
         onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
         onOpenReader={(lk) => (readerLink = lk)}

@@ -341,8 +341,26 @@ mark.qf-mark {
   animation: wzyrmSpin 0.85s linear infinite;
 }
 
+@keyframes delayedFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.wzyrm-loading-delayed {
+  opacity: 0;
+  animation: delayedFadeIn 160ms ease-out 120ms forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wzyrm-spin {
     animation-duration: 3s;
+  }
+  .wzyrm-loading-delayed {
+    animation-duration: 0ms;
+    animation-delay: 120ms;
   }
 }

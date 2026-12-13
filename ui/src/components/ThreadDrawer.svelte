@@ -7,6 +7,8 @@
   let {
     parentItem,
     replies,
+    loading = false,
+    error = null,
     sending,
     offline,
     selectedIds = new Set<string>(),
@@ -14,6 +16,7 @@
     themeKey = 'light',
     activeDownloads = {},
     onClose,
+    onRetry,
     onSendReply,
     onOpenLightbox,
     onOpenReader,
@@ -31,6 +34,8 @@
   }: {
     parentItem: Item | null;
     replies: Item[];
+    loading?: boolean;
+    error?: string | null;
     sending: boolean;
     offline: boolean;
     selectedIds?: Set<string>;
@@ -38,6 +43,7 @@
     themeKey?: string;
     activeDownloads?: Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>;
     onClose: () => void;
+    onRetry?: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
@@ -115,7 +121,29 @@
         />
       </div>
 
-      {#if replies.length === 0}
+      {#if loading && replies.length === 0}
+        <div class="py-10 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
+          <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span class="font-mono-meta text-[11.5px]">Loading replies…</span>
+        </div>
+      {:else if error && replies.length === 0}
+        <div class="py-10 px-4 flex flex-col items-center justify-center text-center">
+          <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Couldn't load replies</div>
+          <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1">{error}</p>
+          {#if onRetry}
+            <button
+              type="button"
+              onclick={onRetry}
+              class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+            >
+              Retry
+            </button>
+          {/if}
+        </div>
+      {:else if !loading && !error && replies.length === 0}
         <div class="py-10 text-center text-xs text-[var(--ink-muted)]">
           No replies yet. Drop a follow-up note or file below.
         </div>
