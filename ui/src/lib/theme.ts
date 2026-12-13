@@ -1,4 +1,4 @@
-import { resolveApiUrl } from './api';
+import { resolveApiUrl, sameOriginAuthHeaders } from './api';
 
 export type BuiltinThemeId = 'light' | 'paper' | 'mono' | 'dark' | 'charcoal';
 export type ThemeMode = BuiltinThemeId | 'system' | `custom:${string}`;
@@ -200,7 +200,10 @@ export async function loadAndApplyCustomTheme(
   const url = resolveApiUrl(cacheBust ? `${cssPath}?t=${Date.now()}` : cssPath);
 
   try {
-    const resp = await fetch(url, { cache: 'no-store' });
+    const resp = await fetch(url, {
+      cache: 'no-store',
+      headers: sameOriginAuthHeaders(url)
+    });
     if (resp.ok) {
       const css = await resp.text();
       return applyTheme(`custom:${slug}`, { customAppearance: appearance, customCss: css });

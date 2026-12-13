@@ -31,11 +31,44 @@ function isTauriOrigin(): boolean {
   );
 }
 
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
+function isLocalHostSpec(hostPort: string): boolean {
+  const host = hostPort.split('/')[0].toLowerCase();
+  if (host.startsWith('[::1]') || host.startsWith('::1')) return true;
+  const bare = host.split(':')[0];
+  if (
+    bare === 'localhost' ||
+    bare === '127.0.0.1' ||
+    bare === '0.0.0.0' ||
+    bare.endsWith('.local') ||
+    bare.endsWith('.lan') ||
+    bare.startsWith('192.168.') ||
+    bare.startsWith('10.')
+  ) {
+    return true;
+  }
+  const m = bare.match(/^172\.(\d+)\./);
+  if (m) {
+    const second = Number(m[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
 export function normalizeHubUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
+    const scheme = isLocalHostSpec(trimmed) ? 'http' : 'https';
+    return `${scheme}://${trimmed}`;
   }
   return trimmed;
 }
@@ -103,9 +136,28 @@ export function setAuthToken(token: string | null): void {
   } catch {}
 }
 
+export function isSameHubOrigin(targetUrl: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const baseOrigin = new URL(getEffectiveHubUrl(), window.location.origin).origin;
+    const targetOrigin = new URL(targetUrl, window.location.origin).origin;
+    return targetOrigin === baseOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export function sameOriginAuthHeaders(targetUrl: string): Record<string, string> {
+  const tok = getAuthToken();
+  if (tok && isSameHubOrigin(targetUrl)) {
+    return { Authorization: `Bearer ${tok}` };
+  }
+  return {};
+}
+
 export function resolveApiUrl(path: string): string {
   if (!path) return '';
-  if (/^(https?:|blob:|data:)/i.test(path)) return path;
+  if (/^(https?:|blob:|data:)/i.test(path) || path.startsWith('//')) return path;
   const base = getHubBaseUrl();
   if (!base) return path;
   return path.startsWith('/') ? `${base}${path}` : `${base}/${path}`;
@@ -115,11 +167,15 @@ export function resolveAssetUrl(path?: string): string {
   if (!path) return '';
   const resolved = resolveApiUrl(path);
   if (/^(blob:|data:)/i.test(resolved)) return resolved;
-  // Media tags (<img>/<video>/<audio>) cannot attach Bearer headers; pass ?token= for /api/ assets when configured.
   const tok = getAuthToken();
-  if (tok && resolved.includes('/api/')) {
-    const sep = resolved.includes('?') ? '&' : '?';
-    return `${resolved}${sep}token=${encodeURIComponent(tok)}`;
+  if (tok && isSameHubOrigin(resolved)) {
+    try {
+      const u = new URL(resolved, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:7433');
+      if (u.pathname.startsWith('/api/')) {
+        const sep = resolved.includes('?') ? '&' : '?';
+        return `${resolved}${sep}token=${encodeURIComponent(tok)}`;
+      }
+    } catch {}
   }
   return resolved;
 }
@@ -151,7 +207,7 @@ async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
       const err = await resp.json();
       if (err?.error) msg = err.error;
     } catch {}
-    throw new Error(msg);
+    throw new HttpError(resp.status, msg);
   }
   if (resp.status === 204) return undefined as T;
   return (await resp.json()) as T;
@@ -327,7 +383,7 @@ export async function uploadFileChunked(
       body: slice
     });
     if (!resp.ok) {
-      throw new Error(`Chunk upload failed (${resp.status})`);
+      throw new HttpError(resp.status, `Chunk upload failed (${resp.status})`);
     }
     offset = end;
     onProgress?.({ filename, loaded: offset, total: file.size });

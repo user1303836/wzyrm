@@ -268,7 +268,7 @@ export function inferImageFilename(rawUrl, mimeType = '', index = 0) {
   const mimeExt = MIME_TO_EXT[normMime] || '';
   let baseName = '';
 
-  if (rawUrl && !rawUrl.startsWith('data:')) {
+  if (rawUrl && !/^data:/i.test(rawUrl)) {
     try {
       const parsed = new URL(rawUrl);
       const lastSeg = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
@@ -317,20 +317,45 @@ export function makeSnapFilename(pageUrl, elementHint = '') {
 }
 
 export function dataUrlToBlob(dataUrl) {
-  const comma = dataUrl.indexOf(',');
+  const raw = String(dataUrl ?? '');
+  if (!/^data:/i.test(raw)) throw new Error('Invalid data URL');
+  const comma = raw.indexOf(',');
   if (comma === -1) throw new Error('Invalid data URL');
-  const header = dataUrl.slice(5, comma);
-  const payload = dataUrl.slice(comma + 1);
-  const isBase64 = header.endsWith(';base64');
-  const mime = (isBase64 ? header.slice(0, -7) : header).split(';')[0] || 'application/octet-stream';
+
+  const header = raw.slice(5, comma);
+  const payload = raw.slice(comma + 1);
+  const isBase64 = /(?:^|;)base64(?:;|$)/i.test(header);
+  const mimePart = header.split(';')[0].trim().toLowerCase();
+  const mime = mimePart && mimePart !== 'base64' ? mimePart : 'application/octet-stream';
 
   if (isBase64) {
-    const bin = atob(payload);
+    let b64 = payload;
+    if (b64.includes('%')) {
+      try {
+        b64 = decodeURIComponent(b64);
+      } catch {}
+    }
+    b64 = b64.replace(/\s+/g, '');
+    const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) {
       bytes[i] = bin.charCodeAt(i);
     }
     return new Blob([bytes], { type: mime });
   }
-  return new Blob([decodeURIComponent(payload)], { type: mime });
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(payload);
+  } catch {
+    // Inline SVGs frequently contain unencoded "%" (e.g. width="100%").
+    decoded = payload.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+  return new Blob([decoded], { type: mime });
 }

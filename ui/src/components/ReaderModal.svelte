@@ -87,7 +87,7 @@
         continue;
       }
 
-      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (hMatch) {
         blocks.push({ kind: 'heading', level: hMatch[1].length, text: hMatch[2].trim() });
         i++;
@@ -124,22 +124,25 @@
         continue;
       }
 
-      const pLines: string[] = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() !== '' &&
-        !lines[i].trim().startsWith('#') &&
-        !lines[i].trim().startsWith('```') &&
-        !lines[i].trim().startsWith('>') &&
-        !/^[-*+]\s+/.test(lines[i].trim()) &&
-        !/^\d+\.\s+/.test(lines[i].trim())
-      ) {
-        pLines.push(lines[i].trim());
+      const pLines: string[] = [trimmed];
+      i++;
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        if (
+          !t ||
+          /^#{1,6}\s+/.test(t) ||
+          t.startsWith('```') ||
+          t.startsWith('>') ||
+          /^(-{3,}|\*{3,}|_{3,})$/.test(t) ||
+          /^[-*+]\s+/.test(t) ||
+          /^\d+\.\s+/.test(t)
+        ) {
+          break;
+        }
+        pLines.push(t);
         i++;
       }
-      if (pLines.length > 0) {
-        blocks.push({ kind: 'paragraph', text: pLines.join(' ') });
-      }
+      blocks.push({ kind: 'paragraph', text: pLines.join(' ') });
     }
 
     return blocks;
@@ -220,8 +223,8 @@
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-6 sm:px-10 py-7">
-        <article class="max-w-[65ch] mx-auto space-y-4 text-[14.5px] leading-[1.7] text-[var(--ink-primary)]">
+      <div class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
+        <article class="max-w-[65ch] mx-auto min-w-0 space-y-4 text-[14.5px] leading-[1.7] text-[var(--ink-primary)] break-words [overflow-wrap:anywhere]">
           {#if link.title}
             <header class="pb-4 border-b border-[var(--border-hairline)] space-y-1.5">
               <h1 class="text-[21px] font-semibold tracking-[-0.02em] leading-[1.28] text-[var(--ink-primary)]">
@@ -258,7 +261,7 @@
                       href={tok.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="text-[var(--accent)] hover:underline underline-offset-2"
+                      class="text-[var(--accent)] hover:underline underline-offset-2 break-all"
                     >
                       {tok.text}
                     </a>

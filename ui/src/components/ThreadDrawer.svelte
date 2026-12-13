@@ -66,7 +66,7 @@
 {#if parentItem}
   <aside
     data-wzyrm-part="thread-drawer"
-    class="w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+    class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
   >
     <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
       <div class="flex items-center gap-2 min-w-0">

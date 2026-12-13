@@ -106,11 +106,32 @@ export async function listOfflineDrops(): Promise<QueuedDrop[]> {
   }
 }
 
+const dropObjectUrls = new Map<string, string[]>();
+
+function getOrCreateDropUrls(drop: QueuedDrop): string[] {
+  const existing = dropObjectUrls.get(drop.id);
+  if (existing && existing.length === drop.files.length) {
+    return existing;
+  }
+  if (existing) {
+    for (const u of existing) URL.revokeObjectURL(u);
+  }
+  const created = drop.files.map((f) => URL.createObjectURL(f.blob));
+  dropObjectUrls.set(drop.id, created);
+  return created;
+}
+
 export async function removeOfflineDrop(id: string): Promise<void> {
+  const urls = dropObjectUrls.get(id);
+  if (urls) {
+    for (const u of urls) URL.revokeObjectURL(u);
+    dropObjectUrls.delete(id);
+  }
   return idbDelete(STORE_OUTBOX, id);
 }
 
 export function queuedDropToOptimisticItem(drop: QueuedDrop): Item {
+  const urls = getOrCreateDropUrls(drop);
   return {
     id: `queued-${drop.id}`,
     seq: 0,
@@ -139,8 +160,8 @@ export function queuedDropToOptimisticItem(drop: QueuedDrop): Item {
       filename: f.name,
       mime_type: f.type || 'application/octet-stream',
       size_bytes: f.size,
-      content_url: URL.createObjectURL(f.blob),
-      thumb_url: f.type.startsWith('image/') ? URL.createObjectURL(f.blob) : undefined,
+      content_url: urls[idx],
+      thumb_url: f.type.startsWith('image/') ? urls[idx] : undefined,
       created_at: drop.createdAt
     })),
     _queued: true,

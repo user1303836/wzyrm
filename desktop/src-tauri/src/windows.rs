@@ -8,6 +8,7 @@ use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use url::Url;
 
 use crate::drag::{sanitize_filename, DragAttachment};
 use crate::hub::{load_hub_config, normalize_hub_url, update_hub_config};
@@ -98,6 +99,28 @@ pub fn cap_float_items(items: Vec<DragAttachment>) -> Result<Vec<DragAttachment>
     Ok(items.into_iter().take(MAX_FLOAT_ITEMS).collect())
 }
 
+pub fn validate_float_label(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("float-") && trimmed.len() > "float-".len() {
+        Ok(trimmed.to_string())
+    } else {
+        Err(format!("invalid float window label '{raw}'"))
+    }
+}
+
+pub fn build_channel_items_url(hub_url: &str, channel_slug: &str) -> Result<String, String> {
+    let base = normalize_hub_url(hub_url);
+    let mut url = Url::parse(&base).map_err(|e| format!("invalid hub URL '{hub_url}': {e}"))?;
+    {
+        let mut segs = url
+            .path_segments_mut()
+            .map_err(|_| format!("hub URL '{hub_url}' cannot be a base"))?;
+        segs.pop_if_empty();
+        segs.extend(["api", "v1", "channels", channel_slug, "items"]);
+    }
+    Ok(url.to_string())
+}
+
 fn ensure_quick_capture_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(QUICK_CAPTURE_LABEL) {
         return Ok(existing);
@@ -115,6 +138,7 @@ fn ensure_quick_capture_window(app: &AppHandle) -> Result<tauri::WebviewWindow, 
     .always_on_top(true)
     .center()
     .skip_taskbar(true)
+    .disable_drag_drop_handler()
     .visible(false)
     .build()
     .map_err(|e| format!("failed to build quick-capture window: {e}"))?;
@@ -159,15 +183,19 @@ pub fn hide_quick_capture_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn toggle_quick_capture_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(QUICK_CAPTURE_LABEL) {
-        let visible = win.is_visible().unwrap_or(false);
-        let focused = win.is_focused().unwrap_or(false);
-        if visible && focused {
-            let _ = hide_quick_capture_window(app);
-            return;
+    // Spawn off the shortcut/tray handler thread so WebviewWindowBuilder::build never deadlocks WebView2 on Windows.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(win) = handle.get_webview_window(QUICK_CAPTURE_LABEL) {
+            let visible = win.is_visible().unwrap_or(false);
+            let focused = win.is_focused().unwrap_or(false);
+            if visible && focused {
+                let _ = hide_quick_capture_window(&handle);
+                return;
+            }
         }
-    }
-    let _ = show_quick_capture_window(app);
+        let _ = show_quick_capture_window(&handle);
+    });
 }
 
 pub fn register_quick_capture_shortcut(app: &AppHandle, raw_shortcut: &str) -> Result<String, String> {
@@ -190,7 +218,7 @@ pub fn register_quick_capture_shortcut(app: &AppHandle, raw_shortcut: &str) -> R
 }
 
 #[tauri::command]
-pub fn show_quick_capture(app: AppHandle) -> Result<(), String> {
+pub async fn show_quick_capture(app: AppHandle) -> Result<(), String> {
     show_quick_capture_window(&app)
 }
 
@@ -225,7 +253,7 @@ pub fn set_quick_capture_shortcut(app: AppHandle, shortcut: String) -> Result<St
 }
 
 #[tauri::command]
-pub fn open_float_window(
+pub async fn open_float_window(
     app: AppHandle,
     state: State<'_, AppState>,
     hub_url: String,
@@ -290,28 +318,30 @@ pub fn get_float_payload(
     state: State<'_, AppState>,
     label: String,
 ) -> Result<FloatPayload, String> {
+    let valid_label = validate_float_label(&label)?;
     let map = state
         .windows
         .float_payloads
         .lock()
         .map_err(|_| "float payload store poisoned".to_string())?;
-    map.get(label.trim())
+    map.get(&valid_label)
         .cloned()
-        .ok_or_else(|| format!("float window payload not found for '{label}'"))
+        .ok_or_else(|| format!("float window payload not found for '{valid_label}'"))
 }
 
 #[tauri::command]
-pub fn close_float_window(
+pub async fn close_float_window(
     app: AppHandle,
     state: State<'_, AppState>,
     label: String,
 ) -> Result<(), String> {
+    let valid_label = validate_float_label(&label)?;
     if let Ok(mut map) = state.windows.float_payloads.lock() {
-        map.remove(label.trim());
+        map.remove(&valid_label);
     }
-    if let Some(win) = app.get_webview_window(label.trim()) {
+    if let Some(win) = app.get_webview_window(&valid_label) {
         win.close()
-            .map_err(|e| format!("failed to close float window '{label}': {e}"))?;
+            .map_err(|e| format!("failed to close float window '{valid_label}': {e}"))?;
     }
     Ok(())
 }
@@ -355,8 +385,7 @@ pub async fn post_files_multipart(
         return Err("no regular files found to stash".to_string());
     }
 
-    let base = normalize_hub_url(hub_url);
-    let url = format!("{base}/api/v1/channels/{channel_slug}/items");
+    let url = build_channel_items_url(hub_url, channel_slug)?;
     let mut req = client
         .post(&url)
         .header("X-Device-Name", source_device)
@@ -533,5 +562,26 @@ mod tests {
         assert_eq!(res.source, "desktop-drop");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_float_label_rejects_non_float_windows() {
+        assert_eq!(validate_float_label("float-1").unwrap(), "float-1");
+        assert!(validate_float_label("main").is_err());
+        assert!(validate_float_label("quick-capture").is_err());
+        assert!(validate_float_label("float-").is_err());
+        assert!(validate_float_label("").is_err());
+    }
+
+    #[test]
+    fn build_channel_items_url_percent_encodes_slug() {
+        assert_eq!(
+            build_channel_items_url("http://127.0.0.1:7433", "_").unwrap(),
+            "http://127.0.0.1:7433/api/v1/channels/_/items"
+        );
+        assert_eq!(
+            build_channel_items_url("http://127.0.0.1:7433/", "my mix?a#b/c").unwrap(),
+            "http://127.0.0.1:7433/api/v1/channels/my%20mix%3Fa%23b%2Fc/items"
+        );
     }
 }

@@ -112,8 +112,17 @@ for item in items or []:
     for a in item.get("attachments") or []:
         mime = (a.get("mime_type") or "").lower()
         if a.get("kind") == "image" and "svg" not in mime and not (a.get("extracted_text") or ""):
-            print(f"{a.get(\"id\", \"\")}\x1f{a.get(\"content_url\", \"\")}")
+            print("\x1f".join([str(a.get("id") or ""), str(a.get("content_url") or "")]))
 '
+  fi
+}
+
+url_encode_segment() {
+  local val="$1"
+  if command -v jq >/dev/null 2>&1; then
+    jq -rn --arg v "$val" '$v | @uri'
+  else
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$val"
   fi
 }
 
@@ -159,9 +168,12 @@ run_backfill() {
     fi
   fi
 
+  slug="${slug#\#}"
   local list_url
   if [ -n "$slug" ]; then
-    list_url="$WZYRM_URL/api/v1/channels/$slug/items?lens=media&limit=100"
+    local encoded_slug
+    encoded_slug="$(url_encode_segment "$slug")"
+    list_url="$WZYRM_URL/api/v1/channels/$encoded_slug/items?lens=media&include_threads=true&limit=100"
   else
     list_url="$WZYRM_URL/api/v1/items?lens=media&limit=100"
   fi

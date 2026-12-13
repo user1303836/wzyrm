@@ -33,6 +33,7 @@
     fetchPrefs,
     fetchStatus,
     getEffectiveHubUrl,
+    HttpError,
     installYtdlp,
     invokePluginAction,
     listCustomThemes,
@@ -61,6 +62,7 @@
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
   import {
     applyTheme,
+    clearCachedCustomThemeCss,
     isCustomThemeMode,
     isValidThemeMode,
     loadAndApplyCustomTheme,
@@ -135,6 +137,9 @@
   let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
   let autoDownloadMedia = $state<boolean>(true);
   let mediaPlatforms = $state<Record<string, boolean>>({});
+  let autoTagEnabled = $state<boolean>(true);
+  let autoTagMax = $state<number>(2);
+  let autoTagVocabularyOnly = $state<boolean>(false);
   let sidebarCollapsed = $state<boolean>(false);
 
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: '_', threadId: null });
@@ -321,6 +326,15 @@
     if (prefs.media_platforms && typeof prefs.media_platforms === 'object') {
       mediaPlatforms = { ...prefs.media_platforms };
     }
+    if (typeof prefs.auto_tag_enabled === 'boolean') {
+      autoTagEnabled = prefs.auto_tag_enabled;
+    }
+    if (typeof prefs.auto_tag_max === 'number' && prefs.auto_tag_max >= 1 && prefs.auto_tag_max <= 4) {
+      autoTagMax = prefs.auto_tag_max;
+    }
+    if (typeof prefs.auto_tag_vocabulary_only === 'boolean') {
+      autoTagVocabularyOnly = prefs.auto_tag_vocabulary_only;
+    }
     if (typeof prefs.sidebar_collapsed === 'boolean') {
       sidebarCollapsed = prefs.sidebar_collapsed;
     }
@@ -342,15 +356,37 @@
     persistPrefs({ theme: mode });
   }
 
+  function dedupeById<T extends { id: string }>(list: T[]): T[] {
+    const seen = new Set<string>();
+    const out: T[] = [];
+    for (const item of list) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  async function reconcileCustomThemes(nextList: CustomThemeMeta[], cacheBust = true) {
+    customThemes = dedupeById(nextList);
+    if (isCustomThemeMode(themeMode)) {
+      const slug = themeMode.slice(7);
+      if (customThemes.some((t) => t.id === slug)) {
+        await syncCustomThemeIfActive(themeMode, cacheBust);
+      } else {
+        clearCachedCustomThemeCss(slug);
+        themeMode = 'light';
+        resolvedTheme = applyTheme('light');
+        persistPrefs({ theme: 'light' });
+      }
+    }
+  }
+
   async function refreshCustomThemesList() {
     try {
-      customThemes = await listCustomThemes();
-      if (isCustomThemeMode(themeMode)) {
-        const slug = themeMode.slice(7);
-        if (customThemes.some((t) => t.id === slug)) {
-          await syncCustomThemeIfActive(themeMode, true);
-        }
-      }
+      const list = await listCustomThemes();
+      await reconcileCustomThemes(list, true);
     } catch {}
   }
 
@@ -364,6 +400,19 @@
     const next = { ...mediaPlatforms, [platform]: enabled };
     mediaPlatforms = next;
     persistPrefs({ media_platforms: next });
+  }
+
+  function handleChangeAutoTagPrefs(patch: {
+    auto_tag_enabled?: boolean;
+    auto_tag_max?: number;
+    auto_tag_vocabulary_only?: boolean;
+  }) {
+    if (typeof patch.auto_tag_enabled === 'boolean') autoTagEnabled = patch.auto_tag_enabled;
+    if (typeof patch.auto_tag_max === 'number') autoTagMax = patch.auto_tag_max;
+    if (typeof patch.auto_tag_vocabulary_only === 'boolean') {
+      autoTagVocabularyOnly = patch.auto_tag_vocabulary_only;
+    }
+    persistPrefs(patch);
   }
 
   async function handleInstallYtdlp(retryItemId?: string) {
@@ -489,29 +538,61 @@
     }
   }
 
+  async function copyTextWithFallback(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   async function handleShareItemIds(itemIds: string[], title?: string) {
     const unique = [...new Set(itemIds.filter(Boolean))];
     if (unique.length === 0) return;
+    let created;
     try {
-      const created = await createShare({ item_ids: unique, ttl_sec: 86400, title });
-      const base =
-        statusInfo?.tailscale?.serve_url ||
-        (statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.dns_name
-          ? `https://${statusInfo.tailscale.dns_name.replace(/\.$/, '')}`
-          : getEffectiveHubUrl());
-      const path = created.url || `/s/${created.token}`;
-      const fullUrl = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
-      await navigator.clipboard.writeText(fullUrl);
-      showToast('24h read-only link copied');
+      created = await createShare({ item_ids: unique, ttl_sec: 86400, title });
     } catch {
       showToast('Failed to create share link');
+      return;
+    }
+    const base =
+      statusInfo?.tailscale?.serve_url ||
+      (statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.dns_name
+        ? `https://${statusInfo.tailscale.dns_name.replace(/\.$/, '')}`
+        : getEffectiveHubUrl());
+    const path = created.url || `/s/${created.token}`;
+    const fullUrl = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
+    const copied = await copyTextWithFallback(fullUrl);
+    if (copied) {
+      showToast('24h read-only link copied');
+    } else {
+      showToast(`24h share created: ${path}`, {
+        actionLabel: 'Open',
+        onAction: () => window.open(fullUrl, '_blank', 'noopener'),
+        durationMs: 6000
+      });
     }
   }
 
   async function handlePinView(name: string, query: string) {
     try {
       const created = await createSavedView({ name, query });
-      savedViews = [...savedViews, created];
+      savedViews = savedViews.some((v) => v.id === created.id)
+        ? savedViews.map((v) => (v.id === created.id ? created : v))
+        : [...savedViews, created];
       showToast(`Saved view "${created.name}"`);
     } catch {
       showToast('Failed to save view');
@@ -565,6 +646,15 @@
       if (effPlatforms && typeof effPlatforms === 'object') {
         mediaPlatforms = { ...effPlatforms };
       }
+      if (typeof statusInfo.hub?.auto_tag_enabled === 'boolean') {
+        autoTagEnabled = statusInfo.hub.auto_tag_enabled;
+      }
+      if (typeof statusInfo.hub?.auto_tag_max === 'number' && statusInfo.hub.auto_tag_max >= 1) {
+        autoTagMax = statusInfo.hub.auto_tag_max;
+      }
+      if (typeof statusInfo.hub?.auto_tag_vocabulary_only === 'boolean') {
+        autoTagVocabularyOnly = statusInfo.hub.auto_tag_vocabulary_only;
+      }
     } catch {}
   }
 
@@ -574,9 +664,11 @@
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
-      savedViews = boot.saved_views ?? boot.views ?? savedViews;
-      routingRules = boot.routing_rules ?? boot.rules ?? routingRules;
-      if (boot.custom_themes) customThemes = boot.custom_themes;
+      savedViews = dedupeById(boot.saved_views ?? boot.views ?? savedViews);
+      routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      if (boot.custom_themes) {
+        await reconcileCustomThemes(boot.custom_themes, false);
+      }
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
       if (boot.status) statusInfo = boot.status;
@@ -591,6 +683,15 @@
       const effPlatforms = boot.status?.media?.platforms ?? boot.status?.hub?.media_platforms;
       if (effPlatforms && typeof effPlatforms === 'object') {
         mediaPlatforms = { ...effPlatforms };
+      }
+      if (typeof boot.status?.hub?.auto_tag_enabled === 'boolean') {
+        autoTagEnabled = boot.status.hub.auto_tag_enabled;
+      }
+      if (typeof boot.status?.hub?.auto_tag_max === 'number' && boot.status.hub.auto_tag_max >= 1) {
+        autoTagMax = boot.status.hub.auto_tag_max;
+      }
+      if (typeof boot.status?.hub?.auto_tag_vocabulary_only === 'boolean') {
+        autoTagVocabularyOnly = boot.status.hub.auto_tag_vocabulary_only;
       }
 
       if (boot.prefs) applyPrefsObject(boot.prefs);
@@ -696,7 +797,12 @@
           });
           await removeOfflineDrop(drop.id);
           sentAny = true;
-        } catch {
+        } catch (err) {
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+            await removeOfflineDrop(drop.id);
+            showToast(`Queued drop rejected: ${err.message}`);
+            continue;
+          }
           break;
         }
       }
@@ -793,7 +899,11 @@
       });
       upsertLocalItem(created);
       refreshBootstrap();
-    } catch {
+    } catch (err) {
+      if (err instanceof HttpError) {
+        showToast(err.message || `Request failed (HTTP ${err.status})`);
+        return;
+      }
       const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
       if (totalBytes > MAX_OFFLINE_QUEUE_BYTES) {
         showToast('Offline: files over 25 MB require an active hub connection');
@@ -811,7 +921,14 @@
         };
         await enqueueOfflineDrop(drop);
         offlineCount += 1;
-        items = [queuedDropToOptimisticItem(drop), ...items];
+        const belongsHere =
+          (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
+          (activeNav.kind === 'channel' &&
+            activeNav.slug === slug &&
+            (activeNav.threadId ?? null) === threadId);
+        if (belongsHere) {
+          items = [queuedDropToOptimisticItem(drop), ...items];
+        }
         isOffline = true;
         showToast('Saved to offline queue — will sync automatically');
       }
@@ -856,6 +973,24 @@
       } else {
         pinnedItems = pinnedItems.filter((x) => x.id !== it.id);
       }
+    }
+  }
+
+  function handleItemRemoved(itemId: string) {
+    items = items.filter((x) => x.id !== itemId);
+    threadReplies = threadReplies.filter((x) => x.id !== itemId);
+    pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
+    selectedAttachments = selectedAttachments.filter((a) => a.item_id !== itemId);
+    if (activeReplyParent?.id === itemId) {
+      activeReplyParent = null;
+      activeReplyThreadId = null;
+      threadReplies = [];
+    }
+    if (lightboxEntry?.item.id === itemId) {
+      lightboxEntry = null;
+    }
+    if (focusedItemId === itemId) {
+      focusedItemId = null;
     }
   }
 
@@ -906,10 +1041,10 @@
 
     if (ev.type === 'views.updated') {
       if (Array.isArray(ev.payload)) {
-        savedViews = ev.payload as SavedView[];
+        savedViews = dedupeById(ev.payload as SavedView[]);
       } else {
         listSavedViews()
-          .then((v) => (savedViews = v))
+          .then((v) => (savedViews = dedupeById(v)))
           .catch(() => refreshBootstrap());
       }
       return;
@@ -917,7 +1052,7 @@
 
     if (ev.type === 'rules.updated') {
       if (Array.isArray(ev.payload)) {
-        routingRules = ev.payload as RoutingRule[];
+        routingRules = dedupeById(ev.payload as RoutingRule[]);
       } else {
         refreshBootstrap();
       }
@@ -926,10 +1061,7 @@
 
     if (ev.type === 'themes.updated') {
       if (Array.isArray(ev.payload)) {
-        customThemes = ev.payload as CustomThemeMeta[];
-        if (isCustomThemeMode(themeMode)) {
-          await syncCustomThemeIfActive(themeMode, true);
-        }
+        await reconcileCustomThemes(ev.payload as CustomThemeMeta[], true);
       } else {
         await refreshCustomThemesList();
       }
@@ -958,9 +1090,7 @@
     }
 
     if (ev.type === 'item.deleted' && ev.item_id) {
-      items = items.filter((x) => x.id !== ev.item_id);
-      threadReplies = threadReplies.filter((x) => x.id !== ev.item_id);
-      pinnedItems = pinnedItems.filter((x) => x.id !== ev.item_id);
+      handleItemRemoved(ev.item_id);
       await refreshBootstrap();
       return;
     }
@@ -1078,6 +1208,13 @@
     });
   }
 
+  function isInteractiveControl(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(
+      target.closest('button, a, summary, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], input, textarea, select')
+    );
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
     if (windowMode === 'quick-capture' || windowMode === 'float') return;
 
@@ -1091,6 +1228,8 @@
       !e.ctrlKey &&
       !e.altKey &&
       !isEditableTarget(e.target) &&
+      !isInteractiveControl(e.target) &&
+      !isInteractiveControl(document.activeElement) &&
       !quickFindOpen &&
       !settingsOpen &&
       !onboardingOpen
@@ -1510,7 +1649,7 @@
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
-      <main class="flex-1 min-w-0 flex flex-col h-full relative bg-[var(--bg-canvas)]">
+      <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         <header
           data-wzyrm-part="header"
           data-tauri-drag-region={tauriMac ? '' : undefined}
@@ -1518,11 +1657,11 @@
             tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
           }`}
         >
-          <div class="flex items-center gap-1.5 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
             <button
               type="button"
               onclick={() => (mobileSidebarOpen = true)}
-              class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
               aria-label="Open channels"
             >
               <Icon name="menu" size={16} />
@@ -1531,14 +1670,14 @@
             <button
               type="button"
               onclick={toggleSidebar}
-              class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
               title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}
               aria-label="Toggle sidebar"
             >
               <Icon name="sidebar" size={15} />
             </button>
 
-            <div class="flex items-center gap-1.5 min-w-[72px] ml-0.5">
+            <div class="flex items-center gap-1.5 min-w-0 ml-0.5">
               {#if activeNav.kind === 'channel'}
                 <Icon name="hash" size={14} class="text-[var(--ink-muted)]" />
               {:else if activeNav.kind === 'view'}
@@ -1627,7 +1766,7 @@
                 aria-label="Pinned items"
               >
                 <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={13} />
-                <span class="hidden sm:inline">Pinned</span>
+                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Pinned</span>
                 {#if activeChannelPinnedCount > 0}
                   <span class="font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
                     {activeChannelPinnedCount}
@@ -1648,7 +1787,7 @@
                 title="Chronological Stream"
               >
                 <Icon name="list" size={12} />
-                <span class="hidden sm:inline">Stream</span>
+                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Stream</span>
               </button>
               <button
                 type="button"
@@ -1661,7 +1800,7 @@
                 title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
               >
                 <Icon name="grid" size={12} />
-                <span class="hidden sm:inline">Grid</span>
+                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Grid</span>
               </button>
             </div>
           </div>
@@ -1786,8 +1925,7 @@
                     }}
                     onDelete={async (target) => {
                       await deleteItem(target.id);
-                      items = items.filter((x) => x.id !== target.id);
-                      pinnedItems = pinnedItems.filter((x) => x.id !== target.id);
+                      handleItemRemoved(target.id);
                       refreshBootstrap();
                     }}
                     onToggleSelectAttachment={toggleSelectAttachment}
@@ -1908,8 +2046,8 @@
         }}
         onDelete={async (target) => {
           await deleteItem(target.id);
-          threadReplies = threadReplies.filter((x) => x.id !== target.id);
-          items = items.filter((x) => x.id !== target.id);
+          handleItemRemoved(target.id);
+          refreshBootstrap();
         }}
         onToggleSelectAttachment={toggleSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
@@ -1972,6 +2110,9 @@
     {customThemes}
     {autoDownloadMedia}
     {mediaPlatforms}
+    {autoTagEnabled}
+    {autoTagMax}
+    {autoTagVocabularyOnly}
     {hotkeys}
     {channels}
     {routingRules}
@@ -1986,6 +2127,7 @@
     onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
     onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
     onToggleMediaPlatform={handleToggleMediaPlatform}
+    onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
     onInstallYtdlp={() => handleInstallYtdlp()}
     onUpdateHotkeys={handleUpdateHotkeys}
     onRulesChanged={(r) => (routingRules = r)}

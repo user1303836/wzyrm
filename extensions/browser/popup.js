@@ -28,7 +28,9 @@ const state = {
   minDim: 200,
   formatFilter: 'all',
   selectedUrls: new Set(),
-  failedHostOrigins: []
+  failedHostOrigins: [],
+  savingPage: false,
+  uploadingHarvest: false
 };
 
 const els = {
@@ -197,8 +199,32 @@ function setMode(nextMode) {
   }
 }
 
+function markHubReachable() {
+  const wasOffline = !state.connected;
+  state.connected = true;
+  updateConnectionHeader('ok');
+  if (wasOffline && state.channels.length === 0) {
+    void fetchChannels(state.config)
+      .then((channels) => {
+        state.channels = channels;
+        populateChannels(channels);
+      })
+      .catch(() => {});
+  }
+}
+
+function syncHubError(err) {
+  if (err?.status === 401 || err?.status === 403) {
+    state.connected = false;
+    updateConnectionHeader('warn', err.message);
+  } else if (err?.status === 0) {
+    state.connected = false;
+    updateConnectionHeader('err', err.message || `Cannot reach ${hostLabel(state.config.hubUrl)}`);
+  }
+}
+
 async function handleSavePage() {
-  if (!state.activeTab?.url) return;
+  if (state.savingPage || !state.activeTab?.url) return;
   const ch = activeChannel();
   const body = buildPageBody({
     title: els.pageTitle.value,
@@ -207,16 +233,20 @@ async function handleSavePage() {
   });
   if (!body) return;
 
+  state.savingPage = true;
   els.btnSavePage.disabled = true;
   setStatus(`Saving to #${ch}...`);
   try {
     await createTextItem(state.config, ch, { body });
+    markHubReachable();
     els.pageNote.value = '';
     setStatus(`Saved page to #${ch}`, 'ok');
   } catch (err) {
+    syncHubError(err);
     setStatus(err?.message || 'Save failed', 'err');
   } finally {
-    els.btnSavePage.disabled = false;
+    state.savingPage = false;
+    els.btnSavePage.disabled = !state.activeTab?.url;
   }
 }
 
@@ -236,7 +266,7 @@ function filteredHarvestImages() {
 function updateHarvestUploadButton() {
   const count = state.selectedUrls.size;
   const ch = activeChannel();
-  els.btnUploadHarvest.disabled = count === 0;
+  els.btnUploadHarvest.disabled = state.uploadingHarvest || count === 0;
   if (count === 0) {
     els.btnUploadHarvest.textContent = 'Select images to save';
   } else {
@@ -273,7 +303,7 @@ function formatMetaPill(item) {
   return parts.join(' · ') || 'IMG';
 }
 
-function renderHarvestGrid() {
+function syncHarvestChrome() {
   const visible = filteredHarvestImages();
   const visibleUrls = new Set(visible.map((i) => i.url));
   for (const url of Array.from(state.selectedUrls)) {
@@ -291,21 +321,37 @@ function renderHarvestGrid() {
     : 'Select all';
   els.btnSelectAll.disabled = visible.length === 0;
 
-  els.harvestGrid.innerHTML = '';
   if (visible.length === 0) {
     els.harvestEmpty.hidden = false;
-    els.harvestEmpty.textContent = state.harvested.length === 0
+    els.harvestEmpty.textContent = totalCount === 0
       ? 'No images discovered on this page.'
       : 'No images match the current filter.';
-    updateHarvestUploadButton();
-    return;
+  } else {
+    els.harvestEmpty.hidden = true;
   }
-  els.harvestEmpty.hidden = true;
+
+  updateHarvestUploadButton();
+  return visible;
+}
+
+function syncTileSelection() {
+  for (const tile of els.harvestGrid.children) {
+    const isSelected = state.selectedUrls.has(tile.dataset.url);
+    tile.classList.toggle('selected', isSelected);
+    tile.setAttribute('aria-pressed', String(isSelected));
+  }
+}
+
+function renderHarvestGrid() {
+  const visible = syncHarvestChrome();
+  els.harvestGrid.innerHTML = '';
+  if (visible.length === 0) return;
 
   const frag = document.createDocumentFragment();
   for (const item of visible) {
     const tile = document.createElement('button');
     tile.type = 'button';
+    tile.dataset.url = item.url;
     tile.className = `img-tile${state.selectedUrls.has(item.url) ? ' selected' : ''}${item.format === 'svg' ? ' is-svg' : ''}`;
     tile.title = item.alt || item.url;
     tile.setAttribute('aria-pressed', String(state.selectedUrls.has(item.url)));
@@ -327,7 +373,8 @@ function renderHarvestGrid() {
         pill.textContent = formatMetaPill(item);
         if (state.minDim > 0 && Math.max(item.width, item.height) < state.minDim) {
           state.selectedUrls.delete(item.url);
-          renderHarvestGrid();
+          tile.remove();
+          syncHarvestChrome();
         }
       }
     });
@@ -336,12 +383,7 @@ function renderHarvestGrid() {
       item.broken = true;
       state.selectedUrls.delete(item.url);
       tile.remove();
-      const remaining = filteredHarvestImages();
-      els.harvestSummary.textContent = `${state.selectedUrls.size} selected / ${remaining.length} shown`;
-      if (remaining.length === 0) {
-        els.harvestEmpty.hidden = false;
-      }
-      updateHarvestUploadButton();
+      syncHarvestChrome();
     });
 
     const check = document.createElement('span');
@@ -362,18 +404,12 @@ function renderHarvestGrid() {
         tile.classList.add('selected');
         tile.setAttribute('aria-pressed', 'true');
       }
-      const curVisible = filteredHarvestImages();
-      els.harvestSummary.textContent = `${state.selectedUrls.size} selected / ${curVisible.length} shown`;
-      els.btnSelectAll.textContent = curVisible.length > 0 && state.selectedUrls.size === curVisible.length
-        ? 'Clear selection'
-        : 'Select all';
-      updateHarvestUploadButton();
+      syncHarvestChrome();
     });
 
     frag.appendChild(tile);
   }
   els.harvestGrid.appendChild(frag);
-  updateHarvestUploadButton();
 }
 
 async function scanPageImages() {
@@ -448,8 +484,13 @@ async function fetchImageInTab(tabId, imageUrl) {
 }
 
 async function fetchHarvestBlob(url) {
-  if (url.startsWith('data:')) {
-    return dataUrlToBlob(url);
+  if (/^data:/i.test(url)) {
+    try {
+      const blob = dataUrlToBlob(url);
+      return blob.size > 0 ? blob : null;
+    } catch {
+      return null;
+    }
   }
   try {
     const res = await fetch(url);
@@ -469,64 +510,66 @@ async function fetchHarvestBlob(url) {
 }
 
 async function handleUploadHarvest() {
+  if (state.uploadingHarvest) return;
   const selected = filteredHarvestImages().filter((item) => state.selectedUrls.has(item.url));
   if (selected.length === 0) return;
 
   const ch = activeChannel();
+  state.uploadingHarvest = true;
   els.btnUploadHarvest.disabled = true;
   els.harvestPermBanner.hidden = true;
   state.failedHostOrigins = [];
 
-  const files = [];
-  const failedUrls = [];
-
-  for (let i = 0; i < selected.length; i++) {
-    setStatus(`Fetching ${i + 1} / ${selected.length}...`);
-    const item = selected[i];
-    const blob = await fetchHarvestBlob(item.url);
-    if (blob) {
-      const filename = inferImageFilename(item.url, blob.type, i);
-      files.push({ blob, filename });
-    } else {
-      failedUrls.push(item.url);
-    }
-  }
-
-  if (failedUrls.length > 0) {
-    const origins = Array.from(new Set(failedUrls.map(originPatternForUrl).filter(Boolean)));
-    let needsPermission = false;
-    if (origins.length > 0 && ext?.permissions?.contains && ext?.permissions?.request) {
-      try {
-        needsPermission = !(await ext.permissions.contains({ origins }));
-      } catch {}
-    }
-
-    if (needsPermission) {
-      state.failedHostOrigins = origins;
-      els.harvestPermText.textContent = `${failedUrls.length} image(s) need host access to download together.`;
-      els.harvestPermBanner.hidden = false;
-      setStatus('Grant host access to save all selected images', 'err');
-      updateHarvestUploadButton();
-      return;
-    }
-
-    if (files.length === 0) {
-      setStatus('Could not download selected images', 'err');
-      updateHarvestUploadButton();
-      return;
-    }
-  }
-
-  const pageUrl = state.activeTab?.url || '';
-  const note = els.harvestNote.value.trim();
-  const body = note && pageUrl ? `${note}\n${pageUrl}` : (note || pageUrl);
-
-  setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}...`);
   try {
+    const files = [];
+    const failedUrls = [];
+
+    for (let i = 0; i < selected.length; i++) {
+      setStatus(`Fetching ${i + 1} / ${selected.length}...`);
+      const item = selected[i];
+      const blob = await fetchHarvestBlob(item.url);
+      if (blob) {
+        const filename = inferImageFilename(item.url, blob.type, i);
+        files.push({ blob, filename });
+      } else {
+        failedUrls.push(item.url);
+      }
+    }
+
+    if (failedUrls.length > 0) {
+      const origins = Array.from(new Set(failedUrls.map(originPatternForUrl).filter(Boolean)));
+      let needsPermission = false;
+      if (origins.length > 0 && ext?.permissions?.contains && ext?.permissions?.request) {
+        try {
+          needsPermission = !(await ext.permissions.contains({ origins }));
+        } catch {}
+      }
+
+      if (needsPermission) {
+        state.failedHostOrigins = origins;
+        els.harvestPermText.textContent = `${failedUrls.length} image(s) need host access to download together.`;
+        els.harvestPermBanner.hidden = false;
+        setStatus('Grant host access to save all selected images', 'err');
+        return;
+      }
+
+      if (files.length === 0) {
+        setStatus('Could not download selected images', 'err');
+        return;
+      }
+    }
+
+    const pageUrl = state.activeTab?.url || '';
+    const note = els.harvestNote.value.trim();
+    const body = note && pageUrl ? `${note}\n${pageUrl}` : (note || pageUrl);
+
+    setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}...`);
     await createMultipartItem(state.config, ch, { body, files });
+    markHubReachable();
     els.harvestNote.value = '';
     state.selectedUrls.clear();
-    renderHarvestGrid();
+    syncTileSelection();
+    syncHarvestChrome();
 
     if (failedUrls.length > 0) {
       setStatus(`Saved ${files.length} to #${ch} (${failedUrls.length} blocked)`, 'ok');
@@ -534,7 +577,10 @@ async function handleUploadHarvest() {
       setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}`, 'ok');
     }
   } catch (err) {
+    syncHubError(err);
     setStatus(err?.message || 'Upload failed', 'err');
+  } finally {
+    state.uploadingHarvest = false;
     updateHarvestUploadButton();
   }
 }
@@ -580,7 +626,7 @@ async function handleStartSnap() {
   } catch (err) {
     setStatus(err?.message || 'Unable to start snap', 'err');
   } finally {
-    els.btnStartSnap.disabled = false;
+    els.btnStartSnap.disabled = !state.activeTab?.id || isRestrictedTabUrl(state.activeTab.url);
   }
 }
 
@@ -673,7 +719,8 @@ function bindEvents() {
     } else {
       for (const item of visible) state.selectedUrls.add(item.url);
     }
-    renderHarvestGrid();
+    syncTileSelection();
+    syncHarvestChrome();
   });
 
   els.btnUploadHarvest.addEventListener('click', () => void handleUploadHarvest());

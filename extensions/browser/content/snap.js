@@ -145,12 +145,20 @@
     return label;
   }
 
+  function viewportBounds() {
+    return {
+      width: document.documentElement.clientWidth || window.innerWidth,
+      height: document.documentElement.clientHeight || window.innerHeight
+    };
+  }
+
   function clampedViewportRect(el) {
+    const vp = viewportBounds();
     const r = el.getBoundingClientRect();
     const x = Math.max(0, r.left);
     const y = Math.max(0, r.top);
-    const right = Math.min(window.innerWidth, r.right);
-    const bottom = Math.min(window.innerHeight, r.bottom);
+    const right = Math.min(vp.width, r.right);
+    const bottom = Math.min(vp.height, r.bottom);
     return {
       x,
       y,
@@ -180,8 +188,13 @@
 
     dimEl.textContent = `${elementLabel(el)} · ${Math.round(r.width)}x${Math.round(r.height)}`;
     dimEl.style.display = 'block';
-    const dimTop = r.y >= 28 ? r.y - 24 : Math.min(window.innerHeight - 26, r.y + r.height + 6);
-    const dimLeft = Math.max(6, Math.min(window.innerWidth - 180, r.x));
+    const vp = viewportBounds();
+    const dimWidth = dimEl.offsetWidth || 180;
+    const dimHeight = dimEl.offsetHeight || 22;
+    const dimTop = r.y >= dimHeight + 8
+      ? r.y - dimHeight - 6
+      : Math.max(6, Math.min(vp.height - dimHeight - 6, r.y + r.height + 6));
+    const dimLeft = Math.max(6, Math.min(vp.width - dimWidth - 6, r.x));
     dimEl.style.top = `${dimTop}px`;
     dimEl.style.left = `${dimLeft}px`;
   }
@@ -274,15 +287,16 @@
     const elementHint = elementLabel(el);
     detachListeners();
 
+    // Hide highlight and HUD before validation/capture so chrome never lingers or leaks into PNG.
+    boxEl.style.display = 'none';
+    dimEl.style.display = 'none';
+    hudEl.style.display = 'none';
+
     if (rect.width < 4 || rect.height < 4) {
       showToast('Selected region is too small', true);
       return;
     }
 
-    // Hide highlight and HUD before screenshot capture so chrome never leaks into PNG.
-    boxEl.style.display = 'none';
-    dimEl.style.display = 'none';
-    hudEl.style.display = 'none';
     await waitTwoFrames();
 
     try {

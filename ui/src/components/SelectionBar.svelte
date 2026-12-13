@@ -50,7 +50,7 @@
 
 {#if selected.length > 0}
   <div
-    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1 text-xs select-none animate-item-in"
+    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     role="region"
     aria-label="Selected files actions"
@@ -67,7 +67,7 @@
         <span class="tabular-nums">
           {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
         </span>
-        <span class="opacity-65 font-normal">
+        <span class="hidden sm:inline opacity-65 font-normal">
           · {preparing ? 'Preparing...' : 'Drag anywhere to export'}
         </span>
       </div>
@@ -82,7 +82,7 @@
       >
         <Icon name="grip" size={13} />
         <span class="tabular-nums">1 file selected</span>
-        <span class="opacity-65 font-normal">· Drag to export</span>
+        <span class="hidden sm:inline opacity-65 font-normal">· Drag to export</span>
       </div>
     {:else}
       <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">

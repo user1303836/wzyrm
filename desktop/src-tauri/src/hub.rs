@@ -66,6 +66,7 @@ struct HealthResponse {
 /// shutdown when the desktop app exits.
 pub struct HubManager {
     child: Mutex<Option<Child>>,
+    start_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for HubManager {
@@ -78,6 +79,7 @@ impl HubManager {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
+            start_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -445,6 +447,8 @@ pub async fn check_local_hub(
 /// `/api/v1/health`.
 pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus, String> {
     let state = app.state::<AppState>();
+    // Serialize concurrent autostart + manual start calls so two daemons never race on port bind.
+    let _start_guard = state.hub.start_lock.lock().await;
     let cfg = load_hub_config(app);
     let target_url = if is_loopback_url(&cfg.url) {
         cfg.url.clone()

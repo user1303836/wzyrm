@@ -52,11 +52,25 @@ pub fn sanitize_id(raw: &str) -> String {
     }
 }
 
-/// Sanitize a filename while strictly preserving its original readable basename
-/// and extension (e.g. `acid_loop_128bpm.wav`, `Hero Mockup (v2).png`) so target
-/// apps like Figma, Ableton Live, REAPER, Finder, and Explorer see real names.
+const MAX_FILENAME_BYTES: usize = 200;
+const MAX_EXT_BYTES: usize = 32;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    &s[..end]
+}
+
 pub fn sanitize_filename(raw: &str) -> String {
-    // Take only the final path segment if any slashes snuck in.
     let base = raw
         .rsplit(['/', '\\'])
         .next()
@@ -72,15 +86,13 @@ pub fn sanitize_filename(raw: &str) -> String {
         }
     }
 
-    // Remove leading/trailing spaces and trailing dots (invalid on Windows).
-    let mut trimmed = out.trim().trim_end_matches('.').trim().to_string();
+    // Strip all trailing dots and spaces (Windows rejects filenames ending in either).
+    let mut trimmed = out.trim().trim_end_matches(['.', ' ']).to_string();
 
-    // Prevent "." / ".." traversal names.
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return "attachment".to_string();
     }
 
-    // Avoid Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9).
     let stem_upper = trimmed
         .split('.')
         .next()
@@ -115,35 +127,36 @@ pub fn sanitize_filename(raw: &str) -> String {
         trimmed.insert(0, '_');
     }
 
-    // Cap overly long filenames while preserving extension.
-    if trimmed.len() > 220 {
+    // Enforce UTF-8 byte budget (<= 200 bytes) so `.{name}.part.{pid}.{nonce}` never exceeds 255-byte NAME_MAX.
+    if trimmed.len() > MAX_FILENAME_BYTES {
         let p = Path::new(&trimmed);
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("attachment");
-        let max_stem = 200usize.saturating_sub(ext.len());
-        let short_stem: String = stem.chars().take(max_stem).collect();
-        if ext.is_empty() {
-            trimmed = short_stem;
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if !ext.is_empty() && ext.len() <= MAX_EXT_BYTES && !stem.is_empty() {
+            let max_stem_bytes = MAX_FILENAME_BYTES.saturating_sub(ext.len() + 1);
+            let short_stem = truncate_utf8_bytes(stem, max_stem_bytes)
+                .trim_end_matches(['.', ' ']);
+            let stem_final = if short_stem.is_empty() {
+                "attachment"
+            } else {
+                short_stem
+            };
+            trimmed = format!("{stem_final}.{ext}");
         } else {
-            trimmed = format!("{short_stem}.{ext}");
+            let short = truncate_utf8_bytes(&trimmed, MAX_FILENAME_BYTES)
+                .trim_end_matches(['.', ' ']);
+            trimmed = if short.is_empty() || short == "." || short == ".." {
+                "attachment".to_string()
+            } else {
+                short.to_string()
+            };
         }
     }
 
     trimmed
 }
 
-/// Resolve an attachment's relative or absolute `content_url` against `hub_url`.
-pub fn resolve_attachment_url(hub_url: &str, content_url: &str) -> Result<String, String> {
-    let trimmed_content = content_url.trim();
-    if trimmed_content.is_empty() {
-        return Err("attachment content_url is empty".to_string());
-    }
-    if trimmed_content.starts_with("http://") || trimmed_content.starts_with("https://") {
-        let parsed = Url::parse(trimmed_content)
-            .map_err(|e| format!("invalid attachment URL '{trimmed_content}': {e}"))?;
-        return Ok(parsed.to_string());
-    }
-
+fn parse_hub_base_url(hub_url: &str) -> Result<Url, String> {
     let trimmed_hub = hub_url.trim().trim_end_matches('/');
     if trimmed_hub.is_empty() {
         return Err("hub_url is empty".to_string());
@@ -153,11 +166,45 @@ pub fn resolve_attachment_url(hub_url: &str, content_url: &str) -> Result<String
     } else {
         format!("http://{trimmed_hub}/")
     };
-    let base = Url::parse(&base_str).map_err(|e| format!("invalid hub_url '{hub_url}': {e}"))?;
-    let joined = base
-        .join(trimmed_content)
-        .map_err(|e| format!("failed to resolve '{trimmed_content}' against '{hub_url}': {e}"))?;
-    Ok(joined.to_string())
+    Url::parse(&base_str).map_err(|e| format!("invalid hub_url '{hub_url}': {e}"))
+}
+
+pub fn resolve_attachment_url(hub_url: &str, content_url: &str) -> Result<String, String> {
+    let trimmed_content = content_url.trim();
+    if trimmed_content.is_empty() {
+        return Err("attachment content_url is empty".to_string());
+    }
+    let parsed = if trimmed_content.starts_with("http://") || trimmed_content.starts_with("https://")
+    {
+        Url::parse(trimmed_content)
+            .map_err(|e| format!("invalid attachment URL '{trimmed_content}': {e}"))?
+    } else {
+        let base = parse_hub_base_url(hub_url)?;
+        base.join(trimmed_content)
+            .map_err(|e| format!("failed to resolve '{trimmed_content}' against '{hub_url}': {e}"))?
+    };
+
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("unsupported attachment URL scheme '{}'", parsed.scheme()));
+    }
+    Ok(parsed.to_string())
+}
+
+/// Only send the hub's Bearer token when the resolved URL shares the exact
+/// scheme/host/port origin with `hub_url` (blocks cross-origin & `//host` leaks).
+pub fn auth_token_for_url<'a>(
+    hub_url: &str,
+    resolved_url: &str,
+    token: Option<&'a str>,
+) -> Option<&'a str> {
+    let tok = token.map(str::trim).filter(|t| !t.is_empty())?;
+    let hub = parse_hub_base_url(hub_url).ok()?;
+    let target = Url::parse(resolved_url).ok()?;
+    if hub.origin() == target.origin() {
+        Some(tok)
+    } else {
+        None
+    }
 }
 
 /// Strip Windows verbatim path prefix (`\\?\`) so OS drag targets, Explorer,
@@ -406,7 +453,9 @@ pub async fn prepare_drag_files(
                     .unwrap_or(false);
                 if still_missing {
                     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
-                    download_to_path(&client, &full_url, token.as_deref(), &dest).await?;
+                    let scoped_token =
+                        auth_token_for_url(&hub_url, &full_url, token.as_deref());
+                    download_to_path(&client, &full_url, scoped_token, &dest).await?;
                 }
             }
 
@@ -577,7 +626,8 @@ pub async fn save_attachment_to_downloads(
     }
 
     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
-    download_to_path(&state.http_client, &full_url, token.as_deref(), &dest).await?;
+    let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
+    download_to_path(&state.http_client, &full_url, scoped_token, &dest).await?;
 
     let normalized = normalize_os_path(dest);
     Ok(normalized.to_string_lossy().into_owned())
@@ -787,5 +837,37 @@ mod tests {
         let parent_name = path_a.parent().unwrap().file_name().unwrap().to_str().unwrap();
         assert!(parent_name.starts_with("att_42_"));
         assert_eq!(parent_name.len(), "att_42_".len() + 8);
+    }
+
+    #[test]
+    fn sanitize_filename_enforces_utf8_byte_budget_and_trailing_dots() {
+        assert_eq!(sanitize_filename("foo . ."), "foo");
+
+        let emojis = format!("{}.png", "🎵".repeat(65));
+        let clean = sanitize_filename(&emojis);
+        assert!(clean.len() <= MAX_FILENAME_BYTES, "len={}", clean.len());
+        assert!(clean.ends_with(".png"));
+
+        let huge_ext = format!("a.{}", "x".repeat(230));
+        let clean_ext = sanitize_filename(&huge_ext);
+        assert!(clean_ext.len() <= MAX_FILENAME_BYTES, "len={}", clean_ext.len());
+    }
+
+    #[test]
+    fn auth_token_for_url_blocks_cross_origin_and_protocol_relative_leaks() {
+        let hub = "http://127.0.0.1:7433";
+        let same = resolve_attachment_url(hub, "/api/v1/attachments/1/content").unwrap();
+        assert_eq!(auth_token_for_url(hub, &same, Some("secret")), Some("secret"));
+
+        let proto_rel = resolve_attachment_url(hub, "//evil.example/steal").unwrap();
+        assert_eq!(auth_token_for_url(hub, &proto_rel, Some("secret")), None);
+
+        let off_host = resolve_attachment_url(hub, "https://evil.example/steal").unwrap();
+        assert_eq!(auth_token_for_url(hub, &off_host, Some("secret")), None);
+
+        let off_port = resolve_attachment_url(hub, "http://127.0.0.1:9999/steal").unwrap();
+        assert_eq!(auth_token_for_url(hub, &off_port, Some("secret")), None);
+
+        assert!(resolve_attachment_url(hub, "file:///etc/passwd").is_err());
     }
 }

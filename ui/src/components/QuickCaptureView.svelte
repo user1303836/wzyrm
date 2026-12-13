@@ -143,29 +143,33 @@
     }
   }
 
+  async function refreshHubAndChannels() {
+    if (inTauri) {
+      const cfg = await getHubConfig();
+      if (cfg?.url) {
+        setHubBaseUrl(cfg.url);
+        setAuthToken(cfg.token ?? null);
+      }
+    }
+    try {
+      const boot = await fetchBootstrap();
+      channels = boot.channels;
+      if (!channels.some((c) => c.slug === selectedSlug) && channels[0]) {
+        selectedSlug = channels[0].slug;
+      }
+    } catch {}
+  }
+
   onMount(() => {
     let unlisten: (() => void) | null = null;
 
     (async () => {
-      if (inTauri) {
-        const cfg = await getHubConfig();
-        if (cfg?.url) {
-          setHubBaseUrl(cfg.url);
-          setAuthToken(cfg.token ?? null);
-        }
-      }
-      try {
-        const boot = await fetchBootstrap();
-        channels = boot.channels;
-        if (!channels.some((c) => c.slug === selectedSlug) && channels[0]) {
-          selectedSlug = channels[0].slug;
-        }
-      } catch {}
-
+      await refreshHubAndChannels();
       focusInput();
       unlisten = await listenTauriEvent('wzyrm://quick-capture-shown', () => {
         errorMsg = null;
         focusInput();
+        refreshHubAndChannels();
       });
     })();
 

@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
-:root,
-:root[data-theme="light"] {
+:where(:root),
+:where(:root[data-theme="light"]) {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --radius-control: 6px;
@@ -54,7 +54,7 @@
   --scrollbar-thumb-hover: rgba(24, 24, 27, 0.26);
 }
 
-:root[data-theme="paper"] {
+:where(:root[data-theme="paper"]) {
   --bg-frame: #ece9dc;
   --bg-sidebar: #f2f0e5;
   --bg-canvas: #fffcf0;
@@ -101,7 +101,7 @@
   --scrollbar-thumb-hover: rgba(28, 27, 26, 0.28);
 }
 
-:root[data-theme="mono"] {
+:where(:root[data-theme="mono"]) {
   --bg-frame: #ececec;
   --bg-sidebar: #f3f3f3;
   --bg-canvas: #ffffff;
@@ -148,7 +148,7 @@
   --scrollbar-thumb-hover: rgba(17, 17, 17, 0.28);
 }
 
-:root[data-theme="dark"] {
+:where(:root[data-theme="dark"]) {
   --bg-frame: #0f1013;
   --bg-sidebar: #121317;
   --bg-canvas: #16181d;
@@ -195,7 +195,7 @@
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
 }
 
-:root[data-theme="charcoal"] {
+:where(:root[data-theme="charcoal"]) {
   --bg-frame: #100f0f;
   --bg-sidebar: #141312;
   --bg-canvas: #191816;

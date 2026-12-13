@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { Attachment } from '../lib/types';
   import {
     formatAudioChannels,
@@ -62,6 +62,7 @@
   let lastAuditionNonce = 0;
   let lastToggleNonce = 0;
 
+  const instanceId = Symbol('audio-player');
   const inTauri = isTauri();
   const audioSrc = $derived(resolveAssetUrl(attachment.content_url));
 
@@ -102,8 +103,22 @@
     const onThemeChanged = () => {
       themeTick += 1;
     };
+    const onOtherAudioPlay = (ev: Event) => {
+      const detail = (ev as CustomEvent<symbol>).detail;
+      if (detail !== instanceId && audioEl && !audioEl.paused) {
+        audioEl.pause();
+      }
+    };
     window.addEventListener('wzyrm-theme-changed', onThemeChanged);
-    return () => window.removeEventListener('wzyrm-theme-changed', onThemeChanged);
+    window.addEventListener('wzyrm-audio-play', onOtherAudioPlay);
+    return () => {
+      window.removeEventListener('wzyrm-theme-changed', onThemeChanged);
+      window.removeEventListener('wzyrm-audio-play', onOtherAudioPlay);
+    };
+  });
+
+  onDestroy(() => {
+    audioEl?.pause();
   });
 
   $effect(() => {
@@ -237,7 +252,9 @@
       regionAnchor = ratio;
       sliceStart = ratio;
       sliceEnd = ratio;
-      canvasEl.setPointerCapture(e.pointerId);
+      try {
+        canvasEl.setPointerCapture(e.pointerId);
+      } catch {}
       return;
     }
 
@@ -274,6 +291,14 @@
       sliceStart = null;
       sliceEnd = null;
     }
+  }
+
+  function handleCanvasPointerCancel(e: PointerEvent) {
+    draggingRegion = false;
+    hoverRatio = null;
+    try {
+      canvasEl?.releasePointerCapture(e.pointerId);
+    } catch {}
   }
 
   function clearSlice() {
@@ -409,6 +434,7 @@
         onpointerdown={handleCanvasPointerDown}
         onpointermove={handleCanvasPointerMove}
         onpointerup={handleCanvasPointerUp}
+        onpointercancel={handleCanvasPointerCancel}
         onpointerleave={() => {
           if (!draggingRegion) hoverRatio = null;
         }}
@@ -554,7 +580,10 @@
     bind:this={audioEl}
     src={audioSrc}
     preload="metadata"
-    onplay={() => (playing = true)}
+    onplay={() => {
+      playing = true;
+      window.dispatchEvent(new CustomEvent('wzyrm-audio-play', { detail: instanceId }));
+    }}
     onpause={() => (playing = false)}
     onended={() => {
       playing = false;

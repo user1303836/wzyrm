@@ -1,4 +1,15 @@
-import { Action, ActionPanel, Clipboard, Form, Icon, Toast, open, popToRoot, showToast } from "@raycast/api";
+import {
+  Action,
+  ActionPanel,
+  Clipboard,
+  Form,
+  Icon,
+  Toast,
+  open,
+  openExtensionPreferences,
+  popToRoot,
+  showToast,
+} from "@raycast/api";
 import { useEffect, useState } from "react";
 import { Channel, getWzyrmChannelUrl, listChannels, postItem } from "./lib/api";
 
@@ -41,41 +52,62 @@ export default function QuickCaptureCommand() {
   const [url, setUrl] = useState("");
   const [tags, setTags] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [hubError, setHubError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
 
-    async function init() {
-      try {
-        const [chs, clip] = await Promise.all([
-          listChannels(controller.signal).catch(() => [] as Channel[]),
-          Clipboard.readText().catch(() => undefined),
-        ]);
-        if (controller.signal.aborted) return;
+    async function loadClipboard() {
+      const clip = await Clipboard.readText().catch(() => undefined);
+      if (controller.signal.aborted || !clip || !clip.trim()) return;
+      const trimmed = clip.trim();
+      if (isSingleUrl(trimmed)) {
+        setUrl(trimmed);
+      } else if (trimmed.length <= 10000) {
+        setBody(trimmed);
+      }
+    }
 
+    loadClipboard();
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoading(true);
+
+    listChannels(controller.signal)
+      .then((chs) => {
+        if (controller.signal.aborted) return;
+        setHubError(null);
         setChannels(chs);
         if (chs.length > 0 && !chs.some((c) => c.slug === "_")) {
           setChannel(chs[0].slug);
         }
-
-        if (clip && clip.trim()) {
-          const trimmed = clip.trim();
-          if (isSingleUrl(trimmed)) {
-            setUrl(trimmed);
-          } else if (trimmed.length <= 10000) {
-            setBody(trimmed);
-          }
-        }
-      } finally {
+      })
+      .catch(async (err) => {
+        if (controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setHubError(message);
+        await showToast({
+          style: Toast.Style.Failure,
+          title: "Unable to reach wzyrm hub",
+          message,
+          primaryAction: {
+            title: "Open Extension Preferences",
+            onAction: () => openExtensionPreferences(),
+          },
+        });
+      })
+      .finally(() => {
         if (!controller.signal.aborted) setIsLoading(false);
-      }
-    }
+      });
 
-    init();
     return () => controller.abort();
-  }, []);
+  }, [reloadNonce]);
 
   async function submit(values: FormValues, openAfter: boolean) {
     if (isSubmitting) return;
@@ -112,6 +144,7 @@ export default function QuickCaptureCommand() {
         pinned: values.pinned,
         source_device: "raycast",
       });
+      setHubError(null);
       toast.style = Toast.Style.Success;
       toast.title = `Saved to #${targetSlug}`;
       if (openAfter) {
@@ -119,9 +152,15 @@ export default function QuickCaptureCommand() {
       }
       await popToRoot();
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setHubError(message);
       toast.style = Toast.Style.Failure;
       toast.title = "Capture failed";
-      toast.message = err instanceof Error ? err.message : String(err);
+      toast.message = message;
+      toast.primaryAction = {
+        title: "Open Extension Preferences",
+        onAction: () => openExtensionPreferences(),
+      };
     } finally {
       setIsSubmitting(false);
     }
@@ -149,6 +188,17 @@ export default function QuickCaptureCommand() {
             onSubmit={(values: FormValues) => submit(values, true)}
           />
           <Action
+            title="Retry Connection"
+            icon={Icon.ArrowClockwise}
+            shortcut={{ modifiers: ["cmd"], key: "r" }}
+            onAction={() => setReloadNonce((n) => n + 1)}
+          />
+          <Action
+            title="Open Extension Preferences"
+            icon={Icon.Gear}
+            onAction={() => openExtensionPreferences()}
+          />
+          <Action
             title="Clear Fields"
             icon={Icon.Trash}
             shortcut={{ modifiers: ["cmd", "shift"], key: "backspace" }}
@@ -162,6 +212,8 @@ export default function QuickCaptureCommand() {
         </ActionPanel>
       }
     >
+      {hubError ? <Form.Description title="Hub Error" text={hubError} /> : null}
+
       <Form.Dropdown id="channel" title="Channel" value={channel} onChange={setChannel}>
         {channelOptions.map((ch) => (
           <Form.Dropdown.Item key={ch.id} value={ch.slug} title={`#${ch.slug}`} icon={Icon.Hashtag} />

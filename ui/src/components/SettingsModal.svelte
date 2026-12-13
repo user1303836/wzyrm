@@ -10,6 +10,7 @@
   } from '../lib/types';
   import {
     BUILTIN_THEMES,
+    clearCachedCustomThemeCss,
     CUSTOM_THEME_STARTER_TEMPLATE,
     isCustomThemeMode,
     type CustomThemeMeta,
@@ -73,6 +74,9 @@
     customThemes = [],
     autoDownloadMedia,
     mediaPlatforms = {},
+    autoTagEnabled = true,
+    autoTagMax = 2,
+    autoTagVocabularyOnly = false,
     hotkeys,
     channels = [],
     routingRules = [],
@@ -87,6 +91,7 @@
     onReloadActiveCustomTheme,
     onToggleAutoDownloadMedia,
     onToggleMediaPlatform,
+    onChangeAutoTagPrefs,
     onInstallYtdlp,
     onUpdateHotkeys,
     onRulesChanged,
@@ -98,6 +103,9 @@
     customThemes?: CustomThemeMeta[];
     autoDownloadMedia: boolean;
     mediaPlatforms?: Record<string, boolean>;
+    autoTagEnabled?: boolean;
+    autoTagMax?: number;
+    autoTagVocabularyOnly?: boolean;
     hotkeys: HotkeyMap;
     channels?: Channel[];
     routingRules?: RoutingRule[];
@@ -112,6 +120,11 @@
     onReloadActiveCustomTheme: () => Promise<void>;
     onToggleAutoDownloadMedia: (enabled: boolean) => void;
     onToggleMediaPlatform: (platform: string, enabled: boolean) => void;
+    onChangeAutoTagPrefs?: (patch: {
+      auto_tag_enabled?: boolean;
+      auto_tag_max?: number;
+      auto_tag_vocabulary_only?: boolean;
+    }) => void;
     onInstallYtdlp?: () => Promise<void>;
     onUpdateHotkeys: (next: HotkeyMap) => void;
     onRulesChanged: (rules: RoutingRule[]) => void;
@@ -290,10 +303,11 @@
 
   async function handleDeleteTheme(t: CustomThemeMeta) {
     try {
-      await deleteCustomTheme(t.id);
+      clearCachedCustomThemeCss(t.id);
       if (themeMode === `custom:${t.id}`) {
         onChangeTheme('light');
       }
+      await deleteCustomTheme(t.id);
       await onRefreshThemes();
     } catch (err) {
       themeError = err instanceof Error ? err.message : 'Failed to delete theme';
@@ -347,7 +361,9 @@
         action_channel_slug: ruleActionChannel || undefined,
         action_add_tags: addTags
       });
-      rules = [...rules, created];
+      rules = rules.some((r) => r.id === created.id)
+        ? rules.map((r) => (r.id === created.id ? created : r))
+        : [...rules, created];
       onRulesChanged(rules);
       ruleName = '';
       ruleMatchChannel = '';
@@ -756,6 +772,74 @@
                     ></span>
                   </button>
                 {/each}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Auto-Tagging (Local) -->
+          <div class="pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+            <div class="flex items-start justify-between gap-4">
+              <div class="space-y-0.5">
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] flex items-center gap-2">
+                  <span>Auto-Tagging</span>
+                  <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
+                    {status?.hub?.auto_tag_provider || 'local'}
+                  </span>
+                </div>
+                <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                  Runs locally with zero models. Future connected models will take priority automatically.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoTagEnabled}
+                aria-label="Auto-tag new drops"
+                onclick={() => onChangeAutoTagPrefs?.({ auto_tag_enabled: !autoTagEnabled })}
+                class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
+                  autoTagEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  class={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                    autoTagEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                  }`}
+                ></span>
+              </button>
+            </div>
+
+            {#if autoTagEnabled}
+              <div class="flex items-center justify-between gap-3 flex-wrap pt-1">
+                <label class="inline-flex items-center gap-2 text-[11.5px] text-[var(--ink-secondary)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoTagVocabularyOnly}
+                    onchange={(e) =>
+                      onChangeAutoTagPrefs?.({ auto_tag_vocabulary_only: e.currentTarget.checked })}
+                    class="rounded-xs accent-[var(--accent)] cursor-pointer"
+                  />
+                  <span>Only use my existing tags</span>
+                </label>
+
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] text-[var(--ink-muted)]">Max per item</span>
+                  <div class="inline-flex items-center p-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                    {#each [1, 2, 3] as n}
+                      <button
+                        type="button"
+                        onclick={() => onChangeAutoTagPrefs?.({ auto_tag_max: n })}
+                        class={`px-2 py-0.5 rounded-sm font-mono-meta text-[11px] transition cursor-pointer ${
+                          autoTagMax === n
+                            ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                            : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
               </div>
             {/if}
           </div>

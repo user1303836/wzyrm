@@ -15,7 +15,7 @@
   function resolveUrl(raw) {
     const trimmed = String(raw || '').trim();
     if (!trimmed) return '';
-    if (trimmed.startsWith('data:image/')) {
+    if (/^data:image\//i.test(trimmed)) {
       return trimmed.length >= 120 ? trimmed : '';
     }
     try {
@@ -102,7 +102,7 @@
     if (lowerHint.includes('avif')) return 'avif';
     if (lowerHint.includes('svg')) return 'svg';
 
-    if (url.startsWith('data:image/')) {
+    if (/^data:image\//i.test(url)) {
       const m = url.match(/^data:image\/([a-z0-9+.-]+)/i);
       if (m) {
         const sub = m[1].toLowerCase();

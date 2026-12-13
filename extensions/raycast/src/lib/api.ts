@@ -88,13 +88,34 @@ export interface PostItemInput {
   source_device?: string;
 }
 
+const DEFAULT_TIMEOUT_MS = 8000;
+const DOWNLOAD_TIMEOUT_MS = 30000;
+
+function isLocalHost(hostWithoutPort: string): boolean {
+  const h = hostWithoutPort.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0") return true;
+  if (h.endsWith(".local") || h.endsWith(".lan")) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
 export function normalizeHubUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "http://127.0.0.1:7433";
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+  const authority = trimmed.split("/")[0];
+  const host = authority.startsWith("[")
+    ? authority.slice(0, authority.indexOf("]") + 1)
+    : authority.split(":")[0];
+  const scheme = isLocalHost(host) ? "http" : "https";
+  return `${scheme}://${trimmed}`;
 }
 
 export function getHubUrl(): string {
@@ -108,9 +129,27 @@ export function getApiToken(): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+export function isSameHubOrigin(targetUrl: string, hubUrl = getHubUrl()): boolean {
+  try {
+    const target = new URL(targetUrl);
+    const hub = new URL(hubUrl);
+    return (target.protocol === "http:" || target.protocol === "https:") && target.origin === hub.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveApiUrl(apiPath: string): string {
   if (!apiPath) return "";
   if (/^https?:\/\//i.test(apiPath)) return apiPath;
+  if (apiPath.startsWith("//")) {
+    try {
+      const hub = new URL(getHubUrl());
+      return `${hub.protocol}${apiPath}`;
+    } catch {
+      return `https:${apiPath}`;
+    }
+  }
   const base = getHubUrl();
   return apiPath.startsWith("/") ? `${base}${apiPath}` : `${base}/${apiPath}`;
 }
@@ -119,9 +158,15 @@ export function resolveAssetUrl(assetPath?: string): string {
   if (!assetPath) return "";
   const resolved = resolveApiUrl(assetPath);
   const token = getApiToken();
-  if (token && resolved.includes("/api/")) {
-    const sep = resolved.includes("?") ? "&" : "?";
-    return `${resolved}${sep}token=${encodeURIComponent(token)}`;
+  if (!token || !isSameHubOrigin(resolved)) return resolved;
+  try {
+    const u = new URL(resolved);
+    if (u.pathname.startsWith("/api/")) {
+      u.searchParams.set("token", token);
+      return u.toString();
+    }
+  } catch {
+    // leave URL untouched if unparseable
   }
   return resolved;
 }
@@ -137,35 +182,105 @@ export function getWzyrmChannelUrl(channelSlug?: string): string {
   return `${getHubUrl()}/#channel/${encodeURIComponent(slug)}`;
 }
 
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+function authHeaders(targetUrl: string, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     "X-Device-Name": "raycast",
     ...extra,
   };
   const token = getApiToken();
-  if (token) {
+  if (token && isSameHubOrigin(targetUrl)) {
     headers["Authorization"] = `Bearer ${token}`;
   }
   return headers;
 }
 
-async function requestJSON<T>(apiPath: string, init: RequestInit = {}): Promise<T> {
-  const resp = await fetch(resolveApiUrl(apiPath), {
-    ...init,
-    headers: authHeaders(init.headers as Record<string, string> | undefined),
-  });
-  if (!resp.ok) {
-    let message = `HTTP ${resp.status}`;
-    try {
-      const data = (await resp.json()) as { error?: string };
-      if (data?.error) message = data.error;
-    } catch {
-      // keep status message
+function createRequestSignal(callerSignal?: AbortSignal, timeoutMs = DEFAULT_TIMEOUT_MS): {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
     }
-    throw new Error(message);
   }
-  if (resp.status === 204) return undefined as T;
-  return (await resp.json()) as T;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("timeout"));
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (callerSignal) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    },
+  };
+}
+
+function formatNetworkError(err: unknown, didTimeout: boolean): Error {
+  const hub = getHubUrl();
+  if (didTimeout) {
+    return new Error(`Hub timed out at ${hub} — check Hub URL or network connection`);
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return err;
+  }
+  return new Error(`Hub unreachable at ${hub} — make sure wzyrmd is running`);
+}
+
+function formatHttpError(status: number, serverMessage?: string): Error {
+  if (status === 401) {
+    return new Error("Unauthorized — check API Token in Extension Preferences");
+  }
+  if (status === 403) {
+    return new Error("Forbidden — check API Token scopes in Extension Preferences");
+  }
+  return new Error(serverMessage || `Hub returned HTTP ${status}`);
+}
+
+async function requestJSON<T>(apiPath: string, init: RequestInit = {}): Promise<T> {
+  const url = resolveApiUrl(apiPath);
+  const { signal, didTimeout, cleanup } = createRequestSignal(init.signal ?? undefined, DEFAULT_TIMEOUT_MS);
+
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      ...init,
+      signal,
+      headers: authHeaders(url, init.headers as Record<string, string> | undefined),
+    });
+  } catch (err) {
+    cleanup();
+    throw formatNetworkError(err, didTimeout());
+  }
+
+  try {
+    if (!resp.ok) {
+      let serverMsg: string | undefined;
+      try {
+        const data = (await resp.json()) as { error?: string };
+        if (data?.error) serverMsg = data.error;
+      } catch {
+        // non-JSON error body
+      }
+      throw formatHttpError(resp.status, serverMsg);
+    }
+    if (resp.status === 204) return undefined as T;
+    return (await resp.json()) as T;
+  } finally {
+    cleanup();
+  }
 }
 
 export async function listChannels(signal?: AbortSignal): Promise<Channel[]> {
@@ -223,14 +338,29 @@ export async function downloadAttachmentToTemp(att: Attachment): Promise<string>
     return dest;
   }
 
-  fs.mkdirSync(dir, { recursive: true });
-  const resp = await fetch(resolveApiUrl(att.content_url), { headers: authHeaders() });
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch attachment (HTTP ${resp.status})`);
+  const url = resolveApiUrl(att.content_url);
+  if (!isSameHubOrigin(url)) {
+    throw new Error("Refused to download attachment from off-origin URL");
   }
-  const buf = Buffer.from(await resp.arrayBuffer());
-  fs.writeFileSync(dest, buf);
-  return dest;
+
+  fs.mkdirSync(dir, { recursive: true });
+  const { signal, didTimeout, cleanup } = createRequestSignal(undefined, DOWNLOAD_TIMEOUT_MS);
+  try {
+    const resp = await fetch(url, { headers: authHeaders(url), signal });
+    if (!resp.ok) {
+      throw formatHttpError(resp.status, `Failed to fetch attachment (HTTP ${resp.status})`);
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    fs.writeFileSync(dest, buf);
+    return dest;
+  } catch (err) {
+    if (err instanceof Error && (err.message.startsWith("Unauthorized") || err.message.startsWith("Forbidden") || err.message.startsWith("Failed to fetch"))) {
+      throw err;
+    }
+    throw formatNetworkError(err, didTimeout());
+  } finally {
+    cleanup();
+  }
 }
 
 export function formatBytes(bytes: number): string {

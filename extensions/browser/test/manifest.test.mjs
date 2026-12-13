@@ -142,6 +142,24 @@ await test('lib/api.js helper functions normalize URLs, filenames, and payloads'
   assert.equal(blob.size, 8);
 });
 
+await test('dataUrlToBlob handles raw SVG percent signs, uppercase BASE64, and whitespace', async () => {
+  const rawSvg = 'data:image/svg+xml;charset=utf-8,<svg width="100%" height="100%" viewBox="0 0 10 10"/>';
+  const svgBlob = dataUrlToBlob(rawSvg);
+  assert.equal(svgBlob.type, 'image/svg+xml');
+  assert.equal(await svgBlob.text(), '<svg width="100%" height="100%" viewBox="0 0 10 10"/>');
+
+  const hybridSvg = 'DATA:IMAGE/SVG+XML,%3Csvg%20width%3D%22100%%22/%3E';
+  const hybridBlob = dataUrlToBlob(hybridSvg);
+  assert.equal(hybridBlob.type, 'image/svg+xml');
+  assert.equal(await hybridBlob.text(), '<svg width="100%"/>');
+
+  const upperB64 = dataUrlToBlob('DATA:image/png;BASE64, iVBOR\n w0KGgo= ');
+  assert.equal(upperB64.type, 'image/png');
+  assert.equal(upperB64.size, 8);
+
+  assert.equal(inferImageFilename('DATA:IMAGE/SVG+XML,<svg/>', 'image/svg+xml', 1), 'image-2.svg');
+});
+
 await test('lib/api.js talks cleanly to wzyrm REST endpoints (channels, JSON item, multipart batch)', async () => {
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -237,6 +255,17 @@ await test('content/harvest.js discovers srcset with commas, picture, CSS backgr
     getAttribute: (name) => (name === 'content' ? 'https://example.com/og-cover.png' : null)
   };
 
+  const fakeUpperDataImg = {
+    currentSrc: 'DATA:IMAGE/SVG+XML,' + '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><rect width="100%" height="100%" fill="#18181b"/></svg>',
+    src: '',
+    naturalWidth: 256,
+    naturalHeight: 256,
+    alt: 'Inline SVG',
+    title: '',
+    getBoundingClientRect: () => ({ width: 256, height: 256 }),
+    getAttribute: () => null
+  };
+
   const sandbox = {
     URL,
     location: { href: 'https://example.com/work' },
@@ -248,7 +277,7 @@ await test('content/harvest.js discovers srcset with commas, picture, CSS backgr
       body: { getElementsByTagName: () => [fakeCssDiv] },
       querySelectorAll: (sel) => {
         if (sel === 'picture') return [];
-        if (sel === 'img') return [fakeImg];
+        if (sel === 'img') return [fakeImg, fakeUpperDataImg];
         return [];
       },
       querySelector: (sel) => (sel === 'meta[property="og:image"]' ? fakeOg : null)
@@ -261,7 +290,18 @@ await test('content/harvest.js discovers srcset with commas, picture, CSS backgr
   assert.ok(urls.includes('https://cdn.example.com/w_1600,q_80/card.jpg'), 'failed to parse comma-containing srcset');
   assert.ok(urls.includes('https://example.com/assets/banner.webp'), 'failed to resolve CSS background-image');
   assert.ok(urls.includes('https://example.com/og-cover.png'), 'failed to capture og:image');
+  const inlineSvg = result.images.find((i) => i.alt === 'Inline SVG');
+  assert.ok(inlineSvg && inlineSvg.format === 'svg', 'failed to detect uppercase DATA:IMAGE/SVG+XML');
   assert.equal(result.images[0].url, 'https://cdn.example.com/w_1600,q_80/card.jpg', 'expected largest image first');
+});
+
+await test('content/snap.js clamps to client viewport, measures dim badge width, and hides HUD before size guard', () => {
+  const snapCode = fs.readFileSync(path.join(rootDir, 'content/snap.js'), 'utf8');
+  assert.ok(snapCode.includes('document.documentElement.clientWidth || window.innerWidth'));
+  assert.ok(snapCode.includes('dimEl.offsetWidth'));
+  const hideIdx = snapCode.indexOf("hudEl.style.display = 'none'");
+  const sizeGuardIdx = snapCode.indexOf('if (rect.width < 4 || rect.height < 4)');
+  assert.ok(hideIdx > 0 && sizeGuardIdx > hideIdx, 'HUD must hide before tiny-element early return');
 });
 
 console.log(`\nAll ${passed} browser extension checks passed.`);

@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
+use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
 
@@ -109,9 +109,42 @@ impl DoubleCopyDetector {
     }
 }
 
+#[derive(Default)]
+struct WatcherLifecycle {
+    enabled: bool,
+    generation: u64,
+    task: Option<JoinHandle<()>>,
+}
+
+impl WatcherLifecycle {
+    fn toggle(&mut self, enable: bool) -> Option<u64> {
+        if enable {
+            if self.enabled && self.task.is_some() {
+                return None;
+            }
+            self.enabled = true;
+            self.generation = self.generation.wrapping_add(1);
+            if let Some(prev) = self.task.take() {
+                prev.abort();
+            }
+            Some(self.generation)
+        } else {
+            self.enabled = false;
+            self.generation = self.generation.wrapping_add(1);
+            if let Some(prev) = self.task.take() {
+                prev.abort();
+            }
+            None
+        }
+    }
+
+    fn is_current(&self, gen: u64) -> bool {
+        self.enabled && self.generation == gen
+    }
+}
+
 pub struct ClipboardWatcher {
-    enabled: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
+    state: Arc<Mutex<WatcherLifecycle>>,
     stop_notify: Arc<Notify>,
 }
 
@@ -124,34 +157,37 @@ impl Default for ClipboardWatcher {
 impl ClipboardWatcher {
     pub fn new() -> Self {
         Self {
-            enabled: Arc::new(AtomicBool::new(false)),
-            running: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(WatcherLifecycle::default())),
             stop_notify: Arc::new(Notify::new()),
         }
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::SeqCst)
+        self.state.lock().map(|g| g.enabled).unwrap_or(false)
     }
 
     pub fn set_enabled(&self, app: &AppHandle, enable: bool) {
-        self.enabled.store(enable, Ordering::SeqCst);
-        if enable {
-            if !self.running.swap(true, Ordering::SeqCst) {
-                spawn_watcher_loop(
-                    app.clone(),
-                    Arc::clone(&self.enabled),
-                    Arc::clone(&self.running),
-                    Arc::clone(&self.stop_notify),
-                );
-            }
-        } else {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if let Some(gen) = guard.toggle(enable) {
+            let handle = spawn_watcher_loop(
+                app.clone(),
+                Arc::clone(&self.state),
+                Arc::clone(&self.stop_notify),
+                gen,
+            );
+            guard.task = Some(handle);
+        } else if !enable {
             self.stop_notify.notify_waiters();
         }
     }
 
     pub fn stop(&self) {
-        self.enabled.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.toggle(false);
+        }
         self.stop_notify.notify_waiters();
     }
 }
@@ -165,10 +201,10 @@ fn now_ms() -> u64 {
 
 fn spawn_watcher_loop(
     app: AppHandle,
-    enabled: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
+    state: Arc<Mutex<WatcherLifecycle>>,
     stop_notify: Arc<Notify>,
-) {
+    generation: u64,
+) -> JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut detector = DoubleCopyDetector::default();
         if let Some(count) = read_clipboard_change_count() {
@@ -181,12 +217,12 @@ fn spawn_watcher_loop(
         loop {
             tokio::select! {
                 _ = stop_notify.notified() => {
-                    if !enabled.load(Ordering::SeqCst) {
+                    if !state.lock().map(|g| g.is_current(generation)).unwrap_or(false) {
                         break;
                     }
                 }
                 _ = interval.tick() => {
-                    if !enabled.load(Ordering::SeqCst) {
+                    if !state.lock().map(|g| g.is_current(generation)).unwrap_or(false) {
                         break;
                     }
                     let Some(count) = read_clipboard_change_count() else {
@@ -208,9 +244,7 @@ fn spawn_watcher_loop(
                 }
             }
         }
-
-        running.store(false, Ordering::SeqCst);
-    });
+    })
 }
 
 async fn post_clipboard_to_hub(
@@ -312,7 +346,11 @@ fn read_clipboard_payload() -> Option<ClipboardPayload> {
     objc2::rc::autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
 
-        // Direct PNG on pasteboard (screenshots, Figma, Preview, browsers).
+        // Finder file copies populate FileURL + icon TIFF + bare filename text; never stash as text/icon.
+        if pb.stringForType(unsafe { NSPasteboardTypeFileURL }).is_some() {
+            return None;
+        }
+
         if let Some(png_data) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
             let bytes = png_data.to_vec();
             if !bytes.is_empty() && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
@@ -320,19 +358,15 @@ fn read_clipboard_payload() -> Option<ClipboardPayload> {
             }
         }
 
-        // Convert TIFF image copies to PNG, but skip Finder file copies (which put file icons in TIFF).
-        let is_file_copy = pb.stringForType(unsafe { NSPasteboardTypeFileURL }).is_some();
-        if !is_file_copy {
-            if let Some(tiff_data) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
-                if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff_data) {
-                    let props = NSDictionary::new();
-                    if let Some(png_data) = unsafe {
-                        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
-                    } {
-                        let bytes = png_data.to_vec();
-                        if !bytes.is_empty() && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
-                            return Some(ClipboardPayload::ImagePng(bytes));
-                        }
+        if let Some(tiff_data) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
+            if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff_data) {
+                let props = NSDictionary::new();
+                if let Some(png_data) = unsafe {
+                    rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
+                } {
+                    let bytes = png_data.to_vec();
+                    if !bytes.is_empty() && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
+                        return Some(ClipboardPayload::ImagePng(bytes));
                     }
                 }
             }
@@ -514,5 +548,22 @@ mod tests {
         assert_eq!(res.kind, "text");
         assert_eq!(res.source, "double-copy");
         assert_eq!(res.item_id.as_deref(), Some("item_clip_1"));
+    }
+
+    #[test]
+    fn watcher_lifecycle_handles_rapid_toggles_without_losing_active_generation() {
+        let mut lc = WatcherLifecycle::default();
+        let g1 = lc.toggle(true).expect("first enable spawns");
+        assert!(lc.is_current(g1));
+
+        // Disable invalidates g1 immediately even before the old task finishes exiting.
+        assert!(lc.toggle(false).is_none());
+        assert!(!lc.is_current(g1));
+
+        // Rapid re-enable immediately spawns a fresh distinct generation g2.
+        let g2 = lc.toggle(true).expect("rapid re-enable must spawn");
+        assert_ne!(g1, g2);
+        assert!(!lc.is_current(g1));
+        assert!(lc.is_current(g2));
     }
 }

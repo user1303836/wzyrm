@@ -1,4 +1,4 @@
-import { Action, ActionPanel, Color, Icon, List, Toast, open, showToast } from "@raycast/api";
+import { Action, ActionPanel, Color, Icon, List, Toast, open, openExtensionPreferences, showToast } from "@raycast/api";
 import { useEffect, useState } from "react";
 import {
   Attachment,
@@ -130,6 +130,7 @@ export default function SearchWzyrmCommand() {
   const [channelSlug, setChannelSlug] = useState("all");
   const [channels, setChannels] = useState<Channel[]>([]);
   const [items, setItems] = useState<Item[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [showingDetail, setShowingDetail] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -140,7 +141,7 @@ export default function SearchWzyrmCommand() {
       .then(setChannels)
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [reloadNonce]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,13 +157,22 @@ export default function SearchWzyrmCommand() {
         const res = effectiveQuery
           ? await searchItems(effectiveQuery, 60, controller.signal)
           : await listRecentItems(40, controller.signal);
+        if (controller.signal.aborted) return;
+        setError(null);
         setItems(res);
       } catch (err) {
         if (controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setItems([]);
+        setError(message);
         await showToast({
           style: Toast.Style.Failure,
           title: "Failed to reach wzyrm hub",
-          message: err instanceof Error ? err.message : String(err),
+          message,
+          primaryAction: {
+            title: "Open Extension Preferences",
+            onAction: () => openExtensionPreferences(),
+          },
         });
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
@@ -207,7 +217,27 @@ export default function SearchWzyrmCommand() {
         </List.Dropdown>
       }
     >
-      {items.length === 0 && !isLoading ? (
+      {error && !isLoading ? (
+        <List.EmptyView
+          icon={Icon.ExclamationMark}
+          title="Unable to reach wzyrm hub"
+          description={error}
+          actions={
+            <ActionPanel>
+              <Action
+                title="Retry"
+                icon={Icon.ArrowClockwise}
+                onAction={() => setReloadNonce((n) => n + 1)}
+              />
+              <Action
+                title="Open Extension Preferences"
+                icon={Icon.Gear}
+                onAction={() => openExtensionPreferences()}
+              />
+            </ActionPanel>
+          }
+        />
+      ) : items.length === 0 && !isLoading ? (
         <List.EmptyView
           icon={Icon.MagnifyingGlass}
           title={query.trim() ? "No matching items" : "No items yet"}
@@ -215,6 +245,20 @@ export default function SearchWzyrmCommand() {
             query.trim()
               ? "Try another keyword or qualifier (type:image, type:link, in:#_, #tag)."
               : "Drop notes, links, or media into wzyrm to search them here."
+          }
+          actions={
+            <ActionPanel>
+              <Action
+                title="Refresh"
+                icon={Icon.ArrowClockwise}
+                onAction={() => setReloadNonce((n) => n + 1)}
+              />
+              <Action
+                title="Open Extension Preferences"
+                icon={Icon.Gear}
+                onAction={() => openExtensionPreferences()}
+              />
+            </ActionPanel>
           }
         />
       ) : (
@@ -352,6 +396,11 @@ export default function SearchWzyrmCommand() {
                       icon={Icon.ArrowClockwise}
                       shortcut={{ modifiers: ["cmd"], key: "r" }}
                       onAction={() => setReloadNonce((n) => n + 1)}
+                    />
+                    <Action
+                      title="Open Extension Preferences"
+                      icon={Icon.Gear}
+                      onAction={() => openExtensionPreferences()}
                     />
                   </ActionPanel.Section>
                 </ActionPanel>

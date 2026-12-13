@@ -91,8 +91,13 @@ async function fetchInTabImage(tabId, imageUrl) {
 
 async function fetchImageBlob(imageUrl, tabId) {
   if (!imageUrl) return null;
-  if (imageUrl.startsWith('data:')) {
-    return dataUrlToBlob(imageUrl);
+  if (/^data:/i.test(imageUrl)) {
+    try {
+      const blob = dataUrlToBlob(imageUrl);
+      return blob.size > 0 ? blob : null;
+    } catch {
+      return null;
+    }
   }
   try {
     const res = await fetch(imageUrl);

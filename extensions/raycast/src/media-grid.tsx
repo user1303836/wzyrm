@@ -1,4 +1,4 @@
-import { Action, ActionPanel, Detail, Grid, Icon, Toast, open, showToast } from "@raycast/api";
+import { Action, ActionPanel, Detail, Grid, Icon, Toast, open, openExtensionPreferences, showToast } from "@raycast/api";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { useEffect, useMemo, useState } from "react";
@@ -118,6 +118,7 @@ export default function MediaGridCommand() {
   const [channelSlug, setChannelSlug] = useState("all");
   const [channels, setChannels] = useState<Channel[]>([]);
   const [items, setItems] = useState<Item[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -127,19 +128,30 @@ export default function MediaGridCommand() {
       .then(setChannels)
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [reloadNonce]);
 
   useEffect(() => {
     const controller = new AbortController();
     setIsLoading(true);
     listGlobalMedia({ channelSlug, limit: 100, signal: controller.signal })
-      .then(setItems)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setError(null);
+        setItems(res);
+      })
       .catch(async (err) => {
         if (controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setItems([]);
+        setError(message);
         await showToast({
           style: Toast.Style.Failure,
           title: "Failed to load media",
-          message: err instanceof Error ? err.message : String(err),
+          message,
+          primaryAction: {
+            title: "Open Extension Preferences",
+            onAction: () => openExtensionPreferences(),
+          },
         });
       })
       .finally(() => {
@@ -179,11 +191,45 @@ export default function MediaGridCommand() {
         </Grid.Dropdown>
       }
     >
-      {tiles.length === 0 && !isLoading ? (
+      {error && !isLoading ? (
+        <Grid.EmptyView
+          icon={Icon.ExclamationMark}
+          title="Unable to reach wzyrm hub"
+          description={error}
+          actions={
+            <ActionPanel>
+              <Action
+                title="Retry"
+                icon={Icon.ArrowClockwise}
+                onAction={() => setReloadNonce((n) => n + 1)}
+              />
+              <Action
+                title="Open Extension Preferences"
+                icon={Icon.Gear}
+                onAction={() => openExtensionPreferences()}
+              />
+            </ActionPanel>
+          }
+        />
+      ) : tiles.length === 0 && !isLoading ? (
         <Grid.EmptyView
           icon={Icon.Image}
           title="No media found"
           description={channelSlug === "all" ? "Drop images or videos into any wzyrm channel." : `No media in #${channelSlug}.`}
+          actions={
+            <ActionPanel>
+              <Action
+                title="Refresh"
+                icon={Icon.ArrowClockwise}
+                onAction={() => setReloadNonce((n) => n + 1)}
+              />
+              <Action
+                title="Open Extension Preferences"
+                icon={Icon.Gear}
+                onAction={() => openExtensionPreferences()}
+              />
+            </ActionPanel>
+          }
         />
       ) : (
         tiles.map((tile) => {
@@ -263,6 +309,11 @@ export default function MediaGridCommand() {
                       icon={Icon.ArrowClockwise}
                       shortcut={{ modifiers: ["cmd"], key: "r" }}
                       onAction={() => setReloadNonce((n) => n + 1)}
+                    />
+                    <Action
+                      title="Open Extension Preferences"
+                      icon={Icon.Gear}
+                      onAction={() => openExtensionPreferences()}
                     />
                   </ActionPanel.Section>
                 </ActionPanel>
