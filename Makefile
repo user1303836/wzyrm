@@ -1,6 +1,10 @@
-.PHONY: all build build-ui build-go build-desktop build-android dev-desktop test test-desktop test-extensions clean
+.PHONY: all build build-ui build-go build-hub build-cli build-desktop build-android dev-desktop test test-desktop test-extensions bump release-check clean
 
 BIN_DIR := bin
+VERSION ?= $(shell sed -n 's/.*Version = "\([^"]*\)".*/\1/p' internal/version/version.go | head -n 1)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+GO_LDFLAGS := -s -w -X github.com/user1303836/wzyrm/internal/version.Version=$(VERSION) -X github.com/user1303836/wzyrm/internal/version.Commit=$(COMMIT) -X github.com/user1303836/wzyrm/internal/version.Date=$(BUILD_DATE)
 
 all: build
 
@@ -12,10 +16,15 @@ build-ui:
 	cp -R ui/dist/. internal/webui/dist/
 	touch internal/webui/dist/.gitkeep
 
-build-go:
+build-hub:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/wzyrmd ./cmd/wzyrmd
-	go build -o $(BIN_DIR)/wzyrm ./cmd/wzyrm
+	go build -trimpath -ldflags "$(GO_LDFLAGS)" -o $(BIN_DIR)/wzyrmd ./cmd/wzyrmd
+
+build-cli:
+	mkdir -p $(BIN_DIR)
+	go build -trimpath -ldflags "$(GO_LDFLAGS)" -o $(BIN_DIR)/wzyrm ./cmd/wzyrm
+
+build-go: build-hub build-cli
 
 build: build-ui build-go
 
@@ -50,6 +59,14 @@ test-desktop:
 
 test-extensions:
 	cd extensions/browser && node test/manifest.test.mjs
+
+bump:
+	@if [ -z "$(V)" ]; then echo "Usage: make bump V=0.2.0" >&2; exit 1; fi
+	./scripts/bump-version.sh "$(V)"
+
+release-check: build-ui test test-extensions
+	cd ui && pnpm run check
+	cd desktop/src-tauri && cargo check --no-default-features && cargo clippy --all-targets -- -D warnings && cargo test
 
 clean:
 	rm -rf $(BIN_DIR) ui/dist internal/webui/dist/*

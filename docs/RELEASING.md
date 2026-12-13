@@ -1,0 +1,61 @@
+# Releasing `wzyrm`
+
+`wzyrm` uses [Semantic Versioning](https://semver.org/) (`vX.Y.Z`) and automated GitHub Actions builds (`.github/workflows/release.yml`). Pushing a version tag builds and publishes all platform binaries, desktop installers, the Android APK, the browser extension bundle, and `SHA256SUMS.txt` automatically.
+
+---
+
+## Standard Release Steps
+
+1. **Ensure `main` is green:**
+   ```bash
+   git checkout main && git pull --ff-only
+   make release-check
+   ```
+2. **Bump the version across every manifest:**
+   ```bash
+   ./scripts/bump-version.sh 0.2.0
+   ```
+   This updates `internal/version/version.go`, `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml`, `desktop/package.json`, `ui/package.json`, `extensions/browser/manifest.json`, `extensions/browser/popup.html`, and `mobile/android/app/build.gradle.kts`.
+3. **Update `CHANGELOG.md`:**
+   Move items from `## [Unreleased]` under `## [0.2.0] - YYYY-MM-DD`, update the comparison links at the bottom, and preview the extracted notes:
+   ```bash
+   ./scripts/extract-changelog.sh v0.2.0
+   ```
+4. **Commit, tag, and push:**
+   ```bash
+   git add -A
+   git commit -m "chore(release): prepare v0.2.0"
+   git tag -a v0.2.0 -m "wzyrm v0.2.0"
+   git push origin main v0.2.0
+   ```
+5. **Verify the GitHub Actions release:**
+   Watch `.github/workflows/release.yml` in the **Actions** tab (or `gh run watch`). Once all matrix jobs finish, `publish` attaches `SHA256SUMS.txt` and promotes the draft release to public.
+
+> **Manual re-run:** You can also trigger `.github/workflows/release.yml` from **Actions -> Release -> Run workflow** with an existing tag (`vX.Y.Z`).
+
+---
+
+## Published Release Assets
+
+| Artifact | Platform |
+| :--- | :--- |
+| `wzyrm_X.Y.Z_aarch64.dmg` / `wzyrm_X.Y.Z_x64.dmg` | macOS Desktop (Apple Silicon / Intel, bundles `wzyrmd`) |
+| `wzyrm_X.Y.Z_x64-setup.exe` / `wzyrm_X.Y.Z_x64_en-US.msi` | Windows x64 Desktop (bundles `wzyrmd.exe`) |
+| `wzyrm_X.Y.Z_amd64.deb` / `wzyrm_X.Y.Z_amd64.AppImage` | Linux x64 Desktop (bundles `wzyrmd`) |
+| `wzyrm-hub-vX.Y.Z-<os>-<arch>.tar.gz` (`.zip` on Windows) | Standalone `wzyrmd` + `wzyrm` CLI (5 targets) |
+| `wzyrm-android-vX.Y.Z.apk` | Sideloadable Android APK (API 29–35 / Galaxy S25) |
+| `wzyrm-browser-extension-vX.Y.Z.zip` | Unpacked MV3 browser extension |
+| `SHA256SUMS.txt` | SHA-256 checksums for every release asset |
+
+---
+
+## Optional Code-Signing Secrets
+
+Releases succeed unsigned today as preview builds (macOS users clear Gatekeeper once via `xattr -dr com.apple.quarantine /Applications/wzyrm.app`). Adding repository secrets enables automatic signing with zero workflow edits:
+
+| Secret(s) | Purpose |
+| :--- | :--- |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | macOS Developer ID code signing |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | macOS Apple notarization |
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Stable Android release APK signing (falls back to debug signing when unset) |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Optional Tauri updater signatures |

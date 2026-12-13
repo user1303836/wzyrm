@@ -1,0 +1,425 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      date: ${{ steps.meta.outputs.date }}
+      android_version_code: ${{ steps.meta.outputs.android_version_code }}
+    steps:
+      - name: Resolve release ref
+        id: ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Compute release metadata
+        id: meta
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          VERSION="${TAG#v}"
+          BASE="${VERSION%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
+          ANDROID_CODE=$(( 10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH ))
+          if [ "$ANDROID_CODE" -lt 1 ]; then
+            ANDROID_CODE=1
+          fi
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=$ANDROID_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Extract changelog & ensure draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          ./scripts/extract-changelog.sh "$TAG" > release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "wzyrm ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --draft --title "wzyrm ${TAG}" --notes-file release-notes.md
+          fi
+
+  build-hub:
+    name: Hub & CLI (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            ext: ''
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            ext: ''
+            archive: tar.gz
+          - goos: linux
+            goarch: amd64
+            ext: ''
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            ext: ''
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            ext: '.exe'
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build & embed web UI
+        run: |
+          cd ui
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm run build
+          cd ..
+          rm -rf internal/webui/dist
+          mkdir -p internal/webui/dist
+          cp -R ui/dist/. internal/webui/dist/
+          touch internal/webui/dist/.gitkeep
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Cross-compile wzyrmd & wzyrm
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          EXT: ${{ matrix.ext }}
+          ARCHIVE: ${{ matrix.archive }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          PKG_DIR="wzyrm-hub-v${VERSION}-${GOOS}-${GOARCH}"
+          mkdir -p "$PKG_DIR" release-assets
+          LDFLAGS="-s -w -X github.com/user1303836/wzyrm/internal/version.Version=${VERSION} -X github.com/user1303836/wzyrm/internal/version.Commit=${COMMIT} -X github.com/user1303836/wzyrm/internal/version.Date=${DATE}"
+          go build -trimpath -ldflags "$LDFLAGS" -o "${PKG_DIR}/wzyrmd${EXT}" ./cmd/wzyrmd
+          go build -trimpath -ldflags "$LDFLAGS" -o "${PKG_DIR}/wzyrm${EXT}" ./cmd/wzyrm
+          cp README.md config.example.toml "$PKG_DIR/"
+          if [ "$ARCHIVE" = "zip" ]; then
+            zip -r "release-assets/${PKG_DIR}.zip" "$PKG_DIR"
+          else
+            tar -czf "release-assets/${PKG_DIR}.tar.gz" "$PKG_DIR"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-desktop:
+    name: Desktop (${{ matrix.name }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+            sidecar: wzyrmd-aarch64-apple-darwin
+            bundles: dmg
+          - name: macos-x64
+            os: macos-14
+            rust_target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
+            sidecar: wzyrmd-x86_64-apple-darwin
+            bundles: dmg
+          - name: windows-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            goos: windows
+            goarch: amd64
+            sidecar: wzyrmd-x86_64-pc-windows-msvc.exe
+            bundles: nsis,msi
+          - name: linux-x64
+            os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            goos: linux
+            goarch: amd64
+            sidecar: wzyrmd-x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build & embed web UI
+        shell: bash
+        run: |
+          cd ui
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm run build
+          cd ..
+          rm -rf internal/webui/dist
+          mkdir -p internal/webui/dist
+          cp -R ui/dist/. internal/webui/dist/
+          touch internal/webui/dist/.gitkeep
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build bundled wzyrmd sidecar
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          SIDECAR: ${{ matrix.sidecar }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          mkdir -p desktop/src-tauri/binaries
+          LDFLAGS="-s -w -X github.com/user1303836/wzyrm/internal/version.Version=${VERSION} -X github.com/user1303836/wzyrm/internal/version.Commit=${COMMIT} -X github.com/user1303836/wzyrm/internal/version.Date=${DATE}"
+          go build -trimpath -ldflags "$LDFLAGS" -o "desktop/src-tauri/binaries/${SIDECAR}" ./cmd/wzyrmd
+          if [ "$GOOS" != "windows" ]; then
+            chmod +x "desktop/src-tauri/binaries/${SIDECAR}"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: desktop-${{ matrix.name }}
+
+      - name: Build Tauri desktop bundle
+        shell: bash
+        working-directory: desktop
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          BUNDLES: ${{ matrix.bundles }}
+          NO_STRIP: 'true'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!v:-}" ]; then unset "$v"; fi
+          done
+          pnpm install
+          pnpm exec tauri build --target "$RUST_TARGET" --bundles "$BUNDLES" --config src-tauri/tauri.release.conf.json
+
+      - name: Collect desktop artifacts
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          mkdir -p release-assets
+          BUNDLE_DIR="desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          shopt -s nullglob
+          for f in \
+            "${BUNDLE_DIR}"/dmg/*.dmg \
+            "${BUNDLE_DIR}"/nsis/*.exe \
+            "${BUNDLE_DIR}"/msi/*.msi \
+            "${BUNDLE_DIR}"/deb/*.deb \
+            "${BUNDLE_DIR}"/appimage/*.AppImage; do
+            cp "$f" release-assets/
+          done
+          ls -la release-assets/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-android:
+    name: Android APK
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Configure optional Android release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/wzyrm-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/wzyrm-release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests & build release APK
+        working-directory: mobile/android
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle testDebugUnitTest
+          gradle assembleRelease "-PversionName=${VERSION}" "-PversionCode=${ANDROID_VERSION_CODE}"
+          mkdir -p ../../release-assets
+          cp app/build/outputs/apk/release/app-release.apk "../../release-assets/wzyrm-android-v${VERSION}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-extension:
+    name: Browser Extension (MV3 zip)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test & package MV3 browser extension
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          (cd extensions/browser && node test/manifest.test.mjs)
+          mkdir -p release-assets
+          (cd extensions/browser && zip -r "../../release-assets/wzyrm-browser-extension-v${VERSION}.zip" . -x "test/*" "*.DS_Store")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-hub, build-desktop, build-android, build-extension]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          (cd all-assets && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt all-assets/SHA256SUMS.txt
+          ./scripts/extract-changelog.sh "$TAG" > final-notes.md
+          cat <<'EOF' >> final-notes.md
+
+          ---
+
+          ### Install & Verify
+          - **macOS (unsigned preview):** After dragging `wzyrm.app` to `/Applications`, clear Gatekeeper once: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`
+          - **Android:** Sideload `wzyrm-android-*.apk` directly on Android 10–16 (no Play Store account required).
+          - **Browser Extension:** Unzip `wzyrm-browser-extension-*.zip` and click **Load unpacked** in `chrome://extensions` (or `about:debugging` in Firefox).
+          - **Verify checksums:** `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS).
+          EOF
+          gh release upload "$TAG" all-assets/* --clobber
+          gh release edit "$TAG" --draft=false --title "wzyrm ${TAG}" --notes-file final-notes.md

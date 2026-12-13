@@ -14,7 +14,13 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="https://github.com/user1303836/wzyrm/releases/latest">
+    <img src="https://img.shields.io/github/v/release/user1303836/wzyrm?style=flat-square&amp;color=2B4BF2&amp;label=release" alt="Latest release">
+  </a>
+</p>
+
+<p align="center">
+  <a href="#download--quick-start">Download</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="./docs/GETTING_STARTED.md">Getting Started</a> &nbsp;·&nbsp;
   <a href="./docs/ARCHITECTURE.md">Architecture</a>
@@ -36,19 +42,31 @@
 
 ---
 
-## Quick Start
+## Download & Quick Start
 
-### 1. Start on your computer (macOS, Windows, Linux)
+### 1. Download & open on your computer (macOS, Windows, Linux)
 
-1. Open the **wzyrm** desktop app (or build once from source below).
-2. Choose **Use This Computer** — `wzyrm` starts your local hub automatically in the background and stores everything privately in `~/.wzyrm`.
-3. Paste screenshots, links, raw `.wav` bounces, or notes straight into a channel.
+Grab the latest self-contained installer from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles the local `wzyrmd` hub inside itself with zero Go, Rust, or terminal setup:
+
+| Platform | Download |
+| :--- | :--- |
+| **macOS** (Apple Silicon / Intel) | `wzyrm_*_aarch64.dmg` or `wzyrm_*_x64.dmg` |
+| **Windows** (x64) | `wzyrm_*_x64-setup.exe` or `.msi` |
+| **Linux** (x64) | `wzyrm_*_amd64.AppImage` or `.deb` |
+| **Android** (API 29–35 / Galaxy S25) | `wzyrm-android-v*.apk` (sideloadable) |
+| **Browser Extension** (Chrome / Arc / Brave / Edge / Firefox) | `wzyrm-browser-extension-v*.zip` |
+| **Standalone Hub & CLI** (Mac / Linux / Windows / NAS) | `wzyrm-hub-v*-<os>-<arch>.tar.gz` (`.zip` on Windows) |
+
+1. Open **wzyrm** and click **Use This Computer** — `wzyrm` starts your local hub automatically in the background and stores everything privately in `~/.wzyrm`.
+2. Paste screenshots, links, raw `.wav` bounces, or notes straight into a channel.
+
+> **macOS unsigned preview note:** Until Developer ID notarization is enabled, clear Gatekeeper once after dragging `wzyrm.app` to `/Applications`: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`.
 
 ### 2. Add your phone & other computers (2 minutes)
 
 1. Install and sign in to [Tailscale](https://tailscale.com/download) on your hub computer and on your phone / second computer.
-2. Enable private HTTPS routing on your hub (`./bin/wzyrm setup --enable-serve`), then open the printed `https://<your-computer>.<your-tailnet>.ts.net` address:
-   - **Android:** Open in Chrome and tap **Add to Home screen** for instant PWA Share Sheet support (with offline capture queueing), or sideload the native Kotlin [Android app](./mobile/android/) for background resumable multi-GB video/photo Share Sheet uploads.
+2. Enable private HTTPS routing on your hub (`wzyrm setup --enable-serve`), then open the printed `https://<your-computer>.<your-tailnet>.ts.net` address:
+   - **Android:** Sideload `wzyrm-android-v*.apk` from [Releases](https://github.com/user1303836/wzyrm/releases/latest) for background 4 MiB resumable Share Sheet uploads, or open in Chrome and tap **Add to Home screen** for zero-install PWA Share Sheet support.
    - **iPhone / iPad:** Open in Safari and tap **Share -> Add to Home Screen**.
    - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste that URL.
 
@@ -168,5 +186,6 @@ echo "check out https://stripe.press/book/nomad-letters #investing" | ./bin/wzyr
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — System architecture, storage model, API, and plugin design
 - [docs/UI_DESIGN_GUIDE.md](./docs/UI_DESIGN_GUIDE.md) — Built-in themes, custom `.css` ricing contract, and UI craft rules
 - [docs/IMAGE_QUICK_FIND.md](./docs/IMAGE_QUICK_FIND.md) — Opt-in local OCR and visual image search design
+- [CHANGELOG.md](./CHANGELOG.md) & [docs/RELEASING.md](./docs/RELEASING.md) — Release history and automated multi-platform release runbook
 - [config.example.toml](./config.example.toml) — Complete annotated configuration reference
 - [AGENTS.md](./AGENTS.md) — Core product philosophies and contributor guide

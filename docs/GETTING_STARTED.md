@@ -18,7 +18,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ### First Launch
 
-1. Open the **wzyrm** desktop app (or build from source with `make build-desktop` / run `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433)).
+1. Download the desktop installer for macOS, Windows, or Linux from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles `wzyrmd` inside itself so no extra setup is required. *(macOS preview builds: run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once after installing. Prefer building from source? Run `make build-desktop` or `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).)*
 2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine. The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433` and shuts it down cleanly when you quit.
 3. Drop anything into a channel: paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** for temporary drops that expire automatically unless pinned.
 
@@ -46,7 +46,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
    ```
    `wzyrm setup` creates `~/.wzyrm/config.toml` if absent (preserving existing settings), configures `tailscale serve --bg http://127.0.0.1:7433`, and prints your private URL (e.g. `https://mac-mini.your-tailnet.ts.net`). You can copy it anytime from the bottom status strip or **Settings -> Connection**.
 3. **Connect each device:**
-   - **Android (PWA or Native APK):** Open your `https://...ts.net` URL in Chrome, tap the **three-dot menu**, and choose **Add to Home screen** / **Install app** for instant Share Sheet support and offline queueing. For sharing multi-GB 4K videos reliably in the background with the screen off, build & sideload the native Kotlin app in [mobile/android/README.md](../mobile/android/README.md) (`make build-android`).
+   - **Android (Native APK or PWA):** Download and sideload `wzyrm-android-v*.apk` from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)** (or build via `make build-android` / [mobile/android/README.md](../mobile/android/README.md)) for background 4 MiB resumable Share Sheet uploads—even for multi-GB 4K videos with the screen off. Prefer zero-install? Open your `https://...ts.net` URL in Chrome, tap the **three-dot menu**, and choose **Add to Home screen** for instant PWA Share Sheet support and offline queueing.
    - **iPhone / iPad:** Open the same URL in Safari -> **Share** -> **Add to Home Screen**.
    - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste your `https://...ts.net` URL.
 
