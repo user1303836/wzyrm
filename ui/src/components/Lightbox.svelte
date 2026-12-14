@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
   import { formatBytes, formatDurationPrecise } from '../lib/format';
@@ -8,6 +9,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedPng, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
+  import { isEditableTarget } from '../lib/hotkeys';
   import CropOverlay from './CropOverlay.svelte';
   import Icon from './Icon.svelte';
 
@@ -63,15 +65,12 @@
   const text = $derived(att.extracted_text?.trim() ? att.extracted_text : '');
 
   onMount(() => {
-    dialog.showModal();
-    dialog.focus();
     if (native && !att.source_offline) prewarmDragAttachments([att], { eager: true });
     window.addEventListener('keydown', keydown, true);
     return () => {
       disposed = true;
       clearTimeout(timer);
       window.removeEventListener('keydown', keydown, true);
-      dialog.close();
     };
   });
 
@@ -118,13 +117,19 @@
     };
   });
 
+  function dismiss() {
+    if (cropping) { cropping = false; adjusting = false; }
+    else if (showText) showText = false;
+    else return onClose();
+    dialog.focus({ preventScroll: true });
+  }
+
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || document.fullscreenElement) return;
+    if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.fullscreenElement ||
+        isEditableTarget(e.target) || !dialog.contains(document.activeElement)) return;
     const key = e.key.toLowerCase();
     if (key === 'escape') {
-      if (cropping) { cropping = false; adjusting = false; }
-      else if (showText) showText = false;
-      else onClose();
+      dismiss();
     } else if (att.kind === 'video' && (key === 'i' || key === 'o')) mark(key);
     else if (cropping || e.target instanceof HTMLVideoElement) return;
     else if (key === 'arrowleft' && hasPrev) onPrev();
@@ -205,7 +210,7 @@
   </button>
 {/snippet}
 
-<dialog bind:this={dialog} aria-label={att.filename} data-wzyrm-part="lightbox" oncancel={(e) => { e.preventDefault(); onClose(); }}>
+<dialog bind:this={dialog} use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>
     <strong data-tauri-drag-region>{att.filename}</strong>
     <span class="meta desktop">{formatBytes(att.size_bytes)}</span>

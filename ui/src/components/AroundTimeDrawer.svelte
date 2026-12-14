@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showDialog } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
   import { fetchItemsAround, HttpError } from '../lib/api';
   import { localDate, localTime, timelineRows, timeWindows, waveformPeaks } from '../lib/aroundTime';
@@ -41,11 +42,9 @@
   const clipped = $derived(page && (page.has_earlier || page.has_later));
 
   onMount(() => {
-    dialog.showModal();
     return () => {
       disposed = true;
       clearTimeout(timer);
-      dialog.close();
     };
   });
 
@@ -69,7 +68,7 @@
       if (refresh) return;
       await tick();
       if (signal.aborted) return;
-      const row = dialog.querySelector<HTMLElement>('[data-anchor="true"]');
+      const row = dialog.querySelector<HTMLElement>('[data-anchor="true"]') ?? dialog.querySelector<HTMLElement>('.row');
       row?.scrollIntoView({ block: 'center', behavior: 'instant' });
       row?.querySelector<HTMLButtonElement>('.jump')?.focus({ preventScroll: true });
     }).catch((err) => {
@@ -151,7 +150,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
+<dialog bind:this={dialog} use:showDialog class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
   oncancel={(e) => { e.preventDefault(); onClose(); }}
   onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
   <div class="timeline" class:compact={page && rows.length < 6} style:--rows={rows.length}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, showDialog } from '../lib/focus';
   import { onMount } from 'svelte';
   import { fetchItem, sendToClipboard } from '../lib/api';
   import { createDayShare } from '../lib/assetActions';
@@ -34,7 +35,6 @@
     files.length || (whole && (item.body || item.links?.length))));
 
   onMount(() => {
-    dialog.showModal();
     const controller = new AbortController();
     const ids = [...new Set(targets.map((target) => target.item_id))];
     void Promise.all(ids.map((id) => fetchItem(id, controller.signal))).then((items) => {
@@ -48,7 +48,7 @@
     }).catch(() => {
       if (!controller.signal.aborted) error = 'Some of these files or posts are unavailable. Check your selection.';
     });
-    return () => { controller.abort(); dialog.close(); };
+    return () => controller.abort();
   });
 
   async function send() {
@@ -84,7 +84,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-label="Share for 24 hours"
+<dialog bind:this={dialog} use:showDialog aria-label="Share for 24 hours"
   oncancel={(e) => { if (pending) e.preventDefault(); else onClose(); }}
   onpointerdown={(e) => { if (e.target === dialog && !pending) onClose(); }}>
   <form onsubmit={submit}>
@@ -112,7 +112,7 @@
       <label><input type="checkbox" bind:checked={include} disabled={pending || !!url} /> Include original post note &amp; sibling files</label>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if url}<input class="link" aria-label="Share link" readonly value={url} onfocus={(e) => e.currentTarget.select()} />{/if}
+    {#if url}<input use:autofocus={'select'} class="link" aria-label="Share link" readonly value={url} onfocus={(e) => e.currentTarget.select()} />{/if}
     <footer>
       <button type="button" disabled={pending} onclick={onClose}>{url ? 'Done' : 'Cancel'}</button>
       {#if !url}

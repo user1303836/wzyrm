@@ -206,15 +206,19 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
   return false;
 }
 
+export function isEditing(e: Event): boolean {
+  return isEditableTarget(e.target) || (typeof document !== 'undefined' && isEditableTarget(document.activeElement));
+}
+
 export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = false): boolean {
-  if (!combo) return false;
+  if (!combo || e.isComposing || e.defaultPrevented) return false;
   const normalized = normalizeComboString(combo);
   const parts = normalized.split('+');
   const wantMod = parts.includes('Mod');
@@ -234,8 +238,9 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
     if (canonicalKeyName(e.key) !== wantKey) return false;
   }
 
-  if (!allowInInput && !wantMod && wantKey !== 'Escape' && isEditableTarget(e.target)) {
-    return false;
+  if (wantKey !== 'Escape' && isEditing(e)) {
+    if (!allowInInput || !wantMod || ['A', 'C', 'V', 'X', 'Y', 'Z', 'Space', 'Enter', 'Backspace', 'Delete'].includes(wantKey)
+      || wantKey.startsWith('Arrow')) return false;
   }
   return true;
 }

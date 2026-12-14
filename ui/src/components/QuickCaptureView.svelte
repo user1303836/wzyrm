@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { autofocus } from '../lib/focus';
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { mergeChannel } from '../lib/channels';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     formatComboDisplay,
-    isEditableTarget,
+    isEditing,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -24,6 +25,9 @@
   let sending = $state(false);
   let errorMsg = $state<string | null>(null);
   let postedFlash = $state(false);
+  let flashTimer: ReturnType<typeof setTimeout>;
+  let hubReady = Promise.resolve();
+  let refreshId = 0;
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
   let dragOver = $state(false);
@@ -125,22 +129,26 @@
   });
 
   onDestroy(() => {
+    clearTimeout(flashTimer);
     for (const url of previews.values()) URL.revokeObjectURL(url);
   });
 
   function focusInput() {
-    requestAnimationFrame(() => textareaEl?.focus());
+    if (!pickerOpen) textareaEl?.focus();
   }
 
-  async function openPicker() {
+  function openPicker() {
     pickerQuery = '';
     const idx = availableChannels.findIndex((c) => c.slug === selectedSlug);
     pickerIndex = idx >= 0 ? idx : 0;
     pickerOpen = true;
-    await tick();
-    pickerInputEl?.focus();
-    pickerInputEl?.select();
   }
+
+  $effect(() => {
+    if (!pickerOpen || !pickerInputEl) return;
+    const options = pickerInputEl.closest('[role="listbox"]')?.querySelectorAll('[role="option"]');
+    options?.[pickerIndex]?.scrollIntoView({ block: 'nearest' });
+  });
 
   function closePicker(refocusTextarea = true) {
     pickerOpen = false;
@@ -162,35 +170,51 @@
 
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list);
-    if (incoming.length > 0) stagedFiles = [...stagedFiles, ...incoming];
+    if (incoming.length > 0) {
+      stagedFiles = [...stagedFiles, ...incoming];
+      focusInput();
+    }
   }
 
   function removeFile(idx: number) {
     stagedFiles = stagedFiles.filter((_, i) => i !== idx);
+    focusInput();
   }
 
   async function submit() {
     if (sending) return;
-    const text = body.trim();
+    const destination = selectedId || selectedSlug;
+    const submittedBody = body;
+    const text = submittedBody.trim();
     const files = [...stagedFiles];
     if (!text && files.length === 0) return;
 
+    body = '';
+    stagedFiles = [];
+    focusInput();
     sending = true;
     errorMsg = null;
     try {
-      await postItem(selectedId || selectedSlug, {
+      // Reopening the window can supersede a pending lookup of the desktop hub URL.
+      let ready: Promise<void>;
+      do {
+        ready = hubReady;
+        await ready;
+      } while (ready !== hubReady);
+      await postItem(destination, {
         body: text,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
-      body = '';
-      stagedFiles = [];
-      if (inTauri) {
-        await hideQuickCapture();
+      if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
+        await hideQuickCapture().catch(() => {});
       } else {
         postedFlash = true;
-        setTimeout(() => (postedFlash = false), 1200);
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => (postedFlash = false), 1200);
       }
     } catch (err) {
+      body = [submittedBody, body].filter(Boolean).join('\n');
+      stagedFiles = [...files, ...stagedFiles];
       errorMsg = err instanceof Error ? err.message : 'Failed to post';
     } finally {
       sending = false;
@@ -198,6 +222,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing) return;
     if (matchesHotkey(e, channelHotkey, true)) {
       e.preventDefault();
       if (pickerOpen) {
@@ -225,6 +250,7 @@
   }
 
   function handlePickerKeydown(e: KeyboardEvent) {
+    if (e.isComposing || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
       e.preventDefault();
       if (filteredChannels.length > 0) {
@@ -254,6 +280,7 @@
   }
 
   function handleTextareaKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
     if (
       e.key === 'Tab' &&
       !e.shiftKey &&
@@ -298,12 +325,11 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+    if (e.defaultPrevented || isEditing(e)) return;
     const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0) {
       e.preventDefault();
       addFiles(files);
-      focusInput();
       return;
     }
     const text = e.clipboardData?.getData('text/plain') || '';
@@ -321,18 +347,20 @@
     request?.abort();
     request = new AbortController();
     const { signal } = request;
+    const current = ++refreshId;
     hotkeys = loadSavedHotkeys();
     if (inTauri) {
-      const cfg = await getHubConfig();
-      if (signal.aborted) return;
-      if (cfg?.url) {
+      hubReady = getHubConfig().then((cfg) => {
+        if (signal.aborted || current !== refreshId || !cfg?.url) return;
         setHubBaseUrl(cfg.url);
         setAuthToken(cfg.token ?? null);
-      }
+      });
+      await hubReady;
+      if (signal.aborted || current !== refreshId) return;
     }
     try {
       const boot = await fetchBootstrap(signal);
-      if (signal.aborted) return;
+      if (signal.aborted || current !== refreshId) return;
       disconnect?.();
       channels = boot.channels;
       disconnect = watchChannelUpdates(boot.latest_seq, (update) => {
@@ -347,18 +375,18 @@
   }
 
   onMount(() => {
+    focusInput();
+    void refreshHubAndChannels();
     const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
       errorMsg = null;
-      pickerOpen = false;
-      focusInput();
+      closePicker();
       void refreshHubAndChannels();
     });
-    void refreshHubAndChannels();
-    focusInput();
 
     const onWinFocus = () => {
       hotkeys = loadSavedHotkeys();
-      if (!pickerOpen) focusInput();
+      if (pickerOpen) pickerInputEl?.focus();
+      else focusInput();
     };
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'wzyrm_hotkeys_v1') hotkeys = loadSavedHotkeys();
@@ -366,6 +394,7 @@
     window.addEventListener('focus', onWinFocus);
     window.addEventListener('storage', onStorage);
     return () => {
+      refreshId++;
       window.removeEventListener('focus', onWinFocus);
       window.removeEventListener('storage', onStorage);
       request?.abort();
@@ -440,6 +469,7 @@
             <Icon name="hash" size={12} class="text-[var(--ink-muted)]" />
             <input
               bind:this={pickerInputEl}
+              use:autofocus
               bind:value={pickerQuery}
               onkeydown={handlePickerKeydown}
               oninput={() => (pickerIndex = 0)}
@@ -459,7 +489,7 @@
                   type="button"
                   role="option"
                   aria-selected={current}
-                  onmouseenter={() => (pickerIndex = idx)}
+                  onpointermove={() => (pickerIndex = idx)}
                   onclick={() => pickChannel(ch.id)}
                   class={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 text-[12px] transition cursor-pointer ${
                     active
@@ -563,6 +593,7 @@
         type="file"
         multiple
         class="hidden"
+        oncancel={focusInput}
         onchange={(e) => {
           if (e.currentTarget.files) addFiles(e.currentTarget.files);
           e.currentTarget.value = '';

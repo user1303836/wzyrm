@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, focusPanel } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
   import { channelIndex } from '../lib/channels';
@@ -73,7 +74,6 @@
   let dialog: HTMLDivElement;
   let input: HTMLInputElement;
   let list: HTMLDivElement;
-  let pinInput: HTMLInputElement | undefined = $state();
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let dragging = false;
@@ -227,6 +227,7 @@
     if (busy) return;
     busy = true;
     menu = false;
+    input.focus();
     try {
       await run();
     } catch (err) {
@@ -428,11 +429,20 @@
       handled();
       if (menu) toggleActions();
       else if (pinning) { pinning = false; input.focus(); }
+      else if (filters) { filters = false; input.focus(); }
       else onClose();
       return;
     }
+    if ((pinning && !menu) || e.target instanceof HTMLVideoElement) return;
+    if (command && key === 'c' && ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString())) return;
     if (command && key === 'j') { handled(); toggleActions(); return; }
     if (menu && active) {
+      const editing = e.key === 'Backspace' || e.key === 'Delete'
+        || (command ? ['a', 'v', 'x', 'y', 'z'].includes(key) : e.key.length === 1 && e.key !== ' ');
+      if (e.target === input && editing) {
+        toggleActions();
+        return;
+      }
       handled();
       if (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) moveAction(actionIndex + 1);
       else if (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) moveAction(actionIndex - 1);
@@ -443,16 +453,7 @@
       else if (command && key === 'd' && exportFile) void perform(() => save(exportFile!));
       return;
     }
-    if (e.key === 'Tab') {
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('input, button:not([disabled]):not([tabindex="-1"]), a, video'))
-        .filter((el) => el.offsetWidth > 0);
-      if (e.shiftKey && document.activeElement === focusable[0]) { handled(); focusable.at(-1)?.focus(); }
-      else if (!e.shiftKey && document.activeElement === focusable.at(-1)) { handled(); focusable[0]?.focus(); }
-      return;
-    }
-    if (pinning || e.target instanceof HTMLVideoElement) return;
     if (command && key === 'c') {
-      if ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString()) return;
       if (primaryCopy) { handled(); void perform(primaryCopy.run); }
     } else if (command && key === 'd' && exportFile) {
       handled();
@@ -463,7 +464,7 @@
     } else if (e.key === 'Backspace' && !query && scope && e.target === input) {
       handled();
       scopeCleared = true;
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !command && !e.altKey && !e.shiftKey) {
       handled();
       stepVertical(e.key === 'ArrowDown' ? 1 : -1);
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !command && !e.shiftKey) {
@@ -473,7 +474,7 @@
         handled();
         const idx = files.findIndex((file) => file.id === target?.id);
         selectAttachment(files[(idx + dir + files.length) % files.length]);
-      } else if (grid || active?.key.startsWith('used:')) {
+      } else if (!e.altKey && (e.target !== input || !query) && (grid || active?.key.startsWith('used:'))) {
         handled();
         pick(index + dir, true);
       }
@@ -484,22 +485,19 @@
   }
 
   onMount(() => {
-    const previous = document.activeElement;
-    input.focus();
-    input.setSelectionRange(query.length, query.length);
+    autofocus(input, 'end');
     window.addEventListener('keydown', keydown, true);
     return () => {
       disposed = true;
       clearTimeout(noticeTimer);
       window.removeEventListener('keydown', keydown, true);
-      if (!floating && previous instanceof HTMLElement) previous.focus({ preventScroll: true });
     };
   });
 </script>
 
 <div class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true">
   {#if !floating}<button class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
-  <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find">
+  <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
     <div class="searchbar" data-tauri-drag-region>
       <Icon name="search" size={17}/>
       {#if scope}
@@ -519,11 +517,20 @@
       {/if}
       {#if onPinView && search}
         <button class="tool" title="Pin view" aria-label="Pin view" aria-pressed={pinning}
-          onclick={async () => { pinning = !pinning; pinName = term.slice(0, 28); await tick(); pinInput?.select(); }}>
+          onclick={() => {
+            filters = false;
+            pinning = !pinning;
+            pinName = term.slice(0, 28);
+            if (!pinning) input.focus();
+          }}>
           <Icon name="bookmark" />
         </button>
       {/if}
-      <button class="tool" aria-label="Search filters" title="Search filters" aria-pressed={filters} onclick={() => filters = !filters}><Icon name="filter" /></button>
+      <button class="tool" aria-label="Search filters" title="Search filters" aria-pressed={filters} onclick={() => {
+        pinning = false;
+        filters = !filters;
+        input.focus();
+      }}><Icon name="filter" /></button>
       <button class="tool" aria-label={grid ? 'List view' : 'Grid view'} title={grid ? 'List view' : 'Grid view'} onclick={toggleGrid}>
         <Icon name={grid ? 'list' : 'grid'} />
       </button>
@@ -543,7 +550,7 @@
         pinning = false;
         input.focus();
       }}>
-        <input bind:this={pinInput} bind:value={pinName} aria-label="View name" placeholder="View name" />
+        <input use:autofocus={'select'} bind:value={pinName} aria-label="View name" placeholder="View name" />
         <button type="submit">Pin View</button>
         <button type="button" onclick={() => { pinning = false; input.focus(); }}>Cancel</button>
       </form>
@@ -647,7 +654,7 @@
           <button role="menuitem" tabindex="-1" id={`qf-action-${n}`} data-action={n}
             class:current={actionIndex === n}
             onpointermove={() => actionIndex = n}
-            onclick={() => { input.focus(); void perform(action.run); }}>
+            onclick={() => perform(action.run)}>
             <Icon name={action.icon} size={14} /> {action.label}
             {#if action.shortcut}<kbd>{action.shortcut}</kbd>{/if}
           </button>

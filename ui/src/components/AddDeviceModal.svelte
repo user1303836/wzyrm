@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { escape, focusPanel } from '../lib/focus';
   import PairingReady from './PairingReady.svelte';
   import type { Item, PairedDevice } from '../lib/types';
   import { onDestroy } from 'svelte';
@@ -424,6 +425,9 @@
 
     <div
       data-wzyrm-part="modal"
+      tabindex="-1"
+      use:focusPanel
+      use:escape={onClose}
       data-add-device-modal="true"
       class="relative z-10 w-full max-w-[468px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[90vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"

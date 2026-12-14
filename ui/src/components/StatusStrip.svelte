@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { escape, focusPanel } from '../lib/focus';
   import { version as APP_VERSION } from '../../package.json';
   import type { QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
   import { formatBytes, formatRelativeDate } from '../lib/format';
@@ -47,19 +48,6 @@
     if (offlineDrops.length === 0 && outboxOpen) {
       outboxOpen = false;
     }
-  });
-
-  $effect(() => {
-    if (!outboxOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        outboxOpen = false;
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
   });
 
   const connectionInfo = $derived.by(() => {
@@ -315,6 +303,9 @@
 
           <div
             data-outbox-popover="true"
+            tabindex="-1"
+            use:focusPanel
+            use:escape={() => outboxOpen = false}
             role="dialog"
             aria-label="Offline Outbox"
             class="absolute left-0 bottom-[calc(100%+8px)] z-40 w-[348px] max-w-[calc(100vw-24px)] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden text-xs animate-item-in"

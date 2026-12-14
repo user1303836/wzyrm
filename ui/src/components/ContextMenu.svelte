@@ -38,9 +38,13 @@
   }
 
   $effect(() => {
-    if (menu.open && activeIdx >= 0) {
-      menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`)?.scrollIntoView({ block: 'nearest' });
-    }
+    if (!menu.open) return;
+    const submenu = openSubmenu && subActiveIdx >= 0;
+    const list = submenu ? subMenuEl : menuEl;
+    const index = submenu ? subActiveIdx : activeIdx;
+    const row = list?.querySelector<HTMLElement>(`[data-cm-idx="${index}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest' });
   });
 
   async function clampMainPosition(rawX: number, rawY: number) {
@@ -103,7 +107,13 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!menu.open) return;
+    if (!menu.open || e.isComposing || e.defaultPrevented) return;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeContextMenu();
+      return;
+    }
 
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -114,6 +124,15 @@
       } else {
         closeContextMenu();
       }
+      return;
+    }
+
+    if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      const index = stepIndex(openSubmenu?.items ?? menu.entries, -1, e.key === 'Home' ? 1 : -1);
+      if (openSubmenu) subActiveIdx = index;
+      else activeIdx = index;
       return;
     }
 
@@ -177,26 +196,42 @@
   }
 
   onMount(() => {
+    let previous: Element | null = null;
+    let beforeClick: Element | null = null;
+    let anchorRect: DOMRect | undefined;
     const unsub = subscribeContextMenu((next) => {
+      if (next.open && !menu.open) {
+        const active = document.activeElement;
+        previous = beforeClick && active instanceof HTMLElement && active.tabIndex < 0 ? beforeClick : active;
+        beforeClick = null;
+      }
+      if (!next.open && previous instanceof HTMLElement && previous.isConnected &&
+          (menuEl?.contains(document.activeElement) || subMenuEl?.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true });
+      }
+      anchorRect = next.anchor?.getBoundingClientRect();
       menu = next;
       openSubmenuId = null;
       subActiveIdx = -1;
-      activeIdx = -1;
+      activeIdx = stepIndex(next.entries, -1, 1);
       if (next.open) {
         clampMainPosition(next.x, next.y);
       }
     });
 
     const onPointerDown = (e: PointerEvent) => {
-      if (!menu.open) return;
       const target = e.target;
       if (target instanceof Element && target.closest('[data-wzyrm-context-menu]')) return;
-      closeContextMenu();
+      if (menu.open) closeContextMenu();
+      // Right-clicking a non-focusable row can blur the opener before contextmenu.
+      beforeClick = e.button === 2 || e.ctrlKey ? document.activeElement : null;
     };
     const onScroll = (e: Event) => {
       if (!menu.open) return;
       const target = e.target;
       if (target instanceof Element && target.closest('[data-wzyrm-context-menu]')) return;
+      const rect = menu.anchor?.getBoundingClientRect();
+      if (anchorRect && rect?.x === anchorRect.x && rect.y === anchorRect.y) return;
       closeContextMenu();
     };
     const onBlurOrResize = () => {
@@ -241,7 +276,8 @@
           aria-expanded={openSubmenuId === entry.id}
           disabled={entry.disabled}
           data-cm-idx={idx}
-          onmouseenter={(e) => {
+          onpointermove={(e) => {
+            if (entry.disabled || openSubmenuId === entry.id) return;
             activeIdx = idx;
             showSubmenu(entry, e.currentTarget, false);
           }}
@@ -270,7 +306,8 @@
           role="menuitem"
           disabled={entry.disabled}
           data-cm-idx={idx}
-          onmouseenter={() => {
+          onpointermove={() => {
+            if (entry.disabled) return;
             activeIdx = idx;
             openSubmenuId = null;
             subActiveIdx = -1;
@@ -328,7 +365,8 @@
             type="button"
             role="menuitem"
             disabled={sub.disabled}
-            onmouseenter={() => (subActiveIdx = sIdx)}
+            data-cm-idx={sIdx}
+            onpointermove={() => { if (!sub.disabled) subActiveIdx = sIdx; }}
             onclick={(e) => {
               e.stopPropagation();
               triggerAction(sub);

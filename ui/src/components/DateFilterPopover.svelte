@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, escape, focusPanel } from '../lib/focus';
   import {
     buildPresetDateFilter,
     resolveDateFilterParams,
@@ -20,6 +21,7 @@
   } = $props();
 
   let open = $state(false);
+  let firstDate = $state<HTMLInputElement>();
   let draftMode = $state<DateFilterMode>('range');
   let draftFrom = $state('');
   let draftTo = $state('');
@@ -88,19 +90,6 @@
     open = false;
   }
 
-  $effect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        open = false;
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
-
   const canApply = $derived(
     draftMode === 'exact' || draftMode === 'after'
       ? Boolean(draftFrom)
@@ -159,6 +148,9 @@
 
     <div
       data-date-filter-popover
+      tabindex="-1"
+      use:focusPanel
+      use:escape={() => open = false}
       role="dialog"
       aria-label="Date filter"
       class="absolute right-0 top-[calc(100%+6px)] z-40 w-[276px] max-w-[calc(100vw-24px)] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-3 space-y-3 text-xs animate-item-in"
@@ -188,7 +180,10 @@
           {#each modes as m (m.id)}
             <button
               type="button"
-              onclick={() => (draftMode = m.id)}
+              onclick={() => {
+                if (draftMode === m.id) firstDate?.focus();
+                else draftMode = m.id;
+              }}
               class={`h-6 rounded-sm text-[11px] transition cursor-pointer ${
                 draftMode === m.id
                   ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
@@ -207,6 +202,7 @@
                 <span class="text-[10.5px] text-[var(--ink-muted)]">From</span>
                 <input
                   type="date"
+                  bind:this={firstDate} use:autofocus
                   bind:value={draftFrom}
                   class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
                 />
@@ -225,6 +221,7 @@
               <span class="text-[10.5px] text-[var(--ink-muted)]">On date</span>
               <input
                 type="date"
+                bind:this={firstDate} use:autofocus
                 bind:value={draftFrom}
                 class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
               />
@@ -234,6 +231,7 @@
               <span class="text-[10.5px] text-[var(--ink-muted)]">On or after</span>
               <input
                 type="date"
+                bind:this={firstDate} use:autofocus
                 bind:value={draftFrom}
                 class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
               />
@@ -243,6 +241,7 @@
               <span class="text-[10.5px] text-[var(--ink-muted)]">On or before</span>
               <input
                 type="date"
+                bind:this={firstDate} use:autofocus
                 bind:value={draftTo}
                 class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
               />

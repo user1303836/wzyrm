@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, escape, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount } from 'svelte';
   import type {
     BackupInspectResponse,
@@ -803,6 +804,8 @@
     {#if changingLocation}
       <div
         data-storage-volume-picker="true"
+        use:restoreFocus
+        use:escape={() => { if (inspectResult) inspectResult = null; else changingLocation = false; }}
         class="pt-3 border-t border-[var(--border-hairline)] space-y-3"
       >
         {#if !inspectResult || !inspectResult.ok || !inspectResult.writable}
@@ -876,7 +879,7 @@
           >
             <input
               type="text"
-              data-storage-custom-path="true"
+              data-storage-custom-path="true" use:autofocus={'select'}
               bind:value={customTargetPath}
               placeholder="/Volumes/Home NAS/wzyrm or folder path"
               class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
@@ -945,7 +948,7 @@
               <span class="text-[10.5px] text-[var(--ink-muted)]">Friendly drive name</span>
               <input
                 type="text"
-                data-storage-volume-label="true"
+                data-storage-volume-label="true" use:autofocus={'select'}
                 bind:value={customVolumeLabel}
                 placeholder="Home NAS"
                 class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
@@ -1024,7 +1027,7 @@
     </div>
 
     {#if editingBackupDest}
-      <div class="space-y-2 pt-1">
+      <div use:restoreFocus use:escape={() => editingBackupDest = false} class="space-y-2 pt-1">
         {#if inTauri}
           <button
             type="button"
@@ -1044,7 +1047,7 @@
         >
           <input
             type="text"
-            data-backup-dest-input="true"
+            data-backup-dest-input="true" use:autofocus={'select'}
             bind:value={backupDestPath}
             placeholder="/Volumes/Backup Drive/wzyrm-backups"
             class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
@@ -1109,6 +1112,8 @@
     {#if restoreOpen}
       <div
         data-restore-panel="true"
+        use:restoreFocus
+        use:escape={() => { if (restoreInspect) restoreInspect = null; else restoreOpen = false; }}
         class="pt-3 border-t border-[var(--border-hairline)] space-y-2.5"
       >
         <div class="flex items-center justify-between gap-2">
@@ -1149,7 +1154,7 @@
         >
           <input
             type="text"
-            data-restore-path-input="true"
+            data-restore-path-input="true" use:autofocus={'select'}
             bind:value={restorePath}
             placeholder="Path to backup folder (e.g. /Volumes/Backup)"
             class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
@@ -1344,6 +1349,8 @@
     {#if handoffOpen && !handoffActive && !handoffCompleted}
       <div
         data-handoff-wizard="true"
+        use:restoreFocus
+        use:escape={() => { if (handoffInspect) handoffInspect = null; else handoffOpen = false; }}
         class="pt-3 border-t border-[var(--border-hairline)] space-y-3"
       >
         {#if !handoffInspect || !handoffInspect.ok}
@@ -1426,7 +1433,7 @@
             <div class="flex items-center gap-2">
               <input
                 type="text"
-                data-handoff-url-input="true"
+                data-handoff-url-input="true" use:autofocus={'select'}
                 bind:value={handoffUrl}
                 placeholder="http://home-nas.local:7433 or https://nas.tailnet.ts.net"
                 class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
@@ -1444,7 +1451,7 @@
             {#if showHandoffToken}
               <input
                 type="password"
-                data-handoff-token-input="true"
+                data-handoff-token-input="true" use:autofocus={'select'}
                 bind:value={handoffToken}
                 placeholder="Destination owner token (optional if destination is open)"
                 class="w-full h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"

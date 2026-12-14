@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusPanel } from '../lib/focus';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
   import type { OpenArena } from '../lib/arena';
@@ -70,21 +71,25 @@
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
     onShareItem?: (item: Item) => void;
-    onAddTag: (item: Item, tag: string) => void;
+    onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
-    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
-    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
+    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags?: () => void) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags?: () => void) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
   let composerRef:
     | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
     | undefined = $state();
+
+  export function focus() {
+    composerRef?.focus();
+  }
 
   export function pasteFiles(files: File[]) {
     composerRef?.appendFiles(files);
@@ -97,6 +102,8 @@
 
 {#if parentItem}
   <aside
+    tabindex="-1"
+    use:focusPanel={'drawer'}
     data-wzyrm-part="thread-drawer"
     class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
   >
@@ -135,7 +142,7 @@
           {onOpenLightbox}
           {onOpenReader}
           {onProvenance}
-          onOpenThread={() => {}}
+          onOpenThread={focus}
           {onJumpChannel}
           {onClickTag}
           {onTogglePin}
@@ -196,7 +203,7 @@
             {onOpenLightbox}
             {onOpenReader}
           {onProvenance}
-            onOpenThread={() => {}}
+            onOpenThread={focus}
             {onJumpChannel}
             {onClickTag}
             {onTogglePin}

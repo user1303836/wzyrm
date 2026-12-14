@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
+  import { autofocus, escape, focusPanel, restoreFocus } from '../lib/focus';
+  import { openContextMenu } from '../lib/contextMenu';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
@@ -13,6 +15,7 @@
     savedViews = [],
     activeNav,
     collapsed = false,
+    mobile = false,
     mobileOpen = false,
     tauriMac = false,
     quickFindCombo = 'Mod+K',
@@ -24,6 +27,8 @@
     onCreateChannel,
     onCreateCategory,
     onToggleCategory,
+    onRenameCategory,
+    onEditView,
     onDeleteView,
     onDropItemOnChannel,
     onDropItemsOnChannel,
@@ -37,6 +42,7 @@
     savedViews?: SavedView[];
     activeNav: NavTarget;
     collapsed?: boolean;
+    mobile?: boolean;
     mobileOpen?: boolean;
     tauriMac?: boolean;
     quickFindCombo?: string;
@@ -48,6 +54,8 @@
     onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
+    onRenameCategory: (cat: Category, name: string) => Promise<void>;
+    onEditView: (view: SavedView, name: string, query: string) => Promise<boolean>;
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
@@ -63,30 +71,73 @@
     hoveredSlug: null,
     hoveredValid: false
   });
+  let rail: HTMLElement;
+  $effect(() => {
+    if (!mobileOpen) return;
+    if (!mobile) return onCloseMobile();
+    return focusPanel(rail).destroy;
+  });
+
   let showNewChannel = $state(false);
   let newChanName = $state('');
   let newChanCategory = $state<string>('');
   let showNewCategory = $state(false);
   let newCatName = $state('');
   let tagsExpanded = $state(false);
-  let renamingChannelId = $state<string | null>(null);
+  let renaming = $state<Channel | Category | null>(null);
   let renameDraft = $state('');
-  let renameInputEl: HTMLInputElement | undefined = $state();
+  let editingView = $state<SavedView | null>(null);
+  let viewName = $state('');
+  let viewQuery = $state('');
+  let savingView = $state(false);
 
-  async function startInlineRename(ch: Channel) {
-    renamingChannelId = ch.id;
-    renameDraft = ch.name;
-    await tick();
-    renameInputEl?.focus();
-    renameInputEl?.select();
+  function startInlineRename(target: Channel | Category) {
+    renaming = target;
+    renameDraft = target.name;
   }
 
-  async function commitInlineRename(ch: Channel) {
-    if (renamingChannelId !== ch.id) return;
+  function commitInlineRename() {
+    const target = renaming;
+    renaming = null;
     const next = renameDraft.trim();
-    renamingChannelId = null;
-    if (!next || (next === ch.name && next === ch.slug) || !onRenameChannel) return;
-    await onRenameChannel(ch, next);
+    if (!target || !next) return;
+    if ('slug' in target) {
+      if (next === target.name && next === target.slug) return;
+      void onRenameChannel?.(target, next);
+    } else {
+      if (next === target.name) return;
+      void onRenameCategory(target, next);
+    }
+  }
+
+  function editView(view: SavedView) {
+    editingView = view;
+    viewName = view.name;
+    viewQuery = view.query;
+  }
+
+  async function submitView(e: SubmitEvent) {
+    e.preventDefault();
+    const view = editingView;
+    if (!view || !viewName.trim() || !viewQuery.trim() || savingView) return;
+    savingView = true;
+    try {
+      const saved = await onEditView(view, viewName.trim(), viewQuery.trim());
+      if (saved && view === editingView) editingView = null;
+    } finally {
+      savingView = false;
+    }
+  }
+
+  function cancelChannel() {
+    showNewChannel = false;
+    newChanName = '';
+    newChanCategory = '';
+  }
+
+  function cancelCategory() {
+    showNewCategory = false;
+    newCatName = '';
   }
 
   const lenses: { id: GlobalLens; label: string; icon: IconName }[] = [
@@ -129,9 +180,7 @@
     const name = newChanName.trim();
     if (!name) return;
     await onCreateChannel(name, '', newChanCategory || null);
-    newChanName = '';
-    newChanCategory = '';
-    showNewChannel = false;
+    cancelChannel();
   }
 
   async function submitCategory(e: SubmitEvent) {
@@ -139,8 +188,7 @@
     const name = newCatName.trim();
     if (!name) return;
     await onCreateCategory(name);
-    newCatName = '';
-    showNewCategory = false;
+    cancelCategory();
   }
 
   onMount(() => {
@@ -193,6 +241,14 @@
   }
 </script>
 
+{#snippet renameField(label: string)}
+  <form class="px-1.5 py-0.5" use:escape={() => renaming = null}
+    onsubmit={(e) => { e.preventDefault(); commitInlineRename(); }}>
+    <input use:autofocus={'select'} bind:value={renameDraft} onblur={commitInlineRename} aria-label={label}
+      class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none" />
+  </form>
+{/snippet}
+
 {#if mobileOpen}
   <button
     type="button"
@@ -203,6 +259,9 @@
 {/if}
 
 <aside
+  bind:this={rail}
+  inert={mobile && !mobileOpen}
+  tabindex="-1"
   data-wzyrm-part="rail"
   class={`fixed md:static inset-y-0 left-0 z-40 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
     mobileOpen ? 'translate-x-0 w-[240px]' : '-translate-x-full md:translate-x-0'
@@ -285,6 +344,20 @@
         </div>
         <div class="space-y-0.5">
           {#each savedViews as vw (vw.id)}
+            {#if editingView?.id === vw.id}
+              <form class="px-1.5 py-1.5 space-y-1.5" onsubmit={submitView} use:escape={() => editingView = null}>
+                <input use:autofocus={'select'} bind:value={viewName} aria-label="View name" required
+                  class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
+                <input bind:value={viewQuery} aria-label="View query" required
+                  class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] text-xs outline-none" />
+                <div class="flex justify-end gap-1.5 text-[11px]">
+                  <button type="button" onclick={() => editingView = null}
+                    class="px-2 py-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer">Cancel</button>
+                  <button type="submit" disabled={savingView || !viewName.trim() || !viewQuery.trim()}
+                    class="px-2.5 py-0.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] cursor-pointer">Save</button>
+                </div>
+              </form>
+            {:else}
             <div
               class={`group/vw w-full h-[30px] pl-2.5 pr-1.5 rounded-md text-[13px] flex items-center justify-between gap-1 transition ${
                 isViewActive(vw.id)
@@ -299,6 +372,9 @@
                   onCloseMobile();
                 }}
                 class="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                oncontextmenu={(e) => openContextMenu(e, [
+                  { kind: 'action', id: 'edit', label: 'Edit Saved View', icon: 'bookmark', onSelect: () => editView(vw) }
+                ])}
                 title={vw.query}
               >
                 <Icon
@@ -320,6 +396,7 @@
                 </button>
               {/if}
             </div>
+            {/if}
           {/each}
         </div>
       </div>
@@ -402,8 +479,9 @@
       </div>
 
       {#if showNewChannel}
-        <form onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
+        <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
+            use:autofocus
             bind:value={newChanName}
             placeholder="channel-name"
             required
@@ -423,7 +501,7 @@
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
-              onclick={() => (showNewChannel = false)}
+              onclick={cancelChannel}
               class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel
@@ -439,8 +517,9 @@
       {/if}
 
       {#if showNewCategory}
-        <form onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
+        <form use:restoreFocus use:escape={cancelCategory} onsubmit={submitCategory} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
           <input
+            use:autofocus
             bind:value={newCatName}
             placeholder="Category name (e.g. projects)"
             required
@@ -449,7 +528,7 @@
           <div class="flex justify-end gap-1.5">
             <button
               type="button"
-              onclick={() => (showNewCategory = false)}
+              onclick={cancelCategory}
               class="text-[11px] px-2 py-0.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel
@@ -467,28 +546,8 @@
       <div class="space-y-0.5">
         {#each uncategorized as ch (ch.id)}
           <div>
-            {#if renamingChannelId === ch.id}
-              <form
-                onsubmit={(e) => {
-                  e.preventDefault();
-                  commitInlineRename(ch);
-                }}
-                class="px-1.5 py-0.5"
-              >
-                <input
-                  bind:this={renameInputEl}
-                  bind:value={renameDraft}
-                  onblur={() => commitInlineRename(ch)}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      renamingChannelId = null;
-                    }
-                  }}
-                  aria-label={`Rename #${ch.slug}`}
-                  class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none"
-                />
-              </form>
+            {#if renaming?.id === ch.id}
+              {@render renameField(`Rename #${ch.slug}`)}
             {:else}
             <button
               type="button"
@@ -551,39 +610,26 @@
       <!-- Categorized channels -->
       {#each channelsByCategory as group (group.cat.id)}
         <div class="mt-3">
-          <button
-            type="button"
-            onclick={() => onToggleCategory(group.cat)}
-            class="w-full px-2 py-1 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-          >
-            <Icon name={group.cat.collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
-            <span class="truncate">{group.cat.name}</span>
-          </button>
+          {#if renaming?.id === group.cat.id}
+            {@render renameField('Rename category')}
+          {:else}
+            <button
+              type="button"
+              onclick={() => onToggleCategory(group.cat)}
+              oncontextmenu={(e) => openContextMenu(e, [
+                { kind: 'action', id: 'rename', label: 'Rename Category', icon: 'file-text', onSelect: () => startInlineRename(group.cat) }
+              ])}
+              class="w-full px-2 py-1 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <Icon name={group.cat.collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+              <span class="truncate">{group.cat.name}</span>
+            </button>
+          {/if}
           {#if !group.cat.collapsed}
             <div class="space-y-0.5 mt-0.5">
               {#each group.channels as ch (ch.id)}
-                {#if renamingChannelId === ch.id}
-                  <form
-                    onsubmit={(e) => {
-                      e.preventDefault();
-                      commitInlineRename(ch);
-                    }}
-                    class="px-1.5 py-0.5"
-                  >
-                    <input
-                      bind:this={renameInputEl}
-                      bind:value={renameDraft}
-                      onblur={() => commitInlineRename(ch)}
-                      onkeydown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          renamingChannelId = null;
-                        }
-                      }}
-                      aria-label={`Rename #${ch.slug}`}
-                      class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none"
-                    />
-                  </form>
+                {#if renaming?.id === ch.id}
+                  {@render renameField(`Rename #${ch.slug}`)}
                 {:else}
                 <button
                   type="button"

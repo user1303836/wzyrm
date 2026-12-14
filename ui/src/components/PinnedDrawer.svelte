@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, focusPanel } from '../lib/focus';
   import type { Attachment, Channel, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
   import { resolveAssetUrl } from '../lib/api';
@@ -77,6 +78,8 @@
 
 {#if open && channel}
   <aside
+    tabindex="-1"
+    use:focusPanel={'drawer'}
     data-wzyrm-part="pinned-drawer"
     class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[360px] lg:w-[380px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
     aria-label={`Pinned items in #${channel.slug}`}
@@ -97,6 +100,7 @@
         type="button"
         onclick={onClose}
         class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+        use:autofocus
         aria-label="Close pinned drawer"
         title="Close (Esc)"
       >

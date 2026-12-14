@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { autofocus, escape, focusPanel, restoreFocus } from '../lib/focus';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { parseTags } from '../lib/tags';
   import type {
     APIToken,
     BackupStatus,
@@ -236,6 +238,8 @@
   let copiedKey = $state<string | null>(null);
 
   let themeFileInput: HTMLInputElement | undefined = $state();
+  let importButton: HTMLButtonElement | undefined = $state();
+  let nameInput: HTMLInputElement | undefined = $state();
   let themeError = $state<string | null>(null);
   let importingTheme = $state(false);
 
@@ -343,10 +347,9 @@
       themeError = null;
       ruleError = null;
       tailscaleActionError = null;
-      tailscaleAuthUrl = status?.tailscale?.auth_url ?? null;
+      tailscaleAuthUrl = untrack(() => status?.tailscale?.auth_url ?? null);
       editingDeviceId = null;
 
-      void refreshDevicesList();
       listTokens()
         .then((t) => (tokens = t))
         .catch(() => {});
@@ -374,6 +377,7 @@
   }
 
   async function commitDeviceRename(dev: PairedDevice) {
+    if (editingDeviceId !== dev.id) return;
     const next = editingDeviceName.trim();
     editingDeviceId = null;
     if (!next || next === dev.name) return;
@@ -542,6 +546,8 @@
       themeError = err instanceof Error ? err.message : 'Failed to import CSS theme';
     } finally {
       importingTheme = false;
+      await tick();
+      if (document.activeElement === document.body) importButton?.focus({ preventScroll: true });
     }
   }
 
@@ -571,10 +577,7 @@
   async function handleCreateRule(e: SubmitEvent) {
     e.preventDefault();
     ruleError = null;
-    const addTags = ruleActionTags
-      .split(',')
-      .map((s) => s.trim().replace(/^#/, ''))
-      .filter(Boolean);
+    const addTags = parseTags(ruleActionTags);
 
     if (!ruleActionChannel && addTags.length === 0) {
       ruleError = 'Pick a target channel or at least one tag to add.';
@@ -670,8 +673,8 @@
     tokens = await listTokens();
   }
 
-  function handleWindowKeydown(e: KeyboardEvent) {
-    if (!open || !recordingAction) return;
+  function recordShortcut(e: KeyboardEvent) {
+    if (!recordingAction || e.isComposing || e.key === 'Tab' || e.repeat) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -711,8 +714,6 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
 {#if open}
   <div
     class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-4"
@@ -724,6 +725,8 @@
 
     <div
       data-wzyrm-part="modal"
+      tabindex="-1"
+      use:focusPanel
       class="relative z-10 w-full max-w-[620px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
@@ -744,6 +747,7 @@
           <button
             type="button"
             onclick={() => {
+              if (activeTab === tab.id && nameInput) autofocus(nameInput);
               activeTab = tab.id;
               recordingAction = null;
               pendingConflict = null;
@@ -839,6 +843,7 @@
                   <button
                     type="button"
                     disabled={importingTheme}
+                    bind:this={importButton}
                     onclick={() => themeFileInput?.click()}
                     class="px-2.5 py-1 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
@@ -850,7 +855,8 @@
                     type="file"
                     accept=".css,text/css"
                     class="hidden"
-                    onchange={handleThemeImport}
+                    oncancel={() => importButton?.focus()}
+                    onchange={(e) => { importButton?.focus(); void handleThemeImport(e); }}
                   />
                 </div>
               </div>
@@ -1193,7 +1199,7 @@
                 Quiet label stamped on items dropped from this device (e.g. mac-mini, mbp, s25).
               </p>
             </div>
-            <div class="flex gap-2 max-w-sm">
+            <form class="flex gap-2 max-w-sm" onsubmit={(e) => { e.preventDefault(); void saveDevice(); }}>
               <input
                 id="device-name"
                 bind:value={deviceName}
@@ -1201,14 +1207,13 @@
                 class="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               />
               <button
-                type="button"
+                type="submit"
                 disabled={!deviceName.trim()}
-                onclick={saveDevice}
                 class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
               >
                 {savedMsg ? 'Saved' : 'Save'}
               </button>
-            </div>
+            </form>
           </div>
         {:else if activeTab === 'rules'}
           <div class="space-y-4">
@@ -1268,6 +1273,8 @@
               <div class="text-[12px] font-medium text-[var(--ink-primary)]">Add Rule</div>
 
               <input
+                bind:this={nameInput}
+                use:autofocus
                 bind:value={ruleName}
                 placeholder="Rule name (e.g. Route audio loops)"
                 required
@@ -1408,14 +1415,10 @@
                             <input
                               type="text"
                               data-device-rename-input={dev.id}
+                              use:autofocus={'select'}
+                              use:escape={() => editingDeviceId = null}
                               bind:value={editingDeviceName}
                               onblur={() => void commitDeviceRename(dev)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  editingDeviceId = null;
-                                }
-                              }}
                               class="w-full max-w-[200px] h-6 px-1.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-xs text-[var(--ink-primary)] outline-none"
                             />
                           </form>
@@ -1765,7 +1768,7 @@
           </div>
 
           {#if pendingConflict}
-            <div class="p-3 rounded-lg bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/35 flex items-center justify-between gap-3">
+            <div use:restoreFocus use:escape={() => pendingConflict = null} class="p-3 rounded-lg bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/35 flex items-center justify-between gap-3">
               <div class="text-[11.5px] text-[var(--ink-primary)]">
                 <kbd class="font-mono-meta px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] mr-1">
                   {formatComboDisplay(pendingConflict.combo)}
@@ -1775,6 +1778,7 @@
               <div class="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  use:autofocus
                   onclick={() => (pendingConflict = null)}
                   class="px-2 py-1 rounded-md text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
@@ -1807,7 +1811,10 @@
                     </div>
                     <button
                       type="button"
-                      onclick={() => {
+                      onkeydown={recordShortcut}
+                      onblur={() => { if (isRecording) recordingAction = null; }}
+                      onclick={(e) => {
+                        e.currentTarget.focus();
                         pendingConflict = null;
                         recordingAction = isRecording ? null : def.id;
                       }}
@@ -1904,6 +1911,8 @@
 
             <form onsubmit={handleCreateToken} class="space-y-2">
               <input
+                bind:this={nameInput}
+                use:autofocus
                 bind:value={newTokName}
                 placeholder="Token name (e.g. hermes, browser-ext, raycast)"
                 required

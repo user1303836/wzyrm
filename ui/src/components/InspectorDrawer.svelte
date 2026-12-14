@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { autofocus, escape, focusPanel } from '../lib/focus';
+  import TagInput from './TagInput.svelte';
   import type {
     Attachment,
     AttachmentLocationResponse,
@@ -17,6 +19,7 @@
   let {
     item,
     initialAttachmentId = null,
+    edit,
     isOfflinePinned,
     onClose,
     onTogglePin,
@@ -36,12 +39,13 @@
   }: {
     item: Item | null;
     initialAttachmentId?: string | null;
+    edit?: { field: 'tag' | 'note' };
     isOfflinePinned?: (att: Attachment, item: Item) => boolean;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
     onToggleOfflinePin?: (att: Attachment, item: Item) => void;
     onSaveNote: (item: Item, nextBody: string) => Promise<void>;
-    onAddTag: (item: Item, tag: string) => void;
+    onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onJumpChannel: (slug: string) => void;
     onAroundTime: (item: Item) => void;
@@ -59,7 +63,9 @@
   let savingNote = $state(false);
   let noteSavedFlash = $state(false);
   let addingTag = $state(false);
-  let tagDraft = $state('');
+  let noteInput: HTMLTextAreaElement | undefined = $state();
+  let tagInput: TagInput | undefined = $state();
+  let savedTimer: ReturnType<typeof setTimeout>;
 
   let loadingMeta = $state(false);
   let hydratedAtt = $state<Attachment | null>(null);
@@ -117,12 +123,23 @@
       noteDraft = item?.body ?? '';
       selectedAttId = initAtt ?? item?.attachments?.[0]?.id ?? null;
       addingTag = false;
-      tagDraft = '';
+      noteSavedFlash = false;
       ocrExpanded = false;
       stopAudio();
     } else if (item && !savingNote && document.activeElement?.getAttribute('data-inspector-note') !== '1') {
       noteDraft = item.body ?? '';
     }
+  });
+
+  $effect(() => {
+    const request = edit;
+    if (!request) return;
+    if (request.field === 'tag') addingTag = true;
+    void tick().then(() => {
+      if (edit !== request) return;
+      if (request.field === 'tag') tagInput?.focus();
+      else if (noteInput) autofocus(noteInput, 'end');
+    });
   });
 
   let loadedMetaForAttId = '';
@@ -176,6 +193,7 @@
   onDestroy(() => {
     stopAudio();
     clearTimeout(copiedTimer);
+    clearTimeout(savedTimer);
   });
 
   function toggleAudioPlay() {
@@ -195,7 +213,8 @@
     try {
       await onSaveNote(item, trimmed);
       noteSavedFlash = true;
-      setTimeout(() => (noteSavedFlash = false), 1400);
+      clearTimeout(savedTimer);
+      savedTimer = setTimeout(() => (noteSavedFlash = false), 1400);
     } catch {
       onToast?.('Failed to save note');
     } finally {
@@ -203,13 +222,9 @@
     }
   }
 
-  function submitTag(e: SubmitEvent) {
-    e.preventDefault();
-    if (!item) return;
-    const cleaned = tagDraft.trim().replace(/^#/, '');
-    if (cleaned) onAddTag(item, cleaned);
-    tagDraft = '';
-    addingTag = false;
+  function cancelNote() {
+    noteDraft = item?.body ?? '';
+    noteInput?.blur();
   }
 
   async function copyVal(value: string, key: string, toastMsg?: string) {
@@ -300,6 +315,8 @@
 
 {#if item}
   <aside
+    tabindex="-1"
+    use:focusPanel={'drawer'}
     data-wzyrm-part="inspector-drawer"
     class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[348px] lg:w-[364px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
     aria-label="Item inspector"
@@ -584,13 +601,16 @@
           <textarea
             id="inspector-note-input"
             data-inspector-note="1"
+            bind:this={noteInput}
             bind:value={noteDraft}
+            use:escape={cancelNote}
             rows={3}
             disabled={item._queued}
             onblur={saveNoteIfChanged}
             onkeydown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
+                e.stopPropagation();
                 saveNoteIfChanged();
               }
             }}
@@ -664,19 +684,14 @@
 
           {#if !item._queued}
             {#if addingTag}
-              <form onsubmit={submitTag} class="inline-flex">
-                <input
-                  bind:value={tagDraft}
-                  placeholder="tag…"
-                  onblur={() => {
-                    if (!tagDraft.trim()) addingTag = false;
-                  }}
-                  class="font-mono-meta text-[11px] w-20 px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
-                />
-              </form>
+              {#key item.id}
+                <TagInput bind:this={tagInput} variant="inspector" onAdd={(tags) => item && onAddTag(item, tags)}
+                  onClose={() => addingTag = false} />
+              {/key}
             {:else}
               <button
                 type="button"
+                aria-label="Add tag"
                 onclick={() => (addingTag = true)}
                 class="inline-flex items-center gap-0.5 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
               >
