@@ -2,6 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusPanel, restoreFocus } from './lib/focus';
+  import { createFeedScroll } from './lib/feedScroll';
   import type {
     Attachment,
     BackupStatus,
@@ -331,7 +332,6 @@
     parent: Item;
     collection: ArenaCollection;
     initialFocus?: string;
-    scrollTop: number;
   } | null>(null);
   let arenaViewRef = $state<ReturnType<typeof ArenaCollectionView>>();
   const arenaParents = $derived.by(() => {
@@ -359,6 +359,8 @@
   let auditionNonce = $state(0);
   let auditionToggleNonce = $state(0);
   let feedViewportEl: HTMLDivElement | undefined = $state();
+  let streamEl: HTMLDivElement | undefined = $state();
+  let feedScroll = $state.raw(createFeedScroll());
   let composerRef:
     | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
     | undefined = $state();
@@ -510,6 +512,12 @@
   );
 
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
+  $effect(() => {
+    if (!feedViewportEl) return;
+    if (viewMode === 'grid' || recentView) return feedScroll.attach(feedViewportEl);
+    if (streamEl) return feedScroll.attach(feedViewportEl, streamEl);
+  });
+
   const filteredItems = $derived.by(() => {
     if (typeFilter === 'all') return items;
     return items.filter((it) => {
@@ -524,6 +532,19 @@
 
   const streamItems = $derived([...filteredItems].reverse());
   const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
+  const oldestId = $derived(streamItems[0]?.id);
+
+  $effect.pre(() => {
+    const viewport = feedViewportEl;
+    if (!oldestId || !viewport || !streamEl || !feedScroll.reading) return;
+    const first = streamEl.querySelector<HTMLElement>('[data-item-id]');
+    if (!first || first.dataset.itemId === oldestId) return;
+    // Measure the retained row, so simultaneous arrivals below it don't count as prepended history.
+    const top = first.getBoundingClientRect().top;
+    void tick().then(() => {
+      if (first.isConnected && feedScroll.reading) viewport.scrollTop += first.getBoundingClientRect().top - top;
+    });
+  });
 
   const isAudioAuditionContext = $derived(
     (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
@@ -614,7 +635,8 @@
   }
 
   function openArena(parent: Item, collection: ArenaCollection, initialFocus?: string) {
-    activeArena = { parent, collection, initialFocus, scrollTop: feedViewportEl?.scrollTop ?? 0 };
+    if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
+    activeArena = { parent, collection, initialFocus };
     activeTabDumpId = null;
     pinnedDrawerOpen = false;
     activeReplyParent = null;
@@ -623,17 +645,16 @@
     clearSelection();
   }
 
-  async function closeArena() {
+  function closeArena() {
     const last = activeArena;
     activeArena = null;
     focusedItemId = last?.parent.id ?? null;
     if (!last) return;
     refreshLive(last.parent.id);
-    await tick();
-    if (feedViewportEl) feedViewportEl.scrollTop = last.scrollTop;
   }
 
   function openTabDump(id: string, selection: string[] = []) {
+    if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
     activeArena = null;
     selectedTabIds = selection;
     activeTabDumpId = id;
@@ -2148,11 +2169,19 @@
     return true;
   }
 
+  function resetFeedScroll(jump?: Item) {
+    clearTimeout(highlightTimer);
+    highlightedItemId = jump?.id ?? null;
+    feedScroll = createFeedScroll(jump?.id);
+  }
+
   async function loadFeed(
     nav: NavTarget,
-    opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null }
+    opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null; jump?: Item }
   ) {
     if (opts?.silent) invalidateFeeds();
+    else resetFeedScroll(opts?.jump);
+    const withTarget = (rows: Item[]) => opts?.jump ? includeJumpTarget(rows, opts.jump) : rows;
     const reqSeq = ++feedRequestSeq;
     const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
     const activeDate = opts?.date !== undefined ? opts.date : dateFilter;
@@ -2183,7 +2212,7 @@
       }
       if (!cached?.length || pendingFeedChanges !== changes) return;
       const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
-      if (pendingFeedChanges === changes && !changes.size) items = rows.map(currentChannels.item);
+      if (pendingFeedChanges === changes && !changes.size) items = withTarget(rows.map(currentChannels.item));
     };
     const restoring = restore();
 
@@ -2203,16 +2232,11 @@
           after: dateParams?.after,
           beforeDate: dateParams?.before
         });
-      } else if (nav.kind === 'tag') {
-        const qParts = [`tag:${nav.tag}`];
+      } else {
+        const qParts = [nav.kind === 'tag' ? `tag:${nav.tag}` : nav.view.query];
         if (serverType) qParts.push(`type:${serverType}`);
         if (dateParams?.searchExpr) qParts.push(dateParams.searchExpr);
-        fresh = await searchItems(qParts.join(' '), 100);
-      } else if (nav.kind === 'view') {
-        const qParts = [nav.view.query];
-        if (serverType) qParts.push(`type:${serverType}`);
-        if (dateParams?.searchExpr) qParts.push(dateParams.searchExpr);
-        fresh = await searchItems(qParts.join(' '), 100);
+        fresh = await searchItems(qParts.join(' '), 100, undefined, 'newest');
       }
       if (reqSeq !== feedRequestSeq) return;
       if (recent && recent.length === fresh.length) {
@@ -2226,7 +2250,7 @@
       const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       // A response started before a live edit or deletion must not replace it.
-      let next = mergedFresh;
+      let next = withTarget(mergedFresh);
       for (const [id, change] of changes) next = applyFeedChange(next, id, change);
       items = next;
       if (!changes.size && recentFeeds.get(key) === recent) {
@@ -2246,7 +2270,7 @@
         const fallback = recent === null ? (await loadCachedFeed(key, activeLibraryId)) ?? [] : [];
         const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
         if (reqSeq !== feedRequestSeq || changes.size) return;
-        items = mergedQueued.map(currentChannels.item);
+        items = withTarget(mergedQueued.map(currentChannels.item));
         if (!fallback.length && (!opts?.silent || items.length === 0)) {
           feedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
         }
@@ -2268,7 +2292,7 @@
       feedError = null;
       items = [];
       loadFeed(activeNav, { type: next === 'tab_dump' ? 'tab_dump' : '' });
-    }
+    } else resetFeedScroll();
   }
 
   function handleChangeDateFilter(next: DateFilterValue | null) {
@@ -2434,7 +2458,7 @@
     return loading;
   }
 
-  async function selectNav(nav: NavTarget) {
+  async function selectNav(nav: NavTarget, jump?: Item) {
     restoreLoop = null;
     activeNav = nav;
     activeArena = null;
@@ -2460,7 +2484,7 @@
       viewMode = 'grid';
     } else if (nav.kind === 'channel') {
       const ch = channels.find((c) => c.slug === nav.slug);
-      viewMode = ch?.default_view === 'grid' ? 'grid' : 'stream';
+      viewMode = !jump && ch?.default_view === 'grid' ? 'grid' : 'stream';
       replaceChannelHash(nav.slug);
     } else if (nav.kind === 'lens') {
       viewMode = 'stream';
@@ -2471,7 +2495,7 @@
       viewMode = 'stream';
     }
 
-    await loadFeed(nav);
+    await loadFeed(nav, { jump });
     if (pinnedDrawerOpen && nav.kind === 'channel') {
       await loadPinnedForActiveChannel();
     }
@@ -2513,7 +2537,8 @@
         if (piece.derived_kind === 'audio_loop') {
           restoreLoop = { ...piece };
           await tick();
-          feedViewportEl?.querySelector(`[data-audio-id="${CSS.escape(att.id)}"]`)?.scrollIntoView({ block: 'center' });
+          const audio = feedViewportEl?.querySelector<HTMLElement>(`[data-audio-id="${CSS.escape(att.id)}"]`);
+          if (audio) feedScroll.center(audio);
         } else lightboxEntry = { att, item: source, piece };
       }
     } catch {
@@ -2545,38 +2570,32 @@
   async function jumpToFeedItem(item: Item) {
     item = currentChannels.item(item);
     const targetSlug = item.channel_slug || channels.find((c) => c.id === item.channel_id)?.slug;
-    if (targetSlug) {
-      const sameChannel =
-        activeNav.kind === 'channel' &&
-        activeNav.slug === targetSlug &&
-        (activeNav.threadId ?? null) === (item.thread_id ?? null);
-
-      if (!sameChannel || dateFilter || typeFilter === 'tab_dump' || loadingFeed) {
-        await selectNav({ kind: 'channel', slug: targetSlug, threadId: item.thread_id ?? null });
-        if (activeNav.kind !== 'channel' || activeNav.slug !== targetSlug ||
-            (activeNav.threadId ?? null) !== (item.thread_id ?? null)) return;
-      }
-    }
-    typeFilter = 'all';
-    if (dateFilter) {
+    const sameChannel =
+      activeNav.kind === 'channel' &&
+      activeNav.slug === targetSlug &&
+      (activeNav.threadId ?? null) === (item.thread_id ?? null);
+    if (targetSlug && (!sameChannel || dateFilter || typeFilter === 'tab_dump' || loadingFeed)) {
+      const loading = selectNav({ kind: 'channel', slug: targetSlug, threadId: item.thread_id ?? null }, item);
+      const scroll = feedScroll;
+      await loading;
+      if (feedScroll !== scroll) return;
+      // A fresh page can move the cached target without resizing the stream.
+      scroll.realign();
+    } else {
+      typeFilter = 'all';
       dateFilter = null;
-    }
-    if (viewMode !== 'stream') {
       viewMode = 'stream';
+      items = includeJumpTarget(items, item);
+      resetFeedScroll(item);
     }
-    items = includeJumpTarget(items, item);
-
     focusedItemId = item.id;
-    await tick();
-    const el = feedViewportEl?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(item.id)}"]`);
-    el?.scrollIntoView({ behavior: 'instant', block: 'center' });
-    clearTimeout(highlightTimer);
-    highlightedItemId = item.id;
     highlightTimer = setTimeout(() => highlightedItemId = null, 1700);
+    await tick();
   }
 
   async function handleSendDrop(body: string, files: File[]): Promise<boolean> {
     const revision = connectionRevision;
+    const scroll = feedScroll;
     const slug = composeChannelSlug;
     const targetCh = channels.find((c) => c.slug === slug);
     const threadId = activeNav.kind === 'channel' ? (activeNav.threadId ?? null) : null;
@@ -2650,6 +2669,7 @@
       sending = false;
       uploadProgress = null;
     }
+    if (scroll === feedScroll) scroll.pin();
     return true;
   }
 
@@ -3182,8 +3202,10 @@
       const channel = item.channel_id || item.channel_slug || activeChannel?.id || '_';
       try {
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
-        if (reqSeq !== repliesRequestSeq) return;
-        threadReplies = list.map(currentChannels.item).reverse();
+        if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
+        // Replies can arrive via POST or WebSocket before the initial page returns.
+        threadReplies = dedupeById([...threadReplies, ...list.map(currentChannels.item)])
+          .sort((a, b) => a.id.localeCompare(b.id));
         repliesError = null;
       } catch (err) {
         if (reqSeq !== repliesRequestSeq) return;
@@ -3303,6 +3325,7 @@
         : (curIdx + delta + pool.length) % pool.length;
 
     const target = pool[nextIdx];
+    feedScroll.release();
     focusedItemId = target.id;
     if (autoAudition) auditionNonce += 1;
 
@@ -4567,7 +4590,7 @@
                 />
               </div>
             {:else}
-              <div class="max-w-3xl mx-auto space-y-1.5 pb-14">
+              <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-1.5 pb-14">
                 {#each streamItems as it, idx (it.id)}
                   {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">

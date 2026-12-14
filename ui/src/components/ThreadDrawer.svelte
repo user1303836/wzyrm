@@ -1,5 +1,6 @@
 <script lang="ts">
   import { focusPanel } from '../lib/focus';
+  import { createFeedScroll } from '../lib/feedScroll';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
   import type { OpenArena } from '../lib/arena';
@@ -87,6 +88,22 @@
     | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
     | undefined = $state();
 
+  const replyScroll = createFeedScroll();
+  const parentId = $derived(parentItem?.id);
+  let viewportEl = $state<HTMLDivElement>();
+  let repliesEl = $state<HTMLDivElement>();
+
+  $effect(() => {
+    if (parentId && viewportEl && repliesEl) return replyScroll.attach(viewportEl, repliesEl);
+  });
+
+  async function sendReply(body: string, files: File[]) {
+    const id = parentId;
+    const sent = await onSendReply(body, files);
+    if (sent && id === parentId) replyScroll.pin();
+    return sent;
+  }
+
   export function focus() {
     composerRef?.focus();
   }
@@ -125,84 +142,24 @@
       </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-3 space-y-2">
-      <div class="pb-2.5 border-b border-[var(--border-hairline)]">
-        <ItemCard
-          item={parentItem}
-          {selectedIds}
-          {selectedAttachments}
-          {themeKey}
-          {storageAvailable}
-          {storageVolumeLabel}
-          {onReconnectStorage}
-          downloadState={activeDownloads[parentItem.id] ?? null}
-          {onInspectItem}
-          {onInspectAttachment}
-          {onOpenArena}
-          {onOpenLightbox}
-          {onOpenReader}
-          {onProvenance}
-          onOpenThread={focus}
-          {onJumpChannel}
-          {onClickTag}
-          {onTogglePin}
-          {onShareItem}
-          {onAddTag}
-          {onRemoveTag}
-          {onDelete}
-          {onRetryMedia}
-          {onToggleSelectAttachment}
-          {onDownloadAttachment}
-          {onMoveItem}
-          {onItemContextMenu}
-          {onAttachmentContextMenu}
-          {onDragError}
-        />
-      </div>
-
-      {#if loading && replies.length === 0}
-        <div class="py-10 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
-          <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
-            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <span class="font-mono-meta text-[11.5px]">Loading replies…</span>
-        </div>
-      {:else if error && replies.length === 0}
-        <div class="py-10 px-4 flex flex-col items-center justify-center text-center">
-          <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Couldn't load replies</div>
-          <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1">{error}</p>
-          {#if onRetry}
-            <button
-              type="button"
-              onclick={onRetry}
-              class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-            >
-              Retry
-            </button>
-          {/if}
-        </div>
-      {:else if !loading && !error && replies.length === 0}
-        <div class="py-10 text-center text-xs text-[var(--ink-muted)]">
-          No replies yet. Drop a follow-up note or file below.
-        </div>
-      {:else}
-        {#each replies as r (r.id)}
+    <div bind:this={viewportEl} class="flex-1 overflow-y-auto p-3">
+      <div bind:this={repliesEl} class="space-y-2">
+        <div class="pb-2.5 border-b border-[var(--border-hairline)]">
           <ItemCard
-            item={r}
+            item={parentItem}
             {selectedIds}
             {selectedAttachments}
             {themeKey}
             {storageAvailable}
             {storageVolumeLabel}
             {onReconnectStorage}
-            downloadState={activeDownloads[r.id] ?? null}
+            downloadState={activeDownloads[parentItem.id] ?? null}
             {onInspectItem}
             {onInspectAttachment}
             {onOpenArena}
             {onOpenLightbox}
             {onOpenReader}
-          {onProvenance}
+            {onProvenance}
             onOpenThread={focus}
             {onJumpChannel}
             {onClickTag}
@@ -219,8 +176,70 @@
             {onAttachmentContextMenu}
             {onDragError}
           />
-        {/each}
-      {/if}
+        </div>
+
+        {#if loading && replies.length === 0}
+          <div class="py-10 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
+            <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+              <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span class="font-mono-meta text-[11.5px]">Loading replies…</span>
+          </div>
+        {:else if error && replies.length === 0}
+          <div class="py-10 px-4 flex flex-col items-center justify-center text-center">
+            <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Couldn't load replies</div>
+            <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1">{error}</p>
+            {#if onRetry}
+              <button
+                type="button"
+                onclick={onRetry}
+                class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+              >
+                Retry
+              </button>
+            {/if}
+          </div>
+        {:else if !loading && !error && replies.length === 0}
+          <div class="py-10 text-center text-xs text-[var(--ink-muted)]">
+            No replies yet. Drop a follow-up note or file below.
+          </div>
+        {:else}
+          {#each replies as r (r.id)}
+            <ItemCard
+              item={r}
+              {selectedIds}
+              {selectedAttachments}
+              {themeKey}
+              {storageAvailable}
+              {storageVolumeLabel}
+              {onReconnectStorage}
+              downloadState={activeDownloads[r.id] ?? null}
+              {onInspectItem}
+              {onInspectAttachment}
+              {onOpenArena}
+              {onOpenLightbox}
+              {onOpenReader}
+              {onProvenance}
+              onOpenThread={focus}
+              {onJumpChannel}
+              {onClickTag}
+              {onTogglePin}
+              {onShareItem}
+              {onAddTag}
+              {onRemoveTag}
+              {onDelete}
+              {onRetryMedia}
+              {onToggleSelectAttachment}
+              {onDownloadAttachment}
+              {onMoveItem}
+              {onItemContextMenu}
+              {onAttachmentContextMenu}
+              {onDragError}
+            />
+          {/each}
+        {/if}
+      </div>
     </div>
 
     <Composer
@@ -228,7 +247,7 @@
       placeholder="Reply in thread..."
       {sending}
       {offline}
-      onSubmit={onSendReply}
+      onSubmit={sendReply}
     />
   </aside>
 {/if}

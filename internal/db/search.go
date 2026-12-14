@@ -190,7 +190,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
-	if ftsExpr != "" {
+	if ftsExpr != "" && !q.NewestFirst {
 		if len(where) == baseConditions && q.Offset == 0 {
 			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
 				return hits, err

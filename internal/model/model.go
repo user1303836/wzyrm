@@ -177,6 +177,7 @@ type SearchQuery struct {
 	PinnedOnly   *bool
 	After        *time.Time
 	Before       *time.Time
+	NewestFirst  bool
 	Limit        int
 	Offset       int
 }
