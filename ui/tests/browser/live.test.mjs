@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-let browser, daemon, home, baseURL;
+let browser, daemon, home, baseURL, generalItems;
 
 before(async () => {
   const binary = resolve(process.env.WZYRM_TEST_DAEMON);
@@ -31,6 +31,8 @@ before(async () => {
     if (await fetch(baseURL).then(r => r.ok).catch(() => false)) break;
     await delay(50);
   }
+  const general = await (await fetch(baseURL + '/api/v1/channels/general')).json();
+  generalItems = new RegExp(`/api/v1/channels/(?:general|${general.id})/items$`);
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 });
 
@@ -68,8 +70,7 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   });
   const preview = page.getByRole('button', { name: 'Remove keep.txt' });
   await preview.waitFor();
-  const path = '/api/v1/channels/general/items';
-  await page.route(path, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
   await composer.press('Enter');
   await page.getByText('storage_offline', { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), draft);
@@ -89,7 +90,7 @@ test('rejected replies preserve both the original draft and text typed while sen
   await parent.getByRole('button', { name: 'Open reply thread' }).click();
   const reply = page.getByPlaceholder('Reply in thread...');
   const { promise, resolve } = Promise.withResolvers();
-  await page.route('/api/v1/channels/general/items', route => resolve(route), { times: 1 });
+  await page.route(generalItems, route => resolve(route), { times: 1 });
   await reply.fill('First draft');
   await reply.press('Enter');
   const request = await promise;
@@ -117,7 +118,7 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
   const page = await openPage(t);
   await abortOutboxTransaction(page, 'put');
   const composer = page.locator('main textarea');
-  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   await composer.fill('Local only');
   await composer.press('Enter');
   await page.getByText(/transaction aborted|Saved to offline queue/).first().waitFor();
@@ -127,7 +128,7 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
 
 test('an aborted discard keeps the Outbox item available for retry', async t => {
   const page = await openPage(t);
-  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   const composer = page.locator('main textarea');
   await composer.fill('Discard after sync');
   await composer.press('Enter');
@@ -144,9 +145,8 @@ test('an aborted discard keeps the Outbox item available for retry', async t => 
 
 test('retrying after local cleanup failed does not post the same save twice', async t => {
   const page = await openPage(t);
-  const path = '/api/v1/channels/general/items';
   const composer = page.locator('main textarea');
-  await page.route(path, route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   await composer.fill('Once only');
   await composer.press('Enter');
   await page.locator('[data-outbox-trigger]').click();
@@ -156,20 +156,19 @@ test('retrying after local cleanup failed does not post the same save twice', as
   await page.locator('article:not([data-item-id^="queued-"])').getByText('Once only', { exact: true }).waitFor();
   await retry.click();
   await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
-  const rows = await (await page.request.get(path)).json();
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
   assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
 });
 
 test('two tabs reconnecting together flush each pending save once', async t => {
   const first = await openPage(t);
   const second = await openPage(t, first.context());
-  const path = '/api/v1/channels/general/items';
-  await first.route(path, route => route.abort(), { times: 1 });
+  await first.route(generalItems, route => route.abort(), { times: 1 });
   const composer = first.locator('main textarea');
   await composer.fill('Two windows');
   await composer.press('Enter');
   await first.locator('[data-outbox-trigger]').waitFor();
-  await first.context().route(path, async route => {
+  await first.context().route(generalItems, async route => {
     if (route.request().method() === 'POST') await delay(150);
     await route.continue();
   });
@@ -179,7 +178,7 @@ test('two tabs reconnecting together flush each pending save once', async t => {
     await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
     assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
   }
-  const saves = await (await first.request.get(path)).json();
+  const saves = await (await first.request.get('/api/v1/channels/general/items')).json();
   assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
 
@@ -257,13 +256,13 @@ test('a live reply arriving before its POST response renders once', async t => {
   await parent.getByRole('button', { name: 'Open reply thread' }).click();
   const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
   const reply = thread.getByText('Early reply', { exact: true });
-  await page.route('/api/v1/channels/general/items', async route => {
+  await page.route(generalItems, async route => {
     const response = await route.fetch();
     await reply.waitFor();
     await route.fulfill({ response });
   }, { times: 1 });
   await thread.locator('textarea').fill('Early reply');
-  const posted = page.waitForResponse(r => r.url().endsWith('/general/items') && r.request().method() === 'POST');
+  const posted = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
   await thread.locator('textarea').press('Enter');
   await (await posted).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -509,8 +508,7 @@ test('switching libraries retires the previous inspector and ignores late status
   const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
   await drawer.waitFor();
   const composer = page.locator('main textarea');
-  const path = '/api/v1/channels/general/items';
-  await page.route(path, route => route.fulfill({
+  await page.route(generalItems, route => route.fulfill({
     status: 409, json: { error: 'library_relocated', relocated_to: baseURL }
   }), { times: 1 });
   const delayed = Promise.withResolvers();
@@ -526,7 +524,7 @@ test('switching libraries retires the previous inspector and ignores late status
   boot.status = status;
   await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
   await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
-  await page.route('**/api/v1/channels/general/items*', route => route.fulfill({ json: [] }));
+  await page.route(url => generalItems.test(url.pathname), route => route.fulfill({ json: [] }));
   await page.locator('[data-relocation-switch-btn]').click();
   await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
   await card.waitFor({ state: 'detached' });
