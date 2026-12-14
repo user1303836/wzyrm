@@ -8,6 +8,7 @@
     | 'arena'
     | 'image'
     | 'music'
+    | 'mic'
     | 'link'
     | 'file'
     | 'file-text'
@@ -128,6 +129,9 @@
     <path d="M9 18V5l12-2v13" />
     <circle cx="6" cy="18" r="3" />
     <circle cx="18" cy="16" r="3" />
+  {:else if name === 'mic'}
+    <rect x="9" y="2" width="6" height="13" rx="3" />
+    <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
   {:else if name === 'link'}
     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
