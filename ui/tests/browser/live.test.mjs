@@ -465,3 +465,20 @@ test('category creation, collapse, rename and deletion sync across open sidebars
   await renamed.waitFor({ state: 'detached' });
   await notes.waitFor();
 });
+
+test('a library relocation during a chunk shows the handoff and retains the staged file', async t => {
+  const page = await openPage(t);
+  await page.route('**/api/v1/uploads/*', route => route.fulfill({
+    status: 409, json: { error: 'library_relocated', relocated_to: baseURL + '/new-library' }
+  }), { times: 1 });
+  const composer = page.locator('main textarea');
+  await composer.fill('Move with my file');
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'recording.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8 * 1024 * 1024)
+  });
+  await composer.press('Enter');
+  await page.locator('[data-relocation-banner]').getByText(baseURL + '/new-library').waitFor();
+  assert.equal(await composer.inputValue(), 'Move with my file');
+  await page.getByRole('button', { name: 'Remove recording.bin' }).waitFor();
+  assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
+});
