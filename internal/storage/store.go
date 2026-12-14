@@ -476,7 +476,9 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 	if err != nil {
 		relTarget = target
 	}
-	_ = os.Remove(linkPath)
+	if previous, err := os.Readlink(linkPath); err == nil && previous != relTarget {
+		_ = os.Remove(linkPath)
+	}
 	_ = os.Symlink(relTarget, linkPath)
 }
 
