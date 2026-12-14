@@ -419,3 +419,23 @@ test('deleting the open reply thread removes its rows and resets the parent', as
   await card.getByRole('button', { name: 'Open reply thread' }).click();
   await drawer.getByText(/No replies yet/).waitFor();
 });
+
+test('Quick Find closes the action menu if its selected file vanishes', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'targetlost');
+  form.append('files', new Blob(['document']), 'lost.txt');
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const input = await find(page, post.body);
+  await input.press('Control+j');
+  const menu = page.getByRole('menu', { name: 'Item actions' });
+  await menu.getByText('Share 24h Link to File').waitFor();
+  await input.press('End');
+  assert.equal((await page.request.delete('/api/v1/attachments/' + post.attachments[0].id)).status(), 200);
+  await page.locator('#qf-results [aria-selected="true"][data-attachment-id]').waitFor({ state: 'detached' });
+  if (await menu.isVisible()) await input.press('Enter');
+  await menu.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await input.press('Control+j');
+  await menu.getByText('Share 24h Link to Item').waitFor();
+});

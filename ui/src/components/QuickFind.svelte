@@ -312,6 +312,11 @@
     return options;
   });
   const primaryCopy = $derived(actions.find((action) => action.shortcut === `${mod}C`));
+  const actionTarget = $derived([active?.item.id, exportFile?.id, ...actions.map(action => action.label)].join(':'));
+  let openedFor = '';
+  $effect(() => {
+    if (menu && openedFor !== actionTarget) menu = false;
+  });
 
   function pick(index: number, scroll = false) {
     if (!keys.length || menu) return;
@@ -385,7 +390,10 @@
   }
 
   function toggleActions() {
-    if (!menu && active) selected = active.key;
+    if (!menu && active) {
+      selected = active.key;
+      openedFor = actionTarget;
+    }
     menu = !menu && Boolean(active);
     actionIndex = 0;
     input.focus();
