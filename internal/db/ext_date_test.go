@@ -128,3 +128,35 @@ func TestSearchAndListExtensionAndDateFilters(t *testing.T) {
 		t.Fatalf("ListItems(ext=als, Nov 2026) = %d items, want only %s", len(listed), idNov)
 	}
 }
+
+func TestMultipleExtensionAndDomainFilters(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, files := range [][]string{{"file.abc", "file.pot"}, {"archive.TAR.GZ", "file.a_c", "file.p%t"}} {
+		in := CreateItemInput{ChannelID: ch.ID, Body: "https://one.example/a https://two.example/b"}
+		for _, file := range files {
+			in.Attachments = append(in.Attachments, CreateAttachmentInput{Kind: "file", Filename: file})
+		}
+		if _, _, err := d.CreateItem(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, exts := range []string{"missing,tar.gz", ".a_c,p%t", "gz,a_c,tar.gz"} {
+		list, err := d.ListItems(ctx, ListItemsFilter{Ext: exts})
+		if err != nil || len(list) != 1 || len(list[0].Attachments) != 3 {
+			t.Fatalf("list %q: got %d items, %v", exts, len(list), err)
+		}
+		hits, err := d.Search(ctx, ParseSearchQuery("domain:missing,two.example ext:"+exts))
+		if err != nil || len(hits) != 1 || hits[0].ID != list[0].ID {
+			t.Fatalf("search %q: got %d items, %v", exts, len(hits), err)
+		}
+	}
+}

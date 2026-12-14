@@ -158,19 +158,14 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	if len(q.Domains) > 0 {
 		var dConds []string
 		for _, dom := range q.Domains {
-			dConds = append(dConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND l.domain LIKE ?)`)
+			dConds = append(dConds, "l.domain LIKE ?")
 			args = append(args, "%"+dom+"%")
 		}
-		where = append(where, "("+strings.Join(dConds, " OR ")+")")
+		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND (`+strings.Join(dConds, " OR ")+`))`)
 	}
 
 	if len(q.Extensions) > 0 {
-		var extConds []string
-		for _, ext := range q.Extensions {
-			extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
-			args = append(args, "%."+escapeLike(ext))
-		}
-		where = append(where, "("+strings.Join(extConds, " OR ")+")")
+		where = append(where, extensionFilter(q.Extensions, &args))
 	}
 
 	if q.From != "" {
@@ -305,6 +300,15 @@ func normalizeTypeAlias(s string) string {
 	default:
 		return strings.ToLower(s)
 	}
+}
+
+func extensionFilter(extensions []string, args *[]any) string {
+	conditions := make([]string, len(extensions))
+	for i, ext := range extensions {
+		conditions[i] = `LOWER(a.filename) LIKE ? ESCAPE '\'`
+		*args = append(*args, "%."+escapeLike(ext))
+	}
+	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND (` + strings.Join(conditions, " OR ") + `))`
 }
 
 func normalizeExtension(raw string) string {

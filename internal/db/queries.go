@@ -975,15 +975,15 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 	}
 
 	if f.Ext != "" {
-		var extConds []string
-		for _, part := range splitCSV(f.Ext) {
+		parts := splitCSV(f.Ext)
+		extensions := parts[:0]
+		for _, part := range parts {
 			if ext := normalizeExtension(part); ext != "" {
-				extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
-				args = append(args, "%."+escapeLike(ext))
+				extensions = append(extensions, ext)
 			}
 		}
-		if len(extConds) > 0 {
-			where = append(where, "("+strings.Join(extConds, " OR ")+")")
+		if len(extensions) > 0 {
+			where = append(where, extensionFilter(extensions, &args))
 		}
 	}
 
