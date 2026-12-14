@@ -23,7 +23,8 @@ data class HubStatusSummary(
     val version: String,
     val channelCount: Int,
     val itemCount: Int,
-    val tailscaleConnected: Boolean
+    val tailscaleConnected: Boolean,
+    val libraryId: String? = null
 )
 
 data class CreatedItem(
@@ -51,12 +52,33 @@ class WzyrmApiClient(
             val root = JSONObject(raw)
             val hub = root.optJSONObject("hub")
             val ts = root.optJSONObject("tailscale")
+            val libraryId = hub.optNonNullString("library_id", "")
+                .ifBlank { root.optNonNullString("library_id", "") }
+                .trim()
+                .ifEmpty { null }
             HubStatusSummary(
                 version = hub.optNonNullString("version", "0.1.0"),
                 channelCount = hub?.optInt("channel_count", 0) ?: 0,
                 itemCount = hub?.optInt("item_count", 0) ?: 0,
-                tailscaleConnected = ts?.optBoolean("connected", false) ?: false
+                tailscaleConnected = ts?.optBoolean("connected", false) ?: false,
+                libraryId = libraryId
             )
+        }
+    }
+
+    suspend fun fetchHealthLibraryId(hubUrl: String, token: String?): String? = withContext(Dispatchers.IO) {
+        val base = HubUrl.normalize(hubUrl)
+        val req = requestBuilder("$base/api/v1/health", token)
+            .get()
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, parseErrorMessage(resp.code, raw))
+            }
+            val root = JSONObject(raw)
+            root.optNonNullString("library_id", "").trim().ifEmpty { null }
         }
     }
 

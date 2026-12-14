@@ -7,6 +7,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -29,13 +30,13 @@ class WzyrmApiClientTest {
     }
 
     @Test
-    fun testConnectionParsesStatusSummary() = runTest {
+    fun testConnectionParsesStatusSummaryAndLibraryId() = runTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
                 {
                   "tailscale": {"connected": true},
-                  "hub": {"version": "0.1.0", "channel_count": 7, "item_count": 42}
+                  "hub": {"version": "0.1.0", "library_id": "01JLIBTEST0000000000000001", "channel_count": 7, "item_count": 42}
                 }
                 """.trimIndent()
             )
@@ -48,9 +49,27 @@ class WzyrmApiClientTest {
         assertEquals("android", req.getHeader("X-Device-Name"))
         assertEquals("Bearer tok_123", req.getHeader("Authorization"))
         assertEquals("0.1.0", summary.version)
+        assertEquals("01JLIBTEST0000000000000001", summary.libraryId)
         assertEquals(7, summary.channelCount)
         assertEquals(42, summary.itemCount)
         assertTrue(summary.tailscaleConnected)
+    }
+
+    @Test
+    fun fetchHealthLibraryIdParsesIdAndHandlesMissing() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"ok":true,"version":"0.1.0","library_id":"01JHEALTH00000000000000002"}"""
+            )
+        )
+        assertEquals(
+            "01JHEALTH00000000000000002",
+            client.fetchHealthLibraryId(server.url("/").toString(), null)
+        )
+        assertEquals("/api/v1/health", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"version":"0.1.0"}"""))
+        assertNull(client.fetchHealthLibraryId(server.url("/").toString(), null))
     }
 
     @Test
@@ -113,11 +132,27 @@ class WzyrmApiClientTest {
             MockResponse().setResponseCode(403).setBody("""{"error":"missing required scope: items:write:_"}""")
         )
         try {
-            client.createItem(server.url("/").toString(), "tok_ro", "_", "hello")
+            client.createItem(server.url("/").toString(), "tok_ro", "general", "hello")
             fail("Expected ApiException")
         } catch (e: ApiException) {
             assertEquals(403, e.statusCode)
             assertEquals("missing required scope: items:write:_", e.message)
         }
+    }
+
+    @Test
+    fun pickDefaultChannelPrefersGeneralThenFirstPermanentChannel() {
+        val scratch = ChannelSummary("c0", "_", "_", "scratchpad")
+        val general = ChannelSummary("c1", "general", "General", "stream")
+        val inspo = ChannelSummary("c2", "inspo", "Inspo", "stream")
+        val music = ChannelSummary("c3", "music", "Music", "stream")
+
+        assertEquals("general", HubConfig.pickDefaultChannelSlug(listOf(scratch, inspo, general, music)))
+        assertEquals("inspo", HubConfig.pickDefaultChannelSlug(listOf(scratch, inspo, music)))
+        assertEquals("_", HubConfig.pickDefaultChannelSlug(listOf(scratch)))
+        assertEquals("general", HubConfig.pickDefaultChannelSlug(emptyList()))
+
+        val ordered = HubConfig.orderChannelsForShare(listOf(scratch, inspo, general, music))
+        assertEquals(listOf("general", "inspo", "music", "_"), ordered.map { it.slug })
     }
 }

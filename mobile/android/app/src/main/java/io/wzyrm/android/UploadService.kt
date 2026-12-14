@@ -58,7 +58,8 @@ class UploadService : Service() {
             }
 
             ACTION_ENQUEUE -> {
-                val channelSlug = intent.getStringExtra(EXTRA_CHANNEL_SLUG)?.trim().orEmpty().ifEmpty { "_" }
+                val channelSlug = intent.getStringExtra(EXTRA_CHANNEL_SLUG)?.trim().orEmpty()
+                    .ifEmpty { HubConfig.DEFAULT_CHANNEL_SLUG }
                 val body = intent.getStringExtra(EXTRA_BODY).orEmpty()
                 val tags = intent.getStringArrayListExtra(EXTRA_TAGS).orEmpty()
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, EXTRA_URIS, Uri::class.java).orEmpty()

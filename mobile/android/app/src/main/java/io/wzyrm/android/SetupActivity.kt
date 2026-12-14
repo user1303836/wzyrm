@@ -23,6 +23,9 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var testButton: TextView
     private lateinit var saveButton: TextView
 
+    private var testedHubUrl: String? = null
+    private var testedLibraryId: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -88,6 +91,11 @@ class SetupActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val summary = app.apiClient.testConnection(normalized, token)
+                testedHubUrl = normalized
+                testedLibraryId = summary.libraryId
+                if (normalized == app.hubConfig.getHubUrl() && summary.libraryId != null) {
+                    app.hubConfig.setLibraryId(summary.libraryId)
+                }
                 hubUrlInput.setText(normalized)
                 showStatus(
                     getString(R.string.setup_connected, summary.version, summary.channelCount),
@@ -116,16 +124,31 @@ class SetupActivity : AppCompatActivity() {
         val token = tokenInput.text.toString().trim().ifEmpty { null }
         val app = application as WzyrmApp
         val hadToken = app.hubConfig.getAuthToken() != null
-        app.hubConfig.save(normalized, token)
+        val knownLibraryId = if (testedHubUrl == normalized) testedLibraryId else null
+        app.hubConfig.save(normalized, token, knownLibraryId)
 
-        // Warm the channel cache on appScope so it completes after SetupActivity finishes.
+        // Warm channels and persist library_id on appScope so it completes after SetupActivity finishes.
         app.appScope.launch {
             try {
                 val channels = app.apiClient.listChannels(normalized, token)
-                if (channels.isNotEmpty()) {
+                if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == normalized) {
                     app.hubConfig.saveCachedChannels(channels)
                 }
             } catch (_: Exception) {
+            }
+            if (knownLibraryId == null) {
+                val remoteLibraryId = try {
+                    app.apiClient.testConnection(normalized, token).libraryId
+                } catch (_: Exception) {
+                    try {
+                        app.apiClient.fetchHealthLibraryId(normalized, token)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (!remoteLibraryId.isNullOrBlank() && app.hubConfig.getHubUrl() == normalized) {
+                    app.hubConfig.setLibraryId(remoteLibraryId)
+                }
             }
         }
 

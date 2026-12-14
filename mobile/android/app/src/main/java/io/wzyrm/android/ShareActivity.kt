@@ -43,7 +43,8 @@ class ShareActivity : AppCompatActivity() {
     private var sharedUris: List<Uri> = emptyList()
     private var fallbackMime: String? = null
     private var channels: List<ChannelSummary> = HubConfig.defaultChannels()
-    private var selectedSlug: String = DEFAULT_CHANNEL_SLUG
+    private var selectedSlug: String = HubConfig.DEFAULT_CHANNEL_SLUG
+    private var userSelectedChannel: Boolean = false
 
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -100,6 +101,7 @@ class ShareActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        userSelectedChannel = false
         parseIncomingIntent(intent)
         refreshConfigurationState()
     }
@@ -129,6 +131,9 @@ class ShareActivity : AppCompatActivity() {
         shareContentGroup.visibility = View.VISIBLE
 
         channels = app.hubConfig.getCachedChannels()
+        if (!userSelectedChannel || channels.none { it.slug == selectedSlug }) {
+            selectedSlug = HubConfig.pickDefaultChannelSlug(channels)
+        }
         renderChannelChips()
         loadLiveChannels()
         renderPayloadPreview()
@@ -220,9 +225,8 @@ class ShareActivity : AppCompatActivity() {
                 if (live.isNotEmpty()) {
                     app.hubConfig.saveCachedChannels(live)
                     channels = live
-                    if (channels.none { it.slug == selectedSlug }) {
-                        selectedSlug = channels.firstOrNull { it.slug == DEFAULT_CHANNEL_SLUG }?.slug
-                            ?: channels.first().slug
+                    if (!userSelectedChannel || channels.none { it.slug == selectedSlug }) {
+                        selectedSlug = HubConfig.pickDefaultChannelSlug(channels)
                     }
                     renderChannelChips()
                 }
@@ -233,7 +237,7 @@ class ShareActivity : AppCompatActivity() {
 
     private fun renderChannelChips() {
         channelChipContainer.removeAllViews()
-        val ordered = orderChannelsWithScratchpadFirst(channels)
+        val ordered = HubConfig.orderChannelsForShare(channels)
         val marginEnd = dp(6)
         val padH = dp(11)
         val chipHeight = dp(32)
@@ -255,6 +259,7 @@ class ShareActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     selectedSlug = channel.slug
+                    userSelectedChannel = true
                     updateChipSelection()
                 }
                 tag = channel.slug
@@ -315,12 +320,6 @@ class ShareActivity : AppCompatActivity() {
         finish()
     }
 
-    private fun orderChannelsWithScratchpadFirst(input: List<ChannelSummary>): List<ChannelSummary> {
-        val scratch = input.filter { it.slug == DEFAULT_CHANNEL_SLUG }
-        val rest = input.filter { it.slug != DEFAULT_CHANNEL_SLUG }
-        return if (scratch.isNotEmpty()) scratch + rest else input
-    }
-
     private fun iconForMime(mime: String?): Int {
         val lower = mime?.lowercase().orEmpty()
         return when {
@@ -343,9 +342,5 @@ class ShareActivity : AppCompatActivity() {
             value.toFloat(),
             resources.displayMetrics
         ).toInt()
-    }
-
-    companion object {
-        private const val DEFAULT_CHANNEL_SLUG = "_"
     }
 }

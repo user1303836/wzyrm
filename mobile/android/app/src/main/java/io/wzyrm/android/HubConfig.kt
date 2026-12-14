@@ -16,17 +16,35 @@ class HubConfig(context: Context) {
         return if (raw.isNullOrEmpty()) null else raw
     }
 
+    fun getLibraryId(): String? {
+        val raw = prefs.getString(KEY_LIBRARY_ID, null)?.trim()
+        return if (raw.isNullOrEmpty()) null else raw
+    }
+
     fun isConfigured(): Boolean = HubUrl.isValid(getHubUrl())
 
-    fun save(hubUrl: String, authToken: String?) {
+    fun save(hubUrl: String, authToken: String?, libraryId: String? = null) {
+        val previousUrl = getHubUrl()
         val normalized = HubUrl.normalize(hubUrl)
         val cleanedToken = authToken?.trim().orEmpty()
+        val cleanedLibraryId = libraryId?.trim().orEmpty()
         prefs.edit()
             .putString(KEY_HUB_URL, normalized)
             .apply {
                 if (cleanedToken.isEmpty()) remove(KEY_AUTH_TOKEN) else putString(KEY_AUTH_TOKEN, cleanedToken)
+                when {
+                    cleanedLibraryId.isNotEmpty() -> putString(KEY_LIBRARY_ID, cleanedLibraryId)
+                    normalized != previousUrl -> remove(KEY_LIBRARY_ID)
+                }
             }
             .apply()
+    }
+
+    fun setLibraryId(libraryId: String?) {
+        val cleaned = libraryId?.trim().orEmpty()
+        prefs.edit().apply {
+            if (cleaned.isEmpty()) remove(KEY_LIBRARY_ID) else putString(KEY_LIBRARY_ID, cleaned)
+        }.apply()
     }
 
     fun getCachedChannels(): List<ChannelSummary> {
@@ -68,13 +86,34 @@ class HubConfig(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_CHANNEL_SLUG = "general"
+        private const val SCRATCHPAD_SLUG = "_"
         private const val PREFS_NAME = "wzyrm_hub_config"
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_LIBRARY_ID = "library_id"
         private const val KEY_CACHED_CHANNELS = "cached_channels"
 
         fun defaultChannels(): List<ChannelSummary> = listOf(
-            ChannelSummary(id = "_", slug = "_", name = "_", kind = "scratchpad")
+            ChannelSummary(id = DEFAULT_CHANNEL_SLUG, slug = DEFAULT_CHANNEL_SLUG, name = DEFAULT_CHANNEL_SLUG, kind = "stream"),
+            ChannelSummary(id = SCRATCHPAD_SLUG, slug = SCRATCHPAD_SLUG, name = SCRATCHPAD_SLUG, kind = "scratchpad")
         )
+
+        fun pickDefaultChannelSlug(channels: List<ChannelSummary>): String {
+            channels.firstOrNull { it.slug == DEFAULT_CHANNEL_SLUG }?.let { return it.slug }
+            channels.firstOrNull { !isScratchpad(it) }?.let { return it.slug }
+            return channels.firstOrNull()?.slug ?: DEFAULT_CHANNEL_SLUG
+        }
+
+        fun orderChannelsForShare(channels: List<ChannelSummary>): List<ChannelSummary> {
+            val general = channels.filter { it.slug == DEFAULT_CHANNEL_SLUG }
+            val permanent = channels.filter { it.slug != DEFAULT_CHANNEL_SLUG && !isScratchpad(it) }
+            val scratch = channels.filter { it.slug != DEFAULT_CHANNEL_SLUG && isScratchpad(it) }
+            return general + permanent + scratch
+        }
+
+        private fun isScratchpad(channel: ChannelSummary): Boolean {
+            return channel.kind == "scratchpad" || channel.slug == SCRATCHPAD_SLUG
+        }
     }
 }
