@@ -902,9 +902,34 @@ type ListItemsFilter struct {
 	ChannelID string
 	ThreadID  *string
 	TopLevel  bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
-	Lens      string // "", "everything", "media", "image", "video", "audio", "link", "file", "pinned"
+	Lens      string // "", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
+	Type      string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
 	BeforeID  string
 	Limit     int
+}
+
+func appendItemTypeFilter(kind string, where *[]string) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "everything", "all":
+	case "media":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+	case "image":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'image')`)
+	case "video":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'video')`)
+	case "audio":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'audio')`)
+	case "file", "document":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('document','file'))`)
+	case "link":
+		*where = append(*where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
+	case "text", "note":
+		*where = append(*where, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
+	case "pinned":
+		*where = append(*where, `i.pinned = 1`)
+	case "tab_dump", "tabdump", "tab-dump", "dump", "dumps", "tab_dumps":
+		*where = append(*where, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
+	}
 }
 
 func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, error) {
@@ -928,21 +953,9 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 		}
 	}
 
-	switch f.Lens {
-	case "media":
-		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
-	case "image":
-		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'image')`)
-	case "video":
-		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'video')`)
-	case "audio":
-		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = 'audio')`)
-	case "file":
-		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('document','file'))`)
-	case "link":
-		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
-	case "pinned":
-		where = append(where, `i.pinned = 1`)
+	appendItemTypeFilter(f.Lens, &where)
+	if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
+		appendItemTypeFilter(f.Type, &where)
 	}
 
 	if f.BeforeID != "" {
@@ -1099,7 +1112,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	arows.Close()
 
 	lrows, err := q.QueryContext(ctx, `
-		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, status, created_at
+		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -1111,7 +1124,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		var l model.LinkEmbed
 		var createdAt string
 		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
-			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.Status, &createdAt); err != nil {
+			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &l.Status, &createdAt); err != nil {
 			lrows.Close()
 			return err
 		}

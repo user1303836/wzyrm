@@ -20,26 +20,28 @@ import (
 )
 
 type Worker struct {
-	db      *db.DB
-	store   *storage.Manager
-	bus     *events.Bus
-	client  *http.Client
-	enabled bool
-	notify  chan struct{}
+	db        *db.DB
+	store     *storage.Manager
+	bus       *events.Bus
+	client    *http.Client
+	fxAPIBase string
+	enabled   bool
+	notify    chan struct{}
 }
 
 func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *events.Bus) *Worker {
 	transport := &http.Transport{
-		DialContext: safeDialContext,
-		MaxIdleConns: 16,
+		DialContext:     safeDialContext,
+		MaxIdleConns:    16,
 		IdleConnTimeout: 30 * time.Second,
 	}
 	return &Worker{
-		db:      database,
-		store:   store,
-		bus:     bus,
-		enabled: enabled,
-		notify:  make(chan struct{}, 16),
+		db:        database,
+		store:     store,
+		bus:       bus,
+		fxAPIBase: defaultFxAPIBase,
+		enabled:   enabled,
+		notify:    make(chan struct{}, 16),
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   12 * time.Second,
@@ -50,6 +52,18 @@ func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *event
 				return nil
 			},
 		},
+	}
+}
+
+func (w *Worker) SetFxAPIBase(base string) {
+	if w != nil {
+		w.fxAPIBase = strings.TrimRight(strings.TrimSpace(base), "/")
+	}
+}
+
+func (w *Worker) SetHTTPClient(c *http.Client) {
+	if w != nil && c != nil {
+		w.client = c
 	}
 }
 
@@ -113,6 +127,12 @@ func (w *Worker) drain(ctx context.Context) {
 }
 
 func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
+	if user, id, canon, ok := parseXStatusURL(l.URL); ok {
+		if w.processXStatusLink(ctx, l, user, id, canon) {
+			return
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
 	if err != nil {
 		_, _ = w.db.UpdateLinkEmbed(ctx, l.ID, "", l.Domain, "", "", "", "", "failed")
@@ -164,7 +184,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 
 	ev, err := w.db.UpdateLinkEmbedWithArticle(ctx, l.ID, meta.CanonicalURL, domain, meta.Title, meta.Description, imgHash, favHash, articleMD, articleText, "ready")
 	if err == nil && ev != nil {
-		w.bus.Publish(ev)
+		w.publishLinkReadyAndUpdated(ctx, ev, l.ItemID)
 	}
 }
 

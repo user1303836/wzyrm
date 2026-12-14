@@ -113,6 +113,8 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
 			case "note":
 				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
+			case "tab_dump":
+				typeConds = append(typeConds, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
 			}
 		}
 		if len(typeConds) > 0 {
@@ -228,6 +230,8 @@ func normalizeTypeAlias(s string) string {
 		return "file"
 	case "notes", "text":
 		return "note"
+	case "tab_dump", "tabdump", "tab-dump", "dump", "dumps", "tab_dumps":
+		return "tab_dump"
 	default:
 		return strings.ToLower(s)
 	}

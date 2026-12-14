@@ -467,7 +467,8 @@ func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
-		Lens:     strings.ToLower(r.URL.Query().Get("lens")),
+		Lens:     strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens"))),
+		Type:     strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type"))),
 		BeforeID: r.URL.Query().Get("before"),
 		Limit:    limit,
 	})
@@ -493,7 +494,8 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 	if tid := r.URL.Query().Get("thread_id"); tid != "" {
 		threadID = &tid
 	}
-	lens := strings.ToLower(r.URL.Query().Get("lens"))
+	lens := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens")))
+	typeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 	topLevel := threadID == nil && r.URL.Query().Get("include_threads") != "true"
 	if lens == "pinned" && threadID == nil && r.URL.Query().Get("include_threads") != "false" {
 		topLevel = false
@@ -503,6 +505,7 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 		ThreadID:  threadID,
 		TopLevel:  topLevel,
 		Lens:      lens,
+		Type:      typeFilter,
 		BeforeID:  r.URL.Query().Get("before"),
 		Limit:     limit,
 	})

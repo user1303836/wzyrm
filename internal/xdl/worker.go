@@ -563,6 +563,10 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	}
 	extractedTranscript := strings.Join(captionParts, "\n")
 
+	if info := readYtdlpInfoJSON(tmpDir, names); info != nil {
+		w.enrichLinkFromInfoJSON(ctx, item.ID, link, info)
+	}
+
 	attached := 0
 	for _, name := range names {
 		if isIgnoredYtdlpFile(name) {
@@ -631,6 +635,7 @@ func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) [
 		"--no-playlist",
 		"--no-warnings",
 		"--no-progress",
+		"--write-info-json",
 		"--max-filesize", fmt.Sprintf("%dM", maxMB),
 	}
 
@@ -682,11 +687,28 @@ type fxAPIResponse struct {
 }
 
 type fxTweet struct {
-	URL    string    `json:"url"`
-	ID     string    `json:"id"`
-	Text   string    `json:"text"`
-	Author *fxAuthor `json:"author"`
-	Media  *fxMedia  `json:"media"`
+	URL     string     `json:"url"`
+	ID      string     `json:"id"`
+	Text    string     `json:"text"`
+	RawText *fxRawText `json:"raw_text"`
+	Author  *fxAuthor  `json:"author"`
+	Quote   *fxTweet   `json:"quote"`
+	Article *fxArticle `json:"article"`
+	Media   *fxMedia   `json:"media"`
+}
+
+type fxRawText struct {
+	Text string `json:"text"`
+}
+
+type fxArticle struct {
+	Title       string `json:"title"`
+	PreviewText string `json:"preview_text"`
+	Content     *struct {
+		Blocks []struct {
+			Text string `json:"text"`
+		} `json:"blocks"`
+	} `json:"content"`
 }
 
 type fxAuthor struct {
@@ -1126,35 +1148,113 @@ func (w *Worker) downloadAndAttachMedia(
 	return nil
 }
 
-func (w *Worker) enrichLinkEmbed(ctx context.Context, item *model.Item, tw TweetRef, fx *fxTweet) {
-	if fx == nil || len(item.Links) == 0 {
-		return
+func fxPrimaryText(t *fxTweet) string {
+	if t == nil {
+		return ""
 	}
-	var title string
-	if fx.Author != nil {
-		name := strings.TrimSpace(fx.Author.Name)
-		handle := strings.TrimSpace(fx.Author.ScreenName)
-		switch {
-		case name != "" && handle != "":
-			title = fmt.Sprintf("%s (@%s)", name, handle)
-		case handle != "":
-			title = "@" + handle
-		case name != "":
-			title = name
+	best := strings.TrimSpace(t.Text)
+	if t.RawText != nil {
+		if raw := strings.TrimSpace(t.RawText.Text); len([]rune(raw)) > len([]rune(best)) {
+			best = raw
 		}
 	}
-	desc := strings.TrimSpace(fx.Text)
-	if len(desc) > 600 {
-		desc = desc[:600]
+	return best
+}
+
+func formatFxAuthor(a *fxAuthor) string {
+	if a == nil {
+		return ""
 	}
-	if title == "" && desc == "" {
+	name := strings.TrimSpace(a.Name)
+	handle := strings.TrimPrefix(strings.TrimSpace(a.ScreenName), "@")
+	switch {
+	case name != "" && handle != "":
+		return fmt.Sprintf("%s (@%s)", name, handle)
+	case handle != "":
+		return "@" + handle
+	default:
+		return name
+	}
+}
+
+func (w *Worker) enrichLinkEmbed(ctx context.Context, item *model.Item, tw TweetRef, fx *fxTweet) {
+	if fx == nil || item == nil {
+		return
+	}
+	fresh, err := w.db.GetItem(ctx, item.ID)
+	if err != nil || fresh == nil || len(fresh.Links) == 0 {
+		return
+	}
+	title := formatFxAuthor(fx.Author)
+	mainText := fxPrimaryText(fx)
+
+	var textParts []string
+	var mdParts []string
+	if mainText != "" {
+		textParts = append(textParts, mainText)
+		mdParts = append(mdParts, mainText)
+	}
+	if fx.Article != nil {
+		var artParts []string
+		if at := strings.TrimSpace(fx.Article.Title); at != "" {
+			artParts = append(artParts, at)
+		}
+		if fx.Article.Content != nil && len(fx.Article.Content.Blocks) > 0 {
+			var blks []string
+			for _, b := range fx.Article.Content.Blocks {
+				if bt := strings.TrimSpace(b.Text); bt != "" {
+					blks = append(blks, bt)
+				}
+			}
+			if len(blks) > 0 {
+				artParts = append(artParts, strings.Join(blks, "\n\n"))
+			}
+		} else if p := strings.TrimSpace(fx.Article.PreviewText); p != "" {
+			artParts = append(artParts, p)
+		}
+		if joined := strings.Join(artParts, "\n\n"); joined != "" && !strings.Contains(mainText, joined) {
+			textParts = append(textParts, joined)
+			mdParts = append(mdParts, joined)
+		}
+	}
+	if fx.Quote != nil {
+		if qText := fxPrimaryText(fx.Quote); qText != "" {
+			qAuthor := formatFxAuthor(fx.Quote.Author)
+			if qAuthor != "" {
+				textParts = append(textParts, fmt.Sprintf("Quoted %s:\n%s", qAuthor, qText))
+			} else {
+				textParts = append(textParts, "Quoted:\n"+qText)
+			}
+			var qLines []string
+			if qAuthor != "" {
+				qLines = append(qLines, "> **"+qAuthor+"**")
+			}
+			for _, ln := range strings.Split(qText, "\n") {
+				qLines = append(qLines, "> "+ln)
+			}
+			mdParts = append(mdParts, strings.Join(qLines, "\n"))
+		}
+	}
+
+	fullText := strings.TrimSpace(strings.Join(textParts, "\n\n"))
+	fullMD := strings.TrimSpace(strings.Join(mdParts, "\n\n"))
+	previewBase := mainText
+	if previewBase == "" {
+		previewBase = fullText
+	}
+	desc := buildConcisePreview(previewBase, 240)
+	if title == "" && desc == "" && fullText == "" {
 		return
 	}
 
-	for _, l := range item.Links {
+	for _, l := range fresh.Links {
 		if l.URL == tw.OriginalURL || strings.Contains(l.URL, "/status/"+tw.TweetID) || strings.Contains(l.URL, "/statuses/"+tw.TweetID) {
-			if ev, err := w.db.UpdateLinkEmbed(ctx, l.ID, tw.CanonicalURL, "x.com", title, desc, l.ImageBlobHash, l.FaviconHash, "ready"); err == nil && ev != nil && w.bus != nil {
-				w.bus.Publish(ev)
+			writeText, writeMD := fullText, fullMD
+			if len([]rune(strings.TrimSpace(l.ArticleText))) > len([]rune(writeText)) {
+				writeText, writeMD = "", ""
+			}
+			if ev, err := w.db.UpdateLinkEmbedWithArticle(ctx, l.ID, tw.CanonicalURL, "x.com", title, desc, l.ImageBlobHash, l.FaviconHash, writeMD, writeText, "ready"); err == nil {
+				w.publishLinkEnriched(ctx, ev, item.ID)
 			}
 			return
 		}

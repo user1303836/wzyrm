@@ -81,6 +81,34 @@ func TestTabDump50TabsAppClassificationAutoExtractAndBatch(t *testing.T) {
 		t.Fatalf("unexpected parent item metadata/reply_thread_id: %+v", createResp.Item)
 	}
 
+	// Verify GET /api/v1/channels/general/items?type=tab_dump, /api/v1/items?type=tab_dump, and /api/v1/search?q=type:tab_dump
+	for _, path := range []string{
+		"/api/v1/channels/general/items?type=tab_dump",
+		"/api/v1/items?type=tab_dump",
+		"/api/v1/channels/general/items?type=dumps",
+	} {
+		fRec := doReq(h, http.MethodGet, path, nil, nil)
+		if fRec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, fRec.Code, fRec.Body.String())
+		}
+		var list []model.Item
+		_ = json.Unmarshal(fRec.Body.Bytes(), &list)
+		if len(list) != 1 || list[0].ID != createResp.Item.ID {
+			t.Fatalf("GET %s returned %d items, want [%s]", path, len(list), createResp.Item.ID)
+		}
+	}
+	sRec := doReq(h, http.MethodGet, "/api/v1/search?q=type:tab_dump", nil, nil)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("search type:tab_dump: %d %s", sRec.Code, sRec.Body.String())
+	}
+	var sOut struct {
+		Results []model.Item `json:"results"`
+	}
+	_ = json.Unmarshal(sRec.Body.Bytes(), &sOut)
+	if len(sOut.Results) != 1 || sOut.Results[0].ID != createResp.Item.ID {
+		t.Fatalf("search type:tab_dump returned %d items, want [%s]", len(sOut.Results), createResp.Item.ID)
+	}
+
 	// GET /api/v1/tab-dumps/{itemId}
 	getRec := doReq(h, http.MethodGet, "/api/v1/tab-dumps/"+createResp.Item.ID, nil, nil)
 	if getRec.Code != http.StatusOK {

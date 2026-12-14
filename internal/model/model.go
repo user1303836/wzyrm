@@ -108,7 +108,7 @@ type LinkEmbed struct {
 	FaviconHash     string    `json:"-"`
 	FaviconURL      string    `json:"favicon_url,omitempty"`
 	ArticleMarkdown string    `json:"article_markdown,omitempty"`
-	ArticleText     string    `json:"-"`
+	ArticleText     string    `json:"article_text,omitempty"`
 	Status          string    `json:"status"` // "pending" | "ready" | "failed"
 	CreatedAt       time.Time `json:"created_at"`
 }
