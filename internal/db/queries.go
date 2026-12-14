@@ -809,15 +809,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	for _, rawURL := range extractedURLs {
-		domain := ""
-		if u, err := url.Parse(rawURL); err == nil {
-			domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO link_embeds (id, item_id, url, domain, status, created_at)
-			VALUES (?, ?, ?, ?, 'pending', ?)
-		`, d.NewID(), itemID, rawURL, domain, now.Format(time.RFC3339Nano))
-		if err != nil {
+		if err := d.insertBodyLinkTx(ctx, tx, itemID, rawURL, now); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -890,6 +882,63 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 	return item, ev, nil
+}
+
+func (d *DB) insertBodyLinkTx(ctx context.Context, tx *sql.Tx, id, rawURL string, now time.Time) error {
+	domain := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO link_embeds (id, item_id, url, domain, status, created_at)
+		VALUES (?, ?, ?, ?, 'pending', ?)
+	`, d.NewID(), id, rawURL, domain, now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (d *DB) editBodyTx(ctx context.Context, tx *sql.Tx, id, body string, now time.Time) error {
+	var previous string
+	var quote bool
+	if err := tx.QueryRowContext(ctx, `SELECT body, COALESCE(json_extract(metadata_json, '$.derived_kind') = 'article_quote', 0)
+		FROM items WHERE id = ?`, id).Scan(&previous, &quote); err != nil {
+		return err
+	}
+	// Apply only the delta so dismissed tags and retained Reader archives stay intact.
+	oldTags, tags := ParseInlineTags(previous), ParseInlineTags(body)
+	for _, tag := range oldTags {
+		if !slices.Contains(tags, tag) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM item_tags WHERE item_id = ? AND source = 'inline'
+				AND tag_id = (SELECT id FROM tags WHERE name = ?)`, id, tag); err != nil {
+				return err
+			}
+		}
+	}
+	for _, tag := range tags {
+		if !slices.Contains(oldTags, tag) {
+			if err := d.attachTagTx(ctx, tx, id, tag, "inline", now); err != nil {
+				return err
+			}
+		}
+	}
+	if quote {
+		return nil
+	}
+	oldLinks, links := ExtractURLs(previous), ExtractURLs(body)
+	for _, link := range oldLinks {
+		if !slices.Contains(links, link) {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM link_embeds WHERE item_id = ? AND url = ?", id, link); err != nil {
+				return err
+			}
+		}
+	}
+	for _, link := range links {
+		if !slices.Contains(oldLinks, link) {
+			if err := d.insertBodyLinkTx(ctx, tx, id, link, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, source string, now time.Time) error {
@@ -1426,6 +1475,9 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	args = append(args, seq, now.Format(time.RFC3339Nano))
 
 	if in.Body != nil {
+		if err := d.editBodyTx(ctx, tx, id, *in.Body, now); err != nil {
+			return nil, nil, err
+		}
 		sets = append(sets, "body = ?")
 		args = append(args, *in.Body)
 	}

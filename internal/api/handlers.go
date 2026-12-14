@@ -1054,6 +1054,9 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishItemChanges(r.Context(), existing.ChannelSlug, events...)
+	if req.Body != nil && len(updated.Links) > 0 {
+		s.unfurl.Trigger()
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

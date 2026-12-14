@@ -365,3 +365,65 @@ func TestThreadMembershipFollowsChannel(t *testing.T) {
 		t.Error("created a thread on a parent in another channel")
 	}
 }
+
+func TestBodyEditRefreshesInlineTagsAndLinks(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "Before #past #manual #dismissed https://gone.invalid/story https://stay.invalid/reading", Tags: []string{"manual"}})
+	if err != nil || len(item.Links) != 2 {
+		t.Fatal(item, err)
+	}
+	if _, _, err := d.ModifyItemTags(ctx, item.ID, nil, []string{"dismissed"}, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	var retained string
+	for _, link := range item.Links {
+		word := "removedarticle"
+		if link.Domain == "stay.invalid" {
+			retained = link.ID
+			word = "retainedarticle"
+		}
+		if _, err := d.UpdateLinkEmbedWithArticle(ctx, link.ID, "", "", "Title", "", "", "", word, word, "ready"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := "After #future #dismissed https://stay.invalid/reading https://new.invalid/story"
+	updated, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{Body: &body}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Links) != 2 {
+		t.Fatalf("wrong links: %+v", updated.Links)
+	}
+	for _, link := range updated.Links {
+		switch link.Domain {
+		case "stay.invalid":
+			if link.ID != retained || link.ArticleMarkdown != "retainedarticle" {
+				t.Error("lost Reader content", link)
+			}
+		case "new.invalid":
+			if link.Status != "pending" {
+				t.Error("new URL not scheduled", link)
+			}
+		default:
+			t.Error("stale link", link)
+		}
+	}
+	for query, want := range map[string]int{"tag:past": 0, "tag:future": 1, "tag:manual": 1, "tag:dismissed": 0, "domain:gone.invalid": 0, "domain:new.invalid": 1, "removedarticle": 0, "retainedarticle": 1} {
+		if hits, err := d.Search(ctx, ParseSearchQuery(query)); err != nil || len(hits) != want {
+			t.Errorf("%s: got %d, want %d, %v", query, len(hits), want, err)
+		}
+	}
+	quote, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "A quote", RefRelation: "derived", Metadata: map[string]any{"derived_kind": "article_quote"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = d.UpdateItem(ctx, quote.ID, UpdateItemInput{Body: &body}, "me")
+	if err != nil || len(updated.Links) != 0 {
+		t.Fatal("editing a quote created a URL preview", updated, err)
+	}
+}
