@@ -56,21 +56,25 @@ Grab the latest self-contained installer from **[GitHub Releases](https://github
 | **Android** (API 29–35 / Galaxy S25) | `wzyrm-android-v*.apk` (sideloadable) |
 | **Browser Extension** (Chrome / Arc / Brave / Edge / Firefox) | `wzyrm-browser-extension-v*.zip` |
 | **Standalone Hub & CLI** (Mac / Linux / Windows / NAS) | `wzyrm-hub-v*-<os>-<arch>.tar.gz` (`.zip` on Windows) |
+| **Docker / NAS** (`linux/amd64`, `linux/arm64`) | `ghcr.io/user1303836/wzyrm:latest` ([docker-compose.yml](./docker-compose.yml)) |
 
 1. Open **wzyrm** and click **Use This Computer** — `wzyrm` starts your local hub automatically in the background and stores everything privately in `~/.wzyrm`.
-2. Paste screenshots, links, raw `.wav` bounces, or notes straight into a channel.
+2. Paste screenshots, links, raw `.wav` bounces, or notes straight into `#general` (or `#_` for temporary 14-day drops).
 
 > **macOS unsigned preview note:** Until Developer ID notarization is enabled, clear Gatekeeper once after dragging `wzyrm.app` to `/Applications`: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`.
 
-### 2. Add your phone & other computers (2 minutes)
+### 2. Add your phone & other computers (1 minute)
 
-1. Install and sign in to [Tailscale](https://tailscale.com/download) on your hub computer and on your phone / second computer.
-2. Enable private HTTPS routing on your hub (`wzyrm setup --enable-serve`), then open the printed `https://<your-computer>.<your-tailnet>.ts.net` address:
-   - **Android:** Sideload `wzyrm-android-v*.apk` from [Releases](https://github.com/user1303836/wzyrm/releases/latest) for background 4 MiB resumable Share Sheet uploads, or open in Chrome and tap **Add to Home screen** for zero-install PWA Share Sheet support.
-   - **iPhone / iPad:** Open in Safari and tap **Share -> Add to Home Screen**.
-   - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste that URL.
+Click **Add a device** in the sidebar — no terminal commands or manual URLs required:
 
-For a complete plain-English walkthrough—including browser/phone setup, drag-out workflows, watched folders, and backups—see **[docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md)**.
+1. **Private access from anywhere (Tailscale):** Click **Enable private access** (or **Continue with built-in Tailscale** if Tailscale isn't installed) to activate encrypted private HTTPS, then scan the local QR code on your phone and confirm the 6-digit code.
+2. **Home Wi-Fi only (no Tailscale needed):** Switch **Add a device** to **Local Wi-Fi** — Android (`NsdManager`) and second computers on the same Wi-Fi discover your hub automatically for 1-tap 6-digit pairing.
+   - **Android:** Sideload `wzyrm-android-v*.apk` from [Releases](https://github.com/user1303836/wzyrm/releases/latest) for 1-tap Wi-Fi/QR pairing and background 4 MiB resumable Share Sheet uploads, or scan the QR in Chrome and tap **Add to Home screen**.
+   - **iPhone / iPad:** Scan the QR in Safari, approve the 6-digit code, and tap **Share -> Add to Home Screen**.
+   - **Second Mac / Windows PC:** Open the desktop app, click **Connect to your existing library**, and pick your nearby hub or paste the pairing link.
+3. Manage, rename, or immediately revoke any device anytime in **Settings -> Devices**, and toggle **Keep running in background** + **Launch at login** on your hub computer.
+
+For a complete plain-English walkthrough—including QR pairing, drag-out workflows, NAS migration, automatic backups, and Docker—see **[docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md)**.
 
 <details>
 <summary><strong>Building from source &amp; development commands</strong></summary>
@@ -117,11 +121,11 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Local auto-tagging, routing rules & watched folders:** Zero-model local auto-tagging (capped at 2 tags, 1-click dismissible), deterministic auto-routing rules (**Settings -> Rules**), and `[[watch]]` local folders with zero-copy CoW clones.
 
 ### Instant Recall
-- **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), and Save (`Cmd/Ctrl+D`).
-- **Saved Views & Pinned Drawer:** Pin any Quick Find search as a live sidebar **View**, open a channel's **Pinned Drawer** (`Cmd/Ctrl+Shift+P`), press `Space` for Quick Look, or step through audio with `↑`/`↓` auto-audition.
+- **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `ext:xrns`, `after:7d`, `date:2026-10`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), and Save (`Cmd/Ctrl+D`).
+- **Studio Metadata Inspector, Date Grid & Saved Views:** Inspect any asset (`i` or right-click **Inspect / Info**) for type-aware audio/video/image metadata, clickable dominant color swatches, native OS file-type icons, and 1-click `.ext` filters; browse Media Grid grouped chronologically by day with a calendar date filter; pin searches as sidebar **Views** or step through audio with `↑`/`↓` auto-audition.
 
 ### Creative Drag-Out & Sharing
-- **Direct OS multi-file drag-out (Desktop):** Select one or multiple images, `.wav`/`.flac` loops, videos, or files (hover checkboxes, `Cmd/Ctrl+Click`, or `Shift+Click`) and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer—preserving exact original filenames.
+- **Direct OS multi-file drag-out (Desktop):** Select one or multiple images, `.wav`/`.flac` loops, videos, or project files (hover checkboxes, `Cmd/Ctrl+Click`, or `Shift+Click`) and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames.
 - **Audio waveform slice drag-out:** `Shift+drag` (or toggle Trim) on any waveform to loop-preview a region and drag just that trimmed slice straight into your DAW, with `kHz · bit-depth · channels` metadata badges.
 - **Always-on-top Float window & video hover-scrub:** Float 1–8 selected reference images above Figma, Blender, or your IDE with adjustable opacity, and scrub video contact-sheet sprites on hover in the Media Grid.
 - **Expiring 24h read-only share links:** Generate a clean `/s/<token>` web page for one or multiple selected items (revokable anytime in **Settings -> Tokens & Shares**) without exposing the rest of your hub.
@@ -140,9 +144,11 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ---
 
-## Storage, Networking & Agent API
+## Storage, Backups, NAS & Agent API
 
-Everything runs locally with uncompressed originals, SHA-256 deduplication, APFS/Linux zero-copy CoW clones, and an auto-maintained `~/.wzyrm/views/<channel>/` symlink mirror for Finder and DAWs.
+Everything runs locally with uncompressed originals, SHA-256 deduplication, APFS/Linux zero-copy CoW clones, lossless offline queueing, and an auto-maintained `~/.wzyrm/views/<channel>/` symlink mirror for Finder and DAWs.
+
+In **Settings -> Storage**, you can move your files to an external drive or mounted NAS (verified SHA-256 background copy, safe offline spooling when the drive is disconnected, and **Keep available offline** pinning for key files), schedule automatic incremental backups with 1-click restore, or hand off your entire library to a 24/7 Docker NAS (`docker compose up -d` via [docker-compose.yml](./docker-compose.yml)) reusing existing files in place.
 
 <details>
 <summary><strong>Power-user reference (S3/R2, Headscale, CLI, MCP, Hermes Gateway)</strong></summary>

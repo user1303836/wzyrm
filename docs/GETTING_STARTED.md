@@ -19,8 +19,8 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 ### First Launch
 
 1. Download the desktop installer for macOS, Windows, or Linux from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles `wzyrmd` inside itself so no extra setup is required. *(macOS preview builds: run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once after installing. Prefer building from source? Run `make build-desktop` or `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).)*
-2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine. The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433` and shuts it down cleanly when you quit.
-3. Drop anything into a channel: paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** for temporary drops that expire automatically unless pinned.
+2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine (or click **Connect to your existing library** / **Restore from backup** on a second machine). The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
+3. Drop anything into **`#general`** (your permanent default channel): paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops that expire automatically unless pinned.
 
 ### Global Quick-Capture, Dock Drop & Double-`Cmd+C` (Desktop)
 
@@ -35,20 +35,19 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ---
 
-## 2. Connect Your Phone & Other Computers (Tailscale)
+## 2. Add Your Phone & Other Computers (QR Pairing & Local Wi-Fi)
 
-[Tailscale](https://tailscale.com) creates a private, encrypted link strictly between your own devices—no router port forwarding, no public exposure, and automatic HTTPS.
+Every paired device gets its own revocable session token verified with a short-lived 6-digit code—no manual config edits or terminal commands required.
 
-1. **Install Tailscale** from [tailscale.com/download](https://tailscale.com/download) on your hub computer, your phone, and any second computer, signing in to the **same account**.
-2. **Enable private HTTPS** on your hub computer:
-   ```bash
-   ./bin/wzyrm setup --enable-serve
-   ```
-   `wzyrm setup` creates `~/.wzyrm/config.toml` if absent (preserving existing settings), configures `tailscale serve --bg http://127.0.0.1:7433`, and prints your private URL (e.g. `https://mac-mini.your-tailnet.ts.net`). You can copy it anytime from the bottom status strip or **Settings -> Connection**.
+1. Click **Add a device** in the sidebar on your hub computer and choose **Phone or tablet** or **Another computer**.
+2. Choose how you want to reach your hub:
+   - **Private access from anywhere (Tailscale):** If Tailscale is installed on your hub, click **Enable private access** in-app to turn on automatic encrypted HTTPS. If Tailscale isn't installed, click **Continue with built-in Tailscale** to sign in right from your browser—zero auth keys or CLI commands needed.
+   - **Local Wi-Fi only:** Switch **Add a device** to **Local Wi-Fi** to pair devices on the same home/studio network with zero Tailscale account required.
 3. **Connect each device:**
-   - **Android (Native APK or PWA):** Download and sideload `wzyrm-android-v*.apk` from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)** (or build via `make build-android` / [mobile/android/README.md](../mobile/android/README.md)) for background 4 MiB resumable Share Sheet uploads—even for multi-GB 4K videos with the screen off. Prefer zero-install? Open your `https://...ts.net` URL in Chrome, tap the **three-dot menu**, and choose **Add to Home screen** for instant PWA Share Sheet support and offline queueing.
-   - **iPhone / iPad:** Open the same URL in Safari -> **Share** -> **Add to Home Screen**.
-   - **Second Mac / Windows PC:** Open the desktop app, choose **Connect Existing Hub**, and paste your `https://...ts.net` URL.
+   - **Android (Native APK or PWA):** Sideload `wzyrm-android-v*.apk` from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)** (or build via `make build-android`). Tap your hub under **Nearby on this Wi-Fi** (or paste/scan the pairing link), confirm the 6-digit code on your hub, and share directly to `#general` with background 4 MiB resumable Share Sheet uploads. Prefer zero-install? Scan the QR in Chrome, approve the 6-digit code, and tap **Add to Home screen**.
+   - **iPhone / iPad:** Scan the QR code with your camera, confirm the 6-digit code on your hub, then tap **Share -> Add to Home Screen** in Safari.
+   - **Second Mac / Windows PC:** Open the desktop app, click **Connect to your existing library** (or **Switch Hub** in **Settings -> Devices**), and pick your hub under **Nearby** or paste the pairing link. If you already captured a few local items first, check **Bring local items along** to migrate them automatically.
+4. **Background Host & Device Management:** Open **Settings -> Devices** anytime to rename or **Remove access** from any device immediately, and enable **Keep running in background** + **Launch at login** on your hub computer so closing the window leaves your library reachable from your phone.
 
 ---
 
@@ -68,15 +67,16 @@ Both `ffmpeg` and `yt-dlp` are optional—`wzyrm` detects them automatically onc
 
 ## 4. Finding Fast, Creative Drag-Out & Themes
 
-### Quick Find, Saved Views & Pinned Drawer
-- **`Cmd/Ctrl+K` (Global) / `Cmd/Ctrl+F` (Current Channel):** Search words, filenames, archived article bodies, YouTube transcripts, OCR text, and filters (`type:image`, `type:audio`, `in:#inspo`, `tag:dsp`, `domain:stripe.press`). Act in one keystroke: `Enter` jumps, `Cmd/Ctrl+C` copies, `Cmd/Ctrl+D` saves, or grab a media row's drag handle directly.
-- **Saved Views:** Type any useful query in Quick Find and click **Pin View** to keep it in the sidebar under **Views**.
-- **Pinned Drawer (`Cmd/Ctrl+Shift+P`):** Click the Pin badge in any channel header to keep key assets one click away.
-- **Quick Look & Audio Auto-Audition:** Press `Space` on a focused image, video, or archived article to preview it. In the **Audio** lens (or audio filter), press `↑`/`↓` to step through tracks and auto-audition them (`Space` pauses/resumes).
+### Quick Find, Date Filtering, Inspector & Pinned Drawer
+- **`Cmd/Ctrl+K` (Global) / `Cmd/Ctrl+F` (Current Channel):** Search words, filenames, archived article bodies, YouTube transcripts, OCR text, and filters (`type:image`, `type:audio`, `in:#inspo`, `tag:dsp`, `ext:xrns`, `after:7d`, `before:2026-12-01`, `date:2026-10`, `domain:stripe.press`). Act in one keystroke: `Enter` jumps, `Cmd/Ctrl+C` copies, `Cmd/Ctrl+D` saves, or grab a media row's drag handle directly.
+- **Chronological Grid & Date Filter:** The **Media** grid groups items by calendar day with a quiet floating scroll-date pill, and the top bar's **Date** button filters both Stream and Grid views across presets (`Today`, `Last 7d`, `Last 30d`, `This month`) or exact/range dates.
+- **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or right-click -> **Inspect / Info** to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
+- **Saved Views & Pinned Drawer (`Cmd/Ctrl+Shift+P`):** Pin any Quick Find search under **Views**, or open a channel's **Pinned Drawer** to keep key assets one click away.
+- **Quick Look, Zoom & Audio Auto-Audition:** Press `Space` on a focused image, video, or archived article to preview it, use `Cmd/Ctrl` + `+`/`-`/`0` to adjust UI scale, and in the **Audio** lens press `↑`/`↓` to step through tracks with auto-audition.
 - **Custom Shortcuts:** Press `?` or open **Settings -> Hotkeys** (`Cmd/Ctrl+,`) to rebind any shortcut.
 
 ### Dragging Files, Audio Slices & Floating References (Desktop App)
-- **Single or multi-file drag-out:** Grab any image, audio card, video, or file directly—or select multiple items with hover checkboxes / `Cmd/Ctrl+Click` / `Shift+Click` (such as 3 of 4 photos in a post) and drag the bottom selection pill (**"3 files selected · Drag anywhere to export"**) straight into Figma, Ableton Live, REAPER, or Finder/Explorer. Exact original filenames are always preserved.
+- **Single or multi-file drag-out:** Grab any image, audio card, video, or project file directly—or select multiple items with hover checkboxes / `Cmd/Ctrl+Click` / `Shift+Click` and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames. Use the **`⋮⋮`** move grip on any card to move items between channels cleanly.
 - **Waveform slice drag-out:** Hold `Shift` and drag across any audio waveform (or click the **Trim** icon) to select a region, loop-audition it, and drag the **Drag slice** handle straight onto a DAW track (requires `ffmpeg` on the hub; downloads the trimmed clip in browsers).
 - **Video hover-scrub:** Hover left-to-right over video tiles in the **Media** grid to scrub smoothly across generated preview frames.
 - **Always-on-top Float window:** Select 1–8 images in the desktop app and click **Float** on the selection bar to pin a borderless reference moodboard (with opacity slider and layout toggle) above Figma, Blender, or your editor.
@@ -150,11 +150,33 @@ Import `extensions/raycast/` in Raycast via **Import Extension** (or `npm run de
 
 ---
 
-## 7. Optional Backups, Synced Folders, and S3/R2 Storage
+## 7. Storage, Backups, NAS & Docker
 
-By default, everything lives locally in `~/.wzyrm/` (`wzyrm.db`, deduplicated `blobs/`, regenerable `derived/`, and human-readable `views/<channel>/` symlinks browsable in Finder and DAWs).
+By default, everything lives locally in `~/.wzyrm/` (`wzyrm.db`, deduplicated `blobs/`, regenerable `derived/`, and human-readable `views/<channel>/` symlinks browsable in Finder and DAWs). Captures taken offline are kept safely in a lossless **Outbox** in the bottom status strip—never silently discarded—with explicit **Retry** and **Discard** controls.
 
-- **Synced folder (Dropbox, iCloud Drive, OneDrive, Google Drive):** Set `blob_dir` under `[storage]` in `~/.wzyrm/config.toml` (for example `blob_dir = "~/Dropbox/wzyrm-blobs"`). Keep `wzyrm.db` on local disk to avoid SQLite sync conflicts; export plain Markdown + attachments anytime via `./bin/wzyrm export ~/Backups/wzyrm-export`.
+### Move Files to an External Drive or Mounted NAS
+Open **Settings -> Storage** (or click the storage pill in the bottom status strip) and click **Change storage location**:
+
+1. Pick a mounted external drive / NAS volume (or click **Browse for a folder…**) and review the verified file count and free space.
+2. Click **Start moving**. You can keep capturing while `wzyrm` copies and SHA-256-verifies every file in the background and switches live with zero restart.
+3. Once verified, click **Free up space on this computer** (or keep local copies).
+4. **Offline drive safety & Keep available offline:** `wzyrm` writes a `.wzyrm-volume-id` marker on external volumes so unmounted drives are never overwritten. While your drive or NAS is disconnected, new captures spool locally and auto-flush with SHA-256 verification when you reconnect—and right-clicking any file, item, or channel -> **Keep available offline** caches it locally so it stays playable and draggable even away from home.
+
+### Automatic Backups & 1-Click Restore
+In **Settings -> Storage -> Automatic backups**, choose a separate drive or backup folder and toggle **Back up automatically**. `wzyrm` writes consistent online SQLite snapshots (keeping the latest 7) alongside an incremental SHA-256 mirror of your files. To restore onto a fresh computer, click **Restore from backup** on the Welcome screen (or **Restore a backup** in **Settings -> Storage**)—your library ID, channels, and files return intact while preserving a safety copy of the prior database.
+
+### Move to a 24/7 NAS Hub (Docker)
+Ready for an always-on Synology, Unraid, TrueNAS, or Linux home server?
+
+1. Start `wzyrm` on your NAS with [docker-compose.yml](../docker-compose.yml):
+   ```bash
+   docker compose up -d
+   ```
+   *(On Linux NAS hosts, switching `ports` to `network_mode: host` enables automatic local Wi-Fi mDNS discovery.)*
+2. On your computer, open **Settings -> Storage -> Move wzyrm to another computer or NAS**, pick the discovered NAS (or paste its URL), and click **Move my library here**. Any blobs already stored on that NAS are reused in place (0 bytes re-copied), your paired devices transfer automatically, and your old hub enters safe read-only relocation mode with a 1-click **Switch to new hub** banner.
+
+### Synced Folders, S3/R2 & Zero-Copy CLI Ingest
+- **Synced folder (Dropbox, iCloud Drive, OneDrive, Google Drive):** Pick the folder in **Settings -> Storage** (or set `storage.blob_dir` in `~/.wzyrm/config.toml`). `wzyrm.db` stays on local disk to prevent SQLite sync conflicts; export plain Markdown + attachments anytime via `./bin/wzyrm export ~/Backups/wzyrm-export`.
 - **Cloud object storage (Cloudflare R2, Backblaze B2, AWS S3, MinIO):** Set `storage.backend = "s3"` and configure `[storage.s3]` in `~/.wzyrm/config.toml` (see [config.example.toml](../config.example.toml)), passing `WZYRM_S3_ACCESS_KEY_ID` and `WZYRM_S3_SECRET_ACCESS_KEY` via environment variables. Local `blobs/` acts as a bounded hot cache while the bucket holds durable originals.
 - **Zero-copy local files & external drives:** On the hub computer, ingest giant files with zero extra disk blocks via `./bin/wzyrm post #audio --local ~/Music/bounce.wav`, or link an external drive without copying via `./bin/wzyrm post #video --link /Volumes/Archive/shoot_raw.mov`.
 

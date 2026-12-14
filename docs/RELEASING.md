@@ -1,6 +1,6 @@
 # Releasing `wzyrm`
 
-`wzyrm` uses [Semantic Versioning](https://semver.org/) (`vX.Y.Z`) and automated GitHub Actions builds (`.github/workflows/release.yml`). Regular pushes to `main` intentionally trigger zero automatic GitHub Actions builds (`.github/workflows/ci.yml` runs only on PRs and manual `workflow_dispatch`); only cut/tag a release or trigger multi-platform builds when explicitly asked to publish. Pushing a version tag builds and publishes all platform binaries, desktop installers, the Android APK, the browser extension bundle, and `SHA256SUMS.txt` automatically.
+`wzyrm` uses [Semantic Versioning](https://semver.org/) (`vX.Y.Z`) and automated GitHub Actions builds (`.github/workflows/release.yml`). Regular pushes to `main` intentionally trigger zero automatic GitHub Actions builds (`.github/workflows/ci.yml` runs only on PRs and manual `workflow_dispatch`); only cut/tag a release or trigger multi-platform builds when explicitly asked to publish. Pushing a version tag builds and publishes all platform binaries, desktop installers, the Android APK, the browser extension bundle, the multi-arch GHCR Docker NAS image, and `SHA256SUMS.txt` automatically.
 
 ---
 
@@ -45,6 +45,7 @@
 | `wzyrm-hub-vX.Y.Z-<os>-<arch>.tar.gz` (`.zip` on Windows) | Standalone `wzyrmd` + `wzyrm` CLI (5 targets) |
 | `wzyrm-android-vX.Y.Z.apk` | Sideloadable Android APK (API 29–35 / Galaxy S25) |
 | `wzyrm-browser-extension-vX.Y.Z.zip` | Unpacked MV3 browser extension |
+| `ghcr.io/user1303836/wzyrm:vX.Y.Z` / `:latest` | Multi-arch Docker NAS image (`linux/amd64`, `linux/arm64`) |
 | `SHA256SUMS.txt` | SHA-256 checksums for every release asset |
 
 ---

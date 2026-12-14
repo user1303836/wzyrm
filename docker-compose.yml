@@ -1,0 +1,23 @@
+services:
+  wzyrm:
+    image: ghcr.io/user1303836/wzyrm:latest
+    container_name: wzyrm
+    restart: unless-stopped
+    ports:
+      - "7433:7433"
+    # On Linux NAS hosts (Synology, Unraid, TrueNAS), you can replace `ports`
+    # above with `network_mode: host` so local Wi-Fi mDNS discovery reaches
+    # your LAN automatically without entering the NAS IP.
+    volumes:
+      - ./wzyrm-data:/data
+    environment:
+      WZYRM_DATA_DIR: /data
+      WZYRM_LISTEN: 0.0.0.0:7433
+      WZYRM_SERVER_ROLE: nas
+      WZYRM_LAN_DISCOVERY: "true"
+      # Optional: enable built-in Tailscale (tsnet) for private HTTPS from anywhere
+      # WZYRM_TS_MODE: tsnet
+      # WZYRM_TS_HOSTNAME: wzyrm-nas
+      # WZYRM_TS_AUTHKEY: tskey-auth-...
+      # Optional: self-hosted Headscale control URL
+      # WZYRM_TS_CONTROL_URL: https://headscale.example.com
