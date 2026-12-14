@@ -16,6 +16,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/backup"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/discovery"
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -84,6 +85,12 @@ type Server struct {
 	pairSecrets       map[string]pendingClaimSecret
 	pairRateMu        sync.Mutex
 	pairRate          map[string][]time.Time
+	discovery         *discovery.Service
+	discoveryScanFn   func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
+	handoffMu         sync.Mutex
+	handoffRunning    bool
+	handoffState      HandoffState
+	handoffLastEmit   time.Time
 	uploadMu          sync.Mutex
 	uploadLocks       map[string]*uploadLockEntry
 }
@@ -263,6 +270,7 @@ func (s *Server) registerRoutes() {
 	// Device Pairing & Revocable Device Sessions
 	s.mux.HandleFunc("POST /api/v1/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/request", s.handleRequestPairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/nearby-request", s.handleNearbyPairingRequest)
 	s.mux.HandleFunc("GET /api/v1/pairing/poll", s.handlePollPairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/claim", s.handleClaimPairing)
 	s.mux.HandleFunc("GET /api/v1/pairing/{id}", s.handleGetPairing)
@@ -271,6 +279,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("PATCH /api/v1/devices/{id}", s.handleRenameDevice)
 	s.mux.HandleFunc("DELETE /api/v1/devices/{id}", s.handleRevokeDevice)
+
+	// LAN mDNS Discovery
+	s.mux.HandleFunc("GET /api/v1/discovery/nearby", s.handleDiscoverNearby)
+	s.mux.HandleFunc("POST /api/v1/discovery/config", s.handleDiscoveryConfig)
+
+	// In-Place Library Relocation Handoff (Target + Source)
+	s.mux.HandleFunc("POST /api/v1/handoff/check-blobs", s.handleHandoffCheckBlobs)
+	s.mux.HandleFunc("PUT /api/v1/handoff/blobs/{hash}", s.handleHandoffPutBlob)
+	s.mux.HandleFunc("POST /api/v1/handoff/commit", s.handleHandoffCommit)
+	s.mux.HandleFunc("POST /api/v1/handoff/inspect", s.handleHandoffInspect)
+	s.mux.HandleFunc("GET /api/v1/handoff/status", s.handleHandoffStatus)
+	s.mux.HandleFunc("POST /api/v1/handoff/start", s.handleHandoffStart)
+	s.mux.HandleFunc("POST /api/v1/handoff/unretire", s.handleHandoffUnretire)
 
 	// In-App Tailscale Serve & Embedded tsnet Control
 	s.mux.HandleFunc("POST /api/v1/tailscale/enable-serve", s.handleTailscaleEnableServe)
@@ -427,9 +448,38 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, errMsg)
 			return
 		}
+		if relocatedTo := s.db.RelocatedTo(r.Context()); relocatedTo != "" && isRelocationBlockedWrite(r.Method, cleanPath) {
+			libID, _ := s.db.LibraryID(r.Context())
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":        "library_relocated",
+				"relocated_to": relocatedTo,
+				"library_id":   libID,
+			})
+			return
+		}
 		ctx := context.WithValue(r.Context(), authCtxKey, auth)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func isRelocationBlockedWrite(method, cleanPath string) bool {
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		return false
+	}
+	for _, allowed := range []string{
+		"/api/v1/handoff/",
+		"/api/v1/devices",
+		"/api/v1/prefs",
+		"/api/v1/storage/reconnect",
+		"/api/v1/discovery/",
+		"/api/v1/tailscale/",
+		"/api/v1/pairing",
+	} {
+		if cleanPath == allowed || strings.HasPrefix(cleanPath, allowed) {
+			return false
+		}
+	}
+	return true
 }
 
 func isPublicAPIPath(method, cleanPath string) bool {
@@ -437,7 +487,7 @@ func isPublicAPIPath(method, cleanPath string) bool {
 		return true
 	}
 	switch cleanPath {
-	case "/api/v1/pairing/request", "/api/v1/pairing/claim":
+	case "/api/v1/pairing/request", "/api/v1/pairing/nearby-request", "/api/v1/pairing/claim":
 		return method == http.MethodPost
 	case "/api/v1/pairing/poll":
 		return method == http.MethodGet

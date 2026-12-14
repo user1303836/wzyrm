@@ -32,6 +32,8 @@ type ServerConfig struct {
 	Listen            string `toml:"listen"`
 	BaseURL           string `toml:"base_url"`
 	MaxDirectUploadMB int64  `toml:"max_direct_upload_mb"`
+	Role              string `toml:"role"`          // "desktop" | "nas"
+	LANDiscovery      *bool  `toml:"lan_discovery"` // nil defaults to true on "nas", false on "desktop"
 }
 
 type TailscaleConfig struct {
@@ -158,6 +160,19 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("WZYRM_BASE_URL"); v != "" {
 		cfg.Server.BaseURL = v
 	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_SERVER_ROLE"))); v != "" {
+		cfg.Server.Role = v
+	}
+	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_LAN_DISCOVERY"))); v != "" {
+		switch v {
+		case "1", "true", "yes", "on":
+			b := true
+			cfg.Server.LANDiscovery = &b
+		case "0", "false", "no", "off":
+			b := false
+			cfg.Server.LANDiscovery = &b
+		}
+	}
 	if v := os.Getenv("WZYRM_TS_MODE"); v != "" {
 		cfg.Tailscale.Mode = v
 	}
@@ -230,6 +245,11 @@ func (c *Config) Normalize() {
 	if c.Server.MaxDirectUploadMB <= 0 {
 		c.Server.MaxDirectUploadMB = 64
 	}
+	role := strings.ToLower(strings.TrimSpace(c.Server.Role))
+	if role != "nas" {
+		role = "desktop"
+	}
+	c.Server.Role = role
 	if c.TTL.SweepIntervalSeconds <= 0 {
 		c.TTL.SweepIntervalSeconds = 300
 	}
@@ -316,6 +336,13 @@ func (c *Config) Save() error {
 		return err
 	}
 	return nil
+}
+
+func (c *Config) LANDiscoveryDefault() bool {
+	if c.Server.LANDiscovery != nil {
+		return *c.Server.LANDiscovery
+	}
+	return strings.EqualFold(c.Server.Role, "nas")
 }
 
 func (c *Config) DBPath() string          { return filepath.Join(c.DataDir, "wzyrm.db") }

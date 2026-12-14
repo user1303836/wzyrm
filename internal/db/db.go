@@ -36,8 +36,9 @@ type DB struct {
 	writeMu sync.Mutex
 	entropy *ulid.MonotonicEntropy
 
-	libMu sync.RWMutex
-	libID string
+	libMu       sync.RWMutex
+	libID       string
+	relocatedTo string
 
 	// Under writeMu. Keep row IDs for follow-up tagging, unfurl and media writes.
 	ftsRows map[string]int64
@@ -233,8 +234,41 @@ func (d *DB) ensureLibraryID(ctx context.Context) error {
 			return fmt.Errorf("persist library_id: %w", err)
 		}
 	}
+	var reloc string
+	_ = d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'library.relocated_to'`).Scan(&reloc)
 	d.libMu.Lock()
 	d.libID = id
+	d.relocatedTo = strings.TrimSpace(reloc)
+	d.libMu.Unlock()
+	return nil
+}
+
+func (d *DB) RelocatedTo(ctx context.Context) string {
+	d.libMu.RLock()
+	val := d.relocatedTo
+	d.libMu.RUnlock()
+	return val
+}
+
+func (d *DB) SetRelocatedTo(ctx context.Context, targetURL string) error {
+	targetURL = strings.TrimRight(strings.TrimSpace(targetURL), "/")
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	if targetURL == "" {
+		if _, err := d.sql.ExecContext(ctx, `DELETE FROM meta WHERE key = 'library.relocated_to'`); err != nil {
+			return err
+		}
+	} else {
+		if _, err := d.sql.ExecContext(ctx, `
+			INSERT INTO meta (key, value) VALUES ('library.relocated_to', ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		`, targetURL); err != nil {
+			return err
+		}
+	}
+	d.libMu.Lock()
+	d.relocatedTo = targetURL
 	d.libMu.Unlock()
 	return nil
 }
@@ -504,12 +538,16 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 		_, _ = tx.ExecContext(ctx, `INSERT INTO main.meta (key, value) VALUES ('library_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, libID)
 	}
 
+	var restoredReloc string
+	_ = tx.QueryRowContext(ctx, `SELECT value FROM main.meta WHERE key = 'library.relocated_to'`).Scan(&restoredReloc)
+
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 
 	d.libMu.Lock()
 	d.libID = libID
+	d.relocatedTo = strings.TrimSpace(restoredReloc)
 	d.libMu.Unlock()
 	return libID, nil
 }

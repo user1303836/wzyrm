@@ -22,11 +22,16 @@ import (
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	libID, _ := s.db.LibraryID(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"version":    version.Normalized(),
-		"library_id": libID,
-	})
+	resp := map[string]any{
+		"ok":          true,
+		"version":     version.Normalized(),
+		"library_id":  libID,
+		"server_role": s.cfg.Server.Role,
+	}
+	if reloc := s.db.RelocatedTo(r.Context()); reloc != "" {
+		resp["relocated_to"] = reloc
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) buildStorageStatus(ctx context.Context, refresh bool) model.StorageStatus {
@@ -92,6 +97,8 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 		Hub: model.HubStatus{
 			Version:               version.Normalized(),
 			LibraryID:             libID,
+			ServerRole:            s.cfg.Server.Role,
+			RelocatedTo:           s.db.RelocatedTo(ctx),
 			Listen:                s.cfg.Server.Listen,
 			DataDir:               s.cfg.DataDir,
 			UptimeSec:             uptime,

@@ -106,6 +106,56 @@ func (d *DB) CreatePairingSession(ctx context.Context, ttl time.Duration) (strin
 	return pairToken, sess, nil
 }
 
+// CreateNearbyPairingRequest creates a short-lived (default 3m) pairing session directly in 'requested'
+// status for LAN-discovered clients. Access is never granted until the hub owner explicitly approves.
+func (d *DB) CreateNearbyPairingRequest(ctx context.Context, deviceName, deviceKind, devicePlatform string, ttl time.Duration) (string, *model.PairingSession, error) {
+	if ttl <= 0 {
+		ttl = 3 * time.Minute
+	}
+	pairToken, err := randomHex(24)
+	if err != nil {
+		return "", nil, err
+	}
+	code, err := generateVerifyCode()
+	if err != nil {
+		return "", nil, err
+	}
+	name := trimRunes(deviceName, 80)
+	if name == "" {
+		name = "Nearby device"
+	}
+	kind := normalizeDeviceKind(deviceKind)
+	platform := trimRunes(devicePlatform, 80)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	now := time.Now().UTC()
+	expiresAt := now.Add(ttl)
+	sess := &model.PairingSession{
+		ID:             d.NewID(),
+		VerifyCode:     code,
+		Status:         "requested",
+		DeviceName:     name,
+		DeviceKind:     kind,
+		DevicePlatform: platform,
+		ExpiresAt:      expiresAt,
+		CreatedAt:      now,
+	}
+
+	cutoff := now.Add(-1 * time.Hour).Format(time.RFC3339Nano)
+	_, _ = d.sql.ExecContext(ctx, `DELETE FROM pairing_sessions WHERE expires_at < ?`, cutoff)
+
+	_, err = d.sql.ExecContext(ctx, `
+		INSERT INTO pairing_sessions (id, token_hash, verify_code, status, device_name, device_kind, device_platform, expires_at, created_at)
+		VALUES (?, ?, ?, 'requested', ?, ?, ?, ?, ?)
+	`, sess.ID, sha256Hex(pairToken), sess.VerifyCode, sess.DeviceName, sess.DeviceKind, sess.DevicePlatform, expiresAt.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if err != nil {
+		return "", nil, err
+	}
+	return pairToken, sess, nil
+}
+
 func scanPairingSession(row interface{ Scan(...any) error }) (*model.PairingSession, string, error) {
 	var s model.PairingSession
 	var tokenHash, expiresAt, createdAt string

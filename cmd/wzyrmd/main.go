@@ -17,6 +17,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/autotag"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/discovery"
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/plugins"
@@ -153,6 +154,33 @@ func main() {
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
 	apiSrv.StartBackupScheduler(ctx)
+
+	lanDiscEnabled := cfg.LANDiscoveryDefault()
+	if raw, ok, err := database.GetMeta(ctx, "discovery.lan_enabled"); err == nil && ok {
+		lanDiscEnabled = raw == "true"
+	} else if database.GetPrefBool(ctx, "lan_discovery_enabled") {
+		lanDiscEnabled = true
+	}
+	_, listenPortStr, _ := net.SplitHostPort(cfg.Server.Listen)
+	listenPort := 7433
+	if listenPortStr != "" {
+		_, _ = fmt.Sscanf(listenPortStr, "%d", &listenPort)
+	}
+	discSvc := discovery.NewService(lanDiscEnabled, func() discovery.HubAnnouncement {
+		libID, _ := database.LibraryID(context.Background())
+		host := discovery.DefaultHostName()
+		return discovery.HubAnnouncement{
+			InstanceName: host,
+			HostName:     host + ".local",
+			IP:           discovery.LocalLANIP(),
+			Port:         listenPort,
+			LibraryID:    libID,
+			Role:         cfg.Server.Role,
+			PairEnabled:  true,
+		}
+	})
+	apiSrv.SetDiscoveryService(discSvc)
+	discSvc.Start(ctx)
 
 	handler := apiSrv.Handler()
 	remoteMgr.SetHandler(handler)
