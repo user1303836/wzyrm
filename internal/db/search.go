@@ -199,7 +199,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
 	`
-	return d.queryAndHydrateItems(ctx, sqlQuery, args, true)
+	return d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
 }
 
 func tokenizeSearch(raw string) []string {

@@ -519,3 +519,56 @@ func TestTaggedCorpusIndexedTextAndMissingDocument(t *testing.T) {
 		t.Fatalf("unexpected corpus: %+v", docs)
 	}
 }
+
+func TestBatchHydrationKeepsOptionalFieldsSeparate(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	width, rate, duration := 320, 48000, int64(3210)
+	first, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, Body: "https://example.org/one",
+		Attachments: []CreateAttachmentInput{{
+			Kind: "video", Filename: "clip.mp4", Width: &width, SampleRate: &rate, DurationMs: &duration,
+			ThumbPath: "one.jpg", SpritePath: "one-sprite.jpg", Waveform: []float32{0.5},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.Exec("UPDATE link_embeds SET image_blob_hash='abc', favicon_hash='def' WHERE item_id=?", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, Body: "https://example.org/two",
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: "notes.txt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, RefItemIDs: []string{first.ID, second.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := d.ListItems(ctx, ListItemsFilter{ChannelID: ch.ID})
+	if err != nil || len(items) != 3 || len(items[0].Refs) != 2 {
+		t.Fatalf("unexpected list: %+v, %v", items, err)
+	}
+	one, two := items[0].Refs[0].Target, items[0].Refs[1].Target
+	if one == nil || two == nil || one.ID != first.ID || two.ID != second.ID || len(one.Attachments) != 1 || len(two.Attachments) != 1 || len(one.Links) != 1 || len(two.Links) != 1 {
+		t.Fatalf("unexpected references: %+v", items[0].Refs)
+	}
+	a, b := one.Attachments[0], two.Attachments[0]
+	if a.Width == nil || *a.Width != width || a.SampleRate == nil || *a.SampleRate != rate ||
+		a.DurationMs == nil || *a.DurationMs != duration || a.ThumbURL == "" || a.SpriteURL == "" || len(a.Waveform) != 1 || one.Links[0].ImageURL == "" {
+		t.Fatalf("missing media metadata: %+v", one)
+	}
+	if b.Width != nil || b.SampleRate != nil || b.DurationMs != nil || b.ThumbURL != "" || b.SpriteURL != "" ||
+		b.Waveform != nil || two.Links[0].ImageURL != "" || two.Links[0].FaviconURL != "" {
+		t.Fatalf("media metadata carried over: %+v", two)
+	}
+}

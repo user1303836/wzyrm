@@ -415,7 +415,7 @@ func (d *DB) ListAllThreadItems(ctx context.Context, threadID string) ([]model.I
 		WHERE i.thread_id = ? AND i.deleted_at IS NULL
 		ORDER BY i.id ASC
 		LIMIT 2000
-	`, []any{threadID}, true)
+	`, []any{threadID}, 0)
 }
 
 // EvaluateRoutingRulesForItem evaluates active routing rules against an existing hydrated item.
