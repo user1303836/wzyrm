@@ -53,7 +53,8 @@
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
   let suppressClickAfterDrag = false;
-  let scrubState = $state<{ attId: string; ratio: number } | null>(null);
+  let scrubId = $state<string | null>(null);
+  let scrubRatio = $state(0);
   let spriteDims = $state<Record<string, { w: number; h: number }>>({});
   let gridRootEl: HTMLDivElement | undefined = $state();
   let activeScrollLabel = $state<string | null>(null);
@@ -163,10 +164,13 @@
     tiles.filter((t): t is Extract<GridTile, { kind: 'attachment' }> => t.kind === 'attachment').map((t) => t.att)
   );
 
+  const dateSections = $derived(
+    dateGroups.length ? gridRootEl?.querySelectorAll<HTMLElement>('[data-grid-date-group]') : undefined
+  );
+
   $effect(() => {
     const scroller = scrollContainer;
-    const count = dateGroups.length;
-    if (!scroller || count === 0) {
+    if (!scroller) {
       scrollPillVisible = false;
       activeScrollLabel = null;
       return;
@@ -175,8 +179,8 @@
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
     const handleScroll = () => {
-      if (!gridRootEl) return;
-      if (scroller.scrollTop <= 16) {
+      const sections = dateSections;
+      if (!sections?.length || scroller.scrollTop <= 16) {
         scrollPillVisible = false;
         if (hideTimer) {
           clearTimeout(hideTimer);
@@ -185,17 +189,15 @@
         return;
       }
 
-      const containerTop = scroller.getBoundingClientRect().top;
-      const sections = gridRootEl.querySelectorAll<HTMLElement>('[data-grid-date-group]');
-      let current: HTMLElement | null = sections[0] ?? null;
-      for (const sec of sections) {
-        if (sec.getBoundingClientRect().top <= containerTop + 48) {
-          current = sec;
-        } else {
-          break;
-        }
+      const threshold = scroller.getBoundingClientRect().top + 48;
+      let lo = 0;
+      let hi = sections.length;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (sections[mid].getBoundingClientRect().top <= threshold) lo = mid;
+        else hi = mid;
       }
-      const label = current?.dataset.gridDateLabel || null;
+      const label = sections[lo]?.dataset.gridDateLabel;
       if (label) {
         activeScrollLabel = label;
         scrollPillVisible = true;
@@ -351,12 +353,12 @@
             onpointermove={(e) => {
               if (tile.att.kind === 'video' && tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1) {
                 const rect = e.currentTarget.getBoundingClientRect();
-                const ratio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
-                scrubState = { attId: tile.att.id, ratio };
+                scrubId = tile.att.id;
+                scrubRatio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
               }
             }}
             onpointerleave={() => {
-              if (scrubState?.attId === tile.att.id) scrubState = null;
+              if (scrubId === tile.att.id) scrubId = null;
             }}
             class="w-full h-full block cursor-zoom-in relative"
           >
@@ -384,10 +386,10 @@
                 </div>
               {/if}
 
-              {#if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubState?.attId === tile.att.id}
+              {#if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubId === tile.att.id}
                 {@const spriteUrl = resolveAssetUrl(tile.att.sprite_url)}
                 {@const frames = tile.att.sprite_frames!}
-                {@const idx = Math.min(frames - 1, Math.floor(scrubState.ratio * frames))}
+                {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
                 {@const dims = spriteDims[spriteUrl]}
                 <div class="pointer-events-none absolute inset-0 overflow-hidden">
                   <img
@@ -403,7 +405,7 @@
                 <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
                   <div
                     class="h-full bg-[var(--accent)]"
-                    style={`width: ${Math.round(scrubState.ratio * 100)}%`}
+                    style={`width: ${Math.round(scrubRatio * 100)}%`}
                   ></div>
                 </div>
               {/if}
@@ -432,7 +434,7 @@
               aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
               title="Select (⌘/Ctrl+Click, Shift+Click range)"
             >
-              <Icon name="check" size={12} strokeWidth={2.4} />
+              {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
             </button>
           {/if}
 
@@ -511,7 +513,7 @@
                   }`}
                   aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
                 >
-                  <Icon name="check" size={11} strokeWidth={2.3} />
+                  {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}
                 </button>
               {/if}
               <span>{fileExtension(tile.att.filename)}</span>

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
 	"strings"
 	"time"
@@ -104,6 +105,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		where = append(where, "items_fts MATCH ?")
 		args = append(args, ftsExpr)
 	}
+	baseConditions := len(where)
 
 	if len(q.ChannelSlugs) > 0 {
 		ph := make([]string, len(q.ChannelSlugs))
@@ -128,7 +130,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 			case "note":
 				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
 			case "tab_dump":
-				typeConds = append(typeConds, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
+				typeConds = append(typeConds, tabDumpCondition)
 			}
 		}
 		if len(typeConds) > 0 {
@@ -136,10 +138,19 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		}
 	}
 
-	for _, tag := range q.Tags {
+	orderBy := "i.id DESC"
+	tags := q.Tags
+	if ftsExpr == "" && len(tags) > 0 {
+		joins = append(joins, "JOIN item_tags first_tag ON first_tag.item_id = i.id")
+		where = append(where, "first_tag.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)")
+		args = append(args, tags[0])
+		orderBy = "first_tag.item_id DESC"
+		tags = tags[1:]
+	}
+	for _, tag := range tags {
 		where = append(where, `EXISTS (
-			SELECT 1 FROM item_tags it JOIN tags tg ON tg.id = it.tag_id
-			WHERE it.item_id = i.id AND tg.name = ? COLLATE NOCASE
+			SELECT 1 FROM item_tags it WHERE it.item_id = i.id
+			AND it.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
 		)`)
 		args = append(args, tag)
 	}
@@ -147,19 +158,14 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	if len(q.Domains) > 0 {
 		var dConds []string
 		for _, dom := range q.Domains {
-			dConds = append(dConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND l.domain LIKE ?)`)
+			dConds = append(dConds, "l.domain LIKE ?")
 			args = append(args, "%"+dom+"%")
 		}
-		where = append(where, "("+strings.Join(dConds, " OR ")+")")
+		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND (`+strings.Join(dConds, " OR ")+`))`)
 	}
 
 	if len(q.Extensions) > 0 {
-		var extConds []string
-		for _, ext := range q.Extensions {
-			extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
-			args = append(args, "%."+escapeLike(ext))
-		}
-		where = append(where, "("+strings.Join(extConds, " OR ")+")")
+		where = append(where, extensionFilter(q.Extensions, &args))
 	}
 
 	if q.From != "" {
@@ -184,8 +190,12 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
-	orderBy := "i.id DESC"
 	if ftsExpr != "" {
+		if len(where) == baseConditions && q.Offset == 0 {
+			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
+				return hits, err
+			}
+		}
 		orderBy = "bm25(items_fts), i.id DESC"
 	}
 
@@ -199,7 +209,39 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
 	`
-	return d.queryAndHydrateItems(ctx, sqlQuery, args, true)
+	return d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
+}
+
+func (d *DB) firstTextPage(ctx context.Context, expr string, limit int) ([]model.Item, bool, error) {
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
+	var ids string
+	var count int
+	err = tx.QueryRowContext(ctx, `
+		SELECT json_group_array(item_id), count(*) FROM (
+			SELECT item_id FROM items_fts WHERE items_fts MATCH ?
+			ORDER BY bm25(items_fts), item_id DESC LIMIT ?
+		)`, expr, limit).Scan(&ids, &count)
+	if err != nil {
+		return nil, false, err
+	}
+	if count == 0 {
+		return []model.Item{}, true, nil
+	}
+
+	hits, err := d.queryAndHydrateItemsQ(ctx, tx, `
+		SELECT `+itemSelectColumns+`
+		FROM json_each(?) hit
+		JOIN items i ON i.id = hit.value
+		JOIN channels c ON c.id = i.channel_id
+		WHERE i.deleted_at IS NULL
+		ORDER BY hit.key`, []any{ids}, count, true)
+	// A stale FTS row can displace a live result. Fall back to filtering before LIMIT.
+	return hits, len(hits) == count, err
 }
 
 func tokenizeSearch(raw string) []string {
@@ -258,6 +300,15 @@ func normalizeTypeAlias(s string) string {
 	default:
 		return strings.ToLower(s)
 	}
+}
+
+func extensionFilter(extensions []string, args *[]any) string {
+	conditions := make([]string, len(extensions))
+	for i, ext := range extensions {
+		conditions[i] = `LOWER(a.filename) LIKE ? ESCAPE '\'`
+		*args = append(*args, "%."+escapeLike(ext))
+	}
+	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND (` + strings.Join(conditions, " OR ") + `))`
 }
 
 func normalizeExtension(raw string) string {

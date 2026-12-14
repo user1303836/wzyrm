@@ -246,6 +246,10 @@ func TestPinMetadataOrderingAndChannelCounts(t *testing.T) {
 		t.Fatalf("expected pin metadata on A, got %+v", pinnedA)
 	}
 
+	if hits, err := d.Search(ctx, ParseSearchQuery("item pinned:true")); err != nil || len(hits) != 2 {
+		t.Fatalf("search after pin: %v, %v", hits, err)
+	}
+
 	// Verify lens=pinned orders by pinned_at DESC, id DESC: A, B, initialPinned
 	pinnedList, err := d.ListItems(ctx, ListItemsFilter{
 		ChannelID: ch.ID,
@@ -271,6 +275,10 @@ func TestPinMetadataOrderingAndChannelCounts(t *testing.T) {
 	if stillPinnedA.PinnedBy != "carol@ts" || !stillPinnedA.PinnedAt.Equal(*pinnedA.PinnedAt) {
 		t.Fatalf("expected original pin metadata preserved, got by=%q at=%v (want by=carol@ts at=%v)",
 			stillPinnedA.PinnedBy, stillPinnedA.PinnedAt, pinnedA.PinnedAt)
+	}
+
+	if hits, err := d.Search(ctx, ParseSearchQuery("updated pinned:true")); err != nil || len(hits) != 1 || hits[0].ID != itemA.ID {
+		t.Fatalf("search after body edit: %v, %v", hits, err)
 	}
 
 	// Verify channel pinned_count in both GetChannel and ListChannels
@@ -354,6 +362,7 @@ func TestLegacyDBMigrationPreservesData(t *testing.T) {
 		INSERT INTO items (id, seq, channel_id, body, pinned, created_at, updated_at)
 			VALUES ('it1', 1, 'ch1', 'legacy pinned note', 1, '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z'),
 			       ('it2', 2, 'ch1', 'legacy normal note', 0, '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z');
+		UPDATE items SET metadata_json = '' WHERE id = 'it2';
 	`)
 	if err != nil {
 		rawConn.Close()
@@ -385,6 +394,10 @@ func TestLegacyDBMigrationPreservesData(t *testing.T) {
 	ch, err := d.GetChannel(ctx, "general")
 	if err != nil || ch.PinnedCount != 1 {
 		t.Fatalf("expected migrated channel pinned_count=1, got ch=%+v err=%v", ch, err)
+	}
+
+	if dumps, err := d.Search(ctx, ParseSearchQuery("type:tab_dump")); err != nil || len(dumps) != 0 {
+		t.Fatalf("legacy empty metadata should not match tab dumps: %v, %v", dumps, err)
 	}
 
 	// Verify user_prefs works on migrated DB
@@ -469,5 +482,284 @@ func TestUserPrefsCRUDAndEvents(t *testing.T) {
 	}
 	if !foundPrefsEvent {
 		t.Fatalf("expected prefs.updated in events log, got %+v", evs)
+	}
+}
+
+func TestTaggedCorpusIndexedTextAndMissingDocument(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 3)
+	for _, body := range []string{"sketch", "fallback", "skip"} {
+		it, _, err := d.CreateItem(ctx, CreateItemInput{
+			ChannelID: ch.ID, Body: body, Tags: []string{"reference"},
+			Attachments: []CreateAttachmentInput{{Kind: "file", Filename: body + ".txt", ExtractedText: "details"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, it.ID)
+	}
+	if _, err := d.sql.Exec("DELETE FROM items_fts WHERE item_id = ?", ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ModifyItemTags(ctx, ids[0], []string{"generated"}, nil, "auto", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := d.ListTaggedCorpus(ctx, ids[2], 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 || docs[0].ItemID != ids[1] || docs[0].Text != "fallback" ||
+		docs[1].ItemID != ids[0] || docs[1].Text != "sketch sketch.txt details" ||
+		len(docs[1].Tags) != 1 || docs[1].Tags[0] != "reference" {
+		t.Fatalf("unexpected corpus: %+v", docs)
+	}
+}
+
+func TestBatchHydrationKeepsOptionalFieldsSeparate(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	width, rate, duration := 320, 48000, int64(3210)
+	first, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, Body: "https://example.org/one",
+		Attachments: []CreateAttachmentInput{{
+			Kind: "video", Filename: "clip.mp4", Width: &width, SampleRate: &rate, DurationMs: &duration,
+			ThumbPath: "one.jpg", SpritePath: "one-sprite.jpg", Waveform: []float32{0.5},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.Exec("UPDATE link_embeds SET image_blob_hash='abc', favicon_hash='def' WHERE item_id=?", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, Body: "https://example.org/two",
+		Attachments: []CreateAttachmentInput{{Kind: "file", Filename: "notes.txt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = d.CreateItem(ctx, CreateItemInput{
+		ChannelID: ch.ID, RefItemIDs: []string{first.ID, second.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := d.ListItems(ctx, ListItemsFilter{ChannelID: ch.ID})
+	if err != nil || len(items) != 3 || len(items[0].Refs) != 2 {
+		t.Fatalf("unexpected list: %+v, %v", items, err)
+	}
+	one, two := items[0].Refs[0].Target, items[0].Refs[1].Target
+	if one == nil || two == nil || one.ID != first.ID || two.ID != second.ID || len(one.Attachments) != 1 || len(two.Attachments) != 1 || len(one.Links) != 1 || len(two.Links) != 1 {
+		t.Fatalf("unexpected references: %+v", items[0].Refs)
+	}
+	a, b := one.Attachments[0], two.Attachments[0]
+	if a.Width == nil || *a.Width != width || a.SampleRate == nil || *a.SampleRate != rate ||
+		a.DurationMs == nil || *a.DurationMs != duration || a.ThumbURL == "" || a.SpriteURL == "" || len(a.Waveform) != 1 || one.Links[0].ImageURL == "" {
+		t.Fatalf("missing media metadata: %+v", one)
+	}
+	if b.Width != nil || b.SampleRate != nil || b.DurationMs != nil || b.ThumbURL != "" || b.SpriteURL != "" ||
+		b.Waveform != nil || two.Links[0].ImageURL != "" || two.Links[0].FaviconURL != "" {
+		t.Fatalf("media metadata carried over: %+v", two)
+	}
+}
+
+func TestListTagsCountsOnlyLiveItems(t *testing.T) {
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, body := range []string{"#music #keys", "#music #audio", "#keys #deleted"} {
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if _, err := d.SoftDeleteItem(ctx, item.ID, "user"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tags, err := d.ListTags(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 3 || tags[0].Name != "music" || tags[0].Count != 2 ||
+		tags[1].Name != "audio" || tags[1].Count != 1 || tags[2].Name != "keys" || tags[2].Count != 1 {
+		t.Fatalf("unexpected live tag counts: %+v", tags)
+	}
+	for _, tc := range []struct {
+		query  string
+		offset int
+		want   string
+	}{
+		{"tag:Music", 0, "#music #audio"},
+		{"tag:music", 1, "#music #keys"},
+		{"tag:keys,music", 0, "#music #keys"},
+		{"keys tag:music", 0, "#music #keys"},
+		{"in:general #music #audio", 0, "#music #audio"},
+		{"tag:keys,deleted", 0, ""},
+		{"tag:nonexistent", 0, ""},
+	} {
+		q := ParseSearchQuery(tc.query)
+		q.Limit, q.Offset = 1, tc.offset
+		hits, err := d.Search(ctx, q)
+		if err != nil || (tc.want == "" && len(hits) != 0) ||
+			(tc.want != "" && (len(hits) != 1 || hits[0].Body != tc.want)) {
+			t.Fatalf("%q offset %d: got %+v, %v", tc.query, tc.offset, hits, err)
+		}
+	}
+}
+
+func TestResolveChannel(t *testing.T) {
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{ch.ID, ch.Slug, "  #general "} {
+		id, slug, err := d.ResolveChannel(ctx, ref)
+		if err != nil || id != ch.ID || slug != ch.Slug {
+			t.Fatalf("resolve %q: got %q, %q, %v", ref, id, slug, err)
+		}
+	}
+	if _, _, err := d.ResolveChannel(ctx, "#missing"); err != ErrNotFound {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, body := range []string{"wave field", "wave field", "waves and wind", "wave wave wave"} {
+		it, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, it.ID)
+	}
+	check := func(offset, limit int, expected ...string) {
+		t.Helper()
+		q := ParseSearchQuery("wave")
+		q.Offset, q.Limit = offset, limit
+		hits, err := d.Search(ctx, q)
+		if err != nil || len(hits) != len(expected) {
+			t.Fatalf("offset %d, limit %d: got %d hits, want %d, err %v", offset, limit, len(hits), len(expected), err)
+		}
+		for i, id := range expected {
+			if hits[i].ID != id {
+				t.Fatalf("hit %d: got %s, want %s", i, hits[i].ID, id)
+			}
+		}
+	}
+	check(0, 3, ids[3], ids[1], ids[0])
+	check(1, 2, ids[1], ids[0])
+	check(0, 60, ids[3], ids[1], ids[0], ids[2])
+	if _, err := d.sql.Exec("UPDATE items SET deleted_at = created_at WHERE id = ?", ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.Exec("INSERT INTO items_fts(item_id, body) VALUES('missing', 'wave wave wave wave')"); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2, ids[1], ids[0])
+	check(1, 2, ids[0], ids[2])
+}
+
+func TestRecentFTSRowReuseAndEviction(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(body string) string {
+		t.Helper()
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	first := create("before")
+	create("middle")
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reindexItemTx(ctx, tx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	last := create("unrelated")
+	if d.ftsRows[first] == 0 || d.ftsRows[first] != d.ftsRows[last] {
+		t.Fatal("expected reuse of the rolled-back row ID")
+	}
+	body := "after"
+	if _, _, err := d.UpdateItem(ctx, first, UpdateItemInput{Body: &body}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{"before": "", "after": first, "unrelated": last} {
+		hits, err := d.Search(ctx, ParseSearchQuery(query))
+		if err != nil || (want == "" && len(hits) > 0) || (want != "" && (len(hits) != 1 || hits[0].ID != want)) {
+			t.Fatalf("search %q: %+v, %v", query, hits, err)
+		}
+	}
+
+	tx, err = d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range len(d.ftsKeys) {
+		if err := d.writeItemFTSTx(ctx, tx, d.NewID(), "other", "", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.ftsRows) != len(d.ftsKeys) || d.ftsRows[first] != 0 {
+		t.Fatal("recent FTS row IDs should be bounded")
+	}
+	if _, err := d.SoftDeleteItem(ctx, first, "me"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.sql.QueryRow("SELECT count(*) FROM items_fts WHERE item_id = ?", first).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("deleted document remains after eviction: %d, %v", n, err)
 	}
 }

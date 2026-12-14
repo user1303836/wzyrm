@@ -273,9 +273,7 @@ func (d *DB) CreateTabDump(ctx context.Context, in CreateTabDumpInput) (*TabDump
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, '', '', '', '')`,
-		parentItemID, title); err != nil {
+	if err := d.writeItemFTSTx(ctx, tx, parentItemID, title, "", "", "", ""); err != nil {
 		return nil, err
 	}
 
@@ -349,9 +347,7 @@ func (d *DB) CreateTabDump(ctx context.Context, in CreateTabDumpInput) (*TabDump
 		}
 
 		linkText := strings.TrimSpace(strings.Join([]string{tab.url, tab.domain, embedTitle}, " "))
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, '', '', ?, '')`,
-			childID, tab.url, linkText); err != nil {
+		if err := d.writeItemFTSTx(ctx, tx, childID, tab.url, "", "", linkText, ""); err != nil {
 			return nil, err
 		}
 
@@ -415,7 +411,7 @@ func (d *DB) ListAllThreadItems(ctx context.Context, threadID string) ([]model.I
 		WHERE i.thread_id = ? AND i.deleted_at IS NULL
 		ORDER BY i.id ASC
 		LIMIT 2000
-	`, []any{threadID}, true)
+	`, []any{threadID}, 0)
 }
 
 // EvaluateRoutingRulesForItem evaluates active routing rules against an existing hydrated item.

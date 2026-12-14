@@ -82,6 +82,7 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
+  let showActionIcons = $state(false);
   let addingTag = $state(false);
   let tagDraft = $state('');
   let tagInputEl: HTMLInputElement | undefined = $state();
@@ -224,6 +225,7 @@
         count: allAttachments.length > 1 ? allAttachments.length : 1
       },
       onDragStart: () => {
+        showActionIcons = true;
         draggingMove = true;
       },
       onDragEnd: () => {
@@ -300,6 +302,8 @@
 <article
   data-wzyrm-part="card"
   data-item-id={item.id}
+  onpointerenter={() => (showActionIcons = true)}
+  onfocusin={() => (showActionIcons = true)}
   onclick={() => onFocusItem?.(item)}
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
@@ -360,7 +364,7 @@
 
     {#if !item._queued}
       <div
-        class={`${
+        class={`card-actions ${
           draggingMove ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
         } flex items-center gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]`}
         style="box-shadow: var(--shadow-toolbar);"
@@ -376,7 +380,7 @@
             title="Drag onto a sidebar channel to move this item"
             aria-label="Move item to another channel"
           >
-            <Icon name="grip" size={13} />
+            {#if showActionIcons || draggingMove}<Icon name="grip" size={13} />{/if}
           </button>
         {/if}
         {#if onInspectItem}
@@ -390,7 +394,7 @@
             title="Inspect / Info (I)"
             aria-label="Inspect item"
           >
-            <Icon name="info" size={13} />
+            {#if showActionIcons}<Icon name="info" size={13} />{/if}
           </button>
         {/if}
         <button
@@ -402,7 +406,7 @@
           title={item.pinned ? 'Unpin' : 'Pin to channel'}
           aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
         >
-          <Icon name={item.pinned ? 'pin-filled' : 'pin'} size={13} />
+          {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={13} />{/if}
         </button>
         <button
           type="button"
@@ -411,7 +415,7 @@
           title="Add tag"
           aria-label="Add tag"
         >
-          <Icon name="tag" size={13} />
+          {#if showActionIcons}<Icon name="tag" size={13} />{/if}
         </button>
         <button
           type="button"
@@ -420,7 +424,7 @@
           title="Open reply thread"
           aria-label="Open reply thread"
         >
-          <Icon name="reply" size={13} />
+          {#if showActionIcons}<Icon name="reply" size={13} />{/if}
         </button>
         <button
           type="button"
@@ -429,7 +433,7 @@
           title="Copy"
           aria-label="Copy content"
         >
-          <Icon name={copied ? 'check' : 'copy'} size={13} />
+          {#if showActionIcons}<Icon name={copied ? 'check' : 'copy'} size={13} />{/if}
         </button>
         {#if onShareItem}
           <button
@@ -439,7 +443,7 @@
             title="Create 24h read-only share link"
             aria-label="Share item"
           >
-            <Icon name="share" size={13} />
+            {#if showActionIcons}<Icon name="share" size={13} />{/if}
           </button>
         {/if}
         <button
@@ -449,7 +453,7 @@
           title="Delete"
           aria-label="Delete item"
         >
-          <Icon name="trash" size={13} />
+          {#if showActionIcons}<Icon name="trash" size={13} />{/if}
         </button>
       </div>
     {/if}
@@ -1104,3 +1108,12 @@
     </div>
   {/if}
 </article>
+
+<style>
+  .card-actions > :empty::before {
+    content: '';
+    display: block;
+    width: 13px;
+    height: 13px;
+  }
+</style>

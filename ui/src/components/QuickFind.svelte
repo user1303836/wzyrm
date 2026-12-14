@@ -42,17 +42,16 @@
 
   let query = $state('');
   let activeScope = $state<string | null>(null);
-  let serverResults = $state<Item[]>([]);
+  let serverResults = $state.raw<Item[]>([]);
   let loading = $state(false);
   let selectedIdx = $state(0);
   let pinningView = $state(false);
   let pinViewName = $state('');
   let inputEl: HTMLInputElement | undefined = $state();
   let listEl: HTMLDivElement | undefined = $state();
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let searchSeq = 0;
+  let scrollFrame: number | undefined;
 
-  const effectiveSaveQuery = $derived.by(() => {
+  const scopedQuery = $derived.by(() => {
     const raw = query.trim();
     if (!raw) return '';
     return activeScope && !raw.includes('in:') ? `in:${activeScope} ${raw}` : raw;
@@ -81,12 +80,17 @@
       selectedIdx = 0;
       pinningView = false;
       pinViewName = '';
-      setTimeout(() => {
+      const focusTimer = setTimeout(() => {
         inputEl?.focus();
         if (initialQuery && inputEl) {
           inputEl.setSelectionRange(initialQuery.length, initialQuery.length);
         }
       }, 10);
+      return () => {
+        clearTimeout(focusTimer);
+        if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
+        scrollFrame = undefined;
+      };
     } else {
       query = '';
       serverResults = [];
@@ -98,19 +102,20 @@
   });
 
   // Extract plain highlight terms (exclude filter tokens like type:image or in:#foo)
-  const highlightTerms = $derived.by(() => {
-    return query
+  const highlightPattern = $derived.by(() => {
+    const terms = query
       .trim()
       .split(/\s+/)
       .filter((t) => t.length >= 2 && !t.includes(':'))
       .map((t) => t.replace(/^#/, ''));
+    if (!terms.length) return null;
+    const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    return new RegExp(`(${escaped.join('|')})`, 'gi');
   });
 
-  function splitHighlight(text: string, terms: string[]): { text: string; hit: boolean }[] {
-    if (!text || terms.length === 0) return [{ text, hit: false }];
-    const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const re = new RegExp(`(${escaped.join('|')})`, 'gi');
-    const parts = text.split(re);
+  function splitHighlight(text: string, pattern: RegExp | null): { text: string; hit: boolean }[] {
+    if (!text || !pattern) return [{ text, hit: false }];
+    const parts = text.split(pattern);
     const out: { text: string; hit: boolean }[] = [];
     for (let i = 0; i < parts.length; i++) {
       if (!parts[i]) continue;
@@ -131,37 +136,27 @@
   // Instant 0ms local matches over cached recentItems before server FTS5 arrives
   const instantLocalItems = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    const scopedPool = activeScope
-      ? recentItems.filter((it) => it.channel_slug === activeScope)
-      : recentItems;
-
-    if (!q) {
-      return scopedPool.slice(0, 12);
-    }
     if (q.includes(':')) return [];
 
-    return scopedPool
-      .filter((it) => {
-        if (it.body?.toLowerCase().includes(q)) return true;
-        if (it.attachments?.some((a) => a.filename.toLowerCase().includes(q))) return true;
-        if (it.links?.some((l) => l.title?.toLowerCase().includes(q) || l.domain.toLowerCase().includes(q))) {
-          return true;
-        }
-        if (it.tags?.some((t) => t.name.toLowerCase().includes(q))) return true;
-        return false;
-      })
-      .slice(0, 12);
+    const matches: Item[] = [];
+    for (const it of recentItems) {
+      if (activeScope && it.channel_slug !== activeScope) continue;
+      if (
+        !q ||
+        it.body?.toLowerCase().includes(q) ||
+        it.attachments?.some((a) => a.filename.toLowerCase().includes(q)) ||
+        it.links?.some((l) => l.title?.toLowerCase().includes(q) || l.domain.toLowerCase().includes(q)) ||
+        it.tags?.some((t) => t.name.toLowerCase().includes(q))
+      ) {
+        matches.push(it);
+        if (matches.length === 12) break;
+      }
+    }
+    return matches;
   });
 
-  // Merged list: prefer server FTS5 results when query is non-empty, backed immediately by instant local hits
   const displayedItems = $derived.by(() => {
-    const q = query.trim();
-    if (!q && !activeScope) {
-      return instantLocalItems;
-    }
-    if (!q && activeScope) {
-      return instantLocalItems;
-    }
+    if (!query.trim()) return instantLocalItems;
     const seen = new Set<string>();
     const merged: Item[] = [];
     for (const it of serverResults) {
@@ -182,37 +177,42 @@
   // Debounced server FTS5 search (90ms)
   $effect(() => {
     if (!open) return;
-    const rawQ = query.trim();
-    const scope = activeScope;
-
-    if (debounceTimer) clearTimeout(debounceTimer);
-    if (!rawQ) {
+    const effectiveQuery = scopedQuery;
+    if (!effectiveQuery) {
       serverResults = [];
       loading = false;
       return;
     }
 
-    const effectiveQuery = scope && !rawQ.includes('in:') ? `in:${scope} ${rawQ}` : rawQ;
-    const reqId = ++searchSeq;
     loading = true;
-
-    debounceTimer = setTimeout(async () => {
+    let controller: AbortController | undefined;
+    const timer = setTimeout(async () => {
+      controller = new AbortController();
+      const { signal } = controller;
       try {
-        const res = await searchItems(effectiveQuery, 40);
-        if (reqId === searchSeq) {
+        const res = await searchItems(effectiveQuery, 40, signal);
+        if (!signal.aborted) {
           serverResults = res;
           selectedIdx = 0;
         }
       } catch {
-        if (reqId === searchSeq) serverResults = [];
+        if (!signal.aborted) serverResults = [];
       } finally {
-        if (reqId === searchSeq) loading = false;
+        if (!signal.aborted) loading = false;
+        controller = undefined;
       }
     }, 90);
+
+    return () => {
+      clearTimeout(timer);
+      controller?.abort();
+    };
   });
 
   function scrollActiveIntoView() {
-    requestAnimationFrame(() => {
+    if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = undefined;
       const el = listEl?.querySelector<HTMLElement>(`[data-qf-idx="${selectedIdx}"]`);
       el?.scrollIntoView({ block: 'nearest' });
     });
@@ -220,9 +220,9 @@
 
   async function submitPinView(e: SubmitEvent) {
     e.preventDefault();
-    if (!onPinView || !effectiveSaveQuery) return;
-    const name = pinViewName.trim() || effectiveSaveQuery.slice(0, 32);
-    await onPinView(name, effectiveSaveQuery);
+    if (!onPinView || !scopedQuery) return;
+    const name = pinViewName.trim() || scopedQuery.slice(0, 32);
+    await onPinView(name, scopedQuery);
     pinningView = false;
     pinViewName = '';
   }
@@ -394,7 +394,7 @@
             {/each}
           </div>
 
-          {#if onPinView && effectiveSaveQuery}
+          {#if onPinView && scopedQuery}
             {#if pinningView}
               <form onsubmit={submitPinView} class="inline-flex items-center gap-1">
                 <input
@@ -482,7 +482,7 @@
             {@const thumbAtt = it.attachments?.find((a) => a.kind === 'image' || a.thumb_url) ?? null}
             {@const audioAtt = it.attachments?.find((a) => a.kind === 'audio') ?? null}
             {@const firstLink = it.links?.[0] ?? null}
-            {@const labelParts = splitHighlight(primaryLabel(it), highlightTerms)}
+            {@const labelParts = splitHighlight(primaryLabel(it), highlightPattern)}
 
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div

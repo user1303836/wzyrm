@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -183,5 +184,49 @@ func TestExtractAttachmentMetadataVideoAndAudioFFprobe(t *testing.T) {
 	}
 	if aUpd.SampleRate == nil || *aUpd.SampleRate != 44100 {
 		t.Fatalf("expected SampleRate=44100 in update, got %+v", aUpd.SampleRate)
+	}
+}
+
+func TestPaletteSamplingAndSeparation(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(-20, 5, 75, 100))
+	if colors := extractDominantColors(img); colors != nil {
+		t.Fatalf("transparent image: %v", colors)
+	}
+	for y := 5; y < 100; y++ {
+		for x := -20; x < 75; x++ {
+			var c color.NRGBA
+			switch {
+			case x < 10:
+				c = color.NRGBA{R: 255, A: 255}
+			case x < 35:
+				c = color.NRGBA{R: 224, A: 255}
+			case x < 55:
+				c = color.NRGBA{G: 255, A: 255}
+			case x < 70:
+				c = color.NRGBA{B: 255, A: 128}
+			default:
+				c = color.NRGBA{R: 255, G: 255, A: 127}
+			}
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	want := []string{"#ff0000", "#00ff00", "#000080"}
+	for _, src := range []image.Image{img, struct{ image.Image }{img}} {
+		if got := extractDominantColors(src); !slices.Equal(got, want) {
+			t.Fatalf("swatches for %T: got %v, want %v", src, got, want)
+		}
+	}
+}
+
+func TestPaletteUsesLastBucket(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 65))
+	for k := range 4096 {
+		img.SetRGBA(k%64, k/64, color.RGBA{R: byte(k>>8) << 4, G: byte(k>>4) << 4, B: byte(k) << 4, A: 255})
+	}
+	for x := range 64 {
+		img.SetRGBA(x, 64, color.RGBA{R: 240, G: 240, B: 240, A: 255})
+	}
+	if got := extractDominantColors(img); len(got) != 5 || got[0] != "#f0f0f0" {
+		t.Fatalf("full histogram: %v", got)
 	}
 }

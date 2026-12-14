@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,6 +193,16 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 type sqlQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ResolveChannel looks up routing and scope identifiers without computing feed counts.
+func (d *DB) ResolveChannel(ctx context.Context, idOrSlug string) (id, slug string, err error) {
+	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
+	err = d.sql.QueryRowContext(ctx, "SELECT id, slug FROM channels WHERE id = ? OR slug = ?", idOrSlug, idOrSlug).Scan(&id, &slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
 }
 
 func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, error) {
@@ -827,7 +838,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		}
 	}
 
-	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+	if err := d.insertItemFTSTx(ctx, tx, itemID); err != nil {
 		return nil, nil, err
 	}
 
@@ -888,7 +899,7 @@ func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		WHERE i.id = ? AND i.deleted_at IS NULL
-	`, []any{id}, true)
+	`, []any{id}, 1, true)
 	if err != nil {
 		return nil, err
 	}
@@ -911,6 +922,8 @@ type ListItemsFilter struct {
 	Limit     int
 }
 
+const tabDumpCondition = `CASE WHEN json_valid(i.metadata_json) THEN json_extract(i.metadata_json, '$.kind') END = 'tab_dump'`
+
 func appendItemTypeFilter(kind string, where *[]string) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "", "everything", "all":
@@ -931,7 +944,7 @@ func appendItemTypeFilter(kind string, where *[]string) {
 	case "pinned":
 		*where = append(*where, `i.pinned = 1`)
 	case "tab_dump", "tabdump", "tab-dump", "dump", "dumps", "tab_dumps":
-		*where = append(*where, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
+		*where = append(*where, tabDumpCondition)
 	}
 }
 
@@ -962,15 +975,15 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 	}
 
 	if f.Ext != "" {
-		var extConds []string
-		for _, part := range splitCSV(f.Ext) {
+		parts := splitCSV(f.Ext)
+		extensions := parts[:0]
+		for _, part := range parts {
 			if ext := normalizeExtension(part); ext != "" {
-				extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
-				args = append(args, "%."+escapeLike(ext))
+				extensions = append(extensions, ext)
 			}
 		}
-		if len(extConds) > 0 {
-			where = append(where, "("+strings.Join(extConds, " OR ")+")")
+		if len(extensions) > 0 {
+			where = append(where, extensionFilter(extensions, &args))
 		}
 	}
 
@@ -1002,25 +1015,30 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 		ORDER BY ` + orderBy + `
 		LIMIT ?
 	`
-	return d.queryAndHydrateItems(ctx, q, args, true)
+	return d.queryAndHydrateItems(ctx, q, args, limit)
 }
 
-func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any, hydrateRefs bool) ([]model.Item, error) {
-	return d.queryAndHydrateItemsQ(ctx, d.sql, query, args, hydrateRefs)
+func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any, capacity int) ([]model.Item, error) {
+	return d.queryAndHydrateItemsQ(ctx, d.sql, query, args, capacity, true)
 }
 
-func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query string, args []any, hydrateRefs bool) ([]model.Item, error) {
+func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query string, args []any, capacity int, hydrateRefs bool) ([]model.Item, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 
 	items := make([]model.Item, 0)
+	var threadID, pinnedAt, expiresAt, deletedAt sql.NullString
+	var pinned int
+	var metaJSON, createdAt, updatedAt string
 	for rows.Next() {
-		var it model.Item
-		var threadID, pinnedAt, expiresAt, deletedAt sql.NullString
-		var pinned int
-		var metaJSON, createdAt, updatedAt string
+		// Reserve a page only after small or sparse result sets have had a chance to end.
+		if len(items) == 16 && capacity > 16 {
+			items = slices.Grow(items, min(capacity, 128)-len(items))
+		}
+		items = append(items, model.Item{})
+		it := &items[len(items)-1]
 		if err := rows.Scan(
 			&it.ID, &it.Seq, &it.ChannelID, &it.ChannelSlug, &threadID,
 			&it.AuthorKind, &it.AuthorName, &it.ActorID, &it.SourceDevice,
@@ -1037,10 +1055,13 @@ func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query stri
 		it.PinnedAt = parseNullTime(pinnedAt)
 		it.ExpiresAt = parseNullTime(expiresAt)
 		it.DeletedAt = parseNullTime(deletedAt)
-		_ = json.Unmarshal([]byte(metaJSON), &it.Metadata)
+		if metaJSON == "{}" {
+			it.Metadata = make(map[string]any)
+		} else {
+			_ = json.Unmarshal([]byte(metaJSON), &it.Metadata)
+		}
 		it.CreatedAt = parseTime(createdAt)
 		it.UpdatedAt = parseTime(updatedAt)
-		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -1057,16 +1078,26 @@ func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query stri
 	return items, nil
 }
 
-func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item, hydrateRefs bool) error {
-	ids := make([]any, len(items))
-	idxByID := make(map[string]int, len(items))
-	placeholders := make([]string, len(items))
-	for i, it := range items {
-		ids[i] = it.ID
-		idxByID[it.ID] = i
-		placeholders[i] = "?"
+// Reuse one bound value across hydration queries instead of rebinding every ID per table.
+func itemIDFilter(ids []string) (string, []any, error) {
+	if len(ids) == 1 {
+		return "(?)", []any{ids[0]}, nil
 	}
-	inClause := "(" + strings.Join(placeholders, ",") + ")"
+	data, err := json.Marshal(ids)
+	return "(SELECT value FROM json_each(?))", []any{string(data)}, err
+}
+
+func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item, hydrateRefs bool) error {
+	ids := make([]string, len(items))
+	idxByID := make(map[string]int, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+		idxByID[items[i].ID] = i
+	}
+	inClause, idArgs, err := itemIDFilter(ids)
+	if err != nil {
+		return err
+	}
 
 	arows, err := q.QueryContext(ctx, `
 		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
@@ -1076,15 +1107,15 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		FROM attachments
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
-	`, ids...)
+	`, idArgs...)
 	if err != nil {
 		return err
 	}
+	var a model.Attachment
+	var w, h, sr, bd, ac, sf, dur sql.NullInt64
+	var wfJSON, metaJSON, createdAt string
 	for arows.Next() {
-		var a model.Attachment
-		var w, h, sr, bd, ac, sf sql.NullInt64
-		var dur sql.NullInt64
-		var wfJSON, metaJSON, createdAt string
+		a = model.Attachment{}
 		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 			&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
 			&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &metaJSON, &createdAt); err != nil {
@@ -1137,20 +1168,22 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			items[idx].Attachments = append(items[idx].Attachments, a)
 		}
 	}
-	arows.Close()
+	if err := arows.Err(); err != nil {
+		return err
+	}
 
 	lrows, err := q.QueryContext(ctx, `
 		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
-	`, ids...)
+	`, idArgs...)
 	if err != nil {
 		return err
 	}
+	var l model.LinkEmbed
 	for lrows.Next() {
-		var l model.LinkEmbed
-		var createdAt string
+		l = model.LinkEmbed{}
 		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
 			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &l.Status, &createdAt); err != nil {
 			lrows.Close()
@@ -1167,7 +1200,9 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			items[idx].Links = append(items[idx].Links, l)
 		}
 	}
-	lrows.Close()
+	if err := lrows.Err(); err != nil {
+		return err
+	}
 
 	// 3. Tags
 	trows, err := q.QueryContext(ctx, `
@@ -1176,13 +1211,13 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		JOIN tags t ON t.id = it.tag_id
 		WHERE it.item_id IN `+inClause+`
 		ORDER BY t.name ASC
-	`, ids...)
+	`, idArgs...)
 	if err != nil {
 		return err
 	}
+	var itemID string
+	var t model.Tag
 	for trows.Next() {
-		var itemID string
-		var t model.Tag
 		if err := trows.Scan(&itemID, &t.ID, &t.Name, &t.Source); err != nil {
 			trows.Close()
 			return err
@@ -1191,20 +1226,22 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			items[idx].Tags = append(items[idx].Tags, t)
 		}
 	}
-	trows.Close()
+	if err := trows.Err(); err != nil {
+		return err
+	}
 
 	// 4. Reply thread metadata
 	rrows, err := q.QueryContext(ctx, `
 		SELECT t.parent_item_id, t.id,
 		       (SELECT COUNT(*) FROM items ri WHERE ri.thread_id = t.id AND ri.deleted_at IS NULL) AS cnt
 		FROM threads t
-		WHERE t.parent_item_id IN `+inClause, ids...)
+		WHERE t.parent_item_id IN `+inClause, idArgs...)
 	if err != nil {
 		return err
 	}
+	var parentID, threadID string
+	var cnt int
 	for rrows.Next() {
-		var parentID, threadID string
-		var cnt int
 		if err := rrows.Scan(&parentID, &threadID, &cnt); err != nil {
 			rrows.Close()
 			return err
@@ -1215,7 +1252,9 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			items[idx].ReplyCount = cnt
 		}
 	}
-	rrows.Close()
+	if err := rrows.Err(); err != nil {
+		return err
+	}
 
 	// 5. Cross-channel Item References (1-level deep hydration)
 	if hydrateRefs {
@@ -1224,7 +1263,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			FROM item_refs
 			WHERE source_item_id IN `+inClause+`
 			ORDER BY position ASC
-		`, ids...)
+		`, idArgs...)
 		if err != nil {
 			return err
 		}
@@ -1239,28 +1278,31 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			rawRefs = append(rawRefs, r)
 			targetSet[r.TargetItemID] = struct{}{}
 		}
-		refRows.Close()
+		if err := refRows.Err(); err != nil {
+			return err
+		}
 
 		if len(rawRefs) > 0 {
-			targetIDs := make([]any, 0, len(targetSet))
-			tPlace := make([]string, 0, len(targetSet))
+			targetIDs := make([]string, 0, len(targetSet))
 			for tid := range targetSet {
 				targetIDs = append(targetIDs, tid)
-				tPlace = append(tPlace, "?")
+			}
+			clause, args, err := itemIDFilter(targetIDs)
+			if err != nil {
+				return err
 			}
 			targets, err := d.queryAndHydrateItemsQ(ctx, q, `
 				SELECT `+itemSelectColumns+`
 				FROM items i
 				JOIN channels c ON c.id = i.channel_id
-				WHERE i.id IN (`+strings.Join(tPlace, ",")+`) AND i.deleted_at IS NULL
-			`, targetIDs, false)
+				WHERE i.id IN `+clause+` AND i.deleted_at IS NULL
+			`, args, len(targetIDs), false)
 			if err != nil {
 				return err
 			}
 			targetMap := make(map[string]*model.Item, len(targets))
 			for i := range targets {
-				tcopy := targets[i]
-				targetMap[tcopy.ID] = &tcopy
+				targetMap[targets[i].ID] = &targets[i]
 			}
 			for _, r := range rawRefs {
 				r.Target = targetMap[r.TargetItemID]
@@ -1375,8 +1417,10 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		}
 	}
 
-	if err := d.reindexItemTx(ctx, tx, id); err != nil {
-		return nil, nil, err
+	if in.Body != nil {
+		if err := d.reindexItemTx(ctx, tx, id); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	updated, err := d.getItemQ(ctx, tx, id)
@@ -1438,7 +1482,7 @@ func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*mo
 		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), seq, id); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, id); err != nil {
+	if err := d.deleteItemFTSTx(ctx, tx, id); err != nil {
 		return nil, err
 	}
 
@@ -1985,13 +2029,18 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 // --- Tags ---
 
 func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
+	// Scan assignments sequentially and probe live IDs without loading item bodies.
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT t.id, t.name, COUNT(it.item_id) AS cnt
-		FROM tags t
-		JOIN item_tags it ON it.tag_id = t.id
-		JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
-		GROUP BY t.id
-		ORDER BY cnt DESC, t.name ASC
+		SELECT t.id, t.name, counts.cnt
+		FROM (
+			SELECT it.tag_id, COUNT(*) AS cnt
+			FROM item_tags it
+			CROSS JOIN items i INDEXED BY idx_items_active_date
+			WHERE i.id = it.item_id AND i.deleted_at IS NULL
+			GROUP BY it.tag_id
+		) counts
+		JOIN tags t ON t.id = counts.tag_id
+		ORDER BY counts.cnt DESC, t.name ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -2258,7 +2307,7 @@ func (d *DB) ListItemsSince(ctx context.Context, sinceSeq int64, limit int) ([]m
 		WHERE i.seq > ? AND i.deleted_at IS NULL
 		ORDER BY i.seq ASC
 		LIMIT ?
-	`, []any{sinceSeq, limit}, true)
+	`, []any{sinceSeq, limit}, limit)
 	if err != nil {
 		return nil, nil, latest, err
 	}

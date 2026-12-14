@@ -34,6 +34,11 @@ type DB struct {
 	sql     *sql.DB
 	writeMu sync.Mutex
 	entropy *ulid.MonotonicEntropy
+
+	// Under writeMu. Keep row IDs for follow-up tagging, unfurl and media writes.
+	ftsRows map[string]int64
+	ftsKeys [512]string
+	ftsNext int
 }
 
 func Open(path string) (*DB, error) {
@@ -71,6 +76,7 @@ func Open(path string) (*DB, error) {
 	d := &DB{
 		sql:     conn,
 		entropy: ulid.Monotonic(rand.Reader, 0),
+		ftsRows: make(map[string]int64),
 	}
 
 	if err := d.migrate(context.Background()); err != nil {
@@ -143,9 +149,11 @@ func (d *DB) migrate(ctx context.Context) error {
 	if _, err := d.sql.ExecContext(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_items_pinned
 		ON items(channel_id, pinned, pinned_at DESC, id DESC)
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL;
+		CREATE INDEX IF NOT EXISTS idx_items_global_pinned
+		ON items(pinned_at DESC, id DESC) WHERE pinned = 1 AND deleted_at IS NULL
 	`); err != nil {
-		return fmt.Errorf("create idx_items_pinned: %w", err)
+		return fmt.Errorf("create pinned indexes: %w", err)
 	}
 
 	attCols, err := d.tableColumns(ctx, "attachments")
@@ -312,12 +320,30 @@ func (d *DB) seedDefaults(ctx context.Context) error {
 	return nil
 }
 
-// ReindexItemTx rebuilds the FTS5 row for a single item inside a transaction.
+func (d *DB) deleteItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
+	// A rollback or another writer may have reused the row ID. Always verify the item ID.
+	if rowID, ok := d.ftsRows[itemID]; ok {
+		res, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ? AND item_id = ?`, rowID, itemID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 1 {
+			return nil
+		}
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, itemID)
+	return err
+}
+
 func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, itemID); err != nil {
+	if err := d.deleteItemFTSTx(ctx, tx, itemID); err != nil {
 		return err
 	}
 
+	return d.insertItemFTSTx(ctx, tx, itemID)
+}
+
+func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
 	var body string
 	var deletedAt sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at FROM items WHERE id = ?`, itemID).Scan(&body, &deletedAt)
@@ -372,16 +398,26 @@ func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error
 	}
 	trows.Close()
 
-	_, err = tx.ExecContext(ctx,
+	return d.writeItemFTSTx(ctx, tx, itemID, body, strings.Join(filenames, " "),
+		strings.Join(extracted, " "), strings.Join(linkParts, " "), strings.Join(tagNames, " "))
+}
+
+func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filenames, extracted, links, tags string) error {
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, ?, ?, ?)`,
-		itemID,
-		body,
-		strings.Join(filenames, " "),
-		strings.Join(extracted, " "),
-		strings.Join(linkParts, " "),
-		strings.Join(tagNames, " "),
-	)
-	return err
+		itemID, body, filenames, extracted, links, tags)
+	if err != nil {
+		return err
+	}
+	if rowID, err := res.LastInsertId(); err == nil {
+		if _, known := d.ftsRows[itemID]; !known {
+			delete(d.ftsRows, d.ftsKeys[d.ftsNext])
+			d.ftsKeys[d.ftsNext] = itemID
+			d.ftsNext = (d.ftsNext + 1) % len(d.ftsKeys)
+		}
+		d.ftsRows[itemID] = rowID
+	}
+	return nil
 }
 
 // Conservative inline #tag extractor (ignores URL fragments, hex colors, markdown headings).

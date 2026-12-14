@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type {
     Attachment,
+    BootstrapResponse,
     Category,
     Channel,
     GlobalLens,
@@ -36,6 +37,7 @@
     fetchPrefs,
     fetchStatus,
     fetchTabDump,
+    getAuthToken,
     getDownloadUrl,
     getEffectiveHubUrl,
     HttpError,
@@ -119,8 +121,6 @@
   import Sidebar from './components/Sidebar.svelte';
   import ItemCard from './components/ItemCard.svelte';
   import TabDumpCard from './components/TabDumpCard.svelte';
-  import TabDumpView from './components/TabDumpView.svelte';
-  import TabDumpModal from './components/TabDumpModal.svelte';
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
@@ -128,12 +128,9 @@
   import QuickFind from './components/QuickFind.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
-  import InspectorDrawer from './components/InspectorDrawer.svelte';
   import DateFilterPopover from './components/DateFilterPopover.svelte';
   import Lightbox from './components/Lightbox.svelte';
-  import ReaderModal from './components/ReaderModal.svelte';
-  import SettingsModal, { type SettingsTab } from './components/SettingsModal.svelte';
-  import OnboardingModal from './components/OnboardingModal.svelte';
+  import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
   import QuickCaptureView from './components/QuickCaptureView.svelte';
@@ -182,10 +179,15 @@
     { id: 'tab_dump', label: 'Dumps' }
   ];
 
-  let items = $state<Item[]>([]);
+  let items = $state.raw<Item[]>([]);
   let loadingFeed = $state(true);
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
+  const recentFeeds = new Map<string, Item[] | null>();
+  let feedHub = getEffectiveHubUrl();
+  let feedToken = getAuthToken();
+  let savedAfterReconnect: Set<string> | undefined;
+  let pendingFeedChanges: Map<string, Item | null> | null = null;
   let sending = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   let stagedFiles = $state<File[]>([]);
@@ -242,14 +244,14 @@
   const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
 
   let pinnedDrawerOpen = $state(false);
-  let pinnedItems = $state<Item[]>([]);
+  let pinnedItems = $state.raw<Item[]>([]);
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
-  let threadReplies = $state<Item[]>([]);
+  let threadReplies = $state.raw<Item[]>([]);
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
@@ -279,6 +281,34 @@
       inspectedTarget.fallbackItem ??
       null
     );
+  });
+
+  let panels = $state.raw<typeof import('./components/panels')>();
+  let loadingPanels = false;
+  const panelRequested = $derived(
+    settingsOpen || onboardingOpen || tabDumpModalOpen || !!activeTabDumpId || !!readerLink || !!inspectedItem
+  );
+
+  async function loadPanels() {
+    if (panels || loadingPanels) return;
+    loadingPanels = true;
+    try {
+      panels = await import('./components/panels');
+    } catch {
+      if (panelRequested) {
+        settingsOpen = onboardingOpen = tabDumpModalOpen = false;
+        activeTabDumpId = null;
+        readerLink = null;
+        inspectedTarget = null;
+        showToast('Could not load this view. Please reload and try again.');
+      }
+    } finally {
+      loadingPanels = false;
+    }
+  }
+
+  $effect(() => {
+    if (!panels && panelRequested) loadPanels();
   });
 
   const rightDrawerOpen = $derived(
@@ -322,6 +352,7 @@
   });
 
   const streamItems = $derived([...filteredItems].reverse());
+  const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
 
   const isAudioAuditionContext = $derived(
     (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
@@ -1279,9 +1310,10 @@
     } catch {}
   }
 
-  async function refreshBootstrap(): Promise<boolean> {
+  async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
     try {
-      const boot = await fetchBootstrap();
+      const boot = await fetchBootstrap(signal);
+      if (signal?.aborted) return null;
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
@@ -1289,6 +1321,7 @@
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
+        if (signal?.aborted) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
@@ -1318,12 +1351,20 @@
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
-      await saveCachedBootstrap(boot);
-      return true;
+      void saveCachedBootstrap(boot);
+      return boot;
     } catch {
-      isOffline = true;
-      return false;
+      if (!signal?.aborted) isOffline = true;
+      return null;
     }
+  }
+
+  async function refreshMissingBootstrapData(boot: BootstrapResponse) {
+    await Promise.all([
+      boot.status ? null : refreshStatus(),
+      boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
+      boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList()
+    ]);
   }
 
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
@@ -1375,32 +1416,93 @@
     await loadPinnedForActiveChannel();
   }
 
+  function invalidateFeeds(changed?: Item) {
+    for (const [key, rows] of recentFeeds) {
+      if (!rows) continue;
+      if (changed?.channel_slug && key.startsWith('ch:') && !key.startsWith(`ch:${changed.channel_slug}:`)) {
+        const referenced = rows.some((row) =>
+          row.id === changed.id || row.refs?.some((ref) => ref.target_item_id === changed.id)
+        );
+        if (!referenced) continue;
+      }
+      // Skip known-stale disk snapshots while online, but retain the offline fallback.
+      recentFeeds.set(key, null);
+    }
+  }
+
+  function rememberFeed(key: string, rows: Item[]) {
+    recentFeeds.delete(key);
+    recentFeeds.set(key, rows);
+    if (recentFeeds.size > 8) recentFeeds.delete(recentFeeds.keys().next().value!);
+  }
+
+  function applyFeedChange(rows: Item[], id: string, item: Item | null) {
+    const index = rows.findIndex((row) => row.id === id);
+    if (index < 0) return item ? [item, ...rows] : rows;
+    const next = rows.slice();
+    if (item) next[index] = item;
+    else next.splice(index, 1);
+    return next;
+  }
+
+  // Both values come from the JSON API. Avoid serializing entire articles and waveforms on every refresh.
+  function sameFeedData(a: unknown, b: unknown, depth = 0): boolean {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || depth >= 64) return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (!sameFeedData(a[i], b[i], depth + 1)) return false;
+      }
+      return true;
+    }
+    if (Array.isArray(b)) return false;
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(right, key) || !sameFeedData(left[key], right[key], depth + 1)) return false;
+    }
+    return true;
+  }
+
   async function loadFeed(
     nav: NavTarget,
     opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null }
   ) {
+    if (opts?.silent) invalidateFeeds();
     const reqSeq = ++feedRequestSeq;
     const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
     const activeDate = opts?.date !== undefined ? opts.date : dateFilter;
     const dateParams = resolveDateFilterParams(activeDate);
     const isServerFiltered = Boolean(serverType || dateParams);
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
-    if (!opts?.silent) {
+    const hub = getEffectiveHubUrl();
+    const token = getAuthToken();
+    if (feedHub !== hub || feedToken !== token) {
+      cancelLiveRefresh();
+      recentFeeds.clear();
+      savedAfterReconnect = new Set();
+      feedHub = hub;
+      feedToken = token;
+    }
+    const changes = new Map<string, Item | null>();
+    pendingFeedChanges = changes;
+    const recent = recentFeeds.get(key);
+    let cached = recent;
+    const restore = async () => {
+      if (opts?.silent) return;
       loadingFeed = true;
       feedError = null;
-    }
-
-    let cached: Item[] | null = null;
-    try {
-      cached = await loadCachedFeed(key);
-    } catch {}
-    if (reqSeq !== feedRequestSeq) return;
-
-    if (cached && cached.length > 0 && !opts?.silent) {
-      const mergedCached = isServerFiltered ? cached : await mergeQueuedItems(nav, cached);
-      if (reqSeq !== feedRequestSeq) return;
-      items = mergedCached;
-    }
+      if (recent === undefined && (!savedAfterReconnect || savedAfterReconnect.has(key))) {
+        cached = await loadCachedFeed(key);
+      }
+      if (!cached?.length || pendingFeedChanges !== changes) return;
+      const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
+      if (pendingFeedChanges === changes && !changes.size) items = rows;
+    };
+    const restoring = restore();
 
     try {
       let fresh: Item[] = [];
@@ -1430,26 +1532,45 @@
         fresh = await searchItems(qParts.join(' '), 100);
       }
       if (reqSeq !== feedRequestSeq) return;
-      await saveCachedFeed(key, fresh);
-      if (reqSeq !== feedRequestSeq) return;
+      if (recent && recent.length === fresh.length) {
+        let unchanged = true;
+        for (let i = 0; i < fresh.length; i++) {
+          if (recent[i].id === fresh[i].id && sameFeedData(recent[i], fresh[i])) fresh[i] = recent[i];
+          else unchanged = false;
+        }
+        if (unchanged) fresh = recent;
+      }
       const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
-      items = mergedFresh;
+      // A response started before a live edit or deletion must not replace it.
+      let next = mergedFresh;
+      for (const [id, change] of changes) next = applyFeedChange(next, id, change);
+      items = next;
+      if (!changes.size && recentFeeds.get(key) === recent) {
+        rememberFeed(key, fresh);
+        if (fresh !== recent) {
+          savedAfterReconnect?.add(key);
+          void saveCachedFeed(key, fresh);
+        }
+      }
       isOffline = false;
       feedError = null;
     } catch (err) {
+      await restoring;
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
-      if (!cached || cached.length === 0) {
-        const mergedQueued = isServerFiltered ? [] : await mergeQueuedItems(nav, []);
-        if (reqSeq !== feedRequestSeq) return;
+      if (!cached?.length && !(opts?.silent && items.length) && !changes.size) {
+        const fallback = recent === null ? (await loadCachedFeed(key)) ?? [] : [];
+        const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
+        if (reqSeq !== feedRequestSeq || changes.size) return;
         items = mergedQueued;
-        if (!opts?.silent || items.length === 0) {
+        if (!fallback.length && (!opts?.silent || items.length === 0)) {
           feedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
         }
       }
     } finally {
       if (reqSeq === feedRequestSeq) {
+        pendingFeedChanges = null;
         loadingFeed = false;
       }
     }
@@ -1488,7 +1609,7 @@
       })
       .map(queuedDropToOptimisticItem)
       .reverse();
-    return [...matching, ...serverItems];
+    return matching.length ? [...matching, ...serverItems] : serverItems;
   }
 
   async function flushOfflineQueue() {
@@ -1663,6 +1784,7 @@
   }
 
   function upsertLocalItem(it: Item) {
+    invalidateFeeds(it);
     const matchesCurrent =
       (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
       (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
@@ -1672,14 +1794,11 @@
 
     if (matchesCurrent) {
       feedError = null;
-      const idx = items.findIndex((x) => x.id === it.id);
-      if (idx >= 0) {
-        items = items.map((x) => (x.id === it.id ? it : x));
-      } else {
-        items = [it, ...items];
-      }
+      pendingFeedChanges?.set(it.id, it);
+      items = applyFeedChange(items, it.id, it);
     } else if (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && !it.pinned) {
-      items = items.filter((x) => x.id !== it.id);
+      pendingFeedChanges?.set(it.id, null);
+      items = applyFeedChange(items, it.id, null);
     }
 
     if (activeReplyThreadId && it.thread_id === activeReplyThreadId) {
@@ -1706,7 +1825,10 @@
   }
 
   function handleItemRemoved(itemId: string) {
-    items = items.filter((x) => x.id !== itemId);
+    cancelLiveRead(itemId);
+    invalidateFeeds();
+    pendingFeedChanges?.set(itemId, null);
+    items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
     selectedAttachments = selectedAttachments.filter((a) => a.item_id !== itemId);
@@ -1738,6 +1860,56 @@
     refreshBootstrap();
     if (pinnedDrawerOpen) {
       loadPinnedForActiveChannel({ silent: true });
+    }
+  }
+
+  // The null key represents the sidebar bootstrap shared by all item updates.
+  const liveReads = new Map<string | null, {
+    controller: AbortController;
+    timer: ReturnType<typeof setTimeout>;
+    dirty: boolean;
+  }>();
+
+  function cancelLiveRead(id: string | null) {
+    const read = liveReads.get(id);
+    if (!read) return;
+    clearTimeout(read.timer);
+    read.controller.abort();
+    liveReads.delete(id);
+  }
+
+  function cancelLiveRefresh() {
+    for (const id of liveReads.keys()) cancelLiveRead(id);
+  }
+
+  function refreshLive(id: string | null) {
+    const active = liveReads.get(id);
+    if (active) {
+      active.dirty = true;
+      return;
+    }
+    // Adjacent socket messages share a read. Events during that read require one more pass.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = { controller, timer: setTimeout(run, 1), dirty: false };
+    liveReads.set(id, read);
+
+    async function run() {
+      do {
+        read.dirty = false;
+        if (id === null) {
+          await refreshBootstrap(signal);
+        } else {
+          try {
+            const fresh = await fetchItem(id, signal);
+            if (!signal.aborted && !read.dirty) {
+              upsertLocalItem(fresh);
+              if (activeReplyParent?.id === id) activeReplyParent = fresh;
+            }
+          } catch {}
+        }
+      } while (read.dirty && !signal.aborted);
+      if (liveReads.get(id) === read) liveReads.delete(id);
     }
   }
 
@@ -1823,6 +1995,7 @@
     }
 
     if (ev.type === 'views.updated') {
+      invalidateFeeds();
       if (Array.isArray(ev.payload)) {
         savedViews = dedupeById(ev.payload as SavedView[]);
       } else {
@@ -1868,13 +2041,14 @@
       ev.type === 'thread.created' ||
       ev.type === 'thread.deleted'
     ) {
+      invalidateFeeds();
       await refreshBootstrap();
       return;
     }
 
     if (ev.type === 'item.deleted' && ev.item_id) {
       handleItemRemoved(ev.item_id);
-      await refreshBootstrap();
+      refreshLive(null);
       return;
     }
 
@@ -1893,16 +2067,10 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
-      try {
-        const fresh = await fetchItem(ev.item_id);
-        upsertLocalItem(fresh);
-        if (activeReplyParent && activeReplyParent.id === fresh.id) {
-          activeReplyParent = fresh;
-        }
-        if (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged') {
-          await refreshBootstrap();
-        }
-      } catch {}
+      refreshLive(ev.item_id);
+      if (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged') {
+        refreshLive(null);
+      }
     }
   }
 
@@ -2254,10 +2422,10 @@
           flushOfflineQueue();
           refreshStatus();
           if (wasOfflineOrEmpty) {
-            refreshBootstrap().then((ok) => {
-              if (ok) {
+            refreshBootstrap().then((boot) => {
+              if (boot) {
                 loadFeed(activeNav, { silent: items.length > 0 });
-                fetchPrefs().then(applyPrefsObject).catch(() => {});
+                if (!boot.prefs) fetchPrefs().then(applyPrefsObject).catch(() => {});
               }
             });
           }
@@ -2267,14 +2435,18 @@
   }
 
   async function handleHubReconnected() {
+    cancelLiveRefresh();
+    feedRequestSeq++;
+    pendingFeedChanges = null;
+    recentFeeds.clear();
     clearDragCache();
     latestSeq = 0;
     items = [];
     loadingFeed = true;
     feedError = null;
-    const ok = await refreshBootstrap();
-    if (ok) {
-      await Promise.all([loadFeed(activeNav), refreshStatus(), refreshCustomThemesList()]);
+    const boot = await refreshBootstrap();
+    if (boot) {
+      await Promise.all([loadFeed(activeNav), refreshMissingBootstrapData(boot)]);
       reconnectSocket();
       showToast('Connected to hub');
     } else {
@@ -2436,7 +2608,7 @@
     if (initNav) activeNav = initNav;
 
     loadCachedBootstrap().then((cached) => {
-      if (cached) {
+      if (cached && !serverInfo) {
         categories = cached.categories;
         channels = cached.channels;
         tags = cached.tags;
@@ -2450,6 +2622,7 @@
       }
     });
 
+    let warmPanels: number | undefined;
     let unlistenStash: (() => void) | null = null;
     let unlistenOutboundDrag: (() => void) | null = null;
 
@@ -2478,19 +2651,26 @@
         unlistenOutboundDrag = await subscribeNativeOutboundDragEvents();
       }
 
-      let ok = await refreshBootstrap();
-      if (!ok && inTauri && tauriAutostart) {
-        for (let attempt = 0; attempt < 6 && !ok; attempt++) {
-          await new Promise((r) => setTimeout(r, 450));
-          ok = await refreshBootstrap();
+      let boot = await refreshBootstrap();
+      if (!boot && inTauri && tauriAutostart) {
+        const delays = Array<number>(6).fill(450);
+        // Split only the first interval while a local daemon may still be binding.
+        if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl())) {
+          delays.splice(0, 1, 30, 60, 120, 240);
+        }
+        for (const delay of delays) {
+          await new Promise((r) => setTimeout(r, delay));
+          boot = await refreshBootstrap();
+          if (boot) break;
         }
       }
 
       await loadFeed(activeNav);
-      if (ok) {
-        refreshStatus();
-        fetchPrefs().then(applyPrefsObject).catch(() => {});
-        refreshCustomThemesList();
+      if (typeof requestIdleCallback === 'function') {
+        warmPanels = requestIdleCallback(loadPanels);
+      }
+      if (boot) {
+        void refreshMissingBootstrapData(boot);
       } else if (inTauri) {
         const probe = await checkLocalHub();
         if (!probe?.reachable) {
@@ -2529,8 +2709,10 @@
       unwatchTheme();
       unlistenStash?.();
       unlistenOutboundDrag?.();
+      if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
+      cancelLiveRefresh();
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
       window.removeEventListener('online', onOnline);
@@ -2591,8 +2773,8 @@
       />
 
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
-        {#if activeTabDumpId}
-          <TabDumpView
+        {#if activeTabDumpId && panels}
+          <panels.TabDumpView
             bind:this={tabDumpViewRef}
             itemId={activeTabDumpId}
             {channels}
@@ -2947,12 +3129,10 @@
             {:else}
               <div class="max-w-3xl mx-auto space-y-1.5 pb-14">
                 {#each streamItems as it, idx (it.id)}
-                  {@const curDay = formatDateDivider(it.created_at)}
-                  {@const prevDay = idx > 0 ? formatDateDivider(streamItems[idx - 1].created_at) : null}
-                  {#if curDay !== prevDay}
+                  {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
-                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{curDay}</span>
+                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{streamDays[idx]}</span>
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
                     </div>
                   {/if}
@@ -3161,34 +3341,36 @@
         onDragError={(msg) => showToast(msg)}
       />
 
-      <InspectorDrawer
-        item={inspectedItem}
-        initialAttachmentId={inspectedTarget?.attachmentId ?? null}
-        onClose={() => (inspectedTarget = null)}
-        onTogglePin={handleTogglePin}
-        onSaveNote={async (target, nextBody) => {
-          const updated = await updateItem(target.id, { body: nextBody });
-          upsertLocalItem(updated);
-        }}
-        onAddTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [tag]);
-          upsertLocalItem(updated);
-          refreshBootstrap();
-        }}
-        onRemoveTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [], [tag]);
-          upsertLocalItem(updated);
-          refreshBootstrap();
-        }}
-        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-        onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-        onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
-        onOpenLightbox={(att, target) => (lightboxEntry = { att, item: target })}
-        onOpenTabDump={(target) => openTabDump(target.id)}
-        onDownloadAttachment={handleDownloadSingleAttachment}
-        onRevealAttachment={handleRevealAttachment}
-        onToast={(msg) => showToast(msg)}
-      />
+      {#if panels}
+        <panels.InspectorDrawer
+          item={inspectedItem}
+          initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          onClose={() => (inspectedTarget = null)}
+          onTogglePin={handleTogglePin}
+          onSaveNote={async (target, nextBody) => {
+            const updated = await updateItem(target.id, { body: nextBody });
+            upsertLocalItem(updated);
+          }}
+          onAddTag={async (target, tag) => {
+            const updated = await modifyItemTags(target.id, [tag]);
+            upsertLocalItem(updated);
+            refreshBootstrap();
+          }}
+          onRemoveTag={async (target, tag) => {
+            const updated = await modifyItemTags(target.id, [], [tag]);
+            upsertLocalItem(updated);
+            refreshBootstrap();
+          }}
+          onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+          onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+          onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
+          onOpenLightbox={(att, target) => (lightboxEntry = { att, item: target })}
+          onOpenTabDump={(target) => openTabDump(target.id)}
+          onDownloadAttachment={handleDownloadSingleAttachment}
+          onRevealAttachment={handleRevealAttachment}
+          onToast={(msg) => showToast(msg)}
+        />
+      {/if}
     </div>
 
     <StatusStrip
@@ -3246,78 +3428,80 @@
     onDragError={(msg) => showToast(msg)}
   />
 
-  <ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
+  {#if panels}
+    <panels.ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
 
-  <SettingsModal
-    open={settingsOpen}
-    initialTab={settingsTab}
-    {themeMode}
-    {customThemes}
-    {autoDownloadMedia}
-    {mediaPlatforms}
-    {autoTagEnabled}
-    {autoTagMax}
-    {autoTagVocabularyOnly}
-    {hotkeys}
-    {channels}
-    {routingRules}
-    {serverInfo}
-    status={statusInfo}
-    {wsConnected}
-    {installingYtdlp}
-    {ytdlpInstallError}
-    {uiZoom}
-    onClose={() => (settingsOpen = false)}
-    onChangeTheme={handleChangeTheme}
-    onChangeUiZoom={(z) => applyUiZoom(z, false)}
-    onRefreshThemes={refreshCustomThemesList}
-    onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
-    onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
-    onToggleMediaPlatform={handleToggleMediaPlatform}
-    onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
-    onInstallYtdlp={() => handleInstallYtdlp()}
-    onUpdateHotkeys={handleUpdateHotkeys}
-    onRulesChanged={(r) => (routingRules = r)}
-    onOpenSetup={() => {
-      refreshStatus(true);
-      autoOpenedOnboarding = false;
-      onboardingOpen = true;
-    }}
-  />
+    <panels.SettingsModal
+      open={settingsOpen}
+      initialTab={settingsTab}
+      {themeMode}
+      {customThemes}
+      {autoDownloadMedia}
+      {mediaPlatforms}
+      {autoTagEnabled}
+      {autoTagMax}
+      {autoTagVocabularyOnly}
+      {hotkeys}
+      {channels}
+      {routingRules}
+      {serverInfo}
+      status={statusInfo}
+      {wsConnected}
+      {installingYtdlp}
+      {ytdlpInstallError}
+      {uiZoom}
+      onClose={() => (settingsOpen = false)}
+      onChangeTheme={handleChangeTheme}
+      onChangeUiZoom={(z) => applyUiZoom(z, false)}
+      onRefreshThemes={refreshCustomThemesList}
+      onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
+      onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
+      onToggleMediaPlatform={handleToggleMediaPlatform}
+      onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
+      onInstallYtdlp={() => handleInstallYtdlp()}
+      onUpdateHotkeys={handleUpdateHotkeys}
+      onRulesChanged={(r) => (routingRules = r)}
+      onOpenSetup={() => {
+        refreshStatus(true);
+        autoOpenedOnboarding = false;
+        onboardingOpen = true;
+      }}
+    />
 
-  <OnboardingModal
-    open={onboardingOpen}
-    status={statusInfo}
-    {wsConnected}
-    {installingYtdlp}
-    {ytdlpInstallError}
-    onInstallYtdlp={() => handleInstallYtdlp()}
-    onClose={() => {
-      onboardingOpen = false;
-      autoOpenedOnboarding = false;
-    }}
-    onConnected={handleHubReconnected}
-  />
+    <panels.OnboardingModal
+      open={onboardingOpen}
+      status={statusInfo}
+      {wsConnected}
+      {installingYtdlp}
+      {ytdlpInstallError}
+      onInstallYtdlp={() => handleInstallYtdlp()}
+      onClose={() => {
+        onboardingOpen = false;
+        autoOpenedOnboarding = false;
+      }}
+      onConnected={handleHubReconnected}
+    />
 
-  <TabDumpModal
-    open={tabDumpModalOpen}
-    {channels}
-    defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
-    onClose={() => {
-      tabDumpModalOpen = false;
-      tabDumpModalChannelSlug = null;
-    }}
-    onCreated={(created, tabCount) => {
-      upsertLocalItem(created);
-      refreshBootstrap();
-      showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
-        actionLabel: 'Open',
-        onAction: () => openTabDump(created.id),
-        durationMs: 5000
-      });
-    }}
-    onToast={(msg) => showToast(msg)}
-  />
+    <panels.TabDumpModal
+      open={tabDumpModalOpen}
+      {channels}
+      defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
+      onClose={() => {
+        tabDumpModalOpen = false;
+        tabDumpModalChannelSlug = null;
+      }}
+      onCreated={(created, tabCount) => {
+        upsertLocalItem(created);
+        refreshBootstrap();
+        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
+          actionLabel: 'Open',
+          onAction: () => openTabDump(created.id),
+          durationMs: 5000
+        });
+      }}
+      onToast={(msg) => showToast(msg)}
+    />
+  {/if}
 
   {#if pendingDeleteChannel}
     <div

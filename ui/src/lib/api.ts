@@ -247,8 +247,8 @@ export async function testHubConnection(
   }
 }
 
-export async function fetchBootstrap(): Promise<BootstrapResponse> {
-  return reqJSON<BootstrapResponse>('/api/v1/bootstrap');
+export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
+  return reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal });
 }
 
 export async function fetchStatus(refresh = false): Promise<StatusResponse> {
@@ -310,13 +310,13 @@ export async function fetchChannelItems(
   return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`);
 }
 
-export async function fetchItem(id: string): Promise<Item> {
-  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`);
+export async function fetchItem(id: string, signal?: AbortSignal): Promise<Item> {
+  return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, { signal });
 }
 
-export async function searchItems(query: string, limit = 60): Promise<Item[]> {
+export async function searchItems(query: string, limit = 60, signal?: AbortSignal): Promise<Item[]> {
   const p = new URLSearchParams({ q: query, limit: String(limit) });
-  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`);
+  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`, { signal });
   return res.results ?? [];
 }
 

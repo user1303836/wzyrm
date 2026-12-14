@@ -166,3 +166,60 @@ func TestS3StoreRoundTripAndReadThroughCache(t *testing.T) {
 		t.Fatalf("read-through mismatch: got %q", string(got))
 	}
 }
+
+func TestLocalStatsInvalidation(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewLocalStore(filepath.Join(root, "blobs"), filepath.Join(root, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(refresh bool, n, size int64) {
+		t.Helper()
+		count, total, err := store.CachedStats(refresh)
+		if err != nil || count != n || total != size {
+			t.Fatalf("got %d blobs, %d bytes, %v, want %d blobs, %d bytes", count, total, err, n, size)
+		}
+	}
+	check(false, 0, 0)
+	ctx := context.Background()
+	hash, _, err := store.Put(ctx, bytes.NewBufferString("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(false, 1, 3)
+	if _, _, err := store.Put(ctx, bytes.NewBufferString("one")); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 1, 3)
+	src := filepath.Join(root, "source")
+	if err := os.WriteFile(src, []byte("two"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := store.PutFromFile(ctx, src, true); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 2, 6)
+	if err := os.WriteFile(src, []byte("three"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CommitTempFile(src); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 3, 11)
+	if err := store.Delete(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 2, 8)
+
+	external, _ := store.BlobPath(hash)
+	if err := os.WriteFile(external, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 2, 8)
+	check(true, 3, 11)
+	if err := os.Remove(external); err != nil {
+		t.Fatal(err)
+	}
+	store.statsAt = time.Now().Add(-time.Minute)
+	check(false, 2, 8)
+}

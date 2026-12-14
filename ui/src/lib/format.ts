@@ -44,9 +44,26 @@ export function formatAudioChannels(ch?: number): string {
   return `${ch}ch`;
 }
 
+function dateFormatter(options: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat | undefined;
+  return (date: Date) => {
+    if (Number.isNaN(date.getTime())) return date.toString();
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat([], options);
+      // Share a formatter within a render without pinning the OS time zone for the whole session.
+      queueMicrotask(() => { formatter = undefined; });
+    }
+    return formatter.format(date);
+  };
+}
+
+const shortTime = dateFormatter({ hour: '2-digit', minute: '2-digit' });
+const shortDate = dateFormatter({ month: 'short', day: 'numeric' });
+const weekdayDate = dateFormatter({ weekday: 'short', month: 'short', day: 'numeric' });
+const weekdayYearDate = dateFormatter({ weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+
 export function formatTimeShort(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return shortTime(new Date(iso));
 }
 
 export function formatRelativeDate(iso?: string | null): string {
@@ -57,7 +74,7 @@ export function formatRelativeDate(iso?: string | null): string {
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}d ago`;
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return shortDate(d);
 }
 
 export function fileExtension(filename: string): string {
@@ -69,17 +86,12 @@ export function fileExtension(filename: string): string {
 export function formatDateDivider(iso: string): string {
   const d = new Date(iso);
   const today = new Date();
-  const yest = new Date();
-  yest.setDate(today.getDate() - 1);
-
-  if (d.toDateString() === today.toDateString()) return 'Today';
-  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString([], {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric'
-  });
+  const day = d.toDateString();
+  if (day === today.toDateString()) return 'Today';
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (day === yesterday.toDateString()) return 'Yesterday';
+  return d.getFullYear() === today.getFullYear() ? weekdayDate(d) : weekdayYearDate(d);
 }
 
 export function formatTTL(seconds?: number | null): string {

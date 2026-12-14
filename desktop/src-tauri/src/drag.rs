@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tokio::sync::oneshot;
 use tokio::sync::Semaphore;
@@ -433,9 +433,11 @@ async fn download_to_path(
     let part_path = dest.with_file_name(part_name);
 
     let write_res: Result<(), String> = async {
-        let mut file = tokio::fs::File::create(&part_path)
+        let file = tokio::fs::File::create(&part_path)
             .await
             .map_err(|e| format!("failed to create temp file: {e}"))?;
+        let capacity = resp.content_length().unwrap_or(u64::MAX).min(128 * 1024) as usize;
+        let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| format!("stream error downloading '{url}': {e}"))?;
@@ -446,7 +448,8 @@ async fn download_to_path(
         file.flush()
             .await
             .map_err(|e| format!("failed to flush temp file: {e}"))?;
-        file.sync_data()
+        file.get_ref()
+            .sync_data()
             .await
             .map_err(|e| format!("failed to sync temp file: {e}"))?;
         Ok(())
@@ -1118,6 +1121,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
+        let body = b"RIFF_FAKE_WAV_DATA_128BPM".repeat(6000);
+        let expected = body.clone();
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut req_buf = [0u8; 2048];
@@ -1128,13 +1133,14 @@ mod tests {
                     || req_text.contains("Authorization: Bearer secret-tok"),
                 "expected Bearer header, got:\n{req_text}"
             );
-            let body = b"RIFF_FAKE_WAV_DATA_128BPM";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             sock.write_all(resp.as_bytes()).await.unwrap();
-            sock.write_all(body).await.unwrap();
+            for chunk in body.chunks(8192) {
+                sock.write_all(chunk).await.unwrap();
+            }
         });
 
         let dir = std::env::temp_dir().join(format!(
@@ -1165,7 +1171,7 @@ mod tests {
         server.await.unwrap();
 
         assert_eq!(dest.file_name().unwrap(), "acid_loop_128bpm.wav");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"RIFF_FAKE_WAV_DATA_128BPM");
+        assert!(std::fs::read(&dest).unwrap() == expected);
 
         // Ensure no leftover .part files exist in the attachment cache directory.
         let entries: Vec<_> = std::fs::read_dir(dest.parent().unwrap())

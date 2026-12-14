@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,7 +30,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.SystemStatus {
 	ts := s.probeTailscale(ctx, refresh)
 
-	totalBlobs, totalBytes, _ := s.store.Local.Stats()
+	totalBlobs, totalBytes, _ := s.store.Local.CachedStats(refresh)
 	backend := s.store.Store.BackendName()
 	if backend == "s3" {
 		if dbBlobs, dbBytes, err := s.db.BlobCountsFromDB(ctx); err == nil {
@@ -403,13 +404,13 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
 	}
-	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	channelID, _, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
 	includeArchived := r.URL.Query().Get("archived") == "true"
-	threads, err := s.db.ListThreads(r.Context(), ch.ID, includeArchived)
+	threads, err := s.db.ListThreads(r.Context(), channelID, includeArchived)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -418,12 +419,12 @@ func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
-	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	channelID, slug, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	auth, ok := requireScope(w, r, "items:write:"+slug)
 	if !ok {
 		return
 	}
@@ -436,7 +437,7 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	th, ev, err := s.db.CreateThread(r.Context(), ch.ID, body.ParentItemID, body.Title, body.Icon, auth.ActorID)
+	th, ev, err := s.db.CreateThread(r.Context(), channelID, body.ParentItemID, body.Title, body.Icon, auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -461,8 +462,7 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 
 // --- Items ---
 
-func applyListItemQueryParams(r *http.Request, f *db.ListItemsFilter) {
-	q := r.URL.Query()
+func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 	f.Ext = strings.TrimSpace(q.Get("ext"))
 	f.BeforeID = strings.TrimSpace(q.Get("before_id"))
 
@@ -490,13 +490,14 @@ func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
 	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
 	filter := db.ListItemsFilter{
-		Lens:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens"))),
-		Type:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type"))),
+		Lens:  strings.ToLower(strings.TrimSpace(q.Get("lens"))),
+		Type:  strings.ToLower(strings.TrimSpace(q.Get("type"))),
 		Limit: limit,
 	}
-	applyListItemQueryParams(r, &filter)
+	applyListItemQueryParams(q, &filter)
 	items, err := s.db.ListItems(r.Context(), filter)
 	if err != nil {
 		mapDBError(w, err)
@@ -510,31 +511,32 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
 	}
-	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	channelID, _, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
 	var threadID *string
-	if tid := r.URL.Query().Get("thread_id"); tid != "" {
+	if tid := q.Get("thread_id"); tid != "" {
 		threadID = &tid
 	}
-	lens := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens")))
-	typeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
-	topLevel := threadID == nil && r.URL.Query().Get("include_threads") != "true"
-	if lens == "pinned" && threadID == nil && r.URL.Query().Get("include_threads") != "false" {
+	lens := strings.ToLower(strings.TrimSpace(q.Get("lens")))
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	topLevel := threadID == nil && q.Get("include_threads") != "true"
+	if lens == "pinned" && threadID == nil && q.Get("include_threads") != "false" {
 		topLevel = false
 	}
 	filter := db.ListItemsFilter{
-		ChannelID: ch.ID,
+		ChannelID: channelID,
 		ThreadID:  threadID,
 		TopLevel:  topLevel,
 		Lens:      lens,
 		Type:      typeFilter,
 		Limit:     limit,
 	}
-	applyListItemQueryParams(r, &filter)
+	applyListItemQueryParams(q, &filter)
 	items, err := s.db.ListItems(r.Context(), filter)
 	if err != nil {
 		mapDBError(w, err)
@@ -558,18 +560,18 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
-	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	channelID, slug, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	auth, ok := requireScope(w, r, "items:write:"+slug)
 	if !ok {
 		return
 	}
 
 	var in db.CreateItemInput
-	in.ChannelID = ch.ID
+	in.ChannelID = channelID
 	in.ActorID = auth.ActorID
 	in.SourceDevice = r.Header.Get("X-Device-Name")
 
@@ -967,12 +969,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "search:read"); !ok {
 		return
 	}
-	raw := r.URL.Query().Get("q")
+	q := r.URL.Query()
+	raw := q.Get("q")
 	sq := db.ParseSearchQuery(raw)
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
+	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
 		sq.Limit = l
 	}
-	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
+	if o, err := strconv.Atoi(q.Get("offset")); err == nil && o >= 0 {
 		sq.Offset = o
 	}
 	items, err := s.db.Search(r.Context(), sq)

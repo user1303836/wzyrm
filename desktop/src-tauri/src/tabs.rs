@@ -464,42 +464,55 @@ pub async fn detect_browser_tabs(app: AppHandle) -> Result<Vec<BrowserWindowTabs
     #[cfg(target_os = "macos")]
     {
         let hub_url = load_hub_config(&app).url;
-        tokio::task::spawn_blocking(move || {
-            let browsers = running_browsers_macos();
-            let mut results = Vec::new();
-            let mut permission_err: Option<String> = None;
-
-            for browser in browsers {
-                match run_jxa(JXA_DETECT_TABS, &[browser]) {
-                    Ok(stdout) => {
-                        if let Ok(win_tabs_list) =
-                            parse_jxa_windows_json(&stdout, browser, &hub_url)
-                        {
-                            results.extend(win_tabs_list);
-                        }
-                    }
-                    Err(stderr) => {
-                        let friendly = format_automation_error(browser, &stderr);
-                        if stderr.contains("-1743")
-                            || stderr.to_ascii_lowercase().contains("not authorized")
-                        {
-                            permission_err.get_or_insert(friendly);
-                        }
-                    }
-                }
-            }
-
-            if results.is_empty() {
-                if let Some(err) = permission_err {
-                    return Err(err);
-                }
-            }
-
-            Ok(results)
+        let browsers = tokio::task::spawn_blocking(running_browsers_macos)
+            .await
+            .map_err(|e| format!("browser tab detection failed: {e}"))?;
+        detect_tabs_for_browsers(browsers, &hub_url, |browser| {
+            run_jxa(JXA_DETECT_TABS, &[browser])
         })
         .await
-        .map_err(|e| format!("browser tab detection failed: {e}"))?
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn detect_tabs_for_browsers(
+    browsers: Vec<&'static str>,
+    hub_url: &str,
+    query: fn(&str) -> Result<String, String>,
+) -> Result<Vec<BrowserWindowTabs>, String> {
+    let tasks = browsers.into_iter().map(|browser| {
+        let hub_url = hub_url.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let windows = query(browser).map(|stdout| {
+                parse_jxa_windows_json(&stdout, browser, &hub_url).unwrap_or_default()
+            });
+            (browser, windows)
+        })
+    });
+
+    let mut results = Vec::new();
+    let mut permission_err = None;
+    // Preserve browser order and the first permission error even if later queries finish first.
+    for task in futures_util::future::join_all(tasks).await {
+        let (browser, windows) = task.map_err(|e| format!("browser tab detection failed: {e}"))?;
+        match windows {
+            Ok(windows) => results.extend(windows),
+            Err(stderr) => {
+                if stderr.contains("-1743")
+                    || stderr.to_ascii_lowercase().contains("not authorized")
+                {
+                    permission_err.get_or_insert_with(|| format_automation_error(browser, &stderr));
+                }
+            }
+        }
+    }
+
+    if results.is_empty() {
+        if let Some(err) = permission_err {
+            return Err(err);
+        }
+    }
+    Ok(results)
 }
 
 pub fn expand_close_target_urls(urls: Vec<String>) -> Vec<String> {
@@ -600,6 +613,34 @@ mod tests {
         let ok = validate_open_urls(many).unwrap();
         assert_eq!(ok.len(), MAX_OPEN_URLS);
         assert_eq!(ok[0], "https://example.com/0");
+    }
+
+    #[tokio::test]
+    async fn detection_preserves_order_and_returns_partial_successes() {
+        let windows = detect_tabs_for_browsers(
+            vec!["Brave Browser", "Google Chrome", "Arc", "Safari"],
+            "https://hub.test",
+            |browser| match browser {
+                "Google Chrome" => Err("Not authorized".into()),
+                "Arc" => Ok("invalid".into()),
+                _ => Ok(r#"[{"tabs":[{"url":"https://example.test/"}]}]"#.into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].browser, "Brave Browser");
+        assert_eq!(windows[1].browser, "Safari");
+    }
+
+    #[tokio::test]
+    async fn detection_reports_first_denial_only_when_no_windows_match() {
+        let err = detect_tabs_for_browsers(vec!["Arc", "Safari"], "https://hub.test", |_| {
+            Err("Automation denied (-1743)".into())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, format_automation_error("Arc", "-1743"));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,12 +31,10 @@ impl ClipboardPayload {
             Self::Text(s) => (1, s.as_bytes()),
             Self::ImagePng(b) => (2, b.as_slice()),
         };
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (tag as u64);
-        for &b in bytes {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        (h, bytes.len())
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u8(tag);
+        hasher.write(bytes);
+        (hasher.finish(), bytes.len())
     }
 }
 
@@ -353,9 +352,8 @@ fn read_clipboard_payload() -> Option<ClipboardPayload> {
         }
 
         if let Some(png_data) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
-            let bytes = png_data.to_vec();
-            if !bytes.is_empty() && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
-                return Some(ClipboardPayload::ImagePng(bytes));
+            if !png_data.is_empty() && png_data.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
+                return Some(ClipboardPayload::ImagePng(png_data.to_vec()));
             }
         }
 
@@ -365,9 +363,8 @@ fn read_clipboard_payload() -> Option<ClipboardPayload> {
                 if let Some(png_data) = unsafe {
                     rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
                 } {
-                    let bytes = png_data.to_vec();
-                    if !bytes.is_empty() && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
-                        return Some(ClipboardPayload::ImagePng(bytes));
+                    if !png_data.is_empty() && png_data.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
+                        return Some(ClipboardPayload::ImagePng(png_data.to_vec()));
                     }
                 }
             }
@@ -475,6 +472,20 @@ pub fn set_double_copy_enabled(app: AppHandle, enabled: bool) -> Result<bool, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprint_distinguishes_payload_type_and_content() {
+        let a = ClipboardPayload::Text("ABC".into());
+        assert_eq!(a.fingerprint(), a.clone().fingerprint());
+        assert_ne!(
+            a.fingerprint(),
+            ClipboardPayload::Text("ABD".into()).fingerprint()
+        );
+        assert_ne!(
+            a.fingerprint(),
+            ClipboardPayload::ImagePng(b"ABC".to_vec()).fingerprint()
+        );
+    }
 
     #[test]
     fn detector_triggers_only_on_rapid_identical_double_copy_with_cooldown() {

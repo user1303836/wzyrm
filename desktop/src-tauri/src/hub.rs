@@ -586,6 +586,7 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
 
     // Poll /api/v1/health up to ~6 seconds until wzyrmd is ready.
     let deadline = Instant::now() + Duration::from_secs(6);
+    let mut delay = Duration::from_millis(10);
     let mut last_err = None;
     while Instant::now() < deadline {
         if !state.hub.is_running_managed() {
@@ -611,7 +612,8 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
             });
         }
         last_err = err;
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(delay).await;
+        delay = (delay + delay / 2).min(Duration::from_millis(150));
     }
 
     Ok(LocalHubStatus {

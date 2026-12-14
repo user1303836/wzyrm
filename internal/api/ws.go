@@ -22,8 +22,8 @@ func (s *Server) handleEventsLog(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	channelID := r.URL.Query().Get("channel_id")
 	if channelID != "" {
-		if ch, err := s.db.GetChannel(r.Context(), channelID); err == nil {
-			channelID = ch.ID
+		if id, _, err := s.db.ResolveChannel(r.Context(), channelID); err == nil {
+			channelID = id
 		}
 	}
 	evs, err := s.db.ListEventsSince(r.Context(), sinceSeq, channelID, limit)
@@ -64,8 +64,8 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if tok == "" {
 				continue
 			}
-			if ch, err := s.db.GetChannel(ctx, tok); err == nil {
-				filterIDs = append(filterIDs, ch.ID)
+			if id, _, err := s.db.ResolveChannel(ctx, tok); err == nil {
+				filterIDs = append(filterIDs, id)
 			} else {
 				filterIDs = append(filterIDs, tok)
 			}
