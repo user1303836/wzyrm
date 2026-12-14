@@ -927,6 +927,68 @@ pub async fn prepare_drag_files(
     .await
 }
 
+pub(crate) fn png_bytes<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<&'a [u8], String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes)
+            if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                && bytes.len() as u64 <= DRAG_CACHE_MAX_BYTES =>
+        {
+            Ok(bytes)
+        }
+        _ => Err("Expected a PNG image up to 512 MiB".into()),
+    }
+}
+
+fn generated_png_path(root: &Path, encoded: &str) -> Result<PathBuf, String> {
+    let (_, name) = url::form_urlencoded::parse(encoded.as_bytes())
+        .next()
+        .ok_or("Missing PNG filename")?;
+    let safe = sanitize_filename(&name);
+    if !safe.ends_with(".png") {
+        return Err("Expected a .png filename".into());
+    }
+    let time = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let id = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
+    Ok(root.join(format!("png-{time}-{id}")).join(safe))
+}
+
+#[tauri::command]
+pub async fn prepare_png_drag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let png = png_bytes(&request)?;
+    let encoded = request
+        .headers()
+        .get("x-wzyrm-filename")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("Missing PNG filename")?;
+    let root = drag_cache_root(&app)?;
+    let path = generated_png_path(&root, encoded)?;
+    tokio::fs::create_dir_all(path.parent().ok_or("Missing drag cache")?)
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::fs::write(&path, png)
+        .await
+        .map_err(|e| e.to_string())?;
+    let path = normalize_os_path(path);
+    if let Some(dest) = single_preview_path_for(&path) {
+        let input = build_preview_input_from_staged(&path, Some("image"), None);
+        let _ = ensure_cached_preview_png(dest, vec![input]).await;
+    }
+    let mut protected = state.outbound_drag.protected_paths();
+    protected.push(path.clone());
+    let _ = tokio::task::spawn_blocking(move || {
+        evict_drag_cache_lru(&root, DRAG_CACHE_MAX_BYTES, &protected)
+    })
+    .await;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn start_native_drag(
     app: AppHandle,
@@ -1288,6 +1350,18 @@ pub async fn save_attachment_to_downloads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_crops_use_distinct_safe_cache_paths() {
+        let root = Path::new("cache");
+        let name = "filename=..%2F%C3%A9tude%20_crop.png";
+        let a = generated_png_path(root, name).unwrap();
+        let b = generated_png_path(root, name).unwrap();
+        assert_ne!(a, b);
+        assert!(a.ends_with("étude _crop.png"));
+        assert_eq!(a.parent().unwrap().parent(), Some(root));
+        assert!(generated_png_path(root, "filename=oops.png.exe").is_err());
+    }
 
     #[test]
     fn sanitize_filename_preserves_original_media_names() {

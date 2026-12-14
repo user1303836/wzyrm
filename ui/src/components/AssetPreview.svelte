@@ -43,7 +43,7 @@
         </div>
       {:else if attachment.kind === 'audio'}
         <div class="stage">
-          <AudioPlayer compact {attachment} onDragError={onError} {onDownload} />
+          <AudioPlayer compact {attachment} channel={item.channel_slug} onDragError={onError} {onDownload} />
         </div>
       {:else if attachment.kind === 'video'}
         <div class="stage">

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
-  import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, updateItem } from '../lib/api';
+  import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import { openUrlsInNewBrowserWindow } from '../lib/native';
@@ -32,6 +32,7 @@
 
   let {
     itemId,
+    initialSelection = [],
     channels,
     sidebarCollapsed = false,
     tauriMac = false,
@@ -48,6 +49,7 @@
     onToast
   }: {
     itemId: string;
+    initialSelection?: string[];
     channels: Channel[];
     sidebarCollapsed?: boolean;
     tauriMac?: boolean;
@@ -306,7 +308,7 @@
       detail = null;
       loading = true;
       loadError = null;
-      selectedIds = new Set();
+      selectedIds = new Set(initialSelection);
       lastCheckedId = null;
       filterText = '';
       loadDump(false);
@@ -352,7 +354,7 @@
 
   function toggleAllFiltered() {
     if (allFilteredSelected) {
-      selectedIds = new Set();
+      selectedIds = new Set(initialSelection);
       lastCheckedId = null;
     } else {
       selectedIds = new Set(filteredTabs.map((t) => t.id));
@@ -477,6 +479,22 @@
       onToast(`Extracted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'} to #${targetSlug}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Extract failed');
+    } finally {
+      busyBatch = false;
+    }
+  }
+
+  async function saveCollection() {
+    if (!selectedCount || busyBatch || !bulkMoveSlug) return;
+    const tab_ids = tabs.filter((tab) => selectedIds.has(tab.id)).map((tab) => tab.id);
+    busyBatch = true;
+    try {
+      const post = await savePiece(bulkMoveSlug, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
+      clearSelection();
+      onToast(`Reference collection saved in #${post.channel_slug}`);
+      onMutated();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not save collection.');
     } finally {
       busyBatch = false;
     }
@@ -1371,7 +1389,7 @@
   <!-- Floating Bottom-Center Bulk Toolbar when >= 1 tab selected -->
   {#if selectedCount > 0}
     <div
-      class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1.5 text-xs select-none animate-item-in flex-wrap"
+      class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1.5 text-xs select-none animate-item-in flex-wrap"
       style="box-shadow: var(--shadow-popover);"
       role="region"
       aria-label="Bulk tab actions"
@@ -1385,7 +1403,7 @@
       <div class="inline-flex items-center gap-1">
         <select
           bind:value={bulkMoveSlug}
-          aria-label="Extract target channel"
+          aria-label="Destination channel"
           class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
         >
           {#each channels as ch (ch.id)}
@@ -1401,6 +1419,13 @@
           Extract
         </button>
       </div>
+
+      <button type="button" disabled={busyBatch || !bulkMoveSlug} onclick={saveCollection}
+        title={`Save as Reference Collection in #${bulkMoveSlug}`} aria-label="Save as Reference Collection"
+        class="h-6 px-2 rounded-md hover:bg-current/10 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+        <Icon name="layers" size={13} />
+        <span>Save as Reference Collection</span>
+      </button>
 
       {#if bulkTagOpen}
         <form onsubmit={handleBulkTagSubmit} class="inline-flex items-center gap-1">

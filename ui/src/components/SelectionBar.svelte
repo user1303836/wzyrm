@@ -11,6 +11,7 @@
   let {
     selected,
     onDownloadAll,
+    onCopySelected,
     onKeepOnShelf,
     onFloatImages,
     onShareSelected,
@@ -19,6 +20,7 @@
   }: {
     selected: Attachment[];
     onDownloadAll: () => void;
+    onCopySelected: () => void;
     onKeepOnShelf: () => void;
     onFloatImages?: (images: Attachment[]) => void;
     onShareSelected?: () => void;
@@ -46,7 +48,7 @@
 
   function handleBrowserDragStart(e: DragEvent) {
     if (inTauri || selected.length === 0) return;
-    setBrowserAttachmentDragData(e, selected[0]);
+    setBrowserAttachmentDragData(e, selected);
   }
 </script>
 
@@ -113,12 +115,16 @@
       </button>
     {/if}
 
+    <button type="button" onclick={onCopySelected} aria-label="Copy selected files" title="Copy selected files"
+      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
+      <Icon name="copy" size={14} /><span class="hidden sm:inline">Copy</span>
+    </button>
     {#if onShareSelected}
       <button
         type="button"
         onclick={onShareSelected}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-        title="Create 24h read-only share link for selected items"
+        title="Create 24h read-only share link for selected files" aria-label="Share selected files"
       >
         <Icon name="share" size={13} />
         <span class="hidden sm:inline">Share</span>

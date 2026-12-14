@@ -119,13 +119,20 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 * **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `status`
 * **`tags` + `item_tags`**: `(item_id, tag_id, source ['manual' | 'auto' | 'plugin'])`
 * **`item_refs`**: `(source_item_id, target_item_id, relation ['embed' | 'reply' | 'derived'], position)` — live cross-channel reference/collection cards with zero duplication
+  * Derived posts use `ref_relation: "derived"` and `metadata.derived_kind`. Media saves record `source_item_id`, `source_attachment_id` and `source_filename`. A PNG carries `image_crop` with natural-pixel `crop` coordinates or `video_frame` with `timestamp_ms`. An `audio_loop` or `video_clip` stores only `start_ms` and `end_ms`. A saved `article_quote` records the URL, title, text and offset. A `tab_collection` references the selected `tab_ids` and records the dump ID as its source.
   * Shelf posts use `POST /api/v1/items` with `channel_slug`, optional `body`, and unique `ref_item_ids`. This JSON route uses the same destination write scope and creation logic as the channel route. The ordered `metadata.shelf_entries` array pairs `item_id` with an optional `attachment_id` for `kind: "shelf_collection"`. It can select several files from one reference. `GET /api/v1/items/{id}/text` exports notes as plain text with `channels:read` for native mixed-file drags.
   * The temporary shelf, last cleared contents, and current drop destination live in a per-library local storage record. Storage events and `wzyrm://shelf-changed` notify sibling windows. The desktop commands `open_shelf_window` and `close_shelf_window` control the single floating window independently of its contents.
 * **`api_tokens`**: `id`, `name`, `token_hash`, `scopes_json`, `actor_id`, `created_at`, `last_used_at`, `revoked_at`
-* **`upload_sessions`**: `id`, `filename`, `mime_type`, `total_size`, `received_bytes`, `temp_path`, `sha256`, `status`, `created_at`
+* **`upload_sessions`**: `id`, `filename`, `mime_type`, `total_size`, `received_bytes`, `temp_path`, `sha256`, `status`, `attached`, `created_at`
 * **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
 
 ---
+
+### Attachment actions
+
+* `DELETE /api/v1/attachments/{id}` requires write access to the source channel. It updates search and offline pins, removes the mirror entry and reclaims unreferenced managed bytes. Linked originals stay on disk. The response sets `item_deleted` when the last attachment leaves a post without text or references and the hub soft-deletes it. `cleanup_pending` indicates an incomplete storage cleanup.
+* `POST /api/v1/shares` takes `item_ids` for whole posts and `attachment_ids` for exact files. Explicit files take precedence over their parent unless `include_post` is true. The public page and byte route check the same grants. Existing whole-post links retain their scope.
+* `GET /api/v1/attachments/{id}/video-slice?start_ms=…&end_ms=…` returns an MP4. The audio route remains `/slice`. Both require ffmpeg and ffprobe. Desktop commands `copy_png_bytes_to_clipboard` and `prepare_png_drag` take raw PNG bytes. Drag preparation accepts a URL-encoded filename in `X-Wzyrm-Filename` and returns a staged path for `start_native_drag`.
 
 ## 5. UI/UX Design ("Zero-Guilt Capture, Instant Discovery")
 

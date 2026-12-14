@@ -37,6 +37,12 @@
     return out;
   }
 
+  $effect(() => {
+    if (menu.open && activeIdx >= 0) {
+      menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+  });
+
   async function clampMainPosition(rawX: number, rawY: number) {
     posX = rawX;
     posY = rawY;
@@ -221,7 +227,7 @@
     role="menu"
     aria-label="Context actions"
     style={`left: ${posX}px; top: ${posY}px; box-shadow: var(--shadow-popover);`}
-    class="fixed z-[950] min-w-[212px] max-w-[264px] py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
+    class="fixed z-[950] min-w-[212px] max-w-[min(300px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
   >
     {#each menu.entries as entry, idx (entry.kind === 'divider' ? `div-${idx}` : entry.id)}
       {#if entry.kind === 'divider'}

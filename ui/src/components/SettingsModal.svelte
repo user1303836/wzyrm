@@ -1821,7 +1821,7 @@
                   <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
                     <div class="min-w-0">
                       <div class="font-medium text-[var(--ink-primary)] truncate">
-                        {s.title || `${s.item_ids.length} shared ${s.item_ids.length === 1 ? 'item' : 'items'}`}
+                        {s.title || (s.attachment_ids?.length && !s.include_post ? `${s.attachment_ids.length} shared ${s.attachment_ids.length === 1 ? 'file' : 'files'}${s.item_ids.length ? ' and posts' : ''}` : `${s.item_ids.length} shared ${s.item_ids.length === 1 ? 'item' : 'items'}`)}
                       </div>
                       <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
                         /s/{s.token.slice(0, 10)}… · created {formatRelativeDate(s.created_at)}

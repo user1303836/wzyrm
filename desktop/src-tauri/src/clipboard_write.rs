@@ -53,6 +53,40 @@ pub async fn copy_attachment_to_clipboard(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn copy_png_bytes_to_clipboard(
+    _window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let png = crate::drag::png_bytes(&request)?;
+    #[cfg(target_os = "macos")]
+    {
+        objc2::rc::autoreleasepool(|_| {
+            write_png(&objc2_app_kit::NSPasteboard::generalPasteboard(), png)
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let owner = _window.hwnd().map_err(|e| e.to_string())?;
+        write_windows_clipboard(owner.0, 17, &dib_v5(image.into_rgba8()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        write_desktop_bytes("image/png", png)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_png(board: &objc2_app_kit::NSPasteboard, png: &[u8]) -> Result<(), String> {
+    let data = objc2_foundation::NSData::with_bytes(png);
+    board.clearContents();
+    board.setData_forType(Some(&data), unsafe { objc2_app_kit::NSPasteboardTypePNG })
+        .then_some(())
+        .ok_or_else(|| "Could not copy PNG".into())
+}
+
 #[cfg(target_os = "macos")]
 fn write_pasteboard(
     board: &objc2_app_kit::NSPasteboard,
@@ -185,8 +219,7 @@ fn uri_list(paths: &[String]) -> Result<Vec<u8>, String> {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn write_desktop_clipboard(paths: &[String], bitmap: bool) -> Result<(), String> {
-    use std::io::{Cursor, Write};
-    use std::process::{Command, Stdio};
+    use std::io::Cursor;
 
     let (mime, data) = if bitmap {
         let image = image::ImageReader::open(&paths[0])
@@ -202,6 +235,13 @@ fn write_desktop_clipboard(paths: &[String], bitmap: bool) -> Result<(), String>
     } else {
         ("text/uri-list", uri_list(paths)?)
     };
+    write_desktop_bytes(mime, &data)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn write_desktop_bytes(mime: &str, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
     for (cmd, arguments) in [
         ("wl-copy", &["--type", mime][..]),
         ("xclip", &["-selection", "clipboard", "-t", mime, "-i"][..]),
@@ -219,7 +259,7 @@ fn write_desktop_clipboard(paths: &[String], bitmap: bool) -> Result<(), String>
         let sent = child
             .stdin
             .take()
-            .is_some_and(|mut input| input.write_all(&data).is_ok());
+            .is_some_and(|mut input| input.write_all(data).is_ok());
         if child.wait().is_ok_and(|status| status.success()) && sent {
             return Ok(());
         }
@@ -266,6 +306,10 @@ mod tests {
             NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
         };
         let board = NSPasteboard::pasteboardWithUniqueName();
+        let bytes = include_bytes!("../icons/32x32.png");
+        write_png(&board, bytes).unwrap();
+        let png = board.dataForType(unsafe { NSPasteboardTypePNG }).unwrap();
+        assert_eq!(png.to_vec(), bytes);
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/icons/32x32.png").to_string();
         write_pasteboard(&board, std::slice::from_ref(&path), true).unwrap();
         assert!(board.dataForType(unsafe { NSPasteboardTypePNG }).is_some());

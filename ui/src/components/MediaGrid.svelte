@@ -382,7 +382,7 @@
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(tile.att))}
           oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
           class={`group relative aspect-square rounded-lg overflow-hidden border bg-[var(--bg-subtle)] select-none transition ${
             isSel
@@ -559,7 +559,7 @@
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(tile.att))}
           oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
           onclick={(e) => {
             if (suppressClickAfterDrag) {

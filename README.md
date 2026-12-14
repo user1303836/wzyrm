@@ -129,9 +129,11 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ### Creative Drag-Out & Sharing
 - **Direct OS multi-file drag-out (Desktop):** Select one or multiple images, `.wav`/`.flac` loops, videos, or project files (hover checkboxes, `Cmd/Ctrl+Click`, or `Shift+Click`) and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames.
+- **Save a piece.** In an image preview, draw a crop to copy, drag or save a full-resolution PNG. Use **Text** for available OCR. In a video preview, copy or save a frame, or press `I` and `O` to mark a clip. **Save Clip** and **Save Loop** keep the range without duplicating the source. Dragging a range needs ffmpeg and ffprobe on the hub.
+- **Return to the source.** Select text in Reader to save an attributed highlight, or select tabs in a Tab Dump to save a reference collection. Use the **From** link on a saved piece to reopen the selection.
 - **Audio waveform slice drag-out:** `Shift+drag` (or toggle Trim) on any waveform to loop-preview a region and drag just that trimmed slice straight into your DAW, with `kHz · bit-depth · channels` metadata badges.
 - **Always-on-top Float window & video hover-scrub:** Float 1–8 selected reference images above Figma, Blender, or your IDE with adjustable opacity, and scrub video contact-sheet sprites on hover in the Media Grid.
-- **Expiring 24h read-only share links:** Generate a clean `/s/<token>` web page for one or multiple selected items (revokable anytime in **Settings -> Tokens & Shares**) without exposing the rest of your hub.
+- **Share the selection.** Preview a 24-hour link before copying it. Selecting files in a post or on the Shelf keeps the post note and other files private unless you explicitly include them. Revoke links in **Settings → Tokens & Shares**. In a file’s menu, **Remove image** or **Remove file** leaves the rest of the post in place.
 
 ### Themes & Ricing
 - **5 built-in WCAG-AA themes:** `Light` (default), `Paper`, `Mono`, `Dark`, and `Charcoal`, plus OS `System` follow.

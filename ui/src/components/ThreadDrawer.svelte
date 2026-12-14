@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
+  import type { Piece } from '../lib/pieces';
   import ItemCard from './ItemCard.svelte';
   import Composer from './Composer.svelte';
   import Icon from './Icon.svelte';
@@ -25,6 +26,7 @@
     onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
+    onProvenance,
     onJumpChannel,
     onClickTag,
     onTogglePin,
@@ -59,6 +61,7 @@
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
+    onProvenance: (piece: Piece) => void;
     onOpenReader?: (link: LinkEmbed) => void;
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
@@ -127,6 +130,7 @@
           {onInspectAttachment}
           {onOpenLightbox}
           {onOpenReader}
+          {onProvenance}
           onOpenThread={() => {}}
           {onJumpChannel}
           {onClickTag}
@@ -186,6 +190,7 @@
             {onInspectAttachment}
             {onOpenLightbox}
             {onOpenReader}
+          {onProvenance}
             onOpenThread={() => {}}
             {onJumpChannel}
             {onClickTag}

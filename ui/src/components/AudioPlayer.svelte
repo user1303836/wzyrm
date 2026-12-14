@@ -5,10 +5,10 @@
     formatAudioChannels,
     formatBytes,
     formatDuration,
-    formatDurationPrecise,
-    makeSliceFilename
+    formatDurationPrecise
   } from '../lib/format';
-  import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import { mediaSource, regionAttachment, type Region } from '../lib/pieces';
+  import { getDownloadUrl, resolveAssetUrl, savePiece } from '../lib/api';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -19,6 +19,8 @@
 
   let {
     attachment,
+    channel = 'general',
+    restoreLoop,
     compact = false,
     selected = false,
     selectionMode = false,
@@ -32,6 +34,8 @@
     onDragError
   }: {
     attachment: Attachment;
+    channel?: string;
+    restoreLoop?: Region | null;
     compact?: boolean;
     selected?: boolean;
     selectionMode?: boolean;
@@ -58,7 +62,37 @@
   let sliceStart = $state<number | null>(null);
   let sliceEnd = $state<number | null>(null);
   let loopSlice = $state(true);
-  let draggingRegion = false;
+  let draggingRegion = $state(false);
+  let savingLoop = $state(false);
+  let savedLoop = $state('');
+  let restored: Region | null = null;
+
+  $effect(() => {
+    if (!restoreLoop || !audioEl || !duration || !loadedDuration || restored === restoreLoop) return;
+    restored = restoreLoop;
+    audioEl.pause();
+    sliceStart = Math.min(1, restoreLoop.start_ms / (duration * 1000));
+    sliceEnd = Math.min(1, restoreLoop.end_ms / (duration * 1000));
+    currentTime = restoreLoop.start_ms / 1000;
+    audioEl.currentTime = currentTime;
+    trimMode = true;
+    loopSlice = true;
+  });
+
+  async function saveLoop() {
+    if (!sliceRangeMs || savingLoop) return;
+    const { startMs, endMs } = sliceRangeMs;
+    savingLoop = true;
+    try {
+      await savePiece(channel, { ...mediaSource(attachment), derived_kind: 'audio_loop', start_ms: startMs, end_ms: endMs });
+      savedLoop = `${startMs}-${endMs}`;
+    } catch (err) {
+      onDragError?.(err instanceof Error ? err.message : 'Could not save loop.');
+    } finally {
+      savingLoop = false;
+    }
+  }
+
   let regionAnchor = 0;
 
   let lastAuditionNonce = 0;
@@ -90,14 +124,9 @@
     return { lo, hi, startMs, endMs };
   });
 
-  const sliceAttachment = $derived.by((): Attachment | null => {
-    if (!sliceRangeMs) return null;
-    return {
-      ...attachment,
-      filename: makeSliceFilename(attachment.filename),
-      content_url: `/api/v1/attachments/${encodeURIComponent(attachment.id)}/slice?start_ms=${sliceRangeMs.startMs}&end_ms=${sliceRangeMs.endMs}`
-    };
-  });
+  const sliceAttachment = $derived(sliceRangeMs && regionAttachment(attachment, {
+    start_ms: sliceRangeMs.startMs, end_ms: sliceRangeMs.endMs
+  }));
 
   const channelLabel = $derived(formatAudioChannels(attachment.audio_channels));
 
@@ -143,7 +172,7 @@
   });
 
   $effect(() => {
-    if (inTauri && sliceAttachment) {
+    if (inTauri && !draggingRegion && sliceAttachment) {
       prewarmDragAttachments([sliceAttachment]);
     }
   });
@@ -250,6 +279,7 @@
     const ratio = ratioFromPointer(e);
 
     if (e.shiftKey || trimMode) {
+      savedLoop = '';
       draggingRegion = true;
       regionAnchor = ratio;
       sliceStart = ratio;
@@ -345,6 +375,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
+  data-audio-id={attachment.id}
   onclick={handleCardClick}
   onpointerenter={() => inTauri && prewarmDragAttachments([attachment], { eager: true })}
   class={`group/aud relative rounded-lg border p-2.5 flex flex-col gap-1.5 max-w-[540px] transition ${
@@ -383,8 +414,8 @@
         tabindex="0"
         draggable={!inTauri}
         onpointerdown={handleHandlePointerDown}
-        ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, attachment)}
-        class={`p-1 rounded-md text-[var(--ink-faint)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
+        ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargets())}
+        class={`p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
           preparingDrag ? 'text-[var(--accent)]' : ''
         }`}
         title={inTauri
@@ -506,7 +537,9 @@
   </div>
 
   {#if sliceRangeMs && sliceAttachment}
-    <div class="mt-0.5 pt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 flex-wrap pl-[38px]">
+    {@const alreadySaved = savedLoop === `${sliceRangeMs.startMs}-${sliceRangeMs.endMs}`}
+    <div data-start-ms={sliceRangeMs.startMs} data-end-ms={sliceRangeMs.endMs}
+      class="mt-0.5 pt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 flex-wrap sm:pl-[38px]">
       <div class="flex items-center gap-2 font-mono-meta text-[11px] text-[var(--ink-primary)]">
         <span class="px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
           {formatDurationPrecise(sliceRangeMs.startMs)} – {formatDurationPrecise(sliceRangeMs.endMs)}
@@ -540,8 +573,15 @@
           title="Drag trimmed audio slice straight into Ableton Live, REAPER, or Finder"
         >
           <Icon name="grip" size={11} />
-          <span>{preparingDrag ? 'Trimming...' : 'Drag slice'}</span>
+          <span>{preparingDrag ? 'Trimming...' : 'Drag Slice'}</span>
         </div>
+
+        <button type="button" title={`Save loop in #${channel}`} disabled={savingLoop || alreadySaved}
+          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--ink-primary)] hover:bg-[var(--bg-selected)] cursor-pointer"
+          onclick={(e) => { e.stopPropagation(); void saveLoop(); }}>
+          <Icon name={alreadySaved ? 'check' : 'bookmark'} size={12} />
+          {alreadySaved ? 'Loop saved' : 'Save Loop'}
+        </button>
 
         <button
           type="button"

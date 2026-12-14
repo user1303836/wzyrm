@@ -1,17 +1,108 @@
 <script lang="ts">
-  import type { LinkEmbed } from '../lib/types';
-  import { resolveAssetUrl } from '../lib/api';
+  import type { Item, LinkEmbed } from '../lib/types';
+  import { resolveAssetUrl, savePiece } from '../lib/api';
+  import { copyTextWithFallback } from '../lib/assetActions';
+  import { quoteRange } from '../lib/quoteRange';
+  import type { Quote } from '../lib/pieces';
   import Icon from './Icon.svelte';
 
   let {
-    link,
-    onClose
+    link, quote, channel, onSaved, onClose
   }: {
     link: LinkEmbed | null;
+    quote: Quote | null;
+    channel: string;
+    onSaved: (item: Item) => void;
     onClose: () => void;
   } = $props();
 
   let copied = $state(false);
+  let article = $state<HTMLElement>();
+  let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
+  let busy = $state(false);
+  let message = $state('');
+  let timer: ReturnType<typeof setTimeout>;
+
+  function feedback(text: string) {
+    message = text;
+    clearTimeout(timer);
+    timer = setTimeout(() => { message = ''; copied = false; }, 2400);
+  }
+
+  function trackSelection() {
+    const sel = window.getSelection();
+    selection = null;
+    if (!article || !sel?.rangeCount || sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    const text = sel.toString().trim();
+    if (!text || !article.contains(range.commonAncestorContainer)) return;
+    const bounds = range.getBoundingClientRect();
+    const viewport = article.parentElement!.getBoundingClientRect();
+    if (bounds.bottom < viewport.top || bounds.top > viewport.bottom) return;
+    const prefix = range.cloneRange();
+    prefix.selectNodeContents(article);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    selection = {
+      text, offset: prefix.toString().length,
+      x: Math.max(135, Math.min(window.innerWidth - 135, bounds.left + bounds.width / 2)),
+      y: bounds.top >= viewport.top + 46 ? bounds.top - 43 : Math.min(viewport.bottom - 38, bounds.bottom + 7)
+    };
+  }
+
+  $effect(() => {
+    if (!article || !link) return;
+    const scroller = article.parentElement!;
+    document.addEventListener('selectionchange', trackSelection);
+    window.addEventListener('resize', trackSelection);
+    scroller.addEventListener('scroll', trackSelection);
+    if (quote) {
+      const range = quoteRange(article, quote.quote, quote.quote_offset);
+      if (range) {
+        if (CSS.highlights && typeof Highlight !== 'undefined') {
+          CSS.highlights.set('reader-quote', new Highlight(range));
+        } else {
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+        const bounds = range.getBoundingClientRect();
+        const viewport = scroller.getBoundingClientRect();
+        scroller.scrollTop += bounds.top - viewport.top - Math.max(12, (viewport.height - bounds.height) / 2);
+      } else feedback('This passage has changed.');
+    }
+    return () => {
+      clearTimeout(timer);
+      message = '';
+      copied = false;
+      selection = null;
+      CSS.highlights?.delete('reader-quote');
+      document.removeEventListener('selectionchange', trackSelection);
+      window.removeEventListener('resize', trackSelection);
+      scroller.removeEventListener('scroll', trackSelection);
+    };
+  });
+
+  async function saveHighlight() {
+    if (!selection || !link || busy) return;
+    busy = true;
+    const id = link.id;
+    try {
+      const item = await savePiece(channel, {
+        derived_kind: 'article_quote', source_item_id: link.item_id, source_url: link.canonical_url || link.url,
+        source_title: link.title || link.domain || link.url, quote: selection.text, quote_offset: selection.offset
+      });
+      onSaved(item);
+      if (link?.id === id) {
+        window.getSelection()?.removeAllRanges();
+        selection = null;
+        feedback(`Highlight saved in #${item.channel_slug}`);
+      }
+    } catch (err) {
+      if (link?.id === id) feedback(err instanceof Error ? err.message : 'Could not save highlight.');
+    } finally {
+      busy = false;
+    }
+  }
 
   type InlineToken =
     | { kind: 'text'; value: string }
@@ -148,15 +239,13 @@
     return blocks;
   }
 
-  const blocks = $derived(link?.article_markdown ? parseMarkdown(link.article_markdown) : []);
+  const blocks = $derived(parseMarkdown(link?.article_markdown || link?.article_text || ''));
 
   async function copyMarkdown() {
-    if (!link?.article_markdown) return;
-    try {
-      await navigator.clipboard.writeText(link.article_markdown);
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-    } catch {}
+    const text = link?.article_markdown || link?.article_text;
+    if (!text) return;
+    copied = await copyTextWithFallback(text);
+    feedback(copied ? '' : 'Copy failed');
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -201,7 +290,7 @@
             class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <Icon name={copied ? 'check' : 'copy'} size={12} />
-            <span>{copied ? 'Copied' : 'Copy Markdown'}</span>
+            <span>{copied ? 'Copied' : link.article_markdown ? 'Copy Markdown' : 'Copy Text'}</span>
           </button>
           <a
             href={link.canonical_url || link.url}
@@ -224,7 +313,7 @@
       </div>
 
       <div class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
-        <article class="max-w-[65ch] mx-auto min-w-0 space-y-4 text-[14.5px] leading-[1.7] text-[var(--ink-primary)] break-words [overflow-wrap:anywhere]">
+        <article bind:this={article} class="select-text max-w-[65ch] mx-auto min-w-0 space-y-4 text-[14.5px] leading-[1.7] text-[var(--ink-primary)] break-words [overflow-wrap:anywhere]">
           {#if link.title}
             <header class="pb-4 border-b border-[var(--border-hairline)] space-y-1.5">
               <h1 class="text-[21px] font-semibold tracking-[-0.02em] leading-[1.28] text-[var(--ink-primary)]">
@@ -327,5 +416,25 @@
         </article>
       </div>
     </div>
+    {#if selection}
+      <div class="quote-bar" role="group" aria-label="Selected text" style:left={selection.x + 'px'} style:top={selection.y + 'px'}>
+        <button type="button" onmousedown={(e) => e.preventDefault()}
+          onclick={async () => { if (selection) feedback(await copyTextWithFallback(selection.text) ? 'Quote copied' : 'Copy failed'); }}>
+          <Icon name="copy" size={13} /> Copy Quote
+        </button>
+        <button type="button" onmousedown={(e) => e.preventDefault()} disabled={busy} onclick={saveHighlight}>
+          <Icon name="bookmark" size={13} /> Save Highlight
+        </button>
+      </div>
+    {/if}
+    {#if message}<div class="feedback" role="status">{message}</div>{/if}
   </div>
 {/if}
+
+<style>
+  .quote-bar, .feedback { position: fixed; z-index: 20; transform: translateX(-50%); display: flex; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-toolbar); font-size: 12px; }
+  .quote-bar button { display: flex; gap: 5px; align-items: center; padding: 5px 9px; white-space: nowrap; cursor: pointer; border-radius: var(--radius-control); }
+  .quote-bar button:hover { background: var(--bg-hover); }
+  .feedback { left: 50%; bottom: 4vh; padding: 6px 12px; }
+  :global(::highlight(reader-quote)) { background-color: var(--accent-soft-hover); color: var(--ink-primary); }
+</style>

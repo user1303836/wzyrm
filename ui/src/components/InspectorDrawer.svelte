@@ -7,6 +7,7 @@
     Item
   } from '../lib/types';
   import { fetchAttachmentMetadata, resolveAssetUrl } from '../lib/api';
+  import { copyTextWithFallback } from '../lib/assetActions';
   import { extractNormalizedExt } from '../lib/fileIcons';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
   import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
@@ -67,6 +68,7 @@
   let metaReqSeq = 0;
 
   let ocrExpanded = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout>;
   let copiedKey = $state<string | null>(null);
 
   let audioEl: HTMLAudioElement | undefined = $state();
@@ -78,7 +80,7 @@
     if (attachments.length === 0) return null;
     if (selectedAttId) {
       const found = attachments.find((a) => a.id === selectedAttId);
-      if (found) return found;
+      return found ?? null;
     }
     return attachments[0];
   });
@@ -169,6 +171,7 @@
 
   onDestroy(() => {
     stopAudio();
+    clearTimeout(copiedTimer);
   });
 
   function toggleAudioPlay() {
@@ -208,9 +211,10 @@
   async function copyVal(value: string, key: string, toastMsg?: string) {
     if (!value) return;
     try {
-      await navigator.clipboard.writeText(value);
+      if (!await copyTextWithFallback(value)) return onToast?.('Copy failed');
       copiedKey = key;
-      setTimeout(() => {
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
         if (copiedKey === key) copiedKey = null;
       }, 1300);
       if (toastMsg) onToast?.(toastMsg);
@@ -985,25 +989,25 @@
             <div class="flex items-center justify-between gap-2">
               <button
                 type="button"
+                aria-expanded={ocrExpanded}
                 onclick={() => (ocrExpanded = !ocrExpanded)}
                 class="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <Icon name={ocrExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
-                <span>Extracted Text</span>
+                <span>{effectiveAtt.kind === 'image' ? 'Recognized text' : 'Extracted text'}</span>
               </button>
               <button
                 type="button"
-                onclick={() => copyVal(effectiveAtt.extracted_text!.trim(), 'ocr', 'Extracted text copied')}
+                aria-label={effectiveAtt.kind === 'image' ? 'Copy recognized text' : 'Copy extracted text'}
+                onclick={() => copyVal(effectiveAtt.extracted_text!, 'ocr', 'Text copied')}
                 class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <Icon name={copiedKey === 'ocr' ? 'check' : 'copy'} size={11} />
-                <span>{copiedKey === 'ocr' ? 'Copied' : 'Copy'}</span>
+                <span>{copiedKey === 'ocr' ? 'Copied' : effectiveAtt.kind === 'image' ? 'Copy recognized text' : 'Copy'}</span>
               </button>
             </div>
             {#if ocrExpanded}
-              <div class="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 text-[11.5px] leading-[1.55] text-[var(--ink-secondary)] whitespace-pre-wrap break-words select-text max-h-[200px] overflow-y-auto">
-                {effectiveAtt.extracted_text.trim()}
-              </div>
+              <div class="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 text-xs leading-[1.55] text-[var(--ink-primary)] whitespace-pre-wrap break-words select-text max-h-[200px] overflow-y-auto">{effectiveAtt.extracted_text}</div>
             {/if}
           </div>
         {/if}

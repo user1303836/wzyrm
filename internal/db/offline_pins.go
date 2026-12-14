@@ -91,6 +91,9 @@ func (d *DB) AddOfflinePin(ctx context.Context, targetKind, targetID string) (*m
 		return nil, ErrInvalidInput
 	}
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Verify target exists and canonicalize channel slug -> channel ID.
 	switch kind {
 	case "attachment":
@@ -110,8 +113,6 @@ func (d *DB) AddOfflinePin(ctx context.Context, targetKind, targetID string) (*m
 	}
 
 	now := time.Now().UTC()
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
 	if _, err := d.sql.ExecContext(ctx, `
 		INSERT INTO offline_pins (target_kind, target_id, created_at)
 		VALUES (?, ?, ?)

@@ -35,6 +35,7 @@
     createChannel,
     createSavedView,
     createThread,
+    deleteAttachment,
     deleteChannel,
     deleteItem,
     deleteSavedView,
@@ -140,7 +141,7 @@
     type QuickFindResult,
     type StashEventPayload
   } from './lib/native';
-  import { copyAttachments, copyTextWithFallback, createDayShare, revealAttachment } from './lib/assetActions';
+  import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { rememberUse } from './lib/quickFind';
   import { includeJumpTarget } from './lib/aroundTime';
   import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
@@ -153,7 +154,9 @@
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
-  import { shelfEntry, ShelfStore } from './lib/shelf';
+  import type { MediaPiece, Piece, Quote } from './lib/pieces';
+  import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
+  import ShareDialog from './components/ShareDialog.svelte';
   import ShelfBar from './components/ShelfBar.svelte';
   import ShelfWindowView from './components/ShelfWindowView.svelte';
   import AroundTimeDrawer from './components/AroundTimeDrawer.svelte';
@@ -319,6 +322,7 @@
     | { pasteFiles: (files: File[]) => void; pasteText: (text: string) => void }
     | undefined = $state();
 
+  let sharing = $state.raw<ShelfTarget[] | null>(null);
   let selectedAttachments = $state<Attachment[]>([]);
   let lastSelectedAttId = $state<string | null>(null);
   const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
@@ -343,7 +347,10 @@
     attachmentId?: string | null;
     fallbackItem?: Item | null;
   } | null>(null);
-  let lightboxEntry = $state<{ att: Attachment; item: Item } | null>(null);
+  let lightboxEntry = $state<{ att: Attachment; item: Item; piece?: MediaPiece } | null>(null);
+  let restoreLoop = $state.raw<Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null>(null);
+  let readerQuote = $state.raw<Quote | null>(null);
+  let selectedTabIds = $state.raw<string[]>([]);
   let readerLink = $state<LinkEmbed | null>(null);
 
   let disconnectWS: (() => void) | null = null;
@@ -540,6 +547,7 @@
   $effect(() => {
     if (lightboxEntry) rememberUse(activeLibraryId, lightboxEntry.item.id, lightboxEntry.att.id);
     if (readerLink) rememberUse(activeLibraryId, readerLink.item_id);
+    else readerQuote = null;
   });
 
   function openInspector(item: Item, attachmentId?: string | null) {
@@ -554,7 +562,8 @@
     };
   }
 
-  function openTabDump(id: string) {
+  function openTabDump(id: string, selection: string[] = []) {
+    selectedTabIds = selection;
     activeTabDumpId = id;
     pinnedDrawerOpen = false;
     activeReplyParent = null;
@@ -828,16 +837,33 @@
     }
   }
 
-  async function handleShareItemIds(itemIds: string[], title?: string) {
-    if (!itemIds.length) return;
+  function shareFiles(files: Attachment[]) {
+    sharing = files.map((file) => ({ item_id: file.item_id, attachment_id: file.id }));
+  }
+
+  function sharePost(item: Item) {
+    const files = selectedAttachments.filter((att) => att.item_id === item.id);
+    if (files.length) shareFiles(files);
+    else sharing = [{ item_id: item.id }];
+  }
+
+  async function removeAttachment(att: Attachment) {
+    const library = activeLibraryId;
     try {
-      const { url, copied } = await createDayShare(itemIds, statusInfo, title);
-      if (copied) showToast('24h read-only link copied');
-      else showToast('24h share created', {
-        actionLabel: 'Open', onAction: () => { void openExternalUrl(url); }, durationMs: 6000
-      });
-    } catch {
-      showToast('Failed to create share link');
+      const result = await deleteAttachment(att.id);
+      if (library !== activeLibraryId) return;
+      if (result.item_deleted) handleItemRemoved(result.item_id);
+      else {
+        const updated = await fetchItem(result.item_id);
+        if (library !== activeLibraryId) return;
+        upsertLocalItem(updated);
+      }
+      void refreshOfflinePins();
+      void refreshBootstrap();
+      if (activeNav.kind !== 'channel') void loadFeed(activeNav, { silent: true });
+      showToast(result.cleanup_pending ? 'File removed. Storage cleanup incomplete.' : `Removed ${att.filename}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove file');
     }
   }
 
@@ -1098,7 +1124,7 @@
       id: 'share',
       label: 'Create 24h Share Link',
       icon: 'share',
-      onSelect: () => handleShareItemIds([item.id], att.filename)
+      onSelect: () => shareFiles([att])
     });
 
     entries.push({ kind: 'divider' });
@@ -1131,9 +1157,13 @@
 
     entries.push({ kind: 'divider' });
     entries.push({
+      kind: 'action', id: 'remove-file', label: att.kind === 'image' ? 'Remove image' : 'Remove file',
+      icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
+    });
+    entries.push({
       kind: 'action',
       id: 'delete',
-      label: 'Delete',
+      label: 'Delete entire post',
       icon: 'trash',
       danger: true,
       onSelect: async () => {
@@ -1150,7 +1180,9 @@
     const tauriActive = isTauri();
     const isTabDump = item.metadata?.kind === 'tab_dump';
     const firstLink = item.links?.[0] ?? null;
-    const firstAtt = item.attachments?.[0] ?? null;
+    const selected = item.attachments?.filter((file) => selectedIds.has(file.id));
+    if (selected?.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags);
+    const firstAtt = item.attachments?.length === 1 ? item.attachments[0] : null;
     const copyableText =
       item.body?.trim() ||
       firstLink?.article_text?.trim() ||
@@ -1299,7 +1331,7 @@
       id: 'share',
       label: 'Create 24h Share Link',
       icon: 'share',
-      onSelect: () => handleShareItemIds([item.id], item.body?.slice(0, 64))
+      onSelect: () => sharePost(item)
     });
     if (firstAtt) {
       const isSel = selectedIds.has(firstAtt.id);
@@ -1316,7 +1348,7 @@
     entries.push({
       kind: 'action',
       id: 'delete',
-      label: 'Delete',
+      label: 'Delete entire post',
       icon: 'trash',
       danger: true,
       onSelect: async () => {
@@ -1444,6 +1476,7 @@
     if (prev !== clean) {
       if (prev) {
         clearSelection();
+        sharing = null;
         quickFindOpen = false;
         aroundAnchor = null;
         toast = null;
@@ -2133,6 +2166,7 @@
   }
 
   async function selectNav(nav: NavTarget) {
+    restoreLoop = null;
     activeNav = nav;
     activeTabDumpId = null;
     typeFilter = 'all';
@@ -2182,6 +2216,34 @@
     pinnedDrawerOpen = false;
     activeTabDumpId = null;
     return jumpToItem(item);
+  }
+
+  async function restoreSource(piece: Piece) {
+    const library = activeLibraryId;
+    try {
+      const source = await fetchItem(piece.source_item_id);
+      if (library !== activeLibraryId) return;
+      await jumpToResult(source);
+      if (focusedItemId !== source.id || library !== activeLibraryId) return;
+      if (piece.derived_kind === 'tab_collection') {
+        openTabDump(source.id, piece.tab_ids);
+      } else if (piece.derived_kind === 'article_quote') {
+        const link = source.links?.find((link) => link.url === piece.source_url || link.canonical_url === piece.source_url);
+        if (!link) return showToast('The original article is unavailable.');
+        readerQuote = piece;
+        readerLink = link;
+      } else {
+        const att = source.attachments?.find((file) => file.id === piece.source_attachment_id);
+        if (!att) return showToast('The original file was removed.');
+        if (piece.derived_kind === 'audio_loop') {
+          restoreLoop = { ...piece };
+          await tick();
+          feedViewportEl?.querySelector(`[data-audio-id="${CSS.escape(att.id)}"]`)?.scrollIntoView({ block: 'center' });
+        } else lightboxEntry = { att, item: source, piece };
+      }
+    } catch {
+      showToast('Could not open the original post.');
+    }
   }
 
   async function jumpToItem(item: Item) {
@@ -2288,7 +2350,30 @@
     }
   }
 
+  function reconcileSource(id: string, source?: Item) {
+    const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
+    if (selectedAttachments.some(missing)) selectedAttachments = selectedAttachments.filter((file) => !missing(file));
+    if (lightboxEntry && missing(lightboxEntry.att)) lightboxEntry = null;
+    if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
+        !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
+    if ([$shelf.entries, $shelf.lastClearedShelf].some((entries) => entries.some((entry) => entry.item.id === id))) {
+      void shelf.reconcile(id, source).catch(() => showToast('Could not update shelf'));
+    }
+    const target = source && { ...source, refs: undefined };
+    function refreshRefs(rows: Item[]) {
+      const pointsHere = (row: Item) => row.refs?.some((ref) => ref.target_item_id === id);
+      if (!rows.some(pointsHere)) return rows;
+      return rows.map((row) => !pointsHere(row) ? row : {
+        ...row, refs: row.refs?.map((ref) => ref.target_item_id === id ? { ...ref, target } : ref)
+      });
+    }
+    items = refreshRefs(items);
+    threadReplies = refreshRefs(threadReplies);
+    pinnedItems = refreshRefs(pinnedItems);
+  }
+
   function upsertLocalItem(it: Item) {
+    reconcileSource(it.id, it);
     invalidateFeeds(it);
     const matchesCurrent =
       (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
@@ -2304,6 +2389,9 @@
     } else if (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && !it.pinned) {
       pendingFeedChanges?.set(it.id, null);
       items = applyFeedChange(items, it.id, null);
+    } else if (activeNav.kind !== 'channel' && items.some((row) => row.id === it.id)) {
+      pendingFeedChanges?.set(it.id, it);
+      items = applyFeedChange(items, it.id, it);
     }
 
     if (activeReplyThreadId && it.thread_id === activeReplyThreadId) {
@@ -2330,13 +2418,13 @@
   }
 
   function handleItemRemoved(itemId: string) {
+    reconcileSource(itemId);
     cancelLiveRead(itemId);
     invalidateFeeds();
     pendingFeedChanges?.set(itemId, null);
     items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
-    selectedAttachments = selectedAttachments.filter((a) => a.item_id !== itemId);
     clearActiveDownload(itemId);
     if (activeTabDumpId === itemId) {
       activeTabDumpId = null;
@@ -3440,6 +3528,7 @@
           <panels.TabDumpView
             bind:this={tabDumpViewRef}
             itemId={activeTabDumpId}
+            initialSelection={selectedTabIds}
             {channels}
             {sidebarCollapsed}
             {tauriMac}
@@ -3979,6 +4068,8 @@
                   {:else}
                     <ItemCard
                       item={it}
+                      onProvenance={restoreSource}
+                      {restoreLoop}
                       showChannelBadge={activeNav.kind !== 'channel'}
                       highlighted={highlightedItemId === it.id}
                       focused={focusedItemId === it.id}
@@ -4001,7 +4092,7 @@
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                       onTogglePin={handleTogglePin}
-                      onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
+                      onShareItem={sharePost}
                       onAddTag={async (target, tag) => {
                         const updated = await modifyItemTags(target.id, [tag]);
                         upsertLocalItem(updated);
@@ -4037,9 +4128,8 @@
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
             onFloatImages={handleFloatImages}
-            onShareSelected={() =>
-              handleShareItemIds(selectedAttachments.map((a) => a.item_id))
-            }
+            onCopySelected={() => copyAttachments(selectedAttachments).then((msg) => showToast(msg)).catch((err) => showToast(String(err)))}
+            onShareSelected={() => shareFiles(selectedAttachments)}
             onClear={clearSelection}
             onDragError={(msg) => showToast(msg)}
           />
@@ -4131,6 +4221,7 @@
 
       <ThreadDrawer
         bind:this={threadDrawerRef}
+        onProvenance={restoreSource}
         parentItem={activeReplyParent}
         replies={threadReplies}
         loading={loadingReplies}
@@ -4159,7 +4250,7 @@
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onTogglePin={handleTogglePin}
-        onShareItem={(target) => handleShareItemIds([target.id], target.body?.slice(0, 64))}
+        onShareItem={sharePost}
         onAddTag={async (target, tag) => {
           const updated = await modifyItemTags(target.id, [tag]);
           upsertLocalItem(updated);
@@ -4267,32 +4358,38 @@
     />
   {/if}
 
-  <Lightbox
-    entry={lightboxEntry}
-    hasPrev={lightboxIdx > 0}
-    hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
-    {tauriMac}
-    {storageAvailable}
-    {storageVolumeLabel}
-    onReconnectStorage={handleReconnectStorage}
-    onClose={() => (lightboxEntry = null)}
-    onPrev={() => {
-      if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
-    }}
-    onNext={() => {
-      if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
-    }}
-    onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-    onInspect={(att, target) => {
-      lightboxEntry = null;
-      openInspector(target, att.id);
-    }}
-    onDownload={handleDownloadSingleAttachment}
-    onDragError={(msg) => showToast(msg)}
-  />
+  {#if lightboxEntry}
+    {#key lightboxEntry.att.id}
+      <Lightbox
+        entry={lightboxEntry}
+        hasPrev={lightboxIdx > 0}
+        hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
+        {tauriMac}
+        {storageAvailable}
+        {storageVolumeLabel}
+        onReconnectStorage={handleReconnectStorage}
+        onClose={() => (lightboxEntry = null)}
+        onPrev={() => {
+          if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
+        }}
+        onNext={() => {
+          if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
+        }}
+        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+        onInspect={(att, target) => {
+          lightboxEntry = null;
+          openInspector(target, att.id);
+        }}
+        onDownload={handleDownloadSingleAttachment}
+        channel={composeChannelSlug}
+        onSaved={upsertLocalItem}
+      />
+    {/key}
+  {/if}
 
   {#if panels}
-    <panels.ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
+    <panels.ReaderModal link={readerLink} quote={readerQuote} channel={composeChannelSlug}
+      onSaved={upsertLocalItem} onClose={() => (readerLink = null)} />
 
     <panels.SettingsModal
       open={settingsOpen}
@@ -4515,5 +4612,9 @@
   {/if}
 
   <DragPreview />
+  {#if sharing}
+    <ShareDialog targets={sharing} status={statusInfo} onClose={() => sharing = null}
+      onCopied={() => showToast('24h read-only link copied')} />
+  {/if}
   <ContextMenu />
 {/if}

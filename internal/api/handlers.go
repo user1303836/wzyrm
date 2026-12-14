@@ -693,8 +693,29 @@ func (s *Server) handleItemText(w http.ResponseWriter, r *http.Request) {
 	for _, link := range item.Links {
 		fmt.Fprintln(w, link.URL)
 	}
+	if item.Metadata["kind"] == "shelf_collection" {
+		entries, _ := item.Metadata["shelf_entries"].([]any)
+		for _, entry := range entries {
+			target, _ := entry.(map[string]any)
+			for _, ref := range item.Refs {
+				if ref.Target == nil || ref.Target.ID != target["item_id"] {
+					continue
+				}
+				file, _ := target["attachment_id"].(string)
+				if file == "" {
+					fmt.Fprintf(w, "#%s %s\n", ref.Target.ChannelSlug, ref.Target.Body)
+				}
+				for _, att := range ref.Target.Attachments {
+					if file == "" || file == att.ID {
+						fmt.Fprintln(w, att.Filename)
+					}
+				}
+			}
+		}
+		return
+	}
 	for _, ref := range item.Refs {
-		if ref.Target == nil {
+		if ref.Target == nil || ref.Relation == "derived" {
 			continue
 		}
 		fmt.Fprintf(w, "#%s %s\n", ref.Target.ChannelSlug, ref.Target.Body)
@@ -785,6 +806,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		defer s.store.BeginIngest()()
 		if r.MultipartForm != nil {
 			for _, fhs := range r.MultipartForm.File {
 				for _, fh := range fhs {
@@ -829,6 +851,9 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		in.RefItemIDs = req.RefItemIDs
 		in.RefRelation = req.RefRelation
 
+		if len(req.UploadIDs)+len(req.LocalPaths)+len(req.LinkedPaths) > 0 {
+			defer s.store.BeginIngest()()
+		}
 		// Attach completed chunked upload sessions
 		for _, uid := range req.UploadIDs {
 			sess, err := s.db.GetUploadSession(r.Context(), uid)
@@ -841,6 +866,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				Kind:           kind,
 				StorageMode:    "managed",
 				StorageBackend: s.store.Store.BackendName(),
+				UploadID:       sess.ID,
 				BlobHash:       sess.SHA256,
 				Filename:       sess.Filename,
 				MimeType:       normMime,
@@ -923,7 +949,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
 	}
-	if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
+	if s.xdl != nil && item.Metadata["derived_kind"] != "article_quote" && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
 		s.xdl.Enqueue(item.ID)
 	}
 
@@ -1075,6 +1101,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
+		defer s.store.BeginIngest()()
 		hash, size, err := s.store.Store.Put(r.Context(), f)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -1098,6 +1125,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "upload_id or multipart file required")
 			return
 		}
+		defer s.store.BeginIngest()()
 		sess, err := s.db.GetUploadSession(r.Context(), req.UploadID)
 		if err != nil || sess.Status != "complete" {
 			writeError(w, http.StatusBadRequest, "upload session not found or incomplete")
@@ -1108,6 +1136,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 			Kind:           kind,
 			StorageMode:    "managed",
 			StorageBackend: s.store.Store.BackendName(),
+			UploadID:       sess.ID,
 			BlobHash:       sess.SHA256,
 			Filename:       sess.Filename,
 			MimeType:       normMime,
@@ -1301,6 +1330,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.MultipartForm != nil {
+		defer s.store.BeginIngest()()
 		for _, fhs := range r.MultipartForm.File {
 			for _, fh := range fhs {
 				f, err := fh.Open()

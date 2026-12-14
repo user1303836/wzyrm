@@ -722,27 +722,48 @@ func ruleMatches(r model.RoutingRule, srcSlug string, domains []string, kinds, e
 }
 
 func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy string, ttl time.Duration) (*model.Share, error) {
+	return d.CreateSelectionShare(ctx, itemIDs, nil, false, title, createdBy, ttl)
+}
+
+func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []string, includePost bool, title, createdBy string, ttl time.Duration) (*model.Share, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	seen := make(map[string]struct{}, len(itemIDs))
-	cleaned := make([]string, 0, len(itemIDs))
-	for _, id := range itemIDs {
-		id = strings.TrimSpace(id)
+	files := make([]string, 0, len(attachmentIDs))
+	seen := make(map[string]bool)
+	parents := make(map[string]bool)
+	for _, raw := range attachmentIDs {
+		id := strings.TrimSpace(raw)
 		if id == "" {
+			return nil, ErrInvalidInput
+		}
+		if seen[id] {
 			continue
 		}
-		if _, dup := seen[id]; dup {
-			continue
+		var parent string
+		err := d.sql.QueryRowContext(ctx, `SELECT a.item_id FROM attachments a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.deleted_at IS NULL`, id).Scan(&parent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
 		}
-		seen[id] = struct{}{}
-		cleaned = append(cleaned, id)
-	}
-	if len(cleaned) == 0 {
-		return nil, fmt.Errorf("at least one item_id required")
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, id)
+		seen[id] = true
+		parents[parent] = true
+		if includePost {
+			itemIDs = append(itemIDs, parent)
+		}
 	}
 
-	for _, id := range cleaned {
+	// Persist only whole-post grants in item_ids_json. Losing an attachment must never widen a grant.
+	cleaned := make([]string, 0, len(itemIDs))
+	clear(seen)
+	for _, raw := range itemIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] || (parents[id] && !includePost) {
+			continue
+		}
 		var exists int
 		err := d.sql.QueryRowContext(ctx, `SELECT 1 FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -751,6 +772,11 @@ func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy
 		if err != nil {
 			return nil, err
 		}
+		seen[id] = true
+		cleaned = append(cleaned, id)
+	}
+	if len(files)+len(cleaned) == 0 {
+		return nil, ErrInvalidInput
 	}
 
 	if ttl <= 0 {
@@ -766,22 +792,25 @@ func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy
 	now := time.Now().UTC()
 	exp := now.Add(ttl)
 	idsJSON, _ := json.Marshal(cleaned)
+	filesJSON, _ := json.Marshal(files)
 
 	sh := &model.Share{
-		ID:        d.NewID(),
-		Token:     token,
-		URL:       "/s/" + token,
-		ItemIDs:   cleaned,
-		Title:     strings.TrimSpace(title),
-		CreatedBy: createdBy,
-		ExpiresAt: exp,
-		CreatedAt: now,
+		ID:            d.NewID(),
+		Token:         token,
+		URL:           "/s/" + token,
+		ItemIDs:       cleaned,
+		AttachmentIDs: files,
+		IncludePost:   includePost,
+		Title:         strings.TrimSpace(title),
+		CreatedBy:     createdBy,
+		ExpiresAt:     exp,
+		CreatedAt:     now,
 	}
 
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO shares (id, token, item_ids_json, title, created_by, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, sh.ID, sh.Token, string(idsJSON), sh.Title, sh.CreatedBy,
+		INSERT INTO shares (id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sh.ID, sh.Token, string(idsJSON), string(filesJSON), includePost, sh.Title, sh.CreatedBy,
 		exp.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
@@ -791,7 +820,7 @@ func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy
 
 func (d *DB) ListShares(ctx context.Context) ([]model.Share, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, token, item_ids_json, title, created_by, expires_at, revoked_at, created_at
+		SELECT id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, revoked_at, created_at
 		FROM shares
 		ORDER BY created_at DESC
 	`)
@@ -802,30 +831,27 @@ func (d *DB) ListShares(ctx context.Context) ([]model.Share, error) {
 
 	out := make([]model.Share, 0)
 	for rows.Next() {
-		var sh model.Share
-		var idsJSON, expStr, createdStr string
-		var revokedStr sql.NullString
-		if err := rows.Scan(&sh.ID, &sh.Token, &idsJSON, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr); err != nil {
+		sh, err := scanShare(rows)
+		if err != nil {
 			return nil, err
 		}
-		sh.URL = "/s/" + sh.Token
-		_ = json.Unmarshal([]byte(idsJSON), &sh.ItemIDs)
-		sh.ExpiresAt = parseTime(expStr)
-		sh.RevokedAt = parseNullTime(revokedStr)
-		sh.CreatedAt = parseTime(createdStr)
-		out = append(out, sh)
+		out = append(out, *sh)
 	}
 	return out, rows.Err()
 }
 
 func (d *DB) GetShareByToken(ctx context.Context, token string) (*model.Share, error) {
+	return scanShare(d.sql.QueryRowContext(ctx, `
+        SELECT id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, revoked_at, created_at
+        FROM shares WHERE token = ?
+    `, token))
+}
+
+func scanShare(row interface{ Scan(...any) error }) (*model.Share, error) {
 	var sh model.Share
-	var idsJSON, expStr, createdStr string
+	var idsJSON, filesJSON, expStr, createdStr string
 	var revokedStr sql.NullString
-	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, token, item_ids_json, title, created_by, expires_at, revoked_at, created_at
-		FROM shares WHERE token = ?
-	`, token).Scan(&sh.ID, &sh.Token, &idsJSON, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr)
+	err := row.Scan(&sh.ID, &sh.Token, &idsJSON, &filesJSON, &sh.IncludePost, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -833,7 +859,12 @@ func (d *DB) GetShareByToken(ctx context.Context, token string) (*model.Share, e
 		return nil, err
 	}
 	sh.URL = "/s/" + sh.Token
-	_ = json.Unmarshal([]byte(idsJSON), &sh.ItemIDs)
+	if err := json.Unmarshal([]byte(idsJSON), &sh.ItemIDs); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(filesJSON), &sh.AttachmentIDs); err != nil {
+		return nil, err
+	}
 	sh.ExpiresAt = parseTime(expStr)
 	sh.RevokedAt = parseNullTime(revokedStr)
 	sh.CreatedAt = parseTime(createdStr)

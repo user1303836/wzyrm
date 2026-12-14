@@ -110,6 +110,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             drag::prepare_drag_files,
+            drag::prepare_png_drag,
             drag::start_native_drag,
             drag::is_outbound_drag_active,
             drag::reveal_in_finder,
@@ -142,6 +143,7 @@ pub fn run() {
             windows::close_float_window,
             windows::stash_files_to_hub,
             clipboard_write::copy_attachment_to_clipboard,
+            clipboard_write::copy_png_bytes_to_clipboard,
             clipboard::get_double_copy_enabled,
             clipboard::set_double_copy_enabled,
             links::open_external_url,

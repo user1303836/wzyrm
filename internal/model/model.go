@@ -203,15 +203,17 @@ type RoutingRule struct {
 }
 
 type Share struct {
-	ID        string     `json:"id"`
-	Token     string     `json:"token"`
-	URL       string     `json:"url"`
-	ItemIDs   []string   `json:"item_ids"`
-	Title     string     `json:"title"`
-	CreatedBy string     `json:"created_by,omitempty"`
-	ExpiresAt time.Time  `json:"expires_at"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	ID            string     `json:"id"`
+	Token         string     `json:"token"`
+	URL           string     `json:"url"`
+	ItemIDs       []string   `json:"item_ids"`
+	AttachmentIDs []string   `json:"attachment_ids"`
+	IncludePost   bool       `json:"include_post"`
+	Title         string     `json:"title"`
+	CreatedBy     string     `json:"created_by,omitempty"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type PlatformInfo struct {

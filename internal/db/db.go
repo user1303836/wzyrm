@@ -215,6 +215,30 @@ func (d *DB) migrate(ctx context.Context) error {
 		}
 	}
 
+	uploadCols, err := d.tableColumns(ctx, "upload_sessions")
+	if err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "upload_sessions", uploadCols, "attached", `ALTER TABLE upload_sessions ADD COLUMN attached INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if !uploadCols["attached"] {
+		if _, err := d.sql.ExecContext(ctx, `UPDATE upload_sessions SET attached = 1 WHERE status='complete' AND EXISTS (SELECT 1 FROM attachments WHERE blob_hash=upload_sessions.sha256 AND created_at >= upload_sessions.created_at)`); err != nil {
+			return err
+		}
+	}
+
+	shareCols, err := d.tableColumns(ctx, "shares")
+	if err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "shares", shareCols, "attachment_ids_json", `ALTER TABLE shares ADD COLUMN attachment_ids_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "shares", shareCols, "include_post", `ALTER TABLE shares ADD COLUMN include_post INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+
 	if err := d.ensureLibraryID(ctx); err != nil {
 		return err
 	}
@@ -698,9 +722,13 @@ func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error
 }
 
 func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
-	var body string
+	var body, sourceName string
 	var deletedAt sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at FROM items WHERE id = ?`, itemID).Scan(&body, &deletedAt)
+	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at, CASE
+	    WHEN json_valid(metadata_json) AND json_extract(metadata_json, '$.derived_kind') IN ('audio_loop','video_clip','image_crop','video_frame')
+	        THEN COALESCE(json_extract(metadata_json, '$.source_filename'), '')
+	    WHEN json_valid(metadata_json) AND json_extract(metadata_json, '$.derived_kind') = 'tab_collection' THEN 'Tab Dump'
+	    ELSE '' END FROM items WHERE id = ?`, itemID).Scan(&body, &deletedAt, &sourceName)
 	if errors.Is(err, sql.ErrNoRows) || deletedAt.Valid {
 		return nil
 	}
@@ -709,6 +737,9 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	}
 
 	var filenames, extracted []string
+	if sourceName != "" {
+		filenames = append(filenames, sourceName)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT filename, extracted_text FROM attachments WHERE item_id = ?`, itemID)
 	if err != nil {
 		return err

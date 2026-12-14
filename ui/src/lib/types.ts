@@ -191,6 +191,8 @@ export interface ShareLink {
   token: string;
   url?: string;
   item_ids: string[];
+  attachment_ids?: string[];
+  include_post?: boolean;
   title?: string;
   created_by?: string;
   expires_at: string;

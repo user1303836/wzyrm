@@ -2,7 +2,6 @@
   import { onMount, tick, untrack } from 'svelte';
   import { fetchItemsAround, HttpError } from '../lib/api';
   import { localDate, localTime, timelineRows, timeWindows, waveformPeaks } from '../lib/aroundTime';
-  import { fileLink } from '../lib/assetActions';
   import { formatDuration } from '../lib/format';
   import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { itemTitle, rememberUse } from '../lib/quickFind';
@@ -132,11 +131,8 @@
     if (native || !e.dataTransfer) return;
     dragged = true;
     const files = itemDragFiles(item);
-    setBrowserAttachmentDragData(e, files[0]);
-    if (files.length > 1) {
-      e.dataTransfer.setData('text/uri-list', files.map(fileLink).join('\r\n'));
-      e.dataTransfer.setData('text/plain', files.map(fileLink).join('\n'));
-    } else if (!item.attachments?.length && item.body) {
+    setBrowserAttachmentDragData(e, files);
+    if (files.length === 1 && !item.attachments?.length && item.body) {
       e.dataTransfer.setData('text/plain', item.body);
     }
   }

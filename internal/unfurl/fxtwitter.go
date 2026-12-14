@@ -314,6 +314,7 @@ func (w *Worker) processXStatusLink(ctx context.Context, l model.LinkEmbed, user
 		return false
 	}
 
+	defer w.store.BeginIngest()()
 	var imgHash, favHash string
 	if ext.ImageURL != "" {
 		imgHash = w.cacheRemoteImage(ctx, ext.ImageURL, 4*1024*1024)

@@ -174,6 +174,7 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	defer s.store.BeginIngest()()
 	hash, size, err := s.store.CommitTempFile(r.Context(), sess.TempPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "finalize upload: "+err.Error())
@@ -492,13 +493,18 @@ func (s *Server) handlePutExtIcon(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSliceAttachment(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "attachments:read"); !ok {
 		return
 	}
 	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
+		return
+	}
+	video := strings.HasSuffix(r.Pattern, "/video-slice")
+	if video && att.Kind != "video" {
+		writeError(w, http.StatusBadRequest, "clip export requires a video attachment")
 		return
 	}
 	if att.Kind != "audio" && att.Kind != "video" {
@@ -512,12 +518,12 @@ func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "valid start_ms and end_ms query parameters required (end_ms > start_ms >= 0)")
 		return
 	}
-	if att.DurationMs != nil && *att.DurationMs > 0 && startMs >= *att.DurationMs {
-		writeError(w, http.StatusBadRequest, "start_ms exceeds attachment duration")
+	if att.DurationMs != nil && *att.DurationMs > 0 && (startMs >= *att.DurationMs || video && endMs > *att.DurationMs) {
+		writeError(w, http.StatusBadRequest, "slice exceeds attachment duration")
 		return
 	}
-	if !s.media.HasFFmpeg() {
-		writeError(w, http.StatusServiceUnavailable, "ffmpeg is required for audio slice export")
+	if s.media == nil || !s.media.HasFFmpeg() {
+		writeError(w, http.StatusServiceUnavailable, "ffmpeg and ffprobe are required for slice export")
 		return
 	}
 
@@ -548,7 +554,11 @@ func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	outPath, outName, outMime, err := s.media.SliceAudio(r.Context(), inputPath, att.Filename, startMs, endMs, s.store.TempDir)
+	slice := s.media.SliceAudio
+	if video {
+		slice = s.media.SliceVideo
+	}
+	outPath, outName, outMime, err := slice(r.Context(), inputPath, att.Filename, startMs, endMs, s.store.TempDir)
 	if err != nil {
 		switch {
 		case errors.Is(err, media.ErrInvalidSliceRange):
@@ -619,4 +629,60 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", `"`+hash+`"`)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, hash, time.Unix(0, 0), rsc)
+}
+
+func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	item, err := s.db.GetItem(r.Context(), att.ItemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	auth, ok := requireScope(w, r, "items:write:"+item.ChannelSlug)
+	if !ok {
+		return
+	}
+
+	defer s.store.BeginRemoval()()
+	removal, err := s.db.DeleteAttachment(r.Context(), att, item.ChannelID, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.bus.Publish(removal.Event)
+
+	cleanupPending := false
+	view := func(name string, at time.Time) string {
+		return s.store.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, att.LinkedPath, name, at)
+	}
+	paths := map[string]bool{view(att.Filename, att.CreatedAt): true, view(att.Filename, item.CreatedAt): true}
+	for _, other := range removal.OtherViews {
+		delete(paths, view(other.Filename, other.CreatedAt))
+	}
+	for path := range paths {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				cleanupPending = true
+			}
+		}
+	}
+	if filepath.Base(att.ID) == att.ID {
+		for _, suffix := range []string{".jpg", media.SpriteFilenameSuffix, "_sprite.jpg"} {
+			if err := os.Remove(filepath.Join(s.store.DerivedDir, att.ID+suffix)); err != nil && !os.IsNotExist(err) {
+				cleanupPending = true
+			}
+		}
+	}
+	if removal.Orphan {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		if err := s.store.Store.Delete(ctx, att.BlobHash); err != nil {
+			cleanupPending = true
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": att.ItemID, "item_deleted": removal.Event.Type == "item.deleted", "cleanup_pending": cleanupPending})
 }

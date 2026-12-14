@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ShelfStore, shelfEntry, shelfFiles, collectionEntries, shelfTargets } from '../src/lib/shelf.ts';
+import { ShelfStore, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
 
 const note = { id: 'note', channel_slug: 'ideas', body: 'A note / a link?\ncontinued', updated_at: '2026-01-01' };
 const a = { id: 'a', item_id: 'one', filename: 'mix.wav', mime_type: 'audio/wav', waveform: [0, 0.4] };
@@ -90,4 +90,20 @@ test('native signals and storage events refresh other windows without echo and u
   stop();
   await Promise.resolve();
   assert.equal(listeners.size, 0);
+});
+
+test('explicit files take precedence over a duplicate parent even on mixed shelves', () => {
+  const targets = shelfTargets([shelfEntry(item), shelfEntry(note), shelfEntry(item, b)]);
+  assert.deepEqual(shareGrants(targets), { item_ids: ['note'], attachment_ids: ['b'], include_post: false });
+  assert.deepEqual(shareGrants(targets, true), { item_ids: ['note'], attachment_ids: ['b'], include_post: true });
+});
+
+test('removed files cannot turn into a parent or sibling on restore', async (t) => {
+  storage(t);
+  const store = new ShelfStore('library');
+  await store.add([shelfEntry(item, a), shelfEntry(item, b)]);
+  await store.remove();
+  await store.reconcile(item.id, { ...item, attachments: [b] });
+  const state = await store.restore();
+  assert.deepEqual(shelfFiles(state.entries).map((file) => file.id), ['b']);
 });

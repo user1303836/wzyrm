@@ -1,3 +1,4 @@
+import { savedRegionFile } from './pieces.ts';
 import type { Attachment, Item } from './types';
 
 export interface ShelfTarget {
@@ -5,10 +6,21 @@ export interface ShelfTarget {
   attachment_id?: string;
 }
 
+export function shareGrants(targets: ShelfTarget[], includePost = false) {
+  const files = targets.filter((target) => target.attachment_id);
+  const parents = new Set(files.map((file) => file.item_id));
+  return {
+    item_ids: [...new Set(targets.map((target) => target.item_id).filter((id) => !parents.has(id)))],
+    attachment_ids: [...new Set(files.map((file) => file.attachment_id!))],
+    include_post: includePost
+  };
+}
+
 export interface ShelfEntry {
   key: string;
   item: Item;
   attachment?: Attachment;
+  region?: Attachment;
   sourceCount: number;
 }
 
@@ -34,6 +46,7 @@ export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
   if (attachment && attachment.item_id !== item.id) throw new Error('This file belongs to another item.');
   const { refs, links, attachments, ...rest } = item;
   const file = attachment && snapshot(attachment);
+  const region = !attachment && savedRegionFile(item);
   return {
     key: file ? `attachment:${file.id}` : `item:${item.id}`,
     item: {
@@ -42,6 +55,7 @@ export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
       links: links?.map(({ article_markdown, article_text, ...link }) => link)
     },
     attachment: file,
+    region: region ? snapshot(region) : undefined,
     sourceCount: attachments?.length ?? 0
   };
 }
@@ -51,8 +65,10 @@ export function shelfTargets(entries: ShelfEntry[]): ShelfTarget[] {
 }
 
 export function collectionEntries(collection: Item): ShelfEntry[] {
-  const targets = collection.metadata?.shelf_entries;
-  if (collection.metadata?.kind !== 'shelf_collection' || !Array.isArray(targets)) return [];
+  const meta = collection.metadata;
+  const tabs = meta?.derived_kind === 'tab_collection' && Array.isArray(meta.tab_ids);
+  const targets = tabs ? (meta.tab_ids as string[]).map((item_id) => ({ item_id })) : meta?.shelf_entries;
+  if ((!tabs && meta?.kind !== 'shelf_collection') || !Array.isArray(targets)) return [];
   const items = new Map(collection.refs?.map((ref) => [ref.target_item_id, ref.target]));
   const entries: ShelfEntry[] = [];
   for (const target of targets) {
@@ -69,6 +85,8 @@ export function itemDragFiles(item: Item, attachment?: Attachment): Attachment[]
   if (attachment) return [attachment];
   if (item.attachments?.length) return item.attachments;
   if (item._queued) return [];
+  const region = savedRegionFile(item);
+  if (region) return [region];
   const title = item.body.trim().split('\n')[0]?.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().slice(0, 52);
   return [{
     id: `note-${item.id}`, item_id: item.id, filename: `${title || 'Note'}.txt`,
@@ -80,8 +98,8 @@ export function itemDragFiles(item: Item, attachment?: Attachment): Attachment[]
 
 export function shelfFiles(entries: ShelfEntry[]): Attachment[] {
   const files = new Map<string, Attachment>();
-  for (const { item, attachment } of entries) {
-    for (const file of itemDragFiles(item, attachment)) files.set(file.id, file);
+  for (const { item, attachment, region } of entries) {
+    for (const file of itemDragFiles(item, attachment ?? region)) files.set(file.id, file);
   }
   return [...files.values()];
 }
@@ -208,6 +226,21 @@ export class ShelfStore {
         state.collapsed = false;
       }
       state.entries = kept;
+    });
+  }
+
+  reconcile(id: string, source?: Item) {
+    return this.update((state) => {
+      function refresh(entries: ShelfEntry[]) {
+        return entries.flatMap((entry) => {
+          if (entry.item.id !== id) return [entry];
+          if (!source) return [];
+          const file = source.attachments?.find((att) => att.id === entry.attachment?.id);
+          return entry.attachment && !file ? [] : [shelfEntry(source, file)];
+        });
+      }
+      state.entries = refresh(state.entries);
+      state.lastClearedShelf = refresh(state.lastClearedShelf);
     });
   }
 

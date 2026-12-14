@@ -8,6 +8,10 @@
   --radius-control: 6px;
   --radius-card: 8px;
   --radius-overlay: 12px;
+  --bg-media: #101114;
+  --crop-line: #ffffff;
+  --crop-outline: #151619;
+  --crop-mask: rgba(0, 0, 0, 0.54);
 
   --bg-frame: #f4f4f6;
   --bg-sidebar: #f6f6f8;
@@ -42,7 +46,7 @@
   --status-ok-soft: rgba(21, 128, 61, 0.1);
   --status-warn: #b45309;
   --status-warn-soft: rgba(180, 83, 9, 0.11);
-  --status-danger: #dc2626;
+  --status-danger: #c32121;
   --status-danger-soft: rgba(220, 38, 38, 0.1);
 
   --wave-idle: #d4d4dc;
@@ -234,7 +238,7 @@
   --status-ok-soft: rgba(135, 154, 57, 0.15);
   --status-warn: #d0a215;
   --status-warn-soft: rgba(208, 162, 21, 0.15);
-  --status-danger: #e26356;
+  --status-danger: #f07a6d;
   --status-danger-soft: rgba(226, 99, 86, 0.15);
 
   --wave-idle: rgba(236, 234, 226, 0.22);

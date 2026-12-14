@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     received_bytes INTEGER NOT NULL DEFAULT 0,
     temp_path TEXT NOT NULL,
     sha256 TEXT NOT NULL DEFAULT '',
+    attached INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL
 );
@@ -207,6 +208,8 @@ CREATE TABLE IF NOT EXISTS shares (
     id TEXT PRIMARY KEY,
     token TEXT NOT NULL UNIQUE,
     item_ids_json TEXT NOT NULL,
+    attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+    include_post INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL,

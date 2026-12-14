@@ -1,14 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { postShelfReference } from '../lib/api';
-  import { copyAttachments, copyTextWithFallback, createDayShare, fileLink } from '../lib/assetActions';
+  import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { itemTitle, rememberUse } from '../lib/quickFind';
-  import { shelfFiles, shelfTargets, type ShelfEntry, type ShelfStore } from '../lib/shelf';
+  import { shelfFiles, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
+  import ShareDialog from './ShareDialog.svelte';
   import AssetQuickLook from './AssetQuickLook.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
@@ -28,7 +29,8 @@
   const destinations = $derived(channels.filter((channel) => !channel.default_ttl_sec));
   const reorderType = 'application/x-wzyrm-shelf-entry';
   let preview = $state.raw<ShelfEntry | null>(null);
-  let form = $state<'save' | 'share' | null>(null);
+  let form = $state(false);
+  let sharing = $state.raw<ShelfTarget[] | null>(null);
   let dialog = $state<HTMLDialogElement>();
   let destination = $state('');
   let note = $state('');
@@ -73,12 +75,12 @@
     } catch (err) { report(err); }
   }
 
-  async function openForm(mode: 'save' | 'share') {
+  async function openForm() {
     error = '';
     note = '';
     destination = destinations.find((channel) => channel.slug === $shelf.channel)?.slug
       ?? destinations.find((channel) => channel.slug === 'general')?.slug ?? destinations[0]?.slug ?? '';
-    form = mode;
+    form = true;
     await tick();
     dialog?.showModal();
   }
@@ -90,16 +92,11 @@
     error = '';
     const library = shelf.libraryId;
     try {
-      if (form === 'save') {
-        const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
-        onPosted?.(item, library);
-        onNotify(`Reference saved in #${destination}`);
-      } else {
-        const share = await createDayShare(entries.map((entry) => entry.item.id), status, 'Shelf');
-        onNotify(share.copied ? '24h link copied' : 'Link created. Copy it from Settings.');
-      }
+      const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
+      onPosted?.(item, library);
+      onNotify(`Reference saved in #${destination}`);
       dialog?.close();
-      form = null;
+      form = false;
     } catch (err) { report(err); }
     finally { busy = false; }
   }
@@ -160,11 +157,8 @@
   function browserDrag(e: DragEvent, targets: Attachment[], entry?: ShelfEntry) {
     if (native || !e.dataTransfer || !targets.length) return;
     suppressClick = true;
-    setBrowserAttachmentDragData(e, targets[0]);
-    if (targets.length > 1) {
-      e.dataTransfer.setData('text/uri-list', targets.map(fileLink).join('\r\n'));
-      e.dataTransfer.setData('text/plain', targets.map(fileLink).join('\n'));
-    } else if (entry && !entry.attachment && !entry.item.attachments?.length) {
+    setBrowserAttachmentDragData(e, targets);
+    if (targets.length === 1 && entry && !entry.region && !entry.attachment && !entry.item.attachments?.length) {
       e.dataTransfer.setData('text/plain', entry.item.body);
     }
     if (entry) {
@@ -225,8 +219,8 @@
             <button title="Detach shelf" aria-label="Detach shelf" onclick={() => openShelfWindow().catch(report)}><Icon name="pip" size={15} /></button>
           {/if}
           <button title="Copy" aria-label="Copy shelf" onclick={copy}><Icon name="copy" size={14} /></button>
-          <button title="Share" aria-label="Share shelf" onclick={() => openForm('share')}><Icon name="share" size={14} /></button>
-          <button title="Save as Reference" aria-label="Save as Reference" onclick={() => openForm('save')}>
+          <button title="Share" aria-label="Share shelf" onclick={() => sharing = shelfTargets(entries)}><Icon name="share" size={14} /></button>
+          <button title="Save as Reference" aria-label="Save as Reference" onclick={openForm}>
             <Icon name="bookmark" size={14} /><span class="label">Save as Reference</span>
           </button>
           {#if !detached}
@@ -267,30 +261,29 @@
   <AssetQuickLook item={preview.item} attachment={preview.attachment} refresh onClose={() => preview = null} />
 {/if}
 
+{#if sharing}
+  <ShareDialog targets={sharing} {status} onClose={() => sharing = null} onCopied={() => onNotify('24h link copied')} />
+{/if}
+
 {#if form}
-  <dialog bind:this={dialog} aria-label={form === 'save' ? 'Save as Reference' : 'Share shelf'}
-    oncancel={(e) => { if (busy) e.preventDefault(); else form = null; }}
-    onpointerdown={(e) => { if (e.target === dialog && !busy) { dialog?.close(); form = null; } }}>
+  <dialog bind:this={dialog} aria-label="Save as Reference"
+    oncancel={(e) => { if (busy) e.preventDefault(); else form = false; }}
+    onpointerdown={(e) => { if (e.target === dialog && !busy) { dialog?.close(); form = false; } }}>
     <form onsubmit={submit}>
-      {#if form === 'save'}
-        <label>Save as Reference
-          <select bind:value={destination} aria-label="Destination channel">
-            {#each destinations as channel (channel.id)}
-              <option value={channel.slug}>#{channel.slug}</option>
-            {/each}
-          </select>
-        </label>
-        <input aria-label="Optional note" placeholder="Optional note" bind:value={note} />
-        {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
-      {:else}
-        <strong>Share shelf for 24 hours</strong>
-        <p>Anyone with the link can view the original posts, including their notes and all attachments.</p>
-      {/if}
+      <label>Save as Reference
+        <select bind:value={destination} aria-label="Destination channel">
+          {#each destinations as channel (channel.id)}
+            <option value={channel.slug}>#{channel.slug}</option>
+          {/each}
+        </select>
+      </label>
+      <input aria-label="Optional note" placeholder="Optional note" bind:value={note} />
+      {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
       {#if error}<p role="alert">{error}</p>{/if}
       <div class="controls">
-        <button type="button" disabled={busy} onclick={() => { dialog?.close(); form = null; }}>Cancel</button>
-        <button type="submit" class="primary" disabled={busy || !entries.length || (form === 'save' && !destination)}>
-          {busy ? 'Working…' : form === 'save' ? 'Save' : 'Create link'}
+        <button type="button" disabled={busy} onclick={() => { dialog?.close(); form = false; }}>Cancel</button>
+        <button type="submit" class="primary" disabled={busy || !entries.length || !destination}>
+          {busy ? 'Working…' : 'Save'}
         </button>
       </div>
     </form>
@@ -331,7 +324,7 @@
   dialog { margin: auto; max-width: 96vw; max-height: 96vh; border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-popover); }
   dialog::backdrop { background: var(--bg-overlay); }
   form { display: grid; gap: 12px; width: min(350px, 94vw); padding: 16px; font-size: 13px; }
-  label, strong { font-weight: 500; }
+  label { font-weight: 500; }
   select, input { flex: 1; min-width: 0; padding: 6px 8px; font-weight: 400; border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
   label { gap: 12px; }
   p { color: var(--ink-secondary); font-size: 12px; }

@@ -142,7 +142,6 @@
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
-          {@const primaryAtt = it.attachments?.[0] ?? null}
           <article oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
@@ -157,17 +156,6 @@
                 >
                   Jump
                 </button>
-                {#if primaryAtt && !primaryAtt.source_offline && onDownloadAttachment}
-                  <button
-                    type="button"
-                    onclick={() => onDownloadAttachment(primaryAtt)}
-                    class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-                    title={`Download ${primaryAtt.filename}`}
-                    aria-label={`Download ${primaryAtt.filename}`}
-                  >
-                    <Icon name="download" size={13} />
-                  </button>
-                {/if}
                 <button
                   type="button"
                   onclick={() => onUnpin(it)}
@@ -216,7 +204,7 @@
                     onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
                     onpointerdown={(e) => handleAttachmentPointerDown(e, att)}
                     oncontextmenu={(e) => onAttachmentContextMenu(e, att, it)}
-                    ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, att)}
+                    ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(att))}
                     class={`group/patt flex items-center gap-2 p-1.5 rounded-md border transition select-none cursor-grab ${
                       isSel
                         ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]'
@@ -248,8 +236,10 @@
                     {#if att.kind === 'image' || att.thumb_url}
                       <button
                         type="button"
-                        onpointerdown={(e) => e.stopPropagation()}
-                        onclick={() => onOpenLightbox(att, it)}
+                        onclick={(e) => {
+                          if (e.metaKey || e.ctrlKey) onToggleSelectAttachment?.(att);
+                          else onOpenLightbox(att, it);
+                        }}
                         class="w-9 h-9 rounded-sm overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shrink-0 cursor-zoom-in"
                       >
                         <img
@@ -272,6 +262,18 @@
                       </div>
                     </div>
 
+                    {#if !att.source_offline && onDownloadAttachment}
+                      <button
+                        type="button"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => onDownloadAttachment(att)}
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                        title={`Download ${att.filename}`}
+                        aria-label={`Download ${att.filename}`}
+                      >
+                        <Icon name="download" size={13} />
+                      </button>
+                    {/if}
                     <div class="text-[var(--ink-faint)] group-hover/patt:text-[var(--ink-secondary)] pr-0.5 shrink-0">
                       <Icon name="grip" size={13} />
                     </div>

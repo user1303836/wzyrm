@@ -254,7 +254,8 @@ This is a signature realization of `Memory → Find → Act`:
 * **Floating Bottom-Center Selection Pill:**
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.
   * Surface: `--action-primary-bg` (`#1F1F23` in light) with `--action-primary-ink` text (high contrast, unmistakably a live tool bar without neon noise), `rounded-full` or `rounded-xl`, soft overlay shadow.
-  * Anatomy: `[grip-vertical icon] 3 selected · Drag to export` | `[Download]` | `[Clear ×]`.
+  * Show the selected count and direct drag, copy, share, download and clear actions. Right-clicking a file targets that file. The recipient preview starts with just the chosen files. Keep **Delete entire post** separate from removing a file.
+* **Selections within media.** Use the lightbox for crop handles, OCR text, frame capture and video In/Out marks. Escape exits crop mode first. Keep **Save Loop** beside **Drag Slice** on the waveform. Show quote actions only while text is selected in Reader. A single **From** button reopens the source and its selection, including the selected tabs of a reference collection.
 
 ### 4.4 AudioPlayer (`AudioPlayer.svelte`)
 * Compact horizontal strip (`max-w-[520px]`, `--bg-subtle` fill, `1px` `--border-subtle`, `rounded-lg`):

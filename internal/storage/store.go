@@ -52,7 +52,8 @@ type VolumeSnapshot struct {
 }
 
 type Manager struct {
-	mu sync.RWMutex
+	mu     sync.RWMutex
+	ingest sync.RWMutex
 
 	Store             BlobStore
 	activeStore       BlobStore
@@ -69,6 +70,17 @@ type Manager struct {
 	TempDir           string
 	EnableViewsMirror bool
 	EnableCoWClone    bool
+}
+
+// Keep deduplicated bytes alive from Put until the new reference commits.
+func (m *Manager) BeginIngest() func() {
+	m.ingest.RLock()
+	return m.ingest.RUnlock
+}
+
+func (m *Manager) BeginRemoval() func() {
+	m.ingest.Lock()
+	return m.ingest.Unlock
 }
 
 type routerStore struct {

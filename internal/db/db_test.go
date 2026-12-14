@@ -763,3 +763,56 @@ func TestRecentFTSRowReuseAndEviction(t *testing.T) {
 		t.Fatalf("deleted document remains after eviction: %d, %v", n, err)
 	}
 }
+
+func TestExistingShareAndUploadMigrate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "before.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := d.CreateUploadSession(ctx, "kept.txt", "text/plain", 12, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteUploadSession(ctx, upload.ID, "existing", 12); err != nil {
+		t.Fatal(err)
+	}
+	post, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "legacy", Attachments: []CreateAttachmentInput{{Filename: "kept.txt", BlobHash: "existing", Kind: "file", StorageMode: "managed", StorageBackend: "local"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := d.CreateShare(ctx, []string{post.ID}, "Before", "author", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"shares DROP COLUMN attachment_ids_json", "shares DROP COLUMN include_post", "upload_sessions DROP COLUMN attached"} {
+		if _, err := d.sql.Exec("ALTER TABLE " + column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		d, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.GetShareByToken(ctx, sh.Token)
+		if err != nil || len(got.ItemIDs) != 1 || got.ItemIDs[0] != post.ID || len(got.AttachmentIDs) != 0 || got.IncludePost {
+			t.Fatal(got, err)
+		}
+		var attached bool
+		if err := d.sql.QueryRow("SELECT attached FROM upload_sessions WHERE id=?", upload.ID).Scan(&attached); err != nil || !attached {
+			t.Fatal("completed session was not migrated", err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

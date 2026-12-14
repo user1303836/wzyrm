@@ -571,12 +571,15 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			continue
 		}
 
+		finish := w.store.BeginIngest()
 		hash, size, mode, err := w.store.Store.PutFromFile(ctx, fp, false)
 		if err != nil {
+			finish()
 			log.Printf("xdl: store yt-dlp output %s: %v", name, err)
 			continue
 		}
 		if existingHashes[hash] {
+			finish()
 			continue
 		}
 
@@ -600,6 +603,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			ExtractedText:  transcript,
 		}, "system:xdl")
 		if err != nil {
+			finish()
 			log.Printf("xdl: attach yt-dlp file %s: %v", filename, err)
 			continue
 		}
@@ -610,6 +614,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		}
 		attached++
 		w.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+		finish()
 		if w.media != nil {
 			w.media.Enqueue(att.ID)
 		}
@@ -1232,6 +1237,7 @@ func (w *Worker) downloadAndAttachMedia(
 		return fmt.Errorf("download exceeded max size (%d bytes)", maxBytes)
 	}
 
+	defer w.store.BeginIngest()()
 	hash, size, mode, err := w.store.Store.PutFromFile(ctx, tmpPath, false)
 	if err != nil {
 		return err

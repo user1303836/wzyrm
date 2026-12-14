@@ -174,6 +174,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 
 	articleMD, articleText := extractContentForURL(doc, req.URL, resp.Request.URL, &meta)
 
+	defer w.store.BeginIngest()()
 	var imgHash, favHash string
 	if meta.ImageURL != "" {
 		imgHash = w.cacheRemoteImage(ctx, meta.ImageURL, 4*1024*1024)

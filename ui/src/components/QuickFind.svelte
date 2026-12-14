@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchItems } from '../lib/api';
-  import { copyAttachments, copyTextWithFallback, createDayShare, revealAttachment } from '../lib/assetActions';
+  import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import { isMacPlatform } from '../lib/hotkeys';
   import { itemTitle, matchingAttachments, rememberUse, searchTerms, splitByDevice, usedTargets } from '../lib/quickFind';
@@ -10,7 +10,9 @@
     beginNativePointerDrag, fileManagerRevealLabel, isTauri, openExternalUrl,
     openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
+  import { itemDragFiles, shelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { savedRegionFile } from '../lib/pieces';
+  import ShareDialog from './ShareDialog.svelte';
   import AroundTimeDrawer from './AroundTimeDrawer.svelte';
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -54,6 +56,7 @@
   let pinning = $state(false);
   let pinName = $state('');
   let menu = $state(false);
+  let sharing = $state.raw<ShelfTarget[] | null>(null);
   let aroundAnchor = $state.raw<Item | null>(null);
   let actionIndex = $state(0);
   let busy = $state(false);
@@ -92,7 +95,8 @@
       const history = await Promise.all(usedTargets(library).map(async ({ id, attachmentId }) => {
         const item = byId.get(id) ?? await fetchItem(id, signal).catch(() => null);
         if (!item) return null;
-        const attachment = item.attachments?.find((att) => att.id === attachmentId) ?? item.attachments?.[0];
+        const attachment = attachmentId ? item.attachments?.find((att) => att.id === attachmentId) : item.attachments?.[0];
+        if (attachmentId && !attachment) return null;
         return { key: `used:${id}`, item, attachment };
       }));
       if (!signal.aborted) used = history.filter((hit) => hit !== null);
@@ -150,7 +154,7 @@
     if (term) {
       const q = term.toLowerCase();
       const instant = q.includes(':') ? [] : [...local, ...cached].filter((it) =>
-        it.body?.toLowerCase().includes(q) ||
+        it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
         it.attachments?.some((a) => a.filename.toLowerCase().includes(q)) ||
         it.links?.some((l) => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
         it.tags?.some((t) => t.name.toLowerCase().includes(q.replace(/^#/, '')))
@@ -174,6 +178,7 @@
   const index = $derived(Math.max(0, selected ? keys.indexOf(selected) : 0));
   const active = $derived(hits[index - channelHits.length] as Hit | undefined);
   const target = $derived(active && (overrides[active.key] ?? active.attachment));
+  const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
   const waiting = $derived(term ? loading : recents === null && !recentError);
 
@@ -216,7 +221,7 @@
     const message = file ? await copyAttachments([file])
       : text && await copyTextWithFallback(text) ? 'Copied to clipboard' : '';
     if (!message) throw new Error('Copy failed');
-    remember(hit, file);
+    remember(hit, file && hit.item.attachments?.some((att) => att.id === file.id) ? file : undefined);
     if (disposed) return;
     if (floating) onClose();
     else notify(message);
@@ -238,10 +243,11 @@
 
   const actions = $derived.by(() => {
     const hit = active;
-    const file = target;
     const options: Action[] = [];
     if (!hit) return options;
     const { item } = hit;
+    const selectedFile = target;
+    const file = exportFile;
     const link = item.links?.[0];
     const url = link?.canonical_url || link?.url;
     const text = item.body?.trim() || link?.article_text || link?.description;
@@ -251,8 +257,8 @@
         icon: 'copy', run: () => copied(hit, undefined, file)
       });
     }
-    if (url) options.push({ label: 'Copy Link', icon: 'link', run: () => copied(hit, url) });
-    if (text && text !== url) options.push({ label: 'Copy Text', icon: 'file-text', run: () => copied(hit, text) });
+    if (!file && url) options.push({ label: 'Copy Link', icon: 'link', run: () => copied(hit, url) });
+    if (!file && text && text !== url) options.push({ label: 'Copy Text', icon: 'file-text', run: () => copied(hit, text) });
     if (options.length) options[0].shortcut = `${mod}C`;
     if (file && !file.source_offline) {
       options.push({ label: 'Save to Downloads', icon: 'download', shortcut: `${mod}D`, run: () => save(file) });
@@ -262,7 +268,7 @@
           remember(hit, file);
         } });
       }
-      if (native) options.push({ label: fileManagerRevealLabel(), icon: 'folder-open', run: async () => {
+      if (native && selectedFile) options.push({ label: fileManagerRevealLabel(), icon: 'folder-open', run: async () => {
         await revealAttachment(file);
         remember(hit, file);
       } });
@@ -270,14 +276,11 @@
     if (url) options.push({ label: 'Open Link in Browser', icon: 'external-link', run: async () => {
       if (await openExternalUrl(url)) remember(hit);
     } });
-    options.push({ label: 'Add to Shelf', icon: 'layers', run: () => addToShelf(hit, file) });
+    options.push({ label: 'Add to Shelf', icon: 'layers', run: () => addToShelf(hit, selectedFile) });
     options.push({ label: 'Saved around this time', icon: 'clock', run: () => { aroundAnchor = item; } });
     options.push({ label: floating ? 'Open in Main Window' : 'Jump to Item', icon: 'app-window', shortcut: 'Enter', run: () => jump(hit) });
-    options.push({ label: 'Share 24h Link to Item', icon: 'share', run: async () => {
-      const share = await createDayShare([item.id], status, itemTitle(item, file).slice(0, 64));
-      if (!share.copied) throw new Error('Link created. Copy it from Settings.');
-      if (floating && !disposed) onClose();
-      else notify('24h link copied');
+    options.push({ label: selectedFile ? 'Share 24h Link to File' : 'Share 24h Link to Item', icon: 'share', run: () => {
+      sharing = [{ item_id: item.id, attachment_id: selectedFile?.id }];
     } });
     return options;
   });
@@ -319,7 +322,7 @@
   function browserDrag(e: DragEvent, item: Item, file?: Attachment) {
     if (native || item._queued) return;
     dragging = true;
-    setBrowserAttachmentDragData(e, itemDragFiles(item, file)[0]);
+    setBrowserAttachmentDragData(e, itemDragFiles(item, file));
     if (!file && e.dataTransfer) {
       if (item.body) e.dataTransfer.setData('text/plain', item.body);
       const url = item.links?.[0]?.url;
@@ -367,7 +370,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (aroundAnchor || e.isComposing || e.defaultPrevented) return;
+    if (sharing || aroundAnchor || e.isComposing || e.defaultPrevented) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
@@ -388,7 +391,7 @@
       else if (e.key === 'End') moveAction(actions.length - 1);
       else if (e.key === 'Enter' || e.key === ' ') void perform(actions[actionIndex].run);
       else if (command && key === 'c' && primaryCopy) void perform(primaryCopy.run);
-      else if (command && key === 'd' && target) void perform(() => save(target!));
+      else if (command && key === 'd' && exportFile) void perform(() => save(exportFile!));
       return;
     }
     if (e.key === 'Tab') {
@@ -402,9 +405,9 @@
     if (command && key === 'c') {
       if ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString()) return;
       if (primaryCopy) { handled(); void perform(primaryCopy.run); }
-    } else if (command && key === 'd' && target) {
+    } else if (command && key === 'd' && exportFile) {
       handled();
-      void perform(() => save(target!));
+      void perform(() => save(exportFile!));
     } else if (command && e.shiftKey && key === 'g') {
       handled();
       toggleGrid();
@@ -577,8 +580,8 @@
         {#if primaryCopy}
           <button onclick={() => primaryCopy && perform(primaryCopy.run)} title={primaryCopy.label}><kbd>{mod}C</kbd> {primaryCopy.label}</button>
         {/if}
-        {#if target && !target.source_offline}
-          <button class="save" onclick={() => perform(() => save(target!))}><kbd>{mod}D</kbd> Save</button>
+        {#if exportFile && !exportFile.source_offline}
+          <button class="save" onclick={() => perform(() => save(exportFile!))}><kbd>{mod}D</kbd> Save</button>
         {/if}
       {/if}
       {#if active}
@@ -616,6 +619,11 @@
       if (!floating) onClose();
     }}
   />
+{/if}
+
+{#if sharing}
+  <ShareDialog targets={sharing} {status} onClose={() => { sharing = null; input.focus(); }}
+    onCopied={() => floating ? onClose() : notify('24h link copied')} />
 {/if}
 
 <style>

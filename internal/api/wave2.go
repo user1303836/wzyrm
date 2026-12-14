@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -458,16 +459,18 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ItemIDs []string `json:"item_ids"`
-		TTLSec  *int64   `json:"ttl_sec"`
-		Title   string   `json:"title"`
+		ItemIDs       []string `json:"item_ids"`
+		AttachmentIDs []string `json:"attachment_ids"`
+		IncludePost   bool     `json:"include_post"`
+		TTLSec        *int64   `json:"ttl_sec"`
+		Title         string   `json:"title"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if len(req.ItemIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "item_ids required")
+	if len(req.ItemIDs)+len(req.AttachmentIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "item_ids or attachment_ids required")
 		return
 	}
 
@@ -482,7 +485,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sh, err := s.db.CreateShare(r.Context(), req.ItemIDs, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
+	sh, err := s.db.CreateSelectionShare(r.Context(), req.ItemIDs, req.AttachmentIDs, req.IncludePost, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -559,11 +562,7 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		vm.Title = "Shared from wzyrm"
 	}
 
-	for _, id := range sh.ItemIDs {
-		it, err := s.db.GetItem(r.Context(), id)
-		if err != nil {
-			continue
-		}
+	render := func(it *model.Item) {
 		ivm := shareItemVM{
 			Body:      it.Body,
 			CreatedAt: it.CreatedAt.UTC().Format("Jan 2, 2006 · 15:04 UTC"),
@@ -596,6 +595,18 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		}
 		vm.Items = append(vm.Items, ivm)
 	}
+	for _, id := range sh.ItemIDs {
+		if it, err := s.db.GetItem(r.Context(), id); err == nil {
+			render(it)
+		}
+	}
+	if !sh.IncludePost {
+		for _, id := range sh.AttachmentIDs {
+			if att, err := s.db.GetAttachment(r.Context(), id); err == nil {
+				render(&model.Item{CreatedAt: att.CreatedAt, Attachments: []model.Attachment{*att}})
+			}
+		}
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -617,14 +628,7 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	allowed := false
-	for _, itemID := range sh.ItemIDs {
-		if itemID == att.ItemID {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
+	if !slices.Contains(sh.AttachmentIDs, att.ID) && !slices.Contains(sh.ItemIDs, att.ItemID) {
 		http.NotFound(w, r)
 		return
 	}

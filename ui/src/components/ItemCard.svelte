@@ -10,6 +10,7 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
+  import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { getStoredLibraryId } from '../lib/offline';
   import { copyAttachments } from '../lib/assetActions';
@@ -21,6 +22,8 @@
 
   let {
     item,
+    restoreLoop,
+    onProvenance,
     showChannelBadge = false,
     highlighted = false,
     focused = false,
@@ -57,6 +60,8 @@
     onDragError
   }: {
     item: Item;
+    restoreLoop?: Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null;
+    onProvenance: (piece: Piece) => void;
     showChannelBadge?: boolean;
     highlighted?: boolean;
     focused?: boolean;
@@ -93,7 +98,10 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
+  const source = $derived(provenance(item));
+  const savedRegion = $derived(savedRegionFile(item));
   const collection = $derived(collectionEntries(item));
+  const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
   let showActionIcons = $state(false);
   let addingTag = $state(false);
   let tagDraft = $state('');
@@ -303,12 +311,13 @@
 
   async function copyContent() {
     const text = item.body || item.links?.[0]?.url;
-    const file = item.attachments?.[0];
+    const file = savedRegion || item.attachments?.[0];
     try {
-      if (text) await navigator.clipboard.writeText(text);
+      if (selectedFiles.length) await copyAttachments(selectedFiles);
+      else if (text) await navigator.clipboard.writeText(text);
       else if (file) await copyAttachments([file]);
       else return;
-      rememberUse(getStoredLibraryId(), item.id, text ? undefined : file?.id);
+      rememberUse(getStoredLibraryId(), item.id, selectedFiles[0]?.id ?? (text || savedRegion ? undefined : file?.id));
       copied = true;
       setTimeout(() => (copied = false), 1200);
     } catch {}
@@ -495,7 +504,7 @@
           onclick={copyContent}
           class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
           title="Copy"
-          aria-label="Copy content"
+          aria-label={selectedFiles.length ? "Copy selected files" : "Copy content"}
         >
           {#if showActionIcons}<Icon name={copied ? 'check' : 'copy'} size={13} />{/if}
         </button>
@@ -505,26 +514,53 @@
             onclick={() => onShareItem(item)}
             class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
             title="Create 24h read-only share link"
-            aria-label="Share item"
+            aria-label={selectedFiles.length ? "Share selected files" : "Share item"}
           >
             {#if showActionIcons}<Icon name="share" size={13} />{/if}
           </button>
         {/if}
-        <button
-          type="button"
-          onclick={() => onDelete(item)}
-          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer transition"
-          title="Delete"
-          aria-label="Delete item"
-        >
-          {#if showActionIcons}<Icon name="trash" size={13} />{/if}
-        </button>
+        {#if !selectedFiles.length}
+          <button
+            type="button"
+            onclick={() => onDelete(item)}
+            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer transition"
+            title="Delete entire post"
+            aria-label="Delete entire post"
+          >
+            {#if showActionIcons}<Icon name="trash" size={13} />{/if}
+          </button>
+        {/if}
       </div>
     {/if}
   </div>
 
-  <!-- Body prose -->
-  {#if item.body}
+  {#if source}
+    <div class="flex items-center gap-2 min-w-0 mb-1" data-wzyrm-part="provenance">
+      <button type="button" onclick={() => source && onProvenance(source)}
+        class="inline-flex items-center min-w-0 gap-1.5 px-1.5 py-1 rounded-md text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] cursor-pointer"
+        title={`From ${pieceLabel(source)}`}>
+        <Icon name="reply" size={13} /><span class="truncate">From {pieceLabel(source)}</span>
+      </button>
+      {#if savedRegion && !savedRegion.source_offline}
+        {@const file = savedRegion}
+        <button type="button" draggable={!inTauri}
+          onpointerdown={(e) => beginNativePointerDrag(e, () => [file], { onError: onDragError })}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, file)}
+          onclick={() => onDownloadAttachment?.(file)}
+          title="Drag to export or click to download"
+          class="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab">
+          <Icon name="grip" size={13} />{file.kind === 'video' ? 'Drag Clip' : 'Drag Slice'}
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if source?.derived_kind === 'article_quote'}
+    <blockquote class="border-l-2 border-[var(--border-strong)] pl-3 text-[13.5px] whitespace-pre-wrap break-words">{source.quote}</blockquote>
+    {#if /^https?:\/\//i.test(source.source_url)}
+      <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title || source.source_url}</a>
+    {/if}
+  {:else if item.body}
     <div class="text-[13.5px] leading-[1.55] text-[var(--ink-primary)] whitespace-pre-wrap break-words">
       {#each segments as seg}
         {#if seg.kind === 'url'}
@@ -555,7 +591,7 @@
     </div>
   {/if}
 
-  {#if item.links && item.links.length > 0}
+  {#if source?.derived_kind !== 'article_quote' && item.links && item.links.length > 0}
     <div class="mt-2 space-y-2">
       {#each item.links as lk (lk.id)}
         {@const fullText = embedFullText(lk)}
@@ -772,7 +808,7 @@
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, img)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(img))}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, img, item, openTagEditor);
           }}
@@ -977,7 +1013,7 @@
                     e.stopPropagation();
                     handleAttachmentPointerDown(e, vid);
                   }}
-                  ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, vid)}
+                  ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(vid))}
                   class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0"
                   title="Drag video file to export"
                   aria-label={`Drag ${vid.filename} to export`}
@@ -985,7 +1021,9 @@
                   <Icon name="grip" size={13} />
                 </div>
               {/if}
-              <span class="truncate text-[var(--ink-secondary)]">{vid.filename}</span>
+              <button type="button" class="truncate text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer hover:underline"
+                title="Preview, capture frames or trim video" aria-label={`Preview ${vid.filename}`}
+                onclick={() => onOpenLightbox(vid, item)}>{vid.filename}</button>
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
@@ -1029,6 +1067,8 @@
         >
           <AudioPlayer
             attachment={aud}
+            channel={item.channel_slug}
+            restoreLoop={restoreLoop?.source_attachment_id === aud.id ? restoreLoop : null}
             selected={selectedIds.has(aud.id)}
             {selectionMode}
             selectedGroup={selectedAttachments}
@@ -1055,7 +1095,7 @@
           draggable={!inTauri && !f.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([f], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, f)}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(f))}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
@@ -1164,7 +1204,7 @@
           title={itemTitle(target, file)}
           draggable={!isTauri()}
           onpointerdown={(e) => { e.stopPropagation(); beginNativePointerDrag(e, () => files, { onError: onDragError }); }}
-          ondragstart={(e) => !isTauri() && setBrowserAttachmentDragData(e, files[0])}
+          ondragstart={(e) => !isTauri() && setBrowserAttachmentDragData(e, files)}
           onclick={(e) => {
             e.stopPropagation();
             if (file && (file.kind === 'image' || file.kind === 'video')) onOpenLightbox(file, original);
@@ -1186,9 +1226,9 @@
         </button>
       {/each}
     </div>
-  {:else if item.metadata?.kind === 'shelf_collection'}
+  {:else if item.metadata?.kind === 'shelf_collection' || source?.derived_kind === 'tab_collection'}
     <div class="mt-2 text-xs text-[var(--ink-muted)]">Referenced items unavailable</div>
-  {:else if item.refs && item.refs.length > 0}
+  {:else if !source && item.refs && item.refs.length > 0}
     <div class="mt-2 space-y-1.5 border-l-2 border-[var(--border-strong)] pl-3">
       {#each item.refs as ref (ref.target_item_id)}
         {#if ref.target}

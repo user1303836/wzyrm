@@ -31,12 +31,6 @@ export function formatDurationPrecise(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}.${d}`;
 }
 
-export function makeSliceFilename(filename: string): string {
-  const idx = filename.lastIndexOf('.');
-  if (idx <= 0 || idx === filename.length - 1) return `${filename}_slice.wav`;
-  return `${filename.slice(0, idx)}_slice${filename.slice(idx)}`;
-}
-
 export function formatAudioChannels(ch?: number): string {
   if (!ch || ch <= 0) return '';
   if (ch === 1) return 'Mono';

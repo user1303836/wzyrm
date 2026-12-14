@@ -1,6 +1,8 @@
+import type { Piece } from './pieces';
 import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
+  Attachment,
   AttachmentLocationResponse,
   AttachmentMetadataResponse,
   AutoExtractResponse,
@@ -221,6 +223,12 @@ export function resolveAssetUrl(path?: string): string {
     } catch {}
   }
   return resolved;
+}
+
+export function fileLink(attachment: Attachment): string {
+  const url = new URL(resolveApiUrl(attachment.content_url), window.location.origin);
+  url.searchParams.delete('token');
+  return url.href;
 }
 
 export function getDownloadUrl(contentUrl: string): string {
@@ -827,13 +835,15 @@ export async function postItem(
     threadId?: string | null;
     files?: { file: File | Blob; name: string; type: string }[];
     refItemIds?: string[];
+    refRelation?: string;
+    metadata?: Record<string, unknown>;
     onProgress?: (p: UploadProgress) => void;
   }
 ): Promise<Item> {
   const files = opts.files ?? [];
   const hasLarge = files.some((f) => f.file.size >= CHUNK_THRESHOLD_BYTES);
 
-  if (files.length > 0 && !hasLarge && !(opts.refItemIds && opts.refItemIds.length > 0)) {
+  if (files.length > 0 && !hasLarge && !opts.metadata && !(opts.refItemIds && opts.refItemIds.length > 0)) {
     const form = new FormData();
     if (opts.body) form.append('body', opts.body);
     if (opts.threadId) form.append('thread_id', opts.threadId);
@@ -861,8 +871,21 @@ export async function postItem(
       thread_id: opts.threadId ?? null,
       source_device: detectDefaultDevice(),
       upload_ids: uploadIds,
-      ref_item_ids: opts.refItemIds ?? []
+      ref_item_ids: opts.refItemIds ?? [],
+      ref_relation: opts.refRelation,
+      metadata: opts.metadata
     })
+  });
+}
+
+export function savePiece(channel: string, piece: Piece, png?: { file: Blob; name: string }): Promise<Item> {
+  const body = piece.derived_kind === 'article_quote'
+    ? `${piece.quote.split('\n').map((line) => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`
+    : undefined;
+  return postItem(channel, {
+    body, files: png ? [{ ...png, type: 'image/png' }] : undefined,
+    refItemIds: piece.derived_kind === 'tab_collection' ? piece.tab_ids : [piece.source_item_id],
+    refRelation: 'derived', metadata: piece
   });
 }
 
@@ -897,6 +920,12 @@ export async function updateItem(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch)
   });
+}
+
+export function deleteAttachment(id: string) {
+  return reqJSON<{ item_id: string; item_deleted: boolean; cleanup_pending: boolean }>(
+    `/api/v1/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }
+  );
 }
 
 export async function deleteItem(id: string): Promise<void> {
@@ -1009,6 +1038,8 @@ export async function listShares(): Promise<ShareLink[]> {
 
 export async function createShare(payload: {
   item_ids: string[];
+  attachment_ids?: string[];
+  include_post?: boolean;
   ttl_sec?: number;
   title?: string;
 }): Promise<ShareLink> {

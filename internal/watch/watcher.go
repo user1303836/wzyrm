@@ -131,6 +131,7 @@ func (w *Watcher) scanWatch(ctx context.Context, wc config.WatchConfig) {
 			continue
 		}
 
+		finish := w.store.BeginIngest()
 		var attIn db.CreateAttachmentInput
 		var blobHash string
 		kind, normMime := storage.ClassifyAttachment(e.Name(), "")
@@ -148,11 +149,13 @@ func (w *Watcher) scanWatch(ctx context.Context, wc config.WatchConfig) {
 		} else {
 			hash, sz, mode, err := w.store.Store.PutFromFile(ctx, absPath, w.store.EnableCoWClone)
 			if err != nil {
+				finish()
 				log.Printf("watch: ingest %s: %v", absPath, err)
 				continue
 			}
 			blobHash = hash
 			if found && prevHash != "" && prevHash == hash {
+				finish()
 				_ = w.db.RecordWatchedFile(ctx, absPath, mtimeNs, size, hash, "")
 				continue
 			}
@@ -177,6 +180,7 @@ func (w *Watcher) scanWatch(ctx context.Context, wc config.WatchConfig) {
 			Attachments:  []db.CreateAttachmentInput{attIn},
 		})
 		if err != nil {
+			finish()
 			log.Printf("watch: create item for %s: %v", absPath, err)
 			continue
 		}
@@ -191,6 +195,7 @@ func (w *Watcher) scanWatch(ctx context.Context, wc config.WatchConfig) {
 				w.media.Enqueue(att.ID)
 			}
 		}
+		finish()
 		if w.bus != nil {
 			w.bus.Publish(ev)
 		}

@@ -2,7 +2,7 @@ import type { ShelfEvents } from './shelf';
 import type { Attachment } from './types';
 import { getStoredLibraryId } from './offline';
 import { rememberUse } from './quickFind';
-import { getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
+import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
 import {
   isInternalMoveDragActive,
   setTransparentDragImage,
@@ -93,7 +93,8 @@ export interface RevealAttachmentParams {
   localPath?: string | null;
 }
 
-type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown> | Uint8Array,
+  options?: { headers: Record<string, string> }) => Promise<T>;
 type TauriListenFn = <T>(
   event: string,
   handler: (ev: { payload: T }) => void
@@ -299,6 +300,26 @@ export function clearDragCache(): void {
   inflightPrepares.clear();
 }
 
+export async function copyNativePng(png: Blob): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('Desktop clipboard unavailable.');
+  return invoke<void>('copy_png_bytes_to_clipboard', new Uint8Array(await png.arrayBuffer()));
+}
+
+async function preparePngDrag(file: Attachment): Promise<string[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('Desktop drag unavailable.');
+  const png = await fetch(file.content_url).then((response) => response.arrayBuffer());
+  const path = await invoke<string>('prepare_png_drag', new Uint8Array(png), {
+    headers: { 'X-Wzyrm-Filename': `filename=${encodeURIComponent(file.filename)}` }
+  });
+  return [path];
+}
+
+export function forgetGeneratedPng(file: Attachment) {
+  preparedPathCache.delete(dragCacheKey(file));
+}
+
 export async function prepareDragFiles(
   attachments: Attachment[],
   opts?: { eager?: boolean }
@@ -321,12 +342,9 @@ export async function prepareDragFiles(
     const hubUrl = getEffectiveHubUrl();
     const token = getAuthToken();
     const batch = valid.length > 1 ? valid : missing;
-    const paths = await invokeTauri<string[]>('prepare_drag_files', {
-      hubUrl,
-      token,
-      items: batch.map(toDragAttachment),
-      eager
-    });
+    const paths = batch.length === 1 && batch[0].content_url.startsWith('blob:')
+      ? await preparePngDrag(batch[0])
+      : await invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: batch.map(toDragAttachment), eager });
     batch.forEach((att, idx) => {
       if (paths[idx]) {
         preparedPathCache.set(dragCacheKey(att), paths[idx]);
@@ -415,7 +433,7 @@ export async function startNativeDragForAttachments(
   const dragItems = valid.map(toDragAttachment);
   const start = async (paths: string[]) => {
     await startNativeDrag(paths, null, dragItems);
-    for (const att of valid) rememberUse(library, att.item_id, att.id);
+    for (const att of valid) rememberUse(library, att.item_id, att.id.startsWith('region-') ? undefined : att.id);
     return true;
   };
   const allCached =
@@ -428,6 +446,8 @@ export async function startNativeDragForAttachments(
 
   opts?.onPreparingChange?.(true);
   try {
+    const pending = inflightPrepares.get(dragGroupKey(valid));
+    if (pending) await pending;
     const paths = await prepareDragFiles(valid);
     if (paths.length === 0) return false;
     return await start(paths);
@@ -509,28 +529,32 @@ export function beginNativePointerDrag(
   window.addEventListener('blur', cleanup);
 }
 
-export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): void {
-  if (!e.dataTransfer || att.source_offline) return;
+export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {
+  const targets = (Array.isArray(files) ? files : [files]).filter((att) => !att.source_offline);
+  if (!e.dataTransfer || !targets.length) return;
   e.stopPropagation();
   markBrowserInternalDragStart();
-  rememberUse(getStoredLibraryId(), att.item_id, att.id);
-  const absUrl = new URL(resolveAssetUrl(att.content_url), window.location.origin).href;
-  const publicLink = new URL(absUrl);
-  publicLink.searchParams.delete('token');
-  const mime = att.mime_type || 'application/octet-stream';
-  const safeName = att.filename.replace(/:/g, '_');
+  const library = getStoredLibraryId();
+  for (const file of targets) rememberUse(library, file.item_id, file.id.startsWith('region-') ? undefined : file.id);
+  const att = targets[0];
+  const links = targets.map(fileLink);
   try {
-    e.dataTransfer.setData('application/x-wzyrm-attachment', att.id);
-    e.dataTransfer.setData('DownloadURL', `${mime}:${safeName}:${absUrl}`);
-    e.dataTransfer.setData('text/uri-list', publicLink.href);
-    e.dataTransfer.setData('text/plain', publicLink.href);
+    e.dataTransfer.setData('application/x-wzyrm-attachment', targets.map((file) => file.id).join(','));
+    if (targets.length === 1) {
+      const absUrl = new URL(resolveAssetUrl(att.content_url), window.location.origin).href;
+      const mime = att.mime_type || 'application/octet-stream';
+      const safeName = att.filename.replace(/:/g, '_');
+      e.dataTransfer.setData('DownloadURL', mime + ':' + safeName + ':' + absUrl);
+    }
+    e.dataTransfer.setData('text/uri-list', links.join('\r\n'));
+    e.dataTransfer.setData('text/plain', links.join('\n'));
     e.dataTransfer.effectAllowed = 'copy';
   } catch {}
   setTransparentDragImage(e);
   startDragPreview(
     {
       kind: 'file',
-      title: att.filename,
+      title: targets.length === 1 ? att.filename : targets.length + ' files',
       subtitle: att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
       thumbUrl:
         att.kind === 'image'
@@ -538,9 +562,9 @@ export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): voi
           : att.kind === 'video' && att.thumb_url
             ? resolveAssetUrl(att.thumb_url)
             : null,
-      thumbs: buildAttachmentPreviewThumbs([att]),
+      thumbs: buildAttachmentPreviewThumbs(targets),
       icon: att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text',
-      count: 1
+      count: targets.length
     },
     e.clientX,
     e.clientY

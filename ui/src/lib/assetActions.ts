@@ -1,5 +1,5 @@
-import { createShare, fetchAttachmentLocation, getDownloadUrl, getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
-import { copyNativeAttachments, isTauri, revealAttachmentInFileManager } from './native';
+import { createShare, fileLink, fetchAttachmentLocation, getDownloadUrl, getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
+import { copyNativeAttachments, copyNativePng, isTauri, revealAttachmentInFileManager } from './native';
 import type { Attachment, StatusResponse } from './types';
 
 export async function copyTextWithFallback(text: string): Promise<boolean> {
@@ -23,12 +23,6 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
   }
 }
 
-export function fileLink(attachment: Attachment): string {
-  const url = new URL(resolveApiUrl(attachment.content_url), window.location.origin);
-  url.searchParams.delete('token');
-  return url.href;
-}
-
 async function imagePng(attachment: Attachment): Promise<Blob> {
   const url = resolveApiUrl(attachment.content_url);
   const response = await fetch(url, { headers: sameOriginAuthHeaders(url) });
@@ -46,6 +40,17 @@ async function imagePng(attachment: Attachment): Promise<Blob> {
     );
   } finally {
     bitmap.close();
+  }
+}
+
+export async function copyPng(png: Promise<Blob>) {
+  if (isTauri()) {
+    await copyNativePng(await png);
+  } else if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  } else {
+    await png;
+    throw new Error('Image copy requires the desktop app or a secure browser connection.');
   }
 }
 
@@ -80,8 +85,12 @@ export async function revealAttachment(att: Attachment): Promise<string> {
   });
 }
 
-export async function createDayShare(ids: string[], status?: StatusResponse | null, title?: string) {
-  const created = await createShare({ item_ids: [...new Set(ids)], ttl_sec: 86400, title });
+export async function createDayShare(selection: {
+  item_ids: string[];
+  attachment_ids: string[];
+  include_post: boolean;
+}, status?: StatusResponse | null) {
+  const created = await createShare({ ...selection, ttl_sec: 86400 });
   const base = status?.tailscale?.serve_active && status.tailscale.serve_url
     ? status.tailscale.serve_url
     : getEffectiveHubUrl();

@@ -623,6 +623,7 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 // --- Items ---
 
 type CreateAttachmentInput struct {
+	UploadID       string
 	Kind           string
 	StorageMode    string
 	StorageBackend string
@@ -683,6 +684,9 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	extractedURLs := ExtractURLs(in.Body)
+	if in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote" {
+		extractedURLs = nil
+	}
 	routedSlug, ruleTags := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
 	if routedSlug != "" && !strings.EqualFold(routedSlug, chSlug) && (in.ThreadID == nil || *in.ThreadID == "") {
 		var newID, newSlug string
@@ -749,6 +753,9 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 
 	// Insert attachments
 	for _, att := range in.Attachments {
+		if err := att.markUploadAttached(ctx, tx); err != nil {
+			return nil, nil, err
+		}
 		attID := d.NewID()
 		mode := att.StorageMode
 		if mode == "" {
@@ -1462,6 +1469,15 @@ func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*mo
 	}
 	defer tx.Rollback()
 
+	ev, err := d.softDeleteItemTx(ctx, tx, id, actorID)
+	if err != nil {
+		return nil, err
+	}
+	return ev, tx.Commit()
+}
+
+func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID string) (*model.Event, error) {
+	var err error
 	var chID string
 	var threadID sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&chID, &threadID)
@@ -1502,9 +1518,6 @@ func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*mo
 		Payload:   map[string]string{"item_id": id, "channel_id": chID},
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return ev, nil
@@ -1561,6 +1574,9 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		return nil, nil, err
 	}
 
+	if err := att.markUploadAttached(ctx, tx); err != nil {
+		return nil, nil, err
+	}
 	now := time.Now().UTC()
 	attID := d.NewID()
 	mode := att.StorageMode
