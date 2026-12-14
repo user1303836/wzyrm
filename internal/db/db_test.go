@@ -471,3 +471,38 @@ func TestUserPrefsCRUDAndEvents(t *testing.T) {
 		t.Fatalf("expected prefs.updated in events log, got %+v", evs)
 	}
 }
+
+func TestTaggedCorpusIndexedTextAndMissingDocument(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 3)
+	for _, body := range []string{"sketch", "fallback", "skip"} {
+		it, _, err := d.CreateItem(ctx, CreateItemInput{
+			ChannelID: ch.ID, Body: body, Tags: []string{"reference"},
+			Attachments: []CreateAttachmentInput{{Kind: "file", Filename: body + ".txt", ExtractedText: "details"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, it.ID)
+	}
+	if _, err := d.sql.Exec("DELETE FROM items_fts WHERE item_id = ?", ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ModifyItemTags(ctx, ids[0], []string{"generated"}, nil, "auto", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := d.ListTaggedCorpus(ctx, ids[2], 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 || docs[0].ItemID != ids[1] || docs[0].Text != "fallback" ||
+		docs[1].ItemID != ids[0] || docs[1].Text != "sketch sketch.txt details" ||
+		len(docs[1].Tags) != 1 || docs[1].Tags[0] != "reference" {
+		t.Fatalf("unexpected corpus: %+v", docs)
+	}
+}

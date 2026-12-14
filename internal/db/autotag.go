@@ -39,7 +39,9 @@ func (d *DB) ListTaggedCorpus(ctx context.Context, excludeItemID string, limit i
 	if limit <= 0 || limit > 3000 {
 		limit = 1500
 	}
+	// FTS5 cannot index item_id. Materialize only the keys once, then fetch text by rowid.
 	rows, err := d.sql.QueryContext(ctx, `
+		WITH docs AS MATERIALIZED (SELECT item_id, rowid AS docid FROM items_fts)
 		SELECT i.id,
 		       COALESCE(f.body, i.body),
 		       COALESCE(f.filenames, ''),
@@ -49,7 +51,8 @@ func (d *DB) ListTaggedCorpus(ctx context.Context, excludeItemID string, limit i
 		FROM items i
 		JOIN item_tags it ON it.item_id = i.id AND it.source != 'auto'
 		JOIN tags t ON t.id = it.tag_id
-		LEFT JOIN items_fts f ON f.item_id = i.id
+		LEFT JOIN docs ON docs.item_id = i.id
+		LEFT JOIN items_fts f ON f.rowid = docs.docid
 		WHERE i.deleted_at IS NULL AND i.id != ?
 		GROUP BY i.id
 		ORDER BY i.id DESC
