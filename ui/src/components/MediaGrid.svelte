@@ -1,6 +1,8 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
+  import { matchedAttachments } from '../lib/tags';
+  import AttachmentTags from './AttachmentTags.svelte';
   import { fileExtension, formatBytes, formatDateDivider, formatDuration } from '../lib/format';
   import { localYMDFromISO } from '../lib/dateFilter';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
@@ -28,6 +30,9 @@
     onOpenTabDump,
     onOpenArena,
     onJumpChannel,
+    activeTag,
+    onClickTag,
+    onRemoveAttachmentTag,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
     onDownloadAttachment,
@@ -47,6 +52,9 @@
     onOpenTabDump?: (item: Item) => void;
     onOpenArena: OpenArena;
     onJumpChannel: (slug: string) => void;
+    activeTag?: string;
+    onClickTag: (tag: string) => void;
+    onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
@@ -171,15 +179,15 @@
   const tiles = $derived.by(() => {
     const out: GridTile[] = [];
     for (const item of items) {
-      const collections = arenaCollections(item);
+      const collections = item.matched_attachment_ids?.length ? [] : arenaCollections(item);
       for (const collection of collections) {
         out.push({ kind: 'arena', key: `arena-${item.id}-${collection.slug}`, item, collection });
       }
       if (collections.length && !item.attachments?.length) continue;
-      if (item.metadata?.kind === 'tab_dump') {
+      if (item.metadata?.kind === 'tab_dump' && !item.matched_attachment_ids?.length) {
         out.push({ kind: 'tab_dump', key: `dump-${item.id}`, item });
       } else if (item.attachments && item.attachments.length > 0) {
-        for (const att of item.attachments) {
+        for (const att of matchedAttachments(item)) {
           out.push({ kind: 'attachment', key: `${item.id}-${att.id}`, att, item });
         }
       } else if (item.links && item.links.length > 0) {
@@ -544,6 +552,8 @@
             </button>
           {/if}
 
+          <AttachmentTags item={tile.item} file={tile.att} overlay={tile.att.kind === 'video' ? 'video' : true}
+            {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
           {#if tile.att.kind === 'video'}
             <div class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white flex items-center gap-1">
               <Icon name="play" size={9} />
@@ -639,6 +649,7 @@
               </div>
             {/if}
             <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all">{tile.att.filename}</div>
+            <AttachmentTags item={tile.item} file={tile.att} {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
           </div>
 
           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between">

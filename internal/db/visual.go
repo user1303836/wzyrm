@@ -281,7 +281,7 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 	var hit fileHit
 	var hash, name, mime, raw string
 	var width, height int64
-	fields := "i.id, a.id"
+	fields := "i.id, coalesce(a.id, '')"
 	dest := []any{&hit.itemID, &hit.AttachmentID}
 	if q.SimilarTo != nil {
 		fields += ", a.blob_hash"
@@ -379,7 +379,9 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 		if _, seen := byID[hit.itemID]; !seen {
 			ids = append(ids, hit.itemID)
 		}
-		byID[hit.itemID] = append(byID[hit.itemID], hit.AttachmentID)
+		if hit.AttachmentID != "" {
+			byID[hit.itemID] = append(byID[hit.itemID], hit.AttachmentID)
+		}
 	}
 	data, _ := json.Marshal(ids)
 	items, err := d.queryAndHydrateItemsQ(ctx, tx, `SELECT `+itemSelectColumns+`

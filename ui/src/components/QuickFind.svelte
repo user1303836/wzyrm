@@ -9,6 +9,7 @@
   } from '../lib/exploreMemory';
   import { resolveDateFilterParams } from '../lib/dateFilter';
   import { channelIndex } from '../lib/channels';
+  import { matchedAttachments, taggedItem } from '../lib/tags';
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchPage, searchSimilar, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
@@ -242,7 +243,9 @@
   });
 
   const channelHits = $derived.by(() => {
-    if (!term || chips.length || visual || term.includes(':') || scope) return [];
+    if (!term || visual || scope) return [];
+    if (query.trim() === '#_') return channels.filter(c => c.slug === '_');
+    if (chips.length || term.includes(':')) return [];
     const value = term.toLowerCase().replace(/^#/, '');
     return channels.filter((c) => c.slug.includes(value) || c.name.toLowerCase().includes(value)).slice(0, 4);
   });
@@ -269,12 +272,18 @@
       add('Visually similar', results.filter(it => !it.similarity?.exact));
     } else if (term) {
       const q = term.toLowerCase();
-      const instant = chips.length || (!loading && !searchError) ? [] : [...local, ...cached].filter((it) =>
-        it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
-        it.attachments?.some((a) => a.filename.toLowerCase().includes(q)) ||
-        it.links?.some((l) => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
-        it.tags?.some((t) => t.name.toLowerCase().includes(q.replace(/^#/, '')))
-      ).slice(0, 12);
+      const tagNames = chips.filter(chip => chip.kind === 'tag').map(chip => chip.value);
+      const instant = !loading && !searchError ? [] : [...local, ...cached].flatMap((it) => {
+        if (chips.length) {
+          if (tagNames.length !== chips.length || parsed.text.trim()) return [];
+          return taggedItem(it, tagNames) ?? [];
+        }
+        const matches = it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
+          it.attachments?.some(a => a.filename.toLowerCase().includes(q) || a.tags?.some(t => t.name.toLowerCase().includes(q))) ||
+          it.links?.some(l => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
+          it.tags?.some(t => t.name.toLowerCase().includes(q));
+        return matches ? it : [];
+      }).slice(0, 12);
       const unique = new Map<string, Item>();
       for (const it of [...results, ...instant]) if (!unique.has(it.id)) unique.set(it.id, it);
       add('Matches', [...unique.values()]);
@@ -302,9 +311,10 @@
   function fileFor(hit: Hit) {
     const restored = active?.key === hit.key && selected?.id === hit.item.id ? selected.attachmentId : undefined;
     const id = overrides[hit.key] ?? restored;
-    return id ? hit.item.attachments?.find((file) => file.id === id) ?? hit.attachment : hit.attachment;
+    return id ? matchedAttachments(hit.item).find((file) => file.id === id) ?? hit.attachment : hit.attachment;
   }
   const target = $derived(active && fileFor(active));
+  const previewFiles = $derived(active ? matchedAttachments(active.item) : []);
   const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
   const waiting = $derived(searching ? loading || (indexing && !results.length) : recents === null && !recentError);
@@ -733,7 +743,7 @@
       stepVertical(e.key === 'ArrowDown' ? 1 : -1);
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !command && !e.shiftKey) {
       const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const files = active?.item.attachments;
+      const files = previewFiles;
       if (e.altKey && target && files?.length) {
         handled();
         const idx = files.findIndex((file) => file.id === target?.id);
@@ -977,7 +987,8 @@
                     {/if}
                   </span>
                   {#if !grid && file}
-                    {#if (item.attachments?.length ?? 0) > 1}<span class="count">{item.attachments?.length} files</span>{/if}
+                    {@const count = item.matched_attachment_ids?.length || item.attachments?.length || 0}
+                    {#if count > 1}<span class="count">{count} files</span>{/if}
                     <Icon name={file.source_offline ? 'wifi-off' : 'grip'} size={14} />
                   {/if}
                 {/if}
@@ -1002,7 +1013,7 @@
         oncontextmenu={(e) => { if (e.target instanceof HTMLImageElement && !e.target.closest('button')) imageActions(e, active); }}>
         {#if active && !aroundAnchor}
           {#key active.key}
-            <AssetPreview item={active.item} attachment={target} onSelect={selectAttachment} onError={notify}
+            <AssetPreview item={{ ...active.item, attachments: previewFiles }} attachment={target} onSelect={selectAttachment} onError={notify}
               onDownload={(file) => perform(() => save(file))} />
           {/key}
         {:else if currentChannel}

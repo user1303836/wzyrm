@@ -40,7 +40,7 @@
     bind:this={input}
     bind:value={draft}
     use:autofocus
-    aria-label={variant === 'selection' ? 'Tags for selected items' : batch ? 'Tags for selected tabs' : 'Tag name'}
+    aria-label={variant === 'selection' ? 'Tags for selected files' : batch ? 'Tags for selected tabs' : 'Tag name'}
     placeholder={batch ? 'tag1, tag2' : variant === 'card' ? 'Add tag…' : 'tag…'}
     autocomplete="off"
     onkeydown={(e) => {

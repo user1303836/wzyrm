@@ -343,6 +343,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/items/{id}", s.handleUpdateItem)
 	s.mux.HandleFunc("DELETE /api/v1/items/{id}", s.handleDeleteItem)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/tags", s.handleModifyItemTags)
+	s.mux.HandleFunc("POST /api/v1/attachments/{id}/tags", s.handleModifyAttachmentTags)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/attachments", s.handleAddAttachment)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/clipboard", s.handleSendClipboard)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/retry-media", s.handleRetryItemMedia)
@@ -807,6 +808,8 @@ func mapDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, db.ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
 	case err == db.ErrConflict:
 		writeError(w, http.StatusConflict, "already exists")
 	case errors.Is(err, db.ErrConflict):

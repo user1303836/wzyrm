@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -896,13 +897,13 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		tagSet[t] = "inline"
 	}
 	for _, t := range ruleTags {
-		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		cleaned := normalizeTag(t)
 		if cleaned != "" {
 			tagSet[cleaned] = "rule"
 		}
 	}
 	for _, t := range in.Tags {
-		cleaned := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		cleaned := normalizeTag(t)
 		if cleaned != "" {
 			tagSet[cleaned] = "manual"
 		}
@@ -1063,20 +1064,32 @@ func (d *DB) editBodyTx(ctx context.Context, tx *sql.Tx, id, body string, now ti
 	return nil
 }
 
-func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, source string, now time.Time) error {
+func normalizeTag(raw string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+}
+
+func (d *DB) tagIDTx(ctx context.Context, tx *sql.Tx, tagName string, now time.Time) (string, error) {
 	var tagID string
 	err := tx.QueryRowContext(ctx, `SELECT id FROM tags WHERE name = ? COLLATE NOCASE`, tagName).Scan(&tagID)
 	if errors.Is(err, sql.ErrNoRows) {
 		tagID = d.NewID()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)`,
-			tagID, tagName, now.Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	} else if err != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)`,
+			tagID, tagName, now.Format(time.RFC3339Nano))
+	}
+	return tagID, err
+}
+
+func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, source string, now time.Time) error {
+	tagID, err := d.tagIDTx(ctx, tx, tagName, now)
+	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO item_tags (item_id, tag_id, source) VALUES (?, ?, ?)`,
-		itemID, tagID, source)
+	// A file may have been tagged while the auto-tagger was computing suggestions.
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO item_tags (item_id, tag_id, source)
+		SELECT ?1, ?2, ?3 WHERE ?3 != 'auto' OR NOT EXISTS (
+			SELECT 1 FROM attachments a JOIN attachment_tags at ON at.attachment_id = a.id
+			WHERE a.item_id = ?1 AND at.tag_id = ?2
+		)`, itemID, tagID, source)
 	return err
 }
 
@@ -1115,6 +1128,7 @@ type ListItemsFilter struct {
 	DeviceID    string
 	Lens        string // "", "recent", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
 	Type        string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
+	Tag         string
 	Ext         string // optional attachment extension filter (e.g. "xrns", "wav")
 	After       *time.Time
 	Before      *time.Time
@@ -1190,6 +1204,10 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 	if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
 		appendItemTypeFilter(f.Type, &where)
 	}
+	if f.Tag != "" {
+		where = append(where, taggedItemFilter)
+		args = append(args, normalizeTag(f.Tag))
+	}
 
 	if f.Ext != "" {
 		parts := splitCSV(f.Ext)
@@ -1232,11 +1250,21 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 		ORDER BY ` + orderBy + `
 		LIMIT ?
 	`
-	return d.queryAndHydrateItems(ctx, q, args, limit)
+	items, err := d.queryAndHydrateItems(ctx, q, args, limit)
+	if err == nil && f.Tag != "" {
+		matchSingleTag(items, normalizeTag(f.Tag))
+	}
+	return items, err
 }
 
 func (d *DB) queryAndHydrateItems(ctx context.Context, query string, args []any, capacity int) ([]model.Item, error) {
-	return d.queryAndHydrateItemsQ(ctx, d.sql, query, args, capacity, true)
+	// Keep filter matches and their hydrated tags on the same snapshot during live edits.
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return d.queryAndHydrateItemsQ(ctx, tx, query, args, capacity, true)
 }
 
 func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query string, args []any, capacity int, hydrateRefs bool) ([]model.Item, error) {
@@ -1386,6 +1414,16 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		}
 	}
 	if err := arows.Err(); err != nil {
+		return err
+	}
+	files := make(map[string]*model.Attachment)
+	for i := range items {
+		for j := range items[i].Attachments {
+			file := &items[i].Attachments[j]
+			files[file.ID] = file
+		}
+	}
+	if err := hydrateAttachmentTags(ctx, q, files); err != nil {
 		return err
 	}
 
@@ -2073,7 +2111,37 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
 	}
 	a.CreatedAt = parseTime(createdAt)
+	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}); err != nil {
+		return nil, err
+	}
 	return &a, nil
+}
+
+func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment) error {
+	if len(files) == 0 {
+		return nil
+	}
+	in, args, err := itemIDFilter(slices.Collect(maps.Keys(files)))
+	if err != nil {
+		return err
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT at.attachment_id, t.id, t.name, at.source
+		FROM attachment_tags at JOIN tags t ON t.id = at.tag_id
+		WHERE at.attachment_id IN `+in+` ORDER BY t.name`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var tag model.Tag
+		if err := rows.Scan(&id, &tag.ID, &tag.Name, &tag.Source); err != nil {
+			return err
+		}
+		files[id].Tags = append(files[id].Tags, tag)
+	}
+	return rows.Err()
 }
 
 type MediaMetaUpdate struct {
@@ -2421,13 +2489,40 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 
 // --- Tags ---
 
+const tagAssignments = `
+	SELECT item_id, tag_id, source FROM item_tags
+	UNION ALL
+	SELECT a.item_id, at.tag_id, at.source FROM attachment_tags at JOIN attachments a ON a.id = at.attachment_id`
+
+const taggedItemFilter = `i.id IN (
+	SELECT item_id FROM (` + tagAssignments + `) WHERE tag_id = (SELECT id FROM tags WHERE name = ?)
+)`
+
+func hasTag(tags []model.Tag, name string) bool {
+	return slices.ContainsFunc(tags, func(t model.Tag) bool { return strings.EqualFold(t.Name, name) })
+}
+
+func matchSingleTag(items []model.Item, name string) {
+	for i := range items {
+		item := &items[i]
+		if hasTag(item.Tags, name) {
+			continue
+		}
+		for _, file := range item.Attachments {
+			if hasTag(file.Tags, name) {
+				item.MatchedAttachmentIDs = append(item.MatchedAttachmentIDs, file.ID)
+			}
+		}
+	}
+}
+
 func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
 	// Scan assignments sequentially and probe live IDs without loading item bodies.
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT t.id, t.name, counts.cnt
 		FROM (
-			SELECT it.tag_id, COUNT(*) AS cnt
-			FROM item_tags it
+			SELECT it.tag_id, COUNT(DISTINCT it.item_id) AS cnt
+			FROM (`+tagAssignments+`) it
 			CROSS JOIN items i INDEXED BY idx_items_active_date
 			WHERE i.id = it.item_id AND i.deleted_at IS NULL
 			GROUP BY it.tag_id
@@ -2477,7 +2572,7 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 	}
 	var addedNames, removedNames []string
 	for _, raw := range addTags {
-		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		name := normalizeTag(raw)
 		if name == "" {
 			continue
 		}
@@ -2487,7 +2582,7 @@ func (d *DB) ModifyItemTags(ctx context.Context, itemID string, addTags, removeT
 		addedNames = append(addedNames, name)
 	}
 	for _, raw := range removeTags {
-		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+		name := normalizeTag(raw)
 		if name == "" {
 			continue
 		}

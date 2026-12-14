@@ -78,3 +78,23 @@ test('usage history stores only identifiers, is bounded, deduplicated, and scope
     delete globalThis.localStorage;
   }
 });
+
+test('file tag matches keep the entire subset in Quick Find, including cached results', () => {
+  const post = { tags: [{ name: 'album' }], attachments: item.attachments.map(file => ({
+    ...file, tags: file.id === 'a' ? [{ name: 'other' }] : [{ name: 'Pick' }]
+  })) };
+  const files = (target, query) => matchingAttachments(target, query).map(file => file.id);
+  assert.deepEqual(files(post, '#pick'), ['b', 'c']);
+  assert.deepEqual(files(post, 'tag:pick #Album'), ['b', 'c']);
+  assert.deepEqual(files(post, '#pick #other'), []);
+  assert.deepEqual(files(post, '#pick type:image'), ['c']);
+  assert.deepEqual(files(post, '#pick type:video'), []);
+  assert.deepEqual(files(post, '#pick type:image ext:wav'), []);
+  assert.deepEqual(files(post, '#other ext:jpg'), []);
+  assert.deepEqual(files(post, '#album'), ['a', 'b', 'c']);
+  assert.deepEqual(files(post, 'pick'), ['b', 'c']);
+  const hit = { ...post, matched_attachment_ids: ['b', 'c'], match_context: { source: 'tag', attachment_id: 'b' } };
+  assert.deepEqual(files(hit, '#pick'), ['b', 'c']);
+  assert.deepEqual(files({ ...hit, matched_attachment_ids: ['c'] }, '#pick'), ['c']);
+  assert.deepEqual(files({ ...hit, match_context: { source: 'ocr', attachment_id: 'c' } }, '#pick marble'), ['c']);
+});

@@ -26,6 +26,7 @@ var schemaSQL string
 
 var (
 	ErrNotFound       = errors.New("not found")
+	ErrForbidden      = errors.New("forbidden")
 	ErrConflict       = errors.New("conflict")
 	ErrInvalidInput   = errors.New("invalid input")
 	ErrPairingExpired = errors.New("pairing session expired")
@@ -202,6 +203,13 @@ func (d *DB) migrate(ctx context.Context) error {
 	}
 
 	extraDDL := []string{
+		`CREATE TABLE IF NOT EXISTS attachment_tags (
+			attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+			tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+			source TEXT NOT NULL DEFAULT 'manual',
+			PRIMARY KEY (attachment_id, tag_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_attachment_tags_tag ON attachment_tags(tag_id, attachment_id)`,
 		`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS user_prefs (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS saved_views (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', query TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
@@ -252,7 +260,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("clean up orphaned offline pins: %w", err)
 	}
 
-	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')`)
+	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '4')`)
 	return nil
 }
 
@@ -398,6 +406,7 @@ var restoreTables = []string{
 	"link_embeds",
 	"tags",
 	"item_tags",
+	"attachment_tags",
 	"item_refs",
 	"api_tokens",
 	"upload_sessions",
@@ -786,21 +795,20 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	}
 	lrows.Close()
 
-	var tagNames []string
-	trows, err := tx.QueryContext(ctx, `SELECT t.name FROM tags t JOIN item_tags it ON it.tag_id = t.id WHERE it.item_id = ?`, itemID)
+	var tagNames string
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(group_concat(name, ' ' ORDER BY name), '') FROM tags WHERE id IN (
+			SELECT tag_id FROM item_tags WHERE item_id = ?1
+			UNION ALL
+			SELECT at.tag_id FROM attachments a JOIN attachment_tags at ON at.attachment_id = a.id
+			WHERE a.item_id = ?1
+		)`, itemID).Scan(&tagNames)
 	if err != nil {
 		return err
 	}
-	for trows.Next() {
-		var name string
-		if err := trows.Scan(&name); err == nil {
-			tagNames = append(tagNames, name)
-		}
-	}
-	trows.Close()
 
 	return d.writeItemFTSTx(ctx, tx, itemID, body, strings.Join(filenames, " "),
-		strings.Join(extracted, " "), strings.Join(linkParts, " "), strings.Join(tagNames, " "))
+		strings.Join(extracted, " "), strings.Join(linkParts, " "), tagNames)
 }
 
 func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filenames, extracted, links, tags string) error {

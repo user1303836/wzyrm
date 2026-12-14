@@ -144,6 +144,15 @@ CREATE TABLE IF NOT EXISTS item_tags (
 CREATE INDEX IF NOT EXISTS idx_item_tags_tag_item ON item_tags(tag_id, item_id DESC);
 DROP INDEX IF EXISTS idx_item_tags_tag;
 
+CREATE TABLE IF NOT EXISTS attachment_tags (
+    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+    tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'manual',
+    PRIMARY KEY (attachment_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachment_tags_tag ON attachment_tags(tag_id, attachment_id);
+
 CREATE TABLE IF NOT EXISTS item_refs (
     source_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     target_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,

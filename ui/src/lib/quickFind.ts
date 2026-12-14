@@ -1,6 +1,7 @@
 import { arenaFileTitle } from './arena.ts';
 import { pieceLabel, provenance } from './pieces.ts';
 import { parseSearchFilters } from './searchFilters.ts';
+import { matchedAttachments, taggedItem } from './tags.ts';
 import { quoteOffsets, quoteRange } from './quoteRange.ts';
 import type { Attachment, Item, MatchContext } from './types';
 
@@ -46,30 +47,41 @@ export function searchTerms(query: string) {
 
 // The search API ranks whole items. Resolve the matching file before rendering any actions.
 export function matchingAttachments(item: Item, query: string): Attachment[] {
-  let attachments = item.attachments ?? [];
-  const ids = item.matched_attachment_ids;
-  if (ids) attachments = attachments.filter(a => ids.includes(a.id));
-  const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
-  const source = direct && attachments.find(a => a.id === direct);
-  if (source) return [source];
-  if (!query.trim() || attachments.length <= 1) return attachments;
+  let attachments = matchedAttachments(item);
   const { filters, text } = parseSearchFilters(query, undefined, true);
+  const tags = filters.filter(f => f.kind === 'tag').map(f => f.value);
   const kinds = filters.filter(f => f.kind === 'type').map(f => f.value);
   const extensions = filters.filter(f => f.kind === 'ext').map(f => f.value);
+  const matchesKind = (file: Attachment) => kinds.includes(file.kind) ||
+    (kinds.includes('media') && ['image', 'video'].includes(file.kind));
+  const matchesExtension = (file: Attachment) => extensions.some(ext => file.filename.toLowerCase().endsWith(`.${ext}`));
+  if (tags.length && !item.matched_attachment_ids?.length && (item.tags || attachments.some(a => a.tags))) {
+    const match = taggedItem(item, tags);
+    if (!match) return [];
+    attachments = matchedAttachments(match);
+    if (kinds.length && !kinds.some(kind => ['link', 'note', 'tab_dump'].includes(kind))) {
+      attachments = attachments.filter(matchesKind);
+    }
+    if (extensions.length) attachments = attachments.filter(matchesExtension);
+  }
+  const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
+  const source = direct && attachments.find(a => a.id === direct);
+  if (source && !(tags.length && item.match_context?.source === 'tag')) return [source];
+  if (!query.trim() || attachments.length <= 1) return attachments;
   const terms = freeWords(text);
   const scored = attachments.map((attachment) => {
     const name = attachment.filename.toLowerCase();
     const text = terms.length ? attachment.extracted_text?.toLowerCase() : '';
     const normalized = words(name);
     let score = 0;
-    if (extensions.some((ext) => name.endsWith(`.${ext}`))) score += 100;
-    if (kinds.includes(attachment.kind) ||
-        (kinds.includes('media') && ['image', 'video'].includes(attachment.kind))) score += 50;
+    if (matchesExtension(attachment)) score += 100;
+    if (matchesKind(attachment)) score += 50;
     for (const term of terms) {
       if (name === term) score += 30;
       else if (name.includes(term)) score += 10;
       else if (words(term) && normalized.includes(words(term))) score += 9;
       else if (text?.includes(term)) score += 5;
+      else if (attachment.tags?.some(tag => tag.name.toLowerCase().includes(term))) score += 4;
     }
     return { attachment, score };
   });

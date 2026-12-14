@@ -129,6 +129,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Shelf** gathers files and posts from different channels and searches. Drag the group into another app, detach the shelf to collect files, or save an ordered reference post without copying the originals. The shelf stays on this device for the current library.
 - **Saved around this time** opens a timeline across every channel from an item’s menu, Inspector, or Quick Find Actions. Start with the hour on either side of a save, then narrow to 15 minutes or widen to a day or week.
 - **Workspace tools.** Filter the Stream or Grid by type and date, save filtered views, and favorite channels and views in the resizable sidebar. Hover over the right rail for shortcuts or open **More** in narrow windows.
+- **File tags.** Select files and use **Tag selected files**, or right-click one file in a group and choose **Tag file**. **Tag entire post** applies to every file. Open a tag to see matching files in Grid or Stream. **Show all** reveals the rest of the post.
 - **Inspector** (`I`) shows media metadata, file locations, native file icons, color swatches and extension filters. Use **More** on a post to edit tags, reply, share or archive it in `#archive`.
 
 ### Creative Drag-Out & Sharing

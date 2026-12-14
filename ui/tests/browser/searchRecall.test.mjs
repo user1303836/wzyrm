@@ -413,7 +413,7 @@ test('image context action and Inspector swatches preserve hex copy', async t =>
   assert.equal(await qf(page).getByRole('option', { name: 'Screenshot 2026-10-21.png' }).count(), 0);
   await inputEscape(page);
   await image.click({ button: 'right' });
-  await page.getByText('Inspect / Info', { exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Inspect', exact: true }).click();
   const swatch = page.locator('[data-inspector-colors]').getByRole('button', { name: 'Find images with #255bbf' });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await swatch.click({ button: 'right' });

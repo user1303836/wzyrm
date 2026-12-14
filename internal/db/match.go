@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -227,9 +228,33 @@ func transcriptLink(links []model.LinkEmbed) string {
 	return ""
 }
 
+func firstFileTag(postTags []model.Tag, requested []string) string {
+	for _, tag := range requested {
+		if !hasTag(postTags, tag) {
+			return tag
+		}
+	}
+	return ""
+}
+
+func matchAttachmentTag(item *model.Item, requested []string) {
+	if item.MatchContext != nil || len(item.MatchedAttachmentIDs) == 0 {
+		return
+	}
+	if tag := firstFileTag(item.Tags, requested); tag != "" {
+		item.MatchContext = &model.MatchContext{
+			Source: "tag", Label: "File tag", AttachmentID: item.MatchedAttachmentIDs[0],
+			Snippet: "#" + tag, Highlights: []model.Highlight{{Start: 1, End: 1 + utf8.RuneCountInString(tag)}},
+		}
+	}
+}
+
 func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.TranscriptCue) {
 	var best passage
 	for _, a := range item.Attachments {
+		if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
+			continue
+		}
 		if a.ExtractedText != "" {
 			switch {
 			case a.Kind == "video" || a.Kind == "audio" || len(cues[a.ID]) > 0:
@@ -259,6 +284,16 @@ func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.Tra
 	}
 	if item.Metadata["derived_kind"] == "tab_collection" {
 		best.consider(terms, "Tab Dump", "title", "Title", "", "")
+	}
+	if best.count == 0 {
+		for _, a := range item.Attachments {
+			if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
+				continue
+			}
+			for _, tag := range a.Tags {
+				best.consider(terms, "#"+tag.Name, "tag", "File tag", a.ID, "")
+			}
+		}
 	}
 	item.MatchContext = best.excerpt()
 	m := item.MatchContext
