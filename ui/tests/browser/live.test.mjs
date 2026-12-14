@@ -330,12 +330,16 @@ test('file lens gains new files and drops a post when its last file is removed',
   });
   assert.equal(response.status(), 201);
   const post = await response.json();
-  const row = page.locator(`article[data-item-id="${post.id}"]`);
+  const row = page.locator(`[data-file-row="${post.attachments[0].id}"]`);
   await row.waitFor();
+  assert.equal(await page.getByRole('button', { name: 'List', exact: true }).getAttribute('aria-pressed'), 'true');
+  await row.press('Space');
+  await page.locator('[data-file-preview] pre').filter({ hasText: /^file$/ }).waitFor();
   assert.equal((await page.request.delete('/api/v1/attachments/' + post.attachments[0].id)).status(), 200);
   await row.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-file-preview]').count(), 0);
   await page.locator('[data-channel-drop-slug="general"]').click();
-  await row.getByText(post.body, { exact: true }).waitFor();
+  await page.locator(`article[data-item-id="${post.id}"]`).getByText(post.body, { exact: true }).waitFor();
 });
 
 test('tag results drop a post when another client removes the tag', async t => {
@@ -1400,4 +1404,72 @@ test('composer queues the rest of a split in order if the connection drops', asy
   const posts = rows.filter(item => names.includes(item.attachments?.[0]?.filename)).reverse();
   assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
   assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
+});
+
+test('the contact sheet keeps a focused photo in place and separates marquee from click', async t => {
+  const page = await openPage(t);
+  const { post } = await uploadImages(page, Array.from({ length: 18 }, (_, i) => `contact-${i}.png`));
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Media' }).click();
+  const images = page.locator(`[data-item-id="${post.id}"] [data-attachment-id]`);
+  const focused = images.nth(10);
+  await focused.evaluate(el => {
+    el.scrollIntoView({ block: 'center' });
+    el.focus({ preventScroll: true });
+  });
+  const center = el => el.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return [x + width / 2, y + height / 2];
+  });
+  const [, y] = await center(focused);
+  const slider = page.getByRole('slider', { name: 'Thumbnail size' });
+  await slider.press('End');
+  assert.ok(Math.abs((await center(focused))[1] - y) < 2);
+  await page.getByRole('button', { name: 'Justified', exact: true }).click();
+  assert.ok(Math.abs((await center(focused))[1] - y) < 2);
+  await page.keyboard.press('Home');
+  assert.ok(await images.first().evaluate(el => el === document.activeElement));
+  assert.equal(await page.locator('[data-wzyrm-part="feed"]').evaluate(el => el.scrollTop), 0);
+  await page.mouse.move(...await center(images.first()));
+  await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.mouse.move(...await center(images.nth(1)), { steps: 5 });
+  await page.locator('[data-sheet-marquee]').waitFor();
+  assert.equal(await page.locator('[data-sheet-cell].selected').count(), 2);
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await images.first().click();
+  await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
+});
+
+test('Files ranges and outbound drags follow the filtered list in natural sort order', async t => {
+  const page = await openPage(t);
+  for (const name of ['Session 2.xrns', 'Session 10.xrns', 'Notes.txt']) {
+    const response = await page.request.post('/api/v1/channels/general/items', {
+      multipart: { files: { name, mimeType: 'application/octet-stream', buffer: Buffer.from(name) } }
+    });
+    assert.equal(response.status(), 201);
+  }
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  await page.getByRole('button', { name: /^\.xrns/ }).click();
+  const table = page.getByRole('grid', { name: 'Files' });
+  await table.getByRole('button', { name: 'Name', exact: true }).click();
+  const rows = table.locator('[data-file-row]');
+  assert.deepEqual(await rows.locator('.filename').allTextContents(), ['Session 2.xrns', 'Session 10.xrns']);
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await rows.first().evaluate(el => el === document.activeElement));
+  await rows.first().getByRole('checkbox').click();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await rows.last().evaluate(el => el === document.activeElement));
+  await page.keyboard.press('ArrowUp');
+  await rows.last().click({ modifiers: ['Shift'] });
+  assert.equal(await table.locator('[aria-selected="true"]').count(), 2);
+  const ids = await rows.first().evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+    el.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    return dataTransfer.getData('application/x-wzyrm-attachment').split(',');
+  });
+  assert.deepEqual(ids, await rows.evaluateAll(nodes => nodes.map(row => row.dataset.fileRow)));
 });

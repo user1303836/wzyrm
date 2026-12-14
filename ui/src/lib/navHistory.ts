@@ -12,7 +12,7 @@ export interface QuickFindState {
 }
 
 export interface WorkspaceState {
-  viewMode: 'stream' | 'grid';
+  viewMode: 'stream' | 'grid' | 'list';
   typeFilter: TypeFilter;
   dateFilter: DateFilterValue | null;
   sort: SearchSort;
@@ -40,8 +40,9 @@ export interface NavSnapshot extends WorkspaceState {
 export function workspaceState(nav: NavTarget, defaultMode: WorkspaceState['viewMode'] = 'stream'): WorkspaceState {
   const saved = nav.kind === 'view' ? nav.view.view_state : undefined;
   const date = saved?.date_filter;
+  const lens = nav.kind === 'lens' ? nav.lens : null;
   return {
-    viewMode: saved?.view_mode ?? (nav.kind === 'lens' && nav.lens === 'media' ? 'grid' : defaultMode),
+    viewMode: saved?.view_mode ?? (lens === 'media' ? 'grid' : lens === 'file' ? 'list' : defaultMode),
     typeFilter: saved?.type_filter ?? 'all',
     dateFilter: date?.preset ? buildPresetDateFilter(date.preset) : date ?? null,
     sort: saved?.sort ?? 'newest',

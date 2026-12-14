@@ -38,7 +38,11 @@
     | 'pause'
     | 'grip'
     | 'list'
+    | 'table'
     | 'grid'
+    | 'justified'
+    | 'tight'
+    | 'comfortable'
     | 'sidebar'
     | 'keyboard'
     | 'globe'
@@ -237,6 +241,21 @@
     <line x1="3" x2="3.01" y1="6" y2="6" />
     <line x1="3" x2="3.01" y1="12" y2="12" />
     <line x1="3" x2="3.01" y1="18" y2="18" />
+  {:else if name === 'table'}
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="M3 9h18M3 15h18M14 3v18" />
+  {:else if name === 'justified'}
+    <rect width="11" height="7" x="2" y="3" rx="1" />
+    <rect width="6" height="7" x="16" y="3" rx="1" />
+    <rect width="6" height="7" x="2" y="14" rx="1" />
+    <rect width="11" height="7" x="11" y="14" rx="1" />
+  {:else if name === 'tight'}
+    <rect width="5" height="16" x="2" y="4" rx="1" />
+    <rect width="5" height="16" x="9.5" y="4" rx="1" />
+    <rect width="5" height="16" x="17" y="4" rx="1" />
+  {:else if name === 'comfortable'}
+    <rect width="6" height="16" x="2" y="4" rx="1" />
+    <rect width="6" height="16" x="16" y="4" rx="1" />
   {:else if name === 'grid'}
     <rect width="7" height="7" x="3" y="3" rx="1" />
     <rect width="7" height="7" x="14" y="3" rx="1" />
