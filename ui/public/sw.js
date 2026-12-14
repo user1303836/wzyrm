@@ -1,9 +1,10 @@
-const CACHE_NAME = 'wzyrm-shell-v1';
-const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const assets = self.shellAssets || [];
+const CACHE_NAME = 'wzyrm-shell-' + (assets.find((path) => path.endsWith('.js')) || 'v1');
+const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', ...assets];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS))
   );
   self.skipWaiting();
 });
@@ -11,7 +12,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith('wzyrm-shell-') && k !== CACHE_NAME).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -44,10 +45,10 @@ self.addEventListener('fetch', (event) => {
       .then((resp) => {
         if (resp.ok && (url.pathname === '/' || url.pathname === '/index.html')) {
           const copy = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy));
+          caches.open(CACHE_NAME).then((c) => c.put('/', copy));
         }
         return resp;
       })
-      .catch(() => caches.match('/index.html'))
+      .catch(() => caches.match('/'))
   );
 });

@@ -118,8 +118,6 @@
   import Sidebar from './components/Sidebar.svelte';
   import ItemCard from './components/ItemCard.svelte';
   import TabDumpCard from './components/TabDumpCard.svelte';
-  import TabDumpView from './components/TabDumpView.svelte';
-  import TabDumpModal from './components/TabDumpModal.svelte';
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
@@ -127,12 +125,9 @@
   import QuickFind from './components/QuickFind.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
-  import InspectorDrawer from './components/InspectorDrawer.svelte';
   import DateFilterPopover from './components/DateFilterPopover.svelte';
   import Lightbox from './components/Lightbox.svelte';
-  import ReaderModal from './components/ReaderModal.svelte';
-  import SettingsModal, { type SettingsTab } from './components/SettingsModal.svelte';
-  import OnboardingModal from './components/OnboardingModal.svelte';
+  import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
   import QuickCaptureView from './components/QuickCaptureView.svelte';
@@ -283,6 +278,34 @@
       inspectedTarget.fallbackItem ??
       null
     );
+  });
+
+  let panels = $state.raw<typeof import('./components/panels')>();
+  let loadingPanels = false;
+  const panelRequested = $derived(
+    settingsOpen || onboardingOpen || tabDumpModalOpen || !!activeTabDumpId || !!readerLink || !!inspectedItem
+  );
+
+  async function loadPanels() {
+    if (panels || loadingPanels) return;
+    loadingPanels = true;
+    try {
+      panels = await import('./components/panels');
+    } catch {
+      if (panelRequested) {
+        settingsOpen = onboardingOpen = tabDumpModalOpen = false;
+        activeTabDumpId = null;
+        readerLink = null;
+        inspectedTarget = null;
+        showToast('Could not load this view. Please reload and try again.');
+      }
+    } finally {
+      loadingPanels = false;
+    }
+  }
+
+  $effect(() => {
+    if (!panels && panelRequested) loadPanels();
   });
 
   const rightDrawerOpen = $derived(
@@ -2459,6 +2482,7 @@
       }
     });
 
+    let warmPanels: number | undefined;
     let unlistenStash: (() => void) | null = null;
 
     (async () => {
@@ -2494,6 +2518,9 @@
       }
 
       await loadFeed(activeNav);
+      if (typeof requestIdleCallback === 'function') {
+        warmPanels = requestIdleCallback(loadPanels);
+      }
       if (ok) {
         refreshStatus();
         fetchPrefs().then(applyPrefsObject).catch(() => {});
@@ -2535,6 +2562,7 @@
     return () => {
       unwatchTheme();
       unlistenStash?.();
+      if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
       clearInterval(statusInterval);
@@ -2620,8 +2648,8 @@
       />
 
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
-        {#if activeTabDumpId}
-          <TabDumpView
+        {#if activeTabDumpId && panels}
+          <panels.TabDumpView
             bind:this={tabDumpViewRef}
             itemId={activeTabDumpId}
             {channels}
@@ -3185,34 +3213,36 @@
         onDragError={(msg) => showToast(msg)}
       />
 
-      <InspectorDrawer
-        item={inspectedItem}
-        initialAttachmentId={inspectedTarget?.attachmentId ?? null}
-        onClose={() => (inspectedTarget = null)}
-        onTogglePin={handleTogglePin}
-        onSaveNote={async (target, nextBody) => {
-          const updated = await updateItem(target.id, { body: nextBody });
-          upsertLocalItem(updated);
-        }}
-        onAddTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [tag]);
-          upsertLocalItem(updated);
-          refreshBootstrap();
-        }}
-        onRemoveTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [], [tag]);
-          upsertLocalItem(updated);
-          refreshBootstrap();
-        }}
-        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-        onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
-        onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
-        onOpenLightbox={(att, target) => (lightboxEntry = { att, item: target })}
-        onOpenTabDump={(target) => openTabDump(target.id)}
-        onDownloadAttachment={handleDownloadSingleAttachment}
-        onRevealAttachment={handleRevealAttachment}
-        onToast={(msg) => showToast(msg)}
-      />
+      {#if panels}
+        <panels.InspectorDrawer
+          item={inspectedItem}
+          initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          onClose={() => (inspectedTarget = null)}
+          onTogglePin={handleTogglePin}
+          onSaveNote={async (target, nextBody) => {
+            const updated = await updateItem(target.id, { body: nextBody });
+            upsertLocalItem(updated);
+          }}
+          onAddTag={async (target, tag) => {
+            const updated = await modifyItemTags(target.id, [tag]);
+            upsertLocalItem(updated);
+            refreshBootstrap();
+          }}
+          onRemoveTag={async (target, tag) => {
+            const updated = await modifyItemTags(target.id, [], [tag]);
+            upsertLocalItem(updated);
+            refreshBootstrap();
+          }}
+          onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+          onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+          onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
+          onOpenLightbox={(att, target) => (lightboxEntry = { att, item: target })}
+          onOpenTabDump={(target) => openTabDump(target.id)}
+          onDownloadAttachment={handleDownloadSingleAttachment}
+          onRevealAttachment={handleRevealAttachment}
+          onToast={(msg) => showToast(msg)}
+        />
+      {/if}
     </div>
 
     <StatusStrip
@@ -3270,78 +3300,80 @@
     onDragError={(msg) => showToast(msg)}
   />
 
-  <ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
+  {#if panels}
+    <panels.ReaderModal link={readerLink} onClose={() => (readerLink = null)} />
 
-  <SettingsModal
-    open={settingsOpen}
-    initialTab={settingsTab}
-    {themeMode}
-    {customThemes}
-    {autoDownloadMedia}
-    {mediaPlatforms}
-    {autoTagEnabled}
-    {autoTagMax}
-    {autoTagVocabularyOnly}
-    {hotkeys}
-    {channels}
-    {routingRules}
-    {serverInfo}
-    status={statusInfo}
-    {wsConnected}
-    {installingYtdlp}
-    {ytdlpInstallError}
-    {uiZoom}
-    onClose={() => (settingsOpen = false)}
-    onChangeTheme={handleChangeTheme}
-    onChangeUiZoom={(z) => applyUiZoom(z, false)}
-    onRefreshThemes={refreshCustomThemesList}
-    onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
-    onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
-    onToggleMediaPlatform={handleToggleMediaPlatform}
-    onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
-    onInstallYtdlp={() => handleInstallYtdlp()}
-    onUpdateHotkeys={handleUpdateHotkeys}
-    onRulesChanged={(r) => (routingRules = r)}
-    onOpenSetup={() => {
-      refreshStatus(true);
-      autoOpenedOnboarding = false;
-      onboardingOpen = true;
-    }}
-  />
+    <panels.SettingsModal
+      open={settingsOpen}
+      initialTab={settingsTab}
+      {themeMode}
+      {customThemes}
+      {autoDownloadMedia}
+      {mediaPlatforms}
+      {autoTagEnabled}
+      {autoTagMax}
+      {autoTagVocabularyOnly}
+      {hotkeys}
+      {channels}
+      {routingRules}
+      {serverInfo}
+      status={statusInfo}
+      {wsConnected}
+      {installingYtdlp}
+      {ytdlpInstallError}
+      {uiZoom}
+      onClose={() => (settingsOpen = false)}
+      onChangeTheme={handleChangeTheme}
+      onChangeUiZoom={(z) => applyUiZoom(z, false)}
+      onRefreshThemes={refreshCustomThemesList}
+      onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
+      onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
+      onToggleMediaPlatform={handleToggleMediaPlatform}
+      onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
+      onInstallYtdlp={() => handleInstallYtdlp()}
+      onUpdateHotkeys={handleUpdateHotkeys}
+      onRulesChanged={(r) => (routingRules = r)}
+      onOpenSetup={() => {
+        refreshStatus(true);
+        autoOpenedOnboarding = false;
+        onboardingOpen = true;
+      }}
+    />
 
-  <OnboardingModal
-    open={onboardingOpen}
-    status={statusInfo}
-    {wsConnected}
-    {installingYtdlp}
-    {ytdlpInstallError}
-    onInstallYtdlp={() => handleInstallYtdlp()}
-    onClose={() => {
-      onboardingOpen = false;
-      autoOpenedOnboarding = false;
-    }}
-    onConnected={handleHubReconnected}
-  />
+    <panels.OnboardingModal
+      open={onboardingOpen}
+      status={statusInfo}
+      {wsConnected}
+      {installingYtdlp}
+      {ytdlpInstallError}
+      onInstallYtdlp={() => handleInstallYtdlp()}
+      onClose={() => {
+        onboardingOpen = false;
+        autoOpenedOnboarding = false;
+      }}
+      onConnected={handleHubReconnected}
+    />
 
-  <TabDumpModal
-    open={tabDumpModalOpen}
-    {channels}
-    defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
-    onClose={() => {
-      tabDumpModalOpen = false;
-      tabDumpModalChannelSlug = null;
-    }}
-    onCreated={(created, tabCount) => {
-      upsertLocalItem(created);
-      refreshBootstrap();
-      showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
-        actionLabel: 'Open',
-        onAction: () => openTabDump(created.id),
-        durationMs: 5000
-      });
-    }}
-    onToast={(msg) => showToast(msg)}
-  />
+    <panels.TabDumpModal
+      open={tabDumpModalOpen}
+      {channels}
+      defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
+      onClose={() => {
+        tabDumpModalOpen = false;
+        tabDumpModalChannelSlug = null;
+      }}
+      onCreated={(created, tabCount) => {
+        upsertLocalItem(created);
+        refreshBootstrap();
+        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
+          actionLabel: 'Open',
+          onAction: () => openTabDump(created.id),
+          durationMs: 5000
+        });
+      }}
+      onToast={(msg) => showToast(msg)}
+    />
+  {/if}
 
   {#if pendingDeleteChannel}
     <div
