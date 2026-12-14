@@ -584,7 +584,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			firstAttID = att.ID
 		}
 		attached++
-		w.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+		w.ensureAttachmentView(ctx, ev.ChannelID, att)
 		finish()
 		if w.media != nil {
 			w.media.Enqueue(att.ID)
@@ -1327,7 +1327,7 @@ func (w *Worker) downloadAndAttachMedia(
 	}
 
 	existingHashes[hash] = true
-	w.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+	w.ensureAttachmentView(ctx, ev.ChannelID, att)
 	if w.media != nil {
 		w.media.Enqueue(att.ID)
 	}
@@ -1335,6 +1335,12 @@ func (w *Worker) downloadAndAttachMedia(
 		w.bus.Publish(ev)
 	}
 	return nil
+}
+
+func (w *Worker) ensureAttachmentView(ctx context.Context, channelID string, att *model.Attachment) {
+	if _, slug, err := w.db.ResolveChannel(ctx, channelID); err == nil {
+		w.store.EnsureViewSymlink(slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+	}
 }
 
 func fxPrimaryText(t *fxTweet) string {

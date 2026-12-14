@@ -1,4 +1,5 @@
 import type { BootstrapResponse, Item, QueuedDrop } from './types';
+import type { ChannelIndex } from './channels';
 
 const DB_NAME = 'wzyrm_cache_v1';
 const DB_VERSION = 1;
@@ -184,6 +185,41 @@ export async function saveCachedFeed(
   libraryId?: string | null
 ): Promise<void> {
   return idbPutSoft(STORE_FEEDS, scopedFeedKey(feedKey, libraryId), items.slice(0, 150));
+}
+
+export async function renameCachedChannels(libraryId: string, index: ChannelIndex): Promise<void> {
+  try {
+    const db = await openIDB();
+    // Read and update in one transaction so a second window can't resurrect a sent drop.
+    const tx = db.transaction([STORE_FEEDS, STORE_OUTBOX], 'readwrite');
+    tx.onabort = () => reportCacheWriteWarning(tx.error);
+    const feeds = tx.objectStore(STORE_FEEDS);
+    for (const [oldSlug, slug] of index.renamed) {
+      const from = scopedFeedKey(`ch:${oldSlug}:`, libraryId);
+      const to = scopedFeedKey(`ch:${slug}:`, libraryId);
+      const request = feeds.openCursor(IDBKeyRange.bound(from, from + '\uffff'));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        feeds.put((cursor.value as Item[]).map(index.item), to + String(cursor.key).slice(from.length));
+        cursor.delete();
+        cursor.continue();
+      };
+    }
+    const outbox = tx.objectStore(STORE_OUTBOX).openCursor();
+    outbox.onsuccess = () => {
+      const cursor = outbox.result;
+      if (!cursor) return;
+      const drop = cursor.value as QueuedDrop;
+      if (drop.libraryId === libraryId) {
+        const next = index.drop(drop);
+        if (drop !== next) cursor.update(next);
+      }
+      cursor.continue();
+    };
+  } catch (err) {
+    reportCacheWriteWarning(err);
+  }
 }
 
 export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<void> {

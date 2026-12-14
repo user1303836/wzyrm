@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
+  import { channelIndex } from '../lib/channels';
   import { fetchChannelItems, fetchGlobalItems, fetchItem, searchItems, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
@@ -46,7 +47,11 @@
   let remote = $state.raw<Item[] | null>(null);
   const chips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'type:tab_dump', 'date:today', 'after:7d', 'pinned:true'];
   let query = $state(untrack(() => initialQuery));
-  let scope = $state(untrack(() => scopeChannelSlug));
+  let scopeCleared = $state(false);
+  const scope = $derived(scopeCleared ? null : scopeChannelSlug);
+  const scopeId = $derived(scope && (channels.find((c) => c.slug === scope)?.id ?? scope));
+  const currentChannels = $derived(channelIndex(channels));
+  let previousChannels = untrack(() => channels);
   let recents = $state.raw<Item[] | null>(null);
   let used = $state.raw<Hit[]>([]);
   let results = $state.raw<Item[]>([]);
@@ -82,14 +87,20 @@
   });
 
   $effect(() => {
-    void scope;
+    const changes = channelIndex(channels, previousChannels);
+    previousChannels = channels;
+    if (changes.renamed.size) query = changes.query(untrack(() => query));
+  });
+
+  $effect(() => {
+    void scopeId;
     void libraryId;
     recents = remote = null;
     used = [];
   });
 
   $effect(() => {
-    const slug = scope;
+    const slug = scopeId;
     const library = libraryId;
     if (!slug && !hasTerm) void recentRevision;
     const controller = new AbortController();
@@ -159,7 +170,10 @@
         const shown = grid && files.length ? files : [files[0]];
         return shown.map((attachment) => ({ key: `${item.id}:${attachment?.id ?? ''}`, item, attachment }));
       });
-      if (hits.length) groups.push({ label, strip: Boolean(strip), start: offset, hits });
+      if (hits.length) groups.push({
+        label, strip: Boolean(strip), start: offset,
+        hits: hits.map((hit) => ({ ...hit, item: currentChannels.item(hit.item) }))
+      });
       offset += hits.length;
     }
     if (term) {
@@ -432,7 +446,7 @@
       toggleGrid();
     } else if (e.key === 'Backspace' && !query && scope && e.target === input) {
       handled();
-      scope = null;
+      scopeCleared = true;
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       handled();
       stepVertical(e.key === 'ArrowDown' ? 1 : -1);
@@ -473,7 +487,7 @@
     <div class="searchbar" data-tauri-drag-region>
       <Icon name="search" size={17}/>
       {#if scope}
-        <button class="scope" aria-label="Remove channel scope" onclick={() => { scope = null; input.focus(); }}>
+        <button class="scope" aria-label="Remove channel scope" onclick={() => { scopeCleared = true; input.focus(); }}>
           in:#{scope} <Icon name="x" size={12} />
         </button>
       {/if}
@@ -628,7 +642,7 @@
 </div>
 
 {#if aroundAnchor}
-  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating}
+  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating} {currentChannels}
     onClose={() => {
       aroundAnchor = null;
       void tick().then(() => { if (!disposed) input.focus(); });

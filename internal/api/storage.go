@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
@@ -76,10 +77,32 @@ func (s *Server) listManagedBlobEntries(ctx context.Context) ([]storage.BlobEntr
 	return out, nil
 }
 
+func (s *Server) renameChannelViews(from, to string, files db.ChannelViewFiles) (func() error, error) {
+	if !s.store.EnableViewsMirror {
+		return nil, nil
+	}
+	undo, err := s.store.RenameChannelViews(from, to)
+	if err != nil || undo != nil {
+		return undo, err
+	}
+	// Restore a missing mirror under the old name so rollback still works.
+	atts, err := files()
+	if err != nil || len(atts) == 0 {
+		return nil, err
+	}
+	for _, a := range atts {
+		if err := s.store.EnsureViewSymlink(from, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt); err != nil {
+			return nil, err
+		}
+	}
+	return s.store.RenameChannelViews(from, to)
+}
+
 func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 	if !s.store.EnableViewsMirror {
 		return
 	}
+	defer s.store.BeginIngest()()
 	atts, err := s.db.ListAllAttachmentsForViews(ctx)
 	if err != nil {
 		return

@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
   import type { Item } from '../lib/types';
+  import type { ChannelIndex } from '../lib/channels';
   import { fetchItem } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
@@ -11,8 +12,9 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { shelf, accept, onShow, raised = false }: {
+  let { shelf, currentChannels, accept, onShow, raised = false }: {
     shelf: ShelfStore;
+    currentChannels: ChannelIndex;
     accept: boolean;
     onShow: (item: Item) => void;
     raised?: boolean;
@@ -32,7 +34,7 @@
   let remaining = lifetime;
   let dragTimer: ReturnType<typeof setTimeout>;
   const controller = new AbortController();
-  const current = $derived(queue[0]);
+  const current = $derived(queue[0] && { ...queue[0], item: currentChannels.item(queue[0].item) });
   const paused = $derived(hover || focus || dragging || busy || preparing);
   const dragFiles = $derived(current ? current.files.length ? current.files : itemDragFiles(current.item) : []);
   const sameSource = $derived(current && queue.every((entry) => entry.source === current.source));

@@ -418,6 +418,41 @@ func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
 	return err == nil && !st.IsDir()
 }
 
+// RenameChannelViews moves the directory at the same depth, preserving relative
+// symlinks. The caller holds the exclusive ingest lock until commit or undo.
+func (m *Manager) RenameChannelViews(oldSlug, newSlug string) (func() error, error) {
+	if !m.EnableViewsMirror || oldSlug == newSlug {
+		return nil, nil
+	}
+	if !channelDirRe.MatchString(oldSlug) || !channelDirRe.MatchString(newSlug) {
+		return nil, errors.New("invalid channel directory")
+	}
+	from := filepath.Join(m.ViewsDir, oldSlug)
+	to := filepath.Join(m.ViewsDir, newSlug)
+	src, err := os.Lstat(from)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if src != nil && !src.IsDir() {
+		return nil, fmt.Errorf("channel view %q is not a directory", oldSlug)
+	}
+	// On case-insensitive volumes both spellings can name the same directory.
+	if dst, err := os.Lstat(to); err == nil {
+		if src == nil || !os.SameFile(src, dst) {
+			return nil, os.ErrExist
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if src == nil {
+		return nil, nil
+	}
+	if err := os.Rename(from, to); err != nil {
+		return nil, err
+	}
+	return func() error { return os.Rename(to, from) }, nil
+}
+
 // ViewSymlinkPath returns the deterministic path under views/<channel-slug>/ for an attachment.
 func (m *Manager) ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename string, createdAt time.Time) string {
 	chDir := filepath.Join(m.ViewsDir, sanitizeChannelDir(channelSlug))
@@ -451,10 +486,10 @@ func (m *Manager) ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename st
 }
 
 // EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
-// pointing at the canonical local blob (or linked file). Non-fatal if OS/backend doesn't support it.
-func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) {
+// pointing at the canonical local blob (or linked file). Remote-only files have no link.
+func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) error {
 	if !m.EnableViewsMirror {
-		return
+		return nil
 	}
 	var target string
 	if storageMode == "linked" {
@@ -463,13 +498,13 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 		target = lp
 	}
 	if target == "" {
-		return
+		return nil
 	}
 
 	linkPath := m.ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename, createdAt)
 	chDir := filepath.Dir(linkPath)
 	if err := os.MkdirAll(chDir, 0o755); err != nil {
-		return
+		return err
 	}
 
 	relTarget, err := filepath.Rel(chDir, target)
@@ -477,15 +512,16 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 		relTarget = target
 	}
 	_ = os.Remove(linkPath)
-	_ = os.Symlink(relTarget, linkPath)
+	return os.Symlink(relTarget, linkPath)
 }
 
 var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+var channelDirRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func sanitizeChannelDir(slug string) string {
 	trimmed := strings.TrimSpace(slug)
-	if trimmed == "_" {
-		return "_"
+	if channelDirRe.MatchString(trimmed) {
+		return trimmed
 	}
 	return sanitizeName(trimmed)
 }

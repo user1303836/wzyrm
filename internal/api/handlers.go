@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -455,6 +456,7 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Name          *string `json:"name"`
+		Slug          *string `json:"slug"`
 		Icon          *string `json:"icon"`
 		CategoryID    *string `json:"category_id"`
 		ClearCategory bool    `json:"clear_category"`
@@ -467,8 +469,13 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if s.store.EnableViewsMirror && (body.Name != nil || body.Slug != nil) {
+		// Exclude concurrent attachment writes until the directory and SQLite agree.
+		defer s.store.BeginRemoval()()
+	}
 	ch, ev, err := s.db.UpdateChannel(r.Context(), r.PathValue("id"), db.UpdateChannelInput{
 		Name:          body.Name,
+		Slug:          body.Slug,
 		Icon:          body.Icon,
 		CategoryID:    body.CategoryID,
 		ClearCategory: body.ClearCategory,
@@ -476,12 +483,20 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		DefaultView:   body.DefaultView,
 		DefaultTTLSec: body.DefaultTTLSec,
 		ClearTTL:      body.ClearTTL,
+		RenameViews:   s.renameChannelViews,
 	}, auth.ActorID)
+	if errors.Is(err, os.ErrExist) {
+		writeError(w, http.StatusConflict, "A folder or file already exists at the new channel location in views.")
+		return
+	}
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	if ev != nil {
+		ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+		s.bus.Publish(ev)
+	}
 	writeJSON(w, http.StatusOK, ch)
 }
 
@@ -1169,7 +1184,10 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.store.EnsureViewSymlink(existing.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+	// The channel may have been renamed while the upload was in progress.
+	if _, slug, err := s.db.ResolveChannel(r.Context(), ev.ChannelID); err == nil {
+		s.store.EnsureViewSymlink(slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
+	}
 	s.media.Enqueue(att.ID)
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusCreated, att)

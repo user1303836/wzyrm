@@ -279,6 +279,35 @@ func splitCSV(s string) []string {
 	return out
 }
 
+func renameChannelList(raw, oldSlug, newSlug string) string {
+	parts := strings.Split(raw, ",")
+	for i, part := range parts {
+		slug := strings.TrimPrefix(strings.TrimSpace(part), "#")
+		if strings.EqualFold(slug, oldSlug) {
+			parts[i] = strings.Replace(part, slug, newSlug, 1)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// Only rewrite parsed channel qualifiers. Preserve quoted phrases, tags and spacing.
+func renameSearchChannel(raw, oldSlug, newSlug string) string {
+	var out strings.Builder
+	for _, tok := range tokenizeSearch(raw) {
+		space, rest, _ := strings.Cut(raw, tok)
+		out.WriteString(space)
+		raw = rest
+		key, val, ok := strings.Cut(tok, ":")
+		if ok && (strings.EqualFold(key, "in") || strings.EqualFold(key, "channel")) {
+			list := strings.Trim(val, "\"'")
+			tok = key + ":" + strings.Replace(val, list, renameChannelList(list, oldSlug, newSlug), 1)
+		}
+		out.WriteString(tok)
+	}
+	out.WriteString(raw)
+	return out.String()
+}
+
 func normalizeTypeAlias(s string) string {
 	switch strings.ToLower(s) {
 	case "img", "images", "pic", "photo", "photos":

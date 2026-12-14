@@ -798,8 +798,10 @@ func mapDBError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
-	case errors.Is(err, db.ErrConflict):
+	case err == db.ErrConflict:
 		writeError(w, http.StatusConflict, "already exists")
+	case errors.Is(err, db.ErrConflict):
+		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, db.ErrPairingExpired):

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { mergeChannel } from '../lib/channels';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { ShelfStore } from '../lib/shelf';
   import { getStoredLibraryId } from '../lib/offline';
@@ -47,6 +48,7 @@
         getSinceSeq: () => seq,
         onEvent: (ev) => {
           seq = Math.max(seq, ev.seq || 0);
+          if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
           if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) recentRevision++;
         },
         onStatusChange: (connected) => { if (connected) recentRevision++; }

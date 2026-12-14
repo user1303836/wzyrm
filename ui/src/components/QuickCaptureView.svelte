@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import type { Channel } from '../lib/types';
-  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
+  import { mergeChannel } from '../lib/channels';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     formatComboDisplay,
@@ -15,7 +16,8 @@
   import Icon from './Icon.svelte';
 
   let channels = $state<Channel[]>([]);
-  let selectedSlug = $state('general');
+  let selectedId = $state('');
+  const selectedSlug = $derived(channels.find((c) => c.id === selectedId)?.slug ?? 'general');
   let body = $state('');
   let stagedFiles = $state<File[]>([]);
   let previews = $state<Map<File, string>>(new Map());
@@ -146,8 +148,8 @@
     if (refocusTextarea) focusInput();
   }
 
-  function pickChannel(slug: string) {
-    selectedSlug = slug;
+  function pickChannel(id: string) {
+    selectedId = id;
     closePicker(true);
   }
 
@@ -155,7 +157,7 @@
     if (availableChannels.length <= 1) return;
     const cur = availableChannels.findIndex((c) => c.slug === selectedSlug);
     const next = (Math.max(0, cur) + delta + availableChannels.length) % availableChannels.length;
-    selectedSlug = availableChannels[next].slug;
+    selectedId = availableChannels[next].id;
   }
 
   function addFiles(list: FileList | File[]) {
@@ -176,7 +178,7 @@
     sending = true;
     errorMsg = null;
     try {
-      await postItem(selectedSlug, {
+      await postItem(selectedId || selectedSlug, {
         body: text,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
@@ -240,7 +242,7 @@
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
       const target = filteredChannels[pickerIndex] ?? filteredChannels[0];
-      if (target) pickChannel(target.slug);
+      if (target) pickChannel(target.id);
       else closePicker(true);
       return;
     }
@@ -312,41 +314,47 @@
     }
   }
 
+  let disconnect: (() => void) | undefined;
+  let request: AbortController | undefined;
+
   async function refreshHubAndChannels() {
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
     hotkeys = loadSavedHotkeys();
     if (inTauri) {
       const cfg = await getHubConfig();
+      if (signal.aborted) return;
       if (cfg?.url) {
         setHubBaseUrl(cfg.url);
         setAuthToken(cfg.token ?? null);
       }
     }
     try {
-      const boot = await fetchBootstrap();
+      const boot = await fetchBootstrap(signal);
+      if (signal.aborted) return;
+      disconnect?.();
       channels = boot.channels;
+      disconnect = watchChannelUpdates(boot.latest_seq, (update) => {
+        channels = mergeChannel(channels, update);
+      });
       if (boot.prefs?.hotkeys && typeof boot.prefs.hotkeys === 'object') {
         hotkeys = mergeHotkeys(boot.prefs.hotkeys);
       }
-      if (!channels.some((c) => c.slug === selectedSlug) && channels.length > 0) {
-        const fallback = channels.find((c) => c.slug === 'general') ?? channels.find((c) => c.kind !== 'scratchpad') ?? channels[0];
-        selectedSlug = fallback.slug;
-      }
+      selectedId = channels.find((c) => c.id === selectedId)?.id ?? channels.find((c) => c.slug === 'general')?.id
+        ?? channels.find((c) => c.kind !== 'scratchpad')?.id ?? channels[0]?.id ?? '';
     } catch {}
   }
 
   onMount(() => {
-    let unlisten: (() => void) | null = null;
-
-    (async () => {
-      await refreshHubAndChannels();
+    const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
+      errorMsg = null;
+      pickerOpen = false;
       focusInput();
-      unlisten = await listenTauriEvent('wzyrm://quick-capture-shown', () => {
-        errorMsg = null;
-        pickerOpen = false;
-        focusInput();
-        refreshHubAndChannels();
-      });
-    })();
+      void refreshHubAndChannels();
+    });
+    void refreshHubAndChannels();
+    focusInput();
 
     const onWinFocus = () => {
       hotkeys = loadSavedHotkeys();
@@ -360,7 +368,9 @@
     return () => {
       window.removeEventListener('focus', onWinFocus);
       window.removeEventListener('storage', onStorage);
-      unlisten?.();
+      request?.abort();
+      disconnect?.();
+      void unlisten.then((remove) => remove());
     };
   });
 </script>
@@ -450,7 +460,7 @@
                   role="option"
                   aria-selected={current}
                   onmouseenter={() => (pickerIndex = idx)}
-                  onclick={() => pickChannel(ch.slug)}
+                  onclick={() => pickChannel(ch.id)}
                   class={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 text-[12px] transition cursor-pointer ${
                     active
                       ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)]'

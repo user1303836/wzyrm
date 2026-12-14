@@ -16,6 +16,51 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+func renameChannelReferences(ctx context.Context, tx *sql.Tx, oldSlug, newSlug string) error {
+	rules, err := listRoutingRulesTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		match := renameChannelList(rule.MatchChannel, oldSlug, newSlug)
+		action := rule.ActionChannelSlug
+		if strings.EqualFold(action, oldSlug) {
+			action = newSlug
+		}
+		if match != rule.MatchChannel || action != rule.ActionChannelSlug {
+			if _, err := tx.ExecContext(ctx, `UPDATE routing_rules SET match_channel = ?, action_channel_slug = ? WHERE id = ?`, match, action, rule.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	views, err := listSavedViewsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, view := range views {
+		query := renameSearchChannel(view.Query, oldSlug, newSlug)
+		if query != view.Query {
+			if _, err := tx.ExecContext(ctx, `UPDATE saved_views SET query = ? WHERE id = ?`, query, view.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE user_prefs SET value_json = json_quote(?), updated_at = ?
+		WHERE key = 'last_channel' AND value_json = json_quote(?)`, newSlug, time.Now().UTC().Format(time.RFC3339Nano), oldSlug); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE api_tokens SET scopes_json = (
+			SELECT json_group_array(CASE WHEN value = ?1 THEN ?2 ELSE value END)
+			FROM json_each(scopes_json)
+		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value = ?1)`,
+		"items:write:"+oldSlug, "items:write:"+newSlug)
+	return err
+}
+
 func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT id, name, icon, query, position, created_at

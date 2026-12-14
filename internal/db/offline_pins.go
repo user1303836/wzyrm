@@ -47,13 +47,22 @@ func (d *DB) ListManagedBlobs(ctx context.Context) ([]ManagedBlobInfo, error) {
 }
 
 func (d *DB) ListAllAttachmentsForViews(ctx context.Context) ([]ViewAttachmentInfo, error) {
-	rows, err := d.sql.QueryContext(ctx, `
+	return listAttachmentsForViews(ctx, d.sql, "")
+}
+
+func listAttachmentsForViews(ctx context.Context, q sqlQueryer, channelID string) ([]ViewAttachmentInfo, error) {
+	query := `
 		SELECT c.slug, a.storage_mode, a.blob_hash, a.linked_path, a.filename, i.created_at
 		FROM attachments a
 		JOIN items i ON i.id = a.item_id
 		JOIN channels c ON c.id = i.channel_id
-		WHERE i.deleted_at IS NULL
-	`)
+		WHERE i.deleted_at IS NULL`
+	var args []any
+	if channelID != "" {
+		query += " AND i.channel_id = ?"
+		args = append(args, channelID)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

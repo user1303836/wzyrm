@@ -126,24 +126,28 @@
   });
 
   let loadedMetaForAttId = '';
+  let loadedChannelSlug: string | undefined;
   $effect(() => {
     const attId = activeAttachment?.id ?? '';
+    const slug = item?.channel_slug;
+    if (attId === loadedMetaForAttId && slug === loadedChannelSlug) return;
+    const changedAttachment = attId !== loadedMetaForAttId;
+    loadedMetaForAttId = attId;
+    loadedChannelSlug = slug;
+    const seq = ++metaReqSeq;
+    locData = null;
     if (!attId) {
-      loadedMetaForAttId = '';
       hydratedAtt = null;
       metaData = null;
-      locData = null;
       loadingMeta = false;
       return;
     }
-    if (attId === loadedMetaForAttId) return;
-    loadedMetaForAttId = attId;
-    const seq = ++metaReqSeq;
-    hydratedAtt = null;
-    metaData = activeAttachment?.metadata ?? null;
-    locData = null;
-    loadingMeta = true;
-    stopAudio();
+    if (changedAttachment) {
+      hydratedAtt = null;
+      metaData = activeAttachment?.metadata ?? null;
+      loadingMeta = true;
+      stopAudio();
+    }
 
     fetchAttachmentMetadata(attId)
       .then((res) => {

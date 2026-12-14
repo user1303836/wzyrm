@@ -90,6 +90,7 @@
     MAX_OFFLINE_QUEUE_BYTES,
     queuedDropToOptimisticItem,
     removeOfflineDrop,
+    renameCachedChannels,
     saveCachedBootstrap,
     saveCachedFeed,
     setOfflineStorageErrorHandler,
@@ -98,6 +99,7 @@
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
+  import { channelIndex, mergeChannel, type ChannelUpdate } from './lib/channels';
   import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
@@ -193,6 +195,8 @@
 
   let categories = $state<Category[]>([]);
   let channels = $state<Channel[]>([]);
+  const currentChannels = $derived(channelIndex(channels));
+  let channelRevision = 0;
   let tags = $state<Tag[]>([]);
   let savedViews = $state<SavedView[]>([]);
   let routingRules = $state<RoutingRule[]>([]);
@@ -1440,14 +1444,60 @@
     openContextMenu(e, entries);
   }
 
+  function replaceChannels(next: Channel[]) {
+    const index = channelIndex(next, channels);
+    channels = next;
+    if (!index.renamed.size) return;
+    const nav = index.nav(activeNav);
+    if (nav !== activeNav) {
+      activeNav = nav;
+      if (nav.kind === 'channel') replaceChannelHash(nav.slug);
+    }
+    savedViews = savedViews.map((view) => ({ ...view, query: index.query(view.query) }));
+    if (quickFindScope) quickFindScope = index.renamed.get(quickFindScope) ?? quickFindScope;
+    if (tabDumpModalChannelSlug) tabDumpModalChannelSlug = index.renamed.get(tabDumpModalChannelSlug) ?? tabDumpModalChannelSlug;
+    if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
+
+    items = items.map(index.item);
+    pinnedItems = pinnedItems.map(index.item);
+    threadReplies = threadReplies.map(index.item);
+    if (activeReplyParent) activeReplyParent = index.item(activeReplyParent);
+    if (inspectedTarget?.fallbackItem) inspectedTarget.fallbackItem = index.item(inspectedTarget.fallbackItem);
+    if (lightboxEntry) lightboxEntry.item = index.item(lightboxEntry.item);
+    if (aroundAnchor) aroundAnchor = index.item(aroundAnchor);
+    if (firstDrop) firstDrop = index.item(firstDrop);
+    offlineDrops = offlineDrops.map(index.drop);
+    if (activeLibraryId) {
+      void shelf.syncChannels(index).catch(() => showToast('Could not update shelf'));
+      void renameCachedChannels(activeLibraryId, index);
+    }
+    const cached = [...recentFeeds];
+    recentFeeds.clear();
+    for (const [key, rows] of cached) rememberFeed(index.feedKey(key), rows?.map(index.item) ?? null);
+    if (savedAfterReconnect) savedAfterReconnect = new Set([...savedAfterReconnect].map(index.feedKey));
+    if (pendingFeedChanges) void loadFeed(activeNav, { silent: true });
+  }
+
+  function applyChannelUpdate(updated: ChannelUpdate) {
+    const next = mergeChannel(channels, updated);
+    if (next !== channels) {
+      channelRevision++;
+      replaceChannels(next);
+    } else if (channels.some((c) => c.id === updated.id && c.slug === updated.slug)) return;
+    refreshLive(null);
+  }
+
+  function replaceChannelHash(slug: string) {
+    try {
+      history.replaceState(history.state, '', `#channel/${encodeURIComponent(slug)}`);
+    } catch {}
+  }
+
   async function handleRenameChannel(ch: Channel, newName: string) {
     try {
-      const updated = await updateChannel(ch.slug, { name: newName });
-      await refreshBootstrap();
-      if (activeNav.kind === 'channel' && activeNav.slug === ch.slug && updated.slug !== ch.slug) {
-        await selectNav({ kind: 'channel', slug: updated.slug });
-      }
-      showToast(`Renamed to #${updated.slug}`);
+      const updated = await updateChannel(ch.id, { name: newName });
+      applyChannelUpdate(updated);
+      showToast(`Renamed to #${channels.find((c) => c.id === ch.id)?.slug ?? updated.slug}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Rename failed');
     }
@@ -1509,8 +1559,12 @@
     }
   }
 
+  async function readOutbox() {
+    return (await listOfflineDrops(activeLibraryId)).map(currentChannels.drop);
+  }
+
   async function refreshOfflineDrops() {
-    offlineDrops = await listOfflineDrops(activeLibraryId);
+    offlineDrops = await readOutbox();
   }
 
   async function refreshOfflinePins() {
@@ -1778,24 +1832,33 @@
   }
 
   async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
+    const revision = channelRevision;
     try {
       const boot = await fetchBootstrap(signal);
-      if (signal?.aborted) return null;
+      if (signal?.aborted || revision !== channelRevision) return null;
       const name = boot.device_name || detectDefaultDevice();
       if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
       categories = boot.categories;
-      channels = boot.channels;
       tags = boot.tags;
+      const library = boot.server_info?.library_id ?? boot.status?.hub?.library_id;
+      const initial = !channels.length || activeLibraryId !== library;
+      adoptLibraryIdentity(library);
+      replaceChannels(boot.channels);
+      if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       savedViews = dedupeById(boot.saved_views ?? boot.views ?? savedViews);
+      if (activeNav.kind === 'view') {
+        const id = activeNav.view.id;
+        const view = savedViews.find((v) => v.id === id);
+        if (view) activeNav = { kind: 'view', view };
+      }
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
+      serverInfo = boot.server_info;
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
-        if (signal?.aborted) return null;
+        if (signal?.aborted || revision !== channelRevision) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
-      serverInfo = boot.server_info;
       if (boot.status) statusInfo = boot.status;
-      adoptLibraryIdentity(boot.server_info?.library_id ?? boot.status?.hub?.library_id);
 
       if (
         activeNav.kind === 'channel' &&
@@ -1862,8 +1925,8 @@
   });
 
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
-    const targetSlug = activeChannel?.slug;
-    if (!targetSlug) {
+    const targetId = activeChannel?.id;
+    if (!targetId) {
       pinnedRequestSeq += 1;
       pinnedItems = [];
       pinnedError = null;
@@ -1876,9 +1939,9 @@
       pinnedError = null;
     }
     try {
-      const fresh = await fetchChannelItems(targetSlug, { lens: 'pinned', limit: 100 });
+      const fresh = await fetchChannelItems(targetId, { lens: 'pinned', limit: 100 });
       if (reqSeq !== pinnedRequestSeq) return;
-      pinnedItems = fresh;
+      pinnedItems = fresh.map(currentChannels.item);
       pinnedError = null;
     } catch (err) {
       if (reqSeq !== pinnedRequestSeq) return;
@@ -1924,7 +1987,7 @@
     }
   }
 
-  function rememberFeed(key: string, rows: Item[]) {
+  function rememberFeed(key: string, rows: Item[] | null) {
     recentFeeds.delete(key);
     recentFeeds.set(key, rows);
     if (recentFeeds.size > 8) recentFeeds.delete(recentFeeds.keys().next().value!);
@@ -1996,14 +2059,14 @@
       }
       if (!cached?.length || pendingFeedChanges !== changes) return;
       const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
-      if (pendingFeedChanges === changes && !changes.size) items = rows;
+      if (pendingFeedChanges === changes && !changes.size) items = rows.map(currentChannels.item);
     };
     const restoring = restore();
 
     try {
       let fresh: Item[] = [];
       if (nav.kind === 'channel') {
-        fresh = await fetchChannelItems(nav.slug, {
+        fresh = await fetchChannelItems(channels.find((c) => c.slug === nav.slug)?.id ?? nav.slug, {
           threadId: nav.threadId ?? undefined,
           type: serverType,
           after: dateParams?.after,
@@ -2059,7 +2122,7 @@
         const fallback = recent === null ? (await loadCachedFeed(key, activeLibraryId)) ?? [] : [];
         const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
         if (reqSeq !== feedRequestSeq || changes.size) return;
-        items = mergedQueued;
+        items = mergedQueued.map(currentChannels.item);
         if (!fallback.length && (!opts?.silent || items.length === 0)) {
           feedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
         }
@@ -2093,7 +2156,7 @@
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
-    const queued = await listOfflineDrops(activeLibraryId);
+    const queued = await readOutbox();
     offlineDrops = queued;
     const matching = queued
       .filter((q) => {
@@ -2138,7 +2201,7 @@
     flushingQueue = true;
     retryingOutbox = Boolean(opts?.includeFailed || opts?.targetId);
     try {
-      const queued = await listOfflineDrops(activeLibraryId);
+      const queued = await readOutbox();
       offlineDrops = queued;
       if (queued.length === 0) return;
 
@@ -2151,7 +2214,7 @@
       let sentAny = false;
       for (const drop of candidates) {
         try {
-          await postItem(drop.channelSlug, {
+          await postItem(drop.channelId || drop.channelSlug, {
             body: drop.body,
             threadId: drop.threadId,
             files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
@@ -2189,7 +2252,7 @@
           break;
         }
       }
-      const remaining = await listOfflineDrops(activeLibraryId);
+      const remaining = await readOutbox();
       offlineDrops = remaining;
       syncOptimisticQueuedItems(remaining);
       if (sentAny) {
@@ -2204,7 +2267,7 @@
 
   async function handleDiscardOfflineDrop(dropId: string) {
     await removeOfflineDrop(dropId);
-    const remaining = await listOfflineDrops(activeLibraryId);
+    const remaining = await readOutbox();
     offlineDrops = remaining;
     syncOptimisticQueuedItems(remaining);
     showToast('Discarded queued item');
@@ -2236,9 +2299,7 @@
     } else if (nav.kind === 'channel') {
       const ch = channels.find((c) => c.slug === nav.slug);
       viewMode = ch?.default_view === 'grid' ? 'grid' : 'stream';
-      try {
-        history.replaceState(null, '', `#channel/${encodeURIComponent(nav.slug)}`);
-      } catch {}
+      replaceChannelHash(nav.slug);
     } else if (nav.kind === 'lens') {
       viewMode = 'stream';
       try {
@@ -2298,6 +2359,7 @@
   }
 
   async function jumpToItem(item: Item) {
+    item = currentChannels.item(item);
     const targetSlug = item.channel_slug || channels.find((c) => c.id === item.channel_id)?.slug;
     if (targetSlug) {
       const sameChannel =
@@ -2337,7 +2399,7 @@
     sending = true;
     uploadProgress = null;
     try {
-      const created = await postItem(slug, {
+      const created = await postItem(targetCh?.id ?? slug, {
         body,
         threadId,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type })),
@@ -2379,7 +2441,7 @@
           );
           return;
         }
-        offlineDrops = await listOfflineDrops(activeLibraryId);
+        offlineDrops = await readOutbox();
         const belongsHere =
           (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
           (activeNav.kind === 'channel' &&
@@ -2426,6 +2488,7 @@
   }
 
   function upsertLocalItem(it: Item) {
+    it = currentChannels.item(it);
     reconcileSource(it.id, it);
     invalidateFeeds(it);
     const matchesCurrent =
@@ -2551,7 +2614,7 @@
             const fresh = await fetchItem(id, signal);
             if (!signal.aborted && !read.dirty) {
               upsertLocalItem(fresh);
-              if (activeReplyParent?.id === id) activeReplyParent = fresh;
+              if (activeReplyParent?.id === id) activeReplyParent = currentChannels.item(fresh);
             }
           } catch {}
         }
@@ -2735,6 +2798,15 @@
       return;
     }
 
+    if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) {
+      applyChannelUpdate(ev.payload);
+      if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId &&
+          channels.some((c) => c.id === ev.payload.id && c.slug === ev.payload.slug)) {
+        showToast(`Renamed to #${ev.payload.slug}`);
+      }
+      return;
+    }
+
     if (
       ev.type === 'channel.created' ||
       ev.type === 'channel.updated' ||
@@ -2783,11 +2855,11 @@
     if (item.reply_thread_id) {
       activeReplyThreadId = item.reply_thread_id;
       loadingReplies = true;
-      const slug = item.channel_slug || activeChannel?.slug || '_';
+      const channel = item.channel_id || item.channel_slug || activeChannel?.id || '_';
       try {
-        const list = await fetchChannelItems(slug, { threadId: item.reply_thread_id, limit: 100 });
+        const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, limit: 100 });
         if (reqSeq !== repliesRequestSeq) return;
-        threadReplies = [...list].reverse();
+        threadReplies = list.map(currentChannels.item).reverse();
         repliesError = null;
       } catch (err) {
         if (reqSeq !== repliesRequestSeq) return;
@@ -2807,22 +2879,22 @@
     if (!activeReplyParent) return;
     sendingReply = true;
     try {
-      const slug = activeReplyParent.channel_slug || activeChannel?.slug || '_';
+      const channel = activeReplyParent.channel_id || activeReplyParent.channel_slug || activeChannel?.id || '_';
       let tid = activeReplyThreadId;
       if (!tid) {
-        const th = await createThread(slug, {
+        const th = await createThread(channel, {
           title: (activeReplyParent.body || 'Reply thread').slice(0, 48),
           parent_item_id: activeReplyParent.id
         });
         tid = th.id;
         activeReplyThreadId = tid;
       }
-      const created = await postItem(slug, {
+      const created = await postItem(channel, {
         body,
         threadId: tid,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
-      threadReplies = [...threadReplies, created];
+      threadReplies = [...threadReplies, currentChannels.item(created)];
       activeReplyParent = {
         ...activeReplyParent,
         reply_thread_id: tid,
@@ -4365,7 +4437,7 @@
     </div>
 
     {#key connectionRevision}
-      <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
+      <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
     {/key}
 
     <StatusStrip
@@ -4397,7 +4469,7 @@
   </div>
 
   {#if aroundAnchor}
-    <AroundTimeDrawer anchor={aroundAnchor} {shelf} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
+    <AroundTimeDrawer anchor={aroundAnchor} {shelf} {currentChannels} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
   {/if}
 
   {#if quickFindOpen}

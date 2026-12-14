@@ -132,3 +132,33 @@ func TestLinkedFileReplacedByDirectoryIsOffline(t *testing.T) {
 		t.Fatalf("expected ErrSourceOffline for directory at linked path, got %v", err)
 	}
 }
+
+func TestRenameChannelViewsCaseAndUnsafePaths(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{ViewsDir: dir, EnableViewsMirror: true}
+	if err := os.Mkdir(filepath.Join(dir, "Notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.RenameChannelViews("Notes", "notes"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "notes" {
+		t.Fatalf("case-only rename: %v, %v", entries, err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"outside", "empty"}, {"notes", "outside"}, {"empty", "outside"}, {"notes", "../bad"}, {"../bad", "notes"}} {
+		if _, err := m.RenameChannelViews(pair[0], pair[1]); err == nil {
+			t.Errorf("accepted unsafe rename %v", pair)
+		}
+	}
+	m.EnableViewsMirror = false
+	if undo, err := m.RenameChannelViews("notes", "other"); err != nil || undo != nil {
+		t.Fatalf("disabled mirror attempted rename: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes")); err != nil {
+		t.Fatal(err)
+	}
+}

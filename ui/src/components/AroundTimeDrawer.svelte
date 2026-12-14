@@ -7,12 +7,14 @@
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import type { Item, ItemsAround } from '../lib/types';
+  import type { ChannelIndex } from '../lib/channels';
   import AssetQuickLook from './AssetQuickLook.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { anchor, shelf, floating = false, onClose, onJump }: {
+  let { anchor, shelf, currentChannels, floating = false, onClose, onJump }: {
     anchor: Item;
+    currentChannels: ChannelIndex;
     shelf: ShelfStore;
     floating?: boolean;
     onClose: () => void;
@@ -32,7 +34,7 @@
   let timer: ReturnType<typeof setTimeout>;
   let disposed = false;
   let dragged = false;
-  const rows = $derived(timelineRows(page?.items ?? []));
+  const rows = $derived(timelineRows(page?.items.map(currentChannels.item) ?? []));
   const kept = $derived(new Set($shelf.entries.map((entry) => entry.key)));
   const current = $derived(page?.anchor ?? pivot);
   const clipped = $derived(page && (page.has_earlier || page.has_later));
@@ -250,7 +252,7 @@
 </dialog>
 
 {#if preview}
-  <AssetQuickLook item={preview} onClose={() => preview = null} />
+  <AssetQuickLook item={preview} {currentChannels} onClose={() => preview = null} />
 {/if}
 
 <style>

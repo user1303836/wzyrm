@@ -1,4 +1,5 @@
 import type { Piece } from './pieces';
+import type { ChannelUpdate } from './channels';
 import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
@@ -695,7 +696,7 @@ export async function fetchGlobalItems(
 }
 
 export async function fetchChannelItems(
-  slug: string,
+  idOrSlug: string,
   opts: {
     threadId?: string | null;
     lens?: string;
@@ -718,7 +719,7 @@ export async function fetchChannelItems(
   if (opts.date) p.set('date', opts.date);
   if (opts.beforeDate) p.set('before', opts.beforeDate);
   if (opts.before) p.set(opts.beforeDate ? 'before_id' : 'before', opts.before);
-  return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`, { signal: opts.signal });
+  return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(idOrSlug)}/items?${p.toString()}`, { signal: opts.signal });
 }
 
 export async function fetchItem(id: string, signal?: AbortSignal): Promise<Item> {
@@ -772,9 +773,10 @@ export async function createChannel(payload: {
 
 export async function updateChannel(
   idOrSlug: string,
-  patch: Record<string, unknown>
-): Promise<Channel> {
-  return reqJSON<Channel>(`/api/v1/channels/${encodeURIComponent(idOrSlug)}`, {
+  patch: Partial<Pick<Channel, 'name' | 'slug' | 'icon' | 'category_id' | 'position' | 'default_view' | 'default_ttl_sec'>> &
+    { clear_category?: boolean; clear_ttl?: boolean }
+): Promise<ChannelUpdate> {
+  return reqJSON<ChannelUpdate>(`/api/v1/channels/${encodeURIComponent(idOrSlug)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch)
@@ -786,10 +788,10 @@ export async function deleteChannel(idOrSlug: string): Promise<void> {
 }
 
 export async function createThread(
-  channelSlug: string,
+  channelIdOrSlug: string,
   payload: { title: string; icon?: string; parent_item_id?: string | null }
 ): Promise<Thread> {
-  return reqJSON<Thread>(`/api/v1/channels/${encodeURIComponent(channelSlug)}/threads`, {
+  return reqJSON<Thread>(`/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/threads`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -843,7 +845,7 @@ export async function uploadFileChunked(
 }
 
 export async function postItem(
-  channelSlug: string,
+  channelIdOrSlug: string,
   opts: {
     body?: string;
     threadId?: string | null;
@@ -865,7 +867,7 @@ export async function postItem(
     for (const f of files) {
       form.append('files', f.file, f.name);
     }
-    return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelSlug)}/items`, {
+    return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/items`, {
       method: 'POST',
       body: form
     });
@@ -877,7 +879,7 @@ export async function postItem(
     uploadIds.push(uid);
   }
 
-  return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelSlug)}/items`, {
+  return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/items`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1202,6 +1204,17 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;
+}
+
+export function watchChannelUpdates(since: number, onUpdate: (channel: ChannelUpdate) => void) {
+  return connectEventSocket({
+    getSinceSeq: () => since,
+    onStatusChange: () => {},
+    onEvent: (ev) => {
+      since = Math.max(since, ev.seq || 0);
+      if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) onUpdate(ev.payload);
+    }
+  });
 }
 
 export function connectEventSocket(opts: {

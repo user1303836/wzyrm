@@ -253,23 +253,25 @@ type CreateChannelInput struct {
 	DefaultTTLSec *int64
 }
 
+func channelIdentity(name, slug string) (string, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", "", fmt.Errorf("%w: channel name required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(slug) == "" {
+		return name, slugify(name), nil
+	}
+	slug, err := ValidateChannelSlug(slug)
+	return name, slug, err
+}
+
 func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID string) (*model.Channel, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		return nil, nil, fmt.Errorf("%w: channel name required", ErrInvalidInput)
-	}
-	var slug string
-	if strings.TrimSpace(in.Slug) != "" {
-		var err error
-		slug, err = ValidateChannelSlug(in.Slug)
-		if err != nil {
-			return nil, nil, err
-		}
-	} else {
-		slug = slugify(name)
+	name, slug, err := channelIdentity(in.Name, in.Slug)
+	if err != nil {
+		return nil, nil, err
 	}
 	kind := in.Kind
 	if kind == "" {
@@ -333,8 +335,11 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 	return ch, ev, nil
 }
 
+type ChannelViewFiles func() ([]ViewAttachmentInfo, error)
+
 type UpdateChannelInput struct {
 	Name          *string
+	Slug          *string
 	Icon          *string
 	CategoryID    *string
 	ClearCategory bool
@@ -342,22 +347,47 @@ type UpdateChannelInput struct {
 	DefaultView   *string
 	DefaultTTLSec *int64
 	ClearTTL      bool
+	// Runs before commit under the writer lock. Only load files for a missing mirror.
+	RenameViews func(oldSlug, newSlug string, files ChannelViewFiles) (undo func() error, err error)
 }
 
 func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChannelInput, actorID string) (*model.Channel, *model.Event, error) {
-	ch, err := d.GetChannel(ctx, idOrSlug)
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	ch, err := d.getChannelQ(ctx, tx, idOrSlug)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
 	var sets []string
 	var args []any
-	if in.Name != nil {
-		sets = append(sets, "name = ?")
-		args = append(args, strings.TrimSpace(*in.Name))
+	slug := ch.Slug
+	if in.Name != nil || in.Slug != nil {
+		var name, requestedSlug string
+		if in.Slug != nil {
+			requestedSlug = *in.Slug
+		}
+		if in.Name != nil {
+			name = *in.Name
+		} else {
+			name = strings.TrimPrefix(strings.TrimSpace(requestedSlug), "#")
+		}
+		name, slug, err = channelIdentity(name, requestedSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+		if (ch.Slug == "_" || ch.Kind == "scratchpad") && (name != ch.Name || slug != ch.Slug) {
+			return nil, nil, fmt.Errorf("%w: the scratchpad cannot be renamed", ErrInvalidInput)
+		}
+		sets = append(sets, "name = ?", "slug = ?")
+		args = append(args, name, slug)
 	}
 	if in.Icon != nil {
 		sets = append(sets, "icon = ?")
@@ -387,20 +417,23 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 		return ch, nil, nil
 	}
 
-	tx, err := d.sql.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer tx.Rollback()
-
 	args = append(args, ch.ID)
 	if _, err := tx.ExecContext(ctx, `UPDATE channels SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: channels.slug") {
+			return nil, nil, fmt.Errorf("%w: channel #%s already exists", ErrConflict, slug)
+		}
 		return nil, nil, err
 	}
 
 	updated, err := d.getChannelQ(ctx, tx, ch.ID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if updated.Slug != ch.Slug {
+		updated.OldSlug = ch.Slug
+		if err := renameChannelReferences(ctx, tx, ch.Slug, updated.Slug); err != nil {
+			return nil, nil, err
+		}
 	}
 	ev := &model.Event{
 		Type:      "channel.updated",
@@ -412,7 +445,19 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
 	}
+	var undo func() error
+	if updated.Slug != ch.Slug && in.RenameViews != nil {
+		undo, err = in.RenameViews(ch.Slug, updated.Slug, func() ([]ViewAttachmentInfo, error) {
+			return listAttachmentsForViews(ctx, tx, ch.ID)
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
+		if undo != nil {
+			err = errors.Join(err, undo())
+		}
 		return nil, nil, err
 	}
 	return updated, ev, nil

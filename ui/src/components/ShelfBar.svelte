@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { postShelfReference } from '../lib/api';
+  import { channelIndex } from '../lib/channels';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
@@ -24,6 +25,7 @@
   } = $props();
 
   const native = isTauri();
+  const currentChannels = $derived(channelIndex(channels));
   const entries = $derived($shelf.entries);
   const files = $derived(shelfFiles(entries));
   const destinations = $derived(channels.filter((channel) => !channel.default_ttl_sec));
@@ -32,7 +34,8 @@
   let form = $state(false);
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let dialog = $state<HTMLDialogElement>();
-  let destination = $state('');
+  let destinationId = $state('');
+  const destination = $derived(destinations.find((channel) => channel.id === destinationId)?.slug);
   let note = $state('');
   let busy = $state(false);
   let preparing = $state(false);
@@ -78,8 +81,8 @@
   async function openForm() {
     error = '';
     note = '';
-    destination = destinations.find((channel) => channel.slug === $shelf.channel)?.slug
-      ?? destinations.find((channel) => channel.slug === 'general')?.slug ?? destinations[0]?.slug ?? '';
+    destinationId = destinations.find((channel) => channel.slug === $shelf.channel)?.id
+      ?? destinations.find((channel) => channel.slug === 'general')?.id ?? destinations[0]?.id ?? '';
     form = true;
     await tick();
     dialog?.showModal();
@@ -87,7 +90,7 @@
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (busy || !entries.length) return;
+    if (busy || !entries.length || !destination) return;
     busy = true;
     error = '';
     const library = shelf.libraryId;
@@ -258,7 +261,7 @@
 {/if}
 
 {#if preview}
-  <AssetQuickLook item={preview.item} attachment={preview.attachment} refresh onClose={() => preview = null} />
+  <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment} refresh onClose={() => preview = null} />
 {/if}
 
 {#if sharing}
@@ -271,9 +274,9 @@
     onpointerdown={(e) => { if (e.target === dialog && !busy) { dialog?.close(); form = false; } }}>
     <form onsubmit={submit}>
       <label>Save as Reference
-        <select bind:value={destination} aria-label="Destination channel">
+        <select bind:value={destinationId} aria-label="Destination channel">
           {#each destinations as channel (channel.id)}
-            <option value={channel.slug}>#{channel.slug}</option>
+            <option value={channel.id}>#{channel.slug}</option>
           {/each}
         </select>
       </label>

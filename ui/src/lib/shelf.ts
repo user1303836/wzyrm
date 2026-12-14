@@ -1,4 +1,5 @@
 import { savedRegionFile } from './pieces.ts';
+import type { ChannelIndex } from './channels';
 import type { Attachment, Item } from './types';
 
 export interface ShelfTarget {
@@ -197,6 +198,15 @@ export class ShelfStore {
 
   setChannel(channel: string) {
     return this.update((state) => { state.channel = channel; });
+  }
+
+  syncChannels(index: ChannelIndex) {
+    return this.update((state) => {
+      state.channel = index.renamed.get(state.channel) ?? state.channel;
+      for (const entries of [state.entries, state.lastClearedShelf]) {
+        for (const entry of entries) entry.item = index.item(entry.item);
+      }
+    });
   }
 
   add(entries: ShelfEntry[]) {

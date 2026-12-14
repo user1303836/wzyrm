@@ -13,6 +13,7 @@ type Category struct {
 type Channel struct {
 	ID            string         `json:"id"`
 	Slug          string         `json:"slug"`
+	OldSlug       string         `json:"old_slug,omitempty"` // Only on a slug-changing PATCH and its event.
 	Name          string         `json:"name"`
 	Icon          string         `json:"icon"`
 	CategoryID    *string        `json:"category_id,omitempty"`

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { channelIndex } from '../src/lib/channels.ts';
 import { ShelfStore, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
 
 const note = { id: 'note', channel_slug: 'ideas', body: 'A note / a link?\ncontinued', updated_at: '2026-01-01' };
@@ -106,4 +107,23 @@ test('removed files cannot turn into a parent or sibling on restore', async (t) 
   await store.reconcile(item.id, { ...item, attachments: [b] });
   const state = await store.restore();
   assert.deepEqual(shelfFiles(state.entries).map((file) => file.id), ['b']);
+});
+
+test('channel renames update shelf files, the post destination and undo in this library only', async (t) => {
+  storage(t);
+  const store = new ShelfStore('rename');
+  const other = new ShelfStore('unrelated');
+  await store.add([shelfEntry({ ...item, channel_id: 'a' }, a)]);
+  await store.remove();
+  await store.add([shelfEntry(note), shelfEntry(item, b)]);
+  await store.setChannel('audio');
+  await other.add([shelfEntry(item, b)]);
+  const index = channelIndex([{ id: 'a', slug: 'mixes' }], [{ id: 'a', slug: 'audio' }]);
+  const updated = await store.syncChannels(index);
+  assert.equal(updated.channel, 'mixes');
+  assert.equal(updated.lastClearedShelf[0].item.channel_slug, 'mixes');
+  const restored = await new ShelfStore('rename').restore();
+  assert.deepEqual(restored.entries.map((e) => e.item.channel_slug), ['mixes', 'ideas', 'mixes']);
+  assert.deepEqual(shelfTargets(restored.entries).map((e) => e.attachment_id), ['a', undefined, 'b']);
+  assert.equal((await other.restore()).entries[0].item.channel_slug, 'audio');
 });

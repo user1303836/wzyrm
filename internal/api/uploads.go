@@ -637,6 +637,7 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 		mapDBError(w, err)
 		return
 	}
+	defer s.store.BeginRemoval()()
 	item, err := s.db.GetItem(r.Context(), att.ItemID)
 	if err != nil {
 		mapDBError(w, err)
@@ -647,7 +648,6 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	defer s.store.BeginRemoval()()
 	removal, err := s.db.DeleteAttachment(r.Context(), att, item.ChannelID, auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)

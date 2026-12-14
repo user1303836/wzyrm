@@ -461,6 +461,7 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 	}
 
 	// Rebuild views/ symlinks cleanly for restored attachments.
+	defer m.store.BeginIngest()()
 	if atts, err := m.db.ListAllAttachmentsForViews(ctx); err == nil {
 		for _, a := range atts {
 			m.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)

@@ -82,9 +82,10 @@
   }
 
   async function commitInlineRename(ch: Channel) {
+    if (renamingChannelId !== ch.id) return;
     const next = renameDraft.trim();
     renamingChannelId = null;
-    if (!next || next === ch.name || !onRenameChannel) return;
+    if (!next || (next === ch.name && next === ch.slug) || !onRenameChannel) return;
     await onRenameChannel(ch, next);
   }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
+  import { channelIndex, mergeChannel } from '../lib/channels';
   import {
     checkNativeOutboundDragActive, closeShelfWindow, getHubConfig, isTauri, shelfEvents,
     shouldIgnoreFileDrop, subscribeNativeOutboundDragEvents
@@ -22,8 +23,9 @@
   let action = $state<{ label: string; run: () => void } | null>(null);
   let timer: ReturnType<typeof setTimeout>;
   const shelf = $derived(new ShelfStore(libraryId, shelfEvents));
-  const channel = $derived(channels.find((ch) => ch.slug === $shelf.channel)?.slug
-    ?? channels.find((ch) => ch.slug === 'general')?.slug ?? channels[0]?.slug ?? 'general');
+  const destination = $derived(channels.find((ch) => ch.slug === $shelf.channel)
+    ?? channels.find((ch) => ch.slug === 'general') ?? channels[0]);
+  const channel = $derived(destination?.slug ?? 'general');
 
   function notify(message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) {
     clearTimeout(timer);
@@ -42,6 +44,7 @@
     const controller = new AbortController();
     const { signal } = controller;
     const subscription = subscribeNativeOutboundDragEvents();
+    let disconnect: (() => void) | undefined;
     async function connect() {
       const cfg = await getHubConfig();
       if (signal.aborted) return;
@@ -55,7 +58,14 @@
       channels = boot?.channels ?? [];
       status = boot?.status ?? null;
       libraryId = boot?.server_info?.library_id || status?.hub?.library_id || cfg?.library_id || getStoredLibraryId();
-      if (!boot) notify('Hub unavailable. Reconnect to save files.');
+      if (!boot) return notify('Hub unavailable. Reconnect to save files.');
+      if (libraryId) void shelf.syncChannels(channelIndex(channels)).catch(() => {});
+      disconnect = watchChannelUpdates(boot.latest_seq, (update) => {
+        const next = mergeChannel(channels, update);
+        const index = channelIndex(next, channels);
+        channels = next;
+        if (index.renamed.size && libraryId) void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
+      });
     }
     function storage(e: StorageEvent) {
       if (e.key === 'wzyrm_library_id' && libraryId && getStoredLibraryId() !== libraryId) close();
@@ -65,6 +75,7 @@
     void connect();
     return () => {
       controller.abort();
+      disconnect?.();
       clearTimeout(timer);
       window.removeEventListener('storage', storage);
       void subscription.then((remove) => remove());
@@ -84,14 +95,15 @@
     const files = Array.from(e.dataTransfer.files).map((file) => ({ file, name: file.name, type: file.type }));
     if (!libraryId || !channels.length) return notify('Connect to your library before dropping files.');
     if (getStoredLibraryId() && getStoredLibraryId() !== libraryId) return close();
-    const destination = channel;
+    const channelId = destination.id;
     const store = shelf;
     if (await checkNativeOutboundDragActive()) return;
     pending++;
     try {
-      const item = await postItem(destination, { files });
+      const saved = await postItem(channelId, { files });
+      const item = channelIndex(channels).item(saved);
       await store.add((item.attachments ?? []).map((att) => shelfEntry(item, att)));
-      notify(`Saved to #${destination} and added to shelf`);
+      notify(`Saved to #${item.channel_slug} and added to shelf`);
     } catch (err) { notify(err instanceof Error ? err.message : 'Could not save files'); }
     finally { pending--; }
   }

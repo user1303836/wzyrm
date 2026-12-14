@@ -4,11 +4,13 @@
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { getStoredLibraryId } from '../lib/offline';
   import type { Attachment, Item } from '../lib/types';
+  import type { ChannelIndex } from '../lib/channels';
   import AssetPreview from './AssetPreview.svelte';
   import Icon from './Icon.svelte';
 
-  let { item, attachment, refresh = false, onClose }: {
+  let { item, attachment, currentChannels, refresh = false, onClose }: {
     item: Item;
+    currentChannels: ChannelIndex;
     attachment?: Attachment;
     refresh?: boolean;
     onClose: () => void;
@@ -18,7 +20,7 @@
   let current = $state.raw<Item | null>(null);
   let selected = $state(untrack(() => attachment?.id || item.attachments?.[0]?.id));
   let error = $state('');
-  const source = $derived(current ?? item);
+  const source = $derived(currentChannels.item(current ?? item));
   const file = $derived(source.attachments?.find((att) => att.id === selected) ?? attachment);
 
   onMount(() => {

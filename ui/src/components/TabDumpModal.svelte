@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Channel, Item } from '../lib/types';
   import { createTabDump } from '../lib/api';
   import {
@@ -30,7 +31,8 @@
   let errorMsg = $state<string | null>(null);
   let windows = $state<BrowserWindowTabs[]>([]);
   let selectedKeys = $state<Set<string>>(new Set());
-  let targetSlug = $state('_');
+  let targetId = $state('');
+  const targetSlug = $derived(channels.find((ch) => ch.id === targetId)?.slug ?? '_');
   let keepPinned = $state(true);
 
   function windowKey(w: BrowserWindowTabs, idx: number): string {
@@ -155,7 +157,7 @@
 
   $effect(() => {
     if (open) {
-      targetSlug = defaultChannelSlug || channels[0]?.slug || '_';
+      targetId = untrack(() => channels.find((ch) => ch.slug === defaultChannelSlug)?.id ?? channels[0]?.id ?? '');
       keepPinned = true;
       submitting = null;
       scan();
@@ -171,7 +173,7 @@
     const browserLabel = browsers.join(', ');
 
     try {
-      const res = await createTabDump(targetSlug, {
+      const res = await createTabDump(targetId || targetSlug, {
         browser: browserLabel,
         tabs: tabsToDump.map((t) => ({
           url: t.url,
@@ -412,11 +414,11 @@
             <label class="flex flex-col gap-1">
               <span class="text-[11px] font-medium text-[var(--ink-secondary)]">Destination channel</span>
               <select
-                bind:value={targetSlug}
+                bind:value={targetId}
                 class="h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] font-mono-meta text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               >
                 {#each channels as ch (ch.id)}
-                  <option value={ch.slug}>#{ch.slug}</option>
+                  <option value={ch.id}>#{ch.slug}</option>
                 {/each}
               </select>
             </label>

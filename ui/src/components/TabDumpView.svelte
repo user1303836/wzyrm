@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
+  import { channelIndex } from '../lib/channels';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
@@ -78,7 +79,8 @@
   let autoExtracting = $state(false);
   let openingWindow = $state(false);
   let busyBatch = $state(false);
-  let bulkMoveSlug = $state('');
+  let bulkMoveId = $state('');
+  const bulkMoveSlug = $derived(channels.find((ch) => ch.id === bulkMoveId)?.slug ?? '');
   let bulkTagOpen = $state(false);
   let bulkTagInput = $state('');
 
@@ -88,11 +90,13 @@
   let brokenPreviews = $state<Set<string>>(new Set());
   let expandedGridIds = $state<Set<string>>(new Set());
 
-  const tabs = $derived(detail?.tabs ?? []);
+  const currentChannels = $derived(channelIndex(channels));
+  const parent = $derived(detail && currentChannels.item(detail.item));
+  const tabs = $derived(detail?.tabs.map(currentChannels.item) ?? []);
   const stats = $derived(
     detail?.stats ?? { total: 0, unfiled: 0, archived: 0, pending: 0, app_tabs: 0, domains: 0 }
   );
-  const sourceSlug = $derived(detail?.item.channel_slug || '_');
+  const sourceSlug = $derived(parent?.channel_slug || '_');
   const dumpTitle = $derived(detail?.item.body?.trim() || detail?.thread.title || 'Tab Dump');
 
   const moveOptions = $derived.by(() => {
@@ -319,9 +323,9 @@
   });
 
   $effect(() => {
-    if (!bulkMoveSlug && channels.length > 0) {
+    if (!bulkMoveId && channels.length > 0) {
       const alt = channels.find((c) => c.slug !== sourceSlug && c.kind !== 'scratchpad') ?? channels[0];
-      bulkMoveSlug = alt.slug;
+      bulkMoveId = alt.id;
     }
   });
 
@@ -645,7 +649,7 @@
 
       <span class="text-[var(--border-strong)] shrink-0">/</span>
 
-      <h1 oncontextmenu={(e) => detail && onItemContextMenu(e, detail.item)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+      <h1 oncontextmenu={(e) => parent && onItemContextMenu(e, parent)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
         {dumpTitle}
       </h1>
 
@@ -1402,12 +1406,12 @@
 
       <div class="inline-flex items-center gap-1">
         <select
-          bind:value={bulkMoveSlug}
+          bind:value={bulkMoveId}
           aria-label="Destination channel"
           class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
         >
           {#each channels as ch (ch.id)}
-            <option value={ch.slug}>#{ch.slug}</option>
+            <option value={ch.id}>#{ch.slug}</option>
           {/each}
         </select>
         <button
