@@ -70,6 +70,7 @@ type MediaConfig struct {
 	FFmpegPath         string          `toml:"ffmpeg_path"`
 	FFprobePath        string          `toml:"ffprobe_path"`
 	YtdlpPath          string          `toml:"ytdlp_path"`
+	ArenaToken         string          `toml:"arena_token" json:"-"`
 	EnableProcessing   bool            `toml:"enable_processing"`
 	EnableUnfurl       bool            `toml:"enable_unfurl"`
 	AutoDownloadMedia  bool            `toml:"auto_download_media"`
@@ -110,6 +111,7 @@ func Default() *Config {
 			EnableUnfurl:       true,
 			AutoDownloadMedia:  true,
 			AutoDownloadXMedia: true,
+			MediaPlatforms:     map[string]bool{"arena": true},
 			MaxDownloadMB:      500,
 		},
 		TTL: TTLConfig{
@@ -211,6 +213,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("WZYRM_YTDLP_PATH"); v != "" {
 		cfg.Media.YtdlpPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WZYRM_ARENA_TOKEN")); v != "" {
+		cfg.Media.ArenaToken = v
 	}
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_AUTO_DOWNLOAD_MEDIA"))); v != "" {
 		switch v {

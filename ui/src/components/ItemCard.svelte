@@ -14,6 +14,8 @@
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { getStoredLibraryId } from '../lib/offline';
   import { copyAttachments } from '../lib/assetActions';
+  import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
+  import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import { collectionEntries, shelfFiles } from '../lib/shelf';
@@ -42,6 +44,7 @@
     onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
+    onOpenArena,
     onOpenThread,
     onJumpChannel,
     onClickTag,
@@ -80,6 +83,7 @@
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
+    onOpenArena?: OpenArena;
     onOpenThread: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
@@ -153,7 +157,14 @@
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
 
-  const segments = $derived(parseBodySegments(item.body));
+  const arena = $derived(onOpenArena ? arenaCollections(item) : []);
+  const arenaFile = $derived(inlineArenaFile(item));
+  const caption = $derived(arenaCaption(item, arena));
+  const segments = $derived(parseBodySegments(caption));
+  const links = $derived(arena.length ? item.links?.filter((link) => !collectionLink(link.url, arena)) : item.links);
+  const replies = $derived((item.reply_count ?? 0) - arena.reduce((n, c) => n + (c.remaining_blocks ?? c.archived_blocks), 0));
+  const showReplies = $derived(replies > 0);
+  const arenaDownload = $derived(downloadState?.platformLabel === 'Are.na');
   const allAttachments = $derived(item.attachments ?? []);
   const images = $derived(allAttachments.filter((a) => a.kind === 'image'));
   const videos = $derived(allAttachments.filter((a) => a.kind === 'video'));
@@ -207,7 +218,7 @@
 
   function embedShowReaderButton(lk: LinkEmbed): boolean {
     if (!lk.article_markdown?.trim() || !onOpenReader) return false;
-    if (!isSocialDomain(lk.domain)) return true;
+    if (isArenaBlock(lk.url) || !isSocialDomain(lk.domain)) return true;
     return lk.article_markdown.trim().length > 900;
   }
 
@@ -560,7 +571,7 @@
     {#if /^https?:\/\//i.test(source.source_url)}
       <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title || source.source_url}</a>
     {/if}
-  {:else if item.body}
+  {:else if caption}
     <div class="text-[13.5px] leading-[1.55] text-[var(--ink-primary)] whitespace-pre-wrap break-words">
       {#each segments as seg}
         {#if seg.kind === 'url'}
@@ -591,9 +602,17 @@
     </div>
   {/if}
 
-  {#if source?.derived_kind !== 'article_quote' && item.links && item.links.length > 0}
+  {#if onOpenArena && arena.length}
+    <div class="mt-1 space-y-2">
+      {#each arena as collection (collection.slug)}
+        <ArenaCollectionCard {item} {collection} onOpen={onOpenArena} onRetry={onRetryMedia} />
+      {/each}
+    </div>
+  {/if}
+
+  {#if source?.derived_kind !== 'article_quote' && links && links.length > 0}
     <div class="mt-2 space-y-2">
-      {#each item.links as lk (lk.id)}
+      {#each links as lk (lk.id)}
         {@const fullText = embedFullText(lk)}
         {@const previewText = embedPreviewText(lk)}
         {@const showThumb = !hasVisualAttachments && Boolean(lk.image_url) && !brokenEmbedImgs.has(lk.id)}
@@ -617,50 +636,65 @@
                 toggleEmbedExpanded(lk);
               }
             }}
-            class={`flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition ${
+            class={arenaFile ? 'max-w-[580px]' : `flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition ${
               hasVisualAttachments ? 'max-w-[580px]' : 'max-w-[620px]'
             } ${hasTextBody ? 'cursor-pointer' : ''}`}
           >
-            <div class="px-3 py-2.5 flex-1 min-w-0 flex flex-col justify-center gap-1">
-              <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-                <span class="flex items-center gap-1.5 min-w-0">
-                  {#if lk.favicon_url}
-                    <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
-                  {:else}
-                    <Icon name="globe" size={12} />
-                  {/if}
-                  <span class="truncate">{lk.site_name || lk.domain}</span>
-                </span>
-                <a
-                  href={lk.canonical_url || lk.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onclick={(e) => e.stopPropagation()}
-                  class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
-                  title={`Open ${lk.domain}`}
-                  aria-label={`Open ${lk.domain} in browser`}
-                >
-                  <Icon name="external-link" size={11} />
-                </a>
-              </div>
-
-              {#if lk.title}
-                <div class="text-[13px] font-medium text-[var(--ink-primary)] leading-snug line-clamp-2">
-                  {#if !hasTextBody}
-                    <a
-                      href={lk.canonical_url || lk.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="hover:underline underline-offset-2"
-                    >
-                      {lk.title}
+            <div class={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${arenaFile ? '' : 'px-3 py-2.5'}`}>
+              {#if arenaFile}
+                <div class="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+                  <a class="inline-flex items-center gap-1.5 min-w-0 hover:underline" href={lk.url}
+                    title={lk.title || lk.url} target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
+                    <Icon name="arena" size={16} />
+                    <span class="truncate font-medium text-[var(--ink-primary)]">{blockTitle(item)}</span>
+                  </a>
+                  {#if lk.canonical_url && lk.domain !== 'are.na'}
+                    <a class="inline-flex items-center gap-1 min-w-0 hover:underline" href={lk.canonical_url}
+                      target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
+                      <span class="truncate">{lk.domain}</span><Icon name="external-link" size={12} />
                     </a>
-                  {:else}
-                    {lk.title}
                   {/if}
                 </div>
-              {/if}
+              {:else}
+                <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    {#if lk.favicon_url}
+                      <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
+                    {:else}
+                      <Icon name="globe" size={12} />
+                    {/if}
+                    <span class="truncate">{lk.site_name || lk.domain}</span>
+                  </span>
+                  <a
+                    href={lk.canonical_url || lk.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onclick={(e) => e.stopPropagation()}
+                    class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
+                    title={`Open ${lk.domain}`}
+                    aria-label={`Open ${lk.domain} in browser`}
+                  >
+                    <Icon name="external-link" size={11} />
+                  </a>
+                </div>
 
+                {#if lk.title}
+                  <div class="text-[13px] font-medium text-[var(--ink-primary)] leading-snug line-clamp-2">
+                    {#if !hasTextBody}
+                      <a
+                        href={lk.canonical_url || lk.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="hover:underline underline-offset-2"
+                      >
+                        {lk.title}
+                      </a>
+                    {:else}
+                      {lk.title}
+                    {/if}
+                  </div>
+                {/if}
+              {/if}
               {#if expanded && fullText}
                 <div class="mt-0.5 text-[12.5px] leading-[1.6] text-[var(--ink-primary)] whitespace-pre-wrap break-words select-text">
                   {fullText}
@@ -761,18 +795,18 @@
     </div>
   {/if}
 
-  {#if downloadState}
+  {#if downloadState && !(arenaDownload && arena.length && (downloadState.status === 'downloading' || arena.some((c) => c.message === downloadState?.error)))}
     <div class="mt-2 inline-flex items-center gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
       {#if downloadState.status === 'downloading'}
         <svg class="w-3 h-3 text-[var(--ink-muted)] wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
           <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
-        <span>Downloading from {downloadState.platformLabel}…</span>
+        <span>{arenaDownload ? 'Archiving Are.na…' : `Downloading from ${downloadState.platformLabel}…`}</span>
       {:else}
-        <Icon name="alert-circle" size={12} class="text-[var(--status-danger)]" />
+        <Icon name={arenaDownload ? 'info' : 'alert-circle'} size={12} class={arenaDownload ? '' : 'text-[var(--status-danger)]'} />
         <span title={downloadState.error || undefined}>
-          {downloadState.platformLabel ? `${downloadState.platformLabel} download failed` : 'Download failed'}
+          {arenaDownload && downloadState.error ? downloadState.error : downloadState.platformLabel ? `${downloadState.platformLabel} download failed` : 'Download failed'}
         </span>
         {#if onRetryMedia}
           <span>·</span>
@@ -1273,7 +1307,7 @@
   {/if}
 
   <!-- Footer: tags + inline tag input + reply thread count -->
-  {#if (item.tags && item.tags.length > 0) || addingTag || (item.reply_count && item.reply_count > 0)}
+  {#if (item.tags && item.tags.length > 0) || addingTag || showReplies}
     <div class="mt-2 flex items-center flex-wrap gap-1.5">
       {#each item.tags ?? [] as tg (tg.id)}
         {@const isAuto = tg.source === 'auto'}
@@ -1316,14 +1350,14 @@
         </form>
       {/if}
 
-      {#if item.reply_count && item.reply_count > 0}
+      {#if showReplies}
         <button
           type="button"
           onclick={() => onOpenThread(item)}
           class="ml-auto inline-flex items-center gap-1 font-mono-meta text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
         >
           <Icon name="reply" size={12} />
-          <span>{item.reply_count} {item.reply_count === 1 ? 'reply' : 'replies'}</span>
+          <span>{replies} {replies === 1 ? 'reply' : 'replies'}</span>
         </button>
       {/if}
     </div>

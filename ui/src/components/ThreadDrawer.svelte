@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
+  import type { OpenArena } from '../lib/arena';
   import ItemCard from './ItemCard.svelte';
   import Composer from './Composer.svelte';
   import Icon from './Icon.svelte';
@@ -24,6 +25,7 @@
     onSendReply,
     onInspectItem,
     onInspectAttachment,
+    onOpenArena,
     onOpenLightbox,
     onOpenReader,
     onProvenance,
@@ -60,6 +62,7 @@
     onSendReply: (body: string, files: File[]) => Promise<void>;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
+    onOpenArena?: OpenArena;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onProvenance: (piece: Piece) => void;
     onOpenReader?: (link: LinkEmbed) => void;
@@ -128,6 +131,7 @@
           downloadState={activeDownloads[parentItem.id] ?? null}
           {onInspectItem}
           {onInspectAttachment}
+          {onOpenArena}
           {onOpenLightbox}
           {onOpenReader}
           {onProvenance}
@@ -188,6 +192,7 @@
             downloadState={activeDownloads[r.id] ?? null}
             {onInspectItem}
             {onInspectAttachment}
+            {onOpenArena}
             {onOpenLightbox}
             {onOpenReader}
           {onProvenance}

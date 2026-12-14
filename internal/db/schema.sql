@@ -70,6 +70,10 @@ CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, id) WHERE thread
 CREATE INDEX IF NOT EXISTS idx_items_active_date ON items(id DESC, julianday(created_at)) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_items_tab_dump ON items(id DESC)
     WHERE deleted_at IS NULL AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.kind') END = 'tab_dump';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_arena_import ON items(
+    json_extract(metadata_json, '$.arena_parent_id'), json_extract(metadata_json, '$.arena_channel_slug'),
+    json_extract(metadata_json, '$.arena_block_type') = 'Channel', json_extract(metadata_json, '$.arena_block_id')
+) WHERE actor_id = 'system:arena';
 CREATE INDEX IF NOT EXISTS idx_items_seq ON items(seq);
 CREATE INDEX IF NOT EXISTS idx_items_expires ON items(expires_at) WHERE expires_at IS NOT NULL AND pinned = 0 AND deleted_at IS NULL;
 

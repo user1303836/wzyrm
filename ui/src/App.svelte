@@ -157,6 +157,8 @@
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import ItemCard from './components/ItemCard.svelte';
+  import { arenaCollections, hasArenaLink, type ArenaCollection } from './lib/arena';
+  import type ArenaCollectionView from './components/ArenaCollectionView.svelte';
   import TabDumpCard from './components/TabDumpCard.svelte';
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
@@ -319,6 +321,20 @@
     Object.fromEntries(Object.entries(downloads).map(([id, states]) => [id, states[0]] as const))
   );
 
+  let activeArena = $state.raw<{
+    parent: Item;
+    collection: ArenaCollection;
+    initialFocus?: string;
+    scrollTop: number;
+  } | null>(null);
+  let arenaViewRef = $state<ReturnType<typeof ArenaCollectionView>>();
+  const arenaParents = $derived.by(() => {
+    const parents = new Map<string, Item>();
+    for (const item of [...items, ...pinnedItems, activeArena?.parent]) {
+      if (item?.reply_thread_id && arenaCollections(item).length) parents.set(item.reply_thread_id, item);
+    }
+    return parents;
+  });
   let activeTabDumpId = $state<string | null>(null);
   let tabDumpRefreshNonce = $state(0);
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -399,6 +415,7 @@
       addDeviceOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
+      !!activeArena ||
       !!activeTabDumpId ||
       !!readerLink ||
       !!inspectedItem
@@ -413,6 +430,7 @@
       if (panelRequested) {
         settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = false;
         activeTabDumpId = null;
+        activeArena = null;
         readerLink = null;
         inspectedTarget = null;
         showToast('Could not load this view. Please reload and try again.');
@@ -505,7 +523,7 @@
 
   const lightboxList = $derived.by(() => {
     const list: { att: Attachment; item: Item }[] = [];
-    const src = viewMode === 'grid' || recentView ? filteredItems : streamItems;
+    const src = arenaViewRef?.visibleBlocks() ?? (viewMode === 'grid' || recentView ? filteredItems : streamItems);
     for (const it of src) {
       for (const att of it.attachments ?? []) {
         if (att.kind === 'image' || att.kind === 'video') {
@@ -586,7 +604,28 @@
     };
   }
 
+  function openArena(parent: Item, collection: ArenaCollection, initialFocus?: string) {
+    activeArena = { parent, collection, initialFocus, scrollTop: feedViewportEl?.scrollTop ?? 0 };
+    activeTabDumpId = null;
+    pinnedDrawerOpen = false;
+    activeReplyParent = null;
+    activeReplyThreadId = null;
+    inspectedTarget = null;
+    clearSelection();
+  }
+
+  async function closeArena() {
+    const last = activeArena;
+    activeArena = null;
+    focusedItemId = last?.parent.id ?? null;
+    if (!last) return;
+    refreshLive(last.parent.id);
+    await tick();
+    if (feedViewportEl) feedViewportEl.scrollTop = last.scrollTop;
+  }
+
   function openTabDump(id: string, selection: string[] = []) {
+    activeArena = null;
     selectedTabIds = selection;
     activeTabDumpId = id;
     pinnedDrawerOpen = false;
@@ -596,7 +635,12 @@
   }
 
   async function handleRetryItemMedia(target: Item) {
-    const prevLabel = activeDownloads[target.id]?.platformLabel || 'media';
+    const arena = hasArenaLink(target);
+    if (arena && (!autoDownloadMedia || mediaPlatforms.arena === false)) {
+      showToast('Enable Are.na in Settings under Media auto-download to archive this link.');
+      return;
+    }
+    const prevLabel = activeDownloads[target.id]?.platformLabel || (arena ? 'Are.na' : 'media');
     downloads[target.id] = [{ platformLabel: prevLabel, status: 'downloading' }];
     try {
       await retryItemMedia(target.id);
@@ -936,6 +980,7 @@
       await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
       showToast(`Moved to #${targetSlug}`);
       scheduleTabDumpRefresh();
+      arenaViewRef?.refresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
     } catch {
       showToast('Move failed');
@@ -957,6 +1002,7 @@
       });
       showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
       scheduleTabDumpRefresh();
+      arenaViewRef?.refresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
     } catch {
       showToast('Move failed');
@@ -1065,7 +1111,8 @@
     triggerEditTags?: () => void
   ) {
     const tauriActive = isTauri();
-    const isSel = selectedIds.has(att.id);
+    const workspace = item.thread_id === activeArena?.collection.thread_id ? arenaViewRef : undefined;
+    const isSel = workspace?.isSelected(item.id) ?? selectedIds.has(att.id);
     const entries: ContextMenuEntry[] = [];
 
     if (att.kind === 'image' || att.kind === 'video') {
@@ -1158,7 +1205,7 @@
       id: 'select',
       label: isSel ? 'Deselect' : 'Select',
       icon: 'check',
-      onSelect: () => toggleSelectAttachment(att)
+      onSelect: () => workspace ? workspace.toggle(item.id) : toggleSelectAttachment(att)
     });
     entries.push({
       kind: 'action',
@@ -1203,6 +1250,7 @@
   function openItemContextMenu(e: MouseEvent, item: Item, triggerEditTags?: () => void) {
     const tauriActive = isTauri();
     const isTabDump = item.metadata?.kind === 'tab_dump';
+    const collection = arenaCollections(item)[0];
     const firstLink = item.links?.[0] ?? null;
     const selected = item.attachments?.filter((file) => selectedIds.has(file.id));
     if (selected?.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags);
@@ -1215,6 +1263,18 @@
       '';
     const entries: ContextMenuEntry[] = [];
 
+    if (collection) {
+      entries.push({
+        kind: 'action', id: 'open-arena', label: 'Open Are.na Collection', icon: 'arena',
+        onSelect: () => openArena(item, collection)
+      });
+    }
+    if (hasArenaLink(item) && activeDownloads[item.id]?.status !== 'downloading') {
+      entries.push({
+        kind: 'action', id: 'archive-arena', label: collection ? 'Retry Are.na Archive' : 'Archive Are.na Link',
+        icon: 'download', onSelect: () => handleRetryItemMedia(item)
+      });
+    }
     if (isTabDump) {
       entries.push({
         kind: 'action',
@@ -1546,6 +1606,7 @@
     if (prev !== clean) {
       if (prev) {
         connectionRevision++;
+        activeArena = null;
         clearSelection();
         sharing = null;
         quickFindOpen = false;
@@ -2276,6 +2337,7 @@
   async function selectNav(nav: NavTarget) {
     restoreLoop = null;
     activeNav = nav;
+    activeArena = null;
     activeTabDumpId = null;
     typeFilter = 'all';
     dateFilter = null;
@@ -2327,6 +2389,7 @@
     activeReplyParent = null;
     pinnedDrawerOpen = false;
     activeTabDumpId = null;
+    activeArena = null;
     return jumpToItem(item);
   }
 
@@ -2359,6 +2422,27 @@
   }
 
   async function jumpToItem(item: Item) {
+    item = currentChannels.item(item);
+    const origin = item.metadata?.arena_parent_id;
+    if (item.actor_id === 'system:arena' && item.thread_id && typeof origin === 'string') {
+      const library = activeLibraryId;
+      const parent = await fetchItem(origin).catch(() => null);
+      if (library !== activeLibraryId) return;
+      const collection = parent && arenaCollections(parent).find((c) =>
+        c.thread_id === item.thread_id && c.slug === item.metadata?.arena_channel_slug);
+      if (parent && collection) {
+        await jumpToFeedItem(parent);
+        if (library === activeLibraryId && focusedItemId === parent.id) {
+          openArena(parent, collection, item.id);
+          focusedItemId = item.id;
+        }
+        return;
+      }
+    }
+    return jumpToFeedItem(item);
+  }
+
+  async function jumpToFeedItem(item: Item) {
     item = currentChannels.item(item);
     const targetSlug = item.channel_slug || channels.find((c) => c.id === item.channel_id)?.slug;
     if (targetSlug) {
@@ -2491,9 +2575,14 @@
     it = currentChannels.item(it);
     reconcileSource(it.id, it);
     invalidateFeeds(it);
+    if (activeArena?.parent.id === it.id) {
+      const current = arenaCollections(it).find((c) => c.slug === activeArena?.collection.slug);
+      if (current) activeArena = { ...activeArena, parent: it, collection: current };
+    }
+    const archivedBlock = it.thread_id && it.actor_id === 'system:arena';
     const matchesCurrent =
-      (recentView && fromOtherDevice(it.source_device, it.actor_id, device)) ||
-      (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
+      (!archivedBlock && recentView && fromOtherDevice(it.source_device, it.actor_id, device)) ||
+      (!archivedBlock && activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
       (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
       (activeNav.kind === 'channel' &&
         (it.channel_slug === activeNav.slug || it.channel_id === activeChannel?.id) &&
@@ -2511,7 +2600,7 @@
       items = applyFeedChange(items, it.id, it);
     }
 
-    if (activeReplyThreadId && it.thread_id === activeReplyThreadId) {
+    if (!archivedBlock && activeReplyThreadId && it.thread_id === activeReplyThreadId) {
       const ridx = threadReplies.findIndex((x) => x.id === it.id);
       if (ridx >= 0) {
         threadReplies = threadReplies.map((x) => (x.id === it.id ? it : x));
@@ -2543,6 +2632,8 @@
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
     delete downloads[itemId];
+    if (activeArena?.parent.id === itemId) activeArena = null;
+    else arenaViewRef?.refresh();
     if (activeTabDumpId === itemId) {
       activeTabDumpId = null;
     } else if (activeTabDumpId) {
@@ -2726,6 +2817,12 @@
 
     if (ev.type === 'xdl.started' || ev.type === 'xdl.finished') {
       updateDownloads(downloads, ev);
+      if (ev.type === 'xdl.finished') {
+        const p = (ev.payload ?? {}) as { platform?: string; status?: string; error?: string };
+        if (p.status === 'failed' && p.platform === 'arena' && p.error && (viewMode === 'grid' || activeArena)) {
+          showToast(p.error);
+        }
+      }
       return;
     }
 
@@ -2819,7 +2916,22 @@
       return;
     }
 
-    if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) recentRevision++;
+    if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) {
+      const parent = ev.thread_id ? arenaParents.get(ev.thread_id) : undefined;
+      const origin = ev.payload?.actor_id === 'system:arena' && ev.payload.metadata?.arena_parent_id;
+      if (activeArena && (parent?.id === activeArena.parent.id || origin === activeArena.parent.id ||
+        ev.item_id === activeArena.parent.id)) arenaViewRef?.refresh();
+      if (ev.type === 'item.updated' && typeof origin === 'string') refreshLive(origin);
+      if (parent && (ev.type === 'item.deleted' || (ev.type === 'attachment.ready' &&
+        arenaCollections(parent).some((c) => c.preview_attachment_ids.includes(ev.payload?.attachment_id))))) {
+        refreshLive(parent.id);
+      }
+      // Each import already publishes a coalesced parent update for the feed.
+      if ((parent && ev.type.startsWith('attachment.')) || (ev.type === 'item.created' && ev.actor_id === 'system:arena')) {
+        if (!items.some((item) => item.id === ev.item_id) && inspectedTarget?.itemId !== ev.item_id) return;
+      }
+      recentRevision++;
+    }
     if (ev.type === 'item.deleted' && ev.item_id) {
       handleItemRemoved(ev.item_id);
       refreshLive(null);
@@ -2839,7 +2951,7 @@
         scheduleTabDumpRefresh();
       }
       refreshLive(ev.item_id);
-      if (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged') {
+      if (ev.actor_id !== 'system:arena' && (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged')) {
         refreshLive(null);
       }
     }
@@ -2857,7 +2969,7 @@
       loadingReplies = true;
       const channel = item.channel_id || item.channel_slug || activeChannel?.id || '_';
       try {
-        const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, limit: 100 });
+        const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq) return;
         threadReplies = list.map(currentChannels.item).reverse();
         repliesError = null;
@@ -3023,6 +3135,11 @@
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
+    if (activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
+      e.preventDefault();
+      return;
+    }
+
     // Space Quick Look toggle (closes active Lightbox/Reader, or opens preview / toggles audio on focused item)
     if (
       e.key === ' ' &&
@@ -3036,6 +3153,7 @@
       !settingsOpen &&
       !onboardingOpen &&
       !tabDumpModalOpen &&
+      (!activeArena || lightboxEntry || readerLink) &&
       !activeTabDumpId
     ) {
       if (lightboxEntry) {
@@ -3085,6 +3203,7 @@
       !e.altKey &&
       !modalActive &&
       !isEditableTarget(e.target) &&
+      (!activeArena || inspectedTarget) &&
       !activeTabDumpId
     ) {
       if (inspectedTarget && (!focusedItemId || inspectedTarget.itemId === focusedItemId)) {
@@ -3110,6 +3229,7 @@
       !e.ctrlKey &&
       !e.altKey &&
       !modalActive &&
+      !activeArena &&
       viewMode === 'stream' &&
       !isEditableTarget(e.target)
     ) {
@@ -3169,6 +3289,9 @@
         } else if (activeReplyParent) {
           activeReplyParent = null;
           e.preventDefault();
+        } else if (activeArena) {
+          if (!arenaViewRef?.clearSelection()) void closeArena();
+          e.preventDefault();
         } else if (focusedItemId) {
           focusedItemId = null;
           e.preventDefault();
@@ -3187,6 +3310,7 @@
           openQuickFind(activeChannel?.slug ?? null);
           return;
         case 'toggle_view':
+          if (activeArena) return arenaViewRef?.toggleView();
           viewMode = viewMode === 'stream' ? 'grid' : 'stream';
           return;
         case 'toggle_pinned':
@@ -3274,6 +3398,7 @@
       settingsOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
+      activeArena !== null ||
       activeTabDumpId !== null ||
       readerLink !== null ||
       lightboxEntry !== null
@@ -3445,6 +3570,7 @@
       quickFindOpen = false;
       aroundAnchor = null;
       activeTabDumpId = null;
+      activeArena = null;
       lightboxEntry = null;
       readerLink = null;
       settingsOpen = false;
@@ -3647,7 +3773,31 @@
       />
 
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
-        {#if activeTabDumpId && panels}
+        {#if activeArena && panels}
+          {#key activeArena.parent.id + activeArena.collection.slug}
+            <panels.ArenaCollectionView
+              bind:this={arenaViewRef}
+              parent={activeArena.parent}
+              collection={activeArena.collection}
+              initialFocus={activeArena.initialFocus}
+              {channels}
+              {shelf}
+              {sidebarCollapsed}
+              {tauriMac}
+              onToggleSidebar={toggleSidebar}
+              onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
+              onBack={closeArena}
+              onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+              onOpenReader={(link) => (readerLink = link)}
+              onInspect={openInspector}
+              onMove={moveItemIdsToChannel}
+              onToast={showToast}
+              onItemContextMenu={openItemContextMenu}
+              onAttachmentContextMenu={openAttachmentContextMenu}
+              onRetry={handleRetryItemMedia}
+            />
+          {/key}
+        {:else if activeTabDumpId && panels}
           <panels.TabDumpView
             bind:this={tabDumpViewRef}
             itemId={activeTabDumpId}
@@ -4156,6 +4306,7 @@
                   onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
                   onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
+                  onOpenArena={openArena}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                   onToggleSelectAttachment={toggleSelectAttachment}
                   onRangeSelectAttachment={rangeSelectAttachment}
@@ -4218,6 +4369,7 @@
                       onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
                       onOpenReader={(lk) => (readerLink = lk)}
                       onOpenThread={openReplyThread}
+                      onOpenArena={openArena}
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                       onTogglePin={handleTogglePin}
@@ -4270,7 +4422,7 @@
           <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
             onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
         {/key}
-        {#if !activeTabDumpId || !panels}
+        {#if (!activeTabDumpId && !activeArena) || !panels}
         <Composer
           bind:this={composerRef}
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
@@ -4352,6 +4504,7 @@
         bind:this={threadDrawerRef}
         onProvenance={restoreSource}
         parentItem={activeReplyParent}
+        onOpenArena={openArena}
         replies={threadReplies}
         loading={loadingReplies}
         error={repliesError}
@@ -4516,14 +4669,14 @@
           openInspector(target, att.id);
         }}
         onDownload={handleDownloadSingleAttachment}
-        channel={composeChannelSlug}
+        channel={activeArena?.parent.channel_slug || composeChannelSlug}
         onSaved={upsertLocalItem}
       />
     {/key}
   {/if}
 
   {#if panels}
-    <panels.ReaderModal link={readerLink} quote={readerQuote} channel={composeChannelSlug}
+    <panels.ReaderModal link={readerLink} quote={readerQuote} channel={activeArena?.parent.channel_slug || composeChannelSlug}
       onSaved={upsertLocalItem} onClose={() => (readerLink = null)} />
 
     <panels.SettingsModal

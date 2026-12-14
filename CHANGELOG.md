@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Are.na block archiving and searchable channel collections with Grid and List views, original media, multi-select drag-out, Shelf, and resumable downloads.
+
 ## [0.2.0] - 2026-12-14
 
 Major multi-device, NAS storage, and studio craft release — zero-CLI device pairing, verifiable storage migration & automatic backups, 24/7 Docker NAS handoff, native OS file icons & metadata inspector, and 33 end-to-end performance optimizations.

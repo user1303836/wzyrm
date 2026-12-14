@@ -85,6 +85,7 @@
     { id: 'soundcloud', label: 'SoundCloud' },
     { id: 'bandcamp', label: 'Bandcamp' },
     { id: 'pinterest', label: 'Pinterest' },
+    { id: 'arena', label: 'Are.na' },
     { id: 'reddit', label: 'Reddit' },
     { id: 'bluesky', label: 'Bluesky' },
     { id: 'vimeo', label: 'Vimeo' },
@@ -1005,7 +1006,7 @@
                   <div class="text-[11px] text-[var(--status-danger)]">{ytdlpInstallError}</div>
                 {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                  Automatically save videos, photos, audio, and YouTube captions as native attachments when you paste supported links.
+                  Save media and YouTube captions when you paste a link. Are.na channels open as collections of up to 200 blocks.
                 </p>
               </div>
 

@@ -30,7 +30,11 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ### Automatic Media Downloads & Readable Articles
 
-- **Multi-platform media saving (11 platforms):** Paste a link from **X/Twitter, YouTube, Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Reddit, Bluesky, Vimeo, or Twitch** and `wzyrm` saves the media as native attachments (with YouTube auto-captions indexed for search, photo-post fallbacks for X/Pinterest/Reddit/Bluesky/Instagram, and a default `500 MB` single-file safety cap). Toggle the master switch or individual platforms anytime in **Settings -> General**.
+- **Media auto-download** supports **X/Twitter, YouTube, Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Are.na, Reddit, Bluesky, Vimeo, or Twitch**. Paste a link to save the media as native attachments. YouTube captions are searchable, and the default limit is 500 MB per file. Use **Settings → General → Auto-download Media Links** to manage individual platforms.
+- **Are.na blocks** save the image, original attachment, readable note, or linked page preview directly on the post. For a link saved before this feature was available, right-click the post and choose **Archive Are.na Link**.
+- **Are.na channels** appear as a single collection. Choose **Open**, filter by type or search inside the collection, and press **Space** to preview a block. Drag one or more files out, add them to the Shelf, or choose **Move to…** to take them out of the collection. Quick Find also finds individual blocks by title, text, source URL, and filename.
+- The hub saves up to 200 blocks per channel. Nested channels stay links. **Retry** fills in missing downloads and preserves blocks you already moved out. If Are.na lists more blocks than it returns, the card shows how many were available.
+- Public and closed Are.na channels work without a token or `yt-dlp`. For private content, set `WZYRM_ARENA_TOKEN` on the hub or put `arena_token` under `[media]` in its `config.toml`. Restart the hub and retry the post. The environment variable takes precedence.
 - **Readable article archiving:** Regular web links automatically extract clean Markdown article text into your hub. Click **Read** on any archived link card for a calm reading view (`Copy Markdown` included), and search inside saved articles offline via `Cmd/Ctrl+K`.
 
 ---

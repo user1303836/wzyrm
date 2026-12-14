@@ -36,6 +36,7 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "soundcloud", Label: "SoundCloud", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
 	{ID: "bandcamp", Label: "Bandcamp", NeedsYtdlp: true, HasFallback: false, AudioOnly: true},
 	{ID: "pinterest", Label: "Pinterest", NeedsYtdlp: false, HasFallback: true},
+	{ID: "arena", Label: "Are.na"},
 	{ID: "reddit", Label: "Reddit", NeedsYtdlp: true, HasFallback: true},
 	{ID: "bluesky", Label: "Bluesky", NeedsYtdlp: false, HasFallback: true},
 	{ID: "vimeo", Label: "Vimeo", NeedsYtdlp: true, HasFallback: false},
@@ -52,6 +53,7 @@ var platformByID = func() map[string]PlatformSpec {
 
 type MediaLink struct {
 	Platform     string
+	Kind         string
 	Key          string
 	User         string
 	ItemID       string
@@ -194,6 +196,9 @@ func ParseMediaURL(raw string) (MediaLink, bool) {
 		return MediaLink{}, false
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "are.na" || host == "www.are.na" {
+		return parseArenaURL(raw, u)
+	}
 	cleanHost := strings.TrimPrefix(host, "www.")
 	cleanHost = strings.TrimPrefix(cleanHost, "m.")
 	cleanHost = strings.TrimPrefix(cleanHost, "mobile.")

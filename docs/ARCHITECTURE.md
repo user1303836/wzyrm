@@ -116,7 +116,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * `source_device` (e.g. `s25`, `mac-mini`, `mbp`, `win-pc`)
   * `body` (Markdown), `pinned`, `expires_at`, `metadata_json`, `created_at`, `updated_at`, `deleted_at`
 * **`attachments`**: `id`, `item_id`, `kind` (`image` | `video` | `audio` | `document` | `file`), `storage_mode` (`managed` | `linked`), `storage_backend` (`local` | `s3`), `blob_hash`, `linked_path`, `filename`, `mime_type`, `size_bytes`, `width`, `height`, `duration_ms`, `thumb_path`, `waveform_json`, `extracted_text`, `created_at`
-* **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `status`
+* **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `article_markdown`, `article_text`, `status`
 * **`tags` + `item_tags`**: `(item_id, tag_id, source ['manual' | 'auto' | 'plugin'])`
 * **`item_refs`**: `(source_item_id, target_item_id, relation ['embed' | 'reply' | 'derived'], position)` — live cross-channel reference/collection cards with zero duplication
   * Derived posts use `ref_relation: "derived"` and `metadata.derived_kind`. Media saves record `source_item_id`, `source_attachment_id` and `source_filename`. A PNG carries `image_crop` with natural-pixel `crop` coordinates or `video_frame` with `timestamp_ms`. An `audio_loop` or `video_clip` stores only `start_ms` and `end_ms`. A saved `article_quote` records the URL, title, text and offset. A `tab_collection` references the selected `tab_ids` and records the dump ID as its source.
@@ -127,6 +127,14 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 * **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
 
 ---
+
+### Are.na archives
+
+The `arena` media worker uses Are.na API v3 directly. It reads up to 100 entries per page, caps each channel at 200 blocks, budgets 30 guest API requests per minute, and shares four download slots across imports. A 429 pauses the affected API or CDN requests until `Retry-After`. The worker retries once, leaving longer waits for manual retry. The hub sends its optional read token only to the API.
+
+A standalone block keeps its original post URL and stores the source in `canonical_url`. Text uses the same article fields as Reader. Channel imports share the parent’s reply thread. Each child records `arena_parent_id`, `arena_channel_slug`, `arena_block_id`, `arena_block_type` and `arena_source_url`. The search index includes both URLs, the title, article text and attachment names. Nested channels remain links.
+
+`item.updated` publishes `metadata.arena_collection` with `thread_id`, `slug`, `title`, `owner`, `total_blocks`, `archived_blocks`, `downloaded_files`, `failed_files`, `truncated` and `status` (`archiving`, `done` or `partial`). Extra channels in the same post use `arena_collections[slug]`. Reads also return current `remaining_blocks`, `remaining_files` and up to four `preview_attachment_ids`. On `GET /api/v1/channels/{id}/items?thread_id=…`, add `arena_slug=…&limit=200` for one collection or `replies_only=true` for ordinary replies. `POST /api/v1/items/{id}/retry-media` reuses the thread and block IDs. Extracted blocks keep their origin and stay out of the collection on retry.
 
 ### Attachment actions
 

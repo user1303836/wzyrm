@@ -135,7 +135,8 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
 	if err != nil {
-		_, _ = w.db.UpdateLinkEmbed(ctx, l.ID, "", l.Domain, "", "", "", "", "failed")
+		l.Status = "failed"
+		_, _ = w.db.FinishUnfurl(ctx, l)
 		return
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wzyrm/1.0; +https://github.com/user1303836/wzyrm)")
@@ -146,44 +147,45 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 		if resp != nil {
 			resp.Body.Close()
 		}
-		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, "", l.Domain, "", "", "", "", "failed")
+		l.Status = "failed"
+		ev, _ := w.db.FinishUnfurl(ctx, l)
 		w.bus.Publish(ev)
 		return
 	}
 	defer resp.Body.Close()
 
+	l.CanonicalURL, l.Domain, l.Status = resp.Request.URL.String(), cleanDomain(resp.Request.URL), "ready"
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") {
-		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, resp.Request.URL.String(), cleanDomain(resp.Request.URL), "", "", "", "", "ready")
+		ev, _ := w.db.FinishUnfurl(ctx, l)
 		w.bus.Publish(ev)
 		return
 	}
 
 	doc, err := html.Parse(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		ev, _ := w.db.UpdateLinkEmbed(ctx, l.ID, resp.Request.URL.String(), cleanDomain(resp.Request.URL), "", "", "", "", "ready")
+		ev, _ := w.db.FinishUnfurl(ctx, l)
 		w.bus.Publish(ev)
 		return
 	}
 
 	meta := parseHTMLMetaNode(doc, resp.Request.URL)
-	if meta.CanonicalURL == "" {
-		meta.CanonicalURL = resp.Request.URL.String()
+	if meta.CanonicalURL != "" {
+		l.CanonicalURL = meta.CanonicalURL
 	}
-	domain := cleanDomain(resp.Request.URL)
 
-	articleMD, articleText := extractContentForURL(doc, req.URL, resp.Request.URL, &meta)
+	l.ArticleMarkdown, l.ArticleText = extractContentForURL(doc, req.URL, resp.Request.URL, &meta)
+	l.Title, l.Description = meta.Title, meta.Description
 
 	defer w.store.BeginIngest()()
-	var imgHash, favHash string
 	if meta.ImageURL != "" {
-		imgHash = w.cacheRemoteImage(ctx, meta.ImageURL, 4*1024*1024)
+		l.ImageBlobHash = w.cacheRemoteImage(ctx, meta.ImageURL, 4*1024*1024)
 	}
 	if meta.FaviconURL != "" {
-		favHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
+		l.FaviconHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
 	}
 
-	ev, err := w.db.UpdateLinkEmbedWithArticle(ctx, l.ID, meta.CanonicalURL, domain, meta.Title, meta.Description, imgHash, favHash, articleMD, articleText, "ready")
+	ev, err := w.db.FinishUnfurl(ctx, l)
 	if err == nil && ev != nil {
 		w.publishLinkReadyAndUpdated(ctx, ev, l.ItemID)
 	}

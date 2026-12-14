@@ -1,3 +1,4 @@
+import { arenaFileTitle } from './arena.ts';
 import { pieceLabel, provenance } from './pieces.ts';
 import type { Attachment, Item } from './types';
 
@@ -80,7 +81,8 @@ export function itemTitle(item: Item, attachment?: Attachment): string {
   const piece = provenance(item);
   if (!attachment && piece) return pieceLabel(piece);
   const link = item.links?.[0];
-  return attachment?.filename || link?.title || item.body?.trim().replace(/\s+/g, ' ') ||
+  if (attachment) return arenaFileTitle(item, attachment) || attachment.filename;
+  return link?.title || item.body?.trim().replace(/\s+/g, ' ') ||
     link?.url || (item.metadata?.kind === 'tab_dump' ? 'Tab dump' : 'Untitled item');
 }
 

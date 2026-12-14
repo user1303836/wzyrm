@@ -1,4 +1,5 @@
 export { default as AddDeviceModal } from './AddDeviceModal.svelte';
+export { default as ArenaCollectionView } from './ArenaCollectionView.svelte';
 export { default as InspectorDrawer } from './InspectorDrawer.svelte';
 export { default as OnboardingModal } from './OnboardingModal.svelte';
 export { default as PairLandingView } from './PairLandingView.svelte';

@@ -3,6 +3,8 @@
   import { fileExtension, formatBytes, formatDateDivider, formatDuration } from '../lib/format';
   import { localYMDFromISO } from '../lib/dateFilter';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
+  import { arenaCollections, type ArenaCollection, type OpenArena } from '../lib/arena';
+  import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -23,6 +25,7 @@
     onOpenLightbox,
     onInspectAttachment,
     onOpenTabDump,
+    onOpenArena,
     onJumpChannel,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
@@ -41,6 +44,7 @@
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
+    onOpenArena: OpenArena;
     onJumpChannel: (slug: string) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
@@ -51,6 +55,7 @@
   } = $props();
 
   type GridTile =
+    | { kind: 'arena'; key: string; item: Item; collection: ArenaCollection }
     | { kind: 'tab_dump'; key: string; item: Item }
     | { kind: 'attachment'; key: string; att: Attachment; item: Item }
     | { kind: 'link'; key: string; item: Item; title: string; domain: string; url: string; imageUrl?: string }
@@ -165,6 +170,11 @@
   const tiles = $derived.by(() => {
     const out: GridTile[] = [];
     for (const item of items) {
+      const collections = arenaCollections(item);
+      for (const collection of collections) {
+        out.push({ kind: 'arena', key: `arena-${item.id}-${collection.slug}`, item, collection });
+      }
+      if (collections.length && !item.attachments?.length) continue;
       if (item.metadata?.kind === 'tab_dump') {
         out.push({ kind: 'tab_dump', key: `dump-${item.id}`, item });
       } else if (item.attachments && item.attachments.length > 0) {
@@ -328,7 +338,11 @@
 
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
           {#each grp.tiles as tile (tile.key)}
-    {#if tile.kind === 'tab_dump'}
+    {#if tile.kind === 'arena'}
+      <div role="group" data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
+        <ArenaCollectionCard item={tile.item} collection={tile.collection} onOpen={onOpenArena} tile />
+      </div>
+    {:else if tile.kind === 'tab_dump'}
       {@const td = tabDumpMeta(tile.item)}
       <div class="group aspect-square flex flex-col">
         <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition shrink-0"></div>

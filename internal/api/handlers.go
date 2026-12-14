@@ -652,12 +652,14 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 		topLevel = false
 	}
 	filter := db.ListItemsFilter{
-		ChannelID: channelID,
-		ThreadID:  threadID,
-		TopLevel:  topLevel,
-		Lens:      lens,
-		Type:      typeFilter,
-		Limit:     limit,
+		ChannelID:   channelID,
+		ThreadID:    threadID,
+		ArenaSlug:   q.Get("arena_slug"),
+		RepliesOnly: q.Get("replies_only") == "true",
+		TopLevel:    topLevel,
+		Lens:        lens,
+		Type:        typeFilter,
+		Limit:       limit,
 	}
 	applyListItemQueryParams(q, &filter)
 	items, err := s.db.ListItems(r.Context(), filter)

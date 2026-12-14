@@ -758,14 +758,17 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	rows.Close()
 
 	var linkParts []string
-	lrows, err := tx.QueryContext(ctx, `SELECT url, domain, title, description, article_text FROM link_embeds WHERE item_id = ?`, itemID)
+	lrows, err := tx.QueryContext(ctx, `SELECT url, canonical_url, domain, title, description, article_text FROM link_embeds WHERE item_id = ?`, itemID)
 	if err != nil {
 		return err
 	}
 	for lrows.Next() {
-		var u, dom, title, desc, articleText string
-		if err := lrows.Scan(&u, &dom, &title, &desc, &articleText); err == nil {
+		var u, canonical, dom, title, desc, articleText string
+		if err := lrows.Scan(&u, &canonical, &dom, &title, &desc, &articleText); err == nil {
 			linkParts = append(linkParts, u, dom, title, desc, articleText)
+			if canonical != "" && canonical != u {
+				linkParts = append(linkParts, canonical)
+			}
 		}
 	}
 	lrows.Close()

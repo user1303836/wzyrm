@@ -703,6 +703,7 @@ type CreateItemInput struct {
 	Metadata     map[string]any
 	Tags         []string
 	Attachments  []CreateAttachmentInput
+	ArchivedLink *model.LinkEmbed
 	RefItemIDs   []string
 	RefRelation  string
 }
@@ -718,6 +719,19 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	defer tx.Rollback()
 
 	targetChannelID := in.ChannelID
+	if in.ArchivedLink != nil && in.ThreadID != nil {
+		// A move or deletion can arrive between two pages of a channel import.
+		err = tx.QueryRowContext(ctx, `
+			SELECT i.channel_id FROM items i JOIN threads t ON t.parent_item_id = i.id
+			WHERE t.id = ? AND i.id = ? AND i.deleted_at IS NULL
+		`, *in.ThreadID, in.Metadata["arena_parent_id"]).Scan(&targetChannelID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	var chSlug string
 	var defaultTTL sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT slug, default_ttl_sec FROM channels WHERE id = ?`, targetChannelID).Scan(&chSlug, &defaultTTL)
@@ -729,7 +743,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	extractedURLs := ExtractURLs(in.Body)
-	if in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote" {
+	if in.ArchivedLink != nil || (in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote") {
 		extractedURLs = nil
 	}
 	routedSlug, ruleTags := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
@@ -835,6 +849,15 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		}
 	}
 
+	if l := in.ArchivedLink; l != nil {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO link_embeds (id, item_id, url, canonical_url, domain, title, description, article_markdown, article_text, status, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)
+		`, d.NewID(), itemID, l.URL, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ArticleMarkdown, l.ArticleText, now.Format(time.RFC3339Nano))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	for _, rawURL := range extractedURLs {
 		domain := ""
 		if u, err := url.Parse(rawURL); err == nil {
@@ -962,18 +985,20 @@ func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item
 }
 
 type ListItemsFilter struct {
-	ChannelID  string
-	ThreadID   *string
-	TopLevel   bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
-	DeviceName string // current device for the recent lens
-	DeviceID   string
-	Lens       string // "", "recent", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
-	Type       string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
-	Ext        string // optional attachment extension filter (e.g. "xrns", "wav")
-	After      *time.Time
-	Before     *time.Time
-	BeforeID   string
-	Limit      int
+	ChannelID   string
+	ThreadID    *string
+	ArenaSlug   string
+	RepliesOnly bool
+	TopLevel    bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
+	DeviceName  string // current device for the recent lens
+	DeviceID    string
+	Lens        string // "", "recent", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
+	Type        string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
+	Ext         string // optional attachment extension filter (e.g. "xrns", "wav")
+	After       *time.Time
+	Before      *time.Time
+	BeforeID    string
+	Limit       int
 }
 
 const tabDumpCondition = `CASE WHEN json_valid(i.metadata_json) THEN json_extract(i.metadata_json, '$.kind') END = 'tab_dump'`
@@ -1012,12 +1037,21 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 	var args []any
 	where = append(where, "i.deleted_at IS NULL")
 
+	if f.ChannelID == "" && (f.Lens == "" || f.Lens == "everything" || f.Lens == "recent") && f.Type == "" {
+		where = append(where, "(i.thread_id IS NULL OR i.actor_id <> 'system:arena')")
+	}
 	if f.ChannelID != "" {
 		where = append(where, "i.channel_id = ?")
 		args = append(args, f.ChannelID)
 		if f.ThreadID != nil && *f.ThreadID != "" {
 			where = append(where, "i.thread_id = ?")
 			args = append(args, *f.ThreadID)
+			if f.RepliesOnly {
+				where = append(where, "i.actor_id <> 'system:arena'")
+			} else if f.ArenaSlug != "" {
+				where = append(where, "i.actor_id = 'system:arena' AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?")
+				args = append(args, f.ArenaSlug)
+			}
 		} else if f.TopLevel {
 			where = append(where, "i.thread_id IS NULL")
 		}
@@ -1318,6 +1352,10 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		return err
 	}
 
+	if err := hydrateArenaCollections(ctx, q, items); err != nil {
+		return err
+	}
+
 	// 5. Cross-channel Item References (1-level deep hydration)
 	if hydrateRefs {
 		refRows, err := q.QueryContext(ctx, `
@@ -1379,14 +1417,15 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 }
 
 type UpdateItemInput struct {
-	Body        *string
-	Pinned      *bool
-	ChannelID   *string
-	ThreadID    *string
-	ClearThread bool
-	Metadata    map[string]any
-	AddRefIDs   []string
-	RefRelation string
+	Body          *string
+	Pinned        *bool
+	ChannelID     *string
+	ThreadID      *string
+	ClearThread   bool
+	Metadata      map[string]any
+	MetadataPatch map[string]any
+	AddRefIDs     []string
+	RefRelation   string
 }
 
 func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
@@ -1399,15 +1438,31 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	}
 	defer tx.Rollback()
 
+	updated, ev, err := d.updateItemTx(ctx, tx, id, in, actorID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return updated, ev, nil
+}
+
+func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
 	var curChannelID string
 	var curThreadID, curPinnedAt sql.NullString
 	var curPinned int
-	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, pinned, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID, &curPinned, &curPinnedAt)
+	err := tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, pinned, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID, &curPinned, &curPinnedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID {
+		if err := d.changeArenaContentsTx(ctx, tx, id, curChannelID, *in.ChannelID, actorID); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	now := time.Now().UTC()
@@ -1454,6 +1509,13 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 			sets = append(sets, "metadata_json = ?")
 			args = append(args, string(b))
 		}
+	} else if in.MetadataPatch != nil {
+		b, err := json.Marshal(in.MetadataPatch)
+		if err != nil {
+			return nil, nil, err
+		}
+		sets = append(sets, "metadata_json = json_patch(metadata_json, ?)")
+		args = append(args, string(b))
 	}
 
 	args = append(args, id)
@@ -1508,9 +1570,6 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
-	}
 	return updated, ev, nil
 }
 
@@ -1540,6 +1599,9 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 		return nil, ErrNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := d.changeArenaContentsTx(ctx, tx, id, chID, "", actorID); err != nil {
 		return nil, err
 	}
 
@@ -2022,6 +2084,29 @@ func (d *DB) UpdateLinkEmbed(ctx context.Context, id, canonicalURL, domain, titl
 }
 
 func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, domain, title, desc, imgHash, favHash, articleMarkdown, articleText, status string) (*model.Event, error) {
+	return d.updateLink(ctx, model.LinkEmbed{ID: id, CanonicalURL: canonicalURL, Domain: domain, Title: title,
+		Description: desc, ImageBlobHash: imgHash, FaviconHash: favHash, ArticleMarkdown: articleMarkdown, ArticleText: articleText, Status: status}, mergeLink)
+}
+
+type linkUpdateMode int
+
+const (
+	mergeLink linkUpdateMode = iota
+	finishUnfurl
+	replaceLink
+)
+
+// FinishUnfurl discards stale page metadata if a platform worker already archived the link.
+func (d *DB) FinishUnfurl(ctx context.Context, link model.LinkEmbed) (*model.Event, error) {
+	return d.updateLink(ctx, link, finishUnfurl)
+}
+
+func (d *DB) SetArchivedLink(ctx context.Context, link model.LinkEmbed) (*model.Event, error) {
+	link.Status = "ready"
+	return d.updateLink(ctx, link, replaceLink)
+}
+
+func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateMode) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -2031,13 +2116,13 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 	}
 	defer tx.Rollback()
 
-	var itemID, chID string
+	var itemID, chID, currentStatus string
 	var threadID sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT l.item_id, i.channel_id, i.thread_id
+		SELECT l.item_id, i.channel_id, i.thread_id, l.status
 		FROM link_embeds l JOIN items i ON i.id = l.item_id
 		WHERE l.id = ?
-	`, id).Scan(&itemID, &chID, &threadID)
+	`, l.ID).Scan(&itemID, &chID, &threadID, &currentStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -2045,7 +2130,19 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 		return nil, err
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	if mode == finishUnfurl && currentStatus != "pending" {
+		return nil, nil
+	}
+	actorID := "system:unfurl"
+	if mode == replaceLink {
+		actorID = "system:xdl"
+		_, err = tx.ExecContext(ctx, `
+			UPDATE link_embeds SET canonical_url = ?, domain = ?, title = ?, description = ?,
+				image_blob_hash = ?, favicon_hash = ?, article_markdown = ?, article_text = ?, status = ?
+			WHERE id = ?
+		`, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ImageBlobHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleText, l.Status, l.ID)
+	} else {
+		_, err = tx.ExecContext(ctx, `
 		UPDATE link_embeds
 		SET canonical_url = CASE WHEN ? != '' THEN ? ELSE canonical_url END,
 		    domain = COALESCE(NULLIF(?, ''), domain),
@@ -2057,7 +2154,9 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 		    article_text = CASE WHEN ? != '' THEN ? ELSE article_text END,
 		    status = ?
 		WHERE id = ?
-	`, canonicalURL, canonicalURL, domain, title, title, desc, desc, imgHash, imgHash, favHash, favHash, articleMarkdown, articleMarkdown, articleText, articleText, status, id)
+	`, l.CanonicalURL, l.CanonicalURL, l.Domain, l.Title, l.Title, l.Description, l.Description, l.ImageBlobHash, l.ImageBlobHash,
+			l.FaviconHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleMarkdown, l.ArticleText, l.ArticleText, l.Status, l.ID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2084,9 +2183,9 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 		ChannelID: chID,
 		ThreadID:  tidPtr,
 		ItemID:    itemID,
-		ActorID:   "system:unfurl",
+		ActorID:   actorID,
 		Timestamp: now,
-		Payload:   map[string]string{"link_id": id, "item_id": itemID, "status": status},
+		Payload:   map[string]string{"link_id": l.ID, "item_id": itemID, "status": l.Status},
 	}
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, err

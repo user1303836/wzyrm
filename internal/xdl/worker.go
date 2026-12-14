@@ -146,6 +146,13 @@ type Worker struct {
 	client           *http.Client
 	fxAPIBase        string
 	bskyAPIBase      string
+	arenaAPIBase     string
+	arenaMaxBlocks   int
+	arenaDownloads   chan struct{}
+	arenaSpace       arenaSpace
+	arenaAPI         arenaRateLimit
+	arenaCDN         arenaRateLimit
+	processing       sync.Map
 	maxDownloadBytes int64
 	ytdlpTimeout     time.Duration
 	runYtdlp         YtdlpRunner
@@ -159,16 +166,19 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		IdleConnTimeout: 30 * time.Second,
 	}
 	w := &Worker{
-		cfg:          cfg,
-		db:           database,
-		store:        store,
-		bus:          bus,
-		media:        mediaProc,
-		tools:        tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
-		fxAPIBase:    defaultFxAPIBase,
-		bskyAPIBase:  defaultBskyAPIBase,
-		ytdlpTimeout: defaultYtdlpTimeout,
-		queue:        make(chan string, 512),
+		cfg:            cfg,
+		db:             database,
+		store:          store,
+		bus:            bus,
+		media:          mediaProc,
+		tools:          tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
+		fxAPIBase:      defaultFxAPIBase,
+		bskyAPIBase:    defaultBskyAPIBase,
+		arenaAPIBase:   "https://api.are.na/v3",
+		arenaMaxBlocks: 200,
+		arenaDownloads: make(chan struct{}, 4),
+		ytdlpTimeout:   defaultYtdlpTimeout,
+		queue:          make(chan string, 512),
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   defaultMediaDLTimeout,
@@ -285,6 +295,11 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 	if w == nil || w.cfg == nil {
 		return
 	}
+	// The two queue consumers can receive Retry for the same item at the same time.
+	if _, busy := w.processing.LoadOrStore(itemID, struct{}{}); busy {
+		return
+	}
+	defer w.processing.Delete(itemID)
 	settings := EffectiveSettings(ctx, w.db, w.cfg)
 	if !settings.AutoDownloadMedia {
 		return
@@ -353,7 +368,10 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		})
 	}
 
-	ytdlpBin := w.resolveYtdlpPath()
+	var ytdlpBin string
+	if link.Platform != "arena" {
+		ytdlpBin = w.resolveYtdlpPath()
+	}
 	if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
 		missingTool()
 		return
@@ -375,7 +393,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		}
 		payload["status"] = "failed"
 		payload["error"] = trimErrMsg(err.Error(), 240)
-	case len(existingHashes) > before:
+	case len(existingHashes) > before || link.Platform == "arena":
 		payload["status"] = "ok"
 	default:
 		payload["status"] = "skipped"
@@ -389,6 +407,9 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	var lookupErr error
 	probeWithYtdlp := false
 	switch link.Platform {
+	case "arena":
+		return w.archiveArena(ctx, item, link, existingHashes, maxBytes)
+
 	case "x":
 		ref := TweetRef{User: link.User, TweetID: link.ItemID, OriginalURL: link.OriginalURL, CanonicalURL: link.CanonicalURL}
 		var tweet *fxTweet
@@ -1259,42 +1280,6 @@ func (w *Worker) downloadAndAttachMedia(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > maxBytes {
-		return fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, maxBytes)
-	}
-
-	tmpFile, err := os.CreateTemp(w.store.TempDir, "xdl-media-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-
-	limited := io.LimitReader(resp.Body, maxBytes+1)
-	written, copyErr := io.Copy(tmpFile, limited)
-	closeErr := tmpFile.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if written <= 0 {
-		return errors.New("empty response body")
-	}
-	if written > maxBytes {
-		return fmt.Errorf("download exceeded max size (%d bytes)", maxBytes)
-	}
-
-	defer w.store.BeginIngest()()
-	hash, size, mode, err := w.store.Store.PutFromFile(ctx, tmpPath, false)
-	if err != nil {
-		return err
-	}
-	if existingHashes[hash] {
-		return nil
-	}
-
 	ct := resp.Header.Get("Content-Type")
 	ext := inferMediaExt(m.URL, m.Type, ct)
 	safeUser := sanitizeUserToken(user)
@@ -1311,22 +1296,67 @@ func (w *Worker) downloadAndAttachMedia(
 		heightPtr = &hv
 	}
 
-	att, ev, err := w.db.AddAttachmentToItem(ctx, item.ID, db.CreateAttachmentInput{
-		Kind:           kind,
-		StorageMode:    mode,
-		StorageBackend: w.store.Store.BackendName(),
-		BlobHash:       hash,
-		Filename:       filename,
-		MimeType:       normMime,
-		SizeBytes:      size,
-		Width:          widthPtr,
-		Height:         heightPtr,
-	}, "system:xdl")
+	_, err = w.attachMediaResponse(ctx, item, resp, db.CreateAttachmentInput{
+		Kind: kind, Filename: filename, MimeType: normMime, Width: widthPtr, Height: heightPtr,
+	}, existingHashes, maxBytes)
+	return err
+}
+
+var errDownloadLimit = errors.New("download exceeded max size")
+
+func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp *http.Response, input db.CreateAttachmentInput, existingHashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
+	if resp.ContentLength > maxBytes {
+		return nil, fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, maxBytes)
+	}
+
+	tmpFile, err := os.CreateTemp(w.store.TempDir, "xdl-media-*")
 	if err != nil {
-		return err
+		return nil, err
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	written, copyErr := io.Copy(tmpFile, limited)
+	closeErr := tmpFile.Close()
+	if copyErr != nil {
+		return nil, copyErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if written <= 0 {
+		return nil, errors.New("empty response body")
+	}
+	if written > maxBytes {
+		return nil, fmt.Errorf("%w (%d bytes)", errDownloadLimit, maxBytes)
+	}
+
+	defer w.store.BeginIngest()()
+	hash, size, mode, err := w.store.Store.PutFromFile(ctx, tmpPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if existingHashes[hash] {
+		for i := range item.Attachments {
+			if item.Attachments[i].BlobHash == hash {
+				return &item.Attachments[i], nil
+			}
+		}
+		return nil, nil
+	}
+
+	input.StorageMode = mode
+	input.StorageBackend = w.store.Store.BackendName()
+	input.BlobHash = hash
+	input.SizeBytes = size
+	att, ev, err := w.db.AddAttachmentToItem(ctx, item.ID, input, "system:xdl")
+	if err != nil {
+		return nil, err
 	}
 
 	existingHashes[hash] = true
+	item.Attachments = append(item.Attachments, *att)
 	w.ensureAttachmentView(ctx, ev.ChannelID, att)
 	if w.media != nil {
 		w.media.Enqueue(att.ID)
@@ -1334,7 +1364,7 @@ func (w *Worker) downloadAndAttachMedia(
 	if w.bus != nil {
 		w.bus.Publish(ev)
 	}
-	return nil
+	return att, nil
 }
 
 func (w *Worker) ensureAttachmentView(ctx context.Context, channelID string, att *model.Attachment) {

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +139,6 @@ func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 		t.Fatalf("expected 400 for invalid theme slug, got %d", tBad.Code)
 	}
 
-	// 4. Bootstrap & Status include views, rules, custom_themes, and 11 supported platforms
 	bootRec := doReq(h, http.MethodGet, "/api/v1/bootstrap", nil, nil)
 	var boot model.WorkspaceBootstrap
 	if err := json.Unmarshal(bootRec.Body.Bytes(), &boot); err != nil {
@@ -147,8 +147,13 @@ func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 	if len(boot.Views) != 1 || len(boot.Rules) != 2 || len(boot.CustomThemes) != 1 {
 		t.Fatalf("expected bootstrap views=1 rules=2 custom_themes=1, got %d/%d/%d", len(boot.Views), len(boot.Rules), len(boot.CustomThemes))
 	}
-	if boot.Status == nil || len(boot.Status.Hub.SupportedPlatforms) != 11 || boot.Status.Hub.MaxDownloadMB != 500 {
-		t.Fatalf("expected 11 supported platforms and 500 MB max in status, got %+v", boot.Status)
+	if boot.Status == nil || len(boot.Status.Hub.SupportedPlatforms) != len(xdl.SupportedPlatforms) || boot.Status.Hub.MaxDownloadMB != 500 {
+		t.Fatalf("expected all supported platforms and 500 MB max in status, got %+v", boot.Status)
+	}
+	if !boot.Status.Hub.MediaPlatforms["arena"] || !slices.ContainsFunc(boot.Status.Hub.SupportedPlatforms, func(p model.PlatformInfo) bool {
+		return p.ID == "arena" && p.Label == "Are.na" && p.Enabled && !p.NeedsYtdlp
+	}) {
+		t.Fatal("Are.na should be available without yt-dlp by default")
 	}
 
 	// Delete view & theme cleanly

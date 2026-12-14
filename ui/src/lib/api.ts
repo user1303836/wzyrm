@@ -699,6 +699,8 @@ export async function fetchChannelItems(
   idOrSlug: string,
   opts: {
     threadId?: string | null;
+    arenaSlug?: string;
+    repliesOnly?: boolean;
     lens?: string;
     type?: string;
     ext?: string;
@@ -712,6 +714,8 @@ export async function fetchChannelItems(
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(opts.limit ?? 80) });
   if (opts.threadId) p.set('thread_id', opts.threadId);
+  if (opts.arenaSlug) p.set('arena_slug', opts.arenaSlug);
+  if (opts.repliesOnly) p.set('replies_only', 'true');
   if (opts.lens) p.set('lens', opts.lens);
   if (opts.type) p.set('type', opts.type);
   if (opts.ext) p.set('ext', opts.ext);
