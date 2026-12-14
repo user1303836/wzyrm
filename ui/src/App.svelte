@@ -103,7 +103,7 @@
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
   import { channelIndex, mergeChannel, type ChannelUpdate } from './lib/channels';
-  import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
+  import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
     clearCachedCustomThemeCss,
@@ -452,14 +452,14 @@
     if (!panels && panelRequested) loadPanels();
   });
 
-  const rightDrawerOpen = $derived(
-    pinnedDrawerOpen || Boolean(activeReplyParent) || Boolean(inspectedItem)
-  );
-
   const activeChannel = $derived.by(() => {
     const nav = activeNav;
     return nav.kind === 'channel' ? channels.find((c) => c.slug === nav.slug) ?? null : null;
   });
+
+  const channelActions = $derived(activeChannel ? pluginActions.filter((action) => action.scope === 'channel') : []);
+  const compactToolbar = $derived(!!dateFilter || channelActions.length > 0);
+  const toolbarLabel = $derived(compactToolbar ? 'hidden @3xl/toolbar:inline' : 'hidden @xl/toolbar:inline');
 
   const activeThread = $derived.by(() => {
     const nav = activeNav;
@@ -3967,7 +3967,8 @@
 {:else if windowMode === 'float'}
   <FloatBoardView />
 {:else}
-  <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+  <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
+    class:mac={tauriMac} style:--window-zoom={uiZoom}>
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <Sidebar
         {categories}
@@ -4018,6 +4019,7 @@
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
+      <div class="workspace" class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
         {#if activeArena && panels}
           {#key activeArena.parent.id + activeArena.collection.slug}
@@ -4050,7 +4052,6 @@
             itemId={activeTabDumpId}
             initialSelection={selectedTabIds}
             {channels}
-            {sidebarCollapsed}
             {tauriMac}
             refreshNonce={tabDumpRefreshNonce}
             onBack={() => {
@@ -4074,11 +4075,9 @@
         <header
           data-wzyrm-part="header"
           data-tauri-drag-region={tauriMac ? '' : undefined}
-          class={`h-[44px] pr-3 sm:pr-4 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 shrink-0 select-none ${
-            tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
-          }`}
+          class="workspace-header main-header"
         >
-          <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+          <div class="flex items-center gap-1 @sm/toolbar:gap-1.5 min-w-0">
             <button
               type="button"
               onclick={() => (mobileSidebarOpen = true)}
@@ -4095,25 +4094,25 @@
               title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}
               aria-label="Toggle sidebar"
             >
-              <Icon name="sidebar" size={15} />
+              <Icon name="sidebar" size={16} />
             </button>
 
-            <div class="flex items-center gap-1.5 min-w-0 sm:ml-0.5">
+            <div class="flex items-center gap-1.5 min-w-0 @sm/toolbar:ml-0.5">
               {#if activeNav.kind === 'channel'}
-                <Icon name="hash" size={14} class="hidden sm:block text-[var(--ink-muted)]" />
+                <Icon name="hash" size={14} class="hidden @sm/toolbar:block text-[var(--ink-muted)]" />
               {:else if activeNav.kind === 'view'}
                 <Icon name="bookmark" size={14} class="text-[var(--ink-muted)]" />
               {/if}
-              <h1 class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+              <h1 title={headerTitle} class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
                 {headerTitle}
               </h1>
               {#if !loadingFeed && !feedError}
-                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden sm:inline ml-0.5 shrink-0">
+                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @sm/toolbar:inline ml-0.5 shrink-0">
                   {filteredItems.length}
                 </span>
               {/if}
               {#if activeNav.kind === 'view'}
-                <span class="hidden lg:inline font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] truncate max-w-[200px]">
+                <span class="hidden @[720px]/toolbar:inline font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] truncate max-w-[200px]">
                   {activeNav.view.query}
                 </span>
               {/if}
@@ -4123,27 +4122,23 @@
               <button
                 type="button"
                 onclick={() => (showNewThread = !showNewThread)}
-                class="sm:ml-1 text-[11.5px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
+                class="@sm/toolbar:ml-1 h-7 text-[11.5px] font-medium px-2 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
                 title="Create standalone sub-thread"
                 aria-label="Create sub-thread"
               >
                 <Icon name="plus" size={12} />
-                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'hidden sm:inline'}>Thread</span>
+                <span class="hidden @[640px]/toolbar:inline">Thread</span>
               </button>
             {/if}
           </div>
 
-          <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <div
-              class={`items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)] ${
-                rightDrawerOpen ? 'hidden 2xl:flex' : 'hidden xl:flex'
-              }`}
-            >
+          <div class="header-actions flex items-center gap-0.5 @sm/toolbar:gap-1 @xl/toolbar:gap-1.5 shrink-0 whitespace-nowrap">
+            <div class={`hidden ${channelActions.length ? '@6xl/toolbar:flex' : '@[1000px]/toolbar:flex'} items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]`}>
               {#each typeFilterOptions as tf (tf.id)}
                 <button
                   type="button"
                   onclick={() => handleSelectTypeFilter(tf.id)}
-                  class={`px-2 py-0.5 rounded-sm text-[11.5px] transition cursor-pointer ${
+                  class={`h-[22px] px-2 rounded-sm text-[11.5px] transition cursor-pointer ${
                     typeFilter === tf.id
                       ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium shadow-2xs'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
@@ -4155,19 +4150,19 @@
             </div>
 
             {#if !recentView}
-              <button type="button" class="md:hidden inline-flex items-center gap-1 min-h-10 text-xs text-[var(--ink-secondary)] px-1"
-                onclick={() => selectNav({ kind: 'lens', lens: 'recent' })} aria-label="Recent from other devices">
-                <Icon name="smartphone" size={15} /><span class="hidden min-[360px]:inline">Recent</span>
+              <button type="button" class="md:hidden inline-flex items-center justify-center gap-1 h-7 min-w-7 text-xs text-[var(--ink-secondary)] px-1"
+                onclick={() => selectNav({ kind: 'lens', lens: 'recent' })} title="Recent from other devices" aria-label="Recent from other devices">
+                <Icon name="smartphone" size={15} /><span class={toolbarLabel}>Recent</span>
               </button>
             {/if}
             <DateFilterPopover
               value={dateFilter}
-              compact={rightDrawerOpen}
+              activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
               onChange={handleChangeDateFilter}
             />
 
-            {#if activeChannel && pluginActions.filter((a) => a.scope === 'channel').length > 0}
-              {#each pluginActions.filter((a) => a.scope === 'channel') as act (act.plugin + act.id)}
+            {#if activeChannel && channelActions.length}
+              {#each channelActions as act (act.plugin + act.id)}
                 <button
                   type="button"
                   onclick={async () => {
@@ -4181,9 +4176,12 @@
                       showToast(`${act.label} failed`);
                     }
                   }}
-                  class="text-[11.5px] font-medium px-2 py-1 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--ink-primary)] transition cursor-pointer"
+                  title={act.label}
+                  aria-label={act.label}
+                  class="channel-action h-7 min-w-7 max-w-40 inline-flex items-center justify-center @2xl/toolbar:px-2 text-[11.5px] font-medium rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--ink-primary)] transition cursor-pointer"
                 >
-                  {act.label}
+                  <Icon name="cpu" size={14} class="@2xl/toolbar:hidden" />
+                  <span class="hidden @2xl/toolbar:inline truncate">{act.label}</span>
                 </button>
               {/each}
             {/if}
@@ -4195,12 +4193,12 @@
                   tabDumpModalChannelSlug = null;
                   tabDumpModalOpen = true;
                 }}
-                class="h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                class="h-7 px-1.5 @3xl/toolbar:px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
                 title="Dump open browser tabs into this channel"
                 aria-label="Dump Tabs"
               >
-                <Icon name="app-window" size={13} />
-                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'hidden lg:inline'}>Dump Tabs</span>
+                <Icon name="app-window" size={14} />
+                <span class={compactToolbar ? 'hidden @6xl/toolbar:inline' : 'hidden @3xl/toolbar:inline'}>Dump Tabs</span>
               </button>
             {/if}
 
@@ -4208,7 +4206,7 @@
               <button
                 type="button"
                 onclick={togglePinnedDrawer}
-                class={`h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                class={`h-7 px-1.5 @sm/toolbar:px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
                   pinnedDrawerOpen
                     ? 'bg-[var(--bg-selected)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
                     : 'bg-transparent border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -4216,10 +4214,10 @@
                 title={`Pinned items (${formatComboDisplay(hotkeys.toggle_pinned)})`}
                 aria-label="Pinned items"
               >
-                <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={13} />
-                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Pinned</span>
+                <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={14} />
+                <span class={toolbarLabel}>Pinned</span>
                 {#if activeChannelPinnedCount > 0}
-                  <span class="font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                  <span class="hidden @sm/toolbar:inline font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
                     {activeChannelPinnedCount}
                   </span>
                 {/if}
@@ -4230,28 +4228,28 @@
               <button
                 type="button"
                 onclick={() => (viewMode = 'stream')}
-                class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+                class={`h-[22px] px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
                   viewMode === 'stream'
-                    ? 'max-sm:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    ? '@max-sm/toolbar:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
                 title="Chronological Stream"
               >
                 <Icon name="list" size={12} />
-                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Stream</span>
+                <span class={toolbarLabel}>Stream</span>
               </button>
               <button
                 type="button"
                 onclick={() => (viewMode = 'grid')}
-                class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+                class={`h-[22px] px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
                   viewMode === 'grid'
-                    ? 'max-sm:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    ? '@max-sm/toolbar:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
                 title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
               >
                 <Icon name="grid" size={12} />
-                <span class={rightDrawerOpen ? 'hidden xl:inline' : 'hidden sm:inline'}>Grid</span>
+                <span class={toolbarLabel}>Grid</span>
               </button>
             </div>
           </div>
@@ -4676,8 +4674,9 @@
           onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
             ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
           placeholder={activeNav.kind === 'channel'
-            ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}... (paste images, links, or #tags)`
-            : `Quick drop into #${composeChannelSlug}... (paste images, links, or files)`}
+            ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}...`
+            : `Quick drop into #${composeChannelSlug}...`}
+          hint={activeNav.kind === 'channel' ? '(paste images, links, or #tags)' : '(paste images, links, or files)'}
           {sending}
           progress={uploadProgress}
           offline={isOffline}
@@ -4824,6 +4823,7 @@
           onToast={(msg) => showToast(msg)}
         />
       {/if}
+      </div>
     </div>
 
     {#key connectionRevision}
@@ -4890,6 +4890,7 @@
         hasPrev={lightboxIdx > 0}
         hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
         {tauriMac}
+        --window-zoom={uiZoom}
         {storageAvailable}
         {storageVolumeLabel}
         onReconnectStorage={handleReconnectStorage}

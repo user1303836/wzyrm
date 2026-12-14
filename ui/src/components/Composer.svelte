@@ -7,6 +7,7 @@
 
   let {
     placeholder = 'Drop files, paste screenshots/URLs, or type a note... (#tags supported)',
+    hint,
     sending = false,
     progress = null,
     offline = false,
@@ -16,6 +17,7 @@
     onSubmit
   }: {
     placeholder?: string;
+    hint?: string;
     sending?: boolean;
     progress?: UploadProgress | null;
     offline?: boolean;
@@ -35,6 +37,7 @@
   let body = $state('');
   let fileInput: HTMLInputElement | undefined = $state();
   let textareaEl: HTMLTextAreaElement | undefined = $state();
+  let textareaWidth = $state(0);
   let previewMap = $state<Map<File, PreviewMeta>>(new Map());
 
   export function focus() {
@@ -190,8 +193,12 @@
   function autoResize() {
     if (!textareaEl) return;
     textareaEl.style.height = 'auto';
-    textareaEl.style.height = Math.min(textareaEl.scrollHeight, 180) + 'px';
+    if (textareaEl.value) textareaEl.style.height = textareaEl.scrollHeight + 'px';
   }
+
+  $effect(() => {
+    if (textareaWidth) autoResize();
+  });
 
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list);
@@ -393,7 +400,7 @@
       {#if onRestoreShelf || onOpenShelf}
         {@const shelfAction = onRestoreShelf ? 'Restore shelf' : 'Open shelf window'}
         <button type="button" onclick={onRestoreShelf ?? onOpenShelf} title={shelfAction} aria-label={shelfAction}
-          class="w-7 h-8 -ml-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] grid place-items-center shrink-0 cursor-pointer">
+          class="w-8 h-8 -ml-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] grid place-items-center shrink-0 cursor-pointer">
           <Icon name="layers" size={16} />
         </button>
       {/if}
@@ -412,20 +419,21 @@
 
       <textarea
         bind:this={textareaEl}
+        bind:clientWidth={textareaWidth}
         bind:value={body}
         rows="1"
-        {placeholder}
+        placeholder={hint && textareaWidth >= 360 ? `${placeholder} ${hint}` : placeholder}
         oninput={autoResize}
         onkeydown={handleKeydown}
         onpaste={handlePaste}
-        class="flex-1 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] max-h-44 py-1"
+        class="flex-1 min-w-0 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] placeholder-shown:whitespace-nowrap placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis max-h-44 py-1"
       ></textarea>
 
       <button
         type="button"
         disabled={sending || (!body.trim() && stagedFiles.length === 0)}
         onclick={handleSubmit}
-        class={`h-8 px-3 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+        class={`h-8 px-3 inline-flex items-center justify-center rounded-lg text-xs font-medium shrink-0 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
           offline
             ? 'bg-[var(--status-warn)] text-white'
             : 'bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)]'

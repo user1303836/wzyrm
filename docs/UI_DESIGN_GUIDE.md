@@ -164,9 +164,9 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 ### 2.3 Spatial Rhythm & Window Proportions
 * **Base grid:** `4px` increments (`4, 8, 12, 16, 20, 24`).
 * **Left sidebar:** `240px` desktop fixed (collapsible via `Mod+\`), calm `--bg-sidebar` surface.
-* **macOS Tauri Overlay Titlebar:** When running inside Tauri on macOS, reserve a `36px` top drag strip (`data-tauri-drag-region`) above the sidebar header (or `76px` left padding if single-row header) so native traffic lights never collide with the brand mark or search trigger.
-* **Main header:** `44px` height, `--bg-canvas`, `1px` `--border-hairline` bottom rule (no gratuitous `backdrop-blur`).
-* **Right drawer (Pinned OR Reply Thread):** `360px`–`400px`, mutually exclusive (opening Pinned closes Reply Thread and vice versa), `1px` `--border-hairline` left rule, `--bg-canvas`.
+* **macOS Tauri Overlay Titlebar** reserves the first `44pt` above the sidebar brand as a drag region. When the main header or Lightbox reaches the left window edge, leave `88pt` clear for the traffic lights. Keep the controls centered at `22pt` as the webview zoom changes. Tao 0.35.3 adds the configured `y` to the native button frame height. On macOS 27, `y = 24` gives a `22pt` center. Recheck the button frames when updating Tao.
+* **Main and drawer headers** share a `44px` row at default zoom with a `1px` bottom rule in `--border-hairline`. Compact the toolbar according to the remaining column width.
+* **Right drawers** (Inspector, Pinned and Reply Thread) use `--bg-canvas` with a `1px` `--border-hairline` left rule. Keep them mutually exclusive and use the full window when the columns cannot fit side by side.
 * **Bottom status strip:** `26px`–`28px` full-width footer sitting in `--bg-frame`, separated by `1px` `--border-hairline` on top.
 
 ### 2.4 Radius & Shadow Tokens (Strict Hierarchy)
@@ -225,7 +225,7 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 Inspired directly by Hermes desktop's left rail:
 * Pair the 24px Mana Wyrm with the compact `wzyrm` wordmark and a quiet search button in the top row.
 * **Global Lenses (Single-column vertical list, NOT a 2-col boxed grid):**
-  * `Everything`, `Media`, `Audio`, `Links`, `Files`, `Pinned` — each a calm `30px` row with a `15px` thin-stroke icon left and label right; active row gets `--bg-selected` neutral fill and `--ink-primary` `500` weight.
+  * `Everything`, `Recent`, `Media`, `Audio`, `Links`, `Files` and `Pinned` use `30px` rows with `16px` icons. Align the icons and labels with Quick Find, channels and the bottom actions. The active row uses `--bg-selected` and `--ink-primary` at weight `500`.
 * **Scratchpad (`#_`):** Separated by a subtle spacer, shows quiet mono TTL hint (`24h`) and item count.
 * **Channels & Categories:** Quiet sentence-case group label (`Channels`) with subtle hover `+` and `folder-plus` SVG buttons. Active channel uses `--bg-selected` neutral fill. Sub-threads indent cleanly under a `1px` `--border-hairline` guide rail.
 * **Bottom utility anchor (Hermes pattern):** `Settings` row (with subtle gear icon) pinned at the bottom of the sidebar, keeping the top chrome clean and uncluttered.

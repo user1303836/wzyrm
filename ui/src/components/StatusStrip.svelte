@@ -195,7 +195,7 @@
 
 <footer
   data-wzyrm-part="status-strip"
-  class="relative h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 flex items-center justify-between gap-3 text-[11px] text-[var(--ink-muted)] select-none z-20"
+  class="relative h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 pb-px flex items-center justify-between gap-3 text-[11px] leading-4 text-[var(--ink-muted)] select-none z-20"
 >
   <div class="flex items-center gap-1.5 min-w-0">
     <!-- Connection / Tailscale status atom -->
@@ -256,16 +256,16 @@
         <span class="truncate max-w-[260px]">{storageOfflineLabel}</span>
       </button>
     {:else if storageLabel}
-      <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
+      <span class="hidden sm:block w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
       <button
         type="button"
         data-storage-strip-trigger="true"
         onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
-        class="hidden sm:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer shrink-0 font-mono-meta text-[11px]"
+        class="hidden sm:inline-flex min-w-0 items-center gap-1.5 px-1.5 py-0.5 rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer font-mono-meta text-[11px]"
         title={storageTooltip}
       >
-        <Icon name="hard-drive" size={11} strokeWidth={1.6} />
-        <span>{storageLabel}</span>
+        <Icon name="hard-drive" size={12} strokeWidth={1.6} />
+        <span class="truncate">{storageLabel}</span>
       </button>
     {/if}
 

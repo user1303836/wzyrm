@@ -229,10 +229,10 @@
 
 <dialog bind:this={dialog} use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>
-    <strong data-tauri-drag-region>{att.filename}</strong>
+    <strong title={att.filename} data-tauri-drag-region>{att.filename}</strong>
     <span class="meta desktop">{formatBytes(att.size_bytes)}</span>
     {#if entry.item.channel_slug}
-      <button type="button" class="desktop" onclick={() => { onJumpChannel(entry.item.channel_slug!); onClose(); }}>#{entry.item.channel_slug}</button>
+      <button type="button" class="desktop channel" title={`#${entry.item.channel_slug}`} onclick={() => { onJumpChannel(entry.item.channel_slug!); onClose(); }}>#{entry.item.channel_slug}</button>
     {/if}
     <div class="spacer" data-tauri-drag-region></div>
     {#if att.kind === 'image' && !mediaFailed}
@@ -345,7 +345,8 @@
   dialog[open] { display: flex; flex-direction: column; margin: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; background: var(--bg-media); color: var(--ink-primary); font-size: 12px; }
   header, footer, button { display: flex; align-items: center; gap: 5px; }
   header, footer { background: var(--bg-elevated); flex: none; padding: 7px 12px; min-height: 44px; user-select: none; }
-  header.mac { padding-left: 84px; }
+  header.mac { height: var(--titlebar-height); min-height: 0; padding-block: 0; padding-left: var(--traffic-light-inset); }
+  .channel { display: block; max-width: 20vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   strong { font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .meta, kbd { font: 11px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-secondary); white-space: nowrap; }
   .meta { padding-inline: 6px; }
@@ -374,6 +375,9 @@
   footer { justify-content: center; flex-wrap: wrap; }
   .divider { height: 16px; border-left: 1px solid var(--border-strong); margin: 0 6px; }
   kbd { border: 1px solid var(--border-strong); padding: 1px 4px; border-radius: 4px; }
+  @media (max-width: 860px) {
+    header .drag span, header button span.desktop { display: none; }
+  }
   @media (max-width: 680px) {
     header, footer { gap: 2px; padding: 5px; }
     header .desktop, header .drag span, .divider, kbd { display: none; }

@@ -105,9 +105,9 @@
     tabindex="-1"
     use:focusPanel={'drawer'}
     data-wzyrm-part="thread-drawer"
-    class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[380px] lg:w-[400px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+    class="workspace-drawer w-[380px] lg:w-[400px]"
   >
-    <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+    <div class="workspace-header px-3.5" data-tauri-drag-region>
       <div class="flex items-center gap-2 min-w-0">
         <Icon name="reply" size={14} class="text-[var(--ink-secondary)]" />
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">Thread</span>

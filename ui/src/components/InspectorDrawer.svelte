@@ -318,10 +318,10 @@
     tabindex="-1"
     use:focusPanel={'drawer'}
     data-wzyrm-part="inspector-drawer"
-    class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[348px] lg:w-[364px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+    class="workspace-drawer w-[348px] lg:w-[364px]"
     aria-label="Item inspector"
   >
-    <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0 select-none">
+    <div class="workspace-header px-3.5 gap-2" data-tauri-drag-region>
       <div class="flex items-center gap-2 min-w-0">
         <Icon name="info" size={14} class="text-[var(--ink-secondary)]" />
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">

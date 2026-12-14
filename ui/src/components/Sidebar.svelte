@@ -269,7 +269,7 @@
 >
   <!-- macOS Tauri Overlay Titlebar safe strip -->
   {#if tauriMac}
-    <div data-tauri-drag-region class="h-9 shrink-0 w-full"></div>
+    <div data-tauri-drag-region class="h-[var(--titlebar-height)] shrink-0 w-full"></div>
   {/if}
 
   <!-- Top brand row -->
@@ -289,19 +289,19 @@
       title={`Quick Find (${formatComboDisplay(quickFindCombo)})`}
       aria-label="Quick Find"
     >
-      <Icon name="search" size={15} />
+      <Icon name="search" size={16} />
     </button>
   </div>
 
   <!-- Quick Find Bar -->
-  <div class="px-2.5 pb-2">
+  <div class="px-2 pb-2">
     <button
       type="button"
       onclick={onOpenSearch}
-      class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
+      class="w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
     >
-      <span class="flex items-center gap-2 truncate">
-        <Icon name="search" size={13} />
+      <span class="flex items-center gap-3 truncate">
+        <Icon name="search" size={16} />
         <span class="truncate">Quick Find...</span>
       </span>
       <kbd class="font-mono-meta text-[10.5px] font-medium px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)]">
@@ -321,7 +321,7 @@
             onSelect({ kind: 'lens', lens: l.id });
             onCloseMobile();
           }}
-          class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center gap-2.5 transition cursor-pointer ${
+          class={`w-full h-[30px] px-2 rounded-md text-[13px] flex items-center gap-3 transition cursor-pointer ${
             isLensActive(l.id)
               ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
               : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -329,7 +329,7 @@
         >
           <Icon
             name={l.icon}
-            size={15}
+            size={16}
             class={isLensActive(l.id) ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}
           />
           <span class="truncate">{l.label}</span>
@@ -339,7 +339,7 @@
 
     {#if savedViews.length > 0}
       <div>
-        <div class="px-2.5 mb-1 flex items-center justify-between">
+        <div class="px-2 mb-1 flex items-center justify-between">
           <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Views</span>
         </div>
         <div class="space-y-0.5">
@@ -359,7 +359,7 @@
               </form>
             {:else}
             <div
-              class={`group/vw w-full h-[30px] pl-2.5 pr-1.5 rounded-md text-[13px] flex items-center justify-between gap-1 transition ${
+              class={`group/vw w-full h-[30px] pl-2 pr-1.5 rounded-md text-[13px] flex items-center justify-between gap-1 transition ${
                 isViewActive(vw.id)
                   ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -379,10 +379,10 @@
               >
                 <Icon
                   name="bookmark"
-                  size={13}
+                  size={16}
                   class={isViewActive(vw.id) ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}
                 />
-                <span class="truncate">{vw.name}</span>
+                <span class="ml-1 truncate">{vw.name}</span>
               </button>
               {#if onDeleteView}
                 <button
@@ -421,7 +421,7 @@
           ondragover={(e) => handleChannelDragOver(e, scratchpad.slug)}
           ondragleave={() => (dragOverSlug = null)}
           ondrop={(e) => handleChannelDrop(e, scratchpad.slug)}
-          class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
+          class={`w-full h-[30px] px-2 rounded-md text-[13px] flex items-center justify-between gap-2 transition cursor-pointer ${
             isValidDropHighlight(scratchpad.slug)
               ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
               : isChannelActive(scratchpad.slug)
@@ -429,11 +429,11 @@
                 : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
         >
-          <span class="flex items-center gap-2 truncate">
-            <Icon name="inbox" size={14} class="text-[var(--ink-muted)]" />
+          <span class="flex items-center gap-3 truncate">
+            <Icon name="inbox" size={16} class="text-[var(--ink-muted)]" />
             <span class="truncate">{scratchpad.name}</span>
           </span>
-          <span class="flex items-center gap-1.5 font-mono-meta text-[11px] text-[var(--ink-muted)]">
+          <span class="flex items-center gap-1.5 shrink-0 font-mono-meta text-[11px] text-[var(--ink-muted)]">
             <span
               class="px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[10px]"
               title={`Items in Scratchpad auto-expire after ${formatTTL(scratchpad.default_ttl_sec) || '14d'}`}
@@ -448,7 +448,7 @@
 
     <!-- Channels & Categories -->
     <div>
-      <div class="px-2.5 mb-1 flex items-center justify-between">
+      <div class="px-2 mb-1 flex items-center justify-between">
         <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
         <div class="flex items-center gap-0.5">
           <button
@@ -562,7 +562,7 @@
               ondragover={(e) => handleChannelDragOver(e, ch.slug)}
               ondragleave={() => (dragOverSlug = null)}
               ondrop={(e) => handleChannelDrop(e, ch.slug)}
-              class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
+              class={`w-full h-[30px] px-2 rounded-md text-[13px] flex items-center justify-between gap-2 transition cursor-pointer ${
                 isValidDropHighlight(ch.slug)
                   ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
                   : isChannelActive(ch.slug)
@@ -570,8 +570,8 @@
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <span class="flex items-center gap-2 truncate">
-                <Icon name="hash" size={13} class="text-[var(--ink-muted)]" />
+              <span class="flex items-center gap-3 truncate">
+                <Icon name="hash" size={16} class="text-[var(--ink-muted)]" />
                 <span class="truncate">{ch.name}</span>
               </span>
               {#if ch.item_count > 0}
@@ -589,7 +589,7 @@
                       onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id });
                       onCloseMobile();
                     }}
-                    class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between transition cursor-pointer ${
+                    class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 transition cursor-pointer ${
                       isChannelActive(ch.slug, th.id)
                         ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -644,7 +644,7 @@
                   ondragover={(e) => handleChannelDragOver(e, ch.slug)}
                   ondragleave={() => (dragOverSlug = null)}
                   ondrop={(e) => handleChannelDrop(e, ch.slug)}
-                  class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
+                  class={`w-full h-[30px] px-2 rounded-md text-[13px] flex items-center justify-between gap-2 transition cursor-pointer ${
                     isValidDropHighlight(ch.slug)
                       ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
                       : isChannelActive(ch.slug)
@@ -652,8 +652,8 @@
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <span class="flex items-center gap-2 truncate">
-                    <Icon name="hash" size={13} class="text-[var(--ink-muted)]" />
+                  <span class="flex items-center gap-3 truncate">
+                    <Icon name="hash" size={16} class="text-[var(--ink-muted)]" />
                     <span class="truncate">{ch.name}</span>
                   </span>
                   {#if ch.item_count > 0}
@@ -674,7 +674,7 @@
         <button
           type="button"
           onclick={() => (tagsExpanded = !tagsExpanded)}
-          class="w-full px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+          class="w-full px-2 mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
         >
           <span>Tags ({tags.length})</span>
           <Icon name={tagsExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
@@ -713,10 +713,10 @@
           onOpenAddDevice();
           onCloseMobile();
         }}
-        class="w-full h-[30px] px-2.5 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
+        class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
       >
-        <span class="flex items-center gap-2.5">
-          <Icon name="qr-code" size={15} class="text-[var(--ink-muted)]" />
+        <span class="flex items-center gap-3">
+          <Icon name="qr-code" size={16} class="text-[var(--ink-muted)]" />
           <span>Add a device</span>
         </span>
       </button>
@@ -727,13 +727,13 @@
         onOpenSettings();
         onCloseMobile();
       }}
-      class="w-full h-[30px] px-2.5 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
+      class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
     >
-      <span class="flex items-center gap-2.5">
-        <Icon name="settings" size={15} class="text-[var(--ink-muted)]" />
+      <span class="flex items-center gap-3">
+        <Icon name="settings" size={16} class="text-[var(--ink-muted)]" />
         <span>Settings</span>
       </span>
-      <kbd class="font-mono-meta text-[10px] text-[var(--ink-faint)]">
+      <kbd class="font-mono-meta text-[10px] text-[var(--ink-muted)]">
         {formatComboDisplay(settingsCombo)}
       </kbd>
     </button>

@@ -8,6 +8,7 @@
   --radius-control: 6px;
   --radius-card: 8px;
   --radius-overlay: 12px;
+  --titlebar-height: 44px;
   --bg-media: #101114;
   --crop-line: #ffffff;
   --crop-outline: #151619;
@@ -281,6 +282,80 @@ body,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* The webview zooms independently of the native window controls. */
+.mac {
+  --titlebar-height: calc(44px / var(--window-zoom, 1));
+  --traffic-light-inset: calc(88px / var(--window-zoom, 1));
+}
+
+.workspace {
+  container: workspace / inline-size;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace > main { container: feed / inline-size; }
+
+.workspace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: var(--titlebar-height);
+  user-select: none;
+  /* Balance the bottom rule so the row stays centered at 22pt. */
+  border-top: 1px solid transparent;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.main-header {
+  container: toolbar / inline-size;
+  gap: 4px;
+  padding-inline: 12px;
+  background: var(--bg-canvas);
+}
+
+@media (width >= 40rem) {
+  .main-header { padding-inline: 16px; }
+}
+
+.mac .main-header { padding-left: var(--traffic-light-inset); }
+@media (width >= 48rem) {
+  .mac .with-sidebar .main-header { padding-left: 16px; }
+}
+
+.header-actions:has(.channel-action) {
+  max-width: calc(100% - 88px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.header-actions > :not(.channel-action) { flex-shrink: 0; }
+@container toolbar (width >= 42rem) {
+  .header-actions:has(.channel-action) { max-width: calc(100% - 216px); }
+}
+
+.workspace-drawer {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-width: calc(100cqw - 400px);
+  border-left: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+@container workspace (width < 720px) {
+  .workspace-drawer {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    max-width: none;
+    z-index: 40;
+    border-left: 0;
+  }
+  .mac .workspace-drawer .workspace-header { padding-left: var(--traffic-light-inset); }
 }
 
 ::-webkit-scrollbar {
