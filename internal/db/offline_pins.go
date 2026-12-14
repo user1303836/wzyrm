@@ -23,6 +23,8 @@ type ManagedBlobInfo struct {
 }
 
 type ViewAttachmentInfo struct {
+	ID          string
+	AttachedAt  time.Time
 	ChannelSlug string
 	StorageMode string
 	BlobHash    string
@@ -56,13 +58,44 @@ func (d *DB) ListManagedBlobs(ctx context.Context) ([]ManagedBlobInfo, error) {
 }
 
 func (d *DB) ListAllAttachmentsForViews(ctx context.Context) ([]ViewAttachmentInfo, error) {
+	return d.listViews(ctx, "i.deleted_at IS NULL")
+}
+
+func (d *DB) ListItemViews(ctx context.Context, ids []string) ([]ViewAttachmentInfo, error) {
+	filter, args, err := itemIDFilter(ids)
+	if err != nil {
+		return nil, err
+	}
+	return d.listViews(ctx, "a.item_id IN "+filter, args...)
+}
+
+func (d *DB) ListLiveViewsForHashes(ctx context.Context, hashes []string) ([]ViewAttachmentInfo, error) {
+	filter, args, err := itemIDFilter(hashes)
+	if err != nil {
+		return nil, err
+	}
+	return d.listViews(ctx, "a.blob_hash IN "+filter+" AND i.deleted_at IS NULL", args...)
+}
+
+func (d *DB) ListChannelViews(ctx context.Context, channel string) ([]ViewAttachmentInfo, error) {
+	return d.listViews(ctx, "c.id = ? OR c.slug = ?", channel, channel)
+}
+
+func (d *DB) ListThreadViews(ctx context.Context, thread string) ([]ViewAttachmentInfo, error) {
+	return d.listViews(ctx, `i.thread_id IN (
+		WITH RECURSIVE nested(id) AS (
+			SELECT ? UNION SELECT t.id FROM nested n JOIN items p ON p.thread_id=n.id
+				JOIN threads t ON t.parent_item_id=p.id
+		) SELECT id FROM nested)`, thread)
+}
+
+func (d *DB) listViews(ctx context.Context, filter string, args ...any) ([]ViewAttachmentInfo, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT c.slug, a.storage_mode, a.blob_hash, a.linked_path, a.filename, i.created_at
+		SELECT a.id, c.slug, a.storage_mode, a.blob_hash, a.linked_path, a.filename, i.created_at, a.created_at
 		FROM attachments a
 		JOIN items i ON i.id = a.item_id
 		JOIN channels c ON c.id = i.channel_id
-		WHERE i.deleted_at IS NULL
-	`)
+		WHERE `+filter, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,11 +104,12 @@ func (d *DB) ListAllAttachmentsForViews(ctx context.Context) ([]ViewAttachmentIn
 	out := make([]ViewAttachmentInfo, 0)
 	for rows.Next() {
 		var v ViewAttachmentInfo
-		var createdAt string
-		if err := rows.Scan(&v.ChannelSlug, &v.StorageMode, &v.BlobHash, &v.LinkedPath, &v.Filename, &createdAt); err != nil {
+		var createdAt, attachedAt string
+		if err := rows.Scan(&v.ID, &v.ChannelSlug, &v.StorageMode, &v.BlobHash, &v.LinkedPath, &v.Filename, &createdAt, &attachedAt); err != nil {
 			return nil, err
 		}
 		v.CreatedAt = parseTime(createdAt)
+		v.AttachedAt = parseTime(attachedAt)
 		out = append(out, v)
 	}
 	return out, rows.Err()

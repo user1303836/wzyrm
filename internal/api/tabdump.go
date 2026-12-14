@@ -299,9 +299,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 			mapDBError(w, err)
 			return
 		}
-		for _, ev := range events {
-			s.bus.Publish(ev)
-		}
+		s.publishItemChanges(r.Context(), pl.tab.ChannelSlug, events...)
 
 		if len(pl.addTags) > 0 {
 			if _, tagEv, err := s.db.ModifyItemTags(r.Context(), pl.tab.ID, pl.addTags, nil, "rule", auth.ActorID); err == nil && tagEv != nil {
@@ -420,9 +418,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 				mapDBError(w, err)
 				return
 			}
-			for _, ev := range events {
-				s.bus.Publish(ev)
-			}
+			s.publishItemChanges(r.Context(), it.ChannelSlug, events...)
 			affected++
 		case "tag":
 			_, ev, err := s.db.ModifyItemTags(r.Context(), it.ID, req.AddTags, req.RemoveTags, "manual", auth.ActorID)
@@ -438,7 +434,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 				mapDBError(w, err)
 				return
 			}
-			s.bus.Publish(ev)
+			s.publishItemChanges(r.Context(), "", ev)
 			affected++
 		}
 	}

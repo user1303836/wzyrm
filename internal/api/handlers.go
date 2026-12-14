@@ -490,11 +490,16 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var views []db.ViewAttachmentInfo
+	if s.store.EnableViewsMirror {
+		views, _ = s.db.ListChannelViews(r.Context(), r.PathValue("id"))
+	}
 	ev, err := s.db.DeleteChannel(r.Context(), r.PathValue("id"), auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.reconcileViews(r.Context(), views)
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -552,11 +557,16 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var views []db.ViewAttachmentInfo
+	if s.store.EnableViewsMirror {
+		views, _ = s.db.ListThreadViews(r.Context(), r.PathValue("id"))
+	}
 	ev, err := s.db.DeleteThread(r.Context(), r.PathValue("id"), auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.reconcileViews(r.Context(), views)
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -1043,9 +1053,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	for _, ev := range events {
-		s.bus.Publish(ev)
-	}
+	s.publishItemChanges(r.Context(), existing.ChannelSlug, events...)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -1065,7 +1073,7 @@ func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	s.publishItemChanges(r.Context(), "", ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

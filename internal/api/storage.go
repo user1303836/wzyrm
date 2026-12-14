@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
@@ -87,6 +89,77 @@ func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 	for _, a := range atts {
 		s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
 	}
+}
+
+func (s *Server) reconcileViews(ctx context.Context, before []db.ViewAttachmentInfo) {
+	if !s.store.EnableViewsMirror || len(before) == 0 {
+		return
+	}
+	defer s.store.BeginRemoval()()
+	paths := make(map[string]bool)
+	changed := make(map[string]bool)
+	hashes := make([]string, 0, len(before))
+	// Initial attachments and later additions can have different mirror dates.
+	path := func(a db.ViewAttachmentInfo, at time.Time) string {
+		return s.store.ViewSymlinkPath(a.ChannelSlug, a.BlobHash, a.LinkedPath, a.Filename, at)
+	}
+	for _, a := range before {
+		hashes = append(hashes, a.BlobHash)
+		changed[a.ID] = true
+		paths[path(a, a.CreatedAt)] = true
+		paths[path(a, a.AttachedAt)] = true
+	}
+	live, err := s.db.ListLiveViewsForHashes(ctx, hashes)
+	if err != nil {
+		return
+	}
+	for _, a := range live {
+		delete(paths, path(a, a.CreatedAt))
+		delete(paths, path(a, a.AttachedAt))
+		if changed[a.ID] {
+			s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+		}
+	}
+	for name := range paths {
+		if _, err := os.Readlink(name); err == nil {
+			_ = os.Remove(name)
+		}
+	}
+}
+
+func (s *Server) publishItemChanges(ctx context.Context, previousSlug string, events ...*model.Event) {
+	var ids []string
+	for _, ev := range events {
+		s.bus.Publish(ev)
+		if item, ok := ev.Payload.(*model.Item); ev.Type == "item.deleted" ||
+			(ok && item.ChannelSlug != previousSlug && len(item.Attachments) > 0) {
+			ids = append(ids, ev.ItemID)
+		}
+	}
+	if !s.store.EnableViewsMirror || len(ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	views, err := s.db.ListItemViews(ctx, ids)
+	if err != nil {
+		return
+	}
+	if previousSlug != "" {
+		for i := range views {
+			views[i].ChannelSlug = previousSlug
+		}
+	}
+	s.reconcileViews(ctx, views)
+}
+
+func (s *Server) SweepExpired(ctx context.Context) error {
+	events, err := s.db.SweepExpired(ctx)
+	if err != nil {
+		return err
+	}
+	s.publishItemChanges(ctx, "", events...)
+	return nil
 }
 
 func (s *Server) handleListStorageVolumes(w http.ResponseWriter, r *http.Request) {
