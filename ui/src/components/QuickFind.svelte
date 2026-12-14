@@ -636,7 +636,7 @@
 </div>
 
 {#if aroundAnchor}
-  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating}
+  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating} {recentRevision}
     onClose={() => {
       aroundAnchor = null;
       void tick().then(() => { if (!disposed) input.focus(); });

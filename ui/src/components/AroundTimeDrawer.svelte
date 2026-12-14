@@ -11,8 +11,9 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { anchor, shelf, floating = false, onClose, onJump }: {
+  let { anchor, shelf, floating = false, recentRevision, onClose, onJump }: {
     anchor: Item;
+    recentRevision: number;
     shelf: ShelfStore;
     floating?: boolean;
     onClose: () => void;
@@ -46,23 +47,33 @@
     };
   });
 
+  let lastRequest = '';
   $effect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void retry;
-    page = null;
+    const key = `${pivot.id}:${windowSec}:${limit}:${retry}`;
+    const refresh = key === lastRequest && untrack(() => page !== null);
+    lastRequest = key;
+    void recentRevision;
+    if (!refresh) {
+      page = null;
+      notice = '';
+    }
     error = '';
-    notice = '';
     void fetchItemsAround(pivot.id, windowSec, limit, signal).then(async (result) => {
       if (signal.aborted) return;
       page = result;
+      if (preview) preview = result.items.find((row) => row.id === preview?.id) ?? null;
+      if (refresh) return;
       await tick();
       if (signal.aborted) return;
       const row = dialog.querySelector<HTMLElement>('[data-anchor="true"]');
       row?.scrollIntoView({ block: 'center', behavior: 'instant' });
       row?.querySelector<HTMLButtonElement>('.jump')?.focus({ preventScroll: true });
     }).catch((err) => {
-      if (!signal.aborted) error = err instanceof HttpError && err.status === 404
+      if (signal.aborted) return;
+      page = preview = null;
+      error = err instanceof HttpError && err.status === 404
         ? 'This item is no longer available.' : 'Couldn’t load nearby saves.';
     });
     return () => controller.abort();

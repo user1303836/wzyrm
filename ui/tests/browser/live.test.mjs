@@ -329,3 +329,23 @@ test('a deleted filmstrip selection cannot remain the active Quick Find file', a
   assert.equal((await page.request.delete('/api/v1/attachments/' + second.id)).status(), 200);
   await selected(first.id).waitFor();
 });
+
+test('Saved around this time tracks edits and cannot jump to a deleted anchor', async t => {
+  const page = await openPage(t);
+  const anchor = await save(page, 'aroundpivot');
+  const other = await save(page, 'Nearby note');
+  const input = await find(page, 'aroundpivot');
+  await input.press('Control+j');
+  await page.getByRole('menuitem', { name: 'Saved around this time' }).click();
+  const drawer = page.locator('[data-wzyrm-part="around-time"]');
+  await drawer.locator(`[data-around-id="${other.id}"]`).waitFor();
+  const updated = await page.request.patch('/api/v1/items/' + other.id, { data: { body: 'Updated nearby' } });
+  assert.equal(updated.status(), 200);
+  await drawer.getByText('Updated nearby').waitFor();
+  assert.equal((await page.request.delete('/api/v1/items/' + anchor.id)).status(), 200);
+  await drawer.getByText(/no longer available/).waitFor();
+  assert.equal(await drawer.locator('[data-anchor="true"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'detached' });
+  assert.equal(await input.inputValue(), 'aroundpivot');
+});

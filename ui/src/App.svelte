@@ -4527,7 +4527,7 @@
   </div>
 
   {#if aroundAnchor}
-    <AroundTimeDrawer anchor={aroundAnchor} {shelf} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
+    <AroundTimeDrawer anchor={aroundAnchor} {shelf} {recentRevision} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
   {/if}
 
   {#if quickFindOpen}
