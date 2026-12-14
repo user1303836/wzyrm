@@ -133,10 +133,19 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	n, copyErr := io.Copy(f, r.Body)
+	body := r.Body
+	if sess.TotalSize > 0 {
+		body = http.MaxBytesReader(w, r.Body, sess.TotalSize-sess.ReceivedBytes)
+	}
+	n, copyErr := io.Copy(f, body)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Truncate(sess.TempPath, sess.ReceivedBytes)
+		var tooLarge *http.MaxBytesError
+		if errors.As(copyErr, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "chunk exceeds declared upload size")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "chunk write error: "+copyErr.Error())
 		return
 	}
@@ -171,6 +180,13 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess.Status == "complete" {
 		writeJSON(w, http.StatusOK, sess)
+		return
+	}
+	// Android content providers can report an unknown length as zero.
+	if sess.TotalSize > 0 && sess.ReceivedBytes != sess.TotalSize {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "incomplete upload", "received_bytes": sess.ReceivedBytes, "total_size": sess.TotalSize,
+		})
 		return
 	}
 

@@ -125,6 +125,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * The temporary shelf, last cleared contents, and current drop destination live in a per-library local storage record. Storage events and `wzyrm://shelf-changed` notify sibling windows. The desktop commands `open_shelf_window` and `close_shelf_window` control the single floating window independently of its contents.
 * **`api_tokens`**: `id`, `name`, `token_hash`, `scopes_json`, `actor_id`, `created_at`, `last_used_at`, `revoked_at`
 * **`upload_sessions`**: `id`, `filename`, `mime_type`, `total_size`, `received_bytes`, `temp_path`, `sha256`, `status`, `attached`, `created_at`
+  * A positive `total_size` is the expected byte count. Oversized chunks return 413 and incomplete finalization returns 409 with the current offset. Both leave the session open for retry. Streams of unknown length can send zero.
 * **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
 
 ---

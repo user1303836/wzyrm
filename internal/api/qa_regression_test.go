@@ -567,3 +567,52 @@ func TestCategoryRenameRefusesBlankSidebarLabels(t *testing.T) {
 		t.Fatal(cats, err)
 	}
 }
+
+func TestUploadSizeChecksKeepSessionResumable(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	create := func(size int) string {
+		t.Helper()
+		req := fmt.Sprintf(`{"filename":"mix.wav","total_size":%d}`, size)
+		rec := doReq(h, "POST", "/api/v1/uploads", strings.NewReader(req), nil)
+		var session model.UploadSession
+		if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &session) != nil {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return session.ID
+	}
+	chunk := func(id, data string, offset int, expected int) {
+		t.Helper()
+		rec := doReq(h, "PATCH", "/api/v1/uploads/"+id, strings.NewReader(data), map[string]string{"X-Upload-Offset": fmt.Sprint(offset)})
+		if rec.Code != expected {
+			t.Errorf("chunk %q: status %d, want %d", data, rec.Code, expected)
+		}
+	}
+	finish := func(id string, want int) {
+		t.Helper()
+		rec := doReq(h, "POST", "/api/v1/uploads/"+id+"/complete", nil, nil)
+		if rec.Code != want {
+			t.Errorf("complete: status %d, want %d", rec.Code, want)
+		}
+	}
+	short := create(6)
+	chunk(short, "abc", 0, 200)
+	finish(short, 409)
+	chunk(short, "def", 3, 200)
+	finish(short, 200)
+	long := create(6)
+	chunk(long, "abc", 0, 200)
+	chunk(long, "defg", 3, 413)
+	sess, err := d.GetUploadSession(t.Context(), long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(sess.TempPath); err != nil || string(b) != "abc" || sess.ReceivedBytes != 3 {
+		t.Fatalf("wrong resumption point: %q %d %v", b, sess.ReceivedBytes, err)
+	}
+	chunk(long, "def", 3, 200)
+	finish(long, 200)
+	unknown := create(0)
+	chunk(unknown, "unknown byte count", 0, 200)
+	finish(unknown, 200)
+}
