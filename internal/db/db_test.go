@@ -246,6 +246,10 @@ func TestPinMetadataOrderingAndChannelCounts(t *testing.T) {
 		t.Fatalf("expected pin metadata on A, got %+v", pinnedA)
 	}
 
+	if hits, err := d.Search(ctx, ParseSearchQuery("item pinned:true")); err != nil || len(hits) != 2 {
+		t.Fatalf("search after pin: %v, %v", hits, err)
+	}
+
 	// Verify lens=pinned orders by pinned_at DESC, id DESC: A, B, initialPinned
 	pinnedList, err := d.ListItems(ctx, ListItemsFilter{
 		ChannelID: ch.ID,
@@ -271,6 +275,10 @@ func TestPinMetadataOrderingAndChannelCounts(t *testing.T) {
 	if stillPinnedA.PinnedBy != "carol@ts" || !stillPinnedA.PinnedAt.Equal(*pinnedA.PinnedAt) {
 		t.Fatalf("expected original pin metadata preserved, got by=%q at=%v (want by=carol@ts at=%v)",
 			stillPinnedA.PinnedBy, stillPinnedA.PinnedAt, pinnedA.PinnedAt)
+	}
+
+	if hits, err := d.Search(ctx, ParseSearchQuery("updated pinned:true")); err != nil || len(hits) != 1 || hits[0].ID != itemA.ID {
+		t.Fatalf("search after body edit: %v, %v", hits, err)
 	}
 
 	// Verify channel pinned_count in both GetChannel and ListChannels

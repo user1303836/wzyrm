@@ -827,7 +827,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		}
 	}
 
-	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
+	if err := d.insertItemFTSTx(ctx, tx, itemID); err != nil {
 		return nil, nil, err
 	}
 
@@ -1377,8 +1377,10 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		}
 	}
 
-	if err := d.reindexItemTx(ctx, tx, id); err != nil {
-		return nil, nil, err
+	if in.Body != nil {
+		if err := d.reindexItemTx(ctx, tx, id); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	updated, err := d.getItemQ(ctx, tx, id)

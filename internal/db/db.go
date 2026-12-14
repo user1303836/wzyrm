@@ -314,12 +314,15 @@ func (d *DB) seedDefaults(ctx context.Context) error {
 	return nil
 }
 
-// ReindexItemTx rebuilds the FTS5 row for a single item inside a transaction.
 func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, itemID); err != nil {
 		return err
 	}
 
+	return d.insertItemFTSTx(ctx, tx, itemID)
+}
+
+func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
 	var body string
 	var deletedAt sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at FROM items WHERE id = ?`, itemID).Scan(&body, &deletedAt)

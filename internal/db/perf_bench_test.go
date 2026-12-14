@@ -164,6 +164,14 @@ func BenchmarkInbox(b *testing.B) {
 			return d.reindexItemTx(ctx, tx, parent)
 		})
 	})
+	b.Run("TogglePin", func(b *testing.B) {
+		var pinned bool
+		measureInbox(b, func() error {
+			pinned = !pinned
+			_, _, err := d.UpdateItem(ctx, parent, UpdateItemInput{Pinned: &pinned}, "me")
+			return err
+		})
+	})
 	b.Run("CreateItem", func(b *testing.B) {
 		measureInbox(b, func() error {
 			_, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: channel.ID, Body: "New #design sketch https://example.org/sketch"})
