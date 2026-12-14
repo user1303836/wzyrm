@@ -180,7 +180,7 @@
     { id: 'tab_dump', label: 'Dumps' }
   ];
 
-  let items = $state<Item[]>([]);
+  let items = $state.raw<Item[]>([]);
   let loadingFeed = $state(true);
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
@@ -240,14 +240,14 @@
   const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
 
   let pinnedDrawerOpen = $state(false);
-  let pinnedItems = $state<Item[]>([]);
+  let pinnedItems = $state.raw<Item[]>([]);
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
-  let threadReplies = $state<Item[]>([]);
+  let threadReplies = $state.raw<Item[]>([]);
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;

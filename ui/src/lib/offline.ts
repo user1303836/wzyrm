@@ -8,8 +8,11 @@ const STORE_OUTBOX = 'outbox';
 
 export const MAX_OFFLINE_QUEUE_BYTES = 25 * 1024 * 1024; // 25 MB per queued offline item
 
+let connection: Promise<IDBDatabase> | undefined;
+
 function openIDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (connection) return connection;
+  connection = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('indexedDB unavailable'));
       return;
@@ -21,9 +24,21 @@ function openIDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_FEEDS)) db.createObjectStore(STORE_FEEDS);
       if (!db.objectStoreNames.contains(STORE_OUTBOX)) db.createObjectStore(STORE_OUTBOX, { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { connection = undefined; };
+      db.onversionchange = () => {
+        db.close();
+        connection = undefined;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
+  }).catch((err) => {
+    connection = undefined;
+    throw err;
   });
+  return connection;
 }
 
 async function idbGet<T>(store: string, key: string): Promise<T | null> {
