@@ -356,8 +356,19 @@
       {/if}
 
       {#if item._queued}
-        <span class="text-[var(--status-warn)] text-[10.5px] font-mono-meta bg-[var(--status-warn-soft)] px-1.5 py-0.5 rounded-sm">
-          queued offline
+        <span
+          class={`text-[10.5px] font-mono-meta px-1.5 py-0.5 rounded-sm ${
+            item._queueState === 'needs_attention'
+              ? 'text-[var(--status-danger)] bg-[var(--status-danger-soft)]'
+              : 'text-[var(--status-warn)] bg-[var(--status-warn-soft)]'
+          }`}
+          title={item._queueError || undefined}
+        >
+          {item._queueState === 'auth_required'
+            ? 'sign in to sync'
+            : item._queueState === 'needs_attention'
+              ? 'needs attention'
+              : 'queued offline'}
         </span>
       {/if}
     </div>
@@ -706,7 +717,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           draggable={!inTauri && !img.source_offline}
-          onpointerenter={() => inTauri && prewarmDragAttachments([img])}
+          onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, img)}
           oncontextmenu={(e) => {
@@ -775,7 +786,7 @@
         {@const isSel = selectedIds.has(vid.id)}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          onpointerenter={() => inTauri && prewarmDragAttachments([vid])}
+          onpointerenter={() => inTauri && prewarmDragAttachments([vid], { eager: true })}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, vid, item, openTagEditor);
           }}
@@ -907,7 +918,7 @@
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
           draggable={!inTauri && !f.source_offline}
-          onpointerenter={() => inTauri && prewarmDragAttachments([f])}
+          onpointerenter={() => inTauri && prewarmDragAttachments([f], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, f)}
           oncontextmenu={(e) => {

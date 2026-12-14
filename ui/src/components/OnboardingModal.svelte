@@ -2,6 +2,7 @@
   import type { StatusResponse } from '../lib/types';
   import {
     getAuthToken,
+    getEffectiveHubUrl,
     getHubBaseUrl,
     normalizeHubUrl,
     setAuthToken,
@@ -19,20 +20,31 @@
 
   let {
     open,
+    initialMode = null,
+    localItemCount = 0,
+    currentLibraryId = null,
     status,
     wsConnected,
     installingYtdlp = false,
     ytdlpInstallError = null,
     onInstallYtdlp,
+    onTransferLocalItems,
     onClose,
     onConnected
   }: {
     open: boolean;
+    initialMode?: 'local' | 'remote' | null;
+    localItemCount?: number;
+    currentLibraryId?: string | null;
     status: StatusResponse | null;
     wsConnected: boolean;
     installingYtdlp?: boolean;
     ytdlpInstallError?: string | null;
     onInstallYtdlp?: () => Promise<void>;
+    onTransferLocalItems?: (opts: {
+      sourceBaseUrl: string;
+      sourceToken: string | null;
+    }) => Promise<number>;
     onClose: () => void;
     onConnected: () => Promise<void>;
   } = $props();
@@ -44,16 +56,25 @@
   let remoteUrl = $state('');
   let remoteToken = $state('');
   let showTokenField = $state(false);
+  let bringLocalItems = $state(false);
   let busy = $state(false);
   let errorMsg = $state<string | null>(null);
   let successMsg = $state<string | null>(null);
   let localProbe = $state<LocalHubStatus | null>(null);
   let copiedKey = $state<string | null>(null);
 
+  const isCurrentlyLocal = $derived.by(() => {
+    const cur = getHubBaseUrl();
+    return !cur || cur.includes('127.0.0.1') || cur.includes('localhost');
+  });
+
+  const canBringLocalItems = $derived(
+    isCurrentlyLocal && localItemCount >= 1 && localItemCount <= 50 && Boolean(onTransferLocalItems)
+  );
+
   const shareUrl = $derived.by(() => {
-    if (status?.tailscale?.serve_url) return status.tailscale.serve_url;
-    if (status?.tailscale?.dns_name) {
-      return `https://${status.tailscale.dns_name.replace(/\.$/, '')}`;
+    if (status?.tailscale?.serve_active && status?.tailscale?.serve_url) {
+      return status.tailscale.serve_url;
     }
     return null;
   });
@@ -62,8 +83,12 @@
     if (open) {
       errorMsg = null;
       successMsg = null;
+      bringLocalItems = false;
       const current = getHubBaseUrl();
-      if (current && !current.includes('127.0.0.1') && !current.includes('localhost')) {
+      if (initialMode === 'remote' || initialMode === 'local') {
+        mode = initialMode;
+        remoteUrl = current && !current.includes('127.0.0.1') && !current.includes('localhost') ? current : '';
+      } else if (current && !current.includes('127.0.0.1') && !current.includes('localhost')) {
         mode = 'remote';
         remoteUrl = current;
       } else {
@@ -106,7 +131,8 @@
           errorMsg = probe.error || 'Could not start local wzyrmd hub. Make sure wzyrmd is installed.';
           return;
         }
-        await setHubConfig(localUrl, null, true);
+        const localCheck = await testHubConnection(localUrl, null);
+        await setHubConfig(localUrl, null, true, localCheck.status?.hub?.library_id ?? null, null);
         setHubBaseUrl(localUrl);
       } else {
         // In browser served by wzyrmd, clear custom base URL to use same-origin
@@ -137,6 +163,8 @@
     successMsg = null;
 
     try {
+      const prevBaseUrl = getEffectiveHubUrl();
+      const prevToken = getAuthToken();
       const tok = remoteToken.trim() || null;
       const check = await testHubConnection(cleaned, tok);
       if (!check.ok) {
@@ -144,13 +172,30 @@
         return;
       }
 
+      const targetLibraryId = check.status?.hub?.library_id ?? null;
+      const isDifferentLibrary =
+        Boolean(targetLibraryId && currentLibraryId && targetLibraryId !== currentLibraryId) ||
+        Boolean(!currentLibraryId && prevBaseUrl !== cleaned);
+
       setHubBaseUrl(cleaned);
       setAuthToken(tok);
       if (inTauri) {
-        await setHubConfig(cleaned, tok, false);
+        await setHubConfig(cleaned, tok, false, targetLibraryId, null);
       }
+
+      let movedCount = 0;
+      if (bringLocalItems && canBringLocalItems && isDifferentLibrary && onTransferLocalItems) {
+        movedCount = await onTransferLocalItems({
+          sourceBaseUrl: prevBaseUrl,
+          sourceToken: prevToken
+        });
+      }
+
       await onConnected();
-      successMsg = 'Connected.';
+      successMsg =
+        movedCount > 0
+          ? `Connected and brought ${movedCount} local ${movedCount === 1 ? 'item' : 'items'} along.`
+          : 'Connected.';
       setTimeout(() => onClose(), 450);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Connection failed';
@@ -315,6 +360,25 @@
               >
                 + Add access token (optional)
               </button>
+            {/if}
+
+            {#if canBringLocalItems}
+              <label class="flex items-start gap-2 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-bring-local-items="true"
+                  bind:checked={bringLocalItems}
+                  class="mt-0.5 accent-[var(--accent)]"
+                />
+                <span class="text-[11.5px] text-[var(--ink-secondary)] leading-snug">
+                  <span class="font-medium text-[var(--ink-primary)]">
+                    Bring {localItemCount} local {localItemCount === 1 ? 'item' : 'items'} along
+                  </span>
+                  <span class="block text-[10.5px] text-[var(--ink-muted)] mt-0.5">
+                    Copies your local notes &amp; files when connecting to a different library.
+                  </span>
+                </span>
+              </label>
             {/if}
 
             <button

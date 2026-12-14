@@ -5,16 +5,69 @@ const DB_VERSION = 1;
 const STORE_KV = 'kv';
 const STORE_FEEDS = 'feeds';
 const STORE_OUTBOX = 'outbox';
+const LIBRARY_ID_KEY = 'wzyrm_library_id';
 
 export const MAX_OFFLINE_QUEUE_BYTES = 25 * 1024 * 1024; // 25 MB per queued offline item
 
 let connection: Promise<IDBDatabase> | undefined;
+let storageWarningHandler: ((msg: string) => void) | null = null;
+let lastStorageWarnAt = 0;
+
+export function setOfflineStorageErrorHandler(fn: ((msg: string) => void) | null): void {
+  storageWarningHandler = fn;
+}
+
+function describeStorageError(err: unknown, fallback: string): string {
+  const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+  if (name === 'QuotaExceededError') {
+    return 'Browser storage is full — free some space to keep offline captures.';
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+function reportCacheWriteWarning(err: unknown): void {
+  if (!storageWarningHandler) return;
+  const now = Date.now();
+  if (now - lastStorageWarnAt < 15000) return;
+  lastStorageWarnAt = now;
+  storageWarningHandler(describeStorageError(err, 'Could not write local offline cache'));
+}
+
+export function getStoredLibraryId(): string | null {
+  try {
+    const v = localStorage.getItem(LIBRARY_ID_KEY)?.trim();
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredLibraryId(libraryId: string | null): void {
+  try {
+    if (libraryId && libraryId.trim()) {
+      localStorage.setItem(LIBRARY_ID_KEY, libraryId.trim());
+    } else {
+      localStorage.removeItem(LIBRARY_ID_KEY);
+    }
+  } catch {}
+}
+
+function scopedBootstrapKey(libraryId?: string | null): string {
+  const lib = libraryId ?? getStoredLibraryId();
+  return lib ? `bootstrap:${lib}` : 'bootstrap';
+}
+
+function scopedFeedKey(feedKey: string, libraryId?: string | null): string {
+  const lib = libraryId ?? getStoredLibraryId();
+  return lib ? `lib:${lib}:${feedKey}` : feedKey;
+}
 
 function openIDB(): Promise<IDBDatabase> {
   if (connection) return connection;
   connection = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
-      reject(new Error('indexedDB unavailable'));
+      reject(new Error('Browser offline storage (IndexedDB) is unavailable'));
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -26,7 +79,9 @@ function openIDB(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
-      db.onclose = () => { connection = undefined; };
+      db.onclose = () => {
+        connection = undefined;
+      };
       db.onversionchange = () => {
         db.close();
         connection = undefined;
@@ -55,18 +110,23 @@ async function idbGet<T>(store: string, key: string): Promise<T | null> {
   }
 }
 
-async function idbPut(store: string, key: string | null, value: unknown): Promise<void> {
+async function idbPutStrict(store: string, key: string | null, value: unknown): Promise<void> {
+  const db = await openIDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const os = tx.objectStore(store);
+    const req = key !== null ? os.put(value, key) : os.put(value);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+  });
+}
+
+async function idbPutSoft(store: string, key: string | null, value: unknown): Promise<void> {
   try {
-    const db = await openIDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite');
-      const os = tx.objectStore(store);
-      const req = key !== null ? os.put(value, key) : os.put(value);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    // Non-fatal in private browsing / restricted contexts
+    await idbPutStrict(store, key, value);
+  } catch (err) {
+    reportCacheWriteWarning(err);
   }
 }
 
@@ -82,43 +142,102 @@ async function idbDelete(store: string, key: string): Promise<void> {
   } catch {}
 }
 
-export async function loadCachedBootstrap(): Promise<BootstrapResponse | null> {
-  return idbGet<BootstrapResponse>(STORE_KV, 'bootstrap');
+export async function loadCachedBootstrap(libraryId?: string | null): Promise<BootstrapResponse | null> {
+  const lib = libraryId ?? getStoredLibraryId();
+  if (lib) {
+    const scoped = await idbGet<BootstrapResponse>(STORE_KV, scopedBootstrapKey(lib));
+    if (scoped) return scoped;
+  }
+  const legacy = await idbGet<BootstrapResponse>(STORE_KV, 'bootstrap');
+  if (legacy && lib) {
+    const legacyLib = legacy.server_info?.library_id ?? legacy.status?.hub?.library_id ?? null;
+    if (legacyLib && legacyLib !== lib) return null;
+  }
+  return legacy;
 }
 
-export async function saveCachedBootstrap(data: BootstrapResponse): Promise<void> {
-  return idbPut(STORE_KV, 'bootstrap', data);
+export async function saveCachedBootstrap(
+  data: BootstrapResponse,
+  libraryId?: string | null
+): Promise<void> {
+  const lib = libraryId ?? data.server_info?.library_id ?? data.status?.hub?.library_id ?? getStoredLibraryId();
+  if (lib) setStoredLibraryId(lib);
+  return idbPutSoft(STORE_KV, scopedBootstrapKey(lib), data);
 }
 
-export async function loadCachedFeed(feedKey: string): Promise<Item[] | null> {
+export async function loadCachedFeed(
+  feedKey: string,
+  libraryId?: string | null
+): Promise<Item[] | null> {
+  const lib = libraryId ?? getStoredLibraryId();
+  if (lib) {
+    const scoped = await idbGet<Item[]>(STORE_FEEDS, scopedFeedKey(feedKey, lib));
+    if (scoped) return scoped;
+    return null;
+  }
   return idbGet<Item[]>(STORE_FEEDS, feedKey);
 }
 
-export async function saveCachedFeed(feedKey: string, items: Item[]): Promise<void> {
-  // Keep latest 150 items cached per feed for instant 0ms channel switching
-  return idbPut(STORE_FEEDS, feedKey, items.slice(0, 150));
+export async function saveCachedFeed(
+  feedKey: string,
+  items: Item[],
+  libraryId?: string | null
+): Promise<void> {
+  return idbPutSoft(STORE_FEEDS, scopedFeedKey(feedKey, libraryId), items.slice(0, 150));
 }
 
 export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<void> {
-  return idbPut(STORE_OUTBOX, null, drop);
+  const normalized: QueuedDrop = {
+    ...drop,
+    libraryId: drop.libraryId ?? getStoredLibraryId() ?? undefined,
+    state: drop.state ?? 'queued',
+    attempts: drop.attempts ?? 0
+  };
+  try {
+    await idbPutStrict(STORE_OUTBOX, null, normalized);
+  } catch (err) {
+    throw new Error(describeStorageError(err, 'Failed to save offline item to browser storage'));
+  }
 }
 
-export async function listOfflineDrops(): Promise<QueuedDrop[]> {
+export async function updateOfflineDrop(drop: QueuedDrop): Promise<void> {
+  try {
+    await idbPutStrict(STORE_OUTBOX, null, drop);
+  } catch (err) {
+    throw new Error(describeStorageError(err, 'Failed to update offline outbox item'));
+  }
+}
+
+export async function listOfflineDrops(libraryId?: string | null): Promise<QueuedDrop[]> {
   try {
     const db = await openIDB();
-    return await new Promise((resolve, reject) => {
+    const all = await new Promise<QueuedDrop[]>((resolve, reject) => {
       const tx = db.transaction(STORE_OUTBOX, 'readonly');
       const req = tx.objectStore(STORE_OUTBOX).getAll();
-      req.onsuccess = () => {
-        const list = (req.result as QueuedDrop[]) ?? [];
-        list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        resolve(list);
-      };
+      req.onsuccess = () => resolve((req.result as QueuedDrop[]) ?? []);
       req.onerror = () => reject(req.error);
     });
+    const activeLib = libraryId !== undefined ? libraryId : getStoredLibraryId();
+    const filtered = activeLib
+      ? all.filter((d) => !d.libraryId || d.libraryId === activeLib)
+      : all;
+    filtered.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return filtered;
   } catch {
     return [];
   }
+}
+
+export async function claimLegacyDropsForLibrary(libraryId: string): Promise<void> {
+  if (!libraryId) return;
+  try {
+    const all = await listOfflineDrops(libraryId);
+    for (const drop of all) {
+      if (!drop.libraryId) {
+        await updateOfflineDrop({ ...drop, libraryId });
+      }
+    }
+  } catch {}
 }
 
 const dropObjectUrls = new Map<string, string[]>();
@@ -180,6 +299,8 @@ export function queuedDropToOptimisticItem(drop: QueuedDrop): Item {
       created_at: drop.createdAt
     })),
     _queued: true,
-    _queueId: drop.id
+    _queueId: drop.id,
+    _queueState: drop.state ?? 'queued',
+    _queueError: drop.lastError
   };
 }

@@ -16,6 +16,7 @@ import type {
   SavedView,
   ShareLink,
   StatusResponse,
+  StorageReconnectResponse,
   TabDumpDetailResponse,
   Thread,
   UserPrefs,
@@ -253,6 +254,12 @@ export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapRes
 
 export async function fetchStatus(refresh = false): Promise<StatusResponse> {
   return reqJSON<StatusResponse>(refresh ? '/api/v1/status?refresh=1' : '/api/v1/status');
+}
+
+export async function reconnectStorage(): Promise<StorageReconnectResponse> {
+  return reqJSON<StorageReconnectResponse>('/api/v1/storage/reconnect', {
+    method: 'POST'
+  });
 }
 
 export async function fetchPrefs(): Promise<UserPrefs> {

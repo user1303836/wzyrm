@@ -8,18 +8,23 @@ import {
   type DragPreviewThumb
 } from './dragPreview';
 
+export const EAGER_PREWARM_MAX_BYTES = 25 * 1024 * 1024; // Skip >25 MiB on hover prewarm
+
 export interface DragAttachment {
   id: string;
   filename: string;
   content_url: string;
   kind?: string;
   thumb_url?: string | null;
+  size_bytes?: number;
 }
 
 export interface HubConfig {
   url: string;
   token: string | null;
   autostart_local: boolean;
+  library_id?: string | null;
+  library_name?: string | null;
   quick_capture_shortcut?: string;
   double_copy_enabled?: boolean;
   ui_zoom?: number;
@@ -252,14 +257,15 @@ function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url'>[]): st
 
 function toDragAttachment(
   att: Pick<Attachment, 'id' | 'filename' | 'content_url'> &
-    Partial<Pick<Attachment, 'kind' | 'thumb_url'>>
+    Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes'>>
 ): DragAttachment {
   return {
     id: att.id,
     filename: att.filename,
     content_url: att.content_url,
     kind: att.kind,
-    thumb_url: att.thumb_url ?? null
+    thumb_url: att.thumb_url ?? null,
+    size_bytes: att.size_bytes
   };
 }
 
@@ -282,10 +288,18 @@ export function clearDragCache(): void {
   inflightPrepares.clear();
 }
 
-export async function prepareDragFiles(attachments: Attachment[]): Promise<string[]> {
+export async function prepareDragFiles(
+  attachments: Attachment[],
+  opts?: { eager?: boolean }
+): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
 
-  const valid = attachments.filter((a) => !a.source_offline);
+  const eager = Boolean(opts?.eager);
+  const valid = attachments.filter((a) => {
+    if (a.source_offline) return false;
+    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
+    return true;
+  });
   if (valid.length === 0) return [];
 
   const groupKey = dragGroupKey(valid);
@@ -299,7 +313,8 @@ export async function prepareDragFiles(attachments: Attachment[]): Promise<strin
     const paths = await invokeTauri<string[]>('prepare_drag_files', {
       hubUrl,
       token,
-      items: batch.map(toDragAttachment)
+      items: batch.map(toDragAttachment),
+      eager
     });
     batch.forEach((att, idx) => {
       if (paths[idx]) {
@@ -316,9 +331,17 @@ export async function prepareDragFiles(attachments: Attachment[]): Promise<strin
     .filter((p): p is string => Boolean(p));
 }
 
-export function prewarmDragAttachments(attachments: Attachment[]): void {
+export function prewarmDragAttachments(
+  attachments: Attachment[],
+  opts?: { eager?: boolean }
+): void {
   if (!isTauri() || attachments.length === 0) return;
-  const valid = attachments.filter((a) => !a.source_offline);
+  const eager = Boolean(opts?.eager);
+  const valid = attachments.filter((a) => {
+    if (a.source_offline) return false;
+    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
+    return true;
+  });
   if (valid.length === 0) return;
 
   const groupKey = dragGroupKey(valid);
@@ -332,7 +355,7 @@ export function prewarmDragAttachments(attachments: Attachment[]): void {
   const targetList = needsGroup ? valid : toWarm;
   const inflightKeys = needsGroup ? [groupKey, ...toWarm.map(dragCacheKey)] : toWarm.map(dragCacheKey);
 
-  const p = prepareDragFiles(targetList)
+  const p = prepareDragFiles(targetList, { eager })
     .then(() => null)
     .catch(() => null)
     .finally(() => {
@@ -566,13 +589,17 @@ export async function getHubConfig(): Promise<HubConfig | null> {
 export async function setHubConfig(
   url: string,
   token: string | null,
-  autostartLocal: boolean
+  autostartLocal: boolean,
+  libraryId?: string | null,
+  libraryName?: string | null
 ): Promise<HubConfig | null> {
   if (!isTauri()) return null;
   return invokeTauri<HubConfig>('set_hub_config', {
     url,
     token,
-    autostartLocal
+    autostartLocal,
+    libraryId: libraryId ?? null,
+    libraryName: libraryName ?? null
   });
 }
 

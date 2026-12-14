@@ -489,7 +489,7 @@
               data-qf-idx={flatIdx}
               onmouseenter={() => {
                 selectedIdx = flatIdx;
-                if (inTauri && firstAtt) prewarmDragAttachments([firstAtt]);
+                if (inTauri && firstAtt) prewarmDragAttachments([firstAtt], { eager: true });
               }}
               class={`group/qf w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition ${
                 isRowActive ? 'bg-[var(--bg-selected)]' : 'hover:bg-[var(--bg-hover)]'

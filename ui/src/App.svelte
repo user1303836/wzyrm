@@ -10,6 +10,7 @@
     LinkEmbed,
     NavTarget,
     PluginAction,
+    QueuedDrop,
     RoutingRule,
     SavedView,
     ServerInfo,
@@ -48,6 +49,7 @@
     listSavedViews,
     modifyItemTags,
     postItem,
+    reconnectStorage,
     retryItemMedia,
     searchItems,
     setAuthToken,
@@ -59,7 +61,9 @@
     type UploadProgress
   } from './lib/api';
   import {
+    claimLegacyDropsForLibrary,
     enqueueOfflineDrop,
+    getStoredLibraryId,
     listOfflineDrops,
     loadCachedBootstrap,
     loadCachedFeed,
@@ -67,7 +71,10 @@
     queuedDropToOptimisticItem,
     removeOfflineDrop,
     saveCachedBootstrap,
-    saveCachedFeed
+    saveCachedFeed,
+    setOfflineStorageErrorHandler,
+    setStoredLibraryId,
+    updateOfflineDrop
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
   import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
@@ -164,7 +171,7 @@
   let autoTagVocabularyOnly = $state<boolean>(false);
   let sidebarCollapsed = $state<boolean>(false);
 
-  let activeNav = $state<NavTarget>({ kind: 'channel', slug: '_', threadId: null });
+  let activeNav = $state<NavTarget>({ kind: 'channel', slug: 'general', threadId: null });
   let viewMode = $state<'stream' | 'grid'>('stream');
   let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump'>('all');
   let dateFilter = $state<DateFilterValue | null>(null);
@@ -184,8 +191,11 @@
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
   const recentFeeds = new Map<string, Item[] | null>();
+  const initialLibraryId = getStoredLibraryId();
+  let activeLibraryId = $state<string | null>(initialLibraryId);
   let feedHub = getEffectiveHubUrl();
   let feedToken = getAuthToken();
+  let feedLibraryId: string | null = initialLibraryId;
   let savedAfterReconnect: Set<string> | undefined;
   let pendingFeedChanges: Map<string, Item | null> | null = null;
   let sending = $state(false);
@@ -194,7 +204,10 @@
 
   let wsConnected = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
-  let offlineCount = $state(0);
+  let offlineDrops = $state<QueuedDrop[]>([]);
+  const offlineCount = $derived(offlineDrops.length);
+  let retryingOutbox = $state(false);
+  let reconnectingStorage = $state(false);
   let flushingQueue = false;
 
   let mobileSidebarOpen = $state(false);
@@ -204,6 +217,7 @@
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
   let onboardingOpen = $state(false);
+  let onboardingInitialMode = $state<'local' | 'remote' | null>(null);
   let autoOpenedOnboarding = $state(false);
   let windowDragOver = $state(false);
   let showNewThread = $state(false);
@@ -336,7 +350,29 @@
   const composeChannelSlug = $derived(
     activeNav.kind === 'channel'
       ? activeNav.slug
-      : channels.find((c) => c.kind === 'scratchpad')?.slug ?? channels[0]?.slug ?? '_'
+      : channels.find((c) => c.slug === 'general')?.slug ??
+          channels.find((c) => c.kind !== 'scratchpad')?.slug ??
+          channels[0]?.slug ??
+          'general'
+  );
+
+  const totalLibraryItems = $derived(
+    channels.length > 0
+      ? channels.reduce((sum, ch) => sum + (ch.item_count || 0), 0)
+      : (statusInfo?.hub?.item_count ?? 0)
+  );
+
+  const isFreshEmptyWelcome = $derived(
+    !loadingFeed &&
+      !feedError &&
+      items.length === 0 &&
+      typeFilter === 'all' &&
+      !resolvedDateFilter &&
+      activeNav.kind === 'channel' &&
+      activeNav.slug === 'general' &&
+      !activeNav.threadId &&
+      totalLibraryItems === 0 &&
+      offlineDrops.length === 0
   );
 
   const filteredItems = $derived.by(() => {
@@ -737,10 +773,9 @@
       return;
     }
     const base =
-      statusInfo?.tailscale?.serve_url ||
-      (statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.dns_name
-        ? `https://${statusInfo.tailscale.dns_name.replace(/\.$/, '')}`
-        : getEffectiveHubUrl());
+      statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.serve_url
+        ? statusInfo.tailscale.serve_url
+        : getEffectiveHubUrl();
     const path = created.url || `/s/${created.token}`;
     const fullUrl = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
     const copied = await copyTextWithFallback(fullUrl);
@@ -1264,7 +1299,12 @@
       pendingDeleteChannel = null;
       await refreshBootstrap();
       if (activeNav.kind === 'channel' && activeNav.slug === ch.slug) {
-        await selectNav({ kind: 'channel', slug: '_' });
+        const fallbackSlug =
+          channels.find((c) => c.slug === 'general')?.slug ??
+          channels.find((c) => c.kind !== 'scratchpad')?.slug ??
+          channels[0]?.slug ??
+          'general';
+        await selectNav({ kind: 'channel', slug: fallbackSlug });
       }
       showToast(`Deleted #${ch.slug}`);
     } catch (err) {
@@ -1286,9 +1326,106 @@
     return null;
   }
 
+  function adoptLibraryIdentity(libId?: string | null) {
+    const clean = libId?.trim() || null;
+    if (!clean) return;
+    const prev = activeLibraryId;
+    if (prev !== clean) {
+      activeLibraryId = clean;
+      setStoredLibraryId(clean);
+      void claimLegacyDropsForLibrary(clean).then(() => refreshOfflineDrops());
+    }
+  }
+
+  async function refreshOfflineDrops() {
+    offlineDrops = await listOfflineDrops(activeLibraryId);
+  }
+
+  async function handleReconnectStorage() {
+    if (reconnectingStorage) return;
+    reconnectingStorage = true;
+    try {
+      const res = await reconnectStorage();
+      await refreshStatus(true);
+      const stillOffline = res.storage?.available === false || res.available === false;
+      const flushed = res.flushed_count ?? 0;
+      if (stillOffline) {
+        showToast(res.offline_reason || res.storage?.offline_reason || 'Storage volume is still unavailable');
+      } else if (flushed > 0) {
+        showToast(`Storage reconnected · synced ${flushed} local ${flushed === 1 ? 'file' : 'files'}`);
+      } else {
+        showToast('Storage reconnected');
+      }
+    } catch (err) {
+      await refreshStatus(true);
+      showToast(err instanceof Error ? err.message : 'Could not reconnect storage');
+    } finally {
+      reconnectingStorage = false;
+    }
+  }
+
+  async function handleTransferLocalItems(opts: {
+    sourceBaseUrl: string;
+    sourceToken: string | null;
+  }): Promise<number> {
+    const srcBase = opts.sourceBaseUrl.replace(/\/+$/, '');
+    const srcHeaders: Record<string, string> = {};
+    if (opts.sourceToken) srcHeaders['Authorization'] = `Bearer ${opts.sourceToken}`;
+
+    const listResp = await fetch(`${srcBase}/api/v1/items?limit=50`, { headers: srcHeaders });
+    if (!listResp.ok) return 0;
+    const rawItems = (await listResp.json()) as Item[];
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return 0;
+
+    let targetChannels: Set<string> = new Set(['general', '_']);
+    try {
+      const targetBoot = await fetchBootstrap();
+      targetChannels = new Set(targetBoot.channels.map((c) => c.slug));
+    } catch {}
+
+    let transferred = 0;
+    const ordered = [...rawItems].reverse();
+    for (const srcItem of ordered) {
+      if (srcItem.metadata?.kind === 'tab_dump') continue;
+      const slug =
+        srcItem.channel_slug && targetChannels.has(srcItem.channel_slug)
+          ? srcItem.channel_slug
+          : targetChannels.has('general')
+            ? 'general'
+            : [...targetChannels][0] || 'general';
+
+      const files: { file: Blob; name: string; type: string }[] = [];
+      for (const att of srcItem.attachments ?? []) {
+        if (att.source_offline || !att.content_url) continue;
+        try {
+          const attUrl = att.content_url.startsWith('http')
+            ? att.content_url
+            : `${srcBase}${att.content_url.startsWith('/') ? '' : '/'}${att.content_url}`;
+          const fResp = await fetch(attUrl, { headers: srcHeaders });
+          if (fResp.ok) {
+            const blob = await fResp.blob();
+            files.push({
+              file: blob,
+              name: att.filename,
+              type: att.mime_type || blob.type || 'application/octet-stream'
+            });
+          }
+        } catch {}
+      }
+
+      if (!srcItem.body?.trim() && files.length === 0) continue;
+      try {
+        await postItem(slug, { body: srcItem.body, files });
+        transferred++;
+      } catch {}
+    }
+    return transferred;
+  }
+
   async function refreshStatus(forceRefresh = false) {
     try {
       statusInfo = await fetchStatus(forceRefresh);
+      adoptLibraryIdentity(statusInfo.hub?.library_id);
       const effEnabled =
         statusInfo.media?.enabled ??
         statusInfo.hub?.auto_download_media ??
@@ -1326,6 +1463,17 @@
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
       if (boot.status) statusInfo = boot.status;
+      adoptLibraryIdentity(boot.server_info?.library_id ?? boot.status?.hub?.library_id);
+
+      if (
+        activeNav.kind === 'channel' &&
+        activeNav.slug === 'general' &&
+        boot.channels.length > 0 &&
+        !boot.channels.some((c) => c.slug === 'general')
+      ) {
+        const fallback = boot.channels.find((c) => c.kind !== 'scratchpad') ?? boot.channels[0];
+        if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
+      }
 
       const effEnabled =
         boot.status?.media?.enabled ??
@@ -1351,7 +1499,7 @@
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
-      void saveCachedBootstrap(boot);
+      void saveCachedBootstrap(boot, boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? activeLibraryId);
       return boot;
     } catch {
       if (!signal?.aborted) isOffline = true;
@@ -1480,12 +1628,14 @@
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
     const hub = getEffectiveHubUrl();
     const token = getAuthToken();
-    if (feedHub !== hub || feedToken !== token) {
+    const lib = activeLibraryId;
+    if (feedHub !== hub || feedToken !== token || feedLibraryId !== lib) {
       cancelLiveRefresh();
       recentFeeds.clear();
       savedAfterReconnect = new Set();
       feedHub = hub;
       feedToken = token;
+      feedLibraryId = lib;
     }
     const changes = new Map<string, Item | null>();
     pendingFeedChanges = changes;
@@ -1496,7 +1646,7 @@
       loadingFeed = true;
       feedError = null;
       if (recent === undefined && (!savedAfterReconnect || savedAfterReconnect.has(key))) {
-        cached = await loadCachedFeed(key);
+        cached = await loadCachedFeed(key, lib);
       }
       if (!cached?.length || pendingFeedChanges !== changes) return;
       const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
@@ -1550,7 +1700,7 @@
         rememberFeed(key, fresh);
         if (fresh !== recent) {
           savedAfterReconnect?.add(key);
-          void saveCachedFeed(key, fresh);
+          void saveCachedFeed(key, fresh, activeLibraryId);
         }
       }
       isOffline = false;
@@ -1560,7 +1710,7 @@
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
       if (!cached?.length && !(opts?.silent && items.length) && !changes.size) {
-        const fallback = recent === null ? (await loadCachedFeed(key)) ?? [] : [];
+        const fallback = recent === null ? (await loadCachedFeed(key, activeLibraryId)) ?? [] : [];
         const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
         if (reqSeq !== feedRequestSeq || changes.size) return;
         items = mergedQueued;
@@ -1597,8 +1747,8 @@
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
-    const queued = await listOfflineDrops();
-    offlineCount = queued.length;
+    const queued = await listOfflineDrops(activeLibraryId);
+    offlineDrops = queued;
     const matching = queued
       .filter((q) => {
         if (nav.kind === 'lens' && nav.lens === 'everything') return true;
@@ -1612,16 +1762,48 @@
     return matching.length ? [...matching, ...serverItems] : serverItems;
   }
 
-  async function flushOfflineQueue() {
+  function syncOptimisticQueuedItems(currentDrops: QueuedDrop[]) {
+    const byId = new Map(currentDrops.map((d) => [`queued-${d.id}`, d]));
+    let changed = false;
+    const next = items
+      .filter((it) => {
+        if (!it._queued) return true;
+        if (!byId.has(it.id)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      })
+      .map((it) => {
+        if (!it._queued) return it;
+        const drop = byId.get(it.id);
+        if (!drop) return it;
+        if (it._queueState !== (drop.state ?? 'queued') || it._queueError !== drop.lastError) {
+          changed = true;
+          return queuedDropToOptimisticItem(drop);
+        }
+        return it;
+      });
+    if (changed) items = next;
+  }
+
+  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
     if (flushingQueue) return;
     flushingQueue = true;
+    retryingOutbox = Boolean(opts?.includeFailed || opts?.targetId);
     try {
-      const queued = await listOfflineDrops();
-      offlineCount = queued.length;
+      const queued = await listOfflineDrops(activeLibraryId);
+      offlineDrops = queued;
       if (queued.length === 0) return;
 
+      const candidates = opts?.targetId
+        ? queued.filter((d) => d.id === opts.targetId)
+        : opts?.includeFailed
+          ? queued
+          : queued.filter((d) => !d.state || d.state === 'queued');
+
       let sentAny = false;
-      for (const drop of queued) {
+      for (const drop of candidates) {
         try {
           await postItem(drop.channelSlug, {
             body: drop.body,
@@ -1631,23 +1813,55 @@
           await removeOfflineDrop(drop.id);
           sentAny = true;
         } catch (err) {
+          const attempts = (drop.attempts ?? 0) + 1;
+          if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+            await updateOfflineDrop({
+              ...drop,
+              state: 'auth_required',
+              lastError: err.message || 'Authentication required',
+              attempts
+            }).catch(() => {});
+            showToast('Queued item waiting for sign-in');
+            break;
+          }
           if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
-            await removeOfflineDrop(drop.id);
-            showToast(`Queued drop rejected: ${err.message}`);
+            await updateOfflineDrop({
+              ...drop,
+              state: 'needs_attention',
+              lastError: err.message || `Rejected (HTTP ${err.status})`,
+              attempts
+            }).catch(() => {});
+            showToast(`Queued item needs attention: ${err.message}`);
             continue;
           }
+          await updateOfflineDrop({
+            ...drop,
+            state: 'queued',
+            lastError: err instanceof Error ? err.message : 'Hub unreachable',
+            attempts
+          }).catch(() => {});
           break;
         }
       }
-      const remaining = await listOfflineDrops();
-      offlineCount = remaining.length;
+      const remaining = await listOfflineDrops(activeLibraryId);
+      offlineDrops = remaining;
+      syncOptimisticQueuedItems(remaining);
       if (sentAny) {
         showToast('Synced offline queue');
         await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
       }
     } finally {
       flushingQueue = false;
+      retryingOutbox = false;
     }
+  }
+
+  async function handleDiscardOfflineDrop(dropId: string) {
+    await removeOfflineDrop(dropId);
+    const remaining = await listOfflineDrops(activeLibraryId);
+    offlineDrops = remaining;
+    syncOptimisticQueuedItems(remaining);
+    showToast('Discarded queued item');
   }
 
   async function selectNav(nav: NavTarget) {
@@ -1745,7 +1959,8 @@
       upsertLocalItem(created);
       refreshBootstrap();
     } catch (err) {
-      if (err instanceof HttpError) {
+      const isAuthErr = err instanceof HttpError && (err.status === 401 || err.status === 403);
+      if (err instanceof HttpError && !isAuthErr) {
         showToast(err.message || `Request failed (HTTP ${err.status})`);
         return;
       }
@@ -1754,18 +1969,30 @@
         showToast('Offline: files over 25 MB require an active hub connection');
       } else {
         const dropId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-        const drop = {
+        const drop: QueuedDrop = {
           id: dropId,
+          libraryId: activeLibraryId ?? undefined,
           channelSlug: slug,
           channelId: targetCh?.id ?? slug,
           threadId,
           body,
           files: files.map((f) => ({ name: f.name, type: f.type, size: f.size, blob: f })),
           createdAt: new Date().toISOString(),
-          sourceDevice: detectDefaultDevice()
+          sourceDevice: detectDefaultDevice(),
+          state: isAuthErr ? 'auth_required' : 'queued',
+          lastError: isAuthErr ? (err instanceof Error ? err.message : 'Sign in required') : undefined,
+          attempts: isAuthErr ? 1 : 0
         };
-        await enqueueOfflineDrop(drop);
-        offlineCount += 1;
+        try {
+          await enqueueOfflineDrop(drop);
+        } catch (storeErr) {
+          showToast(
+            storeErr instanceof Error ? storeErr.message : 'Could not save capture to browser storage',
+            { durationMs: 5000 }
+          );
+          return;
+        }
+        offlineDrops = await listOfflineDrops(activeLibraryId);
         const belongsHere =
           (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
           (activeNav.kind === 'channel' &&
@@ -1774,8 +2001,12 @@
         if (belongsHere) {
           items = [queuedDropToOptimisticItem(drop), ...items];
         }
-        isOffline = true;
-        showToast('Saved to offline queue — will sync automatically');
+        if (!isAuthErr) isOffline = true;
+        showToast(
+          isAuthErr
+            ? 'Saved to Outbox — sign in to sync'
+            : 'Saved to offline queue — will sync automatically'
+        );
       }
     } finally {
       sending = false;
@@ -1916,7 +2147,7 @@
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
 
-    if (ev.type === 'status.updated') {
+    if (ev.type === 'status.updated' || ev.type === 'storage.updated') {
       refreshStatus(false);
       return;
     }
@@ -2446,6 +2677,7 @@
     feedError = null;
     const boot = await refreshBootstrap();
     if (boot) {
+      await refreshOfflineDrops();
       await Promise.all([loadFeed(activeNav), refreshMissingBootstrapData(boot)]);
       reconnectSocket();
       showToast('Connected to hub');
@@ -2607,7 +2839,10 @@
     const initNav = parseInitialHash();
     if (initNav) activeNav = initNav;
 
-    loadCachedBootstrap().then((cached) => {
+    setOfflineStorageErrorHandler((msg) => showToast(msg, { durationMs: 5000 }));
+    void refreshOfflineDrops();
+
+    loadCachedBootstrap(activeLibraryId).then((cached) => {
       if (cached && !serverInfo) {
         categories = cached.categories;
         channels = cached.channels;
@@ -2638,6 +2873,9 @@
         if (cfg?.url) {
           setHubBaseUrl(cfg.url);
           setAuthToken(cfg.token ?? null);
+        }
+        if (cfg?.library_id) {
+          adoptLibraryIdentity(cfg.library_id);
         }
         tauriAutostart = Boolean(cfg?.autostart_local);
 
@@ -2706,6 +2944,7 @@
     }
 
     return () => {
+      setOfflineStorageErrorHandler(null);
       unwatchTheme();
       unlistenStash?.();
       unlistenOutboundDrag?.();
@@ -3063,6 +3302,52 @@
                   </button>
                 </div>
               </div>
+            {:else if isFreshEmptyWelcome}
+              <div class="h-full flex flex-col items-center justify-center text-center px-6">
+                <div
+                  data-welcome-card="true"
+                  class="w-full max-w-[400px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-6 py-6 space-y-4"
+                  style="box-shadow: var(--shadow-toolbar);"
+                >
+                  <div class="mx-auto w-9 h-9 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-primary)]">
+                    <svg class="w-5 h-5" viewBox="0 0 128 128" aria-hidden="true">
+                      <path d="M91 30 C76 18, 55 15, 31 22 C51 24, 67 27, 79 34 Z" fill="currentColor" />
+                      <path d="M72 36 C56 29, 40 29, 23 37 C40 36, 53 38, 63 44 Z" fill="currentColor" />
+                      <path d="M112 38 C105 30, 94 28, 83 31 C68 35, 50 40, 35 48 C21 56, 19 68, 33 75 C46 82, 70 79, 82 85 C89 89, 86 96, 73 99 C57 103, 38 99, 20 87 C31 104, 54 112, 77 106 C97 101, 103 85, 88 74 C74 65, 49 67, 42 61 C36 57, 42 51, 56 47 C70 43, 85 44, 98 46 C105 45, 109 42, 112 38 Z M92.5 34.8 L100.5 37.6 L92.5 40.2 L89 37.4 Z" fill="currentColor" fill-rule="evenodd" />
+                      <path d="M96 49 C85 54, 72 56, 57 55 C71 60, 86 58, 98 51 Z" fill="currentColor" />
+                      <circle cx="57" cy="90" r="5" fill="var(--accent)" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                      Welcome to wzyrm
+                    </div>
+                    <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed">
+                      Paste a screenshot, drop a file, or write your first note.
+                    </p>
+                  </div>
+
+                  <div class="pt-3.5 border-t border-[var(--border-hairline)] space-y-2">
+                    <div class="text-[11.5px] text-[var(--ink-muted)]">
+                      Already using wzyrm on another device?
+                    </div>
+                    <button
+                      type="button"
+                      data-connect-existing-library="true"
+                      onclick={() => {
+                        refreshStatus(true);
+                        autoOpenedOnboarding = false;
+                        onboardingInitialMode = 'remote';
+                        onboardingOpen = true;
+                      }}
+                      class="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Icon name="globe" size={13} />
+                      <span>Connect to your existing library</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all' && !resolvedDateFilter}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
@@ -3376,16 +3661,23 @@
     <StatusStrip
       {wsConnected}
       {isOffline}
-      {offlineCount}
+      {offlineDrops}
+      {retryingOutbox}
+      {reconnectingStorage}
       status={statusInfo}
       {serverInfo}
       onOpenSetup={() => {
         refreshStatus(true);
         autoOpenedOnboarding = false;
+        onboardingInitialMode = null;
         onboardingOpen = true;
       }}
       onOpenSettings={() => openSettings('connection')}
       onOpenHotkeys={() => openSettings('hotkeys')}
+      onReconnectStorage={handleReconnectStorage}
+      onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
+      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetId: id })}
+      onDiscardOutboxItem={handleDiscardOfflineDrop}
     />
   </div>
 
@@ -3449,6 +3741,7 @@
       {wsConnected}
       {installingYtdlp}
       {ytdlpInstallError}
+      {reconnectingStorage}
       {uiZoom}
       onClose={() => (settingsOpen = false)}
       onChangeTheme={handleChangeTheme}
@@ -3459,24 +3752,31 @@
       onToggleMediaPlatform={handleToggleMediaPlatform}
       onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
       onInstallYtdlp={() => handleInstallYtdlp()}
+      onReconnectStorage={handleReconnectStorage}
       onUpdateHotkeys={handleUpdateHotkeys}
       onRulesChanged={(r) => (routingRules = r)}
       onOpenSetup={() => {
         refreshStatus(true);
         autoOpenedOnboarding = false;
+        onboardingInitialMode = null;
         onboardingOpen = true;
       }}
     />
 
     <panels.OnboardingModal
       open={onboardingOpen}
+      initialMode={onboardingInitialMode}
+      localItemCount={totalLibraryItems}
+      currentLibraryId={activeLibraryId}
       status={statusInfo}
       {wsConnected}
       {installingYtdlp}
       {ytdlpInstallError}
       onInstallYtdlp={() => handleInstallYtdlp()}
+      onTransferLocalItems={handleTransferLocalItems}
       onClose={() => {
         onboardingOpen = false;
+        onboardingInitialMode = null;
         autoOpenedOnboarding = false;
       }}
       onConnected={handleHubReconnected}

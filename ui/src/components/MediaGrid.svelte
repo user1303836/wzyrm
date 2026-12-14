@@ -337,7 +337,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           draggable={!inTauri && !tile.att.source_offline}
-          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
+          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
           oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
@@ -467,7 +467,7 @@
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
           draggable={!inTauri && !tile.att.source_offline}
-          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
+          onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
           oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}

@@ -337,6 +337,9 @@
           data-channel-drop-slug={scratchpad.slug}
           data-channel-drop-active={isValidDropHighlight(scratchpad.slug) ? 'true' : undefined}
           data-channel-drop-same={isSameChannelHover(scratchpad.slug) ? 'true' : undefined}
+          title={scratchpad.default_ttl_sec
+            ? `Scratchpad — temporary drops auto-expire after ${formatTTL(scratchpad.default_ttl_sec)}`
+            : 'Scratchpad — temporary drops auto-expire after 14d'}
           oncontextmenu={(e) => onChannelContextMenu?.(e, scratchpad, () => startInlineRename(scratchpad))}
           onclick={() => {
             onSelect({ kind: 'channel', slug: scratchpad.slug });
@@ -358,11 +361,12 @@
             <span class="truncate">{scratchpad.name}</span>
           </span>
           <span class="flex items-center gap-1.5 font-mono-meta text-[11px] text-[var(--ink-muted)]">
-            {#if scratchpad.default_ttl_sec}
-              <span class="px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[10px]">
-                {formatTTL(scratchpad.default_ttl_sec)}
-              </span>
-            {/if}
+            <span
+              class="px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[10px]"
+              title={`Items in Scratchpad auto-expire after ${formatTTL(scratchpad.default_ttl_sec) || '14d'}`}
+            >
+              {formatTTL(scratchpad.default_ttl_sec) || '14d'}
+            </span>
             <span>{scratchpad.item_count}</span>
           </span>
         </button>

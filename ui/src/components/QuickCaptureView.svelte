@@ -15,7 +15,7 @@
   import Icon from './Icon.svelte';
 
   let channels = $state<Channel[]>([]);
-  let selectedSlug = $state('_');
+  let selectedSlug = $state('general');
   let body = $state('');
   let stagedFiles = $state<File[]>([]);
   let previews = $state<Map<File, string>>(new Map());
@@ -40,12 +40,12 @@
       ? channels
       : [
           {
-            id: '_',
-            slug: '_',
-            name: '_',
+            id: 'general',
+            slug: 'general',
+            name: 'general',
             icon: '',
             position: 0,
-            kind: 'scratchpad' as const,
+            kind: 'stream' as const,
             default_view: 'stream' as const,
             item_count: 0,
             created_at: ''
@@ -327,8 +327,9 @@
       if (boot.prefs?.hotkeys && typeof boot.prefs.hotkeys === 'object') {
         hotkeys = mergeHotkeys(boot.prefs.hotkeys);
       }
-      if (!channels.some((c) => c.slug === selectedSlug) && channels[0]) {
-        selectedSlug = channels[0].slug;
+      if (!channels.some((c) => c.slug === selectedSlug) && channels.length > 0) {
+        const fallback = channels.find((c) => c.slug === 'general') ?? channels.find((c) => c.kind !== 'scratchpad') ?? channels[0];
+        selectedSlug = fallback.slug;
       }
     } catch {}
   }

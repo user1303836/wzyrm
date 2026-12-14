@@ -209,7 +209,7 @@
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div
                     draggable={!inTauri && !att.source_offline}
-                    onpointerenter={() => inTauri && prewarmDragAttachments([att])}
+                    onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
                     onpointerdown={(e) => handleAttachmentPointerDown(e, att)}
                     ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, att)}
                     class={`group/patt flex items-center gap-2 p-1.5 rounded-md border transition select-none cursor-grab ${

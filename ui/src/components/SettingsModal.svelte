@@ -86,6 +86,7 @@
     wsConnected,
     installingYtdlp = false,
     ytdlpInstallError = null,
+    reconnectingStorage = false,
     uiZoom = 1,
     onClose,
     onChangeTheme,
@@ -96,6 +97,7 @@
     onToggleMediaPlatform,
     onChangeAutoTagPrefs,
     onInstallYtdlp,
+    onReconnectStorage,
     onUpdateHotkeys,
     onRulesChanged,
     onOpenSetup
@@ -117,6 +119,7 @@
     wsConnected: boolean;
     installingYtdlp?: boolean;
     ytdlpInstallError?: string | null;
+    reconnectingStorage?: boolean;
     uiZoom?: number;
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
@@ -131,6 +134,7 @@
       auto_tag_vocabulary_only?: boolean;
     }) => void;
     onInstallYtdlp?: () => Promise<void>;
+    onReconnectStorage?: () => Promise<void> | void;
     onUpdateHotkeys: (next: HotkeyMap) => void;
     onRulesChanged: (rules: RoutingRule[]) => void;
     onOpenSetup: () => void;
@@ -205,10 +209,8 @@
   );
 
   const remoteShareUrl = $derived.by(() => {
-    if (status?.tailscale?.serve_url) return status.tailscale.serve_url;
-    if (status?.tailscale?.dns_name) {
-      const clean = status.tailscale.dns_name.replace(/\.$/, '');
-      return `https://${clean}`;
+    if (status?.tailscale?.serve_active && status?.tailscale?.serve_url) {
+      return status.tailscale.serve_url;
     }
     return null;
   });
@@ -1191,19 +1193,70 @@
                 </button>
               </div>
             </div>
+          {:else if status?.tailscale?.connected}
+            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
+              <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
+                <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
+                <span>Enable Private Remote Access</span>
+              </div>
+              <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}, but Tailscale Serve is not active yet. Run this once on your hub computer to turn on private HTTPS access:
+              </p>
+              <div class="flex items-center gap-2">
+                <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] truncate">
+                  wzyrm setup --enable-serve
+                </code>
+                <button
+                  type="button"
+                  onclick={() => copyText('wzyrm setup --enable-serve', 'ts-cmd')}
+                  class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] font-medium text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Icon name={copiedKey === 'ts-cmd' ? 'check' : 'copy'} size={12} />
+                  <span>{copiedKey === 'ts-cmd' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
           {/if}
 
           {#if status?.storage}
-            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
-              <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
-                <Icon name="hard-drive" size={14} class="text-[var(--ink-secondary)]" />
-                <span>Storage</span>
+            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
+                  <Icon name="hard-drive" size={14} class="text-[var(--ink-secondary)]" />
+                  <span>Storage</span>
+                </div>
+                {#if status.storage.available === false && onReconnectStorage}
+                  <button
+                    type="button"
+                    disabled={reconnectingStorage}
+                    onclick={() => onReconnectStorage()}
+                    class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                  >
+                    {reconnectingStorage ? 'Reconnecting…' : 'Reconnect'}
+                  </button>
+                {/if}
               </div>
+
+              {#if status.storage.available === false}
+                <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11.5px] text-[var(--status-warn)]">
+                  {status.storage.volume_label || 'Storage volume'} is unavailable{status.storage.offline_reason ? ` (${status.storage.offline_reason})` : ''}. New captures are safely spooled locally until the drive reconnects.
+                </div>
+              {/if}
+
               <div class="grid grid-cols-2 gap-2 font-mono-meta text-[11px] text-[var(--ink-secondary)]">
-                <div>Backend: <span class="text-[var(--ink-primary)]">{status.storage.backend}</span></div>
+                <div>Backend: <span class="text-[var(--ink-primary)]">{status.storage.volume_label || status.storage.backend}</span></div>
                 <div>Used: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.total_bytes)}</span></div>
                 <div>Blobs: <span class="text-[var(--ink-primary)]">{status.storage.total_blobs}</span></div>
-                <div>CoW clone: <span class="text-[var(--ink-primary)]">{status.storage.cow_enabled ? 'enabled' : 'off'}</span></div>
+                {#if status.storage.free_bytes && status.storage.free_bytes > 0}
+                  <div>Free: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.free_bytes)}</span></div>
+                {:else}
+                  <div>CoW clone: <span class="text-[var(--ink-primary)]">{status.storage.cow_enabled ? 'enabled' : 'off'}</span></div>
+                {/if}
+                {#if (status.storage.spooled_count ?? 0) > 0}
+                  <div class="col-span-2 text-[var(--status-warn)]">
+                    Local spool: {status.storage.spooled_count} {status.storage.spooled_count === 1 ? 'file' : 'files'}{status.storage.spooled_bytes ? ` (${formatBytes(status.storage.spooled_bytes)})` : ''} waiting to flush
+                  </div>
+                {/if}
               </div>
             </div>
           {/if}

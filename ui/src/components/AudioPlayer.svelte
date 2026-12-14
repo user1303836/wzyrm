@@ -344,7 +344,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
   onclick={handleCardClick}
-  onpointerenter={() => inTauri && prewarmDragAttachments([attachment])}
+  onpointerenter={() => inTauri && prewarmDragAttachments([attachment], { eager: true })}
   class={`group/aud relative rounded-lg border p-2.5 flex flex-col gap-1.5 max-w-[540px] transition ${
     selected
       ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]'

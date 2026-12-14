@@ -140,6 +140,8 @@ export interface Item {
   // Client-only state for offline capture queue
   _queued?: boolean;
   _queueId?: string;
+  _queueState?: QueuedDropState;
+  _queueError?: string;
 }
 
 export interface PluginAction {
@@ -196,6 +198,7 @@ export interface MediaDownloaderStatus {
 
 export interface ServerInfo {
   version: string;
+  library_id?: string;
   storage_backend: string;
   tailscale_mode: string;
   ffmpeg_enabled: boolean;
@@ -212,16 +215,36 @@ export interface TailscaleStatus {
   dns_name?: string;
   tailnet_name?: string;
   serve_active: boolean;
+  serve_verified?: boolean;
   serve_url?: string;
 }
 
 export interface StorageStatus {
   backend: string;
   blob_dir?: string;
+  volume_id?: string;
+  volume_label?: string;
+  available?: boolean;
+  offline_reason?: string;
+  spooled_count?: number;
+  spooled_bytes?: number;
+  free_bytes?: number;
   total_blobs: number;
   total_bytes: number;
   views_mirror?: boolean;
   cow_enabled: boolean;
+}
+
+export interface StorageReconnectResponse {
+  available: boolean;
+  volume_id?: string;
+  volume_label?: string;
+  offline_reason?: string;
+  flushed_count?: number;
+  flushed_bytes?: number;
+  spooled_count?: number;
+  spooled_bytes?: number;
+  storage?: StorageStatus;
 }
 
 export interface SupportedPlatformStatus {
@@ -234,6 +257,7 @@ export interface SupportedPlatformStatus {
 
 export interface HubRuntimeStatus {
   version: string;
+  library_id?: string;
   listen: string;
   data_dir?: string;
   uptime_sec: number;
@@ -332,8 +356,11 @@ export type NavTarget =
   | { kind: 'tag'; tag: string }
   | { kind: 'view'; view: SavedView };
 
+export type QueuedDropState = 'queued' | 'auth_required' | 'needs_attention';
+
 export interface QueuedDrop {
   id: string;
+  libraryId?: string;
   channelSlug: string;
   channelId: string;
   threadId?: string | null;
@@ -341,6 +368,9 @@ export interface QueuedDrop {
   files: { name: string; type: string; size: number; blob: Blob }[];
   createdAt: string;
   sourceDevice: string;
+  state?: QueuedDropState;
+  lastError?: string;
+  attempts?: number;
 }
 
 export interface TabDumpTabInput {
