@@ -2,6 +2,7 @@ package io.wzyrm.android
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -14,17 +15,27 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class SetupActivity : AppCompatActivity() {
     private lateinit var hubUrlInput: EditText
     private lateinit var tokenInput: EditText
     private lateinit var statusText: TextView
+    private lateinit var pairingCard: View
+    private lateinit var pairingTitle: TextView
+    private lateinit var pairingCodeText: TextView
+    private lateinit var pairingSubtitle: TextView
+    private lateinit var cancelPairingButton: TextView
     private lateinit var testButton: TextView
     private lateinit var saveButton: TextView
 
     private var testedHubUrl: String? = null
     private var testedLibraryId: String? = null
+    private var pairingJob: Job? = null
+    private var pairingGeneration: Int = 0
+    private var launchedViaDeepLink: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -51,6 +62,11 @@ class SetupActivity : AppCompatActivity() {
         hubUrlInput = findViewById(R.id.hubUrlInput)
         tokenInput = findViewById(R.id.tokenInput)
         statusText = findViewById(R.id.statusText)
+        pairingCard = findViewById(R.id.pairingCard)
+        pairingTitle = findViewById(R.id.pairingTitle)
+        pairingCodeText = findViewById(R.id.pairingCodeText)
+        pairingSubtitle = findViewById(R.id.pairingSubtitle)
+        cancelPairingButton = findViewById(R.id.cancelPairingButton)
         testButton = findViewById(R.id.testButton)
         saveButton = findViewById(R.id.saveButton)
 
@@ -69,12 +85,42 @@ class SetupActivity : AppCompatActivity() {
 
         testButton.setOnClickListener { runConnectionTest() }
         saveButton.setOnClickListener { saveAndConnect() }
+        cancelPairingButton.setOnClickListener { cancelPairing() }
+
+        handleIncomingPairingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingPairingIntent(intent)
+    }
+
+    override fun onDestroy() {
+        pairingGeneration++
+        pairingJob?.cancel()
+        pairingJob = null
+        super.onDestroy()
+    }
+
+    private fun handleIncomingPairingIntent(incoming: Intent?) {
+        val rawUri = incoming?.dataString?.trim().orEmpty()
+        if (rawUri.isEmpty()) return
+        val link = HubUrl.parsePairingLink(rawUri) ?: return
+        launchedViaDeepLink = true
+        hubUrlInput.setText(rawUri)
+        tokenInput.setText("")
+        startPairing(link)
     }
 
     private fun runConnectionTest() {
         val rawUrl = hubUrlInput.text.toString().trim()
         if (rawUrl.isEmpty()) {
             showStatus(getString(R.string.setup_error_empty_url), isError = true)
+            return
+        }
+        HubUrl.parsePairingLink(rawUrl)?.let { link ->
+            startPairing(link)
             return
         }
         val normalized = HubUrl.normalize(rawUrl)
@@ -113,6 +159,10 @@ class SetupActivity : AppCompatActivity() {
         val rawUrl = hubUrlInput.text.toString().trim()
         if (rawUrl.isEmpty()) {
             showStatus(getString(R.string.setup_error_empty_url), isError = true)
+            return
+        }
+        HubUrl.parsePairingLink(rawUrl)?.let { link ->
+            startPairing(link)
             return
         }
         val normalized = HubUrl.normalize(rawUrl)
@@ -160,11 +210,87 @@ class SetupActivity : AppCompatActivity() {
         finish()
     }
 
-    companion object {
-        const val EXTRA_TOKEN_CLEARED = "token_cleared"
+    private fun startPairing(link: PairingLink) {
+        val gen = ++pairingGeneration
+        pairingJob?.cancel()
+        val app = application as WzyrmApp
+        val deviceName = Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }
+        val release = Build.VERSION.RELEASE?.trim().orEmpty()
+        val devicePlatform = if (release.isNotEmpty()) "Android $release" else "Android"
+
+        setBusy(true)
+        pairingCard.visibility = View.GONE
+        showStatus(getString(R.string.setup_pairing_starting), isError = false, neutral = true)
+
+        pairingJob = lifecycleScope.launch {
+            try {
+                val claimed = app.apiClient.pairDevice(
+                    link = link,
+                    deviceName = deviceName,
+                    deviceKind = "android",
+                    devicePlatform = devicePlatform,
+                    onCodeReady = { req ->
+                        if (gen == pairingGeneration) {
+                            statusText.visibility = View.GONE
+                            pairingTitle.text = if (!req.hubName.isNullOrBlank()) {
+                                getString(R.string.setup_pairing_confirm_named, req.verifyCode, req.hubName)
+                            } else {
+                                getString(R.string.setup_pairing_confirm, req.verifyCode)
+                            }
+                            pairingCodeText.text = req.verifyCode
+                            pairingSubtitle.text = getString(R.string.setup_pairing_waiting)
+                            pairingCard.visibility = View.VISIBLE
+                        }
+                    }
+                )
+                if (gen != pairingGeneration) return@launch
+
+                app.hubConfig.save(link.hubUrl, claimed.sessionToken, claimed.libraryId)
+                app.appScope.launch {
+                    try {
+                        val channels = app.apiClient.listChannels(link.hubUrl, claimed.sessionToken)
+                        if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == link.hubUrl) {
+                            app.hubConfig.saveCachedChannels(channels)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val resultIntent = Intent().putExtra(EXTRA_TOKEN_CLEARED, false)
+                setResult(RESULT_OK, resultIntent)
+                if (isTaskRoot || launchedViaDeepLink) {
+                    val mainIntent = Intent(this@SetupActivity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    startActivity(mainIntent)
+                }
+                finish()
+            } catch (_: CancellationException) {
+                if (gen == pairingGeneration) {
+                    pairingCard.visibility = View.GONE
+                    showStatus(getString(R.string.setup_pairing_cancelled), isError = false, neutral = true)
+                }
+            } catch (e: Exception) {
+                if (gen == pairingGeneration) {
+                    pairingCard.visibility = View.GONE
+                    showStatus(e.message ?: "Pairing failed", isError = true)
+                }
+            } finally {
+                if (gen == pairingGeneration) {
+                    pairingJob = null
+                    setBusy(false)
+                }
+            }
+        }
+    }
+
+    private fun cancelPairing() {
+        pairingJob?.cancel()
     }
 
     private fun setBusy(busy: Boolean) {
+        hubUrlInput.isEnabled = !busy
+        tokenInput.isEnabled = !busy
         testButton.isEnabled = !busy
         saveButton.isEnabled = !busy
         testButton.alpha = if (busy) 0.5f else 1f
@@ -180,5 +306,9 @@ class SetupActivity : AppCompatActivity() {
             else -> R.color.status_ok
         }
         statusText.setTextColor(ContextCompat.getColor(this, colorRes))
+    }
+
+    companion object {
+        const val EXTRA_TOKEN_CLEARED = "token_cleared"
     }
 }

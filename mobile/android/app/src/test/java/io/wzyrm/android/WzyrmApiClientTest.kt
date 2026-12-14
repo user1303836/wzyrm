@@ -155,4 +155,148 @@ class WzyrmApiClientTest {
         val ordered = HubConfig.orderChannelsForShare(listOf(scratch, inspo, general, music))
         assertEquals(listOf("general", "inspo", "music", "_"), ordered.map { it.slug })
     }
+
+    @Test
+    fun pairDeviceCompletesRequestPollAndClaimLifecycle() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "id": "pair_1",
+                  "verify_code": "482 193",
+                  "status": "requested",
+                  "library_id": "01JLIBPAIR000000000000001",
+                  "hub_name": "Mac Mini",
+                  "expires_at": "2026-12-14T05:00:00Z"
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_1","status":"requested","verify_code":"482 193","device_name":"Galaxy S25","device_kind":"android"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_1","status":"approved","verify_code":"482 193","device_name":"Galaxy S25","device_kind":"android"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "device": {"id": "dev_9", "name": "Galaxy S25", "kind": "android"},
+                  "session_token": "wzyrm_dev_abcdef0123456789",
+                  "library_id": "01JLIBPAIR000000000000001"
+                }
+                """.trimIndent()
+            )
+        )
+
+        var shownCode = ""
+        val link = PairingLink(hubUrl = server.url("/").toString(), pairToken = "ptok_secret")
+        val claimed = client.pairDevice(
+            link = link,
+            deviceName = "Galaxy S25",
+            deviceKind = "android",
+            devicePlatform = "Android 15",
+            pollIntervalMs = 5L,
+            onCodeReady = { req -> shownCode = req.verifyCode }
+        )
+
+        assertEquals("482 193", shownCode)
+        assertEquals("wzyrm_dev_abcdef0123456789", claimed.sessionToken)
+        assertEquals("01JLIBPAIR000000000000001", claimed.libraryId)
+        assertEquals("dev_9", claimed.deviceId)
+
+        val req1 = server.takeRequest()
+        assertEquals("POST", req1.method)
+        assertEquals("/api/v1/pairing/request", req1.path)
+        assertNull(req1.getHeader("Authorization"))
+        val req1Body = JSONObject(req1.body.readUtf8())
+        assertEquals("ptok_secret", req1Body.getString("pair_token"))
+        assertEquals("Galaxy S25", req1Body.getString("device_name"))
+        assertEquals("android", req1Body.getString("device_kind"))
+        assertEquals("Android 15", req1Body.getString("device_platform"))
+
+        val req2 = server.takeRequest()
+        assertEquals("GET", req2.method)
+        assertEquals("/api/v1/pairing/poll?id=pair_1&pair_token=ptok_secret", req2.path)
+
+        val req3 = server.takeRequest()
+        assertEquals("GET", req3.method)
+        assertEquals("/api/v1/pairing/poll?id=pair_1&pair_token=ptok_secret", req3.path)
+
+        val req4 = server.takeRequest()
+        assertEquals("POST", req4.method)
+        assertEquals("/api/v1/pairing/claim", req4.path)
+        val req4Body = JSONObject(req4.body.readUtf8())
+        assertEquals("pair_1", req4Body.getString("id"))
+        assertEquals("ptok_secret", req4Body.getString("pair_token"))
+    }
+
+    @Test
+    fun pairDeviceThrowsRejectedOnDeniedAndExpired() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_denied","verify_code":"111 222","status":"requested"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_denied","status":"denied","verify_code":"111 222"}"""
+            )
+        )
+        try {
+            client.pairDevice(
+                link = PairingLink(server.url("/").toString(), "ptok_1"),
+                deviceName = "Pixel",
+                pollIntervalMs = 5L
+            )
+            fail("Expected PairingRejectedException")
+        } catch (e: PairingRejectedException) {
+            assertEquals("denied", e.reason)
+        }
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_exp","verify_code":"333 444","status":"requested"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_exp","status":"expired","verify_code":"333 444"}"""
+            )
+        )
+        try {
+            client.pairDevice(
+                link = PairingLink(server.url("/").toString(), "ptok_2"),
+                deviceName = "Pixel",
+                pollIntervalMs = 5L
+            )
+            fail("Expected PairingRejectedException")
+        } catch (e: PairingRejectedException) {
+            assertEquals("expired", e.reason)
+        }
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_410","verify_code":"555 666","status":"requested"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(410).setBody("""{"error":"pairing_expired"}""")
+        )
+        try {
+            client.pairDevice(
+                link = PairingLink(server.url("/").toString(), "ptok_3"),
+                deviceName = "Pixel",
+                pollIntervalMs = 5L
+            )
+            fail("Expected PairingRejectedException")
+        } catch (e: PairingRejectedException) {
+            assertEquals("expired", e.reason)
+        }
+    }
 }

@@ -2,6 +2,7 @@ package io.wzyrm.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,5 +62,35 @@ class HubUrlTest {
         assertEquals("1.5 KB", HubUrl.formatBytes(1536))
         assertEquals("4.0 MB", HubUrl.formatBytes(4L * 1024 * 1024))
         assertEquals("2.00 GB", HubUrl.formatBytes(2L * 1024 * 1024 * 1024))
+    }
+
+    @Test
+    fun parsePairingLinkSupportsDeepLinkAndHttpUrls() {
+        assertEquals(
+            PairingLink("https://mac-mini.tail1234.ts.net", "ptok_abc123"),
+            HubUrl.parsePairingLink("wzyrm://pair?url=https%3A%2F%2Fmac-mini.tail1234.ts.net&p=ptok_abc123")
+        )
+        assertEquals(
+            PairingLink("http://192.168.1.42:7433", "ptok_lan"),
+            HubUrl.parsePairingLink("wzyrm://pair?url=192.168.1.42%3A7433&p=ptok_lan")
+        )
+        assertEquals(
+            PairingLink("https://mac-mini.tail1234.ts.net", "ptok_https"),
+            HubUrl.parsePairingLink("https://mac-mini.tail1234.ts.net/pair?p=ptok_https")
+        )
+        assertEquals(
+            PairingLink("http://192.168.1.42:7433", "ptok_port"),
+            HubUrl.parsePairingLink("http://192.168.1.42:7433/pair?p=ptok_port")
+        )
+        assertEquals(
+            PairingLink("https://mac-mini.tail1234.ts.net", "ptok_bare"),
+            HubUrl.parsePairingLink("mac-mini.tail1234.ts.net/pair?p=ptok_bare")
+        )
+
+        assertNull(HubUrl.parsePairingLink("https://mac-mini.tail1234.ts.net"))
+        assertNull(HubUrl.parsePairingLink("https://mac-mini.tail1234.ts.net/pair"))
+        assertNull(HubUrl.parsePairingLink("wzyrm://pair?url=javascript:alert(1)&p=tok"))
+        assertNull(HubUrl.parsePairingLink("ftp://example.com/pair?p=tok"))
+        assertNull(HubUrl.parsePairingLink(""))
     }
 }

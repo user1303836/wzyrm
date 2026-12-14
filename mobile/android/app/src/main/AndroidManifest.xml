@@ -40,7 +40,17 @@
             android:name=".SetupActivity"
             android:exported="true"
             android:label="@string/setup_title"
-            android:windowSoftInputMode="adjustResize" />
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="pair"
+                    android:scheme="wzyrm" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".ShareActivity"
