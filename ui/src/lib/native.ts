@@ -261,11 +261,11 @@ const preparedPathCache = new Map<string, string>();
 const preparedGroupCache = new Set<string>();
 const inflightPrepares = new Map<string, Promise<string | null>>();
 
-function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url'>): string {
-  return `${att.id}::${att.content_url}`;
+function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url' | 'filename'>): string {
+  return `${att.id}::${att.content_url}::${att.filename}`;
 }
 
-function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url'>[]): string {
+function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url' | 'filename'>[]): string {
   return attachments.map(dragCacheKey).join('|');
 }
 
@@ -316,18 +316,21 @@ export async function copyNativePng(png: Blob): Promise<void> {
   return invoke<void>('copy_png_bytes_to_clipboard', new Uint8Array(await png.arrayBuffer()));
 }
 
-async function preparePngDrag(file: Attachment): Promise<string[]> {
+async function prepareGeneratedDrag(file: Attachment): Promise<string[]> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('Desktop drag unavailable.');
-  const png = await fetch(file.content_url).then((response) => response.arrayBuffer());
-  const path = await invoke<string>('prepare_png_drag', new Uint8Array(png), {
+  const command = file.mime_type === 'audio/wav' ? 'prepare_wav_drag' : 'prepare_png_drag';
+  const data = await fetch(file.content_url).then((response) => response.arrayBuffer());
+  const path = await invoke<string>(command, new Uint8Array(data), {
     headers: { 'X-Wzyrm-Filename': `filename=${encodeURIComponent(file.filename)}` }
   });
   return [path];
 }
 
-export function forgetGeneratedPng(file: Attachment) {
-  preparedPathCache.delete(dragCacheKey(file));
+export function forgetGeneratedFile(file: Attachment) {
+  const key = dragCacheKey(file);
+  preparedPathCache.delete(key);
+  void inflightPrepares.get(key)?.then(() => preparedPathCache.delete(key));
 }
 
 export async function prepareDragFiles(
@@ -353,7 +356,7 @@ export async function prepareDragFiles(
     const token = getAuthToken();
     const batch = valid.length > 1 ? valid : missing;
     const paths = batch.length === 1 && batch[0].content_url.startsWith('blob:')
-      ? await preparePngDrag(batch[0])
+      ? await prepareGeneratedDrag(batch[0])
       : await invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: batch.map(toDragAttachment), eager });
     batch.forEach((att, idx) => {
       if (paths[idx]) {

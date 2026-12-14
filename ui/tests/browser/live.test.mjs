@@ -1401,3 +1401,63 @@ test('composer queues the rest of a split in order if the connection drops', asy
   assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
   assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
 });
+
+test('Audio auditions siblings, keeps the dock playing and saves a reversible sample edit', { timeout: 20000 }, async t => {
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const sampleRate = 48000, files = ['sampler_loop_128_Am.wav', 'sampler_bass_120_Fm.wav'];
+  const body = new FormData();
+  for (const [i, name] of files.entries()) {
+    const left = Float32Array.from({ length: sampleRate }, (_, n) => 0.5 * Math.sin(2 * Math.PI * (220 + 110 * i) * n / sampleRate));
+    const wav = renderWav({ left, right: left.map(x => x / 2), sampleRate }, defaultPatch(1), 16);
+    body.append('files', new Blob([wav], { type: 'audio/wav' }), name);
+  }
+  const upload = await fetch(baseURL + '/api/v1/channels/audio/items', { method: 'POST', body });
+  assert.equal(upload.status, 201);
+  const source = await upload.json();
+  const page = await openPage(t);
+  const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
+  const lens = () => button('Audio', page.getByRole('navigation', { name: 'Views' })).click();
+  await lens();
+  await button('Loop').click();
+  const search = page.getByLabel('Search audio');
+  await search.fill('sampler_');
+  await search.press('ArrowDown');
+  await button('Pause ' + files[0]).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await button('Pause ' + files[1]).waitFor();
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  const dock = page.locator('[data-wzyrm-part="audio-dock"]');
+  await button('Pause preview', dock).waitFor();
+  assert.ok((await dock.innerText()).includes(files[1]));
+  await button('Open Sample Editor', dock).click();
+  const editor = page.locator('[data-wzyrm-part="sample-editor"][data-engine="AudioWorklet"]');
+  await editor.locator('canvas').waitFor();
+  const adjust = async (name, value) => {
+    const input = editor.getByRole('spinbutton', { name, exact: true });
+    await input.fill(String(value));
+    await input.press('Enter');
+  };
+  await adjust('Start', 0.125);
+  await adjust('End', 0.875);
+  await button('Time stretch', editor).click();
+  await adjust('Stretch ratio', 150);
+  await adjust('Transpose', 12);
+  await button('Save region', editor).click();
+  await editor.getByLabel('Region name').fill('Main phrase');
+  await button('Save region', editor).click();
+  await editor.getByText('Main phrase', { exact: true }).waitFor();
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && /\/channels\/[^/]+\/items$/.test(r.url()));
+  await button('Save to #audio', editor).click();
+  const derived = await (await saved).json();
+  assert.equal(derived.metadata.derived_kind, 'audio_edit');
+  assert.equal(derived.metadata.source_attachment_id, source.attachments[1].id);
+  assert.equal(derived.metadata.patch.transposeSemitones, 12);
+  const bytes = Buffer.from(await (await page.request.get(derived.attachments[0].content_url)).body());
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(bytes.readUInt16LE(34), 24);
+  assert.equal(bytes.length, 44 + sampleRate * 0.75 * 1.5 * 6);
+  await button('Close Sample Editor').click();
+  await lens();
+  await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
+});

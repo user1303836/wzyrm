@@ -48,6 +48,23 @@ func TestFriendlyFileTypeMapping(t *testing.T) {
 	}
 }
 
+func TestProbeMusicTags(t *testing.T) {
+	var m probedMedia
+	m.readMusicTags(map[string]string{"bpm": "NaN", "KEY": "not a key", "TBPM": "1000"})
+	if m.BPM != 0 || m.MusicalKey != "" {
+		t.Fatal(m)
+	}
+	m.readMusicTags(map[string]string{"BpM": " 120.5 BPM", "initialkey": " F#m "})
+	if m.BPM != 120.5 || m.MusicalKey != "F#m" {
+		t.Fatal(m)
+	}
+	m.readMusicTags(map[string]string{"TBPM": "95", "tKeY": "Bb minor"})
+	meta := buildAudioMetadata("mp3", "audio/mpeg", m)
+	if meta["bpm"] != float64(95) || meta["key"] != "Bb minor" {
+		t.Fatal(meta)
+	}
+}
+
 func TestExtractDominantColorsAndImageMetadata(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 120, 90))
 	bands := []color.RGBA{

@@ -9,9 +9,12 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +131,9 @@ func FileExtension(filename string) string {
 
 func FriendlyFileType(ext, mimeType string) string {
 	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	if ext == "webm" && strings.HasPrefix(mimeType, "audio/") {
+		return "WebM Audio"
+	}
 	if label, ok := friendlyFileTypes[ext]; ok {
 		return label
 	}
@@ -449,6 +455,25 @@ func clampByte(v float64) uint8 {
 	return uint8(math.Round(v))
 }
 
+var musicKey = regexp.MustCompile(`(?i)^[a-g][#b♯♭]?\s*(m|maj(or)?|min(or)?)?$`)
+
+func (m *probedMedia) readMusicTags(tags map[string]string) {
+	for _, name := range slices.Sorted(maps.Keys(tags)) {
+		value := strings.TrimSpace(tags[name])
+		switch strings.ToLower(name) {
+		case "tbpm", "bpm":
+			bpm, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(strings.ToLower(value), "bpm")), 64)
+			if err == nil && bpm >= 20 && bpm <= 400 && (m.BPM == 0 || strings.EqualFold(name, "tbpm")) {
+				m.BPM = bpm
+			}
+		case "tkey", "initialkey", "initial key", "key":
+			if len(value) <= 20 && musicKey.MatchString(value) && (m.MusicalKey == "" || strings.EqualFold(name, "tkey")) {
+				m.MusicalKey = value
+			}
+		}
+	}
+}
+
 func buildAudioMetadata(ext, mimeType string, m probedMedia) map[string]any {
 	meta := map[string]any{
 		"friendly_type": FriendlyFileType(ext, mimeType),
@@ -462,6 +487,12 @@ func buildAudioMetadata(ext, mimeType string, m probedMedia) map[string]any {
 	}
 	if ac := friendlyAudioCodec(m.AudioCodec, bd); ac != "" {
 		meta["audio_codec"] = ac
+	}
+	if m.BPM > 0 {
+		meta["bpm"] = m.BPM
+	}
+	if m.MusicalKey != "" {
+		meta["key"] = m.MusicalKey
 	}
 	if m.SampleRate != nil && *m.SampleRate > 0 {
 		meta["sample_rate"] = *m.SampleRate

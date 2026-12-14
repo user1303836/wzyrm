@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -493,6 +494,40 @@ func TestWave2AudioSliceVideoSpriteAndMetadata(t *testing.T) {
 	if sliceRec.Body.Len() < 1000 || !bytes.HasPrefix(sliceRec.Body.Bytes(), []byte("RIFF")) {
 		t.Fatalf("expected valid sliced RIFF WAV output, got %d bytes", sliceRec.Body.Len())
 	}
+
+	short := doReq(h, http.MethodGet, "/api/v1/attachments/"+attID+"/slice?start_ms=375&end_ms=392", nil, nil)
+	pcm := short.Body.Bytes()
+	i := bytes.Index(pcm, []byte("data"))
+	if short.Code != http.StatusOK || i < 0 || i+8 > len(pcm) || binary.LittleEndian.Uint32(pcm[i+4:]) != 17*48*2*3 {
+		t.Fatalf("expected exactly 17 ms of stereo 24-bit PCM, got %d bytes including header", len(pcm))
+	}
+
+	t.Run("audio-only WebM is indexed with its music tags", func(t *testing.T) {
+		path := filepath.Join(tmp, "memo.webm")
+		if err := exec.Command("ffmpeg", "-y", "-i", wavPath, "-c:a", "libopus", "-metadata", "TBPM=115", "-metadata", "TKEY=Fm", path).Run(); err != nil {
+			t.Skipf("WebM encoder unavailable: %v", err)
+		}
+		data, _ := json.Marshal(map[string]any{"local_paths": []string{path}})
+		r := doReq(h, http.MethodPost, "/api/v1/channels/audio/items", bytes.NewReader(data), map[string]string{"Content-Type": "application/json"})
+		var post model.Item
+		if err := json.Unmarshal(r.Body.Bytes(), &post); err != nil || len(post.Attachments) != 1 {
+			t.Fatalf("post WebM: %s", r.Body)
+		}
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+			att, err := database.GetAttachment(ctx, post.Attachments[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if att.Kind == "audio" && att.MimeType == "audio/webm" && len(att.Waveform) > 0 {
+				if att.Metadata["bpm"] != float64(115) || att.Metadata["key"] != "Fm" {
+					t.Fatalf("missing WebM audio tags: %+v", att.Metadata)
+				}
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("WebM was not processed as audio")
+	})
 
 	// 2. Generate real 2s MP4 video -> verify hover-scrub sprite sheet + /sprite endpoint
 	mp4Path := filepath.Join(tmp, "clip.mp4")

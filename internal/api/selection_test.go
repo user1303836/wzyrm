@@ -38,6 +38,32 @@ func selectionFixture(t *testing.T, h http.Handler, body string, files ...string
 	return item
 }
 
+func TestAudioRegionMetadataMerge(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	item := selectionFixture(t, h, "recording", "one.wav", "two.wav")
+	patch := func(body string, status int) map[string]any {
+		t.Helper()
+		res := doReq(h, "PATCH", "/api/v1/items/"+item.ID, strings.NewReader(body), nil)
+		var updated model.Item
+		if res.Code != status || status == 200 && json.Unmarshal(res.Body.Bytes(), &updated) != nil {
+			t.Fatal(res.Code, res.Body.String())
+		}
+		return updated.Metadata
+	}
+	patch(`{"metadata":{"source":"piano"}}`, 200)
+	a, b := item.Attachments[0].ID, item.Attachments[1].ID
+	for _, id := range []string{a, b} {
+		patch(`{"metadata_patch":{"audio_regions":{"`+id+`":{"r1":{"name":"Fill","start_ms":15,"end_ms":800}}}}}`, 200)
+	}
+	m := patch(`{"metadata_patch":{"audio_regions":{"`+a+`":{"r1":null}}}}`, 200)
+	regions := m["audio_regions"].(map[string]any)
+	if m["source"] != "piano" || len(regions[a].(map[string]any)) != 0 || len(regions[b].(map[string]any)) != 1 {
+		t.Fatalf("merge lost sibling data: %+v", m)
+	}
+	patch(`{"metadata":{},"metadata_patch":{}}`, 400)
+}
+
 func TestShareExactSelection(t *testing.T) {
 	s, d := newTestServer(t)
 	h := s.Handler()

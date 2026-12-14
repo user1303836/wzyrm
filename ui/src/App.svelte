@@ -182,6 +182,9 @@
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
+  import AudioBrowser from './components/AudioBrowser.svelte';
+  import PersistentAudioDock from './components/PersistentAudioDock.svelte';
+  import { sampleEditor } from './lib/audioEngine';
   import Composer from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
@@ -551,13 +554,15 @@
   );
 
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
+  const audioLens = $derived(activeNav.kind === 'lens' && activeNav.lens === 'audio');
+  let audioBrowser = $state<ReturnType<typeof AudioBrowser>>();
   const feedReady = $derived(!loadingFeed || items.length > 0);
   function atEnd(el: HTMLElement) {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
   }
   $effect(() => {
     if (!feedViewportEl || !feedReady) return;
-    if (viewMode === 'grid' || recentView) return feedScroll.attach(feedViewportEl);
+    if (viewMode === 'grid' || recentView || audioLens) return feedScroll.attach(feedViewportEl);
     if (!streamEl) return;
     const detach = feedScroll.attach(feedViewportEl, streamEl);
     if (resumeFollowing && atEnd(feedViewportEl)) feedScroll.pin();
@@ -604,9 +609,7 @@
     });
   });
 
-  const isAudioAuditionContext = $derived(
-    (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
-  );
+  const isAudioAuditionContext = $derived(typeFilter === 'audio' && !audioLens);
 
   const lightboxList = $derived.by(() => {
     const list: { att: Attachment; item: Item }[] = [];
@@ -2825,7 +2828,9 @@
       } else {
         const att = source.attachments?.find((file) => file.id === piece.source_attachment_id);
         if (!att) return showToast('The original file was removed.');
-        if (piece.derived_kind === 'audio_loop') {
+        if (piece.derived_kind === 'audio_edit') {
+          sampleEditor.set({ file: att, item: source, patch: piece.patch });
+        } else if (piece.derived_kind === 'audio_loop') {
           restoreLoop = { ...piece };
           await tick();
           const audio = feedViewportEl?.querySelector<HTMLElement>(`[data-audio-id="${CSS.escape(att.id)}"]`);
@@ -3742,6 +3747,10 @@
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
+    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+      e.preventDefault();
+      return;
+    }
     if (activeArena && !modalActive && !inspectedTarget && !pinnedDrawerOpen && arenaViewRef?.handleKey(e)) {
       e.preventDefault();
       return;
@@ -4449,7 +4458,7 @@
               {/if}
               {#if !loadingFeed && !feedError && filteredItems.length > 0}
                 <span data-tauri-drag-region class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5">
-                  {filteredItems.length}
+                  {audioLens ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0) : filteredItems.length}
                 </span>
               {/if}
             </div>
@@ -4460,6 +4469,7 @@
               onclick={(e) => openFilters(e.currentTarget)} title="Filter">
               <Icon name="filter" /><span class="hidden @[390px]/toolbar:inline">Filter</span>
             </button>
+            {#if !audioLens}
             <div class="view-switch" role="group" aria-label="View mode">
               {#each ['stream', 'grid'] as mode}
                 {@const label = mode === 'stream' ? 'Stream' : 'Grid'}
@@ -4471,6 +4481,7 @@
                 </button>
               {/each}
             </div>
+            {/if}
             {#if narrowSidebar.current}
               <button type="button" class="header-button" title="More" aria-label="More" aria-haspopup="menu"
                 data-utility-overflow aria-expanded={menuAnchor?.hasAttribute('data-utility-overflow') ?? false}
@@ -4637,7 +4648,7 @@
         {/if}
 
         <div class="relative flex-1 min-h-0 flex flex-col">
-          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
+          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class={['flex-1 overflow-y-auto', !audioLens && 'px-3 sm:px-6 py-4']}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
@@ -4680,6 +4691,10 @@
                   </button>
                 </div>
               </div>
+            {:else if audioLens}
+              <AudioBrowser bind:this={audioBrowser} items={filteredItems} {selectedIds} {selectedAttachments}
+                onFocus={(item) => focusedItemId = item.id} onJump={jumpToResult} onMenu={openAttachmentContextMenu}
+                onSelect={toggleSelectAttachment} onRange={rangeSelectAttachment} onToast={showToast} />
             {:else if isFreshEmptyWelcome}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div
@@ -5061,6 +5076,7 @@
     </div>
 
     {#key connectionRevision}
+      <PersistentAudioDock hidden={!!audioBrowser} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
         bottomSpace={composeHeight + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
@@ -5117,6 +5133,11 @@
     {/key}
   {/if}
 
+  {#if $sampleEditor}
+    {#await import('./components/SampleEditor.svelte') then editor}
+      <editor.default target={$sampleEditor} onSaved={upsertLocalItem} onClose={() => sampleEditor.set(null)} />
+    {/await}
+  {/if}
   {#if lightboxEntry}
     {#key lightboxEntry.att.id}
       <Lightbox

@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { compilePatch, defaultPatch, normalizePatch } from '../src/lib/sampler/types.ts';
+import { createAkaiCyclicStretch } from '../src/lib/sampler/dsp/akaiCyclicStretch.ts';
+import { envelope } from '../src/lib/sampler/dsp/envelope.ts';
+import { getTimeStretchAlgorithm, registerTimeStretchAlgorithm } from '../src/lib/sampler/dsp/registry.ts';
+import { buildPyramid, peakBuilder, readWindow } from '../src/lib/sampler/waveformData.ts';
+import { createWavRenderer, renderWav, renderedFrames } from '../src/lib/sampler/dsp/renderWav.ts';
+import { samplerVoice } from '../src/lib/sampler/dsp/voice.ts';
+import { workletSource } from '../src/lib/sampler/dsp/workletSource.ts';
+
+const rate = 48000, tau = Math.PI * 2;
+const sine = (frames = rate, sampleRate = rate, freq = 440) => {
+  const left = Float32Array.from({ length: frames }, (_, i) => 0.8 * Math.sin(tau * i * freq / sampleRate));
+  return { left, right: left.map(v => v * 0.5), sampleRate };
+};
+const original = sine();
+const flat = defaultPatch(1);
+function stretch(pitch, stretchRatio, cycleMs = 35) {
+  return { ...flat, transposeSemitones: 12 * Math.log2(pitch),
+    timestretch: { ...flat.timestretch, enabled: true, stretchRatio, cycleMs } };
+}
+
+function render(p, src = original, outputRate = rate) {
+  const voice = samplerVoice(src, p, outputRate);
+  const left = new Float32Array(128), right = new Float32Array(128);
+  const result = new Float32Array(renderedFrames(src, p, outputRate) + 128);
+  let count = 0, peak = 0, delta = 0, drift = 0;
+  voice.trigger(false);
+  while (voice.playing) {
+    const n = voice.renderBlock(left, right, 128);
+    assert.ok(n > 0 && n <= 128);
+    for (let i = 0; i < n; ++i) {
+      peak = Math.max(peak, Math.abs(left[i]));
+      if (count) delta = Math.max(delta, Math.abs(left[i] - result[count - 1]));
+      drift = Math.max(drift, Math.abs(left[i] - 2 * right[i]));
+      result[count++] = left[i];
+    }
+    assert.ok(count < result.length);
+  }
+  return { samples: result.subarray(0, count), peak, delta, drift };
+}
+
+function frequency(samples, sampleRate = rate) {
+  let first = -1, last = 0, n = 0;
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i - 1] <= 0 && samples[i] > 0) {
+      last = i - samples[i] / (samples[i] - samples[i - 1]);
+      if (first < 0) first = last;
+      n++;
+    }
+  }
+  return sampleRate * (n - 1) / (last - first);
+}
+
+function dft(samples, hz) {
+  let re = 0, im = 0;
+  for (let i = 0; i < samples.length; ++i) {
+    re += samples[i] * Math.cos(tau * i * hz / rate);
+    im += samples[i] * Math.sin(tau * i * hz / rate);
+  }
+  return 2 * Math.hypot(re, im) / samples.length;
+}
+
+test('identity is bit transparent with stretch off and at unity, including the last frame', t => {
+  for (const p of [flat, stretch(1, 1)]) {
+    const { samples } = render(p);
+    const rms = Math.sqrt(samples.reduce((sum, v, i) => sum + (v - original.left[i]) ** 2, 0) / samples.length);
+    t.diagnostic('Identity RMS error ' + rms);
+    assert.ok(rms < 1e-5);
+    assert.deepEqual(samples, original.left);
+  }
+});
+
+for (const [pitch, scale] of [[1, 2], [2, 1], [1.25, 1.5], [0.5, 0.75], [1.13, 2.37], [4, 4], [0.25, 0.25]]) {
+  test('phase-locked cyclic pitch ' + pitch + ', duration ' + scale, t => {
+    const { samples, peak, delta, drift } = render(stretch(pitch, scale));
+    const hz = frequency(samples);
+    t.diagnostic(JSON.stringify({ frames: samples.length, hz, peak, delta, drift }));
+    assert.equal(samples.length, Math.round(rate * scale));
+    assert.ok(peak <= 0.801 && peak > 0.79);
+    assert.ok(drift < 1e-5);
+    assert.ok(delta < 0.05 * pitch + 0.001);
+    assert.ok(Math.abs(hz - 440 * pitch) < 0.15);
+    assert.ok(dft(samples, 440 * pitch) > 0.78);
+  });
+}
+
+test('varispeed, rate conversion and trim stay in source frame coordinates', () => {
+  const src = sine(96000, 96000);
+  const p = { ...flat, startSec: 0.125, endSec: 0.875, transposeSemitones: 12 };
+  const { samples } = render(p, src, 44100);
+  assert.equal(samples.length, Math.round(44100 * 0.375));
+  assert.ok(Math.abs(frequency(samples, 44100) - 880) < 0.01);
+  const cut = stretch(1.5, 1.7);
+  src.left.fill(NaN, 0, 12000);
+  src.left.fill(NaN, 84000);
+  const inside = render({ ...cut, startSec: 0.125, endSec: 0.875 }, src, 44100);
+  assert.equal(inside.samples.length, Math.round(75 * 17 * 44100 / 1000));
+  assert.ok(Number.isFinite(inside.peak));
+  assert.ok(Math.abs(frequency(inside.samples, 44100) - 660) < 0.1);
+});
+
+test('tiny, silent, anti-phase and mono samples are finite at extreme ratios', () => {
+  for (const n of [1, 2, 3, 13, 273, 48000]) {
+    const src = sine(n);
+    src.right = src.left.map(v => -v);
+    for (const right of [undefined, src.right, new Float32Array(n)]) {
+      const { samples, peak } = render(stretch(3.72, 3.98), { ...src, right });
+      assert.equal(samples.length, Math.round(n * 3.98));
+      assert.ok(peak < 0.81);
+    }
+  }
+});
+
+test('volume and pitch updates slew, with no jumps or retained tail in the output block', () => {
+  const voice = samplerVoice({ left: new Float32Array(rate).fill(1), sampleRate: rate }, flat);
+  const left = new Float32Array(128), right = new Float32Array(128);
+  voice.trigger(false);
+  voice.renderBlock(left, right, 128);
+  voice.configure(compilePatch({ ...flat, volumeDb: -48, transposeSemitones: 12 }, rate, rate));
+  voice.renderBlock(left, right, 128);
+  assert.ok(left[0] > 0.99 && left[127] < 0.6);
+  const elapsed = voice.measure()[1] * rate;
+  assert.ok(elapsed > 256 && elapsed < 384);
+  voice.stop();
+  assert.equal(voice.renderBlock(left, right, 128), 0);
+  assert.ok(left.every(v => !v) && right.every(v => !v));
+});
+
+test('ADSR curves, hold, early gate-off, fades and visual evaluator match every rendered frame', () => {
+  for (const tension of [-1, 0, 1]) {
+    const p = { ...flat, volumeDb: -6, fadeInSec: 0.22, fadeOutSec: 0.31, adsr: {
+      attackSec: 0.1, decaySec: 0.2, sustain: 0.65, releaseSec: 0.25,
+      attackCurve: tension, decayCurve: tension, releaseCurve: tension } };
+    const v = compilePatch(p, rate, rate);
+    assert.equal(envelope.curve(0.5, tension), 1 / (1 + 2 ** (-4 * tension)));
+    assert.equal(envelope.adsr(v, 0.1, Infinity), 1);
+    assert.equal(envelope.adsr(v, 5, Infinity), 0.65);
+    assert.equal(envelope.adsr(v, 0.5, 0.25), 0);
+    assert.equal(envelope.adsr(v, 0.05, 0.05), envelope.adsr(v, 0.05, Infinity));
+    assert.equal(envelope.fade(v, 0.11), 0.5);
+    const src = { left: new Float32Array(rate).fill(1), sampleRate: rate };
+    const { samples } = render(p, src);
+    for (let i = 0; i < rate; ++i) assert.equal(samples[i], Math.fround(envelope.gainAt(v, i / rate)));
+    const voice = samplerVoice(src, p);
+    const l = new Float32Array(rate), r = new Float32Array(rate);
+    voice.trigger(true);
+    voice.renderBlock(l, r, rate);
+    voice.renderBlock(l, r, rate / 2);
+    assert.equal(l[rate / 3], Math.fround(0.65 * v.gain));
+    voice.release();
+    assert.equal(voice.renderBlock(l, r, rate), rate / 4);
+    assert.ok(!voice.playing);
+    assert.equal(l[rate / 8], Math.fround(envelope.gainAt(v, 0.625, 1.625, 1.5)));
+  }
+});
+
+test('16 and 24-bit stereo RIFF stores the exact one-shot DSP result, including signed clipping', () => {
+  const p = { ...stretch(1.25, 1.5), volumeDb: 6 };
+  const { samples } = render(p);
+  for (const depth of [16, 24]) {
+    const bytes = Buffer.from(renderWav(original, { ...p, loop: true }, depth));
+    assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(bytes.toString('ascii', 8, 16), 'WAVEfmt ');
+    assert.equal(bytes.readUInt32LE(4), bytes.length - 8);
+    assert.equal(bytes.readUInt16LE(20), 1);
+    assert.equal(bytes.readUInt16LE(22), 2);
+    assert.equal(bytes.readUInt32LE(24), rate);
+    assert.equal(bytes.readUInt16LE(34), depth);
+    assert.equal(bytes.toString('ascii', 36, 40), 'data');
+    assert.equal(bytes.readUInt32LE(40), samples.length * depth / 4);
+    const scale = 2 ** (depth - 1);
+    for (let i = 0; i < samples.length * 2; ++i) {
+      const x = samples[i >> 1] * scale / (i % 2 ? 2 : 1);
+      const expected = Math.max(-scale, Math.min(scale - 1, Math.round(x)));
+      assert.equal(bytes.readIntLE(44 + i * depth / 8, depth / 8), expected || 0);
+    }
+  }
+});
+
+test('real-time factory is self-contained, renders equal to offline and uses preallocated hot paths', () => {
+  const patch = stretch(1.25, 1.5, 29);
+  let Processor;
+  runInNewContext(workletSource(), {
+    sampleRate: rate, AudioWorkletProcessor: class { port = { close() {} }; },
+    registerProcessor: (_, type) => Processor = type
+  });
+  const proc = new Processor();
+  const message = data => proc.port.onmessage({ data });
+  message({ type: 'load', source: original, settings: compilePatch(patch, rate, rate) });
+  message({ type: 'trigger', hold: false });
+  const kernel = createAkaiCyclicStretch(original, rate);
+  for (const fn of [proc.process, proc.voice.renderBlock, kernel.read]) {
+    assert.doesNotMatch(fn.toString(), /\bnew\b|=>|\.slice\(|\.map\(|\[\]|\.postMessage\(|=\s*\{/);
+  }
+  const { samples } = render(patch);
+  const out = [[new Float32Array(128), new Float32Array(128)]];
+  for (let i = 0; i < samples.length; i += 128) {
+    assert.equal(proc.process(null, out), true);
+    assert.deepEqual(out[0][0].subarray(0, Math.min(128, samples.length - i)), samples.subarray(i, i + 128));
+  }
+  message({ type: 'dispose' });
+  assert.equal(proc.process(null, out), false);
+});
+
+test('patch validation and registry guard invalid data', () => {
+  const p = normalizePatch({ ...flat, endSec: -1, startSec: Infinity, adsr: {}, timestretch: {} }, rate, rate);
+  assert.equal(p.endSec, 1 / rate);
+  assert.equal(p.adsr.sustain, 1);
+  assert.throws(() => registerTimeStretchAlgorithm(getTimeStretchAlgorithm('akai-s950')));
+  assert.throws(() => getTimeStretchAlgorithm('missing'));
+});
+
+test('chunked bounces preserve byte boundaries, rendered peaks, RMS and microscopic PCM windows', async () => {
+  const patch = { ...stretch(1.25, 1.51), startSec: 0.006, fadeOutSec: 0.24 };
+  const { samples } = render(patch);
+  const expected = buildPyramid({ left: samples, right: samples.map(v => v / 2), sampleRate: rate });
+  for (const bits of [16, 24]) {
+    const { render: next, frames } = createWavRenderer(original, patch, bits);
+    const builder = peakBuilder(frames, rate);
+    const parts = [];
+    for (let i = 0; i < frames; i += 1337) parts.push(new Blob([next(1337, builder.write)]));
+    const wav = new Blob(parts);
+    assert.deepEqual(await wav.arrayBuffer(), renderWav(original, patch, bits));
+    const pyramid = builder.finish();
+    assert.deepEqual(pyramid, expected);
+    const window = await readWindow({ wav, bits, pyramid, frames }, frames - 1440, frames + 10);
+    assert.equal(window.left.length, 1442);
+    for (let i = 0; i < window.left.length; ++i) {
+      const sample = samples[window.offset + i];
+      assert.ok(Math.abs(sample - window.left[i]) <= 2 ** -bits);
+      assert.ok(Math.abs(sample / 2 - window.right[i]) <= 2 ** -bits);
+    }
+  }
+});
+
+test('fractional stretches round a half frame once, even with a nonzero trim or different device rate', () => {
+  const start = 331;
+  for (const frames of [2, 121, 335, 1025, 1310, 3999]) {
+    for (const ratio of [0.25, 1.05, 1.1, 1.25, 1.5, 1.75]) {
+      const p = { ...stretch(1, ratio), startSec: start / rate, endSec: (start + frames) / rate };
+      for (const deviceRate of [rate, 44100, 96000]) {
+        const count = Math.max(1, Math.round(frames * ratio * (deviceRate / rate)));
+        assert.equal(renderedFrames(original, p, deviceRate), count);
+        assert.equal(render(p, original, deviceRate).samples.length, count);
+      }
+    }
+  }
+});

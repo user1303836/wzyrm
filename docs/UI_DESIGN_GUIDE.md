@@ -275,7 +275,10 @@ This is a signature realization of `Memory → Find → Act`:
   * Far left: Selection checkbox (on hover/selection mode) + subtle `grip-vertical` drag handle (`title="Drag audio file into DAW or Finder"`).
   * Play/Pause circular button (`32px`, `--action-primary-bg` / subtle fill) with crisp vector play/pause icon.
   * Title (`12.5px` medium) + mono metadata (`48kHz · 14.2 MB`) above interactive `<canvas>` waveform (`h-8`, theme-aware CSS token colors) + quiet mono elapsed/total timestamps (`tabular-nums`).
-  * Far right: subtle monochrome download icon button.
+  * Use the same sliders icon to open Sample Editor here, in Inspector, on Audio rows and in the dock.
+* **Audio lens** (`data-wzyrm-part="audio-browser"`) uses a compact row per file. Keep the play button, drag grip and seek target independent. Keep the preview and A/B controls above the scrolling rows. On narrow screens move channel and length below the filename and keep a full-width waveform.
+* **Preview dock** (`audio-dock`) sits above the status strip outside Audio. Keep playback independent of lens navigation and stop it on a library switch.
+* **Sample Editor** (`sample-editor`) keeps the trim flags above the waveform, fade handles below the flags and envelope points inside the plot. Draw muted source peaks behind the processed waveform. Resolve `--sample-low`, `--sample-high`, `--wave-played`, `--accent` and `--status-danger` from the current theme. Update the playhead and meters independently of the waveform canvas.
 
 ### 4.5 Bottom Status Strip (`StatusStrip.svelte`, Hermes-Inspired)
 A persistent, ultra-calm `26px`–`28px` footer spanning the full window width in `--bg-frame`, bounded by a `1px` `--border-hairline` top edge:

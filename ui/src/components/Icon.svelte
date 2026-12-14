@@ -1,6 +1,8 @@
 <script lang="ts">
   export type IconName =
     | 'search'
+    | 'zoom-in'
+    | 'zoom-out'
     | 'more'
     | 'star'
     | 'archive'
@@ -14,6 +16,7 @@
     | 'arena'
     | 'image'
     | 'music'
+    | 'waveform'
     | 'mic'
     | 'link'
     | 'file'
@@ -35,6 +38,7 @@
     | 'download'
     | 'upload'
     | 'play'
+    | 'stop'
     | 'pause'
     | 'grip'
     | 'list'
@@ -156,6 +160,12 @@
     <path d="M9 18V5l12-2v13" />
     <circle cx="6" cy="18" r="3" />
     <circle cx="18" cy="16" r="3" />
+  {:else if name === 'zoom-in' || name === 'zoom-out'}
+    <circle cx="10" cy="10" r="7" />
+    <path d="m15 15 6 6M7 10h6" />
+    {#if name === 'zoom-in'}<path d="M10 7v6" />{/if}
+  {:else if name === 'waveform'}
+    <path d="M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4" />
   {:else if name === 'mic'}
     <rect x="9" y="2" width="6" height="13" rx="3" />
     <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3" />
@@ -220,6 +230,8 @@
     <line x1="12" x2="12" y1="3" y2="15" />
   {:else if name === 'play'}
     <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
+  {:else if name === 'stop'}
+    <rect x="5" y="5" width="14" height="14" rx="1" fill="currentColor" stroke="none" />
   {:else if name === 'pause'}
     <rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
     <rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />

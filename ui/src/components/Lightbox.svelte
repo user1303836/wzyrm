@@ -8,7 +8,7 @@
   import { copyPng, copyTextWithFallback } from '../lib/assetActions';
   import { capturePng, mediaSource, pieceFilename, type Crop, type MediaPiece, type Region } from '../lib/pieces';
   import {
-    beginNativePointerDrag, forgetGeneratedPng, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
+    beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
   import CropOverlay from './CropOverlay.svelte';
@@ -135,7 +135,7 @@
     return () => {
       cancelled = true;
       if (file) {
-        forgetGeneratedPng(file);
+        forgetGeneratedFile(file);
         URL.revokeObjectURL(file.content_url);
       }
     };

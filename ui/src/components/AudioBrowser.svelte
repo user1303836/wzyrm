@@ -1,0 +1,404 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import type { Attachment, Item } from '../lib/types';
+  import { audioAnalyses, audioEngine, analyzeFile, sampleEditor, type AudioTarget } from '../lib/audioEngine';
+  import { audioRows, filterRows, type AudioRow } from '../lib/audioMetadata';
+  import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
+  import { channelLabel } from '../lib/channels';
+  import { formatDurationPrecise } from '../lib/format';
+  import AudioVolume from './AudioVolume.svelte';
+  import AudioWave from './AudioWave.svelte';
+  import Icon from './Icon.svelte';
+  import RegionChip from './RegionChip.svelte';
+
+  let { items, selectedIds, selectedAttachments, onSelect, onRange, onFocus, onJump, onMenu, onToast }: {
+    items: Item[];
+    selectedIds: Set<string>;
+    selectedAttachments: Attachment[];
+    onSelect: (file: Attachment) => void;
+    onRange: (file: Attachment, files: Attachment[]) => void;
+    onFocus: (item: Item) => void;
+    onJump: (item: Item) => void;
+    onMenu: (event: MouseEvent, file: Attachment, item: Item) => void;
+    onToast: (message: string) => void;
+  } = $props();
+
+  const native = isTauri();
+  let container: HTMLElement;
+  let query = $state('');
+  let minimum = $state<number>();
+  let maximum = $state<number>();
+  let key = $state('');
+  let focused = $state<string>();
+  let analyzing = $state('');
+  let analysis: AbortController | undefined;
+  const all = $derived(audioRows(items, $audioAnalyses));
+  const keys = $derived([...new Set(all.flatMap(row => row.key ? [row.key] : []))].sort());
+  const rows = $derived(filterRows(all, query, minimum, maximum, key));
+  const activeId = $derived($audioEngine.current?.file.id);
+  const cursor = $derived(focused ?? activeId);
+  const slots = ['a', 'b'] as const;
+
+  onDestroy(() => analysis?.abort());
+
+  async function analyze(file: Attachment) {
+    analysis?.abort();
+    const controller = analysis = new AbortController();
+    analyzing = file.id;
+    try {
+      const result = await analyzeFile(file, controller.signal);
+      const rms = result.rms ? (20 * Math.log10(result.rms)).toFixed(1) + ' dBFS RMS' : 'Silent';
+      onToast([file.filename, result.bpm && result.bpm + ' BPM', result.key, rms].filter(Boolean).join(' · '));
+    } catch (e) {
+      if (!controller.signal.aborted) onToast(e instanceof Error ? e.message : 'Could not analyze this file.');
+    } finally {
+      if (analysis === controller) analyzing = '';
+    }
+  }
+
+  function choose(row: AudioTarget, reveal = false) {
+    focused = row.file.id;
+    onFocus(row.item);
+    if (reveal) void tick().then(() => {
+      const el = container?.querySelector<HTMLElement>('[data-audio-row="' + CSS.escape(row.file.id) + '"]');
+      el?.querySelector<HTMLButtonElement>('button.sample-name')?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function compare(slot: 'a' | 'b') {
+    const target = $audioEngine[slot];
+    if (!target) return;
+    choose(target, true);
+    audioEngine.compare(slot);
+  }
+
+  export function handleKey(e: KeyboardEvent): boolean {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
+    const k = e.key.toLowerCase();
+    if (k === 'l') {
+      if (!e.repeat) audioEngine.setOption('loop');
+      return true;
+    }
+    if ((k === 'a' || k === 'b') && $audioEngine[k]) {
+      if (!e.repeat) compare(k);
+      return true;
+    }
+    if (k === 'tab' && $audioEngine.a && $audioEngine.b &&
+        (e.target === document.body || (e.target instanceof Element && e.target.closest('[data-audio-row]')))) {
+      compare(activeId === $audioEngine.a.file.id ? 'b' : 'a');
+      return true;
+    }
+    if (!rows.length) return false;
+    const index = rows.findIndex(row => row.file.id === cursor);
+    if (k === 'arrowdown' || k === 'arrowup') {
+      const next = index < 0 ? k === 'arrowdown' ? 0 : rows.length - 1
+        : Math.max(0, Math.min(rows.length - 1, index + (k === 'arrowdown' ? 1 : -1)));
+      const row = rows[next];
+      choose(row, true);
+      if ($audioEngine.auto && !row.file.source_offline && next !== index) void audioEngine.play(row);
+      return true;
+    }
+    if (k === ' ') {
+      const row = rows[Math.max(0, index)];
+      if (!e.repeat && !row.file.source_offline) {
+        choose(row);
+        audioEngine.toggle(row);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function select(row: AudioRow, e: MouseEvent) {
+    if (e.shiftKey) onRange(row.file, rows.map(r => r.file));
+    else if (e.metaKey || e.ctrlKey) onSelect(row.file);
+    else {
+      choose(row);
+      if ($audioEngine.auto && !row.file.source_offline) void audioEngine.play(row);
+    }
+  }
+
+  function dragTargets(file: Attachment) {
+    return selectedIds.has(file.id) ? selectedAttachments : [file];
+  }
+</script>
+
+<section class="audio-browser" data-wzyrm-part="audio-browser" aria-label="Audio samples" bind:this={container}>
+  <div class="browser-top">
+    <div class="tools">
+      <label class="search field">
+        <Icon name="search" size={14} />
+        <input type="search" aria-label="Search audio" placeholder="Search audio" bind:value={query}
+          onkeydown={e => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              handleKey(e);
+            }
+          }} />
+      </label>
+      <div class="field range">
+        <span>BPM</span>
+        <input type="number" aria-label="Minimum BPM" min="20" max="400" placeholder="Min" bind:value={minimum} />
+        <span class="dash"></span>
+        <input type="number" aria-label="Maximum BPM" min="20" max="400" placeholder="Max" bind:value={maximum} />
+      </div>
+      <select class="field" aria-label="Filter by key" bind:value={key}>
+        <option value="">Key</option>
+        {#each keys as name}<option value={name}>{name}</option>{/each}
+      </select>
+      <div class="transport">
+        <button type="button" class="header-button" class:active={$audioEngine.match} aria-pressed={$audioEngine.match}
+          aria-label="Match loudness" title="Match integrated RMS with a safe peak ceiling" onclick={() => audioEngine.setOption('match')}>
+          <Icon name="waveform" size={14} /><span class="match-label">Match loudness</span>
+        </button>
+        <button type="button" class="header-button" class:active={$audioEngine.loop} aria-pressed={$audioEngine.loop}
+          aria-label="Loop" title="Loop playback (L)" onclick={() => audioEngine.setOption('loop')}>
+          <Icon name="repeat" size={14} /><span class="loop-label">Loop</span>
+        </button>
+        <AudioVolume />
+        <button type="button" class="header-button preview" aria-label="Auto-preview" aria-pressed={$audioEngine.auto}
+          title="Preview samples with the arrow keys" onclick={() => audioEngine.setOption('auto')}>
+          <span class="switch"></span>Preview {$audioEngine.auto ? 'on' : 'off'}
+        </button>
+      </div>
+    </div>
+    {#if $audioEngine.a || $audioEngine.b}
+      <div class="compare">
+        {#each slots as slot}
+          {@const pinned = $audioEngine[slot]}
+          {#if pinned}
+            <button type="button" class="header-button" class:active={activeId === pinned.file.id}
+              title={'Audition ' + pinned.file.filename} onclick={() => compare(slot)}>
+              <kbd>{slot.toUpperCase()}</kbd><span>{pinned.file.filename}</span>
+            </button>
+            <button class="header-button" type="button" aria-label={'Unpin ' + slot.toUpperCase()} onclick={() => audioEngine.pin(slot, pinned)}>
+              <Icon name="x" size={12} />
+            </button>
+          {/if}
+        {/each}
+        {#if $audioEngine.a && $audioEngine.b}
+          <button type="button" class="header-button" aria-pressed={$audioEngine.sync} class:active={$audioEngine.sync}
+            onclick={() => audioEngine.setOption('sync')}><Icon name="clock" size={13} />Sync position</button>
+          <span class="hint"><kbd>Tab</kbd> Switch</span>
+        {/if}
+      </div>
+    {/if}
+    {#if $audioEngine.error}<div class="error" role="alert">{$audioEngine.error}</div>{/if}
+    <div class="columns labels" aria-hidden="true">
+      <span></span><span>Name</span><span class="wave">Waveform</span><span class="length">Length</span>
+      <span>BPM</span><span>Key</span><span class="format">Format</span><span class="channel">Channel</span><span></span>
+    </div>
+  </div>
+  {#each rows as row (row.file.id)}
+    {@const file = row.file}
+    {@const current = activeId === file.id}
+    {@const playing = current && $audioEngine.playing}
+    {@const selected = selectedIds.has(file.id)}
+    {@const duration = (current && $audioEngine.duration) || (file.duration_ms ?? 0) / 1000}
+    {@const format = [file.sample_rate && (file.sample_rate / 1000) + ' kHz', file.bit_depth && file.bit_depth + '-bit'].filter(Boolean).join(' · ')}
+    <div class="sample" data-audio-row={file.id} data-item-id={row.item.id} class:focused={cursor === file.id}
+      class:selected class:playing role="group" aria-label={file.filename}
+      oncontextmenu={e => onMenu(e, file, row.item)}>
+      <div class="columns">
+        <div class="controls">
+          <button type="button" class="check" class:visible={selectedIds.size > 0}
+            aria-pressed={selected} aria-label={(selected ? 'Deselect ' : 'Select ') + file.filename}
+            onclick={e => e.shiftKey ? onRange(file, rows.map(r => r.file)) : onSelect(file)}>
+            {#if selected}<Icon name="check" size={11} />{/if}
+          </button>
+          <button type="button" class="header-button grip" disabled={file.source_offline} draggable={!native}
+            aria-label={'Drag ' + file.filename} title="Drag audio file into DAW or Finder"
+            onpointerenter={() => native && prewarmDragAttachments(dragTargets(file), { eager: true })}
+            onpointerdown={e => native && beginNativePointerDrag(e, () => dragTargets(file), { onError: onToast })}
+            ondragstart={e => !native && setBrowserAttachmentDragData(e, dragTargets(file))}>
+            <Icon name="grip" size={14} />
+          </button>
+          <button type="button" class="play" disabled={file.source_offline}
+            aria-label={(playing ? 'Pause ' : 'Play ') + file.filename}
+            onclick={() => { choose(row); audioEngine.toggle(row); }}>
+            <Icon name={playing ? 'pause' : 'play'} size={12} />
+          </button>
+        </div>
+        <button type="button" class="sample-name" title={file.filename} onclick={e => select(row, e)}>
+          <span>{file.filename}</span>
+          {#if file.source_offline}<small>Source offline</small>
+          {:else}<small class="compact-format">{format || file.mime_type}</small>
+            <small class="compact-channel">{channelLabel(row.item.channel_slug)}</small>{/if}
+        </button>
+        <div class="wave">
+          <AudioWave peaks={file.waveform} {duration} name={file.filename} active={current} disabled={file.source_offline}
+            onSeek={seconds => { choose(row); void audioEngine.play(row, seconds); }} />
+        </div>
+        <span class="number length">{duration ? formatDurationPrecise(duration * 1000) : '—'}</span>
+        <span class="number">{row.bpm ?? '—'}</span>
+        <span class="number">{row.key || '—'}</span>
+        <span class="format number" title={format}>{format || file.metadata?.audio_codec || '—'}</span>
+        <div class="channel"><button type="button" title="Jump to source" onclick={() => onJump(row.item)}>
+          {channelLabel(row.item.channel_slug)}
+        </button></div>
+        <div class="actions">
+          {#each slots as slot}
+            {@const pinned = $audioEngine[slot]?.file.id === file.id}
+            <button type="button" class="header-button pin" class:active={pinned} disabled={file.source_offline}
+              aria-label={'Pin ' + file.filename + ' as ' + slot.toUpperCase()} aria-pressed={pinned}
+              title={'Compare as ' + slot.toUpperCase()} onclick={() => audioEngine.pin(slot, row)}>{slot.toUpperCase()}</button>
+          {/each}
+          <button type="button" class="header-button" class:active={!!$audioAnalyses[file.id]} disabled={file.source_offline || analyzing === file.id}
+            aria-label={'Analyze ' + file.filename} title="Analyze tempo, key and RMS locally" onclick={() => analyze(file)}>
+            <Icon name={analyzing === file.id ? 'clock' : 'waveform'} size={15} />
+          </button>
+          <button type="button" class="header-button edit" disabled={file.source_offline} title="Open Sample Editor"
+            aria-label={'Open Sample Editor for ' + file.filename} onclick={() => { choose(row); sampleEditor.set(row); }}>
+            <Icon name="sliders" size={15} />
+          </button>
+        </div>
+      </div>
+      {#if row.regions.length}
+        <div class="regions">
+          {#each row.regions as region (region.id)}
+            {@const active = playing && region.id === $audioEngine.region?.id}
+            <RegionChip {file} {region} {active} onError={onToast}
+              onAudition={() => { choose(row); if (active) audioEngine.pause(); else void audioEngine.play(row, region.start_ms / 1000, region); }} />
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <div class="empty">
+      <Icon name="waveform" size={18} />
+      {#if all.length}
+        <span>No matching samples</span>
+        <button type="button" class="header-button" onclick={() => { query = key = ''; minimum = maximum = undefined; }}>Clear filters</button>
+      {:else}<span>No audio files yet</span>{/if}
+    </div>
+  {/each}
+</section>
+
+<style>
+  .audio-browser {
+    container: samples / inline-size;
+    --inset: 13px;
+    min-height: 100%;
+    font-size: 12px;
+    color: var(--ink-primary);
+  }
+  .browser-top { position: sticky; top: 0; z-index: 1; background: var(--bg-canvas); }
+  .tools, .compare, .transport, .field, .controls, .regions, .actions, .hint { display: flex; align-items: center; }
+  .tools { gap: 8px; flex-wrap: wrap; padding: 12px 18px; }
+  .field {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    color: var(--ink-secondary);
+    gap: 6px;
+    background: var(--bg-canvas);
+    height: 29px;
+    padding: 0 8px;
+  }
+  .field:focus-within { border-color: var(--accent); }
+  .search { flex: 1 1 136px; max-width: 340px; min-width: 105px; }
+  input { color: var(--ink-primary); outline: none; min-width: 0; }
+  input::placeholder { color: var(--ink-muted); }
+  input[type=search] { width: 100%; }
+  input[type=number] { width: 29px; text-align: center; appearance: textfield; font: 11px var(--font-mono); }
+  input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+  .dash { height: 1px; width: 7px; background: var(--ink-faint); }
+  select { cursor: pointer; min-width: 58px; }
+  .transport { margin-left: auto; gap: 8px; flex-wrap: wrap; }
+  .preview { margin-left: 3px; }
+  .switch { width: 23px; height: 14px; background: var(--ink-muted); padding: 2px; border-radius: 8px; }
+  .switch::after { display: block; content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--bg-canvas); transition: transform 100ms; }
+  .preview[aria-pressed=true] .switch { background: var(--accent); }
+  .preview[aria-pressed=true] .switch::after { transform: translateX(9px); background: var(--accent-fg); }
+  .compare { gap: 2px; padding: 0 15px 8px; flex-wrap: wrap; }
+  .compare button:has(kbd) { max-width: 28%; }
+  .compare button span, .sample-name span, .format, .channel button, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  kbd { font: 11px var(--font-mono); padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
+  .hint { gap: 5px; margin-left: auto; font-size: 11px; color: var(--ink-muted); }
+  .columns {
+    display: grid;
+    grid-template-columns: 64px minmax(130px, 1.12fr) minmax(115px, 1fr) 53px 40px 35px 112px minmax(68px, 0.47fr) 102px;
+    column-gap: clamp(6px, 1.2cqi, 20px);
+    align-items: center;
+    padding-inline: var(--inset);
+    min-height: 43px;
+  }
+  .labels {
+    background: var(--bg-sidebar);
+    font-size: 11px;
+    min-height: 30px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    border-block: 1px solid var(--border-hairline);
+  }
+  .sample { border-bottom: 1px solid var(--border-hairline); }
+  .sample:hover { background: var(--bg-subtle); }
+  .sample.focused { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+  .sample.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sample-name { cursor: pointer; text-align: left; font-size: 12.5px; font-weight: 500; min-width: 0; height: 100%; }
+  .controls { gap: 2px; }
+  .check {
+    width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 4px;
+    border: 1px solid var(--border-strong); opacity: 0; cursor: pointer;
+  }
+  .check.visible, .sample:hover .check, .sample:focus-within .check { opacity: 1; }
+  .selected .check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .grip { width: 18px; padding: 0; cursor: grab; color: var(--ink-muted); }
+  .play {
+    border-radius: 50%; background: var(--bg-subtle); color: var(--ink-primary);
+    display: grid; place-items: center; width: 25px; height: 25px; flex: none; cursor: pointer;
+  }
+  .sample:hover .play, .focused .play { color: var(--action-primary-ink); background: var(--action-primary-bg); }
+  .playing .play { background: var(--accent); color: var(--accent-fg); }
+  .wave { display: flex; align-items: center; min-width: 0; }
+  small, .number { color: var(--ink-secondary); font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
+  .format, small { color: var(--ink-muted); font-size: 10.5px; }
+  .compact-format, .compact-channel { display: none; }
+  .channel button { max-width: 100%; font-size: 11px; color: var(--ink-secondary); padding: 2px 5px; border-radius: 4px; background: var(--bg-subtle); cursor: pointer; }
+  .channel button:hover { color: var(--ink-primary); background: var(--bg-selected); }
+  .actions { justify-content: flex-end; }
+  .actions button { padding: 0; width: 27px; }
+  .actions .pin { font: 11px var(--font-mono); width: 23px; }
+  .actions .edit { color: var(--ink-primary); }
+  button:disabled { cursor: default; opacity: 0.45; }
+  .regions { padding: 0 12px 7px 89px; gap: 5px; flex-wrap: wrap; }
+  .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12vh; color: var(--ink-secondary); }
+  .error { padding: 4px 18px; color: var(--status-danger); }
+  @container samples (width < 910px) {
+    .columns { grid-template-columns: 64px minmax(115px, 1.12fr) minmax(100px, 1fr) 50px 37px 32px minmax(60px, .5fr) 100px; }
+    .format { display: none; }
+    .compact-format { display: block; }
+    .tools { gap: 6px; }
+    .transport { gap: 3px; }
+  }
+  @container samples (width < 780px) {
+    .tools { padding: 8px 12px; }
+    .search { max-width: none; }
+    .transport { width: 100%; gap: 8px; }
+    .preview { margin-left: auto; }
+  }
+  @container samples (width < 680px) {
+    .columns { grid-template-columns: 64px minmax(95px, 1.3fr) minmax(62px, 1fr) 45px 32px 26px 100px; padding-inline: 6px; }
+    .channel, .compact-format { display: none; }
+    .compact-channel { display: block; }
+    .number { font-size: 10.5px; }
+  }
+  @container samples (width < 365px) {
+    .loop-label { display: none; }
+    .tools { padding-inline: 6px; }
+    .search { flex-basis: 90px; min-width: 80px; }
+  }
+  @container samples (width < 495px) {
+    .columns { grid-template-columns: 55px minmax(65px, 1fr) 30px 22px 95px; gap: 4px; padding: 4px 6px; }
+    .labels .length, .labels .wave, .hint, .match-label { display: none; }
+    .length { grid-area: 2 / 1 / 3 / 2; text-align: center; }
+    .wave { grid-area: 2 / 2 / 3 / -1; }
+    .controls { margin-left: -2px; }
+    .check { width: 14px; height: 14px; }
+    .grip { width: 15px; }
+    .transport { gap: 3px; }
+    .compare button:has(kbd) { max-width: 62%; }
+    .actions button { width: 24px; }
+    .regions { padding-left: 65px; }
+  }
+</style>

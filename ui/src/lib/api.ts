@@ -951,12 +951,12 @@ export async function postItem(
   });
 }
 
-export function savePiece(channel: string, piece: Piece, png?: { file: Blob; name: string }): Promise<Item> {
+export function savePiece(channel: string, piece: Piece, rendered?: { file: Blob; name: string }): Promise<Item> {
   const body = piece.derived_kind === 'article_quote'
     ? `${piece.quote.split('\n').map((line) => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`
     : undefined;
   return postItem(channel, {
-    body, files: png ? [{ ...png, type: 'image/png' }] : undefined,
+    body, files: rendered ? [{ ...rendered, type: piece.derived_kind === 'audio_edit' ? 'audio/wav' : 'image/png' }] : undefined,
     refItemIds: piece.derived_kind === 'tab_collection' ? piece.tab_ids : [piece.source_item_id],
     refRelation: 'derived', metadata: piece
   });
@@ -986,6 +986,7 @@ export async function updateItem(
     thread_id: string;
     clear_thread: boolean;
     add_ref_ids: string[];
+    metadata_patch: Record<string, unknown>;
   }>
 ): Promise<Item> {
   return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, {
