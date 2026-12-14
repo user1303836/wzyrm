@@ -1,277 +1,448 @@
 <script lang="ts">
   import {
-    buildPresetDateFilter,
-    resolveDateFilterParams,
-    toLocalYMD,
-    type DateFilterMode,
-    type DateFilterPreset,
-    type DateFilterValue
+    buildDateFilter, buildPresetDateFilter, monthNames, orderedRange, parseDateInput,
+    resolveDateFilterParams, toLocalYMD,
+    type DateFilterMode, type DateFilterPreset, type DateFilterValue
   } from '../lib/dateFilter';
+  import CalendarMonth from './CalendarMonth.svelte';
   import Icon from './Icon.svelte';
 
   let {
     value = null,
     compact = false,
+    activeDates,
     onChange
   }: {
     value: DateFilterValue | null;
     compact?: boolean;
+    activeDates?: Set<string>;
     onChange: (next: DateFilterValue | null) => void;
   } = $props();
 
-  let open = $state(false);
-  let draftMode = $state<DateFilterMode>('range');
-  let draftFrom = $state('');
-  let draftTo = $state('');
-
-  const resolved = $derived(resolveDateFilterParams(value));
-
   const presets: { id: DateFilterPreset; label: string }[] = [
     { id: 'today', label: 'Today' },
-    { id: '7d', label: 'Last 7d' },
-    { id: '30d', label: 'Last 30d' },
+    { id: '7d', label: '7d' },
+    { id: '30d', label: '30d' },
     { id: 'month', label: 'This month' }
   ];
+  const modes: DateFilterMode[] = ['range', 'exact', 'after', 'before'];
+  const summaryId = $props.id();
 
-  const modes: { id: DateFilterMode; label: string }[] = [
-    { id: 'range', label: 'Range' },
-    { id: 'exact', label: 'Exact' },
-    { id: 'after', label: 'After' },
-    { id: 'before', label: 'Before' }
-  ];
+  let control: HTMLDivElement;
+  let trigger: HTMLButtonElement;
+  let calendar = $state<CalendarMonth>();
+  let open = $state(false);
+  let now = $state.raw(new Date());
+  let mode = $state<DateFilterMode>('range');
+  let fields = $state(['', '']);
+  let editing = $state<number | null>(null);
+  let showError = $state(false);
+  let cursor = $state('');
+  let preview = $state('');
+  let pickerYear = $state<number | null>(null);
+
+  const resolved = $derived(resolveDateFilterParams(value));
+  const today = $derived(toLocalYMD(now));
+  const first = $derived(parseDateInput(fields[0], now));
+  const second = $derived(mode === 'range' ? parseDateInput(fields[1], now) : null);
+  const invalid = $derived([!!fields[0].trim() && !first, mode === 'range' && !!fields[1].trim() && !second]);
+
+  $effect(() => {
+    showError = false;
+    if (!open || !invalid.some(Boolean)) return;
+    const timer = window.setTimeout(() => showError = true, 400);
+    return () => window.clearTimeout(timer);
+  });
+
+  const draft = $derived.by(() => {
+    const next = buildDateFilter(mode, first, second);
+    return next && value?.preset && mode === value.mode && next.from === value.from && next.to === value.to
+      ? value : next;
+  });
+  const anchor = $derived.by(() => {
+    if (mode !== 'range') return null;
+    if (!draft) return first ?? second;
+    // Focusing a field edits that endpoint. Otherwise a click starts a fresh range.
+    return editing === 0 ? second : editing === 1 ? first : null;
+  });
+  const selection = $derived(anchor && preview ? buildDateFilter('range', anchor, preview) : draft);
+  const summary = $derived.by(() => {
+    if (showError) return `Try ${dateText(today)}`;
+    if (!selection) return anchor ? (first ? 'Select end date' : 'Select start date') : 'Select a date';
+    const { from, to } = selection;
+    if (from && to && from !== to) {
+      return `${dateText(from, from.slice(0, 4) !== to.slice(0, 4))} – ${dateText(to)}`;
+    }
+    const prefix = mode === 'before' ? 'Before' : mode === 'after' ? 'After' : 'On';
+    return `${prefix} ${dateText(from ?? to)}`;
+  });
+
+  function dateText(day?: string | null, includeYear = true) {
+    if (!day) return '';
+    const [year, month, date] = day.split('-');
+    return `${monthNames[Number(month) - 1].slice(0, 3)} ${Number(date)}${includeYear ? ', ' + year : ''}`;
+  }
 
   function openPopover() {
-    if (open) {
-      open = false;
-      return;
-    }
-    const today = toLocalYMD(new Date());
-    if (value) {
-      draftMode = value.mode;
-      draftFrom = value.from ?? '';
-      draftTo = value.to ?? '';
-    } else {
-      draftMode = 'range';
-      draftFrom = today;
-      draftTo = today;
-    }
+    now = new Date();
+    mode = value?.mode ?? 'range';
+    fields = [dateText(mode === 'before' ? value?.to : value?.from), dateText(mode === 'range' ? value?.to : '')];
+    cursor = value?.to ?? value?.from ?? today;
+    editing = null;
+    preview = '';
+    pickerYear = null;
     open = true;
   }
 
-  function applyPreset(preset: DateFilterPreset) {
-    const next = buildPresetDateFilter(preset);
+  function apply(next: DateFilterValue | null) {
+    open = false;
     onChange(next);
-    open = false;
   }
 
-  function applyDraft(e: SubmitEvent) {
-    e.preventDefault();
-    if (draftMode === 'exact') {
-      if (!draftFrom) return;
-      onChange({ mode: 'exact', from: draftFrom });
-    } else if (draftMode === 'after') {
-      if (!draftFrom) return;
-      onChange({ mode: 'after', from: draftFrom });
-    } else if (draftMode === 'before') {
-      if (!draftTo) return;
-      onChange({ mode: 'before', to: draftTo });
-    } else {
-      if (!draftFrom && !draftTo) return;
-      onChange({ mode: 'range', from: draftFrom || undefined, to: draftTo || undefined });
+  function changeMode(next: DateFilterMode) {
+    if (mode === next) return;
+    if (mode === 'range' && (next === 'before' || !first) && second) fields[0] = fields[1];
+    fields[1] = '';
+    editing = null;
+    mode = next;
+    pickerYear = null;
+    preview = '';
+    if (first) cursor = first;
+  }
+
+  function focusField(index: number, input: HTMLInputElement) {
+    editing = index;
+    pickerYear = null;
+    preview = '';
+    cursor = (index ? second : first) ?? cursor;
+    input.select();
+  }
+
+  function typeDate(index: number, text: string) {
+    fields[index] = text;
+    preview = '';
+    const day = index === 0 ? first : second;
+    if (day) cursor = day;
+  }
+
+  function finishTyping(index: number, event: FocusEvent) {
+    if (invalid[index]) {
+      showError = true;
+      return;
     }
-    open = false;
+    if (draft?.mode === 'range' && !(event.relatedTarget instanceof HTMLInputElement)) {
+      if (first !== draft.from) editing = 1 - index;
+      fields = [dateText(draft.from), dateText(draft.to)];
+    } else {
+      fields[index] = dateText(index ? second : first);
+    }
   }
 
-  function clearFilter(e?: MouseEvent) {
-    e?.stopPropagation();
-    onChange(null);
-    open = false;
+  function pick(day: string) {
+    if (anchor) {
+      const [from, to] = orderedRange(anchor, day);
+      fields = [dateText(from), dateText(to)];
+    } else if (mode === 'range' && editing === 1) {
+      fields = ['', dateText(day)];
+    } else {
+      fields = [dateText(day), ''];
+    }
+    editing = null;
+    preview = '';
   }
 
-  $effect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        open = false;
+  function keydown(event: KeyboardEvent) {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof HTMLInputElement) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        void calendar?.focusDay();
+      } else if (event.key === 'Enter' && !draft && anchor) {
+        event.preventDefault();
+        event.target.form?.querySelectorAll('input')[first ? 1 : 0].focus();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && draft && !anchor && event.target instanceof HTMLButtonElement &&
+      event.target.dataset.day && (cursor === first || cursor === second)) {
+      event.preventDefault();
+      apply(draft);
+      return;
+    }
+    calendar?.navigate(event);
+  }
+
+  function cancel(event: Event) {
+    event.preventDefault();
+    if (pickerYear) {
+      pickerYear = null;
+      void calendar?.focusDay();
+    } else {
+      open = false;
+    }
+  }
+
+  function position(dialog: HTMLDialogElement) {
+    const viewport = window.visualViewport;
+    function place() {
+      const rect = control.getBoundingClientRect();
+      const left = (viewport?.offsetLeft ?? 0) + 8;
+      const top = (viewport?.offsetTop ?? 0) + 8;
+      const width = (viewport?.width ?? window.innerWidth) - 16;
+      const height = (viewport?.height ?? window.innerHeight) - 16;
+      dialog.style.maxWidth = `${width}px`;
+      dialog.style.maxHeight = `${height}px`;
+      const panel = dialog.getBoundingClientRect();
+      const maxLeft = left + width - panel.width;
+      const maxTop = top + height - panel.height;
+      const above = rect.top - panel.height - 12;
+      const below = rect.bottom + 12;
+      const y = below > maxTop && above >= top ? above : below;
+      dialog.style.left = `${Math.max(left, Math.min(rect.right - panel.width, maxLeft))}px`;
+      dialog.style.top = `${Math.max(top, Math.min(y, maxTop))}px`;
+    }
+    dialog.showModal();
+    place();
+    void calendar?.focusDay();
+    const observer = new ResizeObserver(place);
+    observer.observe(dialog);
+    observer.observe(control);
+    window.addEventListener('resize', place);
+    viewport?.addEventListener('resize', place);
+    viewport?.addEventListener('scroll', place);
+    return {
+      destroy() {
+        observer.disconnect();
+        window.removeEventListener('resize', place);
+        viewport?.removeEventListener('resize', place);
+        viewport?.removeEventListener('scroll', place);
+        dialog.close();
+        trigger?.focus({ preventScroll: true });
       }
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
-
-  const canApply = $derived(
-    draftMode === 'exact' || draftMode === 'after'
-      ? Boolean(draftFrom)
-      : draftMode === 'before'
-        ? Boolean(draftTo)
-        : Boolean(draftFrom || draftTo)
-  );
+  }
 </script>
 
-<div class="relative shrink-0">
-  <div
-    class={`h-7 rounded-md border inline-flex items-center transition ${
-      resolved
-        ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
-        : 'bg-[var(--bg-subtle)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-subtle)]'
-    }`}
-  >
-    <button
-      type="button"
-      data-date-filter-trigger
-      onclick={openPopover}
-      aria-expanded={open}
-      aria-haspopup="dialog"
-      title="Filter by date"
-      class="h-full px-2 inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer"
-    >
-      <Icon name="calendar" size={12} />
-      {#if resolved}
-        <span class="font-mono-meta text-[11px] whitespace-nowrap max-w-[130px] truncate">{resolved.label}</span>
-      {:else}
-        <span class={compact ? 'hidden 2xl:inline' : 'hidden sm:inline'}>Date</span>
-      {/if}
-    </button>
-
+<div bind:this={control} class="trigger" class:filtered={!!resolved}>
+  <button type="button" data-date-filter-trigger bind:this={trigger}
+    onclick={openPopover} aria-expanded={open} aria-haspopup="dialog"
+    aria-label={resolved ? `Filter by date, ${resolved.label}` : 'Filter by date'} title="Filter by date">
+    <Icon name="calendar" size={14} />
     {#if resolved}
-      <button
-        type="button"
-        data-date-filter-clear
-        onclick={clearFilter}
-        class="h-full pr-1.5 pl-0.5 inline-flex items-center text-[var(--accent)] hover:opacity-75 cursor-pointer"
-        title="Clear date filter"
-        aria-label="Clear date filter"
-      >
-        <Icon name="x" size={11} />
-      </button>
+      <span class="font-mono-meta truncate">{resolved.label}</span>
+    {:else}
+      <span class={compact ? 'hidden 2xl:inline' : 'hidden sm:inline'}>Date</span>
     {/if}
-  </div>
-
-  {#if open}
-    <button
-      type="button"
-      aria-label="Close date filter"
-      onclick={() => (open = false)}
-      class="fixed inset-0 z-30 cursor-default"
-    ></button>
-
-    <div
-      data-date-filter-popover
-      role="dialog"
-      aria-label="Date filter"
-      class="absolute right-0 top-[calc(100%+6px)] z-40 w-[276px] max-w-[calc(100vw-24px)] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-3 space-y-3 text-xs animate-item-in"
-      style="box-shadow: var(--shadow-popover);"
-    >
-      <div class="space-y-1.5">
-        <div class="text-[11px] font-medium text-[var(--ink-muted)]">Quick presets</div>
-        <div class="grid grid-cols-2 gap-1.5">
-          {#each presets as p (p.id)}
-            <button
-              type="button"
-              onclick={() => applyPreset(p.id)}
-              class={`h-7 px-2 rounded-md border text-[11.5px] font-medium transition cursor-pointer ${
-                value?.preset === p.id
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              {p.label}
-            </button>
-          {/each}
-        </div>
-      </div>
-
-      <div class="pt-2.5 border-t border-[var(--border-hairline)] space-y-2.5">
-        <div class="grid grid-cols-4 bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]">
-          {#each modes as m (m.id)}
-            <button
-              type="button"
-              onclick={() => (draftMode = m.id)}
-              class={`h-6 rounded-sm text-[11px] transition cursor-pointer ${
-                draftMode === m.id
-                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              {m.label}
-            </button>
-          {/each}
-        </div>
-
-        <form onsubmit={applyDraft} class="space-y-2.5">
-          {#if draftMode === 'range'}
-            <div class="grid grid-cols-2 gap-2">
-              <label class="flex flex-col gap-1">
-                <span class="text-[10.5px] text-[var(--ink-muted)]">From</span>
-                <input
-                  type="date"
-                  bind:value={draftFrom}
-                  class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
-                />
-              </label>
-              <label class="flex flex-col gap-1">
-                <span class="text-[10.5px] text-[var(--ink-muted)]">To</span>
-                <input
-                  type="date"
-                  bind:value={draftTo}
-                  class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
-                />
-              </label>
-            </div>
-          {:else if draftMode === 'exact'}
-            <label class="flex flex-col gap-1">
-              <span class="text-[10.5px] text-[var(--ink-muted)]">On date</span>
-              <input
-                type="date"
-                bind:value={draftFrom}
-                class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
-              />
-            </label>
-          {:else if draftMode === 'after'}
-            <label class="flex flex-col gap-1">
-              <span class="text-[10.5px] text-[var(--ink-muted)]">On or after</span>
-              <input
-                type="date"
-                bind:value={draftFrom}
-                class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
-              />
-            </label>
-          {:else}
-            <label class="flex flex-col gap-1">
-              <span class="text-[10.5px] text-[var(--ink-muted)]">On or before</span>
-              <input
-                type="date"
-                bind:value={draftTo}
-                class="h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none"
-              />
-            </label>
-          {/if}
-
-          <div class="flex items-center justify-between gap-2 pt-0.5">
-            {#if resolved}
-              <button
-                type="button"
-                onclick={clearFilter}
-                class="h-7 px-2 rounded-md text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                Clear
-              </button>
-            {:else}
-              <span></span>
-            {/if}
-
-            <button
-              type="submit"
-              disabled={!canApply}
-              class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium transition cursor-pointer disabled:opacity-40"
-            >
-              Apply
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+  </button>
+  {#if resolved}
+    <button type="button" data-date-filter-clear onclick={() => apply(null)}
+      title="Clear date filter" aria-label="Clear date filter">
+      <Icon name="x" size={13} />
+    </button>
   {/if}
 </div>
+
+{#if open}
+  <dialog use:position data-date-filter-popover aria-label="Date filter" oncancel={cancel} onkeydown={keydown}
+    onpointerdown={(e) => { if (e.target === e.currentTarget) open = false; }}>
+    <form onsubmit={(e) => { e.preventDefault(); if (draft) apply(draft); }}>
+      <div class="modes" role="group" aria-label="Filter mode">
+        {#each modes as option (option)}
+          <button type="button" aria-pressed={mode === option} onclick={() => changeMode(option)}>
+            {option[0].toUpperCase() + option.slice(1)}
+          </button>
+        {/each}
+      </div>
+      <div class="presets" role="group" aria-label="Quick presets">
+        {#each presets as preset (preset.id)}
+          <button type="button" aria-pressed={draft?.preset === preset.id}
+            onclick={() => apply(buildPresetDateFilter(preset.id))}>{preset.label}</button>
+        {/each}
+      </div>
+      <div class="fields">
+        {#each mode === 'range' ? ['From', 'To'] : ['Date'] as label, i}
+          <label class:invalid={showError && invalid[i]}>
+            {label}
+            <input type="text" autocomplete="off" spellcheck="false"
+              aria-invalid={invalid[i]} aria-describedby={showError && invalid[i] ? summaryId : undefined} value={fields[i]}
+              onfocus={(e) => focusField(i, e.currentTarget)}
+              oninput={(e) => typeDate(i, e.currentTarget.value)}
+              onblur={(e) => finishTyping(i, e)} />
+          </label>
+        {/each}
+      </div>
+
+      <CalendarMonth bind:this={calendar} bind:cursor bind:pickerYear {today} {activeDates}
+        from={selection?.from ?? anchor ?? undefined}
+        to={mode === 'exact' ? selection?.from : selection?.to ?? anchor ?? undefined}
+        onPick={pick} onPreview={(day) => preview = anchor ? day : ''} />
+
+      <footer>
+        <span id={summaryId} class:invalid={showError} aria-live="polite">{summary}</span>
+        {#if resolved}
+          <button type="button" onclick={() => apply(null)}>Clear</button>
+        {/if}
+        <button type="submit" disabled={!draft}>Apply</button>
+      </footer>
+    </form>
+  </dialog>
+{/if}
+
+<style>
+  .trigger, button {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--radius-control);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  button {
+    justify-content: center;
+    cursor: pointer;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .trigger {
+    height: 28px;
+    flex-shrink: 0;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+  .trigger:hover { color: var(--ink-primary); border-color: var(--border-subtle); }
+  .trigger.filtered {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+  .trigger button { gap: 6px; padding: 0 8px; height: 100%; }
+  .trigger .truncate { max-width: min(130px, 24vw); font-size: 11px; }
+  .trigger [data-date-filter-clear] { padding: 0 6px 0 2px; }
+  .trigger [data-date-filter-clear]:hover { color: var(--ink-primary); }
+  dialog {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    width: min(316px, 100dvw - 16px);
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-bottom: 52px;
+    background: var(--bg-elevated);
+    color: var(--ink-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-overlay);
+    box-shadow: var(--shadow-popover);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+  }
+  dialog::backdrop { background: transparent; }
+  form { --pad: 12px; display: grid; gap: 10px; padding: var(--pad) var(--pad) 0; grid-template-columns: minmax(0, 1fr); }
+  .modes {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 3px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hover);
+  }
+  .modes button { color: var(--ink-secondary); height: 26px; }
+  .modes button:hover { color: var(--ink-primary); }
+  .modes button[aria-pressed="true"], footer button[type="submit"] {
+    color: var(--action-primary-ink);
+    background: var(--action-primary-bg);
+    outline-color: var(--action-primary-ink);
+    outline-offset: -4px;
+  }
+  .presets, .fields { display: flex; gap: 6px; }
+  .presets button {
+    position: relative;
+    height: 24px;
+    padding: 0 6px;
+    flex: 1 0 auto;
+    color: var(--ink-secondary);
+  }
+  .presets button + button::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    width: 1px;
+    height: 10px;
+    background: var(--border-subtle);
+  }
+  .presets button:hover, footer button[type="button"]:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .presets button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+  .fields { margin-bottom: 2px; gap: 8px; }
+  label {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    gap: 8px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    border: 1px solid color-mix(in srgb, var(--ink-muted) 30%, var(--ink-faint));
+    border-radius: var(--radius-card);
+    cursor: text;
+  }
+  label:focus-within { border-color: var(--accent); color: var(--accent); }
+  input {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    color: var(--ink-primary);
+    font: 400 11.5px var(--font-mono);
+    outline: none;
+  }
+  label.invalid, footer .invalid { color: var(--status-danger); border-color: var(--status-danger); }
+  footer {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px var(--pad);
+    margin-inline: calc(-1 * var(--pad));
+    border-top: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+    background: var(--bg-elevated);
+  }
+  footer span { margin-right: auto; font-size: 11.5px; text-wrap: balance; }
+  footer button { height: 28px; padding: 0 8px; }
+  footer button[type="submit"] { padding: 0 14px; }
+  footer button[type="submit"]:enabled:hover { background: var(--action-primary-hover); }
+  footer button[type="submit"]:disabled { background: var(--bg-subtle); color: var(--ink-muted); cursor: default; }
+  @media (max-width: 330px) {
+    form { --pad: 8px; }
+    .fields { gap: 4px; }
+    label { gap: 4px; padding: 0 5px; }
+    input { font-size: 11px; }
+    .presets button { padding: 0 3px; }
+  }
+  @media (max-width: 284px) {
+    label { flex-direction: column; align-items: start; gap: 0; height: 44px; padding: 3px 6px; }
+    .presets button { padding: 0 1px; }
+  }
+  @media (max-height: 500px) {
+    form { gap: 6px; --pad: 8px; }
+    .modes { padding: 2px; }
+    .modes button { height: 24px; }
+    .fields { margin-bottom: 0; }
+    footer { padding-block: 5px; }
+    footer button { height: 26px; }
+  }
+  @media (max-height: 500px) and (min-width: 285px) {
+    label { height: 30px; }
+  }
+  @media (max-height: 358px) {
+    form { gap: 2px; padding-top: 4px; }
+    .modes { padding: 1px; }
+    footer { padding-block: 2px; }
+    footer button { height: 24px; }
+  }
+  @media (max-height: 358px) and (min-width: 285px) {
+    label { height: 26px; }
+  }
+</style>

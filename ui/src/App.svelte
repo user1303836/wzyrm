@@ -97,7 +97,7 @@
     updateOfflineDrop
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
-  import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
+  import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
     clearCachedCustomThemeCss,
@@ -3746,6 +3746,7 @@
             {/if}
             <DateFilterPopover
               value={dateFilter}
+              activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
               compact={rightDrawerOpen}
               onChange={handleChangeDateFilter}
             />
