@@ -9,12 +9,10 @@
 
   let {
     value = null,
-    compact = false,
     activeDates,
     onChange
   }: {
     value: DateFilterValue | null;
-    compact?: boolean;
     activeDates?: Set<string>;
     onChange: (next: DateFilterValue | null) => void;
   } = $props();
@@ -226,12 +224,12 @@
 <div bind:this={control} class="trigger" class:filtered={!!resolved}>
   <button type="button" data-date-filter-trigger bind:this={trigger}
     onclick={openPopover} aria-expanded={open} aria-haspopup="dialog"
-    aria-label={resolved ? `Filter by date, ${resolved.label}` : 'Filter by date'} title="Filter by date">
+    aria-label={resolved ? `Filter by date, ${resolved.label}` : 'Filter by date'} title={resolved?.label ?? 'Filter by date'}>
     <Icon name="calendar" size={14} />
     {#if resolved}
-      <span class="font-mono-meta truncate">{resolved.label}</span>
+      <span class="font-mono-meta truncate hidden @xl/toolbar:inline">{resolved.label}</span>
     {:else}
-      <span class={compact ? 'hidden 2xl:inline' : 'hidden sm:inline'}>Date</span>
+      <span class="hidden @xl/toolbar:inline">Date</span>
     {/if}
   </button>
   {#if resolved}
@@ -318,6 +316,9 @@
   .trigger .truncate { max-width: min(130px, 24vw); font-size: 11px; }
   .trigger [data-date-filter-clear] { padding: 0 6px 0 2px; }
   .trigger [data-date-filter-clear]:hover { color: var(--ink-primary); }
+  @container toolbar (width < 36rem) {
+    .trigger button { padding-inline: 6px; }
+  }
   dialog {
     position: fixed;
     inset: auto;

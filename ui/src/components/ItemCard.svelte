@@ -383,12 +383,12 @@
   }`}
 >
   <!-- Compact single-player metadata line + hover action toolbar -->
-  <div class="flex items-center justify-between gap-2 mb-1">
-    <div class="flex items-center flex-wrap gap-1.5 text-[11px]">
+  <div class="relative flex items-center justify-between gap-2 mb-1" class:has-actions={!item._queued}>
+    <div class="@container/meta flex flex-1 items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px]">
       {#if item.author_kind !== 'user'}
-        <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
+        <span title={item.author_name || item.author_kind} class="inline-flex items-center min-w-0 gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
           <Icon name="cpu" size={11} />
-          <span>{item.author_name || item.author_kind}</span>
+          <span class="truncate">{item.author_name || item.author_kind}</span>
         </span>
       {/if}
 
@@ -396,24 +396,27 @@
         <button
           type="button"
           onclick={() => onJumpChannel(item.channel_slug!)}
-          class="font-mono-meta px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+          title={`#${item.channel_slug}`}
+          class="font-mono-meta truncate px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
         >
           #{item.channel_slug}
         </button>
       {/if}
 
-      <span class="font-mono-meta text-[var(--ink-muted)]">{formatTimeShort(item.created_at)}</span>
+      <span class={`font-mono-meta text-[var(--ink-muted)] ${item.author_kind !== 'user' || showChannelBadge ? 'hidden @[132px]/meta:inline' : ''}`}>
+        {formatTimeShort(item.created_at)}
+      </span>
 
       {#if item.source_device}
-        <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+        <span class="hidden @[140px]/meta:inline font-mono-meta truncate text-[10.5px] text-[var(--ink-muted)]">
           · {item.source_device.toLowerCase()}
         </span>
       {/if}
 
       {#if item.pinned}
-        <span class="inline-flex items-center gap-1 text-[var(--accent)] text-[10.5px] font-mono-meta">
+        <span class="inline-flex items-center gap-1 text-[var(--accent)] text-[10.5px] font-mono-meta" title="Pinned">
           <Icon name="pin" size={11} />
-          <span>pinned</span>
+          <span class="hidden @[180px]/meta:inline">pinned</span>
         </span>
       {/if}
 
@@ -438,8 +441,8 @@
     {#if !item._queued}
       <div
         class={`card-actions ${
-          draggingMove ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
-        } flex items-center gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]`}
+          draggingMove ? 'opacity-100' : 'absolute right-0 opacity-0 group-hover:static group-hover:opacity-100 focus-within:static focus-within:opacity-100'
+        } flex items-center shrink-0 gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]`}
         style="box-shadow: var(--shadow-toolbar);"
       >
         <!-- Pointer-event channel-refile grip (works reliably in macOS WKWebView & browsers) -->
@@ -795,7 +798,7 @@
         {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
           images.length === 1
-            ? ''
+            ? 'w-fit max-w-full'
             : images.length === 3
               ? spanThreeFirst
                 ? 'row-span-2 h-full min-h-0'
@@ -869,9 +872,9 @@
                     markMediaFailed(img.id);
                   }
                 }}
-                class={`w-full object-cover block ${
-                  images.length === 1 ? 'max-h-[380px]' : 'h-full'
-                }`}
+                class={images.length === 1
+                  ? 'block min-w-24 min-h-10 max-h-[380px] object-contain'
+                  : 'block w-full h-full object-cover'}
               />
             </button>
           {/if}
@@ -1331,6 +1334,7 @@
 </article>
 
 <style>
+  .has-actions { min-height: 27px; }
   .card-actions > :empty::before {
     content: '';
     display: block;

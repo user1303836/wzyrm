@@ -71,7 +71,7 @@
         <span class="tabular-nums">
           {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
         </span>
-        <span class="hidden sm:inline opacity-65 font-normal">
+        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">
           · {preparing ? 'Preparing...' : 'Drag anywhere to export'}
         </span>
       </div>
@@ -86,12 +86,12 @@
       >
         <Icon name="grip" size={13} />
         <span class="tabular-nums">1 file selected</span>
-        <span class="hidden sm:inline opacity-65 font-normal">· Drag to export</span>
+        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">· Drag to export</span>
       </div>
     {:else}
       <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">
         <span class="tabular-nums">{selected.length} files selected</span>
-        <span class="hidden sm:inline opacity-65 font-normal">· Desktop app for multi-drag</span>
+        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">· Desktop app for multi-drag</span>
       </div>
     {/if}
 
@@ -101,7 +101,7 @@
       type="button" onclick={onKeepOnShelf} title="Keep on Shelf" aria-label="Keep on Shelf"
       class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap"
     >
-      <Icon name="layers" size={14} /> <span class="hidden sm:inline">Keep on Shelf</span>
+      <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>
     </button>
     {#if inTauri && selectedImages.length > 0 && onFloatImages}
       <button
@@ -109,15 +109,16 @@
         onclick={() => onFloatImages(selectedImages)}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
         title="Float selected images in an always-on-top reference window"
+        aria-label="Float selected images"
       >
         <Icon name="pip" size={13} />
-        <span>Float</span>
+        <span class="hidden @[480px]/feed:inline">Float</span>
       </button>
     {/if}
 
     <button type="button" onclick={onCopySelected} aria-label="Copy selected files" title="Copy selected files"
       class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
-      <Icon name="copy" size={14} /><span class="hidden sm:inline">Copy</span>
+      <Icon name="copy" size={14} /><span class="hidden @[680px]/feed:inline">Copy</span>
     </button>
     {#if onShareSelected}
       <button
@@ -127,7 +128,7 @@
         title="Create 24h read-only share link for selected files" aria-label="Share selected files"
       >
         <Icon name="share" size={13} />
-        <span class="hidden sm:inline">Share</span>
+        <span class="hidden @[680px]/feed:inline">Share</span>
       </button>
     {/if}
 
@@ -136,19 +137,20 @@
       onclick={onDownloadAll}
       class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
       title={selected.length === 1 ? 'Download file' : `Download ${selected.length} files`}
+      aria-label="Download selected files"
     >
       <Icon name="download" size={13} />
-      <span>Download</span>
+      <span class="hidden @[480px]/feed:inline">Download</span>
     </button>
 
     <button
       type="button"
       onclick={onClear}
       class="inline-flex items-center gap-1 px-2 py-1 rounded-lg opacity-80 hover:opacity-100 hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-      title="Clear selection (Esc)"
+      title="Clear selection (Esc)" aria-label="Clear selection"
     >
       <Icon name="x" size={13} />
-      <span class="hidden sm:inline">Clear</span>
+      <span class="hidden @[680px]/feed:inline">Clear</span>
     </button>
   </div>
 {/if}

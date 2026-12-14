@@ -726,7 +726,7 @@
       class="relative z-10 w-full max-w-[620px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+      <div class="h-12 px-4 pt-px border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
         <span class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">Settings</span>
         <button
           type="button"
@@ -738,7 +738,7 @@
         </button>
       </div>
 
-      <div class="px-4 pt-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0">
+      <div class="px-4 pt-px h-11 border-b border-[var(--border-hairline)] flex gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0">
         {#each tabs as tab}
           <button
             type="button"
@@ -747,9 +747,9 @@
               recordingAction = null;
               pendingConflict = null;
             }}
-            class={`px-2.5 py-2 text-[12.5px] flex items-center gap-1.5 border-b-2 transition whitespace-nowrap cursor-pointer shrink-0 ${
+            class={`px-2.5 text-[12.5px] flex items-center gap-1.5 border-y-2 border-t-transparent transition whitespace-nowrap cursor-pointer shrink-0 ${
               activeTab === tab.id
-                ? 'border-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
+                ? 'border-b-[var(--ink-primary)] text-[var(--ink-primary)] font-medium'
                 : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
             }`}
           >
@@ -784,13 +784,13 @@
               </button>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               {#each BUILTIN_THEMES as th (th.id)}
                 {@const active = themeMode === th.id}
                 <button
                   type="button"
                   onclick={() => onChangeTheme(th.id)}
-                  class={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                  class={`px-1.5 py-2 rounded-lg border text-left transition cursor-pointer ${
                     active
                       ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/50'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'

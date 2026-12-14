@@ -34,7 +34,6 @@
     itemId,
     initialSelection = [],
     channels,
-    sidebarCollapsed = false,
     tauriMac = false,
     refreshNonce = 0,
     onBack,
@@ -51,7 +50,6 @@
     itemId: string;
     initialSelection?: string[];
     channels: Channel[];
-    sidebarCollapsed?: boolean;
     tauriMac?: boolean;
     refreshNonce?: number;
     onBack: () => void;
@@ -609,9 +607,7 @@
   <header
     data-wzyrm-part="header"
     data-tauri-drag-region={tauriMac ? '' : undefined}
-    class={`h-[44px] pr-3 sm:pr-4 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2 shrink-0 select-none ${
-      tauriMac && sidebarCollapsed ? 'pl-[76px]' : 'pl-3 sm:pl-4'
-    }`}
+    class="workspace-header main-header"
   >
     <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
       <button
@@ -630,7 +626,7 @@
         title="Toggle sidebar"
         aria-label="Toggle sidebar"
       >
-        <Icon name="sidebar" size={15} />
+        <Icon name="sidebar" size={16} />
       </button>
 
       <button

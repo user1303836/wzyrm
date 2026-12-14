@@ -195,7 +195,7 @@
 <svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={resetDrag} onblur={resetDrag} />
 
 {#if entries.length}
-  <div class="shelf" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
+  <div class="shelf mt-1 mx-3 sm:mx-5" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
     {#if $shelf.collapsed && !detached}
       <button type="button" class="pill" aria-label="Expand shelf" onclick={() => shelf.collapse(false).catch(report)}>
         <Icon name="layers" size={14} /> Shelf <span class="count">{entries.length}</span><Icon name="chevron-up" size={14} />
@@ -291,7 +291,7 @@
 {/if}
 
 <style>
-  .shelf { container-type: inline-size; flex: none; margin: 4px clamp(12px, 2vw, 20px) 0; user-select: none; }
+  .shelf { container-type: inline-size; flex: none; user-select: none; }
   .strip, .pill { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-toolbar); }
   .strip { display: flex; flex-direction: column; padding: 5px 7px 2px; }
   .toolbar, .controls, label, button { display: flex; align-items: center; gap: 5px; }
