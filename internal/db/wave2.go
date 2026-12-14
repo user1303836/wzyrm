@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ func renameChannelReferences(ctx context.Context, tx *sql.Tx, oldSlug, newSlug s
 		}
 	}
 
-	views, err := listSavedViewsTx(ctx, tx)
+	views, err := listSavedViews(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -62,9 +63,13 @@ func renameChannelReferences(ctx context.Context, tx *sql.Tx, oldSlug, newSlug s
 }
 
 func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {
-	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, name, icon, query, position, created_at
-		FROM saved_views
+	return listSavedViews(ctx, d.sql)
+}
+
+func listSavedViews(ctx context.Context, q sqlQueryer) ([]model.SavedView, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, name, icon, query, COALESCE(view_state_json, 'null'), position, created_at
+		FROM saved_views LEFT JOIN saved_view_states ON view_id = saved_views.id
 		ORDER BY position ASC, created_at ASC
 	`)
 	if err != nil {
@@ -75,9 +80,13 @@ func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {
 	out := make([]model.SavedView, 0)
 	for rows.Next() {
 		var v model.SavedView
+		var state []byte
 		var createdAt string
-		if err := rows.Scan(&v.ID, &v.Name, &v.Icon, &v.Query, &v.Position, &createdAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Icon, &v.Query, &state, &v.Position, &createdAt); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(state, &v.ViewState); err != nil {
+			return nil, fmt.Errorf("decode saved view %s: %w", v.ID, err)
 		}
 		v.CreatedAt = parseTime(createdAt)
 		out = append(out, v)
@@ -85,11 +94,55 @@ func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {
 	return out, rows.Err()
 }
 
+func saveViewState(ctx context.Context, tx *sql.Tx, id string, state *model.SavedViewState) error {
+	if state == nil {
+		return nil
+	}
+	if !slices.Contains([]string{"", "stream", "grid"}, state.ViewMode) ||
+		!slices.Contains([]string{"", "all", "image", "video", "audio", "link", "file", "tab_dump"}, state.TypeFilter) ||
+		!slices.Contains([]string{"", "newest", "oldest", "relevance"}, state.Sort) ||
+		!slices.Contains([]string{"", "compact", "standard", "large"}, state.GridDensity) {
+		return fmt.Errorf("%w: invalid saved view options", ErrInvalidInput)
+	}
+	if f := state.DateFilter; f != nil {
+		validDay := func(day string) bool {
+			_, err := time.Parse(time.DateOnly, day)
+			return err == nil && !strings.HasPrefix(day, "0000")
+		}
+		valid := false
+		switch f.Mode {
+		case "range":
+			valid = validDay(f.From) && validDay(f.To) && f.From <= f.To &&
+				slices.Contains([]string{"", "7d", "30d", "month"}, f.Preset)
+		case "exact":
+			valid = validDay(f.From) && f.To == "" && (f.Preset == "" || f.Preset == "today")
+		case "after":
+			valid = validDay(f.From) && f.To == "" && f.Preset == ""
+		case "before":
+			valid = validDay(f.To) && f.From == "" && f.Preset == ""
+		}
+		if !valid {
+			return fmt.Errorf("%w: invalid saved date filter", ErrInvalidInput)
+		}
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO saved_view_states (view_id, view_state_json)
+		SELECT id, ? FROM saved_views WHERE id = ?
+		ON CONFLICT(view_id) DO UPDATE SET view_state_json = excluded.view_state_json
+	`, string(data), id)
+	return err
+}
+
 type CreateSavedViewInput struct {
-	Name     string
-	Icon     string
-	Query    string
-	Position *int
+	Name      string
+	Icon      string
+	Query     string
+	ViewState *model.SavedViewState
+	Position  *int
 }
 
 func (d *DB) CreateSavedView(ctx context.Context, in CreateSavedViewInput, actorID string) (*model.SavedView, *model.Event, error) {
@@ -125,6 +178,7 @@ func (d *DB) CreateSavedView(ctx context.Context, in CreateSavedViewInput, actor
 		Name:      name,
 		Icon:      strings.TrimSpace(in.Icon),
 		Query:     query,
+		ViewState: in.ViewState,
 		Position:  pos,
 		CreatedAt: now,
 	}
@@ -134,8 +188,11 @@ func (d *DB) CreateSavedView(ctx context.Context, in CreateSavedViewInput, actor
 	`, v.ID, v.Name, v.Icon, v.Query, v.Position, now.Format(time.RFC3339Nano)); err != nil {
 		return nil, nil, err
 	}
+	if err := saveViewState(ctx, tx, v.ID, in.ViewState); err != nil {
+		return nil, nil, err
+	}
 
-	allViews, err := listSavedViewsTx(ctx, tx)
+	allViews, err := listSavedViews(ctx, tx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,10 +212,11 @@ func (d *DB) CreateSavedView(ctx context.Context, in CreateSavedViewInput, actor
 }
 
 type UpdateSavedViewInput struct {
-	Name     *string
-	Icon     *string
-	Query    *string
-	Position *int
+	Name      *string
+	Icon      *string
+	Query     *string
+	ViewState *model.SavedViewState
+	Position  *int
 }
 
 func (d *DB) UpdateSavedView(ctx context.Context, id string, in UpdateSavedViewInput, actorID string) (*model.SavedView, *model.Event, error) {
@@ -208,23 +266,19 @@ func (d *DB) UpdateSavedView(ctx context.Context, id string, in UpdateSavedViewI
 			return nil, nil, ErrNotFound
 		}
 	}
+	if err := saveViewState(ctx, tx, id, in.ViewState); err != nil {
+		return nil, nil, err
+	}
 
-	var updated model.SavedView
-	var createdAt string
-	err = tx.QueryRowContext(ctx, `SELECT id, name, icon, query, position, created_at FROM saved_views WHERE id = ?`, id).
-		Scan(&updated.ID, &updated.Name, &updated.Icon, &updated.Query, &updated.Position, &createdAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	allViews, err := listSavedViews(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	index := slices.IndexFunc(allViews, func(v model.SavedView) bool { return v.ID == id })
+	if index == -1 {
 		return nil, nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	updated.CreatedAt = parseTime(createdAt)
-
-	allViews, err := listSavedViewsTx(ctx, tx)
-	if err != nil {
-		return nil, nil, err
-	}
+	updated := allViews[index]
 	ev := &model.Event{
 		Type:      "views.updated",
 		ActorID:   actorID,
@@ -259,7 +313,7 @@ func (d *DB) DeleteSavedView(ctx context.Context, id, actorID string) (*model.Ev
 		return nil, ErrNotFound
 	}
 
-	allViews, err := listSavedViewsTx(ctx, tx)
+	allViews, err := listSavedViews(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -276,29 +330,6 @@ func (d *DB) DeleteSavedView(ctx context.Context, id, actorID string) (*model.Ev
 		return nil, err
 	}
 	return ev, nil
-}
-
-func listSavedViewsTx(ctx context.Context, tx *sql.Tx) ([]model.SavedView, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, name, icon, query, position, created_at
-		FROM saved_views
-		ORDER BY position ASC, created_at ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]model.SavedView, 0)
-	for rows.Next() {
-		var v model.SavedView
-		var createdAt string
-		if err := rows.Scan(&v.ID, &v.Name, &v.Icon, &v.Query, &v.Position, &createdAt); err != nil {
-			return nil, err
-		}
-		v.CreatedAt = parseTime(createdAt)
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 func (d *DB) ListRoutingRules(ctx context.Context) ([]model.RoutingRule, error) {

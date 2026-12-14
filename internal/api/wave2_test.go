@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -30,6 +32,138 @@ import (
 	"github.com/user1303836/wzyrm/internal/unfurl"
 	"github.com/user1303836/wzyrm/internal/xdl"
 )
+
+func TestSavedViewStateRoundTrip(t *testing.T) {
+	srv, _ := newTestServer(t)
+	h := srv.Handler()
+	sub := srv.bus.Subscribe(nil, 8)
+	defer srv.bus.Unsubscribe(sub)
+	request := func(method, path, body string, code int, dst any) {
+		t.Helper()
+		rec := doReq(h, method, "/api/v1/"+path, strings.NewReader(body), map[string]string{"Content-Type": "application/json"})
+		if rec.Code != code {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		if dst != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var created model.SavedView
+	request("POST", "views", `{"name":"Studies","query":"in:#general","view_state":{
+		"view_mode":"grid","type_filter":"image","date_filter":{"mode":"range","from":"2026-02-01","to":"2026-02-07","preset":"7d"},
+		"sort":"oldest","grid_density":"compact"}}`, 201, &created)
+	want := &model.SavedViewState{
+		ViewMode: "grid", TypeFilter: "image", Sort: "oldest", GridDensity: "compact",
+		DateFilter: &model.ViewDateFilter{Mode: "range", From: "2026-02-01", To: "2026-02-07", Preset: "7d"},
+	}
+	check := func(view model.SavedView) {
+		t.Helper()
+		if view.ID == "" || view.ID != created.ID || !reflect.DeepEqual(view.ViewState, want) {
+			t.Fatalf("view %s: state %+v, want %+v", view.ID, view.ViewState, want)
+		}
+	}
+	check(created)
+	select {
+	case ev := <-sub.C:
+		views, ok := ev.Payload.([]model.SavedView)
+		if ev.Type != "views.updated" || !ok || len(views) != 1 {
+			t.Fatalf("unexpected event %+v", ev)
+		}
+		check(views[0])
+	default:
+		t.Fatal("missing views.updated")
+	}
+
+	path := "views/" + created.ID
+	var renamed model.SavedView
+	request("PATCH", path, `{"name":"Renamed","query":"tag:study"}`, 200, &renamed)
+	check(renamed)
+	var boot model.WorkspaceBootstrap
+	request("GET", "bootstrap", "", 200, &boot)
+	if len(boot.Views) != 1 || boot.Views[0].Name != "Renamed" || boot.Views[0].Query != "tag:study" {
+		t.Fatalf("unexpected bootstrap views: %+v", boot.Views)
+	}
+	check(boot.Views[0])
+
+	var updated model.SavedView
+	request("PATCH", path, `{"view_state":{"view_mode":"stream","sort":"relevance","date_filter":{"mode":"before","to":"2026-03-01"}}}`, 200, &updated)
+	want = &model.SavedViewState{ViewMode: "stream", Sort: "relevance", DateFilter: &model.ViewDateFilter{Mode: "before", To: "2026-03-01"}}
+	check(updated)
+	for _, invalid := range []string{
+		`{"view_mode":"free"}`, `{"type_filter":"other"}`, `{"sort":"random"}`, `{"grid_density":"giant"}`,
+		`{"date_filter":{"mode":"exact","from":"2026-02-29"}}`,
+		`{"date_filter":{"mode":"range","from":"2026-04-02","to":"2026-04-01"}}`,
+	} {
+		request("POST", "views", `{"name":"Invalid","query":"test","view_state":`+invalid+`}`, 400, nil)
+		request("PATCH", path, `{"name":"Invalid","view_state":`+invalid+`}`, 400, nil)
+	}
+	var views []model.SavedView
+	request("GET", "views", "", 200, &views)
+	if len(views) != 1 || views[0].Name != "Renamed" {
+		t.Fatalf("invalid update changed views: %+v", views)
+	}
+	check(views[0])
+	request("PATCH", "views/missing", `{"view_state":{"sort":"newest"}}`, 404, nil)
+	var reset model.SavedView
+	request("PATCH", path, `{"view_state":{}}`, 200, &reset)
+	want = &model.SavedViewState{}
+	check(reset)
+}
+
+func TestSavedViewStateLegacyDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`
+		CREATE TABLE saved_views (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '',
+			query TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+		INSERT INTO saved_views VALUES ('old', 'Older', 'audio', 'type:audio', 7, '2025-03-01T00:00:00Z');
+	`)
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &model.SavedViewState{ViewMode: "grid", Sort: "newest", GridDensity: "large"}
+	for pass := 0; pass < 2; pass++ {
+		d, err := db.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		views, err := d.ListSavedViews(t.Context())
+		if err != nil || len(views) != 1 || views[0].ID != "old" || views[0].Position != 7 || views[0].Query != "type:audio" || views[0].Icon != "audio" {
+			t.Fatalf("pass %d: views %+v, %v", pass, views, err)
+		}
+		if pass == 0 {
+			if views[0].ViewState != nil {
+				t.Fatal("legacy views must retain the old defaults")
+			}
+			if _, _, err := d.UpdateSavedView(t.Context(), "old", db.UpdateSavedViewInput{ViewState: state}, "test"); err != nil {
+				t.Fatal(err)
+			}
+		} else if !reflect.DeepEqual(views[0].ViewState, state) {
+			t.Fatalf("state lost after reopening: %+v", views[0])
+		} else if _, err := d.DeleteSavedView(t.Context(), "old", "test"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var count int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM saved_view_states").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("deleted view left state behind: %d, %v", count, err)
+	}
+}
 
 func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 	srv, _ := newTestServer(t)

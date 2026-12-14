@@ -1,4 +1,5 @@
 import type { CustomThemeMeta, ThemeMode } from './theme';
+import type { DateFilterValue } from './dateFilter';
 
 export interface Category {
   id: string;
@@ -162,11 +163,24 @@ export interface PluginAction {
   scope: 'channel' | 'thread' | 'item';
 }
 
+export type TypeFilter = 'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump';
+export type SearchSort = 'newest' | 'oldest' | 'relevance';
+export type GridDensity = 'compact' | 'standard' | 'large';
+
+export interface SavedViewState {
+  view_mode?: 'stream' | 'grid';
+  type_filter?: TypeFilter;
+  date_filter?: DateFilterValue | null;
+  sort?: SearchSort;
+  grid_density?: GridDensity;
+}
+
 export interface SavedView {
   id: string;
   name: string;
   icon?: string;
   query: string;
+  view_state?: SavedViewState;
   position: number;
   created_at: string;
 }

@@ -182,13 +182,29 @@ type SearchQuery struct {
 	Offset       int
 }
 
+type ViewDateFilter struct {
+	Mode   string `json:"mode"`
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
+	Preset string `json:"preset,omitempty"`
+}
+
+type SavedViewState struct {
+	ViewMode    string          `json:"view_mode,omitempty"`
+	TypeFilter  string          `json:"type_filter,omitempty"`
+	DateFilter  *ViewDateFilter `json:"date_filter,omitempty"`
+	Sort        string          `json:"sort,omitempty"`
+	GridDensity string          `json:"grid_density,omitempty"`
+}
+
 type SavedView struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Icon      string    `json:"icon"`
-	Query     string    `json:"query"`
-	Position  int       `json:"position"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Icon      string          `json:"icon"`
+	Query     string          `json:"query"`
+	ViewState *SavedViewState `json:"view_state,omitempty"`
+	Position  int             `json:"position"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
 type RoutingRule struct {
