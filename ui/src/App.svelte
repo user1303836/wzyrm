@@ -2678,7 +2678,12 @@
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
     if (selectedAttachments.some(missing)) selectedAttachments = selectedAttachments.filter((file) => !missing(file));
-    if (lightboxEntry && missing(lightboxEntry.att)) lightboxEntry = null;
+    if (lightboxEntry?.att.item_id === id) {
+      const opened = lightboxEntry.att;
+      const fresh = source?.attachments?.find((att) => att.id === opened.id);
+      if (!fresh) lightboxEntry = null;
+      else if (fresh.kind === 'video') lightboxEntry.att = fresh;
+    }
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
     if ([$shelf.entries, $shelf.lastClearedShelf].some((entries) => entries.some((entry) => entry.item.id === id))) {

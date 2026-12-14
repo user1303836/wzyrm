@@ -1,9 +1,9 @@
 // Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -31,8 +31,8 @@ before(async () => {
     if (await fetch(baseURL).then(r => r.ok).catch(() => false)) break;
     await delay(50);
   }
-  const { channels } = await (await fetch(baseURL + '/api/v1/bootstrap')).json();
-  generalItems = '/api/v1/channels/' + channels.find(ch => ch.slug === 'general').id + '/items';
+  const general = await (await fetch(baseURL + '/api/v1/channels/general')).json();
+  generalItems = new RegExp(`/api/v1/channels/(?:general|${general.id})/items$`);
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 });
 
@@ -156,7 +156,7 @@ test('retrying after local cleanup failed does not post the same save twice', as
   await page.locator('article:not([data-item-id^="queued-"])').getByText('Once only', { exact: true }).waitFor();
   await retry.click();
   await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
-  const rows = await (await page.request.get(generalItems)).json();
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
   assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
 });
 
@@ -178,7 +178,7 @@ test('two tabs reconnecting together flush each pending save once', async t => {
     await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
     assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
   }
-  const saves = await (await first.request.get(generalItems)).json();
+  const saves = await (await first.request.get('/api/v1/channels/general/items')).json();
   assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
 
@@ -262,7 +262,7 @@ test('a live reply arriving before its POST response renders once', async t => {
     await route.fulfill({ response });
   }, { times: 1 });
   await thread.locator('textarea').fill('Early reply');
-  const posted = page.waitForResponse(r => r.url().endsWith(generalItems) && r.request().method() === 'POST');
+  const posted = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
   await thread.locator('textarea').press('Enter');
   await (await posted).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -524,7 +524,7 @@ test('switching libraries retires the previous inspector and ignores late status
   boot.status = status;
   await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
   await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
-  await page.route(generalItems + '*', route => route.fulfill({ json: [] }));
+  await page.route(url => generalItems.test(url.pathname), route => route.fulfill({ json: [] }));
   await page.locator('[data-relocation-switch-btn]').click();
   await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
   await card.waitFor({ state: 'detached' });
@@ -734,4 +734,86 @@ test('a long thread opens at its latest reply and follows sends but respects rea
   await drawer.getByText('My follow-up').waitFor();
   await assertLatest(replies, 'Sent while loading');
   assert.equal(await drawer.getByText('Sent while loading').count(), 1);
+});
+
+test('Lightbox drags both cuts, previews the clip and restores the saved millisecond bounds', { timeout: 30000 }, async t => {
+  const page = await openPage(t);
+  if (!await page.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'))) {
+    return t.skip('This browser cannot play H.264');
+  }
+  const path = join(home, 'timeline.mp4');
+  try {
+    execFileSync('ffprobe', ['-version'], { timeout: 3000 });
+    execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=6',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', path], { timeout: 10000 });
+  } catch (err) {
+    if (err.code === 'ENOENT') return t.skip('Requires ffmpeg and ffprobe');
+    throw err;
+  }
+  const upload = await page.request.post('/api/v1/channels/general/items', {
+    multipart: { files: { name: 'timeline.mp4', mimeType: 'video/mp4', buffer: await readFile(path) } }
+  });
+  assert.equal(upload.status(), 201);
+  const source = (await upload.json()).attachments[0];
+  await page.getByRole('button', { name: 'Preview timeline.mp4' }).click();
+  const dialog = page.getByRole('dialog', { name: 'timeline.mp4' });
+  const video = dialog.locator('video');
+  const playhead = () => video.evaluate(el => Math.round(el.currentTime * 1000));
+  const trim = dialog.getByRole('button', { name: 'Trim' });
+  const timeline = dialog.getByRole('group', { name: 'Video timeline' });
+  const handle = kind => timeline.locator(`[data-handle="${kind}"]`);
+  const position = kind => handle(kind).evaluate(el => Number(el.getAttribute('aria-valuenow')));
+  await timeline.locator('img').first().evaluate(img => img.decode(), undefined, { timeout: 10000 });
+  assert.equal(await video.evaluate(el => el.controls), false);
+  await trim.click();
+  const track = await timeline.boundingBox();
+  async function drag(kind, delta) {
+    const grip = await handle(kind).boundingBox();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + delta * track.width, y - 70, { steps: 5 });
+    const ms = await position(kind);
+    assert.equal(await playhead(), ms);
+    await page.mouse.up();
+    return ms;
+  }
+  const start = await drag('start', 0.23);
+  const end = await drag('end', -0.31);
+  assert.ok(Math.abs(start - 1380) < 10 && Math.abs(end - 4140) < 10);
+  await page.keyboard.press(',');
+  assert.equal(await playhead(), end - 33);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(start => {
+    const v = document.querySelector('dialog video');
+    return !v.paused && v.currentTime * 1000 >= start && v.currentTime * 1000 < start + 1000;
+  }, start);
+  await page.keyboard.press('Space');
+  assert.ok(await dialog.getByRole('button', { name: 'Drag Clip' }).isEnabled());
+  const posted = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+  await dialog.getByRole('button', { name: 'Save Clip' }).click();
+  const saved = await (await posted).json();
+  assert.equal(saved.metadata.derived_kind, 'video_clip');
+  assert.deepEqual([saved.metadata.start_ms, saved.metadata.end_ms], [start, end]);
+  const slice = await page.request.get(`/api/v1/attachments/${source.id}/video-slice?start_ms=${start}&end_ms=${end}`);
+  assert.equal(slice.status(), 200);
+  assert.equal((await slice.body()).toString('ascii', 4, 8), 'ftyp');
+  await page.keyboard.press('Escape');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'false');
+  assert.ok(await dialog.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await page.locator(`article[data-item-id="${saved.id}"]`).getByRole('button', { name: /^From / }).click();
+  await dialog.getByRole('button', { name: 'Save Frame', disabled: false }).waitFor();
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual([await position('start'), await position('end')], [start, end]);
+  assert.equal(await playhead(), start);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('.');
+  await page.keyboard.press('i');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('o');
+  assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
 });

@@ -66,6 +66,9 @@
     | 'pip'
     | 'arrow-up'
     | 'volume'
+    | 'volume-off'
+    | 'fullscreen'
+    | 'exit-fullscreen'
     | 'app-window'
     | 'filter'
     | 'info'
@@ -366,6 +369,13 @@
     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
     <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
     <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  {:else if name === 'volume-off'}
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <path d="m16 9 6 6m0-6-6 6" />
+  {:else if name === 'fullscreen'}
+    <path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5" />
+  {:else if name === 'exit-fullscreen'}
+    <path d="M8 4v5H3m18 0h-5V4m0 16v-5h5M3 15h5v5" />
   {:else if name === 'app-window'}
     <rect x="2" y="4" width="20" height="16" rx="2" />
     <path d="M2 9h20" />
