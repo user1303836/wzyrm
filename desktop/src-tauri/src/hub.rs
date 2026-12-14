@@ -52,6 +52,16 @@ pub struct HubConfig {
     pub library_id: Option<String>,
     #[serde(default, alias = "libraryName")]
     pub library_name: Option<String>,
+    #[serde(default, alias = "keepRunningInBackground")]
+    pub keep_running_in_background: bool,
+    #[serde(default, alias = "launchAtLogin")]
+    pub launch_at_login: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostSettings {
+    pub keep_running_in_background: bool,
+    pub launch_at_login: bool,
 }
 
 impl Default for HubConfig {
@@ -65,6 +75,8 @@ impl Default for HubConfig {
             ui_zoom: DEFAULT_UI_ZOOM,
             library_id: None,
             library_name: None,
+            keep_running_in_background: false,
+            launch_at_login: false,
         }
     }
 }
@@ -700,6 +712,34 @@ pub fn set_ui_zoom(app: AppHandle, zoom: f64) -> Result<f64, String> {
     Ok(clamped)
 }
 
+#[tauri::command]
+pub fn get_host_settings(app: AppHandle) -> HostSettings {
+    let cfg = load_hub_config(&app);
+    let launch_at_login =
+        crate::autostart::is_launch_at_login_enabled().unwrap_or(cfg.launch_at_login);
+    HostSettings {
+        keep_running_in_background: cfg.keep_running_in_background,
+        launch_at_login,
+    }
+}
+
+#[tauri::command]
+pub fn set_host_settings(
+    app: AppHandle,
+    keep_running_in_background: bool,
+    launch_at_login: bool,
+) -> Result<HostSettings, String> {
+    crate::autostart::set_launch_at_login(launch_at_login)?;
+    let cfg = update_hub_config(&app, |cfg| {
+        cfg.keep_running_in_background = keep_running_in_background;
+        cfg.launch_at_login = launch_at_login;
+    })?;
+    Ok(HostSettings {
+        keep_running_in_background: cfg.keep_running_in_background,
+        launch_at_login: cfg.launch_at_login,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,6 +808,8 @@ mod tests {
             ui_zoom: 1.2,
             library_id: Some("01JXYZLIBRARYID".to_string()),
             library_name: Some("Home Studio".to_string()),
+            keep_running_in_background: true,
+            launch_at_login: true,
         };
         save_hub_config_to_path(&path, &custom).unwrap();
         assert_eq!(load_hub_config_from_path(&path), custom);
@@ -784,17 +826,21 @@ mod tests {
         assert_eq!(legacy.ui_zoom, DEFAULT_UI_ZOOM);
         assert_eq!(legacy.library_id, None);
         assert_eq!(legacy.library_name, None);
+        assert!(!legacy.keep_running_in_background);
+        assert!(!legacy.launch_at_login);
 
         // Alias + out-of-range zoom values clamp cleanly on load.
         std::fs::write(
             &path,
-            r#"{"url":"http://127.0.0.1:7433","uiZoom":2.5,"libraryId":" lib_abc ","libraryName":" Studio "}"#,
+            r#"{"url":"http://127.0.0.1:7433","uiZoom":2.5,"libraryId":" lib_abc ","libraryName":" Studio ","keepRunningInBackground":true,"launchAtLogin":true}"#,
         )
         .unwrap();
         let aliased = load_hub_config_from_path(&path);
         assert_eq!(aliased.ui_zoom, MAX_UI_ZOOM);
         assert_eq!(aliased.library_id.as_deref(), Some("lib_abc"));
         assert_eq!(aliased.library_name.as_deref(), Some("Studio"));
+        assert!(aliased.keep_running_in_background);
+        assert!(aliased.launch_at_login);
 
         // Preserves library identity on same URL when omitted, clears stale identity on URL switch.
         let mut updated = aliased;

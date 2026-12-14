@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod clipboard;
 pub mod drag;
 pub mod drag_preview;
@@ -10,7 +11,7 @@ pub mod windows;
 
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 
 pub struct AppState {
     pub http_client: reqwest::Client,
@@ -57,6 +58,20 @@ pub fn run() {
                 if (cfg.ui_zoom - hub::DEFAULT_UI_ZOOM).abs() > f64::EPSILON {
                     let _ = main_win.set_zoom(cfg.ui_zoom);
                 }
+                let app_for_close = app.handle().clone();
+                let win_for_close = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if hub::load_hub_config(&app_for_close).keep_running_in_background {
+                            api.prevent_close();
+                            let _ = win_for_close.hide();
+                            tray::flash_tray_tooltip(
+                                &app_for_close,
+                                "wzyrm — Running in background".to_string(),
+                            );
+                        }
+                    }
+                });
             }
 
             tray::setup_tray(app)?;
@@ -111,6 +126,8 @@ pub fn run() {
             hub::stop_local_hub,
             hub::get_ui_zoom,
             hub::set_ui_zoom,
+            hub::get_host_settings,
+            hub::set_host_settings,
             icons::get_file_type_icon,
             windows::show_quick_capture,
             windows::hide_quick_capture,

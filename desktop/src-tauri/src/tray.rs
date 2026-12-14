@@ -94,7 +94,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
 
     let quick_capture_item =
         MenuItem::with_id(app, "quick_capture", qc_label, true, None::<&str>)?;
-    let show_item = MenuItem::with_id(app, "toggle", "Show wzyrm", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "toggle", "Open wzyrm", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let double_copy_item = CheckMenuItem::with_id(
         app,
@@ -105,7 +105,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit wzyrm (Stop Hub)", true, None::<&str>)?;
 
     if let Ok(mut guard) = app.state::<AppState>().tray.double_copy_item.lock() {
         *guard = Some(double_copy_item.clone());
