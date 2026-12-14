@@ -9,11 +9,13 @@
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
+  import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
 
   let {
     open,
     scopeChannelSlug = null,
+    initialQuery = '',
     channels,
     recentItems = [],
     onClose,
@@ -26,6 +28,7 @@
   }: {
     open: boolean;
     scopeChannelSlug?: string | null;
+    initialQuery?: string;
     channels: Channel[];
     recentItems?: Item[];
     onClose: () => void;
@@ -58,16 +61,32 @@
   const inTauri = isTauri();
   const modLabel = isMacPlatform ? '⌘' : 'Ctrl+';
 
-  const quickChips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'type:tab_dump', 'pinned:true'];
+  const quickChips = [
+    'type:image',
+    'type:audio',
+    'type:video',
+    'type:link',
+    'type:file',
+    'type:tab_dump',
+    'date:today',
+    'after:7d',
+    'pinned:true'
+  ];
 
   // Reset / focus on open
   $effect(() => {
     if (open) {
       activeScope = scopeChannelSlug ?? null;
+      query = initialQuery || '';
       selectedIdx = 0;
       pinningView = false;
       pinViewName = '';
-      setTimeout(() => inputEl?.focus(), 10);
+      setTimeout(() => {
+        inputEl?.focus();
+        if (initialQuery && inputEl) {
+          inputEl.setSelectionRange(initialQuery.length, initialQuery.length);
+        }
+      }, 10);
     } else {
       query = '';
       serverResults = [];
@@ -338,8 +357,8 @@
             bind:value={query}
             onkeydown={handleKeydown}
             placeholder={activeScope
-              ? `Find in #${activeScope}... (notes, filenames, links, #tags)`
-              : 'Find anything... (notes, filenames, links, type:audio, in:#channel)'}
+              ? `Find in #${activeScope}... (notes, ext:xrns, after:7d, #tags)`
+              : 'Find anything... (notes, ext:xrns, after:7d, date:2026-10, in:#channel)'}
             class="flex-1 min-w-0 bg-transparent outline-none text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
           />
 
@@ -492,6 +511,8 @@
                     alt=""
                     class="w-9 h-9 rounded-md object-cover shrink-0 border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
                   />
+                {:else if firstAtt && (firstAtt.kind === 'file' || firstAtt.kind === 'document')}
+                  <FileTypeIcon filename={firstAtt.filename} localPath={firstAtt.linked_path} size={36} />
                 {:else}
                   <div class="w-9 h-9 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
                     <Icon

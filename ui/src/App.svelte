@@ -68,6 +68,7 @@
     saveCachedFeed
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
+  import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
     clearCachedCustomThemeCss,
@@ -125,6 +126,8 @@
   import QuickFind from './components/QuickFind.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
+  import InspectorDrawer from './components/InspectorDrawer.svelte';
+  import DateFilterPopover from './components/DateFilterPopover.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import ReaderModal from './components/ReaderModal.svelte';
   import SettingsModal, { type SettingsTab } from './components/SettingsModal.svelte';
@@ -165,6 +168,7 @@
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: '_', threadId: null });
   let viewMode = $state<'stream' | 'grid'>('stream');
   let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump'>('all');
+  let dateFilter = $state<DateFilterValue | null>(null);
 
   const typeFilterOptions: { id: typeof typeFilter; label: string }[] = [
     { id: 'all', label: 'All' },
@@ -192,6 +196,7 @@
   let mobileSidebarOpen = $state(false);
   let quickFindOpen = $state(false);
   let quickFindScope = $state<string | null>(null);
+  let quickFindInitialQuery = $state('');
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
   let onboardingOpen = $state(false);
@@ -249,12 +254,34 @@
   let sendingReply = $state(false);
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
+  let inspectedTarget = $state<{
+    itemId: string;
+    attachmentId?: string | null;
+    fallbackItem?: Item | null;
+  } | null>(null);
   let lightboxEntry = $state<{ att: Attachment; item: Item } | null>(null);
   let readerLink = $state<LinkEmbed | null>(null);
 
   let disconnectWS: (() => void) | null = null;
 
-  const rightDrawerOpen = $derived(pinnedDrawerOpen || Boolean(activeReplyParent));
+  const resolvedDateFilter = $derived(resolveDateFilterParams(dateFilter));
+
+  const inspectedItem = $derived.by(() => {
+    if (!inspectedTarget) return null;
+    const id = inspectedTarget.itemId;
+    return (
+      items.find((x) => x.id === id) ??
+      pinnedItems.find((x) => x.id === id) ??
+      threadReplies.find((x) => x.id === id) ??
+      (activeReplyParent?.id === id ? activeReplyParent : null) ??
+      inspectedTarget.fallbackItem ??
+      null
+    );
+  });
+
+  const rightDrawerOpen = $derived(
+    pinnedDrawerOpen || Boolean(activeReplyParent) || Boolean(inspectedItem)
+  );
 
   const activeChannel = $derived.by(() => {
     const nav = activeNav;
@@ -333,8 +360,11 @@
     return labels[activeNav.lens];
   });
 
-  function feedCacheKey(nav: NavTarget, filterType?: string): string {
-    const suffix = filterType ? `:type=${filterType}` : '';
+  function feedCacheKey(nav: NavTarget, filterType?: string, dateKey?: string): string {
+    const parts: string[] = [];
+    if (filterType) parts.push(`type=${filterType}`);
+    if (dateKey) parts.push(`date=${dateKey}`);
+    const suffix = parts.length > 0 ? `:${parts.join(':')}` : '';
     if (nav.kind === 'channel') return `ch:${nav.slug}:${nav.threadId ?? ''}${suffix}`;
     if (nav.kind === 'tag') return `tag:${nav.tag}${suffix}`;
     if (nav.kind === 'view') return `view:${nav.view.id}${suffix}`;
@@ -358,10 +388,22 @@
     }, 180);
   }
 
+  function openInspector(item: Item, attachmentId?: string | null) {
+    pinnedDrawerOpen = false;
+    activeReplyParent = null;
+    focusedItemId = item.id;
+    inspectedTarget = {
+      itemId: item.id,
+      attachmentId: attachmentId ?? null,
+      fallbackItem: item
+    };
+  }
+
   function openTabDump(id: string) {
     activeTabDumpId = id;
     pinnedDrawerOpen = false;
     activeReplyParent = null;
+    inspectedTarget = null;
     clearSelection();
   }
 
@@ -830,6 +872,14 @@
         }
       });
     }
+    entries.push({
+      kind: 'action',
+      id: 'inspect',
+      label: 'Inspect / Info',
+      icon: 'info',
+      shortcut: 'I',
+      onSelect: () => openInspector(item, att.id)
+    });
     if (tauriActive && att.kind === 'image' && !att.source_offline) {
       entries.push({
         kind: 'action',
@@ -1006,6 +1056,14 @@
 
     entries.push({ kind: 'divider' });
 
+    entries.push({
+      kind: 'action',
+      id: 'inspect',
+      label: 'Inspect / Info',
+      icon: 'info',
+      shortcut: 'I',
+      onSelect: () => openInspector(item)
+    });
     entries.push({
       kind: 'action',
       id: 'pin',
@@ -1275,6 +1333,7 @@
       return;
     }
     activeReplyParent = null;
+    inspectedTarget = null;
     pinnedItems = [];
     pinnedError = null;
     loadingPinned = true;
@@ -1282,10 +1341,16 @@
     await loadPinnedForActiveChannel();
   }
 
-  async function loadFeed(nav: NavTarget, opts?: { silent?: boolean; type?: string }) {
+  async function loadFeed(
+    nav: NavTarget,
+    opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null }
+  ) {
     const reqSeq = ++feedRequestSeq;
     const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
-    const key = feedCacheKey(nav, serverType);
+    const activeDate = opts?.date !== undefined ? opts.date : dateFilter;
+    const dateParams = resolveDateFilterParams(activeDate);
+    const isServerFiltered = Boolean(serverType || dateParams);
+    const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
     if (!opts?.silent) {
       loadingFeed = true;
       feedError = null;
@@ -1298,7 +1363,7 @@
     if (reqSeq !== feedRequestSeq) return;
 
     if (cached && cached.length > 0 && !opts?.silent) {
-      const mergedCached = serverType ? cached : await mergeQueuedItems(nav, cached);
+      const mergedCached = isServerFiltered ? cached : await mergeQueuedItems(nav, cached);
       if (reqSeq !== feedRequestSeq) return;
       items = mergedCached;
     }
@@ -1309,19 +1374,31 @@
         fresh = await fetchChannelItems(nav.slug, {
           threadId: nav.threadId ?? undefined,
           type: serverType,
+          after: dateParams?.after,
+          beforeDate: dateParams?.before,
           limit: 100
         });
       } else if (nav.kind === 'lens') {
-        fresh = await fetchGlobalItems(nav.lens, undefined, 120, serverType);
+        fresh = await fetchGlobalItems(nav.lens, undefined, 120, {
+          type: serverType,
+          after: dateParams?.after,
+          beforeDate: dateParams?.before
+        });
       } else if (nav.kind === 'tag') {
-        fresh = await searchItems(serverType ? `tag:${nav.tag} type:${serverType}` : `tag:${nav.tag}`, 100);
+        const qParts = [`tag:${nav.tag}`];
+        if (serverType) qParts.push(`type:${serverType}`);
+        if (dateParams?.searchExpr) qParts.push(dateParams.searchExpr);
+        fresh = await searchItems(qParts.join(' '), 100);
       } else if (nav.kind === 'view') {
-        fresh = await searchItems(serverType ? `${nav.view.query} type:${serverType}` : nav.view.query, 100);
+        const qParts = [nav.view.query];
+        if (serverType) qParts.push(`type:${serverType}`);
+        if (dateParams?.searchExpr) qParts.push(dateParams.searchExpr);
+        fresh = await searchItems(qParts.join(' '), 100);
       }
       if (reqSeq !== feedRequestSeq) return;
       await saveCachedFeed(key, fresh);
       if (reqSeq !== feedRequestSeq) return;
-      const mergedFresh = serverType ? fresh : await mergeQueuedItems(nav, fresh);
+      const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       items = mergedFresh;
       isOffline = false;
@@ -1330,7 +1407,7 @@
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
       if (!cached || cached.length === 0) {
-        const mergedQueued = serverType ? [] : await mergeQueuedItems(nav, []);
+        const mergedQueued = isServerFiltered ? [] : await mergeQueuedItems(nav, []);
         if (reqSeq !== feedRequestSeq) return;
         items = mergedQueued;
         if (!opts?.silent || items.length === 0) {
@@ -1354,6 +1431,14 @@
       items = [];
       loadFeed(activeNav, { type: next === 'tab_dump' ? 'tab_dump' : '' });
     }
+  }
+
+  function handleChangeDateFilter(next: DateFilterValue | null) {
+    dateFilter = next;
+    loadingFeed = true;
+    feedError = null;
+    items = [];
+    loadFeed(activeNav, { date: next });
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
@@ -1414,6 +1499,7 @@
     activeNav = nav;
     activeTabDumpId = null;
     typeFilter = 'all';
+    dateFilter = null;
     showNewThread = false;
     focusedItemId = null;
     clearSelection();
@@ -1465,6 +1551,9 @@
       }
     }
     typeFilter = 'all';
+    if (dateFilter) {
+      dateFilter = null;
+    }
     if (viewMode !== 'stream') {
       viewMode = 'stream';
     }
@@ -1576,6 +1665,10 @@
         pinnedItems = pinnedItems.filter((x) => x.id !== it.id);
       }
     }
+
+    if (inspectedTarget && inspectedTarget.itemId === it.id) {
+      inspectedTarget = { ...inspectedTarget, fallbackItem: it };
+    }
   }
 
   function handleItemRemoved(itemId: string) {
@@ -1596,6 +1689,9 @@
     }
     if (lightboxEntry?.item.id === itemId) {
       lightboxEntry = null;
+    }
+    if (inspectedTarget?.itemId === itemId) {
+      inspectedTarget = null;
     }
     if (focusedItemId === itemId) {
       focusedItemId = null;
@@ -1779,6 +1875,7 @@
   async function openReplyThread(item: Item) {
     const reqSeq = ++repliesRequestSeq;
     pinnedDrawerOpen = false;
+    inspectedTarget = null;
     activeReplyParent = item;
     repliesError = null;
     threadReplies = [];
@@ -1853,8 +1950,9 @@
     settingsOpen = true;
   }
 
-  function openQuickFind(scopeSlug: string | null = null) {
+  function openQuickFind(scopeSlug: string | null = null, initialQuery = '') {
     quickFindScope = scopeSlug;
+    quickFindInitialQuery = initialQuery;
     quickFindOpen = true;
   }
 
@@ -1891,6 +1989,7 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (windowMode === 'quick-capture' || windowMode === 'float') return;
+    if (e.defaultPrevented) return;
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
@@ -1973,6 +2072,32 @@
       }
     }
 
+    // Inspector shortcut (`i` toggles right-side Metadata Inspector Drawer)
+    if (
+      e.key.toLowerCase() === 'i' &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !modalActive &&
+      !isEditableTarget(e.target) &&
+      !activeTabDumpId
+    ) {
+      if (inspectedTarget && (!focusedItemId || inspectedTarget.itemId === focusedItemId)) {
+        e.preventDefault();
+        inspectedTarget = null;
+        return;
+      }
+      const target =
+        (focusedItemId ? items.find((it) => it.id === focusedItemId) : null) ??
+        filteredItems[0] ??
+        null;
+      if (target) {
+        e.preventDefault();
+        openInspector(target);
+        return;
+      }
+    }
+
     // Arrow-key navigation (+ Auto-Audition in Audio lens / filter)
     if (
       (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
@@ -2029,6 +2154,9 @@
           e.preventDefault();
         } else if (pinnedDrawerOpen) {
           pinnedDrawerOpen = false;
+          e.preventDefault();
+        } else if (inspectedTarget) {
+          inspectedTarget = null;
           e.preventDefault();
         } else if (activeReplyParent) {
           activeReplyParent = null;
@@ -2533,6 +2661,12 @@
               {/each}
             </div>
 
+            <DateFilterPopover
+              value={dateFilter}
+              compact={rightDrawerOpen}
+              onChange={handleChangeDateFilter}
+            />
+
             {#if activeChannel && pluginActions.filter((a) => a.scope === 'channel').length > 0}
               {#each pluginActions.filter((a) => a.scope === 'channel') as act (act.plugin + act.id)}
                 <button
@@ -2710,7 +2844,7 @@
                   </button>
                 </div>
               </div>
-            {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all'}
+            {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all' && !resolvedDateFilter}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
                   <Icon name="inbox" size={19} />
@@ -2725,15 +2859,34 @@
             {:else if filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {headerTitle}
+                  {#if resolvedDateFilter && typeFilter !== 'all'}
+                    No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {resolvedDateFilter.label}
+                  {:else if resolvedDateFilter}
+                    No items in {resolvedDateFilter.label}
+                  {:else}
+                    No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {headerTitle}
+                  {/if}
                 </div>
-                <button
-                  type="button"
-                  onclick={() => handleSelectTypeFilter('all')}
-                  class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-                >
-                  Show all
-                </button>
+                <div class="mt-2.5 flex items-center gap-2">
+                  {#if resolvedDateFilter}
+                    <button
+                      type="button"
+                      onclick={() => handleChangeDateFilter(null)}
+                      class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                    >
+                      Clear date filter
+                    </button>
+                  {/if}
+                  {#if typeFilter !== 'all'}
+                    <button
+                      type="button"
+                      onclick={() => handleSelectTypeFilter('all')}
+                      class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  {/if}
+                </div>
               </div>
             {:else if viewMode === 'grid'}
               <div class="max-w-6xl mx-auto pb-14">
@@ -2741,7 +2894,9 @@
                   items={filteredItems}
                   {selectedIds}
                   {selectedAttachments}
+                  scrollContainer={feedViewportEl ?? null}
                   onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+                  onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                   onToggleSelectAttachment={toggleSelectAttachment}
@@ -2797,6 +2952,8 @@
                       themeKey={resolvedTheme}
                       downloadState={activeDownloads[it.id] ?? null}
                       onFocusItem={(target) => (focusedItemId = target.id)}
+                      onInspectItem={(target) => openInspector(target)}
+                      onInspectAttachment={(att, target) => openInspector(target, att.id)}
                       onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
                       onOpenReader={(lk) => (readerLink = lk)}
                       onOpenThread={openReplyThread}
@@ -2937,6 +3094,8 @@
         }}
         onRetry={() => activeReplyParent && openReplyThread(activeReplyParent)}
         onSendReply={handleSendReply}
+        onInspectItem={(target) => openInspector(target)}
+        onInspectAttachment={(att, target) => openInspector(target, att.id)}
         onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
         onOpenReader={(lk) => (readerLink = lk)}
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
@@ -2962,6 +3121,35 @@
         onAttachmentContextMenu={openAttachmentContextMenu}
         onDragError={(msg) => showToast(msg)}
       />
+
+      <InspectorDrawer
+        item={inspectedItem}
+        initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+        onClose={() => (inspectedTarget = null)}
+        onTogglePin={handleTogglePin}
+        onSaveNote={async (target, nextBody) => {
+          const updated = await updateItem(target.id, { body: nextBody });
+          upsertLocalItem(updated);
+        }}
+        onAddTag={async (target, tag) => {
+          const updated = await modifyItemTags(target.id, [tag]);
+          upsertLocalItem(updated);
+          refreshBootstrap();
+        }}
+        onRemoveTag={async (target, tag) => {
+          const updated = await modifyItemTags(target.id, [], [tag]);
+          upsertLocalItem(updated);
+          refreshBootstrap();
+        }}
+        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+        onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+        onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
+        onOpenLightbox={(att, target) => (lightboxEntry = { att, item: target })}
+        onOpenTabDump={(target) => openTabDump(target.id)}
+        onDownloadAttachment={handleDownloadSingleAttachment}
+        onRevealAttachment={handleRevealAttachment}
+        onToast={(msg) => showToast(msg)}
+      />
     </div>
 
     <StatusStrip
@@ -2983,9 +3171,13 @@
   <QuickFind
     open={quickFindOpen}
     scopeChannelSlug={quickFindScope}
+    initialQuery={quickFindInitialQuery}
     {channels}
     recentItems={items}
-    onClose={() => (quickFindOpen = false)}
+    onClose={() => {
+      quickFindOpen = false;
+      quickFindInitialQuery = '';
+    }}
     onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
     onSelectItem={jumpToItem}
     onCopyItem={handleCopyItem}
@@ -3007,6 +3199,10 @@
       if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
     }}
     onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+    onInspect={(att, target) => {
+      lightboxEntry = null;
+      openInspector(target, att.id);
+    }}
     onDownload={handleDownloadSingleAttachment}
     onDragError={(msg) => showToast(msg)}
   />

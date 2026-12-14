@@ -2,6 +2,7 @@
 
 :where(:root),
 :where(:root[data-theme="light"]) {
+  color-scheme: light;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --radius-control: 6px;
@@ -55,6 +56,7 @@
 }
 
 :where(:root[data-theme="paper"]) {
+  color-scheme: light;
   --bg-frame: #ece9dc;
   --bg-sidebar: #f2f0e5;
   --bg-canvas: #fffcf0;
@@ -102,6 +104,7 @@
 }
 
 :where(:root[data-theme="mono"]) {
+  color-scheme: light;
   --bg-frame: #ececec;
   --bg-sidebar: #f3f3f3;
   --bg-canvas: #ffffff;
@@ -149,6 +152,7 @@
 }
 
 :where(:root[data-theme="dark"]) {
+  color-scheme: dark;
   --bg-frame: #0f1013;
   --bg-sidebar: #121317;
   --bg-canvas: #16181d;
@@ -196,6 +200,7 @@
 }
 
 :where(:root[data-theme="charcoal"]) {
+  color-scheme: dark;
   --bg-frame: #100f0f;
   --bg-sidebar: #141312;
   --bg-canvas: #191816;

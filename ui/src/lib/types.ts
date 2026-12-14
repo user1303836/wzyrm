@@ -36,6 +36,23 @@ export interface Channel {
   created_at: string;
 }
 
+export interface AttachmentMetadata {
+  extension?: string;
+  friendly_type?: string;
+  format?: string;
+  dominant_colors?: string[];
+  audio_codec?: string;
+  video_codec?: string;
+  sample_rate?: number;
+  channels?: number;
+  bit_depth?: number;
+  bitrate?: number;
+  fps?: number;
+  pixel_format?: string;
+  container?: string;
+  [key: string]: unknown;
+}
+
 export interface Attachment {
   id: string;
   item_id: string;
@@ -60,6 +77,7 @@ export interface Attachment {
   content_url: string;
   waveform?: number[];
   extracted_text?: string;
+  metadata?: AttachmentMetadata;
   created_at: string;
 }
 
@@ -390,4 +408,10 @@ export interface AttachmentLocationResponse {
   local_path: string;
   exists_on_hub: boolean;
   kind: 'linked' | 'view' | 'blob' | 'remote';
+}
+
+export interface AttachmentMetadataResponse {
+  attachment: Attachment;
+  metadata: AttachmentMetadata;
+  location?: AttachmentLocationResponse;
 }

@@ -550,3 +550,19 @@ export async function setUiZoom(zoom: number): Promise<number> {
   const res = await invokeTauri<number>('set_ui_zoom', { zoom: clamped });
   return clampZoom(typeof res === 'number' ? res : clamped);
 }
+
+export async function getFileTypeIcon(params: {
+  extension: string;
+  localPath?: string | null;
+}): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const res = await invokeTauri<string | null>('get_file_type_icon', {
+      extension: params.extension,
+      localPath: params.localPath ?? null
+    });
+    return typeof res === 'string' && res.startsWith('data:image/png;base64,') ? res : null;
+  } catch {
+    return null;
+  }
+}

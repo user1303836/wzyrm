@@ -1,6 +1,7 @@
 import type {
   APIToken,
   AttachmentLocationResponse,
+  AttachmentMetadataResponse,
   AutoExtractResponse,
   BatchItemsPayload,
   BatchItemsResponse,
@@ -270,24 +271,42 @@ export async function fetchGlobalItems(
   lens: string,
   before?: string,
   limit = 80,
-  type?: string
+  opts?: { type?: string; ext?: string; after?: string; beforeDate?: string; date?: string }
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(limit) });
   if (lens && lens !== 'everything') p.set('lens', lens);
-  if (type) p.set('type', type);
-  if (before) p.set('before', before);
+  if (opts?.type) p.set('type', opts.type);
+  if (opts?.ext) p.set('ext', opts.ext);
+  if (opts?.after) p.set('after', opts.after);
+  if (opts?.date) p.set('date', opts.date);
+  if (opts?.beforeDate) p.set('before', opts.beforeDate);
+  if (before) p.set(opts?.beforeDate ? 'before_id' : 'before', before);
   return reqJSON<Item[]>(`/api/v1/items?${p.toString()}`);
 }
 
 export async function fetchChannelItems(
   slug: string,
-  opts: { threadId?: string | null; lens?: string; type?: string; before?: string; limit?: number } = {}
+  opts: {
+    threadId?: string | null;
+    lens?: string;
+    type?: string;
+    ext?: string;
+    after?: string;
+    beforeDate?: string;
+    date?: string;
+    before?: string;
+    limit?: number;
+  } = {}
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(opts.limit ?? 80) });
   if (opts.threadId) p.set('thread_id', opts.threadId);
   if (opts.lens) p.set('lens', opts.lens);
   if (opts.type) p.set('type', opts.type);
-  if (opts.before) p.set('before', opts.before);
+  if (opts.ext) p.set('ext', opts.ext);
+  if (opts.after) p.set('after', opts.after);
+  if (opts.date) p.set('date', opts.date);
+  if (opts.beforeDate) p.set('before', opts.beforeDate);
+  if (opts.before) p.set(opts.beforeDate ? 'before_id' : 'before', opts.before);
   return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`);
 }
 
@@ -671,6 +690,30 @@ export async function fetchAttachmentLocation(attachmentId: string): Promise<Att
   return reqJSON<AttachmentLocationResponse>(
     `/api/v1/attachments/${encodeURIComponent(attachmentId)}/location`
   );
+}
+
+export async function fetchAttachmentMetadata(attachmentId: string): Promise<AttachmentMetadataResponse> {
+  return reqJSON<AttachmentMetadataResponse>(
+    `/api/v1/attachments/${encodeURIComponent(attachmentId)}/metadata`
+  );
+}
+
+export function getExtIconUrl(ext: string): string {
+  return resolveAssetUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`);
+}
+
+export async function uploadExtIcon(ext: string, pngBytes: Uint8Array): Promise<boolean> {
+  try {
+    const body = new Blob([pngBytes as BlobPart], { type: 'image/png' });
+    const resp = await fetch(resolveApiUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`), {
+      method: 'PUT',
+      headers: baseHeaders({ 'Content-Type': 'image/png' }),
+      body
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function invokePluginAction(

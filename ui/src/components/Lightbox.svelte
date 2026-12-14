@@ -21,6 +21,7 @@
     onNext,
     onJumpChannel,
     onDownload,
+    onInspect,
     onDragError
   }: {
     entry: { att: Attachment; item: Item } | null;
@@ -32,6 +33,7 @@
     onNext: () => void;
     onJumpChannel: (slug: string) => void;
     onDownload?: (att: Attachment) => void;
+    onInspect?: (att: Attachment, item: Item) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -114,6 +116,23 @@
             <Icon name="grip" size={13} />
             <span>Drag</span>
           </div>
+        {/if}
+
+        {#if onInspect}
+          <button
+            type="button"
+            onclick={() => {
+              if (!entry) return;
+              const target = entry;
+              onClose();
+              onInspect(target.att, target.item);
+            }}
+            class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+            title="Inspect metadata (I)"
+          >
+            <Icon name="info" size={13} />
+            <span>Info</span>
+          </button>
         {/if}
 
         {#if onDownload}

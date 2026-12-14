@@ -11,6 +11,7 @@
   } from '../lib/native';
   import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
   import AudioPlayer from './AudioPlayer.svelte';
+  import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -26,6 +27,8 @@
     themeKey = 'light',
     downloadState = null,
     onFocusItem,
+    onInspectItem,
+    onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
     onOpenThread,
@@ -56,6 +59,8 @@
     themeKey?: string;
     downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
     onFocusItem?: (item: Item) => void;
+    onInspectItem?: (item: Item) => void;
+    onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
     onOpenThread: (item: Item) => void;
@@ -346,6 +351,20 @@
         >
           <Icon name="grip" size={13} />
         </div>
+        {#if onInspectItem}
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              onInspectItem(item);
+            }}
+            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
+            title="Inspect / Info (I)"
+            aria-label="Inspect item"
+          >
+            <Icon name="info" size={13} />
+          </button>
+        {/if}
         <button
           type="button"
           onclick={() => onTogglePin(item)}
@@ -863,19 +882,28 @@
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
           onclick={(e) => {
+            if (suppressClickAfterDrag) {
+              e.preventDefault();
+              return;
+            }
             if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
               e.preventDefault();
               onToggleSelectAttachment(f);
+              return;
+            }
+            if (onInspectAttachment) {
+              e.stopPropagation();
+              onInspectAttachment(f, item);
             }
           }}
-          class={`group/file flex items-center gap-2 px-2.5 py-2 rounded-lg border transition max-w-md select-none ${
+          class={`group/file flex items-center gap-2.5 px-2.5 py-2 rounded-lg border transition max-w-md select-none ${
             f.source_offline
-              ? 'border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] text-[var(--status-warn)] cursor-not-allowed'
+              ? 'border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] text-[var(--status-warn)] cursor-pointer'
               : isSel
-                ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)] cursor-grab'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)] cursor-grab'
+                ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)] cursor-pointer'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer'
           }`}
-          title={inTauri ? 'Drag directly into Finder or another app' : f.filename}
+          title={inTauri ? 'Click to inspect · Drag to export' : `${f.filename} · Click to inspect`}
         >
           {#if onToggleSelectAttachment}
             <button
@@ -898,9 +926,7 @@
             </button>
           {/if}
 
-          <div class="w-8 h-8 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
-            <Icon name="file-text" size={15} />
-          </div>
+          <FileTypeIcon filename={f.filename} localPath={f.linked_path} size={36} />
 
           <div class="min-w-0 flex-1">
             <div class="text-xs font-medium text-[var(--ink-primary)] truncate">{f.filename}</div>

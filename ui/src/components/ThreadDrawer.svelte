@@ -18,6 +18,8 @@
     onClose,
     onRetry,
     onSendReply,
+    onInspectItem,
+    onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
     onJumpChannel,
@@ -47,6 +49,8 @@
     onClose: () => void;
     onRetry?: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
+    onInspectItem?: (item: Item) => void;
+    onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
     onJumpChannel: (slug: string) => void;
@@ -108,6 +112,8 @@
           {selectedAttachments}
           {themeKey}
           downloadState={activeDownloads[parentItem.id] ?? null}
+          {onInspectItem}
+          {onInspectAttachment}
           {onOpenLightbox}
           {onOpenReader}
           onOpenThread={() => {}}
@@ -161,6 +167,8 @@
             {selectedAttachments}
             {themeKey}
             downloadState={activeDownloads[r.id] ?? null}
+            {onInspectItem}
+            {onInspectAttachment}
             {onOpenLightbox}
             {onOpenReader}
             onOpenThread={() => {}}

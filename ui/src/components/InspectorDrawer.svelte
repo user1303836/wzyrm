@@ -1,0 +1,981 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import type {
+    Attachment,
+    AttachmentLocationResponse,
+    AttachmentMetadata,
+    Item
+  } from '../lib/types';
+  import { fetchAttachmentMetadata, resolveAssetUrl } from '../lib/api';
+  import { extractNormalizedExt } from '../lib/fileIcons';
+  import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
+  import FileTypeIcon from './FileTypeIcon.svelte';
+  import Icon from './Icon.svelte';
+
+  let {
+    item,
+    initialAttachmentId = null,
+    onClose,
+    onTogglePin,
+    onSaveNote,
+    onAddTag,
+    onRemoveTag,
+    onJumpChannel,
+    onClickTag,
+    onSearchExtension,
+    onOpenLightbox,
+    onOpenTabDump,
+    onDownloadAttachment,
+    onRevealAttachment,
+    onToast
+  }: {
+    item: Item | null;
+    initialAttachmentId?: string | null;
+    onClose: () => void;
+    onTogglePin: (item: Item) => void;
+    onSaveNote: (item: Item, nextBody: string) => Promise<void>;
+    onAddTag: (item: Item, tag: string) => void;
+    onRemoveTag: (item: Item, tag: string) => void;
+    onJumpChannel: (slug: string) => void;
+    onClickTag: (tag: string) => void;
+    onSearchExtension: (ext: string) => void;
+    onOpenLightbox: (att: Attachment, item: Item) => void;
+    onOpenTabDump?: (item: Item) => void;
+    onDownloadAttachment: (att: Attachment) => void;
+    onRevealAttachment: (att: Attachment) => void;
+    onToast?: (msg: string) => void;
+  } = $props();
+
+  let selectedAttId = $state<string | null>(null);
+  let noteDraft = $state('');
+  let savingNote = $state(false);
+  let noteSavedFlash = $state(false);
+  let addingTag = $state(false);
+  let tagDraft = $state('');
+
+  let loadingMeta = $state(false);
+  let hydratedAtt = $state<Attachment | null>(null);
+  let metaData = $state<AttachmentMetadata | null>(null);
+  let locData = $state<AttachmentLocationResponse | null>(null);
+  let metaReqSeq = 0;
+
+  let ocrExpanded = $state(false);
+  let copiedKey = $state<string | null>(null);
+
+  let audioEl: HTMLAudioElement | undefined = $state();
+  let audioPlaying = $state(false);
+  let audioProgress = $state(0);
+
+  const attachments = $derived(item?.attachments ?? []);
+  const activeAttachment = $derived.by((): Attachment | null => {
+    if (attachments.length === 0) return null;
+    if (selectedAttId) {
+      const found = attachments.find((a) => a.id === selectedAttId);
+      if (found) return found;
+    }
+    return attachments[0];
+  });
+
+  const effectiveAtt = $derived(
+    hydratedAtt && activeAttachment && hydratedAtt.id === activeAttachment.id
+      ? hydratedAtt
+      : activeAttachment
+  );
+
+  const effectiveMeta = $derived<AttachmentMetadata>(
+    metaData ?? effectiveAtt?.metadata ?? {}
+  );
+
+  const firstLink = $derived(item?.links?.[0] ?? null);
+  const isTabDump = $derived(item?.metadata?.kind === 'tab_dump');
+  const attExt = $derived(
+    effectiveAtt
+      ? extractNormalizedExt(effectiveMeta.extension || effectiveAtt.filename)
+      : ''
+  );
+  const effectiveLocalPath = $derived(
+    (locData?.exists_on_hub && locData.local_path) || effectiveAtt?.linked_path || null
+  );
+
+  let lastItemId = '';
+  let lastInitAttId: string | null = null;
+  $effect(() => {
+    const id = item?.id ?? '';
+    const initAtt = initialAttachmentId ?? null;
+    if (id !== lastItemId || initAtt !== lastInitAttId) {
+      lastItemId = id;
+      lastInitAttId = initAtt;
+      noteDraft = item?.body ?? '';
+      selectedAttId = initAtt ?? item?.attachments?.[0]?.id ?? null;
+      addingTag = false;
+      tagDraft = '';
+      ocrExpanded = false;
+      stopAudio();
+    } else if (item && !savingNote && document.activeElement?.getAttribute('data-inspector-note') !== '1') {
+      noteDraft = item.body ?? '';
+    }
+  });
+
+  let loadedMetaForAttId = '';
+  $effect(() => {
+    const attId = activeAttachment?.id ?? '';
+    if (!attId) {
+      loadedMetaForAttId = '';
+      hydratedAtt = null;
+      metaData = null;
+      locData = null;
+      loadingMeta = false;
+      return;
+    }
+    if (attId === loadedMetaForAttId) return;
+    loadedMetaForAttId = attId;
+    const seq = ++metaReqSeq;
+    hydratedAtt = null;
+    metaData = activeAttachment?.metadata ?? null;
+    locData = null;
+    loadingMeta = true;
+    stopAudio();
+
+    fetchAttachmentMetadata(attId)
+      .then((res) => {
+        if (seq !== metaReqSeq) return;
+        hydratedAtt = res.attachment;
+        metaData = res.metadata ?? res.attachment.metadata ?? {};
+        locData = res.location ?? null;
+      })
+      .catch(() => {
+        if (seq !== metaReqSeq) return;
+      })
+      .finally(() => {
+        if (seq === metaReqSeq) loadingMeta = false;
+      });
+  });
+
+  function stopAudio() {
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.currentTime = 0;
+    }
+    audioPlaying = false;
+    audioProgress = 0;
+  }
+
+  onDestroy(() => {
+    stopAudio();
+  });
+
+  function toggleAudioPlay() {
+    if (!audioEl) return;
+    if (audioEl.paused) {
+      audioEl.play().catch(() => {});
+    } else {
+      audioEl.pause();
+    }
+  }
+
+  async function saveNoteIfChanged() {
+    if (!item || savingNote) return;
+    const trimmed = noteDraft;
+    if (trimmed === (item.body ?? '')) return;
+    savingNote = true;
+    try {
+      await onSaveNote(item, trimmed);
+      noteSavedFlash = true;
+      setTimeout(() => (noteSavedFlash = false), 1400);
+    } catch {
+      onToast?.('Failed to save note');
+    } finally {
+      savingNote = false;
+    }
+  }
+
+  function submitTag(e: SubmitEvent) {
+    e.preventDefault();
+    if (!item) return;
+    const cleaned = tagDraft.trim().replace(/^#/, '');
+    if (cleaned) onAddTag(item, cleaned);
+    tagDraft = '';
+    addingTag = false;
+  }
+
+  async function copyVal(value: string, key: string, toastMsg?: string) {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      copiedKey = key;
+      setTimeout(() => {
+        if (copiedKey === key) copiedKey = null;
+      }, 1300);
+      if (toastMsg) onToast?.(toastMsg);
+    } catch {}
+  }
+
+  function formatFullDate(iso?: string): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
+
+  function formatSampleRate(hz?: number): string {
+    if (!hz || hz <= 0) return '';
+    const khz = hz / 1000;
+    return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
+  }
+
+  function formatBitrate(bps?: number): string {
+    if (!bps || bps <= 0) return '';
+    if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+    return `${Math.round(bps / 1000)} kbps`;
+  }
+
+  function formatChannels(ch?: number): string {
+    if (!ch || ch <= 0) return '';
+    if (ch === 1) return 'Mono';
+    if (ch === 2) return 'Stereo';
+    return `${ch} ch`;
+  }
+
+  function formatFps(fps?: number): string {
+    if (!fps || fps <= 0) return '';
+    const rounded = Math.round(fps * 100) / 100;
+    return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(2).replace(/0$/, '')} fps`;
+  }
+
+  function storageLabel(att: Attachment): string {
+    if (att.storage_backend === 's3') return 'S3 / R2';
+    if (att.storage_mode === 'linked') return att.source_offline ? 'Linked (offline)' : 'Linked';
+    if (att.storage_mode === 'cow_clone') return 'Local · CoW';
+    return 'Local';
+  }
+
+  const friendlyTypeLabel = $derived.by(() => {
+    if (!effectiveAtt) return '';
+    const ft = typeof effectiveMeta.friendly_type === 'string' ? effectiveMeta.friendly_type.trim() : '';
+    if (ft && attExt) return `${ft} (.${attExt})`;
+    if (ft) return ft;
+    if (effectiveMeta.format && attExt) return `${effectiveMeta.format} (.${attExt})`;
+    if (attExt) return `.${attExt.toUpperCase()} File`;
+    return effectiveAtt.mime_type || '';
+  });
+
+  const dominantColors = $derived.by((): string[] => {
+    const raw = effectiveMeta.dominant_colors;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c));
+  });
+
+  const sampleRateVal = $derived(effectiveMeta.sample_rate || effectiveAtt?.sample_rate || 0);
+  const bitDepthVal = $derived(effectiveMeta.bit_depth || effectiveAtt?.bit_depth || 0);
+  const channelsVal = $derived(effectiveMeta.channels || effectiveAtt?.audio_channels || 0);
+  const hasSourceSection = $derived(
+    Boolean(firstLink || item?.source_device || (item && item.author_kind !== 'user'))
+  );
+  const tauriActive = $derived(isTauri());
+</script>
+
+{#if item}
+  <aside
+    data-wzyrm-part="inspector-drawer"
+    class="fixed inset-0 z-40 sm:static sm:z-auto w-full sm:w-[348px] lg:w-[364px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col h-full"
+    aria-label="Item inspector"
+  >
+    <div class="h-[44px] px-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0 select-none">
+      <div class="flex items-center gap-2 min-w-0">
+        <Icon name="info" size={14} class="text-[var(--ink-secondary)]" />
+        <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
+          Inspector
+        </span>
+      </div>
+
+      <div class="flex items-center gap-0.5 shrink-0">
+        {#if !item._queued}
+          <button
+            type="button"
+            onclick={() => onTogglePin(item)}
+            class={`p-1.5 rounded-md hover:bg-[var(--bg-hover)] transition cursor-pointer ${
+              item.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+            }`}
+            title={item.pinned ? 'Unpin' : 'Pin'}
+            aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
+          >
+            <Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />
+          </button>
+        {/if}
+
+        {#if effectiveAtt && !effectiveAtt.source_offline}
+          {#if tauriActive}
+            <button
+              type="button"
+              onclick={() => onRevealAttachment(effectiveAtt)}
+              class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              title={fileManagerRevealLabel()}
+              aria-label={fileManagerRevealLabel()}
+            >
+              <Icon name="folder-open" size={14} />
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => onDownloadAttachment(effectiveAtt)}
+            class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+            title={`Download ${effectiveAtt.filename}`}
+            aria-label={`Download ${effectiveAtt.filename}`}
+          >
+            <Icon name="download" size={14} />
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          onclick={onClose}
+          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+          title="Close (Esc)"
+          aria-label="Close inspector"
+        >
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+      <!-- Attachment switcher when item has >1 attachment -->
+      {#if attachments.length > 1}
+        <div class="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {#each attachments as att (att.id)}
+            <button
+              type="button"
+              onclick={() => (selectedAttId = att.id)}
+              class={`px-2 py-1 rounded-md border font-mono-meta text-[10.5px] transition cursor-pointer whitespace-nowrap max-w-[140px] truncate ${
+                activeAttachment?.id === att.id
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--ink-primary)] font-medium'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              {att.filename}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- Top Preview Header -->
+      {#if effectiveAtt}
+        {#if effectiveAtt.kind === 'image'}
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] overflow-hidden relative group">
+            <button
+              type="button"
+              onclick={() => onOpenLightbox(effectiveAtt, item)}
+              class="w-full block cursor-zoom-in"
+              aria-label={`Open ${effectiveAtt.filename} in Lightbox`}
+            >
+              <img
+                src={resolveAssetUrl(effectiveAtt.thumb_url || effectiveAtt.content_url)}
+                alt={effectiveAtt.filename}
+                class="w-full max-h-[210px] object-contain bg-[var(--bg-subtle)] block"
+              />
+            </button>
+            <span class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white uppercase">
+              {effectiveMeta.format || fileExtension(effectiveAtt.filename)}
+            </span>
+          </div>
+          <div class="text-[12.5px] font-medium text-[var(--ink-primary)] break-all -mt-2">
+            {effectiveAtt.filename}
+          </div>
+        {:else if effectiveAtt.kind === 'video'}
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-black overflow-hidden relative">
+            <button
+              type="button"
+              onclick={() => onOpenLightbox(effectiveAtt, item)}
+              class="w-full block cursor-zoom-in relative"
+              aria-label={`Preview ${effectiveAtt.filename}`}
+            >
+              {#if effectiveAtt.thumb_url}
+                <img
+                  src={resolveAssetUrl(effectiveAtt.thumb_url)}
+                  alt={effectiveAtt.filename}
+                  class="w-full max-h-[196px] object-contain bg-black block"
+                />
+              {:else}
+                <div class="h-32 flex items-center justify-center text-white/60">
+                  <Icon name="video" size={24} />
+                </div>
+              {/if}
+              <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span class="w-9 h-9 rounded-full bg-black/65 border border-white/20 text-white flex items-center justify-center">
+                  <Icon name="play" size={14} />
+                </span>
+              </div>
+              <div class="pointer-events-none absolute top-2 right-2 flex items-center gap-1">
+                {#if effectiveAtt.duration_ms}
+                  <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white">
+                    {formatDuration(effectiveAtt.duration_ms)}
+                  </span>
+                {/if}
+                <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white uppercase">
+                  {fileExtension(effectiveAtt.filename)}
+                </span>
+              </div>
+            </button>
+          </div>
+          <div class="text-[12.5px] font-medium text-[var(--ink-primary)] break-all -mt-2">
+            {effectiveAtt.filename}
+          </div>
+        {:else if effectiveAtt.kind === 'audio'}
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-3 space-y-2.5">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                disabled={effectiveAtt.source_offline}
+                onclick={toggleAudioPlay}
+                class="w-9 h-9 rounded-full bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] flex items-center justify-center shrink-0 transition cursor-pointer disabled:opacity-40"
+                aria-label={audioPlaying ? 'Pause audio' : 'Play audio'}
+              >
+                <Icon name={audioPlaying ? 'pause' : 'play'} size={14} />
+              </button>
+              <div class="min-w-0 flex-1">
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
+                  {effectiveAtt.filename}
+                </div>
+                <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] mt-0.5">
+                  {#if effectiveAtt.duration_ms}{formatDuration(effectiveAtt.duration_ms)} · {/if}
+                  {effectiveMeta.audio_codec || fileExtension(effectiveAtt.filename)}
+                </div>
+              </div>
+            </div>
+
+            {#if effectiveAtt.waveform && effectiveAtt.waveform.length > 0}
+              <div class="h-8 flex items-end gap-[2px] px-0.5">
+                {#each effectiveAtt.waveform.slice(0, 48) as peak, idx}
+                  {@const filled = idx / Math.min(48, effectiveAtt.waveform.length) <= audioProgress}
+                  <div
+                    class="flex-1 rounded-[1px]"
+                    style={`height: ${Math.max(14, Math.round(peak * 100))}%; background: ${filled ? 'var(--wave-played)' : 'var(--wave-idle)'};`}
+                  ></div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if !effectiveAtt.source_offline}
+              <audio
+                bind:this={audioEl}
+                src={resolveAssetUrl(effectiveAtt.content_url)}
+                preload="metadata"
+                onplay={() => (audioPlaying = true)}
+                onpause={() => (audioPlaying = false)}
+                onended={() => {
+                  audioPlaying = false;
+                  audioProgress = 0;
+                }}
+                ontimeupdate={() => {
+                  if (audioEl && audioEl.duration > 0) {
+                    audioProgress = audioEl.currentTime / audioEl.duration;
+                  }
+                }}
+                class="hidden"
+              ></audio>
+            {/if}
+          </div>
+        {:else}
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5 flex items-center gap-3">
+            <FileTypeIcon
+              filename={effectiveAtt.filename}
+              localPath={effectiveLocalPath}
+              size={48}
+            />
+            <div class="min-w-0 flex-1">
+              <div class="text-[13px] font-medium text-[var(--ink-primary)] break-all leading-snug">
+                {effectiveAtt.filename}
+              </div>
+              <div class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-0.5 truncate">
+                {effectiveMeta.friendly_type || (attExt ? `.${attExt.toUpperCase()} File` : effectiveAtt.mime_type)}
+              </div>
+            </div>
+          </div>
+        {/if}
+      {:else if isTabDump}
+        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5 flex items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--accent)] shrink-0">
+              <Icon name="app-window" size={16} />
+            </div>
+            <div class="min-w-0">
+              <div class="text-[13px] font-medium text-[var(--ink-primary)] truncate">
+                {item.body || 'Tab Dump'}
+              </div>
+              <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+                {typeof item.metadata?.total_tabs === 'number' ? `${item.metadata.total_tabs} tabs` : 'Tab Dump'}
+              </div>
+            </div>
+          </div>
+          {#if onOpenTabDump}
+            <button
+              type="button"
+              onclick={() => onOpenTabDump(item)}
+              class="h-7 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11.5px] font-medium text-[var(--ink-primary)] transition cursor-pointer shrink-0"
+            >
+              Open
+            </button>
+          {/if}
+        </div>
+      {:else if firstLink}
+        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3 space-y-1.5">
+          <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+            <span class="flex items-center gap-1.5 min-w-0">
+              {#if firstLink.favicon_url}
+                <img src={resolveAssetUrl(firstLink.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
+              {:else}
+                <Icon name="globe" size={12} />
+              {/if}
+              <span class="truncate">{firstLink.site_name || firstLink.domain}</span>
+            </span>
+            <a
+              href={firstLink.canonical_url || firstLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-[var(--accent)] hover:underline inline-flex items-center gap-1 shrink-0"
+            >
+              <span>Open</span>
+              <Icon name="external-link" size={11} />
+            </a>
+          </div>
+          {#if firstLink.title}
+            <div class="text-[13px] font-medium text-[var(--ink-primary)] leading-snug">
+              {firstLink.title}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- Editable Note -->
+      {#if !isTabDump}
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label for="inspector-note-input" class="text-[11px] font-medium text-[var(--ink-muted)]">Note</label>
+            {#if savingNote}
+              <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
+            {:else if noteSavedFlash}
+              <span class="font-mono-meta text-[10px] text-[var(--status-ok)]">Saved</span>
+            {/if}
+          </div>
+          <textarea
+            id="inspector-note-input"
+            data-inspector-note="1"
+            bind:value={noteDraft}
+            rows={3}
+            disabled={item._queued}
+            onblur={saveNoteIfChanged}
+            onkeydown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                saveNoteIfChanged();
+              }
+            }}
+            placeholder="Add a note… (⌘↵ or blur to save)"
+            class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-canvas)] text-[12.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none resize-y transition"
+          ></textarea>
+        </div>
+      {/if}
+
+      <!-- Channel, Extension Pill & Tags -->
+      <div class="space-y-2">
+        <div class="text-[11px] font-medium text-[var(--ink-muted)]">Channel &amp; Tags</div>
+        <div class="flex items-center flex-wrap gap-1.5">
+          {#if item.channel_slug}
+            <button
+              type="button"
+              onclick={() => onJumpChannel(item.channel_slug!)}
+              class="font-mono-meta text-[11px] px-2 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-primary)] transition cursor-pointer"
+            >
+              #{item.channel_slug}
+            </button>
+          {/if}
+
+          {#if attExt}
+            <button
+              type="button"
+              data-inspector-ext-pill={attExt}
+              onclick={() => onSearchExtension(attExt)}
+              class="font-mono-meta text-[11px] px-2 py-0.5 rounded-sm bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] text-[var(--accent)] border border-[var(--accent-border)] transition cursor-pointer"
+              title={`Find all .${attExt} files across all channels`}
+            >
+              .{attExt}
+            </button>
+          {/if}
+
+          {#each item.tags ?? [] as tg (tg.id)}
+            {@const isAuto = tg.source === 'auto'}
+            <span
+              class={`inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
+                isAuto
+                  ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+              }`}
+            >
+              <button
+                type="button"
+                onclick={() => onClickTag(tg.name)}
+                class="hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                #{tg.name}
+              </button>
+              {#if !item._queued}
+                <button
+                  type="button"
+                  onclick={() => onRemoveTag(item, tg.name)}
+                  class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                  aria-label={`Remove tag ${tg.name}`}
+                >
+                  <Icon name="x" size={10} />
+                </button>
+              {/if}
+            </span>
+          {/each}
+
+          {#if !item._queued}
+            {#if addingTag}
+              <form onsubmit={submitTag} class="inline-flex">
+                <input
+                  bind:value={tagDraft}
+                  placeholder="tag…"
+                  onblur={() => {
+                    if (!tagDraft.trim()) addingTag = false;
+                  }}
+                  class="font-mono-meta text-[11px] w-20 px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
+                />
+              </form>
+            {:else}
+              <button
+                type="button"
+                onclick={() => (addingTag = true)}
+                class="inline-flex items-center gap-0.5 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+              >
+                <Icon name="plus" size={10} />
+                <span>tag</span>
+              </button>
+            {/if}
+          {/if}
+        </div>
+      </div>
+
+      <!-- Source Section (only when source metadata exists) -->
+      {#if hasSourceSection}
+        <div class="pt-3 border-t border-[var(--border-hairline)] space-y-1.5">
+          <div class="text-[11px] font-medium text-[var(--ink-muted)]">Source</div>
+          <div class="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] text-[11.5px]">
+            {#if firstLink?.title || firstLink?.site_name}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Author / Site</span>
+                <span class="text-[var(--ink-primary)] text-right truncate">
+                  {firstLink.title || firstLink.site_name}
+                </span>
+              </div>
+            {:else if item.author_kind !== 'user' && item.author_name}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Author</span>
+                <span class="font-mono-meta text-[var(--ink-primary)] truncate">{item.author_name}</span>
+              </div>
+            {/if}
+
+            {#if firstLink}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Source URL</span>
+                <a
+                  href={firstLink.canonical_url || firstLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onclick={(e) => {
+                    if (isTauri()) {
+                      e.preventDefault();
+                      openExternalUrl(firstLink.canonical_url || firstLink.url).catch(() => {});
+                    }
+                  }}
+                  class="font-mono-meta text-[11px] text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline truncate text-right"
+                >
+                  {firstLink.domain}
+                </a>
+              </div>
+            {/if}
+
+            {#if item.source_device}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Captured from</span>
+                <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] truncate">
+                  {item.source_device}
+                </span>
+              </div>
+            {/if}
+
+            <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+              <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
+                {formatFullDate(item.created_at)}
+              </span>
+            </div>
+          </div>
+        </div>
+      {/if}
+
+      <!-- Type-Aware File Metadata Table -->
+      {#if effectiveAtt}
+        <div class="pt-3 border-t border-[var(--border-hairline)] space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-medium text-[var(--ink-muted)]">Metadata</span>
+            {#if loadingMeta}
+              <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] text-[var(--ink-muted)] wzyrm-loading-delayed">
+                <svg class="w-2.5 h-2.5 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span>Reading…</span>
+              </span>
+            {/if}
+          </div>
+
+          <div
+            data-inspector-meta-table
+            class="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] text-[11.5px]"
+          >
+            {#if friendlyTypeLabel}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Type</span>
+                <span class="text-[var(--ink-primary)] text-right truncate">{friendlyTypeLabel}</span>
+              </div>
+            {/if}
+
+            {#if effectiveAtt.kind === 'image'}
+              {#if effectiveAtt.width && effectiveAtt.height}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Dimensions</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {effectiveAtt.width} × {effectiveAtt.height}
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveMeta.format}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Format</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{effectiveMeta.format}</span>
+                </div>
+              {/if}
+              {#if dominantColors.length > 0}
+                <div class="px-2.5 py-2 flex items-center justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Colors</span>
+                  <div class="flex items-center gap-1.5 flex-wrap justify-end" data-inspector-colors>
+                    {#each dominantColors as hex (hex)}
+                      <button
+                        type="button"
+                        onclick={() => copyVal(hex, `color-${hex}`, `Copied ${hex}`)}
+                        title={`Copy ${hex}`}
+                        aria-label={`Copy color ${hex}`}
+                        class="w-5 h-5 rounded-sm border border-black/15 cursor-pointer transition hover:ring-1 hover:ring-[var(--ink-primary)]"
+                        style={`background: ${hex};`}
+                      ></button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            {/if}
+
+            {#if effectiveAtt.kind === 'audio'}
+              {#if effectiveAtt.duration_ms}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Duration</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatDuration(effectiveAtt.duration_ms)}
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveMeta.audio_codec}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Encoding</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{effectiveMeta.audio_codec}</span>
+                </div>
+              {/if}
+              {#if sampleRateVal > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Sample Rate</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatSampleRate(sampleRateVal)}
+                  </span>
+                </div>
+              {/if}
+              {#if bitDepthVal > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Bit Depth</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {bitDepthVal}-bit
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveMeta.bitrate && effectiveMeta.bitrate > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Bitrate</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatBitrate(effectiveMeta.bitrate)}
+                  </span>
+                </div>
+              {/if}
+              {#if channelsVal > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Channels</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)]">
+                    {formatChannels(channelsVal)}
+                  </span>
+                </div>
+              {/if}
+            {/if}
+
+            {#if effectiveAtt.kind === 'video'}
+              {#if effectiveAtt.duration_ms}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Duration</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatDuration(effectiveAtt.duration_ms)}
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveAtt.width && effectiveAtt.height}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Resolution</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {effectiveAtt.width} × {effectiveAtt.height}
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveMeta.fps && effectiveMeta.fps > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Frame Rate</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatFps(effectiveMeta.fps)}
+                  </span>
+                </div>
+              {/if}
+              {#if effectiveMeta.video_codec}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Video Codec</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{effectiveMeta.video_codec}</span>
+                </div>
+              {/if}
+              {#if effectiveMeta.audio_codec}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Audio Codec</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{effectiveMeta.audio_codec}</span>
+                </div>
+              {/if}
+              {#if effectiveMeta.bitrate && effectiveMeta.bitrate > 0}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">Bitrate</span>
+                  <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums">
+                    {formatBitrate(effectiveMeta.bitrate)}
+                  </span>
+                </div>
+              {/if}
+            {/if}
+
+            <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+              <span class="text-[var(--ink-muted)] shrink-0">Size</span>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-primary)] tabular-nums text-right">
+                {formatBytes(effectiveAtt.size_bytes)} · {effectiveAtt.size_bytes.toLocaleString()} B
+              </span>
+            </div>
+
+            <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+              <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
+                {formatFullDate(effectiveAtt.created_at || item.created_at)}
+              </span>
+            </div>
+
+            <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+              <span class="text-[var(--ink-muted)] shrink-0">Storage</span>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)]">
+                {storageLabel(effectiveAtt)}
+              </span>
+            </div>
+
+            {#if effectiveLocalPath}
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Location</span>
+                <button
+                  type="button"
+                  onclick={() => {
+                    if (tauriActive) {
+                      onRevealAttachment(effectiveAtt);
+                    } else {
+                      copyVal(effectiveLocalPath, 'location', 'Path copied');
+                    }
+                  }}
+                  title={tauriActive ? `${fileManagerRevealLabel()}: ${effectiveLocalPath}` : `Copy path: ${effectiveLocalPath}`}
+                  class="font-mono-meta text-[11px] text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline truncate text-right cursor-pointer min-w-0"
+                >
+                  {effectiveLocalPath}
+                </button>
+              </div>
+            {/if}
+
+            {#if effectiveAtt.blob_hash}
+              <div class="px-2.5 py-1.5 flex items-center justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">SHA-256</span>
+                <button
+                  type="button"
+                  onclick={() => copyVal(effectiveAtt.blob_hash!, 'sha256', 'SHA-256 copied')}
+                  class="inline-flex items-center gap-1 font-mono-meta text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                  title={`Copy full SHA-256 (${effectiveAtt.blob_hash})`}
+                >
+                  <span>{effectiveAtt.blob_hash.slice(0, 10)}…{effectiveAtt.blob_hash.slice(-6)}</span>
+                  <Icon name={copiedKey === 'sha256' ? 'check' : 'copy'} size={11} />
+                </button>
+              </div>
+            {/if}
+          </div>
+        </div>
+
+        {#if effectiveAtt.extracted_text?.trim()}
+          <div class="pt-3 border-t border-[var(--border-hairline)] space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onclick={() => (ocrExpanded = !ocrExpanded)}
+                class="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                <Icon name={ocrExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
+                <span>Extracted Text</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => copyVal(effectiveAtt.extracted_text!.trim(), 'ocr', 'Extracted text copied')}
+                class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                <Icon name={copiedKey === 'ocr' ? 'check' : 'copy'} size={11} />
+                <span>{copiedKey === 'ocr' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            {#if ocrExpanded}
+              <div class="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 text-[11.5px] leading-[1.55] text-[var(--ink-secondary)] whitespace-pre-wrap break-words select-text max-h-[200px] overflow-y-auto">
+                {effectiveAtt.extracted_text.trim()}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      {:else if !hasSourceSection}
+        <div class="pt-3 border-t border-[var(--border-hairline)]">
+          <div class="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] text-[11.5px]">
+            <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+              <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
+              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)]">
+                {formatFullDate(item.created_at)}
+              </span>
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+  </aside>
+{/if}

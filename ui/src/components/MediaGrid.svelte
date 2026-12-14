@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Attachment, Item } from '../lib/types';
-  import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { fileExtension, formatBytes, formatDateDivider, formatDuration } from '../lib/format';
+  import { localYMDFromISO } from '../lib/dateFilter';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     beginNativePointerDrag,
@@ -8,13 +9,16 @@
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
+  import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
 
   let {
     items,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
+    scrollContainer = null,
     onOpenLightbox,
+    onInspectAttachment,
     onOpenTabDump,
     onJumpChannel,
     onToggleSelectAttachment,
@@ -27,7 +31,9 @@
     items: Item[];
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
+    scrollContainer?: HTMLElement | null;
     onOpenLightbox: (att: Attachment, item: Item) => void;
+    onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
@@ -49,6 +55,9 @@
   let suppressClickAfterDrag = false;
   let scrubState = $state<{ attId: string; ratio: number } | null>(null);
   let spriteDims = $state<Record<string, { w: number; h: number }>>({});
+  let gridRootEl: HTMLDivElement | undefined = $state();
+  let activeScrollLabel = $state<string | null>(null);
+  let scrollPillVisible = $state(false);
 
   function captureSpriteDims(node: HTMLImageElement, url: string) {
     let currentUrl = url;
@@ -136,9 +145,74 @@
     return out;
   });
 
+  const dateGroups = $derived.by(() => {
+    const byDay = new Map<string, { key: string; label: string; tiles: GridTile[] }>();
+    for (const tile of tiles) {
+      const key = localYMDFromISO(tile.item.created_at);
+      let group = byDay.get(key);
+      if (!group) {
+        group = { key, label: formatDateDivider(tile.item.created_at), tiles: [] };
+        byDay.set(key, group);
+      }
+      group.tiles.push(tile);
+    }
+    return Array.from(byDay.values());
+  });
+
   const gridAttachments = $derived(
     tiles.filter((t): t is Extract<GridTile, { kind: 'attachment' }> => t.kind === 'attachment').map((t) => t.att)
   );
+
+  $effect(() => {
+    const scroller = scrollContainer;
+    const count = dateGroups.length;
+    if (!scroller || count === 0) {
+      scrollPillVisible = false;
+      activeScrollLabel = null;
+      return;
+    }
+
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleScroll = () => {
+      if (!gridRootEl) return;
+      if (scroller.scrollTop <= 16) {
+        scrollPillVisible = false;
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        return;
+      }
+
+      const containerTop = scroller.getBoundingClientRect().top;
+      const sections = gridRootEl.querySelectorAll<HTMLElement>('[data-grid-date-group]');
+      let current: HTMLElement | null = sections[0] ?? null;
+      for (const sec of sections) {
+        if (sec.getBoundingClientRect().top <= containerTop + 48) {
+          current = sec;
+        } else {
+          break;
+        }
+      }
+      const label = current?.dataset.gridDateLabel || null;
+      if (label) {
+        activeScrollLabel = label;
+        scrollPillVisible = true;
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          scrollPillVisible = false;
+          hideTimer = null;
+        }, 900);
+      }
+    };
+
+    scroller.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener('scroll', handleScroll);
+      if (hideTimer) clearTimeout(hideTimer);
+    };
+  });
 
   function dragTargetsFor(att: Attachment): Attachment[] {
     if (selectedIds.has(att.id) && selectedAttachments.length > 0) {
@@ -177,8 +251,38 @@
   }
 </script>
 
-<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
-  {#each tiles as tile (tile.key)}
+<div bind:this={gridRootEl} class="relative">
+  {#if dateGroups.length > 0 && activeScrollLabel}
+    <div
+      class={`sticky top-2 z-20 h-0 pointer-events-none flex justify-center items-start transition-opacity duration-200 ${
+        scrollPillVisible ? 'opacity-100' : 'opacity-0'
+      }`}
+      aria-hidden={!scrollPillVisible}
+    >
+      <span
+        data-grid-scroll-date-pill
+        class="inline-flex items-center h-6 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 text-[11px] font-mono-meta font-medium text-[var(--ink-primary)] whitespace-nowrap"
+        style="box-shadow: var(--shadow-toolbar);"
+      >
+        {activeScrollLabel}
+      </span>
+    </div>
+  {/if}
+
+  <div class="space-y-5">
+    {#each dateGroups as grp (grp.key)}
+      <section data-grid-date-group={grp.key} data-grid-date-label={grp.label}>
+        <div class="flex items-center gap-2 mb-2 px-0.5">
+          <h2 class="text-[12px] font-semibold tracking-[-0.01em] text-[var(--ink-secondary)]">
+            {grp.label}
+          </h2>
+          <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] tabular-nums">
+            {grp.tiles.length}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+          {#each grp.tiles as tile (tile.key)}
     {#if tile.kind === 'tab_dump'}
       {@const td = tabDumpMeta(tile.item)}
       <div class="group aspect-square flex flex-col">
@@ -366,16 +470,23 @@
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
           oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
           onclick={(e) => {
-            if (suppressClickAfterDrag) return;
+            if (suppressClickAfterDrag) {
+              e.preventDefault();
+              return;
+            }
             if (e.shiftKey && onRangeSelectAttachment) {
               e.preventDefault();
               onRangeSelectAttachment(tile.att, gridAttachments);
-            } else if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
+              return;
+            }
+            if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
               e.preventDefault();
               onToggleSelectAttachment(tile.att);
+              return;
             }
+            onInspectAttachment?.(tile.att, tile.item);
           }}
-          class={`group relative aspect-square rounded-lg border p-3 flex flex-col justify-between transition select-none cursor-grab ${
+          class={`group relative aspect-square rounded-lg border p-3 flex flex-col justify-between transition select-none cursor-pointer ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
@@ -409,9 +520,15 @@
           </div>
 
           <div class="my-auto flex flex-col items-center text-center px-1">
-            <div class="w-10 h-10 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] mb-2">
-              <Icon name={tile.att.kind === 'audio' ? 'music' : 'file-text'} size={18} />
-            </div>
+            {#if tile.att.kind === 'audio'}
+              <div class="w-11 h-11 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] mb-2">
+                <Icon name="music" size={18} />
+              </div>
+            {:else}
+              <div class="mb-2">
+                <FileTypeIcon filename={tile.att.filename} localPath={tile.att.linked_path} size={44} />
+              </div>
+            {/if}
             <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all">{tile.att.filename}</div>
           </div>
 
@@ -482,5 +599,9 @@
         <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">#{tile.item.channel_slug}</div>
       </button>
     {/if}
-  {/each}
+          {/each}
+        </div>
+      </section>
+    {/each}
+  </div>
 </div>
