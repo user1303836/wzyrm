@@ -152,6 +152,7 @@ func main() {
 	apiSrv.SetXDownloader(xdlWorker)
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
+	apiSrv.StartBackupScheduler(ctx)
 
 	handler := apiSrv.Handler()
 	remoteMgr.SetHandler(handler)

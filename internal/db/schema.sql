@@ -253,6 +253,13 @@ CREATE TABLE IF NOT EXISTS pairing_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash);
 
+CREATE TABLE IF NOT EXISTS offline_pins (
+    target_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (target_kind, target_id)
+);
+
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY,
     type TEXT NOT NULL,

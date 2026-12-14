@@ -259,6 +259,12 @@ type ServerInfo struct {
 	ActorID            string `json:"actor_id,omitempty"`
 }
 
+type OfflinePin struct {
+	TargetKind string    `json:"target_kind"` // attachment | item | channel
+	TargetID   string    `json:"target_id"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 type Device struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`

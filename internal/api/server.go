@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/autotag"
+	"github.com/user1303836/wzyrm/internal/backup"
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -52,9 +53,12 @@ type IdentityResolver func(r *http.Request) (actorID string, ok bool)
 type TailscaleStatusProbe func(ctx context.Context) model.TailscaleStatus
 
 type Server struct {
+	cfgMu      sync.Mutex
 	cfg        *config.Config
 	db         *db.DB
 	store      *storage.Manager
+	migrator   *storage.Migrator
+	backups    *backup.Manager
 	bus        *events.Bus
 	media      *media.Processor
 	unfurl     *unfurl.Worker
@@ -128,6 +132,7 @@ func NewServer(
 		cfg:        cfg,
 		db:         database,
 		store:      store,
+		backups:    backup.NewManager(cfg, database, store),
 		bus:        bus,
 		media:      mediaProc,
 		unfurl:     unfurlWorker,
@@ -139,6 +144,7 @@ func NewServer(
 		startedAt:  time.Now(),
 		tsCacheTTL: 3 * time.Second,
 	}
+	s.initMigrator()
 	s.registerRoutes()
 	return s
 }
@@ -231,10 +237,24 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// Health, Status, Storage Reconnect, Prefs & Bootstrap
+	// Health, Status, Storage, Backups, Offline Pins, Prefs & Bootstrap
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("POST /api/v1/storage/reconnect", s.handleStorageReconnect)
+	s.mux.HandleFunc("GET /api/v1/storage/volumes", s.handleListStorageVolumes)
+	s.mux.HandleFunc("POST /api/v1/storage/inspect", s.handleInspectStorage)
+	s.mux.HandleFunc("GET /api/v1/storage/migration", s.handleGetStorageMigration)
+	s.mux.HandleFunc("POST /api/v1/storage/migration/start", s.handleStartStorageMigration)
+	s.mux.HandleFunc("POST /api/v1/storage/migration/cancel", s.handleCancelStorageMigration)
+	s.mux.HandleFunc("POST /api/v1/storage/migration/cleanup", s.handleCleanupStorageMigration)
+	s.mux.HandleFunc("GET /api/v1/offline-pins", s.handleListOfflinePins)
+	s.mux.HandleFunc("POST /api/v1/offline-pins", s.handleCreateOfflinePin)
+	s.mux.HandleFunc("DELETE /api/v1/offline-pins/{kind}/{id}", s.handleDeleteOfflinePin)
+	s.mux.HandleFunc("GET /api/v1/backups/status", s.handleGetBackupStatus)
+	s.mux.HandleFunc("PUT /api/v1/backups/config", s.handleUpdateBackupConfig)
+	s.mux.HandleFunc("POST /api/v1/backups/run", s.handleRunBackup)
+	s.mux.HandleFunc("POST /api/v1/backups/inspect", s.handleInspectBackup)
+	s.mux.HandleFunc("POST /api/v1/backups/restore", s.handleRestoreBackup)
 	s.mux.HandleFunc("GET /api/v1/prefs", s.handleGetPrefs)
 	s.mux.HandleFunc("PUT /api/v1/prefs", s.handleUpdatePrefs)
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)

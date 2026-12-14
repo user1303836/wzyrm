@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
@@ -51,9 +52,13 @@ type VolumeSnapshot struct {
 }
 
 type Manager struct {
+	mu sync.RWMutex
+
 	Store             BlobStore
+	activeStore       BlobStore
 	Local             *LocalStore
 	Spool             *LocalStore
+	OfflineCache      *LocalStore
 	Spooler           *SpoolingStore
 	Volume            *VolumeGuard
 	External          bool
@@ -66,10 +71,102 @@ type Manager struct {
 	EnableCoWClone    bool
 }
 
+type routerStore struct {
+	m *Manager
+}
+
+func (r *routerStore) BackendName() string {
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	if st == nil {
+		return "local"
+	}
+	return st.BackendName()
+}
+
+func (r *routerStore) Put(ctx context.Context, rd io.Reader) (string, int64, error) {
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.Put(ctx, rd)
+}
+
+func (r *routerStore) PutFromFile(ctx context.Context, srcPath string, allowCoW bool) (string, int64, string, error) {
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.PutFromFile(ctx, srcPath, allowCoW)
+}
+
+func (r *routerStore) Open(ctx context.Context, hash string) (ReadSeekCloser, int64, error) {
+	if r.m.Spool != nil {
+		if rsc, sz, err := r.m.Spool.Open(ctx, hash); err == nil {
+			return rsc, sz, nil
+		}
+	}
+	if r.m.OfflineCache != nil {
+		if rsc, sz, err := r.m.OfflineCache.Open(ctx, hash); err == nil {
+			return rsc, sz, nil
+		}
+	}
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.Open(ctx, hash)
+}
+
+func (r *routerStore) Stat(ctx context.Context, hash string) (int64, error) {
+	if r.m.Spool != nil {
+		if sz, err := r.m.Spool.Stat(ctx, hash); err == nil {
+			return sz, nil
+		}
+	}
+	if r.m.OfflineCache != nil {
+		if sz, err := r.m.OfflineCache.Stat(ctx, hash); err == nil {
+			return sz, nil
+		}
+	}
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.Stat(ctx, hash)
+}
+
+func (r *routerStore) Delete(ctx context.Context, hash string) error {
+	if r.m.Spool != nil {
+		_ = r.m.Spool.Delete(ctx, hash)
+	}
+	if r.m.OfflineCache != nil {
+		_ = r.m.OfflineCache.Delete(ctx, hash)
+	}
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.Delete(ctx, hash)
+}
+
+func (r *routerStore) LocalPath(hash string) (string, bool) {
+	if r.m.Spool != nil {
+		if p, ok := r.m.Spool.LocalPath(hash); ok {
+			return p, true
+		}
+	}
+	if r.m.OfflineCache != nil {
+		if p, ok := r.m.OfflineCache.LocalPath(hash); ok {
+			return p, true
+		}
+	}
+	r.m.mu.RLock()
+	st := r.m.activeStore
+	r.m.mu.RUnlock()
+	return st.LocalPath(hash)
+}
+
 func NewManager(cfg *config.Config) (*Manager, error) {
 	isExternal := cfg.IsExternalBlobDir() || strings.TrimSpace(cfg.Storage.VolumeID) != ""
 
-	localDirs := []string{cfg.DataDir, cfg.DerivedDir(), cfg.TempDir(), cfg.SpoolDir()}
+	localDirs := []string{cfg.DataDir, cfg.DerivedDir(), cfg.TempDir(), cfg.SpoolDir(), cfg.OfflineCacheDir()}
 	if !isExternal {
 		localDirs = append(localDirs, cfg.Storage.BlobDir)
 	}
@@ -93,24 +190,29 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	offlineCache, err := NewLocalStore(cfg.OfflineCacheDir(), cfg.TempDir())
+	if err != nil {
+		return nil, err
+	}
 
-	var store BlobStore = localStore
+	var active BlobStore = localStore
 	var spooler *SpoolingStore
 	if strings.EqualFold(cfg.Storage.Backend, "s3") {
 		s3Store, err := NewS3Store(cfg.Storage.S3, localStore)
 		if err != nil {
 			return nil, fmt.Errorf("init s3 blob store: %w", err)
 		}
-		store = s3Store
+		active = s3Store
 	} else if isExternal {
 		spooler = NewSpoolingStore(localStore, spoolStore, guard, cfg.TempDir())
-		store = spooler
+		active = spooler
 	}
 
-	return &Manager{
-		Store:             store,
+	mgr := &Manager{
+		activeStore:       active,
 		Local:             localStore,
 		Spool:             spoolStore,
+		OfflineCache:      offlineCache,
 		Spooler:           spooler,
 		Volume:            guard,
 		External:          isExternal,
@@ -121,22 +223,93 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 		TempDir:           cfg.TempDir(),
 		EnableViewsMirror: cfg.Storage.EnableViewsMirror,
 		EnableCoWClone:    cfg.Storage.EnableCoWClone,
-	}, nil
+	}
+	mgr.Store = &routerStore{m: mgr}
+	return mgr, nil
 }
 
 func (m *Manager) IsExternal() bool {
-	return m != nil && m.External
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.External
+}
+
+func (m *Manager) CurrentBlobDir() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.BlobDir
+}
+
+func (m *Manager) LocalStats(refresh bool) (int64, int64, error) {
+	if m == nil {
+		return 0, 0, nil
+	}
+	m.mu.RLock()
+	loc := m.Local
+	m.mu.RUnlock()
+	if loc == nil {
+		return 0, 0, nil
+	}
+	return loc.CachedStats(refresh)
+}
+
+// SwapDestination live-switches the active local/external blob store to a new verified destination with zero restart.
+func (m *Manager) SwapDestination(newBlobDir, volumeID, volumeLabel string) error {
+	defaultBlobDir := filepath.Clean(filepath.Join(m.DataDir, "blobs"))
+	cleanNew := filepath.Clean(newBlobDir)
+	isExternal := cleanNew != defaultBlobDir || strings.TrimSpace(volumeID) != ""
+
+	if !isExternal {
+		if err := os.MkdirAll(cleanNew, 0o755); err != nil {
+			return err
+		}
+	}
+
+	guard := NewVolumeGuard(cleanNew, isExternal, volumeID, volumeLabel)
+	localStore, err := NewLocalStoreGuarded(cleanNew, m.TempDir, guard)
+	if err != nil {
+		return err
+	}
+
+	var active BlobStore = localStore
+	var spooler *SpoolingStore
+	if isExternal {
+		spooler = NewSpoolingStore(localStore, m.Spool, guard, m.TempDir)
+		active = spooler
+	}
+
+	m.mu.Lock()
+	m.Local = localStore
+	m.Spooler = spooler
+	m.Volume = guard
+	m.External = isExternal
+	m.BlobDir = cleanNew
+	m.activeStore = active
+	m.mu.Unlock()
+	return nil
 }
 
 // CommitTempFile finalizes a staged upload file into the active BlobStore, honoring offline spooling.
 func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, int64, error) {
-	if m.Spooler != nil {
-		return m.Spooler.CommitTempFile(ctx, tempPath)
+	m.mu.RLock()
+	spooler := m.Spooler
+	local := m.Local
+	active := m.activeStore
+	m.mu.RUnlock()
+
+	if spooler != nil {
+		return spooler.CommitTempFile(ctx, tempPath)
 	}
-	if m.Store.BackendName() == "local" {
-		return m.Local.CommitTempFile(tempPath)
+	if active.BackendName() == "local" {
+		return local.CommitTempFile(tempPath)
 	}
-	hash, size, _, err := m.Store.PutFromFile(ctx, tempPath, false)
+	hash, size, _, err := active.PutFromFile(ctx, tempPath, false)
 	_ = os.Remove(tempPath)
 	return hash, size, err
 }
@@ -146,15 +319,21 @@ func (m *Manager) VolumeStatus(refresh bool) VolumeSnapshot {
 	if m == nil {
 		return snap
 	}
-	if m.Volume != nil {
-		snap.VolumeID, snap.VolumeLabel, snap.Available, snap.OfflineReason = m.Volume.Status(refresh)
+	m.mu.RLock()
+	vol := m.Volume
+	blobDir := m.BlobDir
+	active := m.activeStore
+	m.mu.RUnlock()
+
+	if vol != nil {
+		snap.VolumeID, snap.VolumeLabel, snap.Available, snap.OfflineReason = vol.Status(refresh)
 	}
 	if m.Spool != nil {
 		snap.SpooledCount, snap.SpooledBytes, _ = m.Spool.CachedStats(refresh)
 	}
 	if snap.Available {
-		target := m.BlobDir
-		if m.Store != nil && m.Store.BackendName() == "s3" {
+		target := blobDir
+		if active != nil && active.BackendName() == "s3" {
 			target = m.DataDir
 		}
 		if free, ok := DiskFreeBytes(target); ok {
@@ -168,10 +347,15 @@ func (m *Manager) Reconnect(ctx context.Context) ReconnectResult {
 	if m == nil {
 		return ReconnectResult{Available: true}
 	}
-	if m.Spooler != nil {
-		return m.Spooler.FlushSpool(ctx)
+	m.mu.RLock()
+	spooler := m.Spooler
+	vol := m.Volume
+	m.mu.RUnlock()
+
+	if spooler != nil {
+		return spooler.FlushSpool(ctx)
 	}
-	vid, label, avail, reason := m.Volume.Status(true)
+	vid, label, avail, reason := vol.Status(true)
 	var sc, sb int64
 	if m.Spool != nil {
 		sc, sb, _ = m.Spool.CachedStats(true)

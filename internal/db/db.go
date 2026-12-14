@@ -201,6 +201,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_devices_session_hash ON devices(session_hash)`,
 		`CREATE TABLE IF NOT EXISTS pairing_sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, verify_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', device_name TEXT NOT NULL DEFAULT '', device_kind TEXT NOT NULL DEFAULT '', device_platform TEXT NOT NULL DEFAULT '', issued_device_id TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash)`,
+		`CREATE TABLE IF NOT EXISTS offline_pins (target_kind TEXT NOT NULL, target_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (target_kind, target_id))`,
 	}
 	for _, ddl := range extraDDL {
 		if _, err := d.sql.ExecContext(ctx, ddl); err != nil {
@@ -274,6 +275,243 @@ func (d *DB) SetLibraryID(ctx context.Context, id string) error {
 	d.libID = id
 	d.libMu.Unlock()
 	return nil
+}
+
+func (d *DB) GetMeta(ctx context.Context, key string) (string, bool, error) {
+	var val string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (d *DB) SetMeta(ctx context.Context, key, val string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ErrInvalidInput
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO meta (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, key, val)
+	return err
+}
+
+// VacuumInto writes a consistent online SQLite snapshot to dstPath (removing any existing file at dstPath first).
+func (d *DB) VacuumInto(ctx context.Context, dstPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(dstPath)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sql.ExecContext(ctx, `VACUUM INTO ?`, dstPath)
+	return err
+}
+
+var restoreTables = []string{
+	"meta",
+	"categories",
+	"channels",
+	"threads",
+	"items",
+	"attachments",
+	"link_embeds",
+	"tags",
+	"item_tags",
+	"item_refs",
+	"api_tokens",
+	"upload_sessions",
+	"user_prefs",
+	"saved_views",
+	"routing_rules",
+	"shares",
+	"watched_files",
+	"devices",
+	"pairing_sessions",
+	"offline_pins",
+	"events",
+}
+
+// CheckSnapshotIntegrity verifies that snapPath is a valid, uncorrupted wzyrm SQLite database
+// and returns its library_id (if present).
+func CheckSnapshotIntegrity(ctx context.Context, snapPath string) (string, error) {
+	dsn := fmt.Sprintf("file:%s?mode=ro", snapPath)
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return "", fmt.Errorf("open snapshot: %w", err)
+	}
+	defer conn.Close()
+
+	var integrity string
+	if err := conn.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		return "", fmt.Errorf("integrity check failed: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(integrity), "ok") {
+		return "", fmt.Errorf("snapshot integrity check failed: %s", integrity)
+	}
+
+	var tblCount int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('items','channels','meta')`).Scan(&tblCount); err != nil || tblCount < 3 {
+		return "", fmt.Errorf("snapshot is not a valid wzyrm database")
+	}
+
+	var libID string
+	_ = conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'library_id'`).Scan(&libID)
+	return strings.TrimSpace(libID), nil
+}
+
+// RestoreFromSnapshot verifies snapPath, writes a pre-restore safety snapshot to safetyPath (if non-empty),
+// and atomically replaces all database tables on the live connection (zero connection swap, race-safe).
+func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath string) (string, error) {
+	if _, err := CheckSnapshotIntegrity(ctx, snapPath); err != nil {
+		return "", err
+	}
+	if safetyPath != "" {
+		if err := d.VacuumInto(ctx, safetyPath); err != nil {
+			return "", fmt.Errorf("create pre-restore safety backup: %w", err)
+		}
+	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	conn, err := d.sql.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return "", err
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`) }()
+
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS restore_src`, snapPath); err != nil {
+		return "", fmt.Errorf("attach snapshot: %w", err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `DETACH DATABASE restore_src`) }()
+
+	srcTables := make(map[string]bool)
+	trows, err := conn.QueryContext(ctx, `SELECT name FROM restore_src.sqlite_master WHERE type='table'`)
+	if err != nil {
+		return "", err
+	}
+	for trows.Next() {
+		var name string
+		if err := trows.Scan(&name); err == nil {
+			srcTables[name] = true
+		}
+	}
+	trows.Close()
+
+	tableColList := func(schema, table string) ([]string, map[string]bool, error) {
+		rows, err := conn.QueryContext(ctx, `PRAGMA `+schema+`.table_info(`+table+`)`)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer rows.Close()
+		var list []string
+		set := make(map[string]bool)
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, colType string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+				return nil, nil, err
+			}
+			list = append(list, name)
+			set[name] = true
+		}
+		return list, set, rows.Err()
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+
+	for _, tbl := range restoreTables {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM main.`+tbl); err != nil {
+			return "", fmt.Errorf("clear %s: %w", tbl, err)
+		}
+		if !srcTables[tbl] {
+			continue
+		}
+		dstCols, _, err := tableColList("main", tbl)
+		if err != nil {
+			return "", err
+		}
+		_, srcColSet, err := tableColList("restore_src", tbl)
+		if err != nil {
+			return "", err
+		}
+		var common []string
+		for _, c := range dstCols {
+			if srcColSet[c] {
+				common = append(common, c)
+			}
+		}
+		if len(common) == 0 {
+			continue
+		}
+		colSQL := strings.Join(common, ", ")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO main.`+tbl+` (`+colSQL+`) SELECT `+colSQL+` FROM restore_src.`+tbl); err != nil {
+			return "", fmt.Errorf("copy %s: %w", tbl, err)
+		}
+	}
+
+	// Rebuild FTS5 index from restored items.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts`); err != nil {
+		return "", fmt.Errorf("clear fts: %w", err)
+	}
+	d.ftsRows = make(map[string]int64)
+	d.ftsKeys = [512]string{}
+	d.ftsNext = 0
+
+	var itemIDs []string
+	irows, err := tx.QueryContext(ctx, `SELECT id FROM main.items WHERE deleted_at IS NULL`)
+	if err != nil {
+		return "", err
+	}
+	for irows.Next() {
+		var id string
+		if err := irows.Scan(&id); err == nil {
+			itemIDs = append(itemIDs, id)
+		}
+	}
+	irows.Close()
+
+	for _, id := range itemIDs {
+		if err := d.reindexItemTx(ctx, tx, id); err != nil {
+			return "", fmt.Errorf("reindex restored item %s: %w", id, err)
+		}
+	}
+
+	var libID string
+	_ = tx.QueryRowContext(ctx, `SELECT value FROM main.meta WHERE key = 'library_id'`).Scan(&libID)
+	libID = strings.TrimSpace(libID)
+	if libID == "" {
+		libID = d.NewID()
+		_, _ = tx.ExecContext(ctx, `INSERT INTO main.meta (key, value) VALUES ('library_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, libID)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+
+	d.libMu.Lock()
+	d.libID = libID
+	d.libMu.Unlock()
+	return libID, nil
 }
 
 func (d *DB) Close() error {

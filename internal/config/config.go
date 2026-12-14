@@ -10,13 +10,14 @@ import (
 )
 
 type Config struct {
-	DataDir   string          `toml:"data_dir"`
-	Server    ServerConfig    `toml:"server"`
-	Tailscale TailscaleConfig `toml:"tailscale"`
-	Storage   StorageConfig   `toml:"storage"`
-	Media     MediaConfig     `toml:"media"`
-	TTL       TTLConfig       `toml:"ttl"`
-	Watch     []WatchConfig   `toml:"watch"`
+	ConfigPath string          `toml:"-"`
+	DataDir    string          `toml:"data_dir"`
+	Server     ServerConfig    `toml:"server"`
+	Tailscale  TailscaleConfig `toml:"tailscale"`
+	Storage    StorageConfig   `toml:"storage"`
+	Media      MediaConfig     `toml:"media"`
+	TTL        TTLConfig       `toml:"ttl"`
+	Watch      []WatchConfig   `toml:"watch"`
 }
 
 type WatchConfig struct {
@@ -121,6 +122,11 @@ func Load(path string) (*Config, error) {
 	if path == "" {
 		if envPath := os.Getenv("WZYRM_CONFIG"); envPath != "" {
 			path = envPath
+		} else if envData := strings.TrimSpace(os.Getenv("WZYRM_DATA_DIR")); envData != "" {
+			cand := filepath.Join(expandHome(envData), "config.toml")
+			if _, err := os.Stat(cand); err == nil {
+				path = cand
+			}
 		} else {
 			defaultPath := expandHome("~/.wzyrm/config.toml")
 			if _, err := os.Stat(defaultPath); err == nil {
@@ -131,6 +137,7 @@ func Load(path string) (*Config, error) {
 
 	if path != "" {
 		path = expandHome(path)
+		cfg.ConfigPath = path
 		if _, err := toml.DecodeFile(path, cfg); err != nil {
 			return nil, fmt.Errorf("decode config %s: %w", path, err)
 		}
@@ -262,6 +269,9 @@ func (c *Config) SetDataDir(dir string) {
 	prevDefaultState := filepath.Join(prevDir, "tsnet")
 
 	c.DataDir = expandHome(dir)
+	if c.ConfigPath != "" && filepath.Clean(c.ConfigPath) == filepath.Clean(filepath.Join(prevDir, "config.toml")) {
+		c.ConfigPath = ""
+	}
 	if c.Storage.BlobDir == "" || filepath.Clean(c.Storage.BlobDir) == filepath.Clean(prevDefaultBlob) {
 		c.Storage.BlobDir = ""
 	}
@@ -271,14 +281,52 @@ func (c *Config) SetDataDir(dir string) {
 	c.Normalize()
 }
 
-func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "wzyrm.db") }
-func (c *Config) DerivedDir() string  { return filepath.Join(c.DataDir, "derived") }
-func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views") }
-func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
-func (c *Config) SpoolDir() string    { return filepath.Join(c.DataDir, "spool") }
-func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
-func (c *Config) ThemesDir() string   { return filepath.Join(c.DataDir, "themes") }
-func (c *Config) BinDir() string      { return filepath.Join(c.DataDir, "bin") }
+func (c *Config) ConfigFilePath() string {
+	if strings.TrimSpace(c.ConfigPath) != "" {
+		return expandHome(c.ConfigPath)
+	}
+	return filepath.Join(expandHome(c.DataDir), "config.toml")
+}
+
+// Save atomically persists Config to ConfigFilePath() (never modifying unrelated directories).
+func (c *Config) Save() error {
+	dst := c.ConfigFilePath()
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "config-*.toml.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	enc := toml.NewEncoder(tmp)
+	if err := enc.Encode(c); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o600)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (c *Config) DBPath() string          { return filepath.Join(c.DataDir, "wzyrm.db") }
+func (c *Config) DerivedDir() string      { return filepath.Join(c.DataDir, "derived") }
+func (c *Config) ViewsDir() string        { return filepath.Join(c.DataDir, "views") }
+func (c *Config) TempDir() string         { return filepath.Join(c.DataDir, "tmp") }
+func (c *Config) SpoolDir() string        { return filepath.Join(c.DataDir, "spool") }
+func (c *Config) OfflineCacheDir() string { return filepath.Join(c.DataDir, "offline_cache") }
+func (c *Config) PluginsDir() string      { return filepath.Join(c.DataDir, "plugins") }
+func (c *Config) ThemesDir() string       { return filepath.Join(c.DataDir, "themes") }
+func (c *Config) BinDir() string          { return filepath.Join(c.DataDir, "bin") }
 
 func (c *Config) IsExternalBlobDir() bool {
 	if strings.TrimSpace(c.Storage.BlobDir) == "" {

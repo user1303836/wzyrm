@@ -1,0 +1,267 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
+)
+
+func (s *Server) initMigrator() {
+	s.migrator = storage.NewMigrator(s.store, storage.MigratorHooks{
+		GetMeta: func(ctx context.Context, key string) (string, bool, error) {
+			return s.db.GetMeta(ctx, key)
+		},
+		SetMeta: func(ctx context.Context, key, val string) error {
+			return s.db.SetMeta(ctx, key, val)
+		},
+		ListBlobs: func(ctx context.Context) ([]storage.BlobEntry, error) {
+			return s.listManagedBlobEntries(ctx)
+		},
+		SaveConfig: func(blobDir, volumeID, volumeLabel string) error {
+			s.cfgMu.Lock()
+			s.cfg.Storage.BlobDir = blobDir
+			s.cfg.Storage.VolumeID = volumeID
+			s.cfg.Storage.VolumeLabel = volumeLabel
+			err := s.cfg.Save()
+			s.cfgMu.Unlock()
+			return err
+		},
+		RebuildViews: func(ctx context.Context) {
+			s.rebuildAllViewSymlinks(ctx)
+		},
+		WriteRecoverySnapshot: func(ctx context.Context, snapshotDir string) error {
+			name := fmt.Sprintf("wzyrm-%s.db", time.Now().UTC().Format("20060102-150405"))
+			return s.db.VacuumInto(ctx, filepath.Join(snapshotDir, name))
+		},
+		OnProgress: func(st storage.MigrationState) {
+			if s.bus != nil {
+				s.bus.Publish(&model.Event{
+					Type:      "storage.migration",
+					ActorID:   "system:storage",
+					Timestamp: time.Now().UTC(),
+					Payload:   st,
+				})
+			}
+		},
+		OnStorageUpdated: func() {
+			if s.bus != nil {
+				s.bus.Publish(&model.Event{
+					Type:      "storage.updated",
+					ActorID:   "system:storage",
+					Timestamp: time.Now().UTC(),
+					Payload:   s.buildStorageStatus(context.Background(), true),
+				})
+			}
+		},
+	})
+}
+
+func (s *Server) listManagedBlobEntries(ctx context.Context) ([]storage.BlobEntry, error) {
+	raw, err := s.db.ListManagedBlobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storage.BlobEntry, len(raw))
+	for i, b := range raw {
+		out[i] = storage.BlobEntry{Hash: b.Hash, SizeBytes: b.SizeBytes}
+	}
+	return out, nil
+}
+
+func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
+	if !s.store.EnableViewsMirror {
+		return
+	}
+	atts, err := s.db.ListAllAttachmentsForViews(ctx)
+	if err != nil {
+		return
+	}
+	for _, a := range atts {
+		s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+	}
+}
+
+func (s *Server) handleListStorageVolumes(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	vols := storage.DiscoverVolumes(s.cfg.DataDir, s.store.CurrentBlobDir())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"volumes": vols,
+	})
+}
+
+func (s *Server) handleInspectStorage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	blobs, err := s.listManagedBlobEntries(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	res := storage.InspectDestination(s.cfg.DataDir, s.store.CurrentBlobDir(), req.Path, req.Mode, blobs)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetStorageMigration(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.migrator.State(r.Context()))
+}
+
+func (s *Server) handleStartStorageMigration(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	var req struct {
+		TargetPath  string `json:"target_path"`
+		VolumeLabel string `json:"volume_label"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	st, err := s.migrator.Start(req.TargetPath, req.VolumeLabel)
+	if err != nil {
+		if errors.Is(err, storage.ErrMigrationInProgress) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, st)
+}
+
+func (s *Server) handleCancelStorageMigration(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	st := s.migrator.Cancel()
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCleanupStorageMigration(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+		return
+	}
+	res, err := s.migrator.Cleanup(r.Context())
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- Keep Available Offline Pins ---
+
+func (s *Server) handleListOfflinePins(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	pins, err := s.db.ListOfflinePins(r.Context())
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	blobs, bytes := s.store.OfflineCacheStats(false)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pins":         pins,
+		"cached_blobs": blobs,
+		"cached_bytes": bytes,
+	})
+}
+
+func (s *Server) handleCreateOfflinePin(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "items:write", "channels:write", "prefs:write")
+	if !ok {
+		return
+	}
+	var req struct {
+		TargetKind string `json:"target_kind"`
+		TargetID   string `json:"target_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	pin, err := s.db.AddOfflinePin(r.Context(), req.TargetKind, req.TargetID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	hashes, err := s.db.ListBlobHashesForTarget(r.Context(), pin.TargetKind, pin.TargetID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if _, herr := s.store.HydrateOfflineBlobs(r.Context(), hashes); herr != nil && len(hashes) > 0 {
+		if errors.Is(herr, storage.ErrVolumeOffline) {
+			writeError(w, http.StatusServiceUnavailable, "storage volume is currently offline; reconnect to download offline copy")
+			return
+		}
+	}
+	blobs, bytes := s.store.OfflineCacheStats(true)
+	if s.bus != nil {
+		s.bus.Publish(&model.Event{
+			Type:      "storage.updated",
+			ActorID:   auth.ActorID,
+			Timestamp: time.Now().UTC(),
+			Payload:   s.buildStorageStatus(r.Context(), false),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"pin":          pin,
+		"cached_blobs": blobs,
+		"cached_bytes": bytes,
+	})
+}
+
+func (s *Server) handleDeleteOfflinePin(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "items:write", "channels:write", "prefs:write")
+	if !ok {
+		return
+	}
+	kind := strings.TrimSpace(r.PathValue("kind"))
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.db.RemoveOfflinePin(r.Context(), kind, id); err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if keep, err := s.db.ListOfflinePinnedBlobHashes(r.Context()); err == nil {
+		s.store.PruneOfflineCache(keep)
+	}
+	blobs, bytes := s.store.OfflineCacheStats(true)
+	if s.bus != nil {
+		s.bus.Publish(&model.Event{
+			Type:      "storage.updated",
+			ActorID:   auth.ActorID,
+			Timestamp: time.Now().UTC(),
+			Payload:   s.buildStorageStatus(r.Context(), false),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"cached_blobs": blobs,
+		"cached_bytes": bytes,
+	})
+}

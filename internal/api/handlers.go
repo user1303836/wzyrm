@@ -37,12 +37,12 @@ func (s *Server) buildStorageStatus(ctx context.Context, refresh bool) model.Sto
 	if s.store.IsExternal() || backend == "s3" {
 		totalBlobs, totalBytes, _ = s.db.StorageUsage(ctx)
 	} else {
-		totalBlobs, totalBytes, _ = s.store.Local.CachedStats(refresh)
+		totalBlobs, totalBytes, _ = s.store.LocalStats(refresh)
 	}
 
 	return model.StorageStatus{
 		Backend:       backend,
-		BlobDir:       s.cfg.Storage.BlobDir,
+		BlobDir:       s.store.CurrentBlobDir(),
 		VolumeID:      vol.VolumeID,
 		VolumeLabel:   vol.VolumeLabel,
 		Available:     vol.Available,
@@ -155,7 +155,7 @@ func (s *Server) handleStorageReconnect(w http.ResponseWriter, r *http.Request) 
 
 // StartStorageMonitor periodically reconciles external storage availability and flushes spooled blobs.
 func (s *Server) StartStorageMonitor(ctx context.Context) {
-	if s == nil || s.store == nil || !s.store.IsExternal() {
+	if s == nil || s.store == nil {
 		return
 	}
 	go func() {
@@ -167,6 +167,9 @@ func (s *Server) StartStorageMonitor(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if !s.store.IsExternal() {
+					continue
+				}
 				res := s.store.Reconnect(ctx)
 				cur := s.store.VolumeStatus(false)
 				if res.FlushedCount > 0 || cur.Available != prev.Available || cur.SpooledCount != prev.SpooledCount || cur.OfflineReason != prev.OfflineReason {
