@@ -85,6 +85,12 @@ func (p *Pipeline) Suggest(ctx context.Context, in Input) []Suggestion {
 	for _, tg := range in.Item.Tags {
 		existing[strings.ToLower(strings.TrimSpace(tg.Name))] = true
 	}
+	// Enrichment must never promote a file selection to a post-wide tag.
+	for _, file := range in.Item.Attachments {
+		for _, tg := range file.Tags {
+			existing[strings.ToLower(strings.TrimSpace(tg.Name))] = true
+		}
+	}
 
 	channelSlug := normalizeTagName(in.ChannelSlug)
 	if channelSlug == "" {

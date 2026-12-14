@@ -53,6 +53,19 @@ func TestPipelinePriorityCapAndAntiTagSoup(t *testing.T) {
 	}
 }
 
+func TestPipelineDoesNotPromoteFileTagsToPost(t *testing.T) {
+	p := NewPipeline(stubTagger{out: []Suggestion{{Tag: "select", Score: .95}, {Tag: "studio", Score: .9}}})
+	got := p.Suggest(t.Context(), Input{
+		Item: &model.Item{Attachments: []model.Attachment{
+			{Tags: []model.Tag{{Name: "Select"}}}, {Filename: "other.jpg"},
+		}},
+		MaxTags: 1,
+	})
+	if len(got) != 1 || got[0].Tag != "studio" {
+		t.Fatal(got)
+	}
+}
+
 func TestLocalTaggerVocabularyStemAndWordBoundary(t *testing.T) {
 	p := NewPipeline(NewLocalTagger())
 

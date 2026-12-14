@@ -353,6 +353,121 @@ test('tag results drop a post when another client removes the tag', async t => {
   await card.waitFor({ state: 'detached' });
 });
 
+async function uploadImages(page, names) {
+  const buffer = await (await page.request.get('/icon-512.png')).body();
+  const files = names.map(name => ({ name, mimeType: 'image/png', buffer }));
+  await page.locator('main input[type=file]').setInputFiles(files);
+  const created = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await page.locator('main textarea').press('Enter');
+  const post = await (await created).json();
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.waitFor();
+  return { card, post };
+}
+
+test('selection tags stay on three of nine images in Stream, Grid and Quick Find', async t => {
+  const page = await openPage(t);
+  const { card, post } = await uploadImages(page, Array.from({ length: 9 }, (_, n) => `frame-${n}.png`));
+  const picks = post.attachments.filter((_, i) => [1, 4, 7].includes(i));
+  for (const file of picks) {
+    await card.getByRole('button', { name: 'Select ' + file.filename }).click();
+  }
+  await page.getByRole('button', { name: 'Tag selected files' }).click();
+  const input = page.getByRole('textbox', { name: 'Tags for selected files' });
+  await input.fill('#pick');
+  await input.press('Enter');
+  await card.locator('[data-file-tags]').nth(2).waitFor();
+  const ids = picks.map(file => file.id);
+  const updated = await (await page.request.get('/api/v1/items/' + post.id)).json();
+  assert.ok(!updated.tags?.some(t => t.name === 'pick'));
+  assert.deepEqual(updated.attachments.filter(file => file.tags?.some(t => t.name === 'pick')).map(f => f.id), ids);
+  assert.equal(await card.getByText('#pick', { exact: true }).count(), 3);
+  await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  await card.getByText('#pick', { exact: true }).first().click();
+  const expand = card.getByRole('button', { name: /Showing 3 of 9 files/ });
+  await expand.waitFor();
+  assert.equal(await card.locator('img').count(), 3);
+  await expand.click();
+  assert.equal(await card.locator('img').count(), 9);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const grid = page.locator('[data-grid-date-group] img');
+  await grid.nth(2).waitFor();
+  assert.deepEqual(await grid.evaluateAll(images => images.map(img => img.alt)), picks.map(file => file.filename));
+  await find(page, '#pick');
+  const strip = page.getByRole('group', { name: 'Attachments' }).getByRole('button');
+  assert.deepEqual(await strip.evaluateAll(buttons => buttons.map(b => b.title)), picks.map(file => file.filename));
+  await page.getByRole('button', { name: 'Grid view' }).click();
+  assert.deepEqual(await page.locator('#qf-results [data-attachment-id]').evaluateAll(rows =>
+    rows.map(row => row.dataset.attachmentId)), ids);
+});
+
+test('Inspector edits one file, post tags cover siblings and a saved search follows changes', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const view = await context.request.post('/api/v1/views', { data: { name: 'Proofs', query: '#series #proof ext:png' } });
+  assert.equal(view.status(), 201);
+  const page = await openPage(t, context);
+  const { card, post } = await uploadImages(page, ['left.png', 'right.png']);
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const group = name => drawer.getByRole('group', { name, exact: true });
+  const tag = async (where, name) => {
+    const input = where.getByRole('textbox', { name: 'Tag name' });
+    await input.fill(name);
+    await input.press('Enter');
+    await where.getByText('#' + name, { exact: true }).waitFor();
+    await input.press('Escape');
+  };
+  await card.hover();
+  await card.getByRole('button', { name: 'Tag entire post' }).click();
+  await tag(card, 'series');
+  await card.getByAltText('right.png').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Tag file', exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Tag name');
+  await tag(group('This file'), 'proof');
+  await group('Post').getByText('#series', { exact: true }).waitFor();
+  await drawer.getByRole('button', { name: 'left.png' }).click();
+  assert.equal(await drawer.getByText('#proof', { exact: true }).count(), 0);
+  assert.equal(await group('Post').getByText('#series', { exact: true }).count(), 1);
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await page.getByRole('button', { name: 'Proofs', exact: true }).click();
+  await card.getByRole('button', { name: /Showing 1 of 2 files/ }).waitFor();
+  assert.deepEqual(await card.locator('img').evaluateAll(files => files.map(f => f.alt)), ['right.png']);
+  const left = '/api/v1/attachments/' + post.attachments[0].id + '/tags';
+  assert.ok((await page.request.post(left, { data: { add: ['proof'] } })).ok());
+  await card.getByAltText('left.png').waitFor();
+  const right = card.locator('[data-file-tags="' + post.attachments[1].id + '"]');
+  await right.getByText('#proof', { exact: true }).hover();
+  await right.getByRole('button', { name: 'Remove #proof from right.png' }).click();
+  await card.getByAltText('right.png').waitFor({ state: 'detached' });
+  assert.ok(await card.getByAltText('left.png').isVisible());
+  assert.ok((await page.request.post(left, { data: { remove: ['proof'] } })).ok());
+  await card.waitFor({ state: 'detached' });
+});
+
+test('a single file keeps shared tags removable at either scope without duplicate pills', async t => {
+  const page = await openPage(t);
+  const { card, post } = await uploadImages(page, ['print.png']);
+  const add = async (target, tags) => {
+    const response = await page.request.post('/api/v1/' + target + '/tags', { data: { add: tags } });
+    assert.ok(response.ok());
+  };
+  await add('items/' + post.id, ['shared']);
+  await add('attachments/' + post.attachments[0].id, ['shared', 'poster', 'studio', 'rough mix']);
+  await card.getByRole('button', { name: 'Show all 3 tags for print.png' }).click();
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const remove = scope => drawer.getByRole('button', { name: 'Remove #shared from ' + scope });
+  await drawer.getByText('#rough mix', { exact: true }).waitFor();
+  assert.equal(await drawer.getByText('#shared', { exact: true }).count(), 1);
+  await remove('post').click();
+  await remove('post').waitFor({ state: 'detached' });
+  assert.ok(await remove('this file').isVisible());
+  await add('items/' + post.id, ['shared']);
+  await remove('post').waitFor();
+  await remove('this file').click();
+  await remove('this file').waitFor({ state: 'detached' });
+  assert.ok(await remove('post').isVisible());
+});
+
 test('out-of-order item reads keep the stream in channel order', { timeout: 12000 }, async t => {
   const page = await openPage(t);
   const { promise, resolve } = Promise.withResolvers();
@@ -790,7 +905,7 @@ test('cached jumps and prepended history respect a reader who has moved on', { t
   await page.waitForURL('**/#channel/notes');
 
   const held = Promise.withResolvers();
-  await page.route(url => generalItems.test(url.pathname) && !!url.search, route => held.resolve(route), { times: 1 });
+  await page.route(url => generalItems.test(url.pathname) && url.search.length > 0, route => held.resolve(route), { times: 1 });
   await (await find(page, 'jumpmarker')).press('Enter');
   const request = await held.promise;
   const target = feed.locator('.item-jump-highlight').getByText('jumpmarker');

@@ -15,7 +15,7 @@ func (d *DB) ListUserVocabulary(ctx context.Context) ([]string, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT DISTINCT t.name
 		FROM tags t
-		JOIN item_tags it ON it.tag_id = t.id
+		JOIN (`+tagAssignments+`) it ON it.tag_id = t.id
 		JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
 		WHERE it.source != 'auto'
 		ORDER BY t.name ASC

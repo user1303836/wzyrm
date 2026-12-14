@@ -317,17 +317,19 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAnyItemWriteScope(w, r); !ok {
+	auth, ok := requireAnyItemWriteScope(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
-		ItemIDs     []string `json:"item_ids"`
-		Action      string   `json:"action"` // "move" | "tag" | "delete"
-		ChannelSlug string   `json:"channel_slug"`
-		ChannelID   string   `json:"channel_id"`
-		ClearThread bool     `json:"clear_thread"`
-		AddTags     []string `json:"add_tags"`
-		RemoveTags  []string `json:"remove_tags"`
+		ItemIDs       []string `json:"item_ids"`
+		AttachmentIDs []string `json:"attachment_ids"`
+		Action        string   `json:"action"` // "move" | "tag" | "delete"
+		ChannelSlug   string   `json:"channel_slug"`
+		ChannelID     string   `json:"channel_id"`
+		ClearThread   bool     `json:"clear_thread"`
+		AddTags       []string `json:"add_tags"`
+		RemoveTags    []string `json:"remove_tags"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -342,9 +344,17 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seen := make(map[string]struct{}, len(req.ItemIDs))
-	ids := make([]string, 0, len(req.ItemIDs))
-	for _, raw := range req.ItemIDs {
+	targets, field := req.ItemIDs, "item_ids"
+	if req.AttachmentIDs != nil {
+		if action != "tag" {
+			writeError(w, http.StatusBadRequest, "attachment_ids requires the tag action")
+			return
+		}
+		targets, field = req.AttachmentIDs, "attachment_ids"
+	}
+	seen := make(map[string]struct{}, len(targets))
+	ids := make([]string, 0, len(targets))
+	for _, raw := range targets {
 		id := strings.TrimSpace(raw)
 		if id == "" {
 			continue
@@ -356,7 +366,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 || len(ids) > 500 {
-		writeError(w, http.StatusBadRequest, "item_ids must contain between 1 and 500 IDs")
+		writeError(w, http.StatusBadRequest, field+" must contain between 1 and 500 IDs")
 		return
 	}
 
@@ -384,10 +394,21 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "add_tags or remove_tags required for tag action")
 		return
 	}
+	if req.AttachmentIDs != nil {
+		items, events, err := s.db.BatchModifyAttachmentTags(r.Context(), ids, req.AddTags, req.RemoveTags, "manual", auth.ActorID, auth.Scopes...)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		for i := range events {
+			s.bus.Publish(&events[i])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": len(ids), "affected_items": len(items)})
+		return
+	}
 
 	// Verify per-channel write scope on every target item before mutating any row.
 	items := make([]*model.Item, 0, len(ids))
-	var auth AuthInfo
 	for _, id := range ids {
 		it, err := s.db.GetItem(r.Context(), id)
 		if err != nil {
@@ -397,11 +418,9 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 			mapDBError(w, err)
 			return
 		}
-		a, ok := requireScope(w, r, "items:write:"+it.ChannelSlug)
-		if !ok {
+		if _, ok := requireScope(w, r, "items:write:"+it.ChannelSlug); !ok {
 			return
 		}
-		auth = a
 		items = append(items, it)
 	}
 

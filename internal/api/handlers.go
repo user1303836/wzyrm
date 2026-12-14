@@ -600,6 +600,7 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 
 func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 	f.Ext = strings.TrimSpace(q.Get("ext"))
+	f.Tag = strings.TrimSpace(q.Get("tag"))
 	f.BeforeID = strings.TrimSpace(q.Get("before_id"))
 
 	if rawDate := strings.TrimSpace(q.Get("date")); rawDate != "" {
@@ -1107,6 +1108,33 @@ func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+type modifyTagsRequest struct {
+	Add    []string `json:"add"`
+	Remove []string `json:"remove"`
+	Source string   `json:"source"`
+}
+
+func (s *Server) handleModifyAttachmentTags(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyItemWriteScope(w, r)
+	if !ok {
+		return
+	}
+	var req modifyTagsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	updated, events, err := s.db.ModifyAttachmentTags(r.Context(), r.PathValue("id"), req.Add, req.Remove, req.Source, auth.ActorID, auth.Scopes...)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	for i := range events {
+		s.bus.Publish(&events[i])
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) handleModifyItemTags(w http.ResponseWriter, r *http.Request) {
 	itemID := r.PathValue("id")
 	existing, err := s.db.GetItem(r.Context(), itemID)
@@ -1118,11 +1146,7 @@ func (s *Server) handleModifyItemTags(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Add    []string `json:"add"`
-		Remove []string `json:"remove"`
-		Source string   `json:"source"`
-	}
+	var req modifyTagsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return

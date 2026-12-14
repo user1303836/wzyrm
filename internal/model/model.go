@@ -130,6 +130,7 @@ type Attachment struct {
 	ContentURL     string    `json:"content_url"`
 	Waveform       []float32      `json:"waveform,omitempty"`
 	ExtractedText  string         `json:"extracted_text,omitempty"`
+	Tags           []Tag          `json:"tags,omitempty"`
 	Metadata       map[string]any `json:"metadata,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 }

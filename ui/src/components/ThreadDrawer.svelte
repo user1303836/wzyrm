@@ -42,6 +42,7 @@
     device,
     onAddTag,
     onRemoveTag,
+    onRemoveAttachmentTag,
     onRetryMedia,
     onToggleSelectAttachment,
     onDownloadAttachment,
@@ -79,6 +80,7 @@
     device: DeviceIdentity;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
+    onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
@@ -169,6 +171,7 @@
             {device}
             {onAddTag}
             {onRemoveTag}
+            {onRemoveAttachmentTag}
             {onRetryMedia}
             {onToggleSelectAttachment}
             {onDownloadAttachment}
@@ -229,6 +232,7 @@
               {device}
               {onAddTag}
               {onRemoveTag}
+              {onRemoveAttachmentTag}
               {onRetryMedia}
               {onToggleSelectAttachment}
               {onDownloadAttachment}

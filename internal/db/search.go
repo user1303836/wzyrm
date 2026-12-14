@@ -155,6 +155,11 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	if err == nil && q.Text != "" {
 		err = d.attributeMatches(ctx, items, q.Text)
 	}
+	if err == nil && len(q.Tags) > 0 {
+		for i := range items {
+			matchAttachmentTag(&items[i], q.Tags)
+		}
+	}
 	return items, err
 }
 
@@ -188,10 +193,14 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	}
 
 	orderBy := "i.id DESC"
-	fileSearch := q.SimilarTo != nil || q.Color != "" || q.Orientation != "" || q.Screenshot || q.MinDurationMs != nil || q.MaxDurationMs != nil
+	visual := q.SimilarTo != nil || q.Color != "" || q.Orientation != "" || q.Screenshot || q.MinDurationMs != nil || q.MaxDurationMs != nil
+	fileSearch := visual || len(q.Tags) > 1 || len(q.Tags) > 0 && (len(q.Extensions) > 0 || len(q.Types) > 0)
 	if fileSearch {
 		files := "JOIN attachments a"
-		if q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
+		if !visual && len(q.Extensions) == 0 {
+			// A post with no files can still match all tags, including type:note.
+			files = "LEFT JOIN attachments a"
+		} else if q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
 			// Walk newest items first so the first page doesn't require sorting every image.
 			files += " INDEXED BY idx_attachments_item"
 			orderBy = "a.item_id DESC"
@@ -229,20 +238,20 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		}
 	}
 
-	tags := q.Tags
-	if ftsExpr == "" && len(tags) > 0 {
-		joins = append(joins, "JOIN item_tags first_tag ON first_tag.item_id = i.id")
-		where = append(where, "first_tag.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)")
-		args = append(args, tags[0])
-		orderBy = "first_tag.item_id DESC"
-		tags = tags[1:]
+	if len(q.Tags) > 0 {
+		where = append(where, taggedItemFilter)
+		args = append(args, q.Tags[0])
 	}
-	for _, tag := range tags {
-		where = append(where, `EXISTS (
-			SELECT 1 FROM item_tags it WHERE it.item_id = i.id
-			AND it.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
-		)`)
-		args = append(args, tag)
+	if fileSearch {
+		// Every tag must hold on this same file before ranking and pagination.
+		for _, tag := range q.Tags {
+			where = append(where, `(SELECT id FROM tags WHERE name = ?) IN (
+				SELECT tag_id FROM item_tags WHERE item_id = i.id
+				UNION ALL
+				SELECT tag_id FROM attachment_tags WHERE attachment_id = a.id
+			)`)
+			args = append(args, tag)
+		}
 	}
 
 	if len(q.Domains) > 0 {
@@ -306,11 +315,23 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		` + strings.Join(joins, " ") + `
 		WHERE ` + strings.Join(where, " AND ")
 	if fileSearch {
-		return d.searchFiles(ctx, q, from, orderBy, args, limit)
+		items, err := d.searchFiles(ctx, q, from, orderBy, args, limit)
+		if !visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
+			for i := range items {
+				if firstFileTag(items[i].Tags, q.Tags) == "" {
+					items[i].MatchedAttachmentIDs = nil
+				}
+			}
+		}
+		return items, err
 	}
 	args = append(args, limit, q.Offset)
 	sqlQuery := "SELECT " + itemSelectColumns + from + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
-	return d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
+	items, err := d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
+	if err == nil && len(q.Tags) == 1 {
+		matchSingleTag(items, q.Tags[0])
+	}
+	return items, err
 }
 
 func (d *DB) firstTextPage(ctx context.Context, expr string, limit int) ([]model.Item, bool, error) {

@@ -3,6 +3,8 @@
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import TagInput from './TagInput.svelte';
+  import AttachmentTags from './AttachmentTags.svelte';
+  import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
@@ -52,10 +54,12 @@
     onOpenArena,
     onOpenThread,
     onJumpChannel,
+    activeTag,
     onClickTag,
     onTogglePin,
     onAddTag,
     onRemoveTag,
+    onRemoveAttachmentTag,
     onRetryMedia,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
@@ -91,10 +95,12 @@
     onOpenArena?: OpenArena;
     onOpenThread: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
+    activeTag?: string;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
+    onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
@@ -183,10 +189,14 @@
   const showReplies = $derived(replies > 0);
   const arenaDownload = $derived(downloadState?.platformLabel === 'Are.na');
   const allAttachments = $derived(item.attachments ?? []);
-  const images = $derived(allAttachments.filter((a) => a.kind === 'image'));
-  const videos = $derived(allAttachments.filter((a) => a.kind === 'video'));
-  const audios = $derived(allAttachments.filter((a) => a.kind === 'audio'));
-  const files = $derived(allAttachments.filter((a) => a.kind === 'document' || a.kind === 'file'));
+  const matching = $derived(matchedAttachments(item));
+  const subset = $derived(matching.length > 0 && matching.length < allAttachments.length);
+  let showAll = $state(false);
+  const visible = $derived(showAll && subset ? allAttachments : matching);
+  const images = $derived(visible.filter((a) => a.kind === 'image'));
+  const videos = $derived(visible.filter((a) => a.kind === 'video'));
+  const audios = $derived(visible.filter((a) => a.kind === 'audio'));
+  const files = $derived(visible.filter((a) => a.kind === 'document' || a.kind === 'file'));
   const hasVisualAttachments = $derived(images.length > 0 || videos.length > 0);
 
   const imageGridClass = $derived.by(() => {
@@ -334,7 +344,7 @@
 
   async function copyContent() {
     const text = item.body || item.links?.[0]?.url;
-    const file = savedRegion || item.attachments?.[0];
+    const file = savedRegion || visible[0];
     try {
       if (selectedFiles.length) await copyAttachments(selectedFiles);
       else if (text) await navigator.clipboard.writeText(text);
@@ -384,6 +394,10 @@
     onOpenLightbox(img, item);
   }
 </script>
+
+{#snippet tagsFor(file: Attachment, overlay: boolean)}
+  <AttachmentTags {item} {file} {overlay} {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
+{/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
@@ -469,6 +483,11 @@
         title={item.pinned ? 'Unpin' : 'Pin to channel'} aria-label={item.pinned ? 'Unpin item' : 'Pin item'}>
         {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />{/if}
       </button>
+      {#if allAttachments.length > 1}
+        <button type="button" onclick={openTagEditor} title="Tag entire post" aria-label="Tag entire post">
+          {#if showActionIcons}<Icon name="tag" size={14} />{/if}
+        </button>
+      {/if}
       <button type="button" aria-haspopup="menu" aria-label="More" title="More"
         onclick={(e) => onItemContextMenu?.(e, item, openTagEditor)}>
         <Icon name="more" size={14} />
@@ -760,6 +779,14 @@
     </div>
   {/if}
 
+  {#if subset}
+    <button type="button" aria-expanded={showAll} onclick={() => showAll = !showAll}
+      class="mt-2 inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] text-[11.5px] tabular-nums cursor-pointer">
+      Showing {visible.length} of {allAttachments.length} files ·
+      <span class="font-medium text-[var(--ink-primary)]">{showAll ? 'Show matches' : 'Show all'}</span>
+    </button>
+  {/if}
+
   {#if images.length > 0}
     <div class={`mt-2 grid gap-1 ${imageGridClass}`}>
       {#each images as img, imgIdx (img.id)}
@@ -875,6 +902,7 @@
             </button>
           {/if}
 
+          {@render tagsFor(img, true)}
           <div class="pointer-events-none absolute bottom-1.5 right-1.5 opacity-0 group-hover/img:opacity-100 transition font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white/95">
             {#if img.width && img.height}{img.width}×{img.height} · {/if}{formatBytes(img.size_bytes)}
           </div>
@@ -976,6 +1004,7 @@
             ></video>
           {/if}
 
+          {@render tagsFor(vid, true)}
           <div class="px-2.5 py-1.5 bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)] border-t border-[var(--border-hairline)]">
             <div class="flex items-center gap-1.5 min-w-0">
               {#if !vid.source_offline}
@@ -1054,6 +1083,7 @@
             onDownload={onDownloadAttachment}
             {onDragError}
           />
+          {@render tagsFor(aud, false)}
         </div>
       {/each}
     </div>
@@ -1131,6 +1161,7 @@
                 · CoW
               {/if}
             </div>
+            {@render tagsFor(f, false)}
           </div>
 
           {#if !f.source_offline}

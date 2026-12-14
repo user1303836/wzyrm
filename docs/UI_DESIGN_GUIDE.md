@@ -238,7 +238,8 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 ### 4.2 Feed Stream & Compact Media Grids (`ItemCard.svelte`, `MediaGrid.svelte`)
 * Keep captures directly on `--bg-canvas`. A pinned entry has one quiet `2px` accent rule on its left.
 * Share one metadata line across consecutive captures up to five minutes apart from the same device and author in the same channel and thread. Start a new line across local midnight, pins, reply roots, queued posts and tab dumps. Omit the local device name. Every timestamp exposes the full date and time on hover.
-* Reveal Copy, Pin, More and the move handle on hover or focus. More and right-click open the same menu with shortcut hints. Keep Delete at the bottom, separated from common actions. Show tag removal controls only during editing.
+* Reveal Copy, Pin, More and the move handle on hover or focus. Keep Delete at the bottom of the menu, separated from common actions. Show post tag removal controls in the footer only during editing.
+* Tagging a selection affects only those files. Multi-file posts also have **Tag entire post** in the hover toolbar. Show file tags on their tiles, omit inherited duplicates and reveal removal on hover or focus. Keep untagged tiles clear. Inspector separates **This file** and **Post**. In filtered results, show matching files and offer **Show all** in Stream to reveal siblings.
 * **Discord-Inspired Multi-Image Grid Layout:**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
     * **1 image:** Single natural-aspect container, `max-w-[440px]`, `max-h-[380px]`, `rounded-lg`, `1px` `--border-subtle`.

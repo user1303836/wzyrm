@@ -24,7 +24,7 @@ export function filterQuery(nav: NavTarget, type: TypeFilter, date?: string) {
   const terms: string[] = [];
   let kind: string = type;
   if (nav.kind === 'channel') terms.push(`in:#${nav.slug}`);
-  if (nav.kind === 'tag') terms.push(`tag:${nav.tag}`);
+  if (nav.kind === 'tag') terms.push(`tag:${/\s/.test(nav.tag) ? `"${nav.tag}"` : nav.tag}`);
   if (nav.kind === 'view') terms.push(nav.view.query);
   if (nav.kind === 'lens') {
     if (nav.lens === 'pinned') terms.push('pinned:true');

@@ -1017,6 +1017,14 @@ export async function modifyItemTags(
   });
 }
 
+export function modifyAttachmentTags(attachmentId: string, add: string[], remove: string[] = []): Promise<Item> {
+  return reqJSON<Item>(`/api/v1/attachments/${encodeURIComponent(attachmentId)}/tags`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ add, remove })
+  });
+}
+
 export async function listTokens(): Promise<APIToken[]> {
   return reqJSON<APIToken[]>('/api/v1/tokens');
 }

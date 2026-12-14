@@ -3,6 +3,7 @@
   import { onDestroy, tick } from 'svelte';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import TagInput from './TagInput.svelte';
+  import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
     Attachment,
     AttachmentLocationResponse,
@@ -28,6 +29,8 @@
     onSaveNote,
     onAddTag,
     onRemoveTag,
+    onAddAttachmentTag,
+    onRemoveAttachmentTag,
     onJumpChannel,
     onAroundTime,
     onClickTag,
@@ -49,6 +52,8 @@
     onSaveNote: (item: Item, nextBody: string) => Promise<void>;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
+    onAddAttachmentTag: (item: Item, file: Attachment, tags: string[]) => void;
+    onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onJumpChannel: (slug: string) => void;
     onAroundTime: (item: Item) => void;
     onClickTag: (tag: string) => void;
@@ -62,6 +67,7 @@
   } = $props();
 
   let selectedAttId = $state<string | null>(null);
+  let switcher = $state<HTMLDivElement>();
   let noteDraft = $state('');
   let savingNote = $state(false);
   let noteSavedFlash = $state(false);
@@ -91,14 +97,21 @@
       const found = attachments.find((a) => a.id === selectedAttId);
       return found ?? null;
     }
-    return attachments[0];
+    return item ? matchedAttachments(item)[0] ?? null : null;
   });
 
   const effectiveAtt = $derived(
     hydratedAtt && activeAttachment && hydratedAtt.id === activeAttachment.id
-      ? hydratedAtt
+      ? { ...hydratedAtt, tags: activeAttachment.tags }
       : activeAttachment
   );
+  const fileTarget = $derived(selectedAttId ? effectiveAtt : null);
+  const showFileTags = $derived(!!fileTarget || !!effectiveAtt?.tags?.length);
+  const activeId = $derived(activeAttachment?.id);
+
+  $effect(() => {
+    if (activeId) switcher?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
 
   const effectiveMeta = $derived<AttachmentMetadata>(
     metaData ?? effectiveAtt?.metadata ?? {}
@@ -124,7 +137,7 @@
       lastItemId = id;
       lastInitAttId = initAtt;
       noteDraft = item?.body ?? '';
-      selectedAttId = initAtt ?? item?.attachments?.[0]?.id ?? null;
+      selectedAttId = initAtt;
       addingTag = false;
       noteSavedFlash = false;
       ocrExpanded = false;
@@ -137,7 +150,10 @@
   $effect(() => {
     const request = edit;
     if (!request) return;
-    if (request.field === 'tag') addingTag = true;
+    if (request.field === 'tag') {
+      selectedAttId = initialAttachmentId;
+      addingTag = true;
+    }
     void tick().then(() => {
       if (edit !== request) return;
       if (request.field === 'tag') tagInput?.focus();
@@ -385,13 +401,14 @@
     <div class="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
       <!-- Attachment switcher when item has >1 attachment -->
       {#if attachments.length > 1}
-        <div class="flex items-center gap-1 overflow-x-auto pb-0.5">
+        <div bind:this={switcher} class="flex items-center gap-1 overflow-x-auto pb-0.5">
           {#each attachments as att (att.id)}
             <button
               type="button"
-              onclick={() => (selectedAttId = att.id)}
-              class={`px-2 py-1 rounded-md border font-mono-meta text-[10.5px] transition cursor-pointer whitespace-nowrap max-w-[140px] truncate ${
-                activeAttachment?.id === att.id
+              onclick={() => { addingTag = false; selectedAttId = att.id; }}
+              aria-pressed={activeId === att.id}
+              class={`shrink-0 px-2 py-1 rounded-md border font-mono-meta text-[10.5px] transition cursor-pointer whitespace-nowrap max-w-[140px] truncate ${
+                activeId === att.id
                   ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--ink-primary)] font-medium'
                   : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               }`}
@@ -655,55 +672,60 @@
               .{attExt}
             </button>
           {/if}
-
-          {#each item.tags ?? [] as tg (tg.id)}
-            {@const isAuto = tg.source === 'auto'}
-            <span
-              class={`inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
-                isAuto
-                  ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
-                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-              }`}
-            >
-              <button
-                type="button"
-                onclick={() => onClickTag(tg.name)}
-                class="hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                #{tg.name}
-              </button>
-              {#if !item._queued}
-                <button
-                  type="button"
-                  onclick={() => onRemoveTag(item, tg.name)}
-                  class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
-                  aria-label={`Remove tag ${tg.name}`}
-                >
-                  <Icon name="x" size={10} />
-                </button>
-              {/if}
-            </span>
-          {/each}
-
-          {#if !item._queued}
-            {#if addingTag}
-              {#key item.id}
-                <TagInput bind:this={tagInput} variant="inspector" onAdd={(tags) => item && onAddTag(item, tags)}
-                  onClose={() => addingTag = false} />
-              {/key}
-            {:else}
-              <button
-                type="button"
-                aria-label="Add tag"
-                onclick={() => (addingTag = true)}
-                class="inline-flex items-center gap-0.5 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
-              >
-                <Icon name="plus" size={10} />
-                <span>tag</span>
-              </button>
-            {/if}
-          {/if}
         </div>
+
+        {#each showFileTags && effectiveAtt ? [effectiveAtt, null] : [null] as file (file?.id ?? 'post')}
+          {@const canAdd = !item._queued && file === fileTarget}
+          {@const tags = file ? (attachments.length === 1 ? fileTags(item, file) : file.tags) : item.tags}
+          {#if canAdd || tags?.length}
+            <div class="flex items-baseline gap-2" role="group" aria-label={file ? 'This file' : 'Post'}>
+              {#if showFileTags || attachments.length > 1}
+                <span class="w-14 shrink-0 text-[11.5px] text-[var(--ink-secondary)]">{file ? 'This file' : 'Post'}</span>
+              {/if}
+              <div class="flex flex-wrap gap-1.5 min-w-0">
+                {#each tags ?? [] as tg (tg.id)}
+                  {@const shared = !file && attachments.length === 1 && hasTag(effectiveAtt?.tags, tg.name)}
+                  <span class={`inline-flex items-center gap-1 max-w-full font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
+                    tg.source === 'auto'
+                      ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                  }`}>
+                    <button type="button" onclick={() => onClickTag(tg.name)} title={`#${tg.name}`}
+                      class="truncate hover:text-[var(--ink-primary)] cursor-pointer">#{tg.name}</button>
+                    {#if !item._queued}
+                      {#if shared && effectiveAtt}
+                        <button type="button" onclick={() => onRemoveAttachmentTag(item, effectiveAtt, tg.name)}
+                          class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                          aria-label={`Remove #${tg.name} from this file`}>File<Icon name="x" size={12} /></button>
+                      {/if}
+                      <button type="button"
+                        onclick={() => file ? onRemoveAttachmentTag(item, file, tg.name) : onRemoveTag(item, tg.name)}
+                        class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                        aria-label={`Remove #${tg.name} from ${file ? 'this file' : 'post'}`}>
+                        {#if shared}Post{/if}<Icon name="x" size={12} />
+                      </button>
+                    {/if}
+                  </span>
+                {/each}
+                {#if canAdd}
+                  {#if addingTag}
+                    {#key item.id}
+                      <TagInput bind:this={tagInput} variant="inspector"
+                        onAdd={(tags) => file ? onAddAttachmentTag(item, file, tags) : onAddTag(item, tags)}
+                        onClose={() => addingTag = false} />
+                    {/key}
+                  {:else}
+                    <button type="button" aria-label={file ? 'Add tag to this file' : 'Add tag to post'}
+                      onclick={() => addingTag = true}
+                      class="inline-flex items-center gap-0.5 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer">
+                      <Icon name="plus" size={12} />tag
+                    </button>
+                  {/if}
+                {/if}
+              </div>
+            </div>
+          {/if}
+        {/each}
       </div>
 
       <!-- Source Section (only when source metadata exists) -->

@@ -78,6 +78,7 @@ export interface Attachment {
   content_url: string;
   waveform?: number[];
   extracted_text?: string;
+  tags?: Tag[];
   metadata?: AttachmentMetadata;
   created_at: string;
 }
@@ -474,7 +475,8 @@ export interface AutoExtractResponse {
 }
 
 export interface BatchItemsPayload {
-  item_ids: string[];
+  item_ids?: string[];
+  attachment_ids?: string[];
   action: 'move' | 'tag' | 'delete';
   channel_slug?: string;
   channel_id?: string;
@@ -486,6 +488,7 @@ export interface BatchItemsPayload {
 export interface BatchItemsResponse {
   ok: boolean;
   affected: number;
+  affected_items?: number;
 }
 
 export interface AttachmentLocationResponse {

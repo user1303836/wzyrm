@@ -8,6 +8,7 @@
     type NavSnapshot, type QuickFindState, type WorkspaceState
   } from './lib/navHistory';
   import { rememberOpened } from './lib/exploreMemory';
+  import { matchedAttachments, taggedItem } from './lib/tags';
   import type {
     Attachment,
     BackupStatus,
@@ -71,6 +72,7 @@
     listCustomThemes,
     listOfflinePins,
     listSavedViews,
+    modifyAttachmentTags,
     modifyItemTags,
     normalizeHubUrl,
     postItem,
@@ -1303,12 +1305,13 @@
       onSelect: () => openInspector(item, att?.id)
     });
     if (item.metadata?.kind !== 'tab_dump') {
+      const tagFile = att && (item.attachments?.length ?? 0) > 1;
       entries.push({
         kind: 'action', id: 'edit-note', label: 'Edit note', icon: 'file-text',
         onSelect: () => openInspector(item, att?.id, 'note')
       }, {
-        kind: 'action', id: 'edit-tags', label: item.tags?.length ? 'Edit tags' : 'Add tag', icon: 'tag',
-        onSelect: editTags ?? (() => openInspector(item, att?.id, 'tag'))
+        kind: 'action', id: 'edit-tags', label: tagFile ? 'Tag file' : item.tags?.length ? 'Edit tags' : 'Add tag', icon: 'tag',
+        onSelect: tagFile ? () => openInspector(item, att.id, 'tag') : editTags ?? (() => openInspector(item, null, 'tag'))
       }, {
         kind: 'action', id: 'thread', label: 'Reply', icon: 'reply',
         onSelect: () => openReplyThread(item)
@@ -1442,8 +1445,6 @@
     const isTabDump = item.metadata?.kind === 'tab_dump';
     const collection = arenaCollections(item)[0];
     const firstLink = item.links?.[0] ?? null;
-    const selected = item.attachments?.filter((file) => selectedIds.has(file.id));
-    if (selected?.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags);
     const firstAtt = item.attachments?.length === 1 ? item.attachments[0] : null;
     const copyableText =
       item.body?.trim() ||
@@ -1453,7 +1454,7 @@
       '';
     const entries: ContextMenuEntry[] = [];
 
-    const visual = item.attachments?.find((file) => file.kind === 'image' || file.kind === 'video');
+    const visual = matchedAttachments(item).find((file) => file.kind === 'image' || file.kind === 'video');
     if (visual) entries.push({
       kind: 'action', id: 'preview', label: 'Open preview', icon: visual.kind === 'image' ? 'image' : 'video', shortcut: 'Space',
       onSelect: () => { lightboxEntry = { att: visual, item }; }
@@ -2265,14 +2266,14 @@
     const dateParams = resolvedDateFilter;
     const isServerFiltered = Boolean(serverType || dateParams);
     const skipQueued = !!dateParams || serverType === 'tab_dump';
-    const focus = nav.kind === 'channel' && !isServerFiltered && opts?.restore?.focusedItemId;
+    const focus = !isServerFiltered && opts?.restore?.focusedItemId;
     let restoredItem: Promise<Item | null> | undefined;
     async function withTarget(rows: Item[]) {
       if (opts?.jump) return includeJumpTarget(rows, opts.jump);
-      if (!focus || rows.some((item) => item.id === focus) || reqSeq !== feedRequestSeq) return rows;
+      if (nav.kind !== 'channel' || !focus || rows.some((item) => item.id === focus) || reqSeq !== feedRequestSeq) return rows;
       // A jump can be older than both the cached and live page. Mount it before applying scrollTop.
       const target = await (restoredItem ??= fetchItem(focus).catch(() => null));
-      return target && matchesFeed(target, nav) ? includeJumpTarget(rows, target) : rows;
+      return target && itemForFeed(target, nav) ? includeJumpTarget(rows, target) : rows;
     }
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
     const hub = getEffectiveHubUrl();
@@ -2984,28 +2985,31 @@
     pinnedItems = refreshRefs(pinnedItems);
   }
 
-  function matchesFeed(it: Item, nav: NavTarget): boolean {
-    if (!matchesType(it, typeFilter)) return false;
+  function itemForFeed(it: Item, nav: Exclude<NavTarget, { kind: 'view' }>): Item | null {
+    if (!matchesType(it, typeFilter)) return null;
     if (resolvedDateFilter) {
       const { after, before } = resolvedDateFilter;
       const saved = Date.parse(it.created_at);
-      if ((after && saved < Date.parse(after)) || (before && saved > Date.parse(before))) return false;
+      if ((after && saved < Date.parse(after)) || (before && saved > Date.parse(before))) return null;
     }
     if (nav.kind === 'channel') {
       return (it.channel_slug === nav.slug || it.channel_id === activeChannel?.id) &&
-        (it.thread_id ?? null) === (nav.threadId ?? null);
+        (it.thread_id ?? null) === (nav.threadId ?? null) ? it : null;
     }
-    if (nav.kind === 'tag') return !!it.tags?.some((tag) => tag.name.toLowerCase() === nav.tag.toLowerCase());
-    if (nav.kind === 'view') return items.some((row) => row.id === it.id);
+    if (nav.kind === 'tag') {
+      const kinds = typeFilter === 'file' ? ['document', 'file']
+        : ['image', 'video', 'audio'].includes(typeFilter) ? [typeFilter] : [];
+      return taggedItem(it, [nav.tag], kinds);
+    }
     const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
     switch (nav.lens) {
-      case 'everything': return !archivedBlock;
-      case 'recent': return !archivedBlock && fromOtherDevice(it.source_device, it.actor_id, device);
-      case 'pinned': return it.pinned;
-      case 'media': return !!it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video');
-      case 'audio': return !!it.attachments?.some((a) => a.kind === 'audio');
-      case 'file': return !!it.attachments?.some((a) => a.kind === 'file' || a.kind === 'document');
-      case 'link': return !!it.links?.length;
+      case 'everything': return !archivedBlock ? it : null;
+      case 'recent': return !archivedBlock && fromOtherDevice(it.source_device, it.actor_id, device) ? it : null;
+      case 'pinned': return it.pinned ? it : null;
+      case 'media': return it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video') ? it : null;
+      case 'audio': return it.attachments?.some((a) => a.kind === 'audio') ? it : null;
+      case 'file': return it.attachments?.some((a) => a.kind === 'file' || a.kind === 'document') ? it : null;
+      case 'link': return it.links?.length ? it : null;
     }
   }
 
@@ -3018,9 +3022,15 @@
       if (current) activeArena = { ...activeArena, parent: it, collection: current };
     }
     const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
-    const change = matchesFeed(it, activeNav) ? it : null;
-    if (change) feedError = null;
-    if (change || activeNav.kind !== 'view') {
+    if (activeNav.kind === 'view') {
+      // Only the saved search can resolve all its file filters on an updated post.
+      clearTimeout(savedViewRefresh);
+      savedViewRefresh = setTimeout(() => {
+        if (activeNav.kind === 'view') void loadFeed(activeNav, { silent: true });
+      }, 80);
+    } else {
+      const change = itemForFeed(it, activeNav);
+      if (change) feedError = null;
       pendingFeedChanges?.set(it.id, change);
       items = applyFeedChange(items, it.id, change);
     }
@@ -3134,11 +3144,13 @@
 
   // Keep rapid submissions in order so an older response cannot replace newer chips.
   let tagUpdates = Promise.resolve();
-  function changeTags(target: Item, add: string[], remove: string[] = []) {
+  function changeTags(target: Item, add: string[], remove: string[] = [], file?: Attachment) {
     const revision = connectionRevision;
     tagUpdates = tagUpdates.then(async () => {
       if (revision !== connectionRevision) return;
-      const updated = await modifyItemTags(target.id, add, remove);
+      const updated = file
+        ? await modifyAttachmentTags(file.id, add, remove)
+        : await modifyItemTags(target.id, add, remove);
       if (revision !== connectionRevision) return;
       upsertLocalItem(updated);
       if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
@@ -3146,16 +3158,22 @@
     }).catch(() => showToast('Could not update tags'));
   }
 
+  function removeAttachmentTag(item: Item, file: Attachment, tag: string) {
+    changeTags(item, [], [tag], file);
+  }
+
   async function tagSelectedItems(tags: string[]) {
-    const ids = [...new Set(selectedAttachments.map((file) => file.item_id))];
-    if (!ids.length) return;
+    const files = selectedAttachments;
+    if (!files.length) return;
+    const revision = connectionRevision;
     try {
-      const { affected } = await batchItems({ action: 'tag', item_ids: ids, add_tags: tags });
-      for (const id of ids) refreshLive(id);
+      const { affected } = await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags });
+      if (revision !== connectionRevision) return;
+      for (const id of new Set(files.map(file => file.item_id))) refreshLive(id);
       refreshLive(null);
-      showToast(`Tagged ${affected} ${affected === 1 ? 'item' : 'items'}`);
+      showToast(`Tagged ${affected} ${affected === 1 ? 'file' : 'files'}`);
     } catch {
-      showToast('Could not tag selected items');
+      showToast('Could not tag selected files');
     }
   }
 
@@ -3168,6 +3186,7 @@
     }
   }
 
+  let savedViewRefresh: ReturnType<typeof setTimeout> | undefined;
   // The null key represents the sidebar bootstrap shared by all item updates.
   const liveReads = new Map<string | null, {
     controller: AbortController;
@@ -3185,6 +3204,7 @@
   }
 
   function cancelLiveRefresh() {
+    clearTimeout(savedViewRefresh);
     for (const id of liveReads.keys()) cancelLiveRead(id);
   }
 
@@ -3752,8 +3772,9 @@
       }
       const focused = focusedItemId ? streamItems.find((it) => it.id === focusedItemId) : null;
       if (focused) {
-        const audio = focused.attachments?.find((a) => a.kind === 'audio');
-        const visual = focused.attachments?.find((a) => a.kind === 'image' || a.kind === 'video');
+        const files = matchedAttachments(focused);
+        const audio = files.find((a) => a.kind === 'audio');
+        const visual = files.find((a) => a.kind === 'image' || a.kind === 'video');
         const readable = focused.links?.find((l) => Boolean(l.article_markdown));
 
         if (isAudioAuditionContext && audio) {
@@ -3798,7 +3819,7 @@
       const target = toolbarItem;
       if (target) {
         e.preventDefault();
-        openInspector(target);
+        openInspector(target, selectedAttachments.find((att) => att.item_id === target.id)?.id);
         return;
       }
     }
@@ -4762,6 +4783,7 @@
               <div class="max-w-6xl mx-auto pb-14" data-grid-density={gridDensity}>
                 <MediaGrid
                   items={filteredItems}
+                  activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                   {selectedIds}
                   {selectedAttachments}
                   scrollContainer={feedViewportEl ?? null}
@@ -4773,6 +4795,8 @@
                   onOpenTabDump={(target) => openTabDump(target.id)}
                   onOpenArena={openArena}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                  onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+                  onRemoveAttachmentTag={removeAttachmentTag}
                   onToggleSelectAttachment={toggleSelectAttachment}
                   onRangeSelectAttachment={rangeSelectAttachment}
                   onDownloadAttachment={handleDownloadSingleAttachment}
@@ -4808,6 +4832,7 @@
                   {:else}
                     <ItemCard
                       item={it}
+                      activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                       {device}
                       grouped={continuesCapture(streamItems[idx - 1], it)}
                       onProvenance={restoreSource}
@@ -4837,6 +4862,7 @@
                       onTogglePin={handleTogglePin}
                       onAddTag={changeTags}
                       onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
+                      onRemoveAttachmentTag={removeAttachmentTag}
                       onRetryMedia={handleRetryItemMedia}
                       onToggleSelectAttachment={toggleSelectAttachment}
                       onRangeSelectAttachment={rangeSelectAttachment}
@@ -4984,6 +5010,7 @@
         onTogglePin={handleTogglePin}
         onAddTag={changeTags}
         onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
+        onRemoveAttachmentTag={removeAttachmentTag}
         onToggleSelectAttachment={toggleSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onMoveItem={moveItemIdToChannel}
@@ -5008,6 +5035,8 @@
           }}
           onAddTag={changeTags}
           onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
+          onAddAttachmentTag={(target, file, tags) => changeTags(target, tags, [], file)}
+          onRemoveAttachmentTag={removeAttachmentTag}
           onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
           onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
           onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}

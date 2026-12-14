@@ -126,7 +126,7 @@
     {#if tagging}
       <TagInput variant="selection" onAdd={onTagSelected} onClose={() => tagging = false} />
     {:else}
-      <button type="button" onclick={() => tagging = true} title="Tag selected items" aria-label="Tag selected items"
+      <button type="button" onclick={() => tagging = true} title="Tag selected files" aria-label="Tag selected files"
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
         <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
