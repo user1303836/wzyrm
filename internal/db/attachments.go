@@ -87,9 +87,6 @@ func (d *DB) DeleteAttachment(ctx context.Context, att *model.Attachment, channe
 		return nil, err
 	}
 	if len(item.Attachments) == 0 && strings.TrimSpace(item.Body) == "" && len(item.Refs) == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins WHERE target_kind='item' AND target_id=?`, id); err != nil {
-			return nil, err
-		}
 		removed.Event, err = d.softDeleteItemTx(ctx, tx, id, actorID)
 		if err != nil {
 			return nil, err

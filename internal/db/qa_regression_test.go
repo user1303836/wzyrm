@@ -196,3 +196,79 @@ func TestMoveFromScratchpadToPermanentChannelSurvivesSweep(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestDeletionRemovesOnlyAffectedOfflinePins(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Drops", Slug: "drops"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, _, err := d.CreateThread(ctx, ch.ID, nil, "Mix", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := func(kind, id string) {
+		t.Helper()
+		if _, err := d.AddOfflinePin(ctx, kind, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(channel string, threadID *string) string {
+		t.Helper()
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: channel, ThreadID: threadID,
+			Attachments: []CreateAttachmentInput{{Kind: "file", Filename: "take.txt"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin("item", item.ID)
+		pin("attachment", item.Attachments[0].ID)
+		return item.ID
+	}
+	general, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := save(general.ID, nil)
+	pin("channel", ch.ID)
+	single := save(ch.ID, nil)
+	save(ch.ID, nil)
+	save(ch.ID, &thread.ID)
+	check := func(want int) {
+		t.Helper()
+		pins, err := d.ListOfflinePins(ctx)
+		if err != nil || len(pins) != want {
+			t.Fatalf("got %d pins, want %d: %v", len(pins), want, err)
+		}
+		for _, pin := range pins {
+			switch pin.TargetKind {
+			case "item":
+				_, err = d.GetItem(ctx, pin.TargetID)
+			case "attachment":
+				_, err = d.GetAttachment(ctx, pin.TargetID)
+			case "channel":
+				_, err = d.GetChannel(ctx, pin.TargetID)
+			}
+			if err != nil {
+				t.Fatalf("orphaned pin %+v: %v", pin, err)
+			}
+		}
+	}
+	check(9)
+	if _, err := d.SoftDeleteItem(ctx, single, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(7)
+	if _, err := d.DeleteThread(ctx, thread.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(5)
+	if _, err := d.DeleteChannel(ctx, ch.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := d.SoftDeleteItem(ctx, keep, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+}

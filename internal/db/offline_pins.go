@@ -8,6 +8,15 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+// Pins have polymorphic targets, so SQLite cannot cascade their foreign keys.
+const pruneOfflinePins = `
+	DELETE FROM offline_pins
+	WHERE (target_kind = 'channel' AND NOT EXISTS (SELECT 1 FROM channels WHERE id = target_id))
+	   OR (target_kind = 'item' AND NOT EXISTS (SELECT 1 FROM items WHERE id = target_id AND deleted_at IS NULL))
+	   OR (target_kind = 'attachment' AND NOT EXISTS (
+			SELECT 1 FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = target_id AND i.deleted_at IS NULL
+	   ))`
+
 type ManagedBlobInfo struct {
 	Hash      string
 	SizeBytes int64

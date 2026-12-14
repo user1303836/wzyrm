@@ -242,6 +242,9 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.ensureLibraryID(ctx); err != nil {
 		return err
 	}
+	if _, err := d.sql.ExecContext(ctx, pruneOfflinePins); err != nil {
+		return fmt.Errorf("clean up orphaned offline pins: %w", err)
+	}
 
 	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')`)
 	return nil
@@ -530,6 +533,10 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 		if _, err := tx.ExecContext(ctx, `INSERT INTO main.`+tbl+` (`+colSQL+`) SELECT `+colSQL+` FROM restore_src.`+tbl); err != nil {
 			return "", fmt.Errorf("copy %s: %w", tbl, err)
 		}
+	}
+
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
+		return "", fmt.Errorf("clean up restored offline pins: %w", err)
 	}
 
 	// Rebuild FTS5 index from restored items.

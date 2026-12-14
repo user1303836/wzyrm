@@ -439,6 +439,9 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM channels WHERE id = ?`, ch.ID); err != nil {
 		return nil, err
 	}
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
+		return nil, err
+	}
 
 	ev := &model.Event{
 		Type:      "channel.deleted",
@@ -601,6 +604,9 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, th.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
 		return nil, err
 	}
 	ev := &model.Event{
@@ -1517,6 +1523,11 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 		return nil, err
 	}
 	if err := d.deleteItemFTSTx(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins
+		WHERE (target_kind = 'item' AND target_id = ?)
+		   OR (target_kind = 'attachment' AND target_id IN (SELECT id FROM attachments WHERE item_id = ?))`, id, id); err != nil {
 		return nil, err
 	}
 
