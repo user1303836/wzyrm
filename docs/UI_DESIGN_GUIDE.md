@@ -183,6 +183,12 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 
 ## 3. Iconography System (`ui/src/components/Icon.svelte`)
 
+Use the [Mana Wyrm](assets/logo.svg) on its white tile in both themes. Reference `/icon.svg` in the UI and share page, and keep the browser extension's `icons/icon.svg` identical to the source.
+
+* The Dock PNG and ICNS use an 824px tile on a 1024px canvas. The macOS menu bar uses a 44px black silhouette on transparency so AppKit can tint it.
+* Windows and Linux use the white tile for the tray. Keep the 256px PNG and ICO frame first for Tauri's default window icon.
+* Apple touch and maskable web icons use an opaque white background. Keep the maskable glyph inside the central circle with an 80% diameter.
+
 Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) modeled on thin-stroke monochrome desktop glyphs (similar to SF Symbols / Lucide light weight):
 
 * **Geometry:** `viewBox="0 0 24 24"`, `fill="none"`, `stroke="currentColor"`, `stroke-width="1.5"`, `stroke-linecap="round"`, `stroke-linejoin="round"`.
@@ -217,7 +223,7 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 
 ### 4.1 Sidebar (`Sidebar.svelte`)
 Inspired directly by Hermes desktop's left rail:
-* **Top row:** Compact monochrome `wzyrm` wordmark (clean geometric mark, no glowing purple badge) + quiet search icon button (or sleek slim search input with `⌘K` keycap).
+* Pair the 24px Mana Wyrm with the compact `wzyrm` wordmark and a quiet search button in the top row.
 * **Global Lenses (Single-column vertical list, NOT a 2-col boxed grid):**
   * `Everything`, `Media`, `Audio`, `Links`, `Files`, `Pinned` — each a calm `30px` row with a `15px` thin-stroke icon left and label right; active row gets `--bg-selected` neutral fill and `--ink-primary` `500` weight.
 * **Scratchpad (`#_`):** Separated by a subtle spacer, shows quiet mono TTL hint (`24h`) and item count.

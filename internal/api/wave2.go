@@ -681,8 +681,15 @@ func formatShareBytes(n int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-var shareErrorTemplate = template.Must(template.New("share_err").Parse(`<!doctype html>
+const shareHead = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+`
+
+var shareErrorTemplate = template.Must(template.New("share_err").Parse(shareHead + `
 <title>{{.Code}} · wzyrm</title>
 <style>
 body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}
@@ -691,15 +698,15 @@ h1{margin:0 0 8px;font-size:16px;font-weight:600}
 p{margin:0;color:#52525b}
 </style></head><body><div class="box"><h1>{{.Code}}</h1><p>{{.Message}}</p></div></body></html>`))
 
-var sharePageTemplate = template.Must(template.New("share_page").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+var sharePageTemplate = template.Must(template.New("share_page").Parse(shareHead + `
 <title>{{.Title}} · wzyrm</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:720px;margin:0 auto;padding:32px 20px 56px}
-header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #eaeaef}
-header h1{margin:0;font-size:17px;font-weight:600;letter-spacing:-0.01em}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #eaeaef}
+header h1{display:flex;align-items:center;gap:8px;margin:0;font-size:17px;font-weight:600;letter-spacing:-0.01em;overflow-wrap:anywhere}
+header img{flex:none}
 header .exp{font-size:12px;color:#666670;white-space:nowrap}
 .card{background:#fff;border:1px solid #dfdfe6;border-radius:10px;padding:18px 20px;margin-bottom:14px}
 .meta{font-size:12px;color:#666670;margin-bottom:10px}
@@ -720,7 +727,7 @@ header .exp{font-size:12px;color:#666670;white-space:nowrap}
 footer{margin-top:28px;text-align:center;font-size:12px;color:#666670}
 </style></head><body>
 <div class="wrap">
-<header><h1>{{.Title}}</h1><span class="exp">Read-only · Expires {{.ExpiresAt}}</span></header>
+<header><h1><img src="/icon.svg" width="24" height="24" alt="">{{.Title}}</h1><span class="exp">Read-only · Expires {{.ExpiresAt}}</span></header>
 {{range .Items}}
 <article class="card">
   <div class="meta">{{.CreatedAt}}</div>

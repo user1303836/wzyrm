@@ -396,7 +396,8 @@
       style="box-shadow: var(--shadow-popover);"
     >
       <div class="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
-        <div>
+        <img src="/icon.svg" alt="" width="32" height="32" draggable="false" class="shrink-0" />
+        <div class="min-w-0 flex-1">
           <h2 class="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
             Connect Your Hub
           </h2>

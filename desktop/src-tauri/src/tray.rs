@@ -11,7 +11,10 @@ use crate::hub::load_hub_config;
 use crate::windows::QuickWindow;
 use crate::AppState;
 
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-icon.png");
+#[cfg(any(target_os = "macos", test))]
+const TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray-icon.png");
+#[cfg(any(not(target_os = "macos"), test))]
+const TRAY_TILE_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 pub const TRAY_ID: &str = "wzyrm-tray";
 
 pub struct TrayState {
@@ -120,15 +123,15 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         ],
     )?;
 
-    let icon = Image::from_bytes(TRAY_ICON_PNG).or_else(|_| {
-        app.default_window_icon()
-            .cloned()
-            .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))
-    })?;
+    let builder = TrayIconBuilder::with_id(TRAY_ID);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .icon(Image::from_bytes(TRAY_TEMPLATE_PNG)?)
+        .icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(Image::from_bytes(TRAY_TILE_PNG)?);
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
+    builder
         .tooltip("wzyrm")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -157,13 +160,30 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             {
                 toggle_main_window(tray.app_handle());
             }
-        });
+        })
+        .build(app)?;
+    Ok(())
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.icon_as_template(true);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_template_has_a_black_glyph_on_transparency() {
+        let icon = Image::from_bytes(TRAY_TEMPLATE_PNG).unwrap();
+        assert_eq!((icon.width(), icon.height()), (44, 44));
+        let pixels = icon.rgba().chunks_exact(4);
+        assert!(pixels.clone().all(|p| p[3] == 0 || p[..3] == [0; 3]));
+        assert!(pixels.clone().filter(|p| p[3] == 255).count() > pixels.len() / 10);
+        assert!(pixels.clone().filter(|p| p[3] == 0).count() > pixels.len() / 2);
     }
 
-    builder.build(app)?;
-    Ok(())
+    #[test]
+    fn non_template_tray_has_a_light_backdrop() {
+        let icon = Image::from_bytes(TRAY_TILE_PNG).unwrap();
+        assert_eq!((icon.width(), icon.height()), (32, 32));
+        assert!(icon.rgba().chunks_exact(4).any(|p| p == [255; 4]));
+        assert!(icon.rgba().chunks_exact(4).any(|p| p == [24, 24, 27, 255]));
+    }
 }

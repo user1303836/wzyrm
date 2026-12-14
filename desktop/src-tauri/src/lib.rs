@@ -45,12 +45,19 @@ impl AppState {
     }
 }
 
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            icons::set_dock_icon();
+
             let cfg = hub::load_hub_config(app.handle());
 
             // Build `main` from tauri.conf.json here so external link navigation & target=_blank handlers attach.
@@ -153,7 +160,7 @@ pub fn run() {
             tabs::detect_browser_tabs,
             tabs::close_browser_window,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building wzyrm desktop application");
 
     app.run(|app_handle, event| match event {

@@ -7,6 +7,29 @@ use tauri::State;
 use crate::drag::resolve_existing_local_path;
 use crate::AppState;
 
+#[cfg(any(target_os = "macos", test))]
+const DOCK_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+
+#[cfg(target_os = "macos")]
+fn dock_icon() -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::NSData;
+
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(DOCK_ICON_PNG))
+}
+
+// A standalone executable has no app bundle for Dock and Cmd+Tab to read.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_dock_icon() {
+    let mtm = objc2::MainThreadMarker::new().expect("Tauri setup runs on the main thread");
+    if let Some(icon) = dock_icon() {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        // SAFETY: The setter requires a non-nil image on the main thread.
+        unsafe { app.setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 const MAX_ICON_CACHE_ENTRIES: usize = 512;
 #[cfg(target_os = "macos")]
 const MAX_ICON_PNG_BYTES: usize = 56 * 1024;
@@ -242,6 +265,41 @@ pub async fn get_file_type_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_inherit_a_high_resolution_app_icon() {
+        let context = crate::app_context();
+        let icon = context.default_window_icon().expect("default window icon");
+        assert_eq!(icon.width(), icon.height());
+        assert!(icon.width() >= 256);
+        let windows_icon = tauri::include_image!("icons/icon.ico");
+        assert!(icon.rgba() == windows_icon.rgba());
+    }
+
+    #[test]
+    fn dock_png_has_an_inset_white_tile_and_colored_mark() {
+        let icon = image::load_from_memory(DOCK_ICON_PNG).unwrap().into_rgba8();
+        let size = icon.width();
+        assert_eq!(size, icon.height());
+        assert!(size >= 512);
+        let margin = size * 8 / 100;
+        for (x, y, pixel) in icon.enumerate_pixels() {
+            if x < margin || y < margin || x >= size - margin || y >= size - margin {
+                assert_eq!(pixel[3], 0, "unexpected Dock pixel at ({x}, {y})");
+            }
+        }
+        assert_eq!(icon.get_pixel(size / 2, size / 8).0, [255; 4]);
+        assert!(icon.pixels().any(|p| p.0 == [24, 24, 27, 255]));
+        assert!(icon.pixels().any(|p| p.0 == [43, 75, 242, 255]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_appkit_decodes_dock_icon() {
+        let icon = dock_icon().expect("AppKit must decode the embedded Dock PNG");
+        assert!(icon.isValid());
+        assert!(icon.size().width >= 512.0);
+    }
 
     fn decode_base64(input: &str) -> Vec<u8> {
         let mut out = Vec::new();

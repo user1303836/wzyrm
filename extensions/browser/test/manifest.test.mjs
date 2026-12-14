@@ -87,11 +87,13 @@ await test('manifest.json is valid MV3 with required permissions and cross-brows
 await test('popup.html references only existing local assets and has zero emoji chrome', () => {
   const html = fs.readFileSync(path.join(rootDir, 'popup.html'), 'utf8');
   const refs = [
-    ...Array.from(html.matchAll(/<script[^>]+src="([^"]+)"/g), (m) => m[1]),
+    ...Array.from(html.matchAll(/<(?:script|img)[^>]+src="([^"]+)"/g), (m) => m[1]),
     ...Array.from(html.matchAll(/<link[^>]+href="([^"]+)"/g), (m) => m[1])
   ];
   assert.ok(refs.includes('popup.js'));
   assert.ok(refs.includes('popup.css'));
+  assert.ok(refs.includes('icons/icon.svg'));
+  assert.deepEqual(fs.readFileSync(path.join(rootDir, 'icons/icon.svg')), fs.readFileSync(path.join(rootDir, '../../docs/assets/logo.svg')));
 
   for (const ref of refs) {
     assert.ok(fs.existsSync(path.join(rootDir, ref)), `missing asset referenced by popup.html: ${ref}`);

@@ -1,6 +1,9 @@
 const assets = self.shellAssets || [];
 const CACHE_NAME = 'wzyrm-shell-' + (assets.find((path) => path.startsWith('/assets/index-') && path.endsWith('.js')) || 'v1');
-const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', ...assets];
+const SHELL_URLS = [
+  '/', '/manifest.webmanifest', '/icon.svg', '/favicon.ico', '/favicon-32.png', '/apple-touch-icon.png',
+  '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', ...assets
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -20,7 +23,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
   // Network-first for HTML, cache-first for hashed static assets
@@ -49,6 +52,6 @@ self.addEventListener('fetch', (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match('/'))
+      .catch(() => caches.match(SHELL_URLS.includes(url.pathname) ? url.pathname : '/'))
   );
 });

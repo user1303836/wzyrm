@@ -67,6 +67,9 @@ func serveUI(sub fs.FS) http.Handler {
 				} else if p == "sw.js" || p == "manifest.webmanifest" {
 					w.Header().Set("Cache-Control", "no-cache")
 				}
+				if p == "manifest.webmanifest" {
+					w.Header().Set("Content-Type", "application/manifest+json")
+				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}

@@ -393,15 +393,7 @@
     class="h-9 px-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0 select-none"
   >
     <div class="relative flex items-center gap-1.5 min-w-0">
-      <div class="w-5 h-5 rounded-[5px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
-        <svg class="w-4 h-4 text-[var(--ink-primary)]" viewBox="0 0 128 128" aria-hidden="true">
-          <path d="M91 30 C76 18, 55 15, 31 22 C51 24, 67 27, 79 34 Z" fill="currentColor" />
-          <path d="M72 36 C56 29, 40 29, 23 37 C40 36, 53 38, 63 44 Z" fill="currentColor" />
-          <path d="M112 38 C105 30, 94 28, 83 31 C68 35, 50 40, 35 48 C21 56, 19 68, 33 75 C46 82, 70 79, 82 85 C89 89, 86 96, 73 99 C57 103, 38 99, 20 87 C31 104, 54 112, 77 106 C97 101, 103 85, 88 74 C74 65, 49 67, 42 61 C36 57, 42 51, 56 47 C70 43, 85 44, 98 46 C105 45, 109 42, 112 38 Z M92.5 34.8 L100.5 37.6 L92.5 40.2 L89 37.4 Z" fill="currentColor" fill-rule="evenodd" />
-          <path d="M96 49 C85 54, 72 56, 57 55 C71 60, 86 58, 98 51 Z" fill="currentColor" />
-          <circle cx="57" cy="90" r="5" fill="var(--accent)" />
-        </svg>
-      </div>
+      <img src="/icon.svg" alt="" width="20" height="20" draggable="false" class="shrink-0" />
 
       <button
         type="button"

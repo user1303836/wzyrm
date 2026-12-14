@@ -15,8 +15,9 @@ import (
 func TestEmbeddedAssetEncodings(t *testing.T) {
 	raw := bytes.Repeat([]byte("body{color:inherit}"), 200)
 	h := serveUI(fstest.MapFS{
-		"assets/app-123.css": {Data: raw},
-		"sw.js":              {Data: raw},
+		"assets/app-123.css":   {Data: raw},
+		"sw.js":                {Data: raw},
+		"manifest.webmanifest": {Data: []byte(`{"icons":[]}`)},
 	})
 	request := func(method, path, accept, byteRange string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -61,5 +62,9 @@ func TestEmbeddedAssetEncodings(t *testing.T) {
 	sw := request("GET", "/sw.js", "gzip", "")
 	if sw.Header().Get("Cache-Control") != "no-cache" || !bytes.Equal(raw, sw.Body.Bytes()) {
 		t.Fatal("unexpected service worker response")
+	}
+	manifest := request("GET", "/manifest.webmanifest", "", "")
+	if manifest.Header().Get("Content-Type") != "application/manifest+json" || manifest.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("unexpected manifest headers: %v", manifest.Header())
 	}
 }

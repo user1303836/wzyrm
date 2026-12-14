@@ -58,11 +58,13 @@ pub fn escape_desktop_exec(exe_path: &Path) -> String {
 
 pub fn render_linux_autostart_desktop(exe_path: &Path) -> String {
     let exec = escape_desktop_exec(exe_path);
+    let icon = env!("CARGO_PKG_NAME");
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
          Name=wzyrm\n\
+         Icon={icon}\n\
          Comment=wzyrm personal media inbox\n\
          Exec={exec}\n\
          Terminal=false\n\
@@ -299,6 +301,7 @@ mod tests {
         let content = std::fs::read_to_string(&desktop_path).unwrap();
         assert!(content.contains("[Desktop Entry]"));
         assert!(content.contains("Name=wzyrm"));
+        assert!(content.contains("Icon=wzyrm-desktop\n"));
         assert!(content.contains(r#"Exec="/home/user/My Apps/wzyrm\$desktop""#));
         assert!(content.contains("X-GNOME-Autostart-enabled=true"));
 

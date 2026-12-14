@@ -42,9 +42,9 @@
     "shortDescription": "Self-hosted chronological channel inbox and media locker",
     "longDescription": "Self-hosted single-player chronological channel inbox, media locker, and agent-native hub with native multi-file OS drag-out.",
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/128x128.png",
+      "icons/32x32.png",
       "icons/icon.icns",
       "icons/icon.ico"
     ],

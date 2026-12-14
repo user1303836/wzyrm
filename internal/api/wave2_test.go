@@ -230,6 +230,12 @@ func TestWave2ExpiringSharesAndIsolation(t *testing.T) {
 	if strings.Contains(htmlBody, "Private secret note") {
 		t.Fatalf("unshared item leaked onto public share page")
 	}
+	if !strings.Contains(htmlBody, `rel="icon" type="image/svg+xml" href="/icon.svg"`) || !strings.Contains(htmlBody, `<img src="/icon.svg"`) {
+		t.Error("missing public share favicon or header logo")
+	}
+	if icon := doPublic("/icon.svg"); icon.Code != http.StatusOK || !strings.HasPrefix(icon.Header().Get("Content-Type"), "image/svg+xml") {
+		t.Errorf("public share logo: got %d %q", icon.Code, icon.Header().Get("Content-Type"))
+	}
 
 	// Shared attachment streams cleanly
 	attARec := doPublic("/s/" + sh.Token + "/a/" + itemA.Attachments[0].ID)
@@ -246,6 +252,8 @@ func TestWave2ExpiringSharesAndIsolation(t *testing.T) {
 	// Unknown token -> 404
 	if miss := doPublic("/s/nonexistent-token"); miss.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown share token, got %d", miss.Code)
+	} else if !strings.Contains(miss.Body.String(), `href="/icon.svg"`) {
+		t.Error("missing share error favicon")
 	}
 
 	// Revoke share -> 410 Gone for both page and attachment

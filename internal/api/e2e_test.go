@@ -65,6 +65,34 @@ func TestEmbeddedPWAAndMediaProcessor(t *testing.T) {
 	if manRec.Code != http.StatusOK || !strings.Contains(manRec.Body.String(), `"share_target"`) {
 		t.Fatalf("expected PWA manifest with share_target, got %d", manRec.Code)
 	}
+	for _, path := range []string{"/icon.svg", "/favicon-32.png", "/apple-touch-icon.png"} {
+		if !strings.Contains(idxRec.Body.String(), `href="`+path+`"`) {
+			t.Errorf("missing icon link to %s", path)
+		}
+	}
+	favicon := doReq(h, http.MethodGet, "/favicon.ico", nil, nil)
+	if favicon.Code != http.StatusOK || !bytes.HasPrefix(favicon.Body.Bytes(), []byte{0, 0, 1, 0}) {
+		t.Errorf("expected an ICO file at /favicon.ico, got %d %q", favicon.Code, favicon.Header().Get("Content-Type"))
+	}
+	for path, size := range map[string]int{
+		"/favicon-32.png":        32,
+		"/apple-touch-icon.png":  180,
+		"/icon-192.png":          192,
+		"/icon-512.png":          512,
+		"/icon-maskable-512.png": 512,
+	} {
+		icon := doReq(h, http.MethodGet, path, nil, nil)
+		if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("%s: got %d %q", path, icon.Code, icon.Header().Get("Content-Type"))
+		}
+		img, err := png.Decode(icon.Body)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if img.Bounds() != image.Rect(0, 0, size, size) {
+			t.Errorf("%s: expected %dx%d, got %v", path, size, size, img.Bounds())
+		}
+	}
 
 	// 2. Verify async pure-Go image thumbnail + dimension extraction
 	imgPath := filepath.Join(tmp, "sample.png")
