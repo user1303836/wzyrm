@@ -2145,12 +2145,25 @@
   }
 
   async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
-    if (flushingQueue) return;
+    const library = activeLibraryId;
+    if (flushingQueue || !library) return;
+    const revision = connectionRevision;
     flushingQueue = true;
     retryingOutbox = Boolean(opts?.includeFailed || opts?.targetId);
     try {
-      const queued = await listOfflineDrops(activeLibraryId);
+      // Tabs share the same IndexedDB queue and can reconnect simultaneously.
+      if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, flush);
+      else await flush();
+    } finally {
+      flushingQueue = false;
+      retryingOutbox = false;
+    }
+
+    async function flush() {
+      const queued = await listOfflineDrops(library);
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = queued;
+      syncOptimisticQueuedItems(queued);
       if (queued.length === 0) return;
 
       const candidates = opts?.targetId
@@ -2161,6 +2174,7 @@
 
       let sentAny = false;
       for (const drop of candidates) {
+        if (revision !== connectionRevision || library !== activeLibraryId) return;
         let sentItemId = drop.sentItemId;
         try {
           if (!sentItemId) {
@@ -2210,16 +2224,14 @@
           break;
         }
       }
-      const remaining = await listOfflineDrops(activeLibraryId);
+      const remaining = await listOfflineDrops(library);
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = remaining;
       syncOptimisticQueuedItems(remaining);
       if (sentAny) {
         showToast('Synced offline queue');
         await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
       }
-    } finally {
-      flushingQueue = false;
-      retryingOutbox = false;
     }
   }
 

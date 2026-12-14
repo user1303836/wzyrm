@@ -44,9 +44,10 @@ after(async () => {
   if (home) await rm(home, { recursive: true, force: true });
 });
 
-async function openPage(t) {
-  const page = await browser.newPage({ baseURL, serviceWorkers: 'block' });
-  t.after(() => page.close());
+async function openPage(t, sharedContext) {
+  const context = sharedContext ?? await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  if (!sharedContext) t.after(() => context.close());
+  const page = await context.newPage();
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -157,4 +158,27 @@ test('retrying after local cleanup failed does not post the same save twice', as
   await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
   const rows = await (await page.request.get(path)).json();
   assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
+});
+
+test('two tabs reconnecting together flush each pending save once', async t => {
+  const first = await openPage(t);
+  const second = await openPage(t, first.context());
+  const path = '/api/v1/channels/general/items';
+  await first.route(path, route => route.abort(), { times: 1 });
+  const composer = first.locator('main textarea');
+  await composer.fill('Two windows');
+  await composer.press('Enter');
+  await first.locator('[data-outbox-trigger]').waitFor();
+  await first.context().route(path, async route => {
+    if (route.request().method() === 'POST') await delay(150);
+    await route.continue();
+  });
+  await Promise.all([first, second].map(page => page.evaluate(() => dispatchEvent(new Event('online')))));
+  for (const page of [first, second]) {
+    await page.locator('article:not([data-item-id^="queued-"])').getByText('Two windows').first().waitFor();
+    await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
+  }
+  const saves = await (await first.request.get(path)).json();
+  assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
