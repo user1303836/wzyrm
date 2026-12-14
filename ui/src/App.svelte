@@ -1943,7 +1943,14 @@
 
   function applyFeedChange(rows: Item[], id: string, item: Item | null) {
     const index = rows.findIndex((row) => row.id === id);
-    if (index < 0) return item ? [item, ...rows] : rows;
+    if (index < 0) {
+      if (!item) return rows;
+      if (activeNav.kind === 'lens' && activeNav.lens === 'pinned') {
+        return [item, ...rows].sort((a, b) =>
+          (b.pinned_at ?? '').localeCompare(a.pinned_at ?? '') || b.id.localeCompare(a.id));
+      }
+      return includeJumpTarget(rows, item);
+    }
     const next = rows.slice();
     if (item) next[index] = item;
     else next.splice(index, 1);

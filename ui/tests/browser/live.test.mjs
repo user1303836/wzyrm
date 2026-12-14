@@ -234,3 +234,17 @@ test('tag results drop a post when another client removes the tag', async t => {
   assert.equal(response.status(), 200);
   await card.waitFor({ state: 'detached' });
 });
+
+test('out-of-order item reads keep the stream in channel order', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route('**/api/v1/items/*', route => resolve(route), { times: 1 });
+  const first = await save(page, 'First in burst');
+  const delayed = await promise;
+  const second = await save(page, 'Second in burst');
+  await page.locator(`[data-item-id="${second.id}"]`).waitFor();
+  await delayed.continue();
+  await page.locator(`[data-item-id="${first.id}"]`).waitFor();
+  const order = await page.locator('main article').evaluateAll(cards => cards.map(card => card.dataset.itemId));
+  assert.ok(order.indexOf(first.id) < order.indexOf(second.id));
+});
