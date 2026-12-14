@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type {
     Attachment,
+    BootstrapResponse,
     Category,
     Channel,
     GlobalLens,
@@ -1275,10 +1276,10 @@
     } catch {}
   }
 
-  async function refreshBootstrap(signal?: AbortSignal): Promise<boolean> {
+  async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
     try {
       const boot = await fetchBootstrap(signal);
-      if (signal?.aborted) return false;
+      if (signal?.aborted) return null;
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
@@ -1286,7 +1287,7 @@
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
-        if (signal?.aborted) return false;
+        if (signal?.aborted) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
@@ -1317,11 +1318,19 @@
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       void saveCachedBootstrap(boot);
-      return true;
+      return boot;
     } catch {
       if (!signal?.aborted) isOffline = true;
-      return false;
+      return null;
     }
+  }
+
+  async function refreshMissingBootstrapData(boot: BootstrapResponse) {
+    await Promise.all([
+      boot.status ? null : refreshStatus(),
+      boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
+      boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList()
+    ]);
   }
 
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
@@ -2379,10 +2388,10 @@
           flushOfflineQueue();
           refreshStatus();
           if (wasOfflineOrEmpty) {
-            refreshBootstrap().then((ok) => {
-              if (ok) {
+            refreshBootstrap().then((boot) => {
+              if (boot) {
                 loadFeed(activeNav, { silent: items.length > 0 });
-                fetchPrefs().then(applyPrefsObject).catch(() => {});
+                if (!boot.prefs) fetchPrefs().then(applyPrefsObject).catch(() => {});
               }
             });
           }
@@ -2401,9 +2410,9 @@
     items = [];
     loadingFeed = true;
     feedError = null;
-    const ok = await refreshBootstrap();
-    if (ok) {
-      await Promise.all([loadFeed(activeNav), refreshStatus(), refreshCustomThemesList()]);
+    const boot = await refreshBootstrap();
+    if (boot) {
+      await Promise.all([loadFeed(activeNav), refreshMissingBootstrapData(boot)]);
       reconnectSocket();
       showToast('Connected to hub');
     } else {
@@ -2584,8 +2593,8 @@
         });
       }
 
-      let ok = await refreshBootstrap();
-      if (!ok && inTauri && tauriAutostart) {
+      let boot = await refreshBootstrap();
+      if (!boot && inTauri && tauriAutostart) {
         const delays = Array<number>(6).fill(450);
         // Split only the first interval while a local daemon may still be binding.
         if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl())) {
@@ -2593,8 +2602,8 @@
         }
         for (const delay of delays) {
           await new Promise((r) => setTimeout(r, delay));
-          ok = await refreshBootstrap();
-          if (ok) break;
+          boot = await refreshBootstrap();
+          if (boot) break;
         }
       }
 
@@ -2602,10 +2611,8 @@
       if (typeof requestIdleCallback === 'function') {
         warmPanels = requestIdleCallback(loadPanels);
       }
-      if (ok) {
-        refreshStatus();
-        fetchPrefs().then(applyPrefsObject).catch(() => {});
-        refreshCustomThemesList();
+      if (boot) {
+        void refreshMissingBootstrapData(boot);
       } else if (inTauri) {
         const probe = await checkLocalHub();
         if (!probe?.reachable) {
