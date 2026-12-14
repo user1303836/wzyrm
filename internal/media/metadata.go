@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-
 	"strconv"
 	"strings"
 	"time"
@@ -357,8 +356,8 @@ func extractDominantColors(img image.Image) []string {
 
 	// Four bits per channel, at most 95 samples on each axis.
 	var buckets [1 << 12]colorBucket
-	var touched [len(buckets)]uint16
-	keys := touched[:0]
+	var slots [len(buckets)]uint16
+	used := 0
 	direct, _ := img.(image.RGBA64Image)
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
@@ -373,20 +372,23 @@ func extractDominantColors(img image.Image) []string {
 				continue
 			}
 			key := (r>>12)<<8 | (g>>12)<<4 | (bl >> 12)
-			bk := &buckets[key]
-			if bk.count == 0 {
-				keys = append(keys, uint16(key))
+			slot := slots[key]
+			if slot == 0 {
+				used++
+				slot = uint16(used)
+				slots[key] = slot
 			}
+			bk := &buckets[slot-1]
 			bk.rSum += r >> 8
 			bk.gSum += g >> 8
 			bk.bSum += bl >> 8
 			bk.count++
 		}
 	}
-	if len(keys) == 0 {
+	if used == 0 {
 		return nil
 	}
-	for _, key := range keys {
+	for key := range used {
 		bk := &buckets[key]
 		avg := bk.average()
 		maxC := max(avg.r, avg.g, avg.b)
@@ -404,7 +406,7 @@ func extractDominantColors(img image.Image) []string {
 	for len(chosen) < 5 {
 		var best *colorBucket
 		var next paletteColor
-		for _, key := range keys {
+		for key := range used {
 			bk := &buckets[key]
 			if !bk.outranks(best) {
 				continue

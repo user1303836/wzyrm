@@ -217,3 +217,16 @@ func TestPaletteSamplingAndSeparation(t *testing.T) {
 		}
 	}
 }
+
+func TestPaletteUsesLastBucket(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 65))
+	for k := range 4096 {
+		img.SetRGBA(k%64, k/64, color.RGBA{R: byte(k>>8) << 4, G: byte(k>>4) << 4, B: byte(k) << 4, A: 255})
+	}
+	for x := range 64 {
+		img.SetRGBA(x, 64, color.RGBA{R: 240, G: 240, B: 240, A: 255})
+	}
+	if got := extractDominantColors(img); len(got) != 5 || got[0] != "#f0f0f0" {
+		t.Fatalf("full histogram: %v", got)
+	}
+}
