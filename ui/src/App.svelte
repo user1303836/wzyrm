@@ -2511,7 +2511,7 @@
       if (ridx >= 0) {
         threadReplies = threadReplies.map((x) => (x.id === it.id ? it : x));
       } else {
-        threadReplies = [...threadReplies, it];
+        threadReplies = [...threadReplies, it].sort((a, b) => a.id.localeCompare(b.id));
       }
     } else if (activeReplyThreadId) {
       threadReplies = threadReplies.filter((row) => row.id !== it.id);
@@ -2834,6 +2834,23 @@
       return;
     }
 
+    if (ev.thread_id && ev.type === 'thread.created' && ev.payload?.parent_item_id) {
+      const parentId = ev.payload.parent_item_id;
+      const parent = activeReplyParent?.id === parentId ? activeReplyParent : items.find((row) => row.id === parentId);
+      if (parent) {
+        const updated = { ...parent, reply_thread_id: ev.thread_id };
+        if (activeReplyParent?.id === parentId) {
+          activeReplyThreadId = ev.thread_id;
+          activeReplyParent = updated;
+        }
+        upsertLocalItem(updated);
+      }
+    }
+    if (ev.thread_id && (ev.type === 'item.created' || ev.type === 'item.deleted')) {
+      const parent = activeReplyThreadId === ev.thread_id && activeReplyParent
+        ? activeReplyParent : items.find((row) => row.reply_thread_id === ev.thread_id);
+      if (parent) refreshLive(parent.id);
+    }
     if (
       ev.type === 'channel.created' ||
       ev.type === 'channel.updated' ||
@@ -2907,6 +2924,8 @@
 
   async function handleSendReply(body: string, files: File[]): Promise<boolean> {
     if (!activeReplyParent) return false;
+    const parentId = activeReplyParent.id;
+    const revision = connectionRevision;
     sendingReply = true;
     try {
       const slug = activeReplyParent.channel_slug || activeChannel?.slug || '_';
@@ -2914,23 +2933,22 @@
       if (!tid) {
         const th = await createThread(slug, {
           title: (activeReplyParent.body || 'Reply thread').slice(0, 48),
-          parent_item_id: activeReplyParent.id
+          parent_item_id: parentId
         });
+        if (revision !== connectionRevision) return false;
         tid = th.id;
-        activeReplyThreadId = tid;
+        if (activeReplyParent?.id === parentId) activeReplyThreadId = tid;
       }
       const created = await postItem(slug, {
         body,
         threadId: tid,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
-      threadReplies = [...threadReplies, created];
-      activeReplyParent = {
-        ...activeReplyParent,
-        reply_thread_id: tid,
-        reply_count: (activeReplyParent.reply_count ?? 0) + 1
-      };
-      upsertLocalItem(activeReplyParent);
+      if (revision === connectionRevision) {
+        // The socket can deliver the same reply before the POST finishes.
+        upsertLocalItem(created);
+        refreshLive(parentId);
+      }
       return true;
     } catch {
       showToast('Failed to send reply (hub unreachable)');

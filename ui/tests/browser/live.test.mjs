@@ -248,3 +248,44 @@ test('out-of-order item reads keep the stream in channel order', { timeout: 1200
   const order = await page.locator('main article').evaluateAll(cards => cards.map(card => card.dataset.itemId));
   assert.ok(order.indexOf(first.id) < order.indexOf(second.id));
 });
+
+test('a live reply arriving before its POST response renders once', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Slow response parent');
+  const parent = page.locator(`main article[data-item-id="${post.id}"]`);
+  await parent.hover();
+  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const reply = thread.getByText('Early reply', { exact: true });
+  await page.route('/api/v1/channels/general/items', async route => {
+    const response = await route.fetch();
+    await reply.waitFor();
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await thread.locator('textarea').fill('Early reply');
+  const posted = page.waitForResponse(r => r.url().endsWith('/general/items') && r.request().method() === 'POST');
+  await thread.locator('textarea').press('Enter');
+  await (await posted).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await reply.count(), 1);
+  assert.equal(await thread.getByText('Sending...').count(), 0);
+});
+
+test('the first remote reply and its deletion update the open thread and parent count', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Remote parent');
+  const parent = page.locator(`main article[data-item-id="${post.id}"]`);
+  await parent.hover();
+  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(/No replies yet/).waitFor();
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
+  assert.equal(response.status(), 201);
+  const reply = await save(page, 'Remote reply', { thread_id: (await response.json()).id });
+  const row = drawer.getByText(reply.body, { exact: true });
+  await row.waitFor();
+  await parent.getByText('1 reply').waitFor();
+  assert.equal((await page.request.delete('/api/v1/items/' + reply.id)).status(), 200);
+  await row.waitFor({ state: 'detached' });
+  await parent.getByText('1 reply').waitFor({ state: 'detached' });
+});
