@@ -322,7 +322,9 @@ func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, 
 		return local.CommitTempFile(tempPath)
 	}
 	hash, size, _, err := active.PutFromFile(ctx, tempPath, false)
-	_ = os.Remove(tempPath)
+	if err == nil {
+		_ = os.Remove(tempPath)
+	}
 	return hash, size, err
 }
 

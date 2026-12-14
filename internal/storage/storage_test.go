@@ -223,3 +223,46 @@ func TestLocalStatsInvalidation(t *testing.T) {
 	store.statsAt = time.Now().Add(-time.Minute)
 	check(false, 2, 8)
 }
+
+func TestRetryRemoteUploadAfterTemporaryFailure(t *testing.T) {
+	dir := t.TempDir()
+	cache, err := NewLocalStore(filepath.Join(dir, "cache"), filepath.Join(dir, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := NewS3Store(config.S3Config{Endpoint: "https://remote.invalid", Bucket: "test", AccessKeyID: "test", SecretAccessKey: "test"}, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{activeStore: remote}
+	attempts := 0
+	remote.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		code := http.StatusNotFound
+		if r.Method == http.MethodPut {
+			attempts++
+			code = http.StatusServiceUnavailable
+			if attempts > 1 {
+				code = http.StatusOK
+			}
+		}
+		return &http.Response{StatusCode: code, Header: make(http.Header), Body: http.NoBody}, nil
+	})}
+	source := filepath.Join(dir, "upload")
+	data := []byte("retry my uploaded file")
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.CommitTempFile(t.Context(), source); err == nil {
+		t.Fatal("expected remote error")
+	}
+	if b, err := os.ReadFile(source); err != nil || !bytes.Equal(b, data) {
+		t.Fatalf("lost upload before retry: %v", err)
+	}
+	hash, size, err := mgr.CommitTempFile(t.Context(), source)
+	if err != nil || hash == "" || size != int64(len(data)) || attempts != 2 {
+		t.Fatalf("retry failed: %v %d %q %d", err, attempts, hash, size)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatal("did not release completed temp file", err)
+	}
+}
