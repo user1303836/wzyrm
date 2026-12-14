@@ -1,0 +1,351 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use tauri::State;
+
+use crate::drag::resolve_existing_local_path;
+use crate::AppState;
+
+const MAX_ICON_CACHE_ENTRIES: usize = 512;
+#[cfg(target_os = "macos")]
+const MAX_ICON_PNG_BYTES: usize = 56 * 1024;
+
+pub struct FileIconCache {
+    entries: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl Default for FileIconCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FileIconCache {
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<Option<String>> {
+        self.entries.lock().ok()?.get(key).cloned()
+    }
+
+    pub fn insert(&self, key: String, value: Option<String>) {
+        if let Ok(mut guard) = self.entries.lock() {
+            if guard.len() >= MAX_ICON_CACHE_ENTRIES && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(key, value);
+        }
+    }
+}
+
+pub fn sanitize_extension(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 16 {
+        return None;
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+// Prefer direct file icon lookup only for real non-symlink files whose extension matches;
+// symlinks in views/ and extensionless hashes in blobs/ should resolve via file-type extension.
+pub fn should_use_local_path_for_icon(local_path: &Path, safe_ext: Option<&str>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(local_path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    match safe_ext {
+        Some(ext) => local_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case(ext))
+            .unwrap_or(false),
+        None => true,
+    }
+}
+
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut chunks = input.chunks_exact(3);
+    for c in &mut chunks {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match chunks.remainder() {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Vec<u8>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSGraphicsContext,
+        NSImageInterpolation,
+    };
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
+
+    let size = px as isize;
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            size,
+            size,
+            8,
+            4,
+            true,
+            false,
+            NSCalibratedRGBColorSpace,
+            0,
+            0,
+        )
+    }?;
+
+    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    let pt_size = NSSize::new(px as f64, px as f64);
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), pt_size);
+
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    ctx.setImageInterpolation(NSImageInterpolation::High);
+    image.setSize(pt_size);
+    image.drawInRect(rect);
+    ctx.flushGraphics();
+    NSGraphicsContext::restoreGraphicsState_class();
+
+    let props = NSDictionary::new();
+    let png_data = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
+    }?;
+    let bytes = png_data.to_vec();
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn extract_file_type_icon_png(
+    extension: Option<&str>,
+    local_path: Option<&Path>,
+) -> Option<Vec<u8>> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+
+    objc2::rc::autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let image = if let Some(path) = local_path {
+            let path_str = path.to_str()?;
+            let ns_path = NSString::from_str(path_str);
+            ws.iconForFile(&ns_path)
+        } else {
+            let ext = extension?;
+            let ns_ext = NSString::from_str(ext);
+            #[allow(deprecated)]
+            ws.iconForFileType(&ns_ext)
+        };
+
+        if let Some(hi_res) = render_nsimage_to_png(&image, 128) {
+            if hi_res.len() <= MAX_ICON_PNG_BYTES {
+                return Some(hi_res);
+            }
+        }
+        render_nsimage_to_png(&image, 64)
+    })
+}
+
+fn extract_file_type_icon_data_url(
+    extension: Option<&str>,
+    local_path: Option<&Path>,
+) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let png = extract_file_type_icon_png(extension, local_path)?;
+        Some(format!("data:image/png;base64,{}", encode_base64(&png)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (extension, local_path);
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn get_file_type_icon(
+    state: State<'_, AppState>,
+    extension: String,
+    local_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let safe_ext = sanitize_extension(&extension);
+    let usable_local: Option<PathBuf> = resolve_existing_local_path(local_path.as_deref())
+        .filter(|p| should_use_local_path_for_icon(p, safe_ext.as_deref()));
+
+    let cache_key = if let Some(ref p) = usable_local {
+        format!("path:{}", p.to_string_lossy())
+    } else if let Some(ref ext) = safe_ext {
+        format!("ext:{ext}")
+    } else {
+        return Ok(None);
+    };
+
+    if let Some(cached) = state.icons.get(&cache_key) {
+        return Ok(cached);
+    }
+
+    let result = tokio::task::spawn_blocking(move || {
+        extract_file_type_icon_data_url(safe_ext.as_deref(), usable_local.as_deref())
+    })
+    .await
+    .map_err(|e| format!("failed to extract file-type icon: {e}"))?;
+
+    state.icons.insert(cache_key, result.clone());
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_base64(input: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let bytes = input.as_bytes();
+        let val = |b: u8| -> Option<u8> {
+            match b {
+                b'A'..=b'Z' => Some(b - b'A'),
+                b'a'..=b'z' => Some(b - b'a' + 26),
+                b'0'..=b'9' => Some(b - b'0' + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        };
+        for chunk in bytes.chunks_exact(4) {
+            let a = val(chunk[0]).unwrap();
+            let b = val(chunk[1]).unwrap();
+            out.push((a << 2) | (b >> 4));
+            if chunk[2] != b'=' {
+                let c = val(chunk[2]).unwrap();
+                out.push((b << 4) | (c >> 2));
+                if chunk[3] != b'=' {
+                    let d = val(chunk[3]).unwrap();
+                    out.push((c << 6) | d);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sanitize_extension_accepts_alnum_and_rejects_traversal() {
+        assert_eq!(sanitize_extension("xrns").as_deref(), Some("xrns"));
+        assert_eq!(sanitize_extension(".ALS").as_deref(), Some("als"));
+        assert_eq!(sanitize_extension("  .Mp3 ").as_deref(), Some("mp3"));
+        assert_eq!(sanitize_extension(""), None);
+        assert_eq!(sanitize_extension("..."), None);
+        assert_eq!(sanitize_extension("../etc"), None);
+        assert_eq!(sanitize_extension("a/b"), None);
+        assert_eq!(sanitize_extension("a\\b"), None);
+        assert_eq!(sanitize_extension("tar.gz"), None);
+        assert_eq!(sanitize_extension("abcdefghijklmnopq"), None);
+    }
+
+    #[test]
+    fn encode_base64_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        let sig = b"\x89PNG\r\n\x1a\n";
+        assert_eq!(decode_base64(&encode_base64(sig)), sig);
+    }
+
+    #[test]
+    fn file_icon_cache_stores_hits_and_negative_results() {
+        let cache = FileIconCache::new();
+        assert_eq!(cache.get("ext:xrns"), None);
+        cache.insert("ext:xrns".into(), Some("data:image/png;base64,AAAA".into()));
+        assert_eq!(
+            cache.get("ext:xrns"),
+            Some(Some("data:image/png;base64,AAAA".into()))
+        );
+        cache.insert("ext:unknown".into(), None);
+        assert_eq!(cache.get("ext:unknown"), Some(None));
+    }
+
+    #[test]
+    fn should_use_local_path_skips_symlinks_and_extensionless_blobs() {
+        let dir = std::env::temp_dir().join(format!(
+            "wzyrm_icon_local_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real_xrns = dir.join("song.xrns");
+        let blob_hash = dir.join("9f8e7d6c5b4a");
+        std::fs::write(&real_xrns, b"xrns").unwrap();
+        std::fs::write(&blob_hash, b"blob").unwrap();
+
+        assert!(should_use_local_path_for_icon(&real_xrns, Some("xrns")));
+        assert!(!should_use_local_path_for_icon(&blob_hash, Some("xrns")));
+
+        #[cfg(unix)]
+        {
+            let view_link = dir.join("2026-12-13_song.xrns");
+            std::os::unix::fs::symlink(&blob_hash, &view_link).unwrap();
+            assert!(!should_use_local_path_for_icon(&view_link, Some("xrns")));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_nsworkspace_extracts_valid_png_icons_for_pdf_and_txt() {
+        for ext in ["pdf", "txt"] {
+            let data_url = extract_file_type_icon_data_url(Some(ext), None)
+                .unwrap_or_else(|| panic!("expected icon for {ext}"));
+            let b64 = data_url
+                .strip_prefix("data:image/png;base64,")
+                .expect("must have png data URL prefix");
+            let png = decode_base64(b64);
+            assert!(png.len() > 64, "{ext} png unexpectedly small: {}", png.len());
+            assert!(
+                png.len() <= 64 * 1024,
+                "{ext} png exceeds 64KB backend upload cap: {}",
+                png.len()
+            );
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        }
+    }
+}

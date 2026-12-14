@@ -1,6 +1,7 @@
 pub mod clipboard;
 pub mod drag;
 pub mod hub;
+pub mod icons;
 pub mod links;
 pub mod tabs;
 pub mod tray;
@@ -13,6 +14,7 @@ use tauri::{Manager, RunEvent, WebviewWindowBuilder};
 pub struct AppState {
     pub http_client: reqwest::Client,
     pub hub: hub::HubManager,
+    pub icons: icons::FileIconCache,
     pub windows: windows::WindowManager,
     pub clipboard: clipboard::ClipboardWatcher,
     pub tray: tray::TrayState,
@@ -29,6 +31,7 @@ impl AppState {
         Self {
             http_client,
             hub: hub::HubManager::new(),
+            icons: icons::FileIconCache::new(),
             windows: windows::WindowManager::new(),
             clipboard: clipboard::ClipboardWatcher::new(),
             tray: tray::TrayState::new(),
@@ -104,6 +107,7 @@ pub fn run() {
             hub::stop_local_hub,
             hub::get_ui_zoom,
             hub::set_ui_zoom,
+            icons::get_file_type_icon,
             windows::show_quick_capture,
             windows::hide_quick_capture,
             windows::get_quick_capture_shortcut,
