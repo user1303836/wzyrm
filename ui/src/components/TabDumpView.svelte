@@ -58,7 +58,7 @@
     onToast: (msg: string) => void;
   } = $props();
 
-  let detail = $state<TabDumpDetailResponse | null>(null);
+  let detail = $state.raw<TabDumpDetailResponse | null>(null);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let groupBy = $state<GroupMode>('chronological');
@@ -86,6 +86,24 @@
   );
   const sourceSlug = $derived(detail?.item.channel_slug || '_');
   const dumpTitle = $derived(detail?.item.body?.trim() || detail?.thread.title || 'Tab Dump');
+
+  const moveOptions = $derived.by(() => {
+    const options = document.createDocumentFragment();
+    for (const channel of channels) options.append(new Option(`#${channel.slug}`, channel.slug));
+    return options;
+  });
+
+  function populateMoves(select: HTMLSelectElement, options: DocumentFragment) {
+    const placeholder = select.options[0];
+    let rendered: DocumentFragment | undefined;
+    function update(next: DocumentFragment) {
+      if (rendered?.isEqualNode(next)) return;
+      select.replaceChildren(placeholder, next.cloneNode(true));
+      rendered = next;
+    }
+    update(options);
+    return { update };
+  }
 
   function tabUrl(it: Item): string {
     const lk = it.links?.[0];
@@ -1085,6 +1103,7 @@
 
                         <div class="flex items-center gap-0.5">
                           <select
+                            use:populateMoves={moveOptions}
                             aria-label={`Move ${title} to channel`}
                             onchange={(e) => {
                               const slug = e.currentTarget.value;
@@ -1094,9 +1113,6 @@
                             class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[10.5px] text-[var(--ink-secondary)] outline-none cursor-pointer max-w-[96px]"
                           >
                             <option value="">Move →</option>
-                            {#each channels as ch (ch.id)}
-                              <option value={ch.slug}>#{ch.slug}</option>
-                            {/each}
                           </select>
                           <button
                             type="button"
@@ -1277,6 +1293,7 @@
 
                     <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition">
                       <select
+                        use:populateMoves={moveOptions}
                         aria-label={`Move ${title} to channel`}
                         onchange={(e) => {
                           const slug = e.currentTarget.value;
@@ -1286,9 +1303,6 @@
                         class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[10.5px] text-[var(--ink-secondary)] outline-none cursor-pointer max-w-[100px]"
                       >
                         <option value="">Move →</option>
-                        {#each channels as ch (ch.id)}
-                          <option value={ch.slug}>#{ch.slug}</option>
-                        {/each}
                       </select>
 
                       <button
