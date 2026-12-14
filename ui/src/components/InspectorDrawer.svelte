@@ -1,5 +1,7 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
+  import { audioEngine, sampleEditor } from '../lib/audioEngine';
+  import AudioWave from './AudioWave.svelte';
   import { onDestroy, tick } from 'svelte';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import TagInput from './TagInput.svelte';
@@ -86,10 +88,6 @@
   let copiedTimer: ReturnType<typeof setTimeout>;
   let copiedKey = $state<string | null>(null);
 
-  let audioEl: HTMLAudioElement | undefined = $state();
-  let audioPlaying = $state(false);
-  let audioProgress = $state(0);
-
   const attachments = $derived(item?.attachments ?? []);
   const activeAttachment = $derived.by((): Attachment | null => {
     if (attachments.length === 0) return null;
@@ -108,6 +106,8 @@
   const fileTarget = $derived(selectedAttId ? effectiveAtt : null);
   const showFileTags = $derived(!!fileTarget || !!effectiveAtt?.tags?.length);
   const activeId = $derived(activeAttachment?.id);
+  const audioActive = $derived($audioEngine.current?.file.id === activeId);
+  const audioPlaying = $derived(audioActive && $audioEngine.playing);
 
   $effect(() => {
     if (activeId) switcher?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -141,7 +141,6 @@
       addingTag = false;
       noteSavedFlash = false;
       ocrExpanded = false;
-      stopAudio();
     } else if (item && !savingNote && document.activeElement?.getAttribute('data-inspector-note') !== '1') {
       noteDraft = item.body ?? '';
     }
@@ -182,7 +181,6 @@
       hydratedAtt = null;
       metaData = activeAttachment?.metadata ?? null;
       loadingMeta = true;
-      stopAudio();
     }
 
     fetchAttachmentMetadata(attId)
@@ -200,28 +198,16 @@
       });
   });
 
-  function stopAudio() {
-    if (audioEl) {
-      audioEl.pause();
-      audioEl.currentTime = 0;
-    }
-    audioPlaying = false;
-    audioProgress = 0;
-  }
-
   onDestroy(() => {
-    stopAudio();
     clearTimeout(copiedTimer);
     clearTimeout(savedTimer);
   });
 
-  function toggleAudioPlay() {
-    if (!audioEl) return;
-    if (audioEl.paused) {
-      audioEl.play().catch(() => {});
-    } else {
-      audioEl.pause();
-    }
+  function auditionAudio(seconds?: number) {
+    if (!item || !effectiveAtt) return;
+    const target = { item, file: effectiveAtt };
+    if (seconds === undefined) audioEngine.toggle(target);
+    else void audioEngine.play(target, seconds);
   }
 
   async function saveNoteIfChanged() {
@@ -487,7 +473,7 @@
               <button
                 type="button"
                 disabled={effectiveAtt.source_offline}
-                onclick={toggleAudioPlay}
+                onclick={() => auditionAudio()}
                 class="w-9 h-9 rounded-full bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] flex items-center justify-center shrink-0 transition cursor-pointer disabled:opacity-40"
                 aria-label={audioPlaying ? 'Pause audio' : 'Play audio'}
               >
@@ -502,39 +488,17 @@
                   {effectiveMeta.audio_codec || fileExtension(effectiveAtt.filename)}
                 </div>
               </div>
+              <button type="button" class="header-button" disabled={effectiveAtt.source_offline}
+                title="Open Sample Editor" aria-label="Open Sample Editor" onclick={() => {
+                  if (effectiveAtt && item) sampleEditor.set({ file: effectiveAtt, item });
+                }}>
+                <Icon name="sliders" size={15} />
+              </button>
             </div>
 
-            {#if effectiveAtt.waveform && effectiveAtt.waveform.length > 0}
-              <div class="h-8 flex items-end gap-[2px] px-0.5">
-                {#each effectiveAtt.waveform.slice(0, 48) as peak, idx}
-                  {@const filled = idx / Math.min(48, effectiveAtt.waveform.length) <= audioProgress}
-                  <div
-                    class="flex-1 rounded-[1px]"
-                    style={`height: ${Math.max(14, Math.round(peak * 100))}%; background: ${filled ? 'var(--wave-played)' : 'var(--wave-idle)'};`}
-                  ></div>
-                {/each}
-              </div>
-            {/if}
-
-            {#if !effectiveAtt.source_offline}
-              <audio
-                bind:this={audioEl}
-                src={resolveAssetUrl(effectiveAtt.content_url)}
-                preload="metadata"
-                onplay={() => (audioPlaying = true)}
-                onpause={() => (audioPlaying = false)}
-                onended={() => {
-                  audioPlaying = false;
-                  audioProgress = 0;
-                }}
-                ontimeupdate={() => {
-                  if (audioEl && audioEl.duration > 0) {
-                    audioProgress = audioEl.currentTime / audioEl.duration;
-                  }
-                }}
-                class="hidden"
-              ></audio>
-            {/if}
+            <AudioWave peaks={effectiveAtt.waveform} name={effectiveAtt.filename} active={audioActive}
+              duration={audioActive ? $audioEngine.duration : (effectiveAtt.duration_ms ?? 0) / 1000}
+              disabled={effectiveAtt.source_offline} onSeek={auditionAudio} />
           </div>
         {:else}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5 flex items-center gap-3">

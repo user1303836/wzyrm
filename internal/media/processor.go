@@ -250,6 +250,11 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 	defer cancel()
 
 	meta := p.probeMedia(probeCtx, inputPath)
+	// A filesystem drop often labels audio-only WebM as video/webm.
+	if !isImage && FileExtension(att.Filename) == "webm" && meta.HasAudio && !meta.HasVideo {
+		p.saveAudioDetails(ctx, att, inputPath, "audio/webm", meta)
+		return
+	}
 
 	thumbPath := filepath.Join(p.store.DerivedDir, att.ID+".jpg")
 	ffCtx, cancel2 := context.WithTimeout(ctx, 30*time.Second)
@@ -424,18 +429,23 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	meta := p.probeMedia(probeCtx, inputPath)
+	p.saveAudioDetails(ctx, att, inputPath, att.MimeType, meta)
+}
 
+func (p *Processor) saveAudioDetails(ctx context.Context, att *model.Attachment, inputPath, mimeType string, meta probedMedia) {
 	wfCtx, cancel2 := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel2()
 	waveform := p.computeAudioWaveform(wfCtx, inputPath, 120, meta.DurationMs)
 
 	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+		Kind:          "audio",
+		MimeType:      mimeType,
 		DurationMs:    meta.DurationMs,
 		SampleRate:    meta.SampleRate,
 		BitDepth:      meta.BitDepth,
 		AudioChannels: meta.AudioChannels,
 		Waveform:      waveform,
-		Metadata:      buildAudioMetadata(FileExtension(att.Filename), att.MimeType, meta),
+		Metadata:      buildAudioMetadata(FileExtension(att.Filename), mimeType, meta),
 	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
@@ -454,8 +464,12 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 	sCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	var pcmCodec string
 	if p.ffprobePath != "" {
 		meta := p.probeMedia(sCtx, inputPath)
+		if strings.HasPrefix(meta.AudioCodec, "pcm_") {
+			pcmCodec = meta.AudioCodec
+		}
 		if !meta.OK || !meta.HasAudio {
 			return "", "", "", ErrUnprocessableMedia
 		}
@@ -473,17 +487,24 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 
 	outExt := origExt
 	outMime = "audio/wav"
-	codecArgs := []string{"-c:a", "copy"}
+	var codecArgs []string
 
 	switch origExt {
 	case ".wav", ".wave":
 		outExt = ".wav"
 		outMime = "audio/wav"
-		codecArgs = []string{"-c:a", "copy"}
+		// Stream copy rounds to packet boundaries and can drop short drum hits.
+		if pcmCodec == "" {
+			pcmCodec = "pcm_s16le"
+		}
+		codecArgs = []string{"-c:a", pcmCodec}
 	case ".aif", ".aiff":
 		outExt = ".aiff"
 		outMime = "audio/aiff"
-		codecArgs = []string{"-c:a", "copy"}
+		if pcmCodec == "" {
+			pcmCodec = "pcm_s16be"
+		}
+		codecArgs = []string{"-c:a", pcmCodec}
 	case ".flac":
 		outExt = ".flac"
 		outMime = "audio/flac"
@@ -522,7 +543,7 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 
 	triedPCM := len(codecArgs) == 2 && codecArgs[1] == "pcm_s16le"
 	if err := exec.CommandContext(sCtx, p.ffmpegPath, args...).Run(); err != nil {
-		// Fall back to lossless PCM WAV when stream copy or codec encoder fails.
+		// Fall back to PCM WAV if the original codec is unavailable.
 		_ = os.Remove(outPath)
 		if !triedPCM {
 			outExt = ".wav"
@@ -561,31 +582,34 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 
 type ffprobeOutput struct {
 	Streams []struct {
-		CodecType        string `json:"codec_type"`
-		CodecName        string `json:"codec_name"`
-		Width            int    `json:"width"`
-		Height           int    `json:"height"`
-		PixFmt           string `json:"pix_fmt"`
-		AvgFrameRate     string `json:"avg_frame_rate"`
-		RFrameRate       string `json:"r_frame_rate"`
-		SampleRate       string `json:"sample_rate"`
-		Channels         int    `json:"channels"`
-		BitsPerSample    int    `json:"bits_per_sample"`
-		BitsPerRawSample string `json:"bits_per_raw_sample"`
-		SampleFmt        string `json:"sample_fmt"`
-		BitRate          string `json:"bit_rate"`
-		Duration         string `json:"duration"`
+		CodecType        string            `json:"codec_type"`
+		CodecName        string            `json:"codec_name"`
+		Width            int               `json:"width"`
+		Height           int               `json:"height"`
+		PixFmt           string            `json:"pix_fmt"`
+		AvgFrameRate     string            `json:"avg_frame_rate"`
+		RFrameRate       string            `json:"r_frame_rate"`
+		SampleRate       string            `json:"sample_rate"`
+		Channels         int               `json:"channels"`
+		BitsPerSample    int               `json:"bits_per_sample"`
+		BitsPerRawSample string            `json:"bits_per_raw_sample"`
+		SampleFmt        string            `json:"sample_fmt"`
+		BitRate          string            `json:"bit_rate"`
+		Duration         string            `json:"duration"`
+		Tags             map[string]string `json:"tags"`
 	} `json:"streams"`
 	Format struct {
-		FormatName string `json:"format_name"`
-		BitRate    string `json:"bit_rate"`
-		Duration   string `json:"duration"`
+		FormatName string            `json:"format_name"`
+		BitRate    string            `json:"bit_rate"`
+		Duration   string            `json:"duration"`
+		Tags       map[string]string `json:"tags"`
 	} `json:"format"`
 }
 
 type probedMedia struct {
 	OK            bool
 	HasAudio      bool
+	HasVideo      bool
 	Width         *int
 	Height        *int
 	DurationMs    *int64
@@ -594,6 +618,8 @@ type probedMedia struct {
 	AudioChannels *int
 	VideoCodec    string
 	AudioCodec    string
+	BPM           float64
+	MusicalKey    string
 	FPS           float64
 	Bitrate       int
 	PixelFormat   string
@@ -617,6 +643,7 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 		return res
 	}
 	res.OK = true
+	res.readMusicTags(parsed.Format.Tags)
 	res.Container = parsed.Format.FormatName
 	if parsed.Format.BitRate != "" {
 		if br, err := strconv.Atoi(parsed.Format.BitRate); err == nil && br > 0 {
@@ -633,6 +660,7 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 
 	for _, st := range parsed.Streams {
 		if st.CodecType == "video" && res.Width == nil {
+			res.HasVideo = true
 			if st.Width > 0 && st.Height > 0 {
 				wv, hv := st.Width, st.Height
 				res.Width, res.Height = &wv, &hv
@@ -652,6 +680,7 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 			}
 		}
 		if st.CodecType == "audio" {
+			res.readMusicTags(st.Tags)
 			res.HasAudio = true
 			if res.AudioCodec == "" && st.CodecName != "" {
 				res.AudioCodec = st.CodecName

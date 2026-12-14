@@ -118,6 +118,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             drag::prepare_drag_files,
             drag::prepare_png_drag,
+            drag::prepare_wav_drag,
             drag::start_native_drag,
             drag::is_outbound_drag_active,
             drag::reveal_in_finder,

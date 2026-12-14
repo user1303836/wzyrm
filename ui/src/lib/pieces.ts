@@ -1,4 +1,5 @@
 import type { Attachment, Item } from './types';
+import type { SamplerPatch } from './sampler/types';
 
 export type Crop = { x: number; y: number; w: number; h: number };
 export type Point = { x: number; y: number };
@@ -9,6 +10,7 @@ export type MediaPiece = MediaSource & (
   | { derived_kind: 'image_crop'; crop: Crop }
   | { derived_kind: 'video_frame'; timestamp_ms: number }
   | ({ derived_kind: 'audio_loop' } & Region)
+  | { derived_kind: 'audio_edit'; patch: SamplerPatch }
   | ({ derived_kind: 'video_clip' } & Region)
 );
 export type Quote = {
@@ -38,6 +40,7 @@ export function provenance(item: Item): Piece | null {
   }
   if (typeof p.source_attachment_id !== 'string' || !p.source_attachment_id || typeof p.source_filename !== 'string') return null;
   switch (p.derived_kind) {
+    case 'audio_edit': return p.patch && Number.isFinite(p.patch.startSec) && p.patch.endSec > p.patch.startSec ? p : null;
     case 'video_frame': return millis(p.timestamp_ms) ? p : null;
     case 'audio_loop':
     case 'video_clip': return millis(p.start_ms) && millis(p.end_ms) && p.end_ms > p.start_ms ? p : null;
@@ -56,6 +59,7 @@ function time(ms: number) {
 
 export function pieceLabel(p: Piece) {
   switch (p.derived_kind) {
+    case 'audio_edit': return p.source_filename + ' · Sample edit';
     case 'article_quote': return (p.source_title || p.source_url) + ' · Quote';
     case 'tab_collection': return 'Tab Dump · ' + p.tab_ids.length + (p.tab_ids.length === 1 ? ' tab' : ' tabs');
     case 'image_crop': return p.source_filename + ' · Crop';
@@ -68,6 +72,7 @@ export function pieceFilename(file: Attachment, piece: MediaPiece) {
   const name = file.filename.split(/[/\\]/).at(-1) || 'media';
   const base = name.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^[. ]+|[. ]+$/g, '') || 'media';
   switch (piece.derived_kind) {
+    case 'audio_edit': return base + '_edit.wav';
     case 'image_crop': return base + '_crop.png';
     case 'video_frame': return base + '_frame_' + time(piece.timestamp_ms).replace(':', 'm') + 's.png';
     case 'video_clip': return base + '_clip_' + piece.start_ms + '-' + piece.end_ms + '.mp4';

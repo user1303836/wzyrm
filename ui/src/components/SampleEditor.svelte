@@ -1,0 +1,504 @@
+<script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import { fetchItem, savePiece, updateItem } from '../lib/api';
+  import { audioEngine, loadSample, type EditorTarget } from '../lib/audioEngine';
+  import { musicInfo, namedRegions, regionPatch, type NamedRegion } from '../lib/audioMetadata';
+  import { channelLabel } from '../lib/channels';
+  import { autofocus, showDialog } from '../lib/focus';
+  import { formatAudioChannels, formatDurationPrecise } from '../lib/format';
+  import { beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
+  import { mediaSource, pieceFilename } from '../lib/pieces';
+  import type { Attachment, Item } from '../lib/types';
+  import { timeStretchAlgorithms } from '../lib/sampler/dsp/registry';
+  import type { PcmDepth } from '../lib/sampler/dsp/renderWav';
+  import { editorSession } from '../lib/sampler/session';
+  import { compilePatch, defaultPatch, normalizePatch, type Envelope, type SamplerPatch } from '../lib/sampler/types';
+  import type { Pyramid, RenderedWave } from '../lib/sampler/waveformData';
+  import Icon from './Icon.svelte';
+  import RegionChip from './RegionChip.svelte';
+  import SampleControl from './SampleControl.svelte';
+  import SampleWaveform from './SampleWaveform.svelte';
+
+  let { target, onSaved, onClose }: {
+    target: EditorTarget;
+    onSaved: (item: Item) => void;
+    onClose: () => void;
+  } = $props();
+
+  const file = $derived(target.file);
+  const native = isTauri();
+  const algorithms = timeStretchAlgorithms();
+  let item = $state.raw(untrack(() => target.item));
+  let session = $state.raw<ReturnType<typeof editorSession>>();
+  let waveform = $state<ReturnType<typeof SampleWaveform>>();
+  let pyramid = $state.raw<Pyramid>();
+  let patch = $state.raw<SamplerPatch>(defaultPatch(0));
+  let meter = $state.raw<Float64Array>(new Float64Array(6));
+  let bits = $state<PcmDepth>(24);
+  let output = $state.raw<{ file: Attachment; result: RenderedWave }>();
+  let mode = $state('');
+  let error = $state('');
+  let notice = $state('');
+  let playing = $state(false);
+  let held = $state(false);
+  let saving = $state(false);
+  let adding = $state(false);
+  let regionName = $state('');
+  let busy = $state(false);
+  let activeRegion = $state('');
+  let disposed = false;
+  const source = $derived(session?.source);
+  const frames = $derived(source?.left.length ?? 1);
+  const rate = $derived(source?.sampleRate ?? 48000);
+  const p = $derived(compilePatch(patch, frames, rate));
+  const music = $derived(musicInfo(file));
+  const regions = $derived(item ? namedRegions(item, file) : []);
+  const channel = $derived(item?.channel_slug || 'general');
+  const piece = $derived({ ...mediaSource(file), derived_kind: 'audio_edit' as const, patch });
+  const position = $derived(playing ? Math.max(0, meter[1] - patch.startSec) * p.stretchRatio : 0);
+  const exceeded = $derived(playing && Math.max(meter[2], meter[3]) > 1);
+
+  function bounce(result?: RenderedWave) {
+    if (output) {
+      forgetGeneratedFile(output.file);
+      URL.revokeObjectURL(output.file.content_url);
+    }
+    output = result ? { result, file: {
+      ...file, filename: pieceFilename(file, piece), mime_type: 'audio/wav',
+      size_bytes: result.wav.size, content_url: URL.createObjectURL(result.wav)
+    } } : undefined;
+  }
+
+  function fail(message: string) {
+    error = message;
+  }
+
+  onMount(() => {
+    audioEngine.pause();
+    window.dispatchEvent(new CustomEvent('wzyrm-audio-play'));
+    const controller = new AbortController();
+    if (!item) fetchItem(file.item_id, controller.signal).then(result => item = result).catch(() => {
+      if (!disposed) fail('The source post is unavailable. You can still export the WAV.');
+    });
+    loadSample(file, controller.signal).then(({ buffer }) => {
+      if (disposed) return;
+      session = editorSession(buffer, {
+        waveform: data => pyramid = data,
+        bounce,
+        ready: value => mode = value,
+        status: data => {
+          meter = data;
+          playing = Boolean(data[0]);
+          if (!playing) held = false;
+        },
+        error: fail
+      });
+      change(target.patch ?? defaultPatch(buffer.duration));
+    }).catch(e => {
+      if (!disposed) fail(e instanceof Error ? e.message : 'Could not load this sample.');
+    });
+    return () => {
+      disposed = true;
+      controller.abort();
+      session?.dispose();
+      bounce();
+    };
+  });
+
+  function change(next: SamplerPatch) {
+    patch = normalizePatch(next, frames, rate);
+    session?.update(patch, bits);
+    notice = '';
+    activeRegion = '';
+  }
+
+  function adsr(delta: Partial<Envelope>) {
+    change({ ...patch, adsr: { ...patch.adsr, ...delta } });
+  }
+
+  function stretch(delta: Partial<SamplerPatch['timestretch']>) {
+    change({ ...patch, timestretch: { ...patch.timestretch, ...delta } });
+  }
+
+  function reset() {
+    stop();
+    change(defaultPatch(frames / rate));
+    waveform?.fit();
+  }
+
+  function stop() {
+    held = playing = false;
+    session?.stop();
+  }
+
+  function trigger(gate = false, offset = 0) {
+    if (!mode) return;
+    playing = true;
+    held = gate;
+    session?.trigger(gate, offset);
+  }
+
+  function release() {
+    if (!held) return;
+    held = false;
+    session?.release();
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+    if (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range')) return;
+    const key = e.key.toLowerCase();
+    if (![' ', 'l', 'z'].includes(key)) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (key === ' ') playing ? stop() : trigger();
+    else if (key === 'z') trigger(true);
+    else change({ ...patch, loop: !patch.loop });
+  }
+
+  async function save() {
+    if (!output || saving || !item) return;
+    const rendered = output, savedPiece = piece;
+    saving = true;
+    try {
+      const post = await savePiece(channel, savedPiece, { file: rendered.result.wav, name: rendered.file.filename });
+      if (!disposed) {
+        onSaved(post);
+        notice = 'Saved ' + rendered.file.filename + ' to ' + channelLabel(channel);
+      }
+    } catch (e) {
+      if (!disposed) fail(e instanceof Error ? e.message : 'Could not save this WAV.');
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function editRegion(removeId?: string) {
+    if (!item || busy || (!removeId && !regionName.trim())) return;
+    const start_ms = Math.round(patch.startSec * 1000), end_ms = Math.round(patch.endSec * 1000);
+    if (!removeId && start_ms >= end_ms) return fail('Choose a region at least one millisecond long.');
+    const id = removeId || crypto.getRandomValues(new Uint32Array(3)).join('-');
+    const value = removeId ? null : { name: regionName.trim(), start_ms, end_ms };
+    busy = true;
+    try {
+      const updated = await updateItem(item.id, { metadata_patch: regionPatch(file, id, value) });
+      if (disposed) return;
+      item = updated;
+      onSaved(updated);
+      adding = false;
+      regionName = '';
+    } catch (e) {
+      if (!disposed) fail(e instanceof Error ? e.message : 'Could not update this region.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function audition(region: NamedRegion) {
+    if (activeRegion === region.id && playing) return stop();
+    change({ ...patch, startSec: region.start_ms / 1000, endSec: region.end_ms / 1000 });
+    activeRegion = region.id;
+    waveform?.fit();
+    trigger();
+  }
+</script>
+
+<svelte:window onkeydown={keydown} onkeyup={e => { if (e.key.toLowerCase() === 'z') release(); }} onblur={release} />
+
+<dialog data-wzyrm-part="sample-editor" data-engine={mode} use:showDialog aria-label="Sample Editor"
+  oncancel={e => { e.preventDefault(); if (adding) adding = false; else onClose(); }}>
+  <header>
+    <div class="identity">
+      <Icon name="waveform" size={19} />
+      <div class="file">
+        <h2 title={file.filename}>{file.filename}</h2>
+        <div class="metadata">
+          <span>Sample Editor</span>
+          {#if source}<span>{rate / 1000} kHz</span>{/if}
+          {#if file.bit_depth}<span>{file.bit_depth}-bit</span>{/if}
+          {#if file.audio_channels}<span>{formatAudioChannels(file.audio_channels)}</span>{/if}
+          {#if music.bpm}<span>{music.bpm} BPM</span>{/if}
+          {#if music.key}<span>{music.key}</span>{/if}
+        </div>
+      </div>
+    </div>
+    <div class="transport">
+      <button type="button" class="play" disabled={!mode} title="Play or stop (Space)" aria-label={playing ? 'Stop sample' : 'Play sample'}
+        onclick={() => playing ? stop() : trigger()}>
+        <Icon name={playing ? 'stop' : 'play'} size={15} />
+      </button>
+      <button type="button" disabled={!mode} aria-pressed={held} class="header-button gate" class:active={held}
+        title="Hold to audition sustain and release (Z)"
+        onpointerdown={e => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); trigger(true); } }}
+        onpointerup={release} onpointercancel={release} onlostpointercapture={release}
+        onkeydown={e => { if (e.key === 'Enter' && !e.repeat) trigger(true); }}
+        onkeyup={e => { if (e.key === 'Enter') release(); }}>
+        Audition <kbd>Z</kbd>
+      </button>
+      <button type="button" class="header-button" class:active={patch.loop} aria-pressed={patch.loop}
+        title="Loop (L)" onclick={() => change({ ...patch, loop: !patch.loop })}>
+        <Icon name="repeat" size={15} />Loop
+      </button>
+      <span class="time" class:danger={exceeded}>{formatDurationPrecise(position * 1000)} / {formatDurationPrecise(p.duration * 1000)}</span>
+    </div>
+    <button type="button" class="header-button close" aria-label="Close Sample Editor" onclick={onClose}>
+      <Icon name="x" size={16} />
+    </button>
+  </header>
+  {#if source && pyramid}
+    <SampleWaveform bind:this={waveform} {source} {pyramid} rendered={output?.result} {patch} {meter}
+      onPatch={change} onSeek={seconds => trigger(false, seconds)} />
+    <div class="region-bar">
+      {#if adding}
+        <form onsubmit={e => { e.preventDefault(); void editRegion(); }}>
+          <input type="text" use:autofocus aria-label="Region name" placeholder="Region name" maxlength="64" bind:value={regionName} />
+          <button type="submit" class="header-button" disabled={!regionName.trim() || busy}>Save region</button>
+          <button type="button" class="header-button" aria-label="Cancel region" onclick={() => adding = false}>
+            <Icon name="x" size={13} />
+          </button>
+        </form>
+      {:else}
+        <button type="button" class="header-button" title="Name the current trim range" disabled={!item}
+          onclick={() => adding = true}><Icon name="bookmark" size={14} />Save region</button>
+      {/if}
+      <div class="chips">
+        {#each regions as region (region.id)}
+          <RegionChip {file} {region} active={activeRegion === region.id && playing} onError={fail}
+            onAudition={() => audition(region)} onRemove={() => editRegion(region.id)} />
+        {/each}
+      </div>
+      <span class="selection">{(patch.endSec - patch.startSec).toFixed(3)} s selected</span>
+    </div>
+
+    <div class="parameters">
+      <section class="trim">
+        <h3>Trim &amp; fades</h3>
+        <div class="pairs">
+          <SampleControl label="Start" value={patch.startSec} max={patch.endSec - 1 / rate} step={1 / rate} precision={4} unit="s"
+            onChange={startSec => change({ ...patch, startSec })} />
+          <SampleControl label="End" value={patch.endSec} min={patch.startSec + 1 / rate} max={frames / rate} step={1 / rate} precision={4} unit="s"
+            onChange={endSec => change({ ...patch, endSec })} />
+          <SampleControl label="Fade in" value={patch.fadeInSec * 1000} max={p.duration * 1000} step={0.1} precision={1} unit="ms"
+            onChange={ms => change({ ...patch, fadeInSec: ms / 1000 })} />
+          <SampleControl label="Fade out" value={patch.fadeOutSec * 1000} max={p.duration * 1000} step={0.1} precision={1} unit="ms"
+            onChange={ms => change({ ...patch, fadeOutSec: ms / 1000 })} />
+        </div>
+      </section>
+      <section class="envelope">
+        <h3>Amplitude envelope</h3>
+        <div class="stages">
+          <SampleControl label="Attack" value={p.attackSec * 1000} max={(p.duration - p.decaySec - p.releaseSec) * 1000}
+            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ attackSec: ms / 1000 })} />
+          <SampleControl label="Decay" value={p.decaySec * 1000} max={(p.duration - p.attackSec - p.releaseSec) * 1000}
+            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ decaySec: ms / 1000 })} />
+          <SampleControl label="Sustain" value={p.sustain * 100} max={100} step={1} unit="%" onChange={percent => adsr({ sustain: percent / 100 })} />
+          <SampleControl label="Release" value={p.releaseSec * 1000} max={(p.duration - p.attackSec - p.decaySec) * 1000}
+            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ releaseSec: ms / 1000 })} />
+        </div>
+        <div class="curves">
+          {#each [['Attack curve', 'attackCurve'], ['Decay curve', 'decayCurve'], ['Release curve', 'releaseCurve']] as const as pair}
+            <SampleControl label={pair[0]} value={p[pair[1]]} min={-1} max={1} step={0.01} precision={2}
+              onChange={value => adsr({ [pair[1]]: value })} />
+          {/each}
+        </div>
+      </section>
+      <section class="tune">
+        <h3>Pitch &amp; level <span>{p.pitchRatio.toFixed(3)}×</span></h3>
+        <div class="pairs">
+          <SampleControl label="Transpose" value={patch.transposeSemitones} min={-24} max={24} step={1} unit="st"
+            onChange={transposeSemitones => change({ ...patch, transposeSemitones })} />
+          <SampleControl label="Detune" value={patch.detuneCents} min={-100} max={100} step={1} unit="ct"
+            onChange={detuneCents => change({ ...patch, detuneCents })} />
+          <div class="volume">
+            <SampleControl label="Volume" value={patch.volumeDb} min={-48} max={12} step={0.1} precision={1} unit="dB"
+              onChange={volumeDb => change({ ...patch, volumeDb })} />
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="stretch">
+      <div class="algorithm">
+        <button type="button" class="header-button" class:active={p.stretch} aria-pressed={p.stretch}
+          onclick={() => stretch({ enabled: !p.stretch })}>
+          <span class="switch"></span>Time stretch
+        </button>
+        {#if algorithms.length === 1}
+          <span>{algorithms[0].name}</span>
+        {:else}
+          <select aria-label="Time stretch algorithm" value={patch.timestretch.algorithm}
+            onchange={e => stretch({ algorithm: e.currentTarget.value })}>
+            {#each algorithms as option}<option value={option.id}>{option.name}</option>{/each}
+          </select>
+        {/if}
+      </div>
+      <div class="ratio">
+        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} min={25} max={400} unit="%" step={1}
+          disabled={!p.stretch} onChange={value => stretch({ stretchRatio: value / 100 })} />
+        <div class="multipliers">
+          <button type="button" aria-label="Halve stretch" disabled={!p.stretch || p.stretchRatio <= 0.25}
+            onclick={() => stretch({ stretchRatio: p.stretchRatio / 2 })}>0.5×</button>
+          <button type="button" aria-label="Double stretch" disabled={!p.stretch || p.stretchRatio >= 4}
+            onclick={() => stretch({ stretchRatio: p.stretchRatio * 2 })}>2×</button>
+        </div>
+      </div>
+      <SampleControl label="Cycle" value={p.cycleMs} min={5} max={100} step={0.1} precision={1} unit="ms" disabled={!p.stretch}
+        onChange={cycleMs => stretch({ cycleMs })} />
+      <SampleControl label="Crossfade" value={p.crossfadeRatio * 100} min={5} max={50} step={1} unit="%" disabled={!p.stretch}
+        onChange={percent => stretch({ crossfadeRatio: percent / 100 })} />
+      <div class="length">Output <strong>{p.duration.toFixed(3)} s</strong></div>
+    </div>
+
+    <footer>
+      <button type="button" class="header-button" onclick={reset}><Icon name="refresh" size={14} />Reset</button>
+      <span class="notice" role="status">{notice || (!output && !error ? 'Preparing WAV…' : '')}</span>
+      <select aria-label="WAV bit depth" value={bits} onchange={e => {
+        bits = Number(e.currentTarget.value) as PcmDepth;
+        session?.update(patch, bits);
+      }}>
+        <option value={16}>16-bit WAV</option>
+        <option value={24}>24-bit WAV</option>
+      </select>
+      {#if output && !native}
+        <a class="header-button" download={output.file.filename} href={output.file.content_url} title="Download WAV" aria-label="Download WAV">
+          <Icon name="download" size={15} />
+        </a>
+      {/if}
+      <button class="drag" type="button" draggable={!native && !!output} disabled={!output}
+        title="Drag edited sample into DAW or Finder"
+        onpointerenter={() => native && output && prewarmDragAttachments([output.file], { eager: true })}
+        onpointerdown={e => {
+          const rendered = output;
+          if (native && rendered) beginNativePointerDrag(e, () => [rendered.file], { onError: fail });
+        }}
+        ondragstart={e => {
+          if (native || !output) return;
+          setBrowserAttachmentDragData(e, output.file);
+          e.dataTransfer?.items.add(new File([output.result.wav], output.file.filename, { type: 'audio/wav' }));
+        }}>
+        <Icon name="grip" size={14} />Drag WAV
+      </button>
+      <button type="button" class="save" disabled={saving || !output || !item} onclick={save}>
+        {saving ? 'Saving…' : 'Save to ' + channelLabel(channel)}
+      </button>
+    </footer>
+  {:else if !error}
+    <div class="loading">Preparing sample…</div>
+  {/if}
+  {#if error}
+    <div role="alert" class="error">
+      <span>{error}</span>
+      {#if source && pyramid}<button type="button" class="header-button" onclick={() => error = ''}><Icon name="x" size={14} /></button>{/if}
+    </div>
+  {/if}
+</dialog>
+
+<style>
+  dialog {
+    margin: auto; width: min(1180px, 94vw); max-width: none; max-height: 94dvh; overflow-y: auto;
+    padding: 0; color: var(--ink-primary); background: var(--bg-canvas); font-size: 12px;
+    border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-popover);
+    font-variant-numeric: tabular-nums;
+  }
+  dialog::backdrop { background: var(--bg-overlay); }
+  header, .identity, .transport, .metadata, .region-bar, .chips, form, .ratio, .multipliers, footer, .error {
+    display: flex; align-items: center;
+  }
+  header { padding: 11px 16px 11px 20px; gap: 16px; }
+  .identity { gap: 11px; flex: 1; min-width: 0; color: var(--ink-secondary); }
+  .file { min-width: 0; }
+  h2 { color: var(--ink-primary); font-size: 14px; font-weight: 600; letter-spacing: -0.018em; }
+  h2, .metadata, .selection, .notice, .save { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .metadata { margin-top: 3px; gap: 9px; color: var(--ink-muted); font: 10.5px var(--font-mono); }
+  .metadata span:first-child { font: 11px var(--font-sans); }
+  .transport { gap: 6px; }
+  .play {
+    width: 31px; height: 31px; display: grid; place-items: center; cursor: pointer; border-radius: 50%;
+    background: var(--action-primary-bg); color: var(--action-primary-ink); margin-right: 3px;
+  }
+  .gate { touch-action: none; user-select: none; }
+  kbd { font: 10px var(--font-mono); padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
+  .time { margin-left: 6px; color: var(--ink-secondary); font: 11px var(--font-mono); }
+  .time.danger, .error { color: var(--status-danger); }
+  .region-bar { min-height: 38px; padding: 4px 15px; gap: 10px; border-bottom: 1px solid var(--border-hairline); }
+  .region-bar button { font-size: 11.5px; }
+  form { gap: 4px; }
+  input[type=text], select {
+    height: 28px; padding: 0 7px; color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-control);
+  }
+  input::placeholder { color: var(--ink-muted); }
+  .chips { gap: 5px; overflow-x: auto; min-width: 0; scrollbar-width: thin; }
+  .selection { margin-left: auto; color: var(--ink-muted); font: 11px var(--font-mono); flex: none; }
+  .parameters { display: grid; grid-template-columns: 1.04fr 1.75fr 1fr; }
+  section { padding: 13px 19px 14px; min-width: 0; }
+  section + section { border-left: 1px solid var(--border-hairline); }
+  h3 { font-size: 12.5px; letter-spacing: -0.015em; font-weight: 600; margin-bottom: 10px; }
+  h3 span { float: right; color: var(--ink-muted); font: 11px var(--font-mono); }
+  .pairs, .stages, .curves { display: grid; column-gap: clamp(12px, 1.6vw, 22px); row-gap: 8px; }
+  .pairs { grid-template-columns: 1fr 1fr; }
+  .stages { grid-template-columns: repeat(4, 1fr); }
+  .curves { grid-template-columns: repeat(3, 1fr); margin-top: 8px; }
+  .volume { grid-column: 1 / -1; }
+  .stretch {
+    display: grid; grid-template-columns: 153px 1.6fr 1fr 1fr auto; gap: clamp(12px, 3vw, 45px); align-items: center;
+    padding: 9px 21px; background: var(--bg-sidebar); border-block: 1px solid var(--border-hairline);
+  }
+  .algorithm > span { display: block; color: var(--ink-secondary); font-size: 11px; }
+  .algorithm button { padding: 0; height: 21px; color: var(--ink-primary); background: none; }
+  .algorithm button:hover { color: var(--accent); }
+  .switch { width: 23px; height: 14px; background: var(--ink-muted); padding: 2px; border-radius: 8px; }
+  .switch::after { display: block; content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--bg-canvas); transition: transform 100ms; }
+  .active .switch { background: var(--accent); }
+  .active .switch::after { background: var(--accent-fg); transform: translateX(9px); }
+  .ratio { display: grid; grid-template-columns: 1fr auto; gap: 11px; }
+  .multipliers { border: 1px solid var(--border-strong); border-radius: var(--radius-control); }
+  .multipliers button {
+    font: 11px var(--font-mono); cursor: pointer; padding: 5px 7px; white-space: nowrap;
+    color: var(--ink-secondary);
+  }
+  .multipliers button + button { border-left: 1px solid var(--border-strong); }
+  .multipliers button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-primary); }
+  .length { text-align: right; font-size: 11px; color: var(--ink-secondary); }
+  .length strong { display: block; color: var(--ink-primary); font: 13px var(--font-mono); }
+  footer { gap: 8px; padding: 11px 16px; }
+  select { cursor: pointer; color: var(--ink-secondary); font-size: 11.5px; }
+  .notice { color: var(--ink-secondary); font-size: 11.5px; flex: 1; }
+  .drag, .save { border-radius: var(--radius-control); height: 30px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .drag { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px 0 7px; border: 1px solid var(--border-strong); cursor: grab; }
+  .drag:active { cursor: grabbing; }
+  .drag:hover { background: var(--bg-hover); }
+  .save { padding-inline: 13px; color: var(--action-primary-ink); background: var(--action-primary-bg); cursor: pointer; max-width: 34%; }
+  .play:hover, .save:hover { background: var(--action-primary-hover); }
+  button:disabled { opacity: 0.48; cursor: default; }
+  .error { gap: 6px; padding: 10px 20px; }
+  .loading { display: grid; place-items: center; height: 42vh; color: var(--ink-secondary); }
+  @media (max-width: 1150px) {
+    section { padding-inline: 13px; }
+    .pairs, .stages, .curves { column-gap: 13px; }
+    .stretch { grid-template-columns: 125px 1.75fr 1fr 1fr auto; gap: 19px; }
+  }
+  @media (max-width: 920px) {
+    .parameters { grid-template-columns: 1fr 1fr; }
+    .envelope { order: 2; grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border-hairline); }
+    .stretch { grid-template-columns: 1fr 1.5fr; gap: 10px 20px; }
+    .length { display: none; }
+    .metadata span:nth-child(n+4) { display: none; }
+  }
+  @media (max-width: 680px) {
+    header { padding: 10px; flex-wrap: wrap; gap: 8px; }
+    .transport { order: 1; flex-basis: 100%; }
+    .time { margin-left: auto; }
+    .selection { display: none; }
+    .parameters { display: block; }
+    section + section { border-left: 0; border-top: 1px solid var(--border-hairline); }
+    .stages, .curves { grid-template-columns: 1fr 1fr; }
+    .stretch { padding: 10px; }
+    .ratio { grid-template-columns: 1fr; gap: 3px; }
+    .multipliers { justify-self: start; }
+    footer { gap: 5px; flex-wrap: wrap; padding: 9px; }
+    .notice { order: 2; flex-basis: 100%; }
+    .region-bar { flex-wrap: wrap; padding-inline: 8px; }
+    .chips:empty { display: none; }
+    .save { max-width: 100%; }
+  }
+</style>

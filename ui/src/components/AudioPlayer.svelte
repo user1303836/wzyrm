@@ -1,5 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
+  import { sampleEditor } from '../lib/audioEngine';
   import { onDestroy, onMount } from 'svelte';
   import type { Attachment } from '../lib/types';
   import {
@@ -479,6 +480,15 @@
 
     <div class="flex items-center gap-0.5 shrink-0">
       {#if !attachment.source_offline}
+        <button type="button" class="header-button" title="Open Sample Editor"
+          aria-label={'Open Sample Editor for ' + attachment.filename}
+          onclick={(e) => {
+            e.stopPropagation();
+            audioEl?.pause();
+            sampleEditor.set({ file: attachment });
+          }}>
+          <Icon name="sliders" size={14} />
+        </button>
         <button
           type="button"
           onclick={(e) => {

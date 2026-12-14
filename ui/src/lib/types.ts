@@ -38,6 +38,8 @@ export interface Channel {
 }
 
 export interface AttachmentMetadata {
+  bpm?: number;
+  key?: string;
   extension?: string;
   friendly_type?: string;
   format?: string;

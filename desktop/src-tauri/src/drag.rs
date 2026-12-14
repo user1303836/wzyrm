@@ -939,20 +939,49 @@ pub(crate) fn png_bytes<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<&'a 
     }
 }
 
-fn generated_png_path(root: &Path, encoded: &str) -> Result<PathBuf, String> {
+fn generated_path(root: &Path, encoded: &str, ext: &str) -> Result<PathBuf, String> {
     let (_, name) = url::form_urlencoded::parse(encoded.as_bytes())
         .next()
-        .ok_or("Missing PNG filename")?;
+        .ok_or("Missing export filename")?;
     let safe = sanitize_filename(&name);
-    if !safe.ends_with(".png") {
-        return Err("Expected a .png filename".into());
+    if !safe.ends_with(&format!(".{ext}")) {
+        return Err(format!("Expected a .{ext} filename"));
     }
     let time = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let id = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(root.join(format!("png-{time}-{id}")).join(safe))
+    Ok(root.join(format!("{ext}-{time}-{id}")).join(safe))
+}
+
+fn is_stereo_pcm_wav(bytes: &[u8]) -> bool {
+    if bytes.len() <= 44 || bytes.len() as u64 > DRAG_CACHE_MAX_BYTES {
+        return false;
+    }
+    let bits = u16::from_le_bytes([bytes[34], bytes[35]]);
+    bytes.starts_with(b"RIFF")
+        && bytes[4..8] == ((bytes.len() - 8) as u32).to_le_bytes()
+        && &bytes[8..24] == b"WAVEfmt \x10\0\0\0\x01\0\x02\0"
+        && matches!(bits, 16 | 24)
+        && &bytes[36..40] == b"data"
+        && bytes[40..44] == ((bytes.len() - 44) as u32).to_le_bytes()
+        && (bytes.len() - 44).is_multiple_of(bits as usize / 4)
+}
+
+#[tauri::command]
+pub async fn prepare_wav_drag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected a stereo WAV".into());
+    };
+    if !is_stereo_pcm_wav(bytes) {
+        return Err("Expected a stereo PCM WAV up to 512 MiB".into());
+    }
+    stage_generated_drag(&app, &state, &request, bytes, "wav").await
 }
 
 #[tauri::command]
@@ -961,23 +990,33 @@ pub async fn prepare_png_drag(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
-    let png = png_bytes(&request)?;
+    stage_generated_drag(&app, &state, &request, png_bytes(&request)?, "png").await
+}
+
+async fn stage_generated_drag(
+    app: &AppHandle,
+    state: &AppState,
+    request: &tauri::ipc::Request<'_>,
+    bytes: &[u8],
+    ext: &str,
+) -> Result<String, String> {
     let encoded = request
         .headers()
         .get("x-wzyrm-filename")
         .and_then(|value| value.to_str().ok())
-        .ok_or("Missing PNG filename")?;
-    let root = drag_cache_root(&app)?;
-    let path = generated_png_path(&root, encoded)?;
+        .ok_or("Missing export filename")?;
+    let root = drag_cache_root(app)?;
+    let path = generated_path(&root, encoded, ext)?;
     tokio::fs::create_dir_all(path.parent().ok_or("Missing drag cache")?)
         .await
         .map_err(|e| e.to_string())?;
-    tokio::fs::write(&path, png)
+    tokio::fs::write(&path, bytes)
         .await
         .map_err(|e| e.to_string())?;
     let path = normalize_os_path(path);
     if let Some(dest) = single_preview_path_for(&path) {
-        let input = build_preview_input_from_staged(&path, Some("image"), None);
+        let kind = if ext == "wav" { "audio" } else { "image" };
+        let input = build_preview_input_from_staged(&path, Some(kind), None);
         let _ = ensure_cached_preview_png(dest, vec![input]).await;
     }
     let mut protected = state.outbound_drag.protected_paths();
@@ -1355,12 +1394,26 @@ mod tests {
     fn generated_crops_use_distinct_safe_cache_paths() {
         let root = Path::new("cache");
         let name = "filename=..%2F%C3%A9tude%20_crop.png";
-        let a = generated_png_path(root, name).unwrap();
-        let b = generated_png_path(root, name).unwrap();
+        let a = generated_path(root, name, "png").unwrap();
+        let b = generated_path(root, name, "png").unwrap();
         assert_ne!(a, b);
         assert!(a.ends_with("étude _crop.png"));
         assert_eq!(a.parent().unwrap().parent(), Some(root));
-        assert!(generated_png_path(root, "filename=oops.png.exe").is_err());
+        assert!(generated_path(root, "filename=oops.png.exe", "png").is_err());
+    }
+
+    #[test]
+    fn generated_samples_require_a_safe_wav_and_consistent_stereo_pcm() {
+        let root = Path::new("cache");
+        let file = generated_path(root, "filename=..%2Fhat%20loop.wav", "wav").unwrap();
+        assert_eq!(file.parent().unwrap().parent(), Some(root));
+        assert!(file.ends_with("hat loop.wav"));
+        assert!(generated_path(root, "filename=file.wav.exe", "wav").is_err());
+        let mut wav = *b"RIFF(\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data\x04\0\0\0\0\0\0\0";
+        assert!(is_stereo_pcm_wav(&wav));
+        assert!(!is_stereo_pcm_wav(&wav[..46]));
+        wav[34] = 32;
+        assert!(!is_stereo_pcm_wav(&wav));
     }
 
     #[test]

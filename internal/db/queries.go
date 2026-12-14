@@ -2145,6 +2145,8 @@ func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*
 }
 
 type MediaMetaUpdate struct {
+	Kind          string
+	MimeType      string
 	Width         *int
 	Height        *int
 	DurationMs    *int64
@@ -2208,7 +2210,9 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE attachments
-		SET width = COALESCE(?, width),
+		SET kind = COALESCE(NULLIF(?, ''), kind),
+		    mime_type = COALESCE(NULLIF(?, ''), mime_type),
+		    width = COALESCE(?, width),
 		    height = COALESCE(?, height),
 		    duration_ms = COALESCE(?, duration_ms),
 		    sample_rate = COALESCE(?, sample_rate),
@@ -2223,7 +2227,7 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		        WHEN kind = 'image' AND json_valid(metadata_json) THEN json_patch(metadata_json, ?)
 		        ELSE ? END
 		WHERE id = ?
-	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
+	`, u.Kind, u.MimeType, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
 		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, metaJSON, attID)
 	if err != nil {
 		return nil, err

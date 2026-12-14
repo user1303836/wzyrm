@@ -1031,21 +1031,26 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Body        *string        `json:"body"`
-		Pinned      *bool          `json:"pinned"`
-		ChannelID   *string        `json:"channel_id"`
-		ChannelSlug *string        `json:"channel_slug"`
-		ThreadID    *string        `json:"thread_id"`
-		ClearThread bool           `json:"clear_thread"`
-		Metadata    map[string]any `json:"metadata"`
-		AddRefIDs   []string       `json:"add_ref_ids"`
-		RefRelation string         `json:"ref_relation"`
+		Body          *string        `json:"body"`
+		Pinned        *bool          `json:"pinned"`
+		ChannelID     *string        `json:"channel_id"`
+		ChannelSlug   *string        `json:"channel_slug"`
+		ThreadID      *string        `json:"thread_id"`
+		ClearThread   bool           `json:"clear_thread"`
+		Metadata      map[string]any `json:"metadata"`
+		MetadataPatch map[string]any `json:"metadata_patch"`
+		AddRefIDs     []string       `json:"add_ref_ids"`
+		RefRelation   string         `json:"ref_relation"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
+	if req.Metadata != nil && req.MetadataPatch != nil {
+		writeError(w, http.StatusBadRequest, "provide metadata or metadata_patch, not both")
+		return
+	}
 	targetChannelID := req.ChannelID
 	if targetChannelID == nil && req.ChannelSlug != nil && strings.TrimSpace(*req.ChannelSlug) != "" {
 		ch, err := s.db.GetChannel(r.Context(), *req.ChannelSlug)
@@ -1068,14 +1073,15 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
-		Body:        req.Body,
-		Pinned:      req.Pinned,
-		ChannelID:   targetChannelID,
-		ThreadID:    req.ThreadID,
-		ClearThread: req.ClearThread,
-		Metadata:    req.Metadata,
-		AddRefIDs:   req.AddRefIDs,
-		RefRelation: req.RefRelation,
+		Body:          req.Body,
+		Pinned:        req.Pinned,
+		ChannelID:     targetChannelID,
+		ThreadID:      req.ThreadID,
+		ClearThread:   req.ClearThread,
+		Metadata:      req.Metadata,
+		MetadataPatch: req.MetadataPatch,
+		AddRefIDs:     req.AddRefIDs,
+		RefRelation:   req.RefRelation,
 	}, auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
