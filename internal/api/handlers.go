@@ -350,6 +350,7 @@ func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusCreated, cat)
 }
 
@@ -367,10 +368,15 @@ func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
+		writeError(w, http.StatusBadRequest, "invalid category name")
+		return
+	}
 	if err := s.db.UpdateCategory(r.Context(), id, body.Name, body.Position, body.Collapsed); err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -382,6 +388,7 @@ func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

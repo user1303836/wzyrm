@@ -439,3 +439,29 @@ test('Quick Find closes the action menu if its selected file vanishes', async t 
   await input.press('Control+j');
   await menu.getByText('Share 24h Link to Item').waitFor();
 });
+
+test('category creation, collapse, rename and deletion sync across open sidebars', async t => {
+  const page = await openPage(t);
+  const other = await openPage(t);
+  const category = win => win.getByRole('button', { name: 'Boardwalk', exact: true });
+  const notes = page.locator('[data-channel-drop-slug="notes"]');
+  await other.getByRole('button', { name: 'New category', exact: true }).click();
+  const input = other.getByPlaceholder(/Category name/);
+  await input.fill('Boardwalk');
+  await input.press('Enter');
+  await category(other).waitFor();
+  await category(page).waitFor();
+  const categories = await (await page.request.get('/api/v1/categories')).json();
+  const { id } = categories.find(c => c.name === 'Boardwalk');
+  const url = '/api/v1/categories/' + id;
+  assert.equal((await other.request.patch('/api/v1/channels/notes', { data: { category_id: id } })).status(), 200);
+  await category(other).locator('..').locator('[data-channel-drop-slug="notes"]').waitFor();
+  await category(other).click();
+  await notes.waitFor({ state: 'hidden' });
+  assert.equal((await other.request.patch(url, { data: { name: 'Marina' } })).status(), 200);
+  const renamed = page.getByRole('button', { name: 'Marina', exact: true });
+  await renamed.waitFor();
+  assert.equal((await other.request.delete(url)).status(), 200);
+  await renamed.waitFor({ state: 'detached' });
+  await notes.waitFor();
+});

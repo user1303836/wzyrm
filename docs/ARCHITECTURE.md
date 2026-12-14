@@ -107,7 +107,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 
 ## 4. Core Domain & Data Model
 
-* **`categories`**: `id`, `name`, `position`, `collapsed`
+* **`categories`**: `id`, `name`, `position`, `collapsed`. A live `categories.updated` event signals clients to refresh their sidebar after a category changes.
 * **`channels`**: `id`, `slug`, `name`, `icon`, `category_id`, `position`, `kind` (`stream` | `scratchpad`), `default_view` (`stream` | `grid`), `default_ttl_sec`, `settings_json`
 * **`threads`**: `id`, `channel_id`, `parent_item_id` *(nullable: `NULL` = standalone named sub-thread like `Cron: DSP`; non-null = inline reply thread off a specific item)*, `title`, `archived`, `created_at`, `last_activity_at`
 * **`items`**:

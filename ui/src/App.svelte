@@ -2874,6 +2874,11 @@
       return;
     }
 
+    if (ev.type === 'categories.updated') {
+      refreshLive(null);
+      return;
+    }
+
     if (ev.thread_id && ev.type === 'thread.created' && ev.payload?.parent_item_id) {
       const parentId = ev.payload.parent_item_id;
       const parent = activeReplyParent?.id === parentId ? activeReplyParent : items.find((row) => row.id === parentId);

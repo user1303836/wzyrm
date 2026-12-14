@@ -550,3 +550,20 @@ func TestRevokeClosesExistingEventStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestCategoryRenameRefusesBlankSidebarLabels(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	cat, err := d.CreateCategory(t.Context(), "Production", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(h, "PATCH", "/api/v1/categories/"+cat.ID, strings.NewReader(`{"name":"   "}`), nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank category name accepted: %d", rec.Code)
+	}
+	cats, err := d.ListCategories(t.Context())
+	if err != nil || len(cats) != 1 || cats[0].Name != "Production" {
+		t.Fatal(cats, err)
+	}
+}
