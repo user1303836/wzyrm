@@ -1224,6 +1224,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	raw := q.Get("q")
 	sq := db.ParseSearchQuery(raw)
+	sq.NewestFirst = q.Get("sort") == "newest"
 	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
 		sq.Limit = l
 	}

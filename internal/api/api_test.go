@@ -60,6 +60,35 @@ func doReq(h http.Handler, method, target string, body io.Reader, headers map[st
 	return rec
 }
 
+func TestSearchNewestBeforeLimit(t *testing.T) {
+	srv, database := newTestServer(t)
+	h := srv.Handler()
+	ch, err := database.GetChannel(t.Context(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies := []string{"wave wave wave", "wave field", "wave at the far end of the bay", "unrelated"}
+	for _, body := range bodies {
+		if _, _, err := database.CreateItem(t.Context(), db.CreateItemInput{ChannelID: ch.ID, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ query, want string }{
+		{"q=wave", bodies[0]},
+		{"q=wave&sort=newest", bodies[2]},
+		{"q=wave+in:general&sort=newest&offset=2", bodies[0]},
+	} {
+		rec := doReq(h, http.MethodGet, "/api/v1/search?limit=1&"+tc.query, nil, nil)
+		var page struct{ Results []model.Item }
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Results) != 1 || page.Results[0].Body != tc.want {
+			t.Errorf("%s: got %s, want %q", tc.query, rec.Body.String(), tc.want)
+		}
+	}
+}
+
 func TestAPIChunkedUploadRangeStreamingSearchAndScopes(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()

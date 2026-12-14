@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-let browser, daemon, home, baseURL;
+let browser, daemon, home, baseURL, generalItems;
 
 before(async () => {
   const binary = resolve(process.env.WZYRM_TEST_DAEMON);
@@ -31,6 +31,8 @@ before(async () => {
     if (await fetch(baseURL).then(r => r.ok).catch(() => false)) break;
     await delay(50);
   }
+  const { channels } = await (await fetch(baseURL + '/api/v1/bootstrap')).json();
+  generalItems = '/api/v1/channels/' + channels.find(ch => ch.slug === 'general').id + '/items';
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 });
 
@@ -68,8 +70,7 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   });
   const preview = page.getByRole('button', { name: 'Remove keep.txt' });
   await preview.waitFor();
-  const path = '/api/v1/channels/general/items';
-  await page.route(path, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
   await composer.press('Enter');
   await page.getByText('storage_offline', { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), draft);
@@ -89,7 +90,7 @@ test('rejected replies preserve both the original draft and text typed while sen
   await parent.getByRole('button', { name: 'Open reply thread' }).click();
   const reply = page.getByPlaceholder('Reply in thread...');
   const { promise, resolve } = Promise.withResolvers();
-  await page.route('/api/v1/channels/general/items', route => resolve(route), { times: 1 });
+  await page.route(generalItems, route => resolve(route), { times: 1 });
   await reply.fill('First draft');
   await reply.press('Enter');
   const request = await promise;
@@ -117,7 +118,7 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
   const page = await openPage(t);
   await abortOutboxTransaction(page, 'put');
   const composer = page.locator('main textarea');
-  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   await composer.fill('Local only');
   await composer.press('Enter');
   await page.getByText(/transaction aborted|Saved to offline queue/).first().waitFor();
@@ -127,7 +128,7 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
 
 test('an aborted discard keeps the Outbox item available for retry', async t => {
   const page = await openPage(t);
-  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   const composer = page.locator('main textarea');
   await composer.fill('Discard after sync');
   await composer.press('Enter');
@@ -144,9 +145,8 @@ test('an aborted discard keeps the Outbox item available for retry', async t => 
 
 test('retrying after local cleanup failed does not post the same save twice', async t => {
   const page = await openPage(t);
-  const path = '/api/v1/channels/general/items';
   const composer = page.locator('main textarea');
-  await page.route(path, route => route.abort(), { times: 1 });
+  await page.route(generalItems, route => route.abort(), { times: 1 });
   await composer.fill('Once only');
   await composer.press('Enter');
   await page.locator('[data-outbox-trigger]').click();
@@ -156,20 +156,19 @@ test('retrying after local cleanup failed does not post the same save twice', as
   await page.locator('article:not([data-item-id^="queued-"])').getByText('Once only', { exact: true }).waitFor();
   await retry.click();
   await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
-  const rows = await (await page.request.get(path)).json();
+  const rows = await (await page.request.get(generalItems)).json();
   assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
 });
 
 test('two tabs reconnecting together flush each pending save once', async t => {
   const first = await openPage(t);
   const second = await openPage(t, first.context());
-  const path = '/api/v1/channels/general/items';
-  await first.route(path, route => route.abort(), { times: 1 });
+  await first.route(generalItems, route => route.abort(), { times: 1 });
   const composer = first.locator('main textarea');
   await composer.fill('Two windows');
   await composer.press('Enter');
   await first.locator('[data-outbox-trigger]').waitFor();
-  await first.context().route(path, async route => {
+  await first.context().route(generalItems, async route => {
     if (route.request().method() === 'POST') await delay(150);
     await route.continue();
   });
@@ -179,7 +178,7 @@ test('two tabs reconnecting together flush each pending save once', async t => {
     await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
     assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
   }
-  const saves = await (await first.request.get(path)).json();
+  const saves = await (await first.request.get(generalItems)).json();
   assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
 
@@ -257,13 +256,13 @@ test('a live reply arriving before its POST response renders once', async t => {
   await parent.getByRole('button', { name: 'Open reply thread' }).click();
   const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
   const reply = thread.getByText('Early reply', { exact: true });
-  await page.route('/api/v1/channels/general/items', async route => {
+  await page.route(generalItems, async route => {
     const response = await route.fetch();
     await reply.waitFor();
     await route.fulfill({ response });
   }, { times: 1 });
   await thread.locator('textarea').fill('Early reply');
-  const posted = page.waitForResponse(r => r.url().endsWith('/general/items') && r.request().method() === 'POST');
+  const posted = page.waitForResponse(r => r.url().endsWith(generalItems) && r.request().method() === 'POST');
   await thread.locator('textarea').press('Enter');
   await (await posted).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -509,8 +508,7 @@ test('switching libraries retires the previous inspector and ignores late status
   const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
   await drawer.waitFor();
   const composer = page.locator('main textarea');
-  const path = '/api/v1/channels/general/items';
-  await page.route(path, route => route.fulfill({
+  await page.route(generalItems, route => route.fulfill({
     status: 409, json: { error: 'library_relocated', relocated_to: baseURL }
   }), { times: 1 });
   const delayed = Promise.withResolvers();
@@ -526,7 +524,7 @@ test('switching libraries retires the previous inspector and ignores late status
   boot.status = status;
   await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
   await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
-  await page.route('**/api/v1/channels/general/items*', route => route.fulfill({ json: [] }));
+  await page.route(generalItems + '*', route => route.fulfill({ json: [] }));
   await page.locator('[data-relocation-switch-btn]').click();
   await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
   await card.waitFor({ state: 'detached' });
@@ -562,4 +560,178 @@ test('browser Shelf drag reorders the saved references even after pointer cancel
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   const result = await (await posted).json();
   assert.deepEqual(result.metadata.shelf_entries.map(e => e.item_id), [entries[1], entries[2], entries[0]]);
+});
+
+async function scrollState(viewport) {
+  return viewport.evaluate(async el => {
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const cards = el.querySelectorAll('article[data-item-id]');
+    const last = cards[cards.length - 1];
+    return {
+      top: el.scrollTop, height: el.scrollHeight, gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      lastVisible: last && last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1
+    };
+  });
+}
+
+async function assertLatest(viewport, body) {
+  await viewport.locator('article').last().getByText(body, { exact: true }).waitFor();
+  const state = await scrollState(viewport);
+  assert.ok(state.top > 0 && state.gap <= 2 && state.lastVisible, JSON.stringify(state));
+  return state;
+}
+
+test('streams follow delayed media and live drops until the reader scrolls away or jumps', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const channel = await context.request.post('/api/v1/channels', { data: { name: 'History', slug: 'history' } });
+  assert.equal(channel.status(), 201);
+  const path = '/api/v1/channels/history/items';
+  const post = (body, pinned = false) => context.request.post(path, { data: { body, pinned } });
+  for (let i = 1; i <= 30; i++) {
+    await save(context, 'Stream post ' + i, { source_device: 'Other computer' });
+    await post('Note ' + i, i === 1);
+  }
+  const png = await (await context.request.get('/icon-512.png')).body();
+  const image = await context.request.post(path, {
+    multipart: { body: 'Delayed image', files: { name: 'late.png', mimeType: 'image/png', buffer: png } }
+  });
+  const attachment = (await image.json()).attachments[0];
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await assertLatest(feed, 'Stream post 30');
+
+  const gate = Promise.withResolvers();
+  await page.route('**/attachments/' + attachment.id + '/*', async route => {
+    await gate.promise;
+    await route.continue();
+  });
+  await page.locator('[data-channel-drop-slug="history"]').click();
+  const before = await assertLatest(feed, 'Delayed image');
+  gate.resolve();
+  await feed.locator('img[alt="late.png"]').evaluate(img => img.decode());
+  assert.ok((await assertLatest(feed, 'Delayed image')).height > before.height + 100);
+
+  await post('Live at bottom');
+  await assertLatest(feed, 'Live at bottom');
+  await feed.evaluate(el => el.scrollTop = 240);
+  await post('Live while reading');
+  await feed.getByText('Live while reading').waitFor();
+  assert.equal((await scrollState(feed)).top, 240);
+  const composer = page.locator('main textarea');
+  await composer.fill('My new note');
+  await composer.press('Enter');
+  await assertLatest(feed, 'My new note');
+
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  await page.getByTitle('Jump to item in channel').click();
+  await feed.locator('.item-jump-highlight').getByText('Note 1', { exact: true }).waitFor();
+  await post('After jump');
+  await feed.getByText('After jump').waitFor();
+  assert.equal((await scrollState(feed)).top, 0);
+  await page.getByRole('button', { name: 'Close pinned drawer' }).click();
+
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  await page.getByTitle(/Visual Media Grid/).click();
+  assert.equal((await scrollState(feed)).top, 0);
+  await page.getByTitle('Chronological Stream').click();
+  await assertLatest(feed, 'After jump');
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Recent' }).click();
+  await feed.locator('[data-wzyrm-part="recent"]').waitFor();
+  assert.equal((await scrollState(feed)).top, 0);
+});
+
+test('a saved search opens at its newest match even when it ranks lower', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  for (let i = 0; i < 16; i++) await save(context, 'logentry');
+  const latest = 'A longer note with logentry mentioned just once';
+  await save(context, latest);
+  const view = await context.request.post('/api/v1/views', { data: { name: 'My log', query: 'logentry' } });
+  assert.equal(view.status(), 201);
+  const page = await openPage(t, context);
+  await page.getByRole('button', { name: 'My log', exact: true }).click();
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await assertLatest(feed, latest);
+  assert.equal(await feed.locator('article').count(), 17);
+});
+
+test('cached jumps and prepended history respect a reader who has moved on', { timeout: 15000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const older = await save(context, 'Outside the page');
+  for (let i = 1; i <= 100; i++) await save(context, i === 20 ? 'jumpmarker' : 'Page row ' + i);
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await assertLatest(feed, 'Page row 100');
+  assert.equal(await feed.locator('article').count(), 100);
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+
+  const held = Promise.withResolvers();
+  await page.route(generalItems + '?*', route => held.resolve(route), { times: 1 });
+  await (await find(page, 'jumpmarker')).press('Enter');
+  const request = await held.promise;
+  const target = feed.locator('.item-jump-highlight').getByText('jumpmarker');
+  await target.waitFor();
+  await scrollState(feed);
+  const error = await target.evaluate(el => {
+    const row = el.closest('article').getBoundingClientRect();
+    const view = el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect();
+    return (row.top + row.bottom - view.top - view.bottom) / 2;
+  });
+  assert.ok(Math.abs(error) <= 2);
+  await feed.evaluate(el => el.scrollTop = 0);
+  await scrollState(feed);
+  await save(page, 'Fresh while reading');
+  const live = page.waitForResponse(response => response.request() === request.request());
+  await request.continue();
+  await (await live).finished();
+  await feed.getByText('Fresh while reading').waitFor();
+  const before = await scrollState(feed);
+  assert.equal(before.top, 0);
+
+  await page.request.patch('/api/v1/items/' + older.id, { data: { body: 'Earlier history' } });
+  await feed.getByText('Earlier history').waitFor();
+  const after = await scrollState(feed);
+  assert.ok(after.height > before.height);
+  assert.ok(Math.abs(after.top - (after.height - before.height)) <= 1);
+});
+
+test('a long thread opens at its latest reply and follows sends but respects reading history', { timeout: 15000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const parent = await save(context, 'Long thread');
+  const thread = await context.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+  const thread_id = (await thread.json()).id;
+  for (let i = 1; i <= 30; i++) await save(context, 'Long reply ' + i, { thread_id });
+  const page = await openPage(t, context);
+  const card = page.locator('main article[data-item-id="' + parent.id + '"]');
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const replies = drawer.locator('.overflow-y-auto');
+  await assertLatest(replies, 'Long reply 30');
+  await replies.evaluate(el => el.scrollTop = 175);
+  await save(page, 'Remote follow-up', { thread_id });
+  await drawer.getByText('Remote follow-up').waitFor();
+  assert.equal((await scrollState(replies)).top, 175);
+  await drawer.locator('textarea').fill('My follow-up');
+  await drawer.locator('textarea').press('Enter');
+  await assertLatest(replies, 'My follow-up');
+
+  await drawer.getByRole('button', { name: 'Close thread' }).click();
+  const held = Promise.withResolvers();
+  await page.route(generalItems + '?*thread_id=' + thread_id + '*', route => held.resolve(route), { times: 1 });
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  const request = await held.promise;
+  const snapshot = await request.fetch();
+  await drawer.locator('textarea').fill('Sent while loading');
+  await drawer.locator('textarea').press('Enter');
+  await drawer.getByText('Sent while loading').waitFor();
+  await request.fulfill({ response: snapshot });
+  await drawer.getByText('My follow-up').waitFor();
+  await assertLatest(replies, 'Sent while loading');
+  assert.equal(await drawer.getByText('Sent while loading').count(), 1);
 });

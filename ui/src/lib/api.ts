@@ -737,8 +737,9 @@ export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signa
   return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
-export async function searchItems(query: string, limit = 60, signal?: AbortSignal): Promise<Item[]> {
+export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: 'newest'): Promise<Item[]> {
   const p = new URLSearchParams({ q: query, limit: String(limit) });
+  if (sort) p.set('sort', sort);
   const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`, { signal });
   return res.results ?? [];
 }
