@@ -289,3 +289,43 @@ test('the first remote reply and its deletion update the open thread and parent 
   await row.waitFor({ state: 'detached' });
   await parent.getByText('1 reply').waitFor({ state: 'detached' });
 });
+
+async function find(page, query) {
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const input = page.getByRole('combobox', { name: 'Quick Find' });
+  const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
+  await input.fill(query);
+  await loaded;
+  await page.locator('#qf-results[aria-busy="false"]').waitFor();
+  return input;
+}
+
+test('Quick Find stops offering edited and deleted hits while the query stays open', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'canaryfind original');
+  const input = await find(page, 'canaryfind');
+  const results = page.locator('#qf-results');
+  await results.getByRole('option', { name: post.body }).waitFor();
+  const path = '/api/v1/items/' + post.id;
+  assert.equal((await page.request.patch(path, { data: { body: 'canaryfind updated' } })).status(), 200);
+  await results.getByRole('option', { name: 'canaryfind updated' }).waitFor();
+  assert.equal((await page.request.delete(path)).status(), 200);
+  await results.getByText(/No matches/).waitFor();
+  assert.equal(await results.getByRole('option').count(), 0);
+  assert.equal(await input.inputValue(), 'canaryfind');
+});
+
+test('a deleted filmstrip selection cannot remain the active Quick Find file', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'filmstripcheck');
+  for (const name of ['retained.txt', 'removed.txt']) form.append('files', new Blob([name], { type: 'text/plain' }), name);
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const input = await find(page, 'filmstripcheck');
+  const [first, second] = post.attachments;
+  await input.press('Alt+ArrowRight');
+  const selected = id => page.locator(`#qf-results [aria-selected="true"][data-attachment-id="${id}"]`);
+  await selected(second.id).waitFor();
+  assert.equal((await page.request.delete('/api/v1/attachments/' + second.id)).status(), 200);
+  await selected(first.id).waitFor();
+});
