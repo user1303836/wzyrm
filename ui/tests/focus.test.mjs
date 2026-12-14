@@ -1,0 +1,155 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { autofocus, escape, focusPanel, restoreFocus, showDialog } from '../src/lib/focus.ts';
+import { isEditing, matchesHotkey } from '../src/lib/hotkeys.ts';
+
+class Control extends EventTarget {
+  isConnected = true;
+  tabIndex = 0;
+  children = [];
+  contains(el) { return el === this || this.children.includes(el); }
+  focus(options) { document.activeElement = this; this.focusOptions = options; }
+  scrollIntoView(options) { this.scroll = options; }
+  querySelectorAll() { return this.children; }
+  matches(selector) { return selector === ':disabled' && this.disabled; }
+  getClientRects() { return this.hidden ? [] : [{}]; }
+}
+class Field extends Control {
+  tagName = 'INPUT';
+  value = '';
+  select() { this.setSelectionRange(0, this.value.length); }
+  setSelectionRange(start, end) { this.range = [start, end]; }
+}
+
+const body = new Control();
+Object.assign(globalThis, {
+  document: { body, activeElement: body },
+  HTMLElement: Control,
+  HTMLInputElement: Field,
+  HTMLTextAreaElement: class extends Field { tagName = 'TEXTAREA'; }
+});
+
+function keydown(node, key, options = {}) {
+  const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...options });
+  node.dispatchEvent(event);
+  return event;
+}
+
+test('autofocus waits for the bound value, selects names, and scrolls only to the nearest edge', async () => {
+  const name = new Field();
+  autofocus(name, 'select');
+  name.value = 'notes';
+  await Promise.resolve();
+  assert.equal(document.activeElement, name);
+  assert.deepEqual(name.focusOptions, { preventScroll: true });
+  assert.deepEqual(name.scroll, { block: 'nearest', inline: 'nearest' });
+  assert.deepEqual(name.range, [0, 5]);
+});
+
+test('note editing starts at the end and an unmounted input cannot steal focus', async () => {
+  const note = new HTMLTextAreaElement();
+  note.value = 'one\ntwo';
+  autofocus(note, 'end');
+  const stale = new Field();
+  autofocus(stale);
+  stale.isConnected = false;
+  await Promise.resolve();
+  assert.equal(document.activeElement, note);
+  assert.deepEqual(note.range, [7, 7]);
+  assert.equal(stale.scroll, undefined);
+});
+
+test('Escape consumes only an unhandled cancellation and detaches on cleanup', () => {
+  const field = new Field();
+  let cancelled = 0;
+  field.addEventListener('keydown', e => { if (e.shiftKey) e.preventDefault(); });
+  const action = escape(field, () => cancelled++);
+  keydown(field, 'Escape', { isComposing: true });
+  keydown(field, 'Escape', { shiftKey: true });
+  keydown(field, 'Enter');
+  assert.equal(cancelled, 0);
+  assert.equal(keydown(field, 'Escape').defaultPrevented, true);
+  action.destroy();
+  assert.equal(keydown(field, 'Escape').defaultPrevented, false);
+  assert.equal(cancelled, 1);
+});
+
+test('panels focus and wrap Tab around usable controls and return to their opener', () => {
+  const opener = new Control(), panel = new Control(), first = new Field(), last = new Control();
+  panel.children = [Object.assign(new Control(), { disabled: true }), first, last, Object.assign(new Field(), { hidden: true })];
+  opener.focus();
+  const action = focusPanel(panel);
+  assert.equal(document.activeElement, panel);
+  keydown(panel, 'Tab');
+  assert.equal(document.activeElement, first);
+  const article = Object.assign(new Control(), { tabIndex: -1 });
+  panel.children.push(article);
+  article.focus();
+  keydown(panel, 'Tab', { shiftKey: true });
+  assert.equal(document.activeElement, last);
+  action.destroy();
+  assert.equal(document.activeElement, opener);
+});
+
+test('drawers wrap Tab only while they cover the workspace', () => {
+  const pane = new Control(), first = new Control(), last = new Field();
+  const overlay = { matches: false };
+  globalThis.window = { matchMedia: () => overlay };
+  pane.children = [first, last];
+  body.focus();
+  const action = focusPanel(pane, 'drawer');
+  assert.equal(document.activeElement, body);
+  last.focus();
+  assert.equal(keydown(pane, 'Tab').defaultPrevented, false);
+  overlay.matches = true;
+  assert.equal(keydown(pane, 'Tab').defaultPrevented, true);
+  assert.equal(document.activeElement, first);
+  action.destroy();
+  delete globalThis.window;
+});
+
+test('dismissing a dialog restores a live opener without undoing deliberate focus changes', () => {
+  const opener = new Control(), next = new Field();
+  const dialog = Object.assign(new Control(), {
+    showModal() { this.open = true; },
+    close() { this.open = false; }
+  });
+  opener.focus();
+  const action = showDialog(dialog);
+  assert.equal(dialog.open, true);
+  assert.equal(document.activeElement, dialog);
+  body.focus();
+  action.destroy();
+  assert.equal(dialog.open, false);
+  assert.equal(document.activeElement, opener);
+  const moved = restoreFocus(dialog);
+  next.focus();
+  moved.destroy();
+  assert.equal(document.activeElement, next);
+  const detached = restoreFocus(dialog);
+  next.isConnected = false;
+  body.focus();
+  detached.destroy();
+  assert.equal(document.activeElement, body);
+});
+
+test('global hotkeys respect editable targets, active editors, composition and local handlers', () => {
+  const key = { key: 'k', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, target: body };
+  body.focus();
+  const editors = [new Field(), new HTMLTextAreaElement(), Object.assign(new Control(), { tagName: 'SELECT' }),
+    Object.assign(new Control(), { isContentEditable: true })];
+  for (const editor of editors) {
+    assert.equal(isEditing({ target: editor }), true);
+    editor.focus();
+    assert.equal(isEditing(key), true);
+    assert.equal(matchesHotkey(key, 'Mod+K'), false);
+    assert.equal(matchesHotkey(key, 'Mod+K', true), true);
+    assert.equal(matchesHotkey({ ...key, key: 'c' }, 'Mod+C', true), false);
+    assert.equal(matchesHotkey({ ...key, key: 'ArrowUp' }, 'Mod+ArrowUp', true), false);
+    assert.equal(matchesHotkey({ ...key, key: ' ', ctrlKey: false }, 'Space', true), false);
+    body.focus();
+  }
+  assert.equal(matchesHotkey(key, 'Mod+K'), true);
+  assert.equal(matchesHotkey({ ...key, isComposing: true }, 'Mod+K'), false);
+  assert.equal(matchesHotkey({ ...key, defaultPrevented: true }, 'Mod+K'), false);
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
   import { fetchItem } from '../lib/api';
   import { itemTitle, rememberUse } from '../lib/quickFind';
@@ -22,7 +23,6 @@
   const file = $derived(source.attachments?.find((att) => att.id === selected) ?? attachment);
 
   onMount(() => {
-    dialog.showModal();
     rememberUse(getStoredLibraryId(), item.id, selected);
     const controller = new AbortController();
     if (refresh) {
@@ -37,12 +37,11 @@
     }
     return () => {
       controller.abort();
-      dialog.close();
     };
   });
 </script>
 
-<dialog bind:this={dialog} aria-label="Quick preview" oncancel={onClose}
+<dialog bind:this={dialog} use:showDialog aria-label="Quick preview" oncancel={onClose}
   onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
   <div class="look">
     <header>

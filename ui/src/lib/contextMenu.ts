@@ -1,3 +1,4 @@
+import { isEditableTarget } from './hotkeys';
 import type { IconName } from '../components/Icon.svelte';
 
 export interface ContextMenuAction {
@@ -29,6 +30,7 @@ export type ContextMenuEntry = ContextMenuAction | ContextMenuDivider | ContextM
 
 export interface ContextMenuState {
   open: boolean;
+  anchor?: Element;
   x: number;
   y: number;
   entries: ContextMenuEntry[];
@@ -49,13 +51,7 @@ function emit() {
 }
 
 export function shouldAllowNativeContextMenu(e: MouseEvent): boolean {
-  if (e.shiftKey) return true;
-  const target = e.target;
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) {
-    return true;
-  }
-  return false;
+  return e.shiftKey || isEditableTarget(e.target);
 }
 
 function cleanEntries(raw: ContextMenuEntry[]): ContextMenuEntry[] {
@@ -98,6 +94,7 @@ export function openContextMenu(e: MouseEvent, rawEntries: ContextMenuEntry[]): 
   e.stopPropagation();
   state = {
     open: true,
+    anchor: e.currentTarget instanceof Element ? e.currentTarget : undefined,
     x: e.clientX,
     y: e.clientY,
     entries

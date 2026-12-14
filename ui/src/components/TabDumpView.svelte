@@ -5,6 +5,8 @@
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import { openUrlsInNewBrowserWindow } from '../lib/native';
   import Icon from './Icon.svelte';
+  import TagInput from './TagInput.svelte';
+  import { autofocus } from '../lib/focus';
 
   type GroupMode = 'chronological' | 'site' | 'tag' | 'type';
 
@@ -33,6 +35,7 @@
   let {
     itemId,
     initialSelection = [],
+    actionsHeight = $bindable(0),
     channels,
     sidebarCollapsed = false,
     tauriMac = false,
@@ -50,6 +53,7 @@
   }: {
     itemId: string;
     initialSelection?: string[];
+    actionsHeight?: number;
     channels: Channel[];
     sidebarCollapsed?: boolean;
     tauriMac?: boolean;
@@ -59,8 +63,8 @@
     onOpenMobileSidebar: () => void;
     onOpenLightbox?: (att: Attachment, item: Item) => void;
     onOpenReader: (link: LinkEmbed) => void;
-    onItemContextMenu: (e: MouseEvent, item: Item) => void;
-    onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item) => void;
+    onItemContextMenu: (e: MouseEvent, item: Item, editTags?: () => void) => void;
+    onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item, editTags?: () => void) => void;
     onMoveItemsToChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onMutated: () => void;
     onToast: (msg: string) => void;
@@ -77,10 +81,13 @@
 
   let autoExtracting = $state(false);
   let openingWindow = $state(false);
-  let busyBatch = $state(false);
+  let changingBatch = $state(false);
+  let taggingCount = $state(0);
+  const busyBatch = $derived(changingBatch || taggingCount > 0);
   let bulkMoveSlug = $state('');
   let bulkTagOpen = $state(false);
-  let bulkTagInput = $state('');
+  let filterInput: HTMLInputElement;
+  let inlineTagInput: TagInput | undefined = $state();
 
   let addingTagItemId = $state<string | null>(null);
   let inlineTagDraft = $state('');
@@ -311,6 +318,8 @@
       selectedIds = new Set(initialSelection);
       lastCheckedId = null;
       filterText = '';
+      bulkTagOpen = false;
+      addingTagItemId = null;
       loadDump(false);
     } else if (curNonce !== lastNonce) {
       lastNonce = curNonce;
@@ -322,6 +331,13 @@
     if (!bulkMoveSlug && channels.length > 0) {
       const alt = channels.find((c) => c.slug !== sourceSlug && c.kind !== 'scratchpad') ?? channels[0];
       bulkMoveSlug = alt.slug;
+    }
+  });
+
+  $effect(() => {
+    if (!selectedCount) {
+      bulkTagOpen = false;
+      actionsHeight = 0;
     }
   });
 
@@ -354,10 +370,12 @@
 
   function toggleAllFiltered() {
     if (allFilteredSelected) {
-      selectedIds = new Set(initialSelection);
+      const next = new Set(selectedIds);
+      for (const tab of filteredTabs) next.delete(tab.id);
+      selectedIds = next;
       lastCheckedId = null;
     } else {
-      selectedIds = new Set(filteredTabs.map((t) => t.id));
+      selectedIds = new Set([...selectedIds, ...filteredTabs.map((t) => t.id)]);
     }
   }
 
@@ -463,7 +481,7 @@
 
   async function extractIdsToChannel(ids: string[], targetSlug: string) {
     if (!targetSlug || ids.length === 0 || busyBatch) return;
-    busyBatch = true;
+    changingBatch = true;
     try {
       const res = await batchItems({
         item_ids: ids,
@@ -480,14 +498,14 @@
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Extract failed');
     } finally {
-      busyBatch = false;
+      changingBatch = false;
     }
   }
 
   async function saveCollection() {
     if (!selectedCount || busyBatch || !bulkMoveSlug) return;
     const tab_ids = tabs.filter((tab) => selectedIds.has(tab.id)).map((tab) => tab.id);
-    busyBatch = true;
+    changingBatch = true;
     try {
       const post = await savePiece(bulkMoveSlug, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
       clearSelection();
@@ -496,39 +514,32 @@
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not save collection.');
     } finally {
-      busyBatch = false;
+      changingBatch = false;
     }
   }
 
-  async function handleBulkTagSubmit(e: SubmitEvent) {
-    e.preventDefault();
-    const tags = bulkTagInput
-      .split(/[,\s]+/)
-      .map((s) => s.trim().replace(/^#/, ''))
-      .filter(Boolean);
-    if (tags.length === 0 || selectedIds.size === 0 || busyBatch) return;
-    busyBatch = true;
+  async function tagSelection(tags: string[]) {
+    if (!selectedIds.size) return;
+    taggingCount++;
     try {
       const res = await batchItems({
         item_ids: [...selectedIds],
         action: 'tag',
         add_tags: tags
       });
-      bulkTagInput = '';
-      bulkTagOpen = false;
       await loadDump(true);
       onMutated();
       onToast(`Tagged ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Batch tag failed');
     } finally {
-      busyBatch = false;
+      taggingCount--;
     }
   }
 
   async function handleBulkDelete() {
     if (selectedIds.size === 0 || busyBatch) return;
-    busyBatch = true;
+    changingBatch = true;
     try {
       const res = await batchItems({
         item_ids: [...selectedIds],
@@ -541,7 +552,7 @@
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Batch delete failed');
     } finally {
-      busyBatch = false;
+      changingBatch = false;
     }
   }
 
@@ -573,14 +584,15 @@
     }
   }
 
-  async function handleAddSingleTag(e: SubmitEvent, it: Item) {
-    e.preventDefault();
-    const tag = inlineTagDraft.trim().replace(/^#/, '');
-    addingTagItemId = null;
+  function openTags(tab: Item) {
+    if (addingTagItemId === tab.id) return inlineTagInput?.focus();
+    addingTagItemId = tab.id;
     inlineTagDraft = '';
-    if (!tag) return;
+  }
+
+  async function handleAddSingleTag(it: Item, tags: string[]) {
     try {
-      await modifyItemTags(it.id, [tag]);
+      await modifyItemTags(it.id, tags);
       await loadDump(true);
       onMutated();
     } catch {
@@ -724,7 +736,16 @@
       <div class="relative flex items-center">
         <Icon name="search" size={12} class="absolute left-2 text-[var(--ink-muted)] pointer-events-none" />
         <input
+          bind:this={filterInput}
+          use:autofocus
           bind:value={filterText}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' && !e.isComposing && filterText) {
+              e.preventDefault();
+              e.stopPropagation();
+              filterText = '';
+            }
+          }}
           placeholder="Filter tabs…"
           aria-label="Filter tabs"
           class="h-7 w-40 sm:w-52 pl-7 pr-6 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] focus:border-[var(--accent-border)] text-[11.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
@@ -732,7 +753,7 @@
         {#if filterText}
           <button
             type="button"
-            onclick={() => (filterText = '')}
+            onclick={() => { filterText = ''; filterInput.focus(); }}
             class="absolute right-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             aria-label="Clear filter"
           >
@@ -783,7 +804,9 @@
   </div>
 
   <!-- Main scrollable tab triage workspace -->
-  <div class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+  <div class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
+    style:padding-bottom={actionsHeight ? `${actionsHeight + 24}px` : undefined}
+    style:scroll-padding-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
     <div class={`${dumpViewMode === 'grid' ? 'max-w-5xl' : 'max-w-4xl'} mx-auto pb-16 space-y-5`}>
       {#if loading && !detail}
         <div class="py-16 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
@@ -899,7 +922,7 @@
                   {@const pinnedTab = tab.metadata?.pinned === true}
                   {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
                   <article
-                    oncontextmenu={(e) => onItemContextMenu(e, tab)}
+                    oncontextmenu={(e) => onItemContextMenu(e, tab, () => openTags(tab))}
                     data-tab-grid-card={tab.id}
                     class={`group relative rounded-lg border overflow-hidden flex flex-col transition ${
                       isSel
@@ -913,7 +936,7 @@
                       <div class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] shrink-0">
                         <button
                           type="button"
-                          oncontextmenu={(e) => onAttachmentContextMenu(e, visualAtt, tab)}
+                          oncontextmenu={(e) => onAttachmentContextMenu(e, visualAtt, tab, () => openTags(tab))}
                           onclick={() => onOpenLightbox?.(visualAtt, tab)}
                           class="w-full h-full block cursor-zoom-in relative"
                           aria-label={`Preview ${visualAtt.filename}`}
@@ -1119,14 +1142,8 @@
                             </span>
                           {/each}
                           {#if addingTagItemId === tab.id}
-                            <form onsubmit={(e) => handleAddSingleTag(e, tab)} class="inline-flex">
-                              <input
-                                bind:value={inlineTagDraft}
-                                placeholder="tag…"
-                                onblur={() => (addingTagItemId = null)}
-                                class="font-mono-meta text-[10.5px] w-20 px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
-                              />
-                            </form>
+                            <TagInput variant="tab" bind:this={inlineTagInput} bind:draft={inlineTagDraft}
+                              onAdd={(tags) => handleAddSingleTag(tab, tags)} onClose={() => addingTagItemId = null} />
                           {/if}
                         </div>
                       {/if}
@@ -1162,10 +1179,7 @@
                           </select>
                           <button
                             type="button"
-                            onclick={() => {
-                              addingTagItemId = addingTagItemId === tab.id ? null : tab.id;
-                              inlineTagDraft = '';
-                            }}
+                            onclick={() => openTags(tab)}
                             class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                             title="Add tag"
                             aria-label="Add tag"
@@ -1199,7 +1213,7 @@
                 {@const pinnedTab = tab.metadata?.pinned === true}
                 {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
                 <article
-                  oncontextmenu={(e) => onItemContextMenu(e, tab)}
+                  oncontextmenu={(e) => onItemContextMenu(e, tab, () => openTags(tab))}
                   data-tab-list-row={tab.id}
                   class={`group flex items-start gap-2.5 px-3 py-2 transition ${
                     isSel
@@ -1312,14 +1326,8 @@
                         {/each}
 
                         {#if addingTagItemId === tab.id}
-                          <form onsubmit={(e) => handleAddSingleTag(e, tab)} class="inline-flex">
-                            <input
-                              bind:value={inlineTagDraft}
-                              placeholder="tag…"
-                              onblur={() => (addingTagItemId = null)}
-                              class="font-mono-meta text-[10.5px] w-20 px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
-                            />
-                          </form>
+                          <TagInput variant="tab" bind:this={inlineTagInput} bind:draft={inlineTagDraft}
+                            onAdd={(tags) => handleAddSingleTag(tab, tags)} onClose={() => addingTagItemId = null} />
                         {/if}
                       </div>
                     {/if}
@@ -1354,10 +1362,7 @@
 
                       <button
                         type="button"
-                        onclick={() => {
-                          addingTagItemId = addingTagItemId === tab.id ? null : tab.id;
-                          inlineTagDraft = '';
-                        }}
+                        onclick={() => openTags(tab)}
                         class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                         title="Add tag"
                         aria-label="Add tag"
@@ -1393,6 +1398,7 @@
       style="box-shadow: var(--shadow-popover);"
       role="region"
       aria-label="Bulk tab actions"
+      bind:clientHeight={actionsHeight}
     >
       <span class="font-mono-meta font-medium px-1.5 tabular-nums whitespace-nowrap">
         {selectedCount} selected
@@ -1428,23 +1434,11 @@
       </button>
 
       {#if bulkTagOpen}
-        <form onsubmit={handleBulkTagSubmit} class="inline-flex items-center gap-1">
-          <input
-            bind:value={bulkTagInput}
-            placeholder="tag1, tag2"
-            class="h-6 w-24 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] placeholder:text-[var(--ink-muted)] font-mono-meta text-[11px] outline-none"
-          />
-          <button
-            type="submit"
-            disabled={busyBatch}
-            class="h-6 px-2 rounded-md border border-current/25 hover:opacity-85 font-medium cursor-pointer"
-          >
-            Apply
-          </button>
-        </form>
+        <TagInput variant="batch" onAdd={tagSelection} onClose={() => bulkTagOpen = false} />
       {:else}
         <button
           type="button"
+          disabled={changingBatch}
           onclick={() => (bulkTagOpen = true)}
           class="h-6 px-2 rounded-md hover:opacity-80 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
         >

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import TagInput from './TagInput.svelte';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
@@ -85,7 +85,7 @@
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
     onShareItem?: (item: Item) => void;
-    onAddTag: (item: Item, tag: string) => void;
+    onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onDelete: (item: Item) => void;
     onRetryMedia?: (item: Item) => void;
@@ -93,8 +93,8 @@
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
     onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
-    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
-    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
+    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags?: () => void) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags?: () => void) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -104,8 +104,7 @@
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
   let showActionIcons = $state(false);
   let addingTag = $state(false);
-  let tagDraft = $state('');
-  let tagInputEl: HTMLInputElement | undefined = $state();
+  let tagInput: TagInput | undefined = $state();
   let copied = $state(false);
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let copiedEmbedId = $state<string | null>(null);
@@ -293,20 +292,9 @@
     });
   }
 
-  async function openTagEditor() {
+  function openTagEditor() {
     addingTag = true;
-    await tick();
-    tagInputEl?.focus();
-  }
-
-  function submitTag(e: SubmitEvent) {
-    e.preventDefault();
-    const cleaned = tagDraft.trim().replace(/^#/, '');
-    if (cleaned) {
-      onAddTag(item, cleaned);
-    }
-    tagDraft = '';
-    addingTag = false;
+    tagInput?.focus();
   }
 
   async function copyContent() {
@@ -483,7 +471,7 @@
         </button>
         <button
           type="button"
-          onclick={() => (addingTag = !addingTag)}
+          onclick={openTagEditor}
           class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
           title="Add tag"
           aria-label="Add tag"
@@ -1214,8 +1202,8 @@
           oncontextmenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            if (entry.attachment) onAttachmentContextMenu?.(e, entry.attachment, original, () => onInspectItem?.(original));
-            else onItemContextMenu?.(e, original, () => onInspectItem?.(original));
+            if (entry.attachment) onAttachmentContextMenu?.(e, entry.attachment, original);
+            else onItemContextMenu?.(e, original);
           }}
         >
           <AssetThumbnail item={target} attachment={file} size={38} />
@@ -1306,14 +1294,8 @@
       {/each}
 
       {#if addingTag}
-        <form onsubmit={submitTag} class="inline-flex items-center">
-          <input
-            bind:this={tagInputEl}
-            bind:value={tagDraft}
-            placeholder="add tag..."
-            class="font-mono-meta text-[11px] w-24 px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
-          />
-        </form>
+        <TagInput bind:this={tagInput} variant="card" onAdd={(tags) => onAddTag(item, tags)}
+          onClose={() => addingTag = false} />
       {/if}
 
       {#if item.reply_count && item.reply_count > 0}

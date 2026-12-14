@@ -7,11 +7,14 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import Icon from './Icon.svelte';
+  import TagInput from './TagInput.svelte';
 
   let {
     selected,
+    actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
+    onTagSelected,
     onKeepOnShelf,
     onFloatImages,
     onShareSelected,
@@ -19,8 +22,10 @@
     onDragError
   }: {
     selected: Attachment[];
+    actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: () => void;
+    onTagSelected: (tags: string[]) => void;
     onKeepOnShelf: () => void;
     onFloatImages?: (images: Attachment[]) => void;
     onShareSelected?: () => void;
@@ -29,10 +34,15 @@
   } = $props();
 
   let preparing = $state(false);
+  let tagging = $state(false);
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
   $effect(() => {
+    if (!selected.length) {
+      tagging = false;
+      actionsHeight = 0;
+    }
     if (inTauri && selected.length > 0) {
       prewarmDragAttachments(selected);
     }
@@ -54,8 +64,9 @@
 
 {#if selected.length > 0}
   <div
-    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex items-center gap-1 text-xs select-none animate-item-in"
+    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
+    bind:clientHeight={actionsHeight}
     role="region"
     aria-label="Selected files actions"
   >
@@ -115,6 +126,14 @@
       </button>
     {/if}
 
+    {#if tagging}
+      <TagInput variant="selection" onAdd={onTagSelected} onClose={() => tagging = false} />
+    {:else}
+      <button type="button" onclick={() => tagging = true} title="Tag selected items" aria-label="Tag selected items"
+        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
+        <Icon name="tag" size={14} /><span class="hidden sm:inline">Tag</span>
+      </button>
+    {/if}
     <button type="button" onclick={onCopySelected} aria-label="Copy selected files" title="Copy selected files"
       class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
       <Icon name="copy" size={14} /><span class="hidden sm:inline">Copy</span>
@@ -145,7 +164,7 @@
       type="button"
       onclick={onClear}
       class="inline-flex items-center gap-1 px-2 py-1 rounded-lg opacity-80 hover:opacity-100 hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-      title="Clear selection (Esc)"
+      title="Clear selection (Esc)" aria-label="Clear selection"
     >
       <Icon name="x" size={13} />
       <span class="hidden sm:inline">Clear</span>

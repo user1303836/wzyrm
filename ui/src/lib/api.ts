@@ -993,6 +993,14 @@ export async function createSavedView(payload: {
   });
 }
 
+export function updateSavedView(id: string, patch: Pick<SavedView, 'name' | 'query'>): Promise<SavedView> {
+  return reqJSON<SavedView>(`/api/v1/views/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+}
+
 export async function deleteSavedView(id: string): Promise<void> {
   await reqJSON(`/api/v1/views/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

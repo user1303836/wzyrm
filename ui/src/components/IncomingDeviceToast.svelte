@@ -11,11 +11,10 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { shelf, accept, onShow, raised = false }: {
+  let { shelf, accept, onShow }: {
     shelf: ShelfStore;
     accept: boolean;
     onShow: (item: Item) => void;
-    raised?: boolean;
   } = $props();
 
   type Entry = Transfer & { copied?: boolean; shelved?: boolean; message?: string; request?: ClipboardHandoff };
@@ -168,7 +167,7 @@
 
 {#if current}
   {@const entry = current}
-  <section class:raised transition:fade={{ duration: 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
+  <section transition:fade={{ duration: 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
     aria-label="From another device" onpointerenter={(e) => hover = e.pointerType !== 'touch'} onpointerleave={() => hover = false}
     onfocusin={(e) => focus = (e.target as HTMLElement).matches(':focus-visible')} onfocusout={() => focus = false}>
     <button class="thumb" draggable={!native} onpointerdown={pointer} ondragstart={browserDrag}
@@ -212,8 +211,7 @@
 {/if}
 
 <style>
-  section { position: fixed; z-index: 52; right: 14px; bottom: 38px; width: min(374px, calc(100vw - 28px)); display: flex; align-items: flex-start; gap: 10px; padding: 12px 9px 8px 12px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-popover); font-size: 12px; }
-  section.raised { bottom: 88px; }
+  section { pointer-events: auto; width: min(374px, 100%); display: flex; align-items: flex-start; gap: 10px; padding: 12px 9px 8px 12px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-popover); font-size: 12px; }
   .content { min-width: 0; flex: 1; }
   .heading, .actions, button { display: flex; align-items: center; gap: 4px; }
   .heading { flex-wrap: wrap; row-gap: 1px; line-height: 18px; }
@@ -232,7 +230,6 @@
   .dismiss { color: var(--ink-secondary); margin: -5px -2px 0 -7px; }
   kbd { font-family: var(--font-mono); color: var(--ink-primary); }
   @media (max-width: 520px) {
-    section { bottom: calc(36px + env(safe-area-inset-bottom)); right: 8px; width: calc(100vw - 16px); }
     button { min-height: 40px; }
     .actions { gap: 0; }
     .drag, .paste-hint { display: none; }

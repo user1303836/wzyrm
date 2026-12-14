@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { autofocus, escape, focusPanel } from '../lib/focus';
+  import { untrack } from 'svelte';
   import type { Channel, Item } from '../lib/types';
   import { createTabDump } from '../lib/api';
   import {
@@ -155,7 +157,7 @@
 
   $effect(() => {
     if (open) {
-      targetSlug = defaultChannelSlug || channels[0]?.slug || '_';
+      targetSlug = untrack(() => defaultChannelSlug || channels[0]?.slug || '_');
       keepPinned = true;
       submitting = null;
       scan();
@@ -213,17 +215,7 @@
       submitting = null;
     }
   }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (!open) return;
-    if (e.key === 'Escape' && !submitting) {
-      e.preventDefault();
-      onClose();
-    }
-  }
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 {#if open}
   <div
@@ -241,6 +233,9 @@
 
     <div
       data-wzyrm-part="modal"
+      tabindex="-1"
+      use:focusPanel
+      use:escape={() => { if (!submitting) onClose(); }}
       class="relative z-10 w-full max-w-[520px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
@@ -412,6 +407,7 @@
             <label class="flex flex-col gap-1">
               <span class="text-[11px] font-medium text-[var(--ink-secondary)]">Destination channel</span>
               <select
+                use:autofocus
                 bind:value={targetSlug}
                 class="h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] font-mono-meta text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               >

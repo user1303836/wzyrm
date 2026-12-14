@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { autofocus, escape, focusPanel } from '../lib/focus';
   import PairingReady from './PairingReady.svelte';
   import type { Item, PairedDevice } from '../lib/types';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import type { NearbyHub, StatusResponse } from '../lib/types';
   import {
     claimRemotePairingSession,
@@ -75,6 +76,8 @@
 
   const inTauri = isTauri();
   let mode = $state<SetupMode>('local');
+  let urlInput: HTMLInputElement | undefined = $state();
+  let tokenInput: HTMLInputElement | undefined = $state();
   let remoteUrl = $state('');
   let remoteToken = $state('');
   let showTokenField = $state(false);
@@ -392,6 +395,9 @@
 
     <div
       data-wzyrm-part="modal"
+      tabindex="-1"
+      use:focusPanel
+      use:escape={onClose}
       class="relative z-10 w-full max-w-[500px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[88vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
@@ -444,6 +450,7 @@
           <button
             type="button"
             onclick={() => {
+              if (mode === 'remote' && urlInput) autofocus(urlInput, 'select');
               mode = 'remote';
               errorMsg = null;
             }}
@@ -602,6 +609,8 @@
                 </label>
                 <input
                   id="remote-hub-url"
+                  bind:this={urlInput}
+                  use:autofocus={'select'}
                   bind:value={remoteUrl}
                   placeholder="https://mac-mini.your-tailnet.ts.net"
                   required
@@ -616,6 +625,7 @@
                   </label>
                   <input
                     id="remote-hub-token"
+                    bind:this={tokenInput}
                     type="password"
                     bind:value={remoteToken}
                     placeholder="wzyrm_..."
@@ -625,7 +635,11 @@
               {:else}
                 <button
                   type="button"
-                  onclick={() => (showTokenField = true)}
+                  onclick={async () => {
+                    showTokenField = true;
+                    await tick();
+                    if (tokenInput) autofocus(tokenInput);
+                  }}
                   class="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   + Add access token (optional)

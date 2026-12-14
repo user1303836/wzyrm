@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import { autofocus, escape, focusPanel, restoreFocus } from './lib/focus';
   import type {
     Attachment,
     BackupStatus,
@@ -78,6 +80,7 @@
     updateChannel,
     updateItem,
     updatePrefs,
+    updateSavedView,
     type UploadProgress
   } from './lib/api';
   import {
@@ -113,7 +116,7 @@
   import {
     formatComboDisplay,
     HOTKEY_DEFS,
-    isEditableTarget,
+    isEditing,
     loadSavedHotkeys,
     matchesHotkey,
     mergeHotkeys,
@@ -281,6 +284,7 @@
     new Set(offlinePins.filter((p) => p.target_kind === 'channel').map((p) => p.target_id))
   );
 
+  const narrowSidebar = new MediaQuery('(width < 48rem)');
   let mobileSidebarOpen = $state(false);
   let quickFindOpen = $state(false);
   let quickFindScope = $state<string | null>(null);
@@ -315,6 +319,7 @@
 
   let activeTabDumpId = $state<string | null>(null);
   let tabDumpRefreshNonce = $state(0);
+  let actionsHeight = $state(0);
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
   let tabDumpModalOpen = $state(false);
@@ -334,7 +339,7 @@
     | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
     | undefined = $state();
   let threadDrawerRef:
-    | { pasteFiles: (files: File[]) => void; pasteText: (text: string) => void }
+    | { focus: () => void; pasteFiles: (files: File[]) => void; pasteText: (text: string) => void }
     | undefined = $state();
 
   let sharing = $state.raw<ShelfTarget[] | null>(null);
@@ -361,6 +366,7 @@
     itemId: string;
     attachmentId?: string | null;
     fallbackItem?: Item | null;
+    edit?: { field: 'tag' | 'note' };
   } | null>(null);
   let lightboxEntry = $state<{ att: Attachment; item: Item; piece?: MediaPiece } | null>(null);
   let restoreLoop = $state.raw<Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null>(null);
@@ -568,7 +574,7 @@
     else readerQuote = null;
   });
 
-  function openInspector(item: Item, attachmentId?: string | null) {
+  function openInspector(item: Item, attachmentId?: string | null, field?: 'tag' | 'note') {
     rememberUse(activeLibraryId, item.id, attachmentId ?? undefined);
     pinnedDrawerOpen = false;
     activeReplyParent = null;
@@ -576,7 +582,8 @@
     inspectedTarget = {
       itemId: item.id,
       attachmentId: attachmentId ?? null,
-      fallbackItem: item
+      fallbackItem: item,
+      edit: field ? { field } : undefined
     };
   }
 
@@ -763,6 +770,10 @@
   }
 
   function toggleSidebar() {
+    if (narrowSidebar.current) {
+      mobileSidebarOpen = !mobileSidebarOpen;
+      return;
+    }
     sidebarCollapsed = !sidebarCollapsed;
     persistPrefs({ sidebar_collapsed: sidebarCollapsed });
   }
@@ -894,6 +905,22 @@
       showToast(`Saved view "${created.name}"`);
     } catch {
       showToast('Failed to save view');
+    }
+  }
+
+  async function handleEditView(view: SavedView, name: string, query: string) {
+    try {
+      const updated = await updateSavedView(view.id, { name, query });
+      savedViews = savedViews.map((v) => v.id === updated.id ? updated : v);
+      invalidateFeeds();
+      if (activeNav.kind === 'view' && activeNav.view.id === updated.id) {
+        activeNav = { kind: 'view', view: updated };
+        if (query !== view.query) await loadFeed(activeNav);
+      }
+      return true;
+    } catch {
+      showToast('Failed to update view');
+      return false;
     }
   }
 
@@ -1053,6 +1080,12 @@
 
   function addItemActions(entries: ContextMenuEntry[], item: Item, att?: Attachment) {
     if (item._queued) return;
+    if (item.metadata?.kind !== 'tab_dump') {
+      entries.push({
+        kind: 'action', id: 'edit-note', label: 'Edit Note', icon: 'file-text',
+        onSelect: () => openInspector(item, att?.id, 'note')
+      });
+    }
     entries.push({
       kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
       onSelect: () => keepOnShelf(item, att)
@@ -1178,12 +1211,9 @@
     entries.push({
       kind: 'action',
       id: 'edit-tags',
-      label: 'Edit Tags',
+      label: 'Add tag',
       icon: 'tag',
-      onSelect: () => {
-        if (triggerEditTags) triggerEditTags();
-        else jumpToItem(item);
-      }
+      onSelect: triggerEditTags ?? (() => openInspector(item, att.id, 'tag'))
     });
 
     entries.push({ kind: 'divider' });
@@ -1337,12 +1367,9 @@
       entries.push({
         kind: 'action',
         id: 'edit-tags',
-        label: 'Edit Tags',
+        label: 'Add tag',
         icon: 'tag',
-        onSelect: () => {
-          if (triggerEditTags) triggerEditTags();
-          else jumpToItem(item);
-        }
+        onSelect: triggerEditTags ?? (() => openInspector(item, null, 'tag'))
       });
     }
     if (!isTabDump && (item.attachments?.length ?? 0) > 0) {
@@ -1790,6 +1817,8 @@
 
   async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
     try {
+      // A live view update can arrive while the older sidebar snapshot is in flight.
+      const viewsAtStart = untrack(() => savedViews);
       const boot = await fetchBootstrap(signal);
       if (signal?.aborted) return null;
       const name = boot.device_name || detectDefaultDevice();
@@ -1797,7 +1826,7 @@
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
-      savedViews = dedupeById(boot.saved_views ?? boot.views ?? savedViews);
+      if (savedViews === viewsAtStart) savedViews = dedupeById(boot.saved_views ?? boot.views ?? savedViews);
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
@@ -2221,6 +2250,14 @@
     showToast('Discarded queued item');
   }
 
+  function selectAndFocusComposer(nav: NavTarget) {
+    const loading = selectNav(nav);
+    if (nav.kind === 'channel' && !window.matchMedia('(pointer: coarse)').matches) {
+      void tick().then(() => composerRef?.focus());
+    }
+    return loading;
+  }
+
   async function selectNav(nav: NavTarget) {
     restoreLoop = null;
     activeNav = nav;
@@ -2512,6 +2549,33 @@
     }
   }
 
+  // Keep rapid submissions in order so an older response cannot replace newer chips.
+  let tagUpdates = Promise.resolve();
+  function changeTags(target: Item, add: string[], remove: string[] = []) {
+    const revision = connectionRevision;
+    tagUpdates = tagUpdates.then(async () => {
+      if (revision !== connectionRevision) return;
+      const updated = await modifyItemTags(target.id, add, remove);
+      if (revision !== connectionRevision) return;
+      upsertLocalItem(updated);
+      if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
+      refreshLive(null);
+    }).catch(() => showToast('Could not update tags'));
+  }
+
+  async function tagSelectedItems(tags: string[]) {
+    const ids = [...new Set(selectedAttachments.map((file) => file.item_id))];
+    if (!ids.length) return;
+    try {
+      const { affected } = await batchItems({ action: 'tag', item_ids: ids, add_tags: tags });
+      for (const id of ids) refreshLive(id);
+      refreshLive(null);
+      showToast(`Tagged ${affected} ${affected === 1 ? 'item' : 'items'}`);
+    } catch {
+      showToast('Could not tag selected items');
+    }
+  }
+
   async function handleTogglePin(target: Item) {
     const updated = await updateItem(target.id, { pinned: !target.pinned });
     upsertLocalItem(updated);
@@ -2750,8 +2814,9 @@
       if (Array.isArray(ev.payload)) {
         savedViews = dedupeById(ev.payload as SavedView[]);
       } else {
+        const viewsAtStart = savedViews;
         listSavedViews()
-          .then((v) => (savedViews = dedupeById(v)))
+          .then((v) => { if (savedViews === viewsAtStart) savedViews = dedupeById(v); })
           .catch(() => refreshBootstrap());
       }
       return;
@@ -2831,6 +2896,9 @@
     pinnedDrawerOpen = false;
     inspectedTarget = null;
     activeReplyParent = item;
+    void tick().then(() => {
+      if (reqSeq === repliesRequestSeq) threadDrawerRef?.focus();
+    });
     repliesError = null;
     threadReplies = [];
     if (item.reply_thread_id) {
@@ -2857,29 +2925,31 @@
   }
 
   async function handleSendReply(body: string, files: File[]) {
-    if (!activeReplyParent) return;
+    const parent = activeReplyParent;
+    if (!parent) return;
     sendingReply = true;
     try {
-      const slug = activeReplyParent.channel_slug || activeChannel?.slug || '_';
+      const slug = parent.channel_slug || activeChannel?.slug || '_';
       let tid = activeReplyThreadId;
       if (!tid) {
         const th = await createThread(slug, {
-          title: (activeReplyParent.body || 'Reply thread').slice(0, 48),
-          parent_item_id: activeReplyParent.id
+          title: (parent.body || 'Reply thread').slice(0, 48),
+          parent_item_id: parent.id
         });
         tid = th.id;
-        activeReplyThreadId = tid;
+        if (activeReplyParent?.id === parent.id) activeReplyThreadId = tid;
       }
       const created = await postItem(slug, {
         body,
         threadId: tid,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
-      threadReplies = [...threadReplies, created];
+      if (activeReplyParent?.id !== parent.id) return;
+      if (!threadReplies.some((it) => it.id === created.id)) threadReplies = [...threadReplies, created];
       activeReplyParent = {
         ...activeReplyParent,
         reply_thread_id: tid,
-        reply_count: (activeReplyParent.reply_count ?? 0) + 1
+        reply_count: Math.max(activeReplyParent.reply_count ?? 0, (parent.reply_count ?? 0) + 1)
       };
       upsertLocalItem(activeReplyParent);
     } catch {
@@ -2896,7 +2966,7 @@
     newThreadTitle = '';
     showNewThread = false;
     await refreshBootstrap();
-    await selectNav({ kind: 'channel', slug: activeChannel.slug, threadId: th.id });
+    await selectAndFocusComposer({ kind: 'channel', slug: activeChannel.slug, threadId: th.id });
   }
 
   async function handleGlobalApprovePairing() {
@@ -2973,8 +3043,9 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (auxiliaryWindow || document.querySelector('dialog[open]')) return;
-    if (e.defaultPrevented) return;
+    if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
+    if (e.defaultPrevented || e.isComposing) return;
+    const editing = isEditing(e);
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
@@ -3010,13 +3081,10 @@
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
-      !isEditableTarget(e.target) &&
+      !editing &&
       !isInteractiveControl(e.target) &&
       !isInteractiveControl(document.activeElement) &&
-      !quickFindOpen &&
-      !settingsOpen &&
-      !onboardingOpen &&
-      !tabDumpModalOpen &&
+      (!modalActive || readerLink) &&
       !activeTabDumpId
     ) {
       if (lightboxEntry) {
@@ -3065,7 +3133,7 @@
       !e.ctrlKey &&
       !e.altKey &&
       !modalActive &&
-      !isEditableTarget(e.target) &&
+      !editing &&
       !activeTabDumpId
     ) {
       if (inspectedTarget && (!focusedItemId || inspectedTarget.itemId === focusedItemId)) {
@@ -3091,8 +3159,9 @@
       !e.ctrlKey &&
       !e.altKey &&
       !modalActive &&
+      !activeTabDumpId &&
       viewMode === 'stream' &&
-      !isEditableTarget(e.target)
+      !editing
     ) {
       if (isAudioAuditionContext || focusedItemId) {
         e.preventDefault();
@@ -3133,7 +3202,14 @@
         } else if (settingsOpen) {
           settingsOpen = false;
           e.preventDefault();
-        } else if (activeTabDumpId) {
+        } else if (mobileSidebarOpen) {
+          mobileSidebarOpen = false;
+          e.preventDefault();
+        } else if (showNewThread) {
+          showNewThread = false;
+          newThreadTitle = '';
+          e.preventDefault();
+        } else if (activeTabDumpId && !inspectedTarget && !activeReplyParent) {
           if (!tabDumpViewRef?.clearSelection()) {
             activeTabDumpId = null;
           }
@@ -3177,7 +3253,8 @@
           toggleSidebar();
           return;
         case 'focus_composer':
-          composerRef?.focus();
+          if (activeReplyParent) threadDrawerRef?.focus();
+          else composerRef?.focus();
           return;
         case 'open_settings':
           openSettings('general');
@@ -3249,11 +3326,13 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (auxiliaryWindow || document.querySelector('dialog[open]')) return;
+    if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (
       quickFindOpen ||
       settingsOpen ||
       onboardingOpen ||
+      addDeviceOpen ||
+      pendingDeleteChannel ||
       tabDumpModalOpen ||
       activeTabDumpId !== null ||
       readerLink !== null ||
@@ -3261,7 +3340,7 @@
     ) {
       return;
     }
-    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+    if (e.defaultPrevented || isEditing(e)) return;
 
     const dt = e.clipboardData;
     if (!dt) return;
@@ -3290,8 +3369,7 @@
       if (inThreadDrawer && threadDrawerRef) {
         threadDrawerRef.pasteFiles(files);
       } else {
-        stagedFiles = [...stagedFiles, ...files];
-        requestAnimationFrame(() => composerRef?.focus());
+        composerRef?.appendFiles(files);
       }
       return;
     }
@@ -3354,7 +3432,14 @@
     }
     if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
       e.preventDefault();
-      stagedFiles = [...stagedFiles, ...Array.from(e.dataTransfer.files)];
+      const files = Array.from(e.dataTransfer.files);
+      if (e.target instanceof Element && e.target.closest('[data-wzyrm-part="thread-drawer"]')) {
+        threadDrawerRef?.pasteFiles(files);
+      } else if (composerRef) {
+        composerRef.appendFiles(files);
+      } else {
+        stagedFiles = [...stagedFiles, ...files];
+      }
     }
   }
 
@@ -3595,11 +3680,12 @@
         {savedViews}
         {activeNav}
         collapsed={sidebarCollapsed}
+        mobile={narrowSidebar.current}
         mobileOpen={mobileSidebarOpen}
         {tauriMac}
         quickFindCombo={hotkeys.quick_find}
         settingsCombo={hotkeys.open_settings}
-        onSelect={selectNav}
+        onSelect={selectAndFocusComposer}
         onOpenSearch={() => openQuickFind(null)}
         onOpenAddDevice={() => {
           refreshStatus(true);
@@ -3609,7 +3695,7 @@
         onCreateChannel={async (name, icon, categoryId) => {
           const ch = await createChannel({ name, icon, category_id: categoryId });
           await refreshBootstrap();
-          await selectNav({ kind: 'channel', slug: ch.slug });
+          await selectAndFocusComposer({ kind: 'channel', slug: ch.slug });
         }}
         onCreateCategory={async (name) => {
           await createCategory(name);
@@ -3619,6 +3705,15 @@
           await updateCategory(cat.id, { collapsed: !cat.collapsed });
           await refreshBootstrap();
         }}
+        onRenameCategory={async (cat, name) => {
+          try {
+            await updateCategory(cat.id, { name });
+            await refreshBootstrap();
+          } catch {
+            showToast('Could not rename category');
+          }
+        }}
+        onEditView={handleEditView}
         onDeleteView={handleDeleteView}
         onDropItemOnChannel={moveItemIdToChannel}
         onDropItemsOnChannel={moveItemIdsToChannel}
@@ -3631,6 +3726,7 @@
         {#if activeTabDumpId && panels}
           <panels.TabDumpView
             bind:this={tabDumpViewRef}
+            bind:actionsHeight
             itemId={activeTabDumpId}
             initialSelection={selectedTabIds}
             {channels}
@@ -3843,10 +3939,13 @@
 
         {#if showNewThread && activeChannel}
           <form
+            use:restoreFocus
+            use:escape={() => { showNewThread = false; newThreadTitle = ''; }}
             onsubmit={handleCreateStandaloneThread}
             class="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 flex items-center gap-2 shrink-0"
           >
             <input
+              use:autofocus
               bind:value={newThreadTitle}
               placeholder="Sub-thread name (e.g. Cron: DSP, Research)..."
               required
@@ -3860,7 +3959,7 @@
             </button>
             <button
               type="button"
-              onclick={() => (showNewThread = false)}
+              onclick={() => { showNewThread = false; newThreadTitle = ''; }}
               class="text-xs px-2 py-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel
@@ -3950,7 +4049,9 @@
         {/if}
 
         <div class="relative flex-1 min-h-0 flex flex-col">
-          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
+            style:padding-bottom={actionsHeight ? `${actionsHeight + 24}px` : undefined}
+            style:scroll-padding-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if loadingFeed && items.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
                 <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -4211,16 +4312,8 @@
                       onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                       onTogglePin={handleTogglePin}
                       onShareItem={sharePost}
-                      onAddTag={async (target, tag) => {
-                        const updated = await modifyItemTags(target.id, [tag]);
-                        upsertLocalItem(updated);
-                        refreshBootstrap();
-                      }}
-                      onRemoveTag={async (target, tag) => {
-                        const updated = await modifyItemTags(target.id, [], [tag]);
-                        upsertLocalItem(updated);
-                        refreshBootstrap();
-                      }}
+                      onAddTag={changeTags}
+                      onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
                       onDelete={async (target) => {
                         await deleteItem(target.id);
                         handleItemRemoved(target.id);
@@ -4242,9 +4335,11 @@
           </div>
 
           <SelectionBar
+            bind:actionsHeight
             selected={selectedAttachments}
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
+            onTagSelected={tagSelectedItems}
             onFloatImages={handleFloatImages}
             onCopySelected={() => copyAttachments(selectedAttachments).then((msg) => showToast(msg)).catch((err) => showToast(String(err)))}
             onShareSelected={() => shareFiles(selectedAttachments)}
@@ -4254,6 +4349,45 @@
         </div>
 
         {/if}
+
+        <div class="relative h-0 shrink-0">
+          <div class="absolute inset-x-3 z-30 flex flex-col items-end gap-2 pointer-events-none"
+            style:bottom={actionsHeight ? `${actionsHeight + 20}px` : '12px'}>
+            {#key connectionRevision}
+              <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs} onShow={showIncoming} />
+            {/key}
+            {#if toast}
+              <div
+                class:pointer-events-auto={!!toast.onAction}
+                class="max-w-full px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
+                style="box-shadow: var(--shadow-popover);"
+              >
+                <span>{toast.msg}</span>
+                {#if toast.actionLabel && toast.onAction}
+                  <button
+                    type="button"
+                    onclick={() => {
+                      const fn = toast?.onAction;
+                      toast = null;
+                      fn?.();
+                    }}
+                    class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer shrink-0"
+                  >
+                    {toast.actionLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (toast = null)}
+                    class="p-0.5 rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer shrink-0"
+                    aria-label="Dismiss"
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
 
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
@@ -4286,35 +4420,6 @@
           </div>
         {/if}
 
-        {#if toast}
-          <div
-            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
-            style="box-shadow: var(--shadow-popover);"
-          >
-            <span>{toast.msg}</span>
-            {#if toast.actionLabel && toast.onAction}
-              <button
-                type="button"
-                onclick={() => {
-                  const fn = toast?.onAction;
-                  toast = null;
-                  fn?.();
-                }}
-                class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer shrink-0"
-              >
-                {toast.actionLabel}
-              </button>
-              <button
-                type="button"
-                onclick={() => (toast = null)}
-                class="p-0.5 rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer shrink-0"
-                aria-label="Dismiss"
-              >
-                <Icon name="x" size={12} />
-              </button>
-            {/if}
-          </div>
-        {/if}
       </main>
 
       <PinnedDrawer
@@ -4369,14 +4474,8 @@
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onTogglePin={handleTogglePin}
         onShareItem={sharePost}
-        onAddTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [tag]);
-          upsertLocalItem(updated);
-        }}
-        onRemoveTag={async (target, tag) => {
-          const updated = await modifyItemTags(target.id, [], [tag]);
-          upsertLocalItem(updated);
-        }}
+        onAddTag={changeTags}
+        onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
         onDelete={async (target) => {
           await deleteItem(target.id);
           handleItemRemoved(target.id);
@@ -4394,6 +4493,7 @@
         <panels.InspectorDrawer
           item={inspectedItem}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          edit={inspectedTarget?.edit}
           onAroundTime={(target) => { aroundAnchor = target; }}
           isOfflinePinned={isAttachmentOfflinePinned}
           onClose={() => (inspectedTarget = null)}
@@ -4403,16 +4503,8 @@
             const updated = await updateItem(target.id, { body: nextBody });
             upsertLocalItem(updated);
           }}
-          onAddTag={async (target, tag) => {
-            const updated = await modifyItemTags(target.id, [tag]);
-            upsertLocalItem(updated);
-            refreshBootstrap();
-          }}
-          onRemoveTag={async (target, tag) => {
-            const updated = await modifyItemTags(target.id, [], [tag]);
-            upsertLocalItem(updated);
-            refreshBootstrap();
-          }}
+          onAddTag={changeTags}
+          onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
           onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
           onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
           onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
@@ -4424,10 +4516,6 @@
         />
       {/if}
     </div>
-
-    {#key connectionRevision}
-      <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
-    {/key}
 
     <StatusStrip
       {wsConnected}
@@ -4476,7 +4564,7 @@
         quickFindOpen = false;
         quickFindInitialQuery = '';
       }}
-      onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
+      onSelectChannel={(slug) => selectAndFocusComposer({ kind: 'channel', slug })}
       onSelectItem={jumpToResult}
       onPinView={handlePinView}
     />
@@ -4658,6 +4746,9 @@
       ></button>
       <div
         data-wzyrm-part="modal"
+        use:focusPanel
+        tabindex="-1"
+        use:escape={() => { if (!deletingChannel) pendingDeleteChannel = null; }}
         class="relative z-10 w-full max-w-[380px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3 animate-item-in"
         style="box-shadow: var(--shadow-popover);"
       >
@@ -4671,6 +4762,7 @@
           <button
             type="button"
             disabled={deletingChannel}
+            use:autofocus
             onclick={() => (pendingDeleteChannel = null)}
             class="h-8 px-3 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
           >

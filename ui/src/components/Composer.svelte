@@ -47,7 +47,7 @@
 
   export function appendFiles(files: File[]) {
     addFiles(files);
-    requestAnimationFrame(() => focus());
+    focus();
   }
 
   export async function appendText(text: string) {
@@ -202,6 +202,7 @@
 
   function removeFile(idx: number) {
     stagedFiles = stagedFiles.filter((_, i) => i !== idx);
+    textareaEl?.focus();
   }
 
   async function handleSubmit() {
@@ -213,11 +214,12 @@
     body = '';
     stagedFiles = [];
     if (textareaEl) textareaEl.style.height = 'auto';
+    textareaEl?.focus();
     await onSubmit(text, files);
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       handleSubmit();
     }
@@ -393,9 +395,10 @@
         type="file"
         multiple
         class="hidden"
+        oncancel={() => textareaEl?.focus()}
         onchange={(e) => {
           const target = e.currentTarget;
-          if (target.files) addFiles(target.files);
+          if (target.files?.length) appendFiles(Array.from(target.files));
           target.value = '';
         }}
       />

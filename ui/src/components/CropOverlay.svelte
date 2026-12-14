@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus } from '../lib/focus';
   import { adjustCrop, cropPoint, type Crop, type Point } from '../lib/pieces';
 
   let { width, height, rect = $bindable(), adjusting = $bindable(false) }: {
@@ -49,7 +50,7 @@
   }
 </script>
 
-<button type="button" bind:this={surface} class="bounds" aria-label="Crop image"
+<button type="button" bind:this={surface} use:autofocus class="bounds" aria-label="Crop image"
   title="Drag to select. Arrow keys move the crop. Alt and arrow keys resize."
   onkeydown={arrow} onpointerdown={start} onpointermove={move}
   onpointerup={end} onpointercancel={end} onlostpointercapture={end}>

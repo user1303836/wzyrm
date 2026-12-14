@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { autofocus, showDialog } from '../lib/focus';
   import { postShelfReference } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
@@ -75,14 +75,12 @@
     } catch (err) { report(err); }
   }
 
-  async function openForm() {
+  function openForm() {
     error = '';
     note = '';
     destination = destinations.find((channel) => channel.slug === $shelf.channel)?.slug
       ?? destinations.find((channel) => channel.slug === 'general')?.slug ?? destinations[0]?.slug ?? '';
     form = true;
-    await tick();
-    dialog?.showModal();
   }
 
   async function submit(e: SubmitEvent) {
@@ -95,7 +93,6 @@
       const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
       onPosted?.(item, library);
       onNotify(`Reference saved in #${destination}`);
-      dialog?.close();
       form = false;
     } catch (err) { report(err); }
     finally { busy = false; }
@@ -266,9 +263,9 @@
 {/if}
 
 {#if form}
-  <dialog bind:this={dialog} aria-label="Save as Reference"
+  <dialog bind:this={dialog} use:showDialog aria-label="Save as Reference"
     oncancel={(e) => { if (busy) e.preventDefault(); else form = false; }}
-    onpointerdown={(e) => { if (e.target === dialog && !busy) { dialog?.close(); form = false; } }}>
+    onpointerdown={(e) => { if (e.target === dialog && !busy) { form = false; } }}>
     <form onsubmit={submit}>
       <label>Save as Reference
         <select bind:value={destination} aria-label="Destination channel">
@@ -277,11 +274,11 @@
           {/each}
         </select>
       </label>
-      <input aria-label="Optional note" placeholder="Optional note" bind:value={note} />
+      <input use:autofocus aria-label="Optional note" placeholder="Optional note" bind:value={note} />
       {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
       {#if error}<p role="alert">{error}</p>{/if}
       <div class="controls">
-        <button type="button" disabled={busy} onclick={() => { dialog?.close(); form = false; }}>Cancel</button>
+        <button type="button" disabled={busy} onclick={() => { form = false; }}>Cancel</button>
         <button type="submit" class="primary" disabled={busy || !entries.length || !destination}>
           {busy ? 'Working…' : 'Save'}
         </button>

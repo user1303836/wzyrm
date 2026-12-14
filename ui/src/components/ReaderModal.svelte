@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autofocus, escape, focusPanel } from '../lib/focus';
   import type { Item, LinkEmbed } from '../lib/types';
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
@@ -247,17 +248,7 @@
     copied = await copyTextWithFallback(text);
     feedback(copied ? '' : 'Copy failed');
   }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (!link) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    }
-  }
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 {#if link}
   <div
@@ -270,6 +261,9 @@
 
     <div
       data-wzyrm-part="reader"
+      tabindex="-1"
+      use:focusPanel
+      use:escape={onClose}
       class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
@@ -312,7 +306,7 @@
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
+      <div tabindex="-1" use:autofocus class="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-10 py-7">
         <article bind:this={article} class="select-text max-w-[65ch] mx-auto min-w-0 space-y-4 text-[14.5px] leading-[1.7] text-[var(--ink-primary)] break-words [overflow-wrap:anywhere]">
           {#if link.title}
             <header class="pb-4 border-b border-[var(--border-hairline)] space-y-1.5">
