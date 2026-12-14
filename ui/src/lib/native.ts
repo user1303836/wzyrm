@@ -1,3 +1,4 @@
+import type { ShelfEvents } from './shelf';
 import type { Attachment } from './types';
 import { getStoredLibraryId } from './offline';
 import { rememberUse } from './quickFind';
@@ -439,6 +440,7 @@ export function beginNativePointerDrag(
   e: PointerEvent,
   getTargets: () => Attachment[],
   opts?: {
+    shouldStart?: (event: PointerEvent) => boolean;
     onPreparingChange?: (preparing: boolean) => void;
     onDragStart?: () => void;
     onError?: (err: string) => void;
@@ -455,8 +457,9 @@ export function beginNativePointerDrag(
   let fired = false;
 
   const onMove = (me: PointerEvent) => {
-    if (fired) return;
+    if (fired || me.pointerId !== e.pointerId) return;
     if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 6) {
+      if (opts?.shouldStart && !opts.shouldStart(me)) return;
       fired = true;
       cleanup();
       opts?.onDragStart?.();
@@ -512,13 +515,15 @@ export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): voi
   markBrowserInternalDragStart();
   rememberUse(getStoredLibraryId(), att.item_id, att.id);
   const absUrl = new URL(resolveAssetUrl(att.content_url), window.location.origin).href;
+  const publicLink = new URL(absUrl);
+  publicLink.searchParams.delete('token');
   const mime = att.mime_type || 'application/octet-stream';
   const safeName = att.filename.replace(/:/g, '_');
   try {
     e.dataTransfer.setData('application/x-wzyrm-attachment', att.id);
     e.dataTransfer.setData('DownloadURL', `${mime}:${safeName}:${absUrl}`);
-    e.dataTransfer.setData('text/uri-list', absUrl);
-    e.dataTransfer.setData('text/plain', absUrl);
+    e.dataTransfer.setData('text/uri-list', publicLink.href);
+    e.dataTransfer.setData('text/plain', publicLink.href);
     e.dataTransfer.effectAllowed = 'copy';
   } catch {}
   setTransparentDragImage(e);
@@ -704,6 +709,22 @@ export async function getDoubleCopyEnabled(): Promise<boolean> {
 export async function setDoubleCopyEnabled(enabled: boolean): Promise<boolean> {
   if (!isTauri()) return false;
   return invokeTauri<boolean>('set_double_copy_enabled', { enabled });
+}
+
+export const shelfEvents: ShelfEvents = {
+  listen: (handler) => listenTauriEvent<string>('wzyrm://shelf-changed', handler),
+  emit: async (libraryId) => {
+    const w = window as Window & { __TAURI__?: { event?: { emit?: (name: string, id: string) => Promise<void> } } };
+    await w.__TAURI__?.event?.emit?.('wzyrm://shelf-changed', libraryId);
+  }
+};
+
+export function openShelfWindow() {
+  return invokeTauri<void>('open_shelf_window');
+}
+
+export function closeShelfWindow() {
+  return invokeTauri<void>('close_shelf_window');
 }
 
 export async function openFloatWindow(attachments: Attachment[]): Promise<string | null> {

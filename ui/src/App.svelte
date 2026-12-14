@@ -127,6 +127,8 @@
     listenTauriEvent,
     openExternalUrl,
     openFloatWindow,
+    openShelfWindow,
+    shelfEvents,
     openUrlsInNewBrowserWindow,
     prewarmDragAttachments,
     revealInFinder,
@@ -150,6 +152,9 @@
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
+  import { shelfEntry, ShelfStore } from './lib/shelf';
+  import ShelfBar from './components/ShelfBar.svelte';
+  import ShelfWindowView from './components/ShelfWindowView.svelte';
   import QuickFind from './components/QuickFind.svelte';
   import QuickFindWindow from './components/QuickFindWindow.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
@@ -164,6 +169,7 @@
 
   const windowMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
+  const auxiliaryWindow = ['quick-capture', 'quick-find', 'float', 'shelf'].includes(windowMode ?? '');
   const isPairRoute =
     typeof window !== 'undefined' &&
     (window.location.pathname === '/pair' || window.location.pathname === '/pair/');
@@ -418,6 +424,13 @@
           channels[0]?.slug ??
           'general'
   );
+
+  const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
+  $effect(() => {
+    if (!auxiliaryWindow && !isPairRoute && activeLibraryId && channels.length) {
+      void shelf.setChannel(composeChannelSlug).catch(() => {});
+    }
+  });
 
   const totalLibraryItems = $derived(
     channels.length > 0
@@ -954,6 +967,32 @@
     }
   }
 
+  async function keepOnShelf(item: Item, att?: Attachment) {
+    try {
+      await shelf.add([shelfEntry(item, att)]);
+      showToast('Added to shelf');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not add to shelf');
+    }
+  }
+
+  async function keepSelectionOnShelf() {
+    const selection = selectedAttachments;
+    const store = shelf;
+    const sources = [...items, ...threadReplies, ...pinnedItems, activeReplyParent, inspectedItem];
+    const owners = new Map(sources.filter((it): it is Item => !!it).map((it) => [it.id, it]));
+    try {
+      const missing = [...new Set(selection.map((att) => att.item_id))].filter((id) => !owners.has(id));
+      for (const it of await Promise.all(missing.map((id) => fetchItem(id)))) owners.set(it.id, it);
+      if (store !== shelf) return;
+      await store.add(selection.map((att) => shelfEntry(owners.get(att.item_id)!, att)));
+      if (selectedAttachments === selection) clearSelection();
+      showToast('Selection kept on shelf');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not keep selection');
+    }
+  }
+
   function openAttachmentContextMenu(
     e: MouseEvent,
     att: Attachment,
@@ -982,6 +1021,10 @@
       icon: 'info',
       shortcut: 'I',
       onSelect: () => openInspector(item, att.id)
+    });
+    if (!item._queued) entries.push({
+      kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
+      onSelect: () => keepOnShelf(item, att)
     });
     if (!att.source_offline) {
       entries.push({
@@ -1197,6 +1240,10 @@
       shortcut: 'I',
       onSelect: () => openInspector(item)
     });
+    if (!item._queued) entries.push({
+      kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
+      onSelect: () => keepOnShelf(item)
+    });
     entries.push({
       kind: 'action',
       id: 'pin',
@@ -1386,6 +1433,11 @@
     if (!clean) return;
     const prev = activeLibraryId;
     if (prev !== clean) {
+      if (prev) {
+        clearSelection();
+        quickFindOpen = false;
+        toast = null;
+      }
       activeLibraryId = clean;
       setStoredLibraryId(clean);
       void claimLegacyDropsForLibrary(clean).then(() => refreshOfflineDrops());
@@ -2735,7 +2787,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float') return;
+    if (auxiliaryWindow || document.querySelector('dialog[open]')) return;
     if (e.defaultPrevented) return;
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -3006,7 +3058,7 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float') return;
+    if (auxiliaryWindow || document.querySelector('dialog[open]')) return;
     if (
       quickFindOpen ||
       settingsOpen ||
@@ -3144,7 +3196,7 @@
       document.addEventListener('click', onExternalLinkClick, true);
     }
 
-    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float' || isPairRoute) {
+    if (auxiliaryWindow || isPairRoute) {
       if (isCustomThemeMode(themeMode)) {
         syncCustomThemeIfActive(themeMode, false);
       }
@@ -3319,6 +3371,8 @@
   <QuickCaptureView />
 {:else if windowMode === 'quick-find'}
   <QuickFindWindow />
+{:else if windowMode === 'shelf'}
+  <ShelfWindowView />
 {:else if windowMode === 'float'}
   <FloatBoardView />
 {:else}
@@ -3961,6 +4015,7 @@
           <SelectionBar
             selected={selectedAttachments}
             onDownloadAll={handleDownloadSelected}
+            onKeepOnShelf={keepSelectionOnShelf}
             onFloatImages={handleFloatImages}
             onShareSelected={() =>
               handleShareItemIds(selectedAttachments.map((a) => a.item_id))
@@ -3970,8 +4025,15 @@
           />
         </div>
 
+        {#key activeLibraryId}
+          <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
+            onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
+        {/key}
         <Composer
           bind:this={composerRef}
+          onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
+          onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
+            ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
           placeholder={activeNav.kind === 'channel'
             ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}... (paste images, links, or #tags)`
             : `Quick drop into #${composeChannelSlug}... (paste images, links, or files)`}
@@ -4162,6 +4224,7 @@
       initialQuery={quickFindInitialQuery}
       {channels}
       libraryId={activeLibraryId}
+      {shelf}
       status={statusInfo}
       recentItems={items}
       onClose={() => {

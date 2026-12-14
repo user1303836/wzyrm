@@ -10,11 +10,13 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
-  import { rememberUse } from '../lib/quickFind';
+  import { itemTitle, rememberUse } from '../lib/quickFind';
   import { getStoredLibraryId } from '../lib/offline';
   import { copyAttachments } from '../lib/assetActions';
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
+  import { collectionEntries, shelfFiles } from '../lib/shelf';
+  import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -91,6 +93,7 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
+  const collection = $derived(collectionEntries(item));
   let showActionIcons = $state(false);
   let addingTag = $state(false);
   let tagDraft = $state('');
@@ -1150,7 +1153,42 @@
   {/if}
 
   <!-- Cross-channel Item References -->
-  {#if item.refs && item.refs.length > 0}
+  {#if collection.length}
+    <div class="mt-2 flex flex-wrap gap-2" data-wzyrm-part="shelf-collection">
+      {#each collection as entry (entry.key)}
+        {@const target = entry.item}
+        {@const file = entry.attachment || target.attachments?.[0]}
+        {@const files = shelfFiles([entry])}
+        {@const original = item.refs?.find((ref) => ref.target_item_id === target.id)?.target ?? target}
+        <button type="button" class="flex gap-2 items-center max-w-full px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-grab text-left"
+          title={itemTitle(target, file)}
+          draggable={!isTauri()}
+          onpointerdown={(e) => { e.stopPropagation(); beginNativePointerDrag(e, () => files, { onError: onDragError }); }}
+          ondragstart={(e) => !isTauri() && setBrowserAttachmentDragData(e, files[0])}
+          onclick={(e) => {
+            e.stopPropagation();
+            if (file && (file.kind === 'image' || file.kind === 'video')) onOpenLightbox(file, original);
+            else if (file) onInspectAttachment?.(file, original);
+            else onInspectItem?.(original);
+          }}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (entry.attachment) onAttachmentContextMenu?.(e, entry.attachment, original, () => onInspectItem?.(original));
+            else onItemContextMenu?.(e, original, () => onInspectItem?.(original));
+          }}
+        >
+          <AssetThumbnail item={target} attachment={file} size={38} />
+          <span class="min-w-0 max-w-40">
+            <span class="block text-xs truncate">{itemTitle(target, file)}</span>
+            <span class="block text-[11px] text-[var(--ink-muted)] truncate">#{target.channel_slug}{files.length > 1 ? ` · ${files.length} files` : ''}</span>
+          </span>
+        </button>
+      {/each}
+    </div>
+  {:else if item.metadata?.kind === 'shelf_collection'}
+    <div class="mt-2 text-xs text-[var(--ink-muted)]">Referenced items unavailable</div>
+  {:else if item.refs && item.refs.length > 0}
     <div class="mt-2 space-y-1.5 border-l-2 border-[var(--border-strong)] pl-3">
       {#each item.refs as ref (ref.target_item_id)}
         {#if ref.target}

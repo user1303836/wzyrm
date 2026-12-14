@@ -11,6 +11,8 @@
     progress = null,
     offline = false,
     stagedFiles = $bindable<File[]>([]),
+    onRestoreShelf,
+    onOpenShelf,
     onSubmit
   }: {
     placeholder?: string;
@@ -18,6 +20,8 @@
     progress?: UploadProgress | null;
     offline?: boolean;
     stagedFiles?: File[];
+    onRestoreShelf?: () => void;
+    onOpenShelf?: () => void;
     onSubmit: (body: string, files: File[]) => Promise<void>;
   } = $props();
 
@@ -377,6 +381,13 @@
         <Icon name="plus" size={16} strokeWidth={1.6} />
       </button>
 
+      {#if onRestoreShelf || onOpenShelf}
+        {@const shelfAction = onRestoreShelf ? 'Restore shelf' : 'Open shelf window'}
+        <button type="button" onclick={onRestoreShelf ?? onOpenShelf} title={shelfAction} aria-label={shelfAction}
+          class="w-7 h-8 -ml-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] grid place-items-center shrink-0 cursor-pointer">
+          <Icon name="layers" size={16} />
+        </button>
+      {/if}
       <input
         bind:this={fileInput}
         type="file"

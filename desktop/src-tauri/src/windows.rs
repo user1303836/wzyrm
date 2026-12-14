@@ -411,6 +411,39 @@ pub fn open_quick_find_result(app: AppHandle, result: QuickFindResult) -> Result
 }
 
 #[tauri::command]
+pub async fn open_shelf_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("shelf") {
+        win.unminimize().map_err(|e| e.to_string())?;
+        win.show().map_err(|e| e.to_string())?;
+        return win.set_focus().map_err(|e| e.to_string());
+    }
+    let url = WebviewUrl::App("index.html?mode=shelf".into());
+    attach_external_link_handlers(
+        WebviewWindowBuilder::new(&app, "shelf", url)
+            .title("wzyrm Shelf")
+            .inner_size(510.0, 214.0)
+            .min_inner_size(360.0, 186.0)
+            .resizable(true)
+            .decorations(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .disable_drag_drop_handler()
+            .center(),
+    )
+    .build()
+    .map_err(|e| format!("Failed to open Shelf: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_shelf_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("shelf") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn open_float_window(
     app: AppHandle,
     state: State<'_, AppState>,

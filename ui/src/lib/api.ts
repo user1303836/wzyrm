@@ -1,3 +1,4 @@
+import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
   AttachmentLocationResponse,
@@ -855,6 +856,20 @@ export async function postItem(
       source_device: detectDefaultDevice(),
       upload_ids: uploadIds,
       ref_item_ids: opts.refItemIds ?? []
+    })
+  });
+}
+
+export function postShelfReference(channel: string, body: string, entries: ShelfTarget[]): Promise<Item> {
+  return reqJSON<Item>('/api/v1/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      channel_slug: channel,
+      body,
+      source_device: detectDefaultDevice(),
+      ref_item_ids: [...new Set(entries.map((target) => target.item_id))],
+      metadata: { kind: 'shelf_collection', shelf_entries: entries }
     })
   });
 }

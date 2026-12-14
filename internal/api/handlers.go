@@ -658,8 +658,74 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleItemText(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	item, err := s.db.GetItem(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="note-%s.txt"`, item.ID))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if item.Body != "" {
+		_, _ = io.WriteString(w, item.Body)
+		return
+	}
+	for _, link := range item.Links {
+		fmt.Fprintln(w, link.URL)
+	}
+	for _, ref := range item.Refs {
+		if ref.Target == nil {
+			continue
+		}
+		fmt.Fprintf(w, "#%s %s\n", ref.Target.ChannelSlug, ref.Target.Body)
+		for _, att := range ref.Target.Attachments {
+			fmt.Fprintln(w, att.Filename)
+		}
+	}
+}
+
 func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
-	channelID, slug, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
+	var req struct {
+		ChannelSlug  string         `json:"channel_slug"`
+		Body         string         `json:"body"`
+		ThreadID     *string        `json:"thread_id"`
+		AuthorKind   string         `json:"author_kind"`
+		AuthorName   string         `json:"author_name"`
+		SourceDevice string         `json:"source_device"`
+		Pinned       bool           `json:"pinned"`
+		TTLSeconds   *int64         `json:"ttl_seconds"`
+		Metadata     map[string]any `json:"metadata"`
+		Tags         []string       `json:"tags"`
+		UploadIDs    []string       `json:"upload_ids"`
+		LocalPaths   []string       `json:"local_paths"`  // ingest local hub files (uses APFS/Linux CoW)
+		LinkedPaths  []string       `json:"linked_paths"` // reference huge external/NAS files without copying
+		RefItemIDs   []string       `json:"ref_item_ids"`
+		RefRelation  string         `json:"ref_relation"`
+	}
+
+	channel := r.PathValue("id")
+	multipart := channel != "" && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data")
+	if !multipart {
+		if _, ok := requireAnyItemWriteScope(w, r); !ok {
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		if channel == "" {
+			channel = strings.TrimSpace(req.ChannelSlug)
+		}
+		if channel == "" {
+			writeError(w, http.StatusBadRequest, "channel_slug is required")
+			return
+		}
+	}
+	channelID, slug, err := s.db.ResolveChannel(r.Context(), channel)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -674,8 +740,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	in.ActorID = auth.ActorID
 	in.SourceDevice = r.Header.Get("X-Device-Name")
 
-	ct := r.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "multipart/form-data") {
+	if multipart {
 		maxMem := s.cfg.Server.MaxDirectUploadMB << 20
 		if maxMem > 32<<20 {
 			maxMem = 32 << 20
@@ -731,26 +796,6 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		var req struct {
-			Body         string         `json:"body"`
-			ThreadID     *string        `json:"thread_id"`
-			AuthorKind   string         `json:"author_kind"`
-			AuthorName   string         `json:"author_name"`
-			SourceDevice string         `json:"source_device"`
-			Pinned       bool           `json:"pinned"`
-			TTLSeconds   *int64         `json:"ttl_seconds"`
-			Metadata     map[string]any `json:"metadata"`
-			Tags         []string       `json:"tags"`
-			UploadIDs    []string       `json:"upload_ids"`
-			LocalPaths   []string       `json:"local_paths"`  // ingest local hub files (uses APFS/Linux CoW)
-			LinkedPaths  []string       `json:"linked_paths"` // reference huge external/NAS files without copying
-			RefItemIDs   []string       `json:"ref_item_ids"`
-			RefRelation  string         `json:"ref_relation"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-			return
-		}
 		in.Body = req.Body
 		in.ThreadID = req.ThreadID
 		in.AuthorKind = req.AuthorKind

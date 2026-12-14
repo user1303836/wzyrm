@@ -11,6 +11,7 @@
   let {
     selected,
     onDownloadAll,
+    onKeepOnShelf,
     onFloatImages,
     onShareSelected,
     onClear,
@@ -18,6 +19,7 @@
   }: {
     selected: Attachment[];
     onDownloadAll: () => void;
+    onKeepOnShelf: () => void;
     onFloatImages?: (images: Attachment[]) => void;
     onShareSelected?: () => void;
     onClear: () => void;
@@ -93,6 +95,12 @@
 
     <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
+    <button
+      type="button" onclick={onKeepOnShelf} title="Keep on Shelf" aria-label="Keep on Shelf"
+      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap"
+    >
+      <Icon name="layers" size={14} /> <span class="hidden sm:inline">Keep on Shelf</span>
+    </button>
     {#if inTauri && selectedImages.length > 0 && onFloatImages}
       <button
         type="button"

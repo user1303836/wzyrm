@@ -1,0 +1,355 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { postShelfReference } from '../lib/api';
+  import { copyAttachments, copyTextWithFallback, createDayShare, fileLink } from '../lib/assetActions';
+  import {
+    beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
+    setBrowserAttachmentDragData
+  } from '../lib/native';
+  import { itemTitle, rememberUse } from '../lib/quickFind';
+  import { shelfFiles, shelfTargets, type ShelfEntry, type ShelfStore } from '../lib/shelf';
+  import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
+  import AssetQuickLook from './AssetQuickLook.svelte';
+  import AssetThumbnail from './AssetThumbnail.svelte';
+  import Icon from './Icon.svelte';
+
+  let { shelf, channels, status, detached = false, onNotify, onPosted }: {
+    shelf: ShelfStore;
+    channels: Channel[];
+    status?: StatusResponse | null;
+    detached?: boolean;
+    onNotify: (message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) => void;
+    onPosted?: (item: Item, libraryId: string | null) => void;
+  } = $props();
+
+  const native = isTauri();
+  const entries = $derived($shelf.entries);
+  const files = $derived(shelfFiles(entries));
+  const destinations = $derived(channels.filter((channel) => !channel.default_ttl_sec));
+  const reorderType = 'application/x-wzyrm-shelf-entry';
+  let preview = $state.raw<ShelfEntry | null>(null);
+  let form = $state<'save' | 'share' | null>(null);
+  let dialog = $state<HTMLDialogElement>();
+  let destination = $state('');
+  let note = $state('');
+  let busy = $state(false);
+  let preparing = $state(false);
+  let error = $state('');
+  let track = $state<HTMLDivElement>();
+  let moving = $state('');
+  let over = $state('');
+  let suppressClick = false;
+  let origin: { key: string; x: number; y: number; pointer: number } | null = null;
+
+  function report(err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (form) error = message;
+    else onNotify(message);
+  }
+
+  async function remove(key?: string) {
+    try {
+      const store = shelf;
+      const state = await store.remove(key);
+      if (!state.entries.length) {
+        onNotify('Shelf cleared', {
+          actionLabel: 'Restore shelf',
+          durationMs: 6500,
+          onAction: () => { void store.restore().catch(report); }
+        });
+      }
+    } catch (err) { report(err); }
+  }
+
+  async function copy() {
+    const text = entries.map(({ item, attachment }) => !attachment && !item.attachments?.length
+      ? item.body || item.links?.[0]?.url : undefined);
+    try {
+      if (text.every(Boolean)) {
+        if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
+        onNotify('Text copied');
+      } else onNotify(await copyAttachments(files));
+      for (const entry of entries) rememberUse(shelf.libraryId, entry.item.id, entry.attachment?.id);
+    } catch (err) { report(err); }
+  }
+
+  async function openForm(mode: 'save' | 'share') {
+    error = '';
+    note = '';
+    destination = destinations.find((channel) => channel.slug === $shelf.channel)?.slug
+      ?? destinations.find((channel) => channel.slug === 'general')?.slug ?? destinations[0]?.slug ?? '';
+    form = mode;
+    await tick();
+    dialog?.showModal();
+  }
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (busy || !entries.length) return;
+    busy = true;
+    error = '';
+    const library = shelf.libraryId;
+    try {
+      if (form === 'save') {
+        const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
+        onPosted?.(item, library);
+        onNotify(`Reference saved in #${destination}`);
+      } else {
+        const share = await createDayShare(entries.map((entry) => entry.item.id), status, 'Shelf');
+        onNotify(share.copied ? '24h link copied' : 'Link created. Copy it from Settings.');
+      }
+      dialog?.close();
+      form = null;
+    } catch (err) { report(err); }
+    finally { busy = false; }
+  }
+
+  function resetDrag() {
+    moving = '';
+    over = '';
+    origin = null;
+  }
+
+  function insideTrack(e: PointerEvent) {
+    if (!track) return false;
+    const box = track.getBoundingClientRect();
+    return e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+  }
+
+  function pointerDown(e: PointerEvent, entry?: ShelfEntry) {
+    suppressClick = false;
+    if (!native || e.button !== 0) return;
+    const targets = entry ? shelfFiles([entry]) : files;
+    if (entry) {
+      origin = { key: entry.key, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    }
+    beginNativePointerDrag(e, () => targets, {
+      shouldStart: (event) => !entry || !insideTrack(event),
+      onPreparingChange: (value) => preparing = value,
+      onDragStart: () => {
+        suppressClick = true;
+        resetDrag();
+        if (targets.some((file) => file.source_offline)) onNotify('Offline files skipped');
+      },
+      onError: report
+    });
+  }
+
+  function pointerMove(e: PointerEvent) {
+    if (!origin || origin.pointer !== e.pointerId || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < 6) return;
+    suppressClick = true;
+    moving = origin.key;
+    if (!track || !insideTrack(e)) return;
+    const bounds = track.getBoundingClientRect();
+    if (e.clientX < bounds.left + 22) track.scrollLeft -= 10;
+    if (e.clientX > bounds.right - 22) track.scrollLeft += 10;
+    const closest = Array.from(track.children).map((tile) => {
+      const rect = tile.getBoundingClientRect();
+      return { key: (tile as HTMLElement).dataset.key, distance: Math.abs(rect.left + rect.width / 2 - e.clientX) };
+    }).sort((a, b) => a.distance - b.distance)[0];
+    over = closest?.key ?? '';
+  }
+
+  function pointerUp(e: PointerEvent) {
+    if (origin?.pointer !== e.pointerId) return;
+    if (moving && over && insideTrack(e)) void shelf.move(moving, over).catch(report);
+    resetDrag();
+  }
+
+  function browserDrag(e: DragEvent, targets: Attachment[], entry?: ShelfEntry) {
+    if (native || !e.dataTransfer || !targets.length) return;
+    suppressClick = true;
+    setBrowserAttachmentDragData(e, targets[0]);
+    if (targets.length > 1) {
+      e.dataTransfer.setData('text/uri-list', targets.map(fileLink).join('\r\n'));
+      e.dataTransfer.setData('text/plain', targets.map(fileLink).join('\n'));
+    } else if (entry && !entry.attachment && !entry.item.attachments?.length) {
+      e.dataTransfer.setData('text/plain', entry.item.body);
+    }
+    if (entry) {
+      moving = entry.key;
+      e.dataTransfer.setData(reorderType, moving);
+      e.dataTransfer.effectAllowed = 'copyMove';
+    }
+  }
+
+  function reorder(e: DragEvent, key: string) {
+    if (!moving || !e.dataTransfer?.types.includes(reorderType)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    over = key;
+    e.dataTransfer.dropEffect = 'move';
+    if (e.type === 'drop') {
+      void shelf.move(moving, key).catch(report);
+      resetDrag();
+    }
+  }
+
+  function tileKey(e: KeyboardEvent, index: number) {
+    suppressClick = false;
+    if (!['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = index + (e.key === 'ArrowRight' ? 1 : -1);
+    if (!entries[next]) return;
+    if (e.altKey) void shelf.move(entries[index].key, entries[next].key).catch(report);
+    else track?.querySelectorAll<HTMLButtonElement>('.tile')[next]?.focus();
+  }
+</script>
+
+<svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={resetDrag} onblur={resetDrag} />
+
+{#if entries.length}
+  <div class="shelf" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
+    {#if $shelf.collapsed && !detached}
+      <button type="button" class="pill" aria-label="Expand shelf" onclick={() => shelf.collapse(false).catch(report)}>
+        <Icon name="layers" size={14} /> Shelf <span class="count">{entries.length}</span><Icon name="chevron-up" size={14} />
+      </button>
+    {:else}
+      <div class="strip">
+        <div class="toolbar">
+          <button type="button" class="grip" draggable={!native} title={native ? 'Drag All' : 'Drag links or click to download all'}
+            aria-label="Drag All" onpointerenter={() => prewarmDragAttachments(files, { eager: true })}
+            onpointerdown={(e) => pointerDown(e)} ondragstart={(e) => browserDrag(e, files)}
+            onclick={(e) => {
+              if (suppressClick && e.detail) return;
+              if (native) onNotify('Drag the handle to export all files');
+              else void downloadAttachments(files).catch(report);
+            }}>
+            <Icon name="grip" size={16} /> <span class="count">{entries.length}</span> on shelf
+            <span class="label">{preparing ? 'Preparing…' : 'Drag All'}</span>
+          </button>
+          <div class="spacer"></div>
+          {#if native && !detached}
+            <button title="Detach shelf" aria-label="Detach shelf" onclick={() => openShelfWindow().catch(report)}><Icon name="pip" size={15} /></button>
+          {/if}
+          <button title="Copy" aria-label="Copy shelf" onclick={copy}><Icon name="copy" size={14} /></button>
+          <button title="Share" aria-label="Share shelf" onclick={() => openForm('share')}><Icon name="share" size={14} /></button>
+          <button title="Save as Reference" aria-label="Save as Reference" onclick={() => openForm('save')}>
+            <Icon name="bookmark" size={14} /><span class="label">Save as Reference</span>
+          </button>
+          {#if !detached}
+            <button title="Collapse shelf" aria-label="Collapse shelf" onclick={() => shelf.collapse(true).catch(report)}><Icon name="chevron-down" size={15} /></button>
+          {/if}
+          <button title="Clear shelf" aria-label="Clear shelf" onclick={() => remove()}><Icon name="x" size={15} /></button>
+        </div>
+        <div class="track" bind:this={track}>
+          {#each entries as entry, index (entry.key)}
+            {@const file = entry.attachment || entry.item.attachments?.[0]}
+            {@const title = itemTitle(entry.item, file)}
+            <div class="slot" data-key={entry.key} class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}>
+              <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · #${entry.item.channel_slug}`}
+                draggable={!native}
+                onpointerenter={() => prewarmDragAttachments(shelfFiles([entry]), { eager: true })}
+                onpointerdown={(e) => pointerDown(e, entry)}
+                onkeydown={(e) => tileKey(e, index)}
+                ondragstart={(e) => browserDrag(e, shelfFiles([entry]), entry)}
+                ondragend={resetDrag}
+                ondragover={(e) => reorder(e, entry.key)} ondrop={(e) => reorder(e, entry.key)}
+                onclick={(e) => { if (!suppressClick || e.detail === 0) preview = entry; }}>
+                <AssetThumbnail item={entry.item} attachment={file} size={detached ? 60 : 44} />
+                {#if detached}<span class="filename">{title}</span>{/if}
+                {#if !entry.attachment && entry.sourceCount > 1}<span class="total">{entry.sourceCount}</span>{/if}
+              </button>
+              <button type="button" class="remove" title="Remove from shelf" aria-label={`Remove ${title}`} onclick={() => remove(entry.key)}>
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </div>
+{/if}
+
+{#if preview}
+  <AssetQuickLook item={preview.item} attachment={preview.attachment} refresh onClose={() => preview = null} />
+{/if}
+
+{#if form}
+  <dialog bind:this={dialog} aria-label={form === 'save' ? 'Save as Reference' : 'Share shelf'}
+    oncancel={(e) => { if (busy) e.preventDefault(); else form = null; }}
+    onpointerdown={(e) => { if (e.target === dialog && !busy) { dialog?.close(); form = null; } }}>
+    <form onsubmit={submit}>
+      {#if form === 'save'}
+        <label>Save as Reference
+          <select bind:value={destination} aria-label="Destination channel">
+            {#each destinations as channel (channel.id)}
+              <option value={channel.slug}>#{channel.slug}</option>
+            {/each}
+          </select>
+        </label>
+        <input aria-label="Optional note" placeholder="Optional note" bind:value={note} />
+        {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
+      {:else}
+        <strong>Share shelf for 24 hours</strong>
+        <p>Anyone with the link can view the original posts, including their notes and all attachments.</p>
+      {/if}
+      {#if error}<p role="alert">{error}</p>{/if}
+      <div class="controls">
+        <button type="button" disabled={busy} onclick={() => { dialog?.close(); form = null; }}>Cancel</button>
+        <button type="submit" class="primary" disabled={busy || !entries.length || (form === 'save' && !destination)}>
+          {busy ? 'Working…' : form === 'save' ? 'Save' : 'Create link'}
+        </button>
+      </div>
+    </form>
+  </dialog>
+{/if}
+
+<style>
+  .shelf { container-type: inline-size; flex: none; margin: 4px clamp(12px, 2vw, 20px) 0; user-select: none; }
+  .strip, .pill { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-toolbar); }
+  .strip { display: flex; flex-direction: column; padding: 5px 7px 2px; }
+  .toolbar, .controls, label, button { display: flex; align-items: center; gap: 5px; }
+  .toolbar { gap: 2px; }
+  .spacer { flex: 1; }
+  button { cursor: pointer; color: var(--ink-secondary); border-radius: var(--radius-control); padding: 6px 7px; white-space: nowrap; font-size: 12px; line-height: 16px; }
+  button:hover, button:focus-visible { color: var(--ink-primary); background: var(--bg-hover); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .grip, .pill { font-weight: 500; padding: 5px 7px; color: var(--ink-primary); }
+  .pill { border-radius: 100px; padding: 5px 10px; }
+  .grip, .tile { cursor: grab; touch-action: none; }
+  .grip:active, .tile:active { cursor: grabbing; }
+  .grip .label { margin-left: 4px; color: var(--ink-muted); font-weight: 400; }
+  .count, .total { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .track { display: flex; align-items: center; gap: 9px; overflow-x: auto; padding: 7px 6px 6px; min-height: 0; }
+  .slot { flex: none; position: relative; }
+  .moving { opacity: 0.65; }
+  .over .tile { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile { padding: 0; }
+  .total, .remove { position: absolute; right: -5px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-strong); }
+  .total { bottom: -2px; font-size: 10px; border-radius: 4px; padding: 0 3px; }
+  .remove { top: -6px; border-radius: 50%; padding: 2px; opacity: 0; }
+  .slot:hover .remove, .slot:focus-within .remove { opacity: 1; }
+  .detached { margin: 0; display: flex; flex: 1; min-height: 0; }
+  .detached .strip { border: none; box-shadow: none; padding: 0; width: 100%; }
+  .detached .track { flex: 1; }
+  .detached .tile { flex-direction: column; gap: 4px; }
+  .detached .total { bottom: 19px; }
+  .filename { width: 80px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 15px; }
+  dialog { margin: auto; max-width: 96vw; max-height: 96vh; border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-popover); }
+  dialog::backdrop { background: var(--bg-overlay); }
+  form { display: grid; gap: 12px; width: min(350px, 94vw); padding: 16px; font-size: 13px; }
+  label, strong { font-weight: 500; }
+  select, input { flex: 1; min-width: 0; padding: 6px 8px; font-weight: 400; border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
+  label { gap: 12px; }
+  p { color: var(--ink-secondary); font-size: 12px; }
+  .controls { justify-content: flex-end; }
+  .controls button { padding: 6px 12px; }
+  .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
+  .primary:hover, .primary:focus-visible { background: var(--action-primary-hover); color: var(--action-primary-ink); }
+  @container (min-width: 644px) {
+    .shelf:not(.detached) .strip { flex-direction: row; align-items: center; padding: 3px 7px; }
+    .shelf:not(.detached) .toolbar { display: contents; }
+    .shelf:not(.detached) .grip { order: -2; }
+    .shelf:not(.detached) .track { flex: 1; order: -1; margin: 0 6px; }
+    .shelf:not(.detached) .spacer { display: none; }
+  }
+  @container (max-width: 530px) { .shelf:not(.detached) .label { display: none; } }
+  @container (max-width: 422px) { .label { display: none; } }
+  @media (max-height: 198px) { .filename { display: none; } .detached .total { bottom: -2px; } }
+  @container (max-width: 320px) { .toolbar button { padding: 5px; } }
+  @media (hover: none) { .remove { opacity: 1; } }
+  @media (max-height: 240px) { form { padding: 10px; gap: 7px; } }
+</style>

@@ -135,6 +135,8 @@ pub fn run() {
             windows::get_quick_find_shortcut,
             windows::set_quick_find_shortcut,
             windows::open_quick_find_result,
+            windows::open_shelf_window,
+            windows::close_shelf_window,
             windows::open_float_window,
             windows::get_float_payload,
             windows::close_float_window,

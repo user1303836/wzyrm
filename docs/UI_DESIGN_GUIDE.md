@@ -115,6 +115,9 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `pinned-drawer` | Channel Pinned right drawer (`PinnedDrawer.svelte`) |
 | `thread-drawer` | Inline reply Thread right drawer (`ThreadDrawer.svelte`) |
 | `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
+| `shelf` | Persistent strip or collapsed pill above the composer and in the detached window |
+| `shelf-window` | Always-on-top Shelf window and its drop target |
+| `shelf-collection` | Ordered references in a saved Shelf post |
 | `asset-preview` | Live media, reader and file preview (`AssetPreview.svelte`) |
 | `quick-capture` | Floating `⌘⇧Space` capture shell (`QuickCaptureView.svelte`) |
 | `float-board` | Always-on-top moodboard window (`FloatBoardView.svelte`) |

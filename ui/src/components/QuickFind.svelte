@@ -10,13 +10,14 @@
     beginNativePointerDrag, fileManagerRevealLabel, isTauri, openExternalUrl,
     openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData
   } from '../lib/native';
+  import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
     floating = false, scopeChannelSlug = null, initialQuery = '', channels, recentItems = [],
-    libraryId, status, onClose, onSelectChannel, onSelectItem, onPinView
+    libraryId, shelf, status, onClose, onSelectChannel, onSelectItem, onPinView
   }: {
     floating?: boolean;
     scopeChannelSlug?: string | null;
@@ -24,6 +25,7 @@
     channels: Channel[];
     recentItems?: Item[];
     libraryId: string | null;
+    shelf: ShelfStore;
     status?: StatusResponse | null;
     onClose: () => void;
     onSelectChannel: (slug: string) => void | Promise<void>;
@@ -224,6 +226,14 @@
     notify(`${path ? 'Saved' : 'Downloading'} ${file.filename}`);
   }
 
+  async function addToShelf(hit: Hit, file?: Attachment) {
+    await shelf.add([shelfEntry(hit.item, file)]);
+    if (!disposed) {
+      notify('Added to shelf');
+      input.focus();
+    }
+  }
+
   const actions = $derived.by(() => {
     const hit = active;
     const file = target;
@@ -258,6 +268,7 @@
     if (url) options.push({ label: 'Open Link in Browser', icon: 'external-link', run: async () => {
       if (await openExternalUrl(url)) remember(hit);
     } });
+    options.push({ label: 'Add to Shelf', icon: 'layers', run: () => addToShelf(hit, file) });
     options.push({ label: floating ? 'Open in Main Window' : 'Jump to Item', icon: 'app-window', shortcut: 'Enter', run: () => jump(hit) });
     options.push({ label: 'Share 24h Link to Item', icon: 'share', run: async () => {
       const share = await createDayShare([item.id], status, itemTitle(item, file).slice(0, 64));
@@ -297,8 +308,19 @@
   function startDrag(e: PointerEvent, hit: Hit, file?: Attachment) {
     dragging = false;
     selected = hit.key;
-    if (native && file && !file.source_offline) {
-      beginNativePointerDrag(e, () => [file], { onDragStart: () => dragging = true, onError: notify });
+    if (native && !file?.source_offline) {
+      beginNativePointerDrag(e, () => itemDragFiles(hit.item, file), { onDragStart: () => dragging = true, onError: notify });
+    }
+  }
+
+  function browserDrag(e: DragEvent, item: Item, file?: Attachment) {
+    if (native || item._queued) return;
+    dragging = true;
+    setBrowserAttachmentDragData(e, itemDragFiles(item, file)[0]);
+    if (!file && e.dataTransfer) {
+      if (item.body) e.dataTransfer.setData('text/plain', item.body);
+      const url = item.links?.[0]?.url;
+      if (url) e.dataTransfer.setData('text/uri-list', url);
     }
   }
 
@@ -494,13 +516,13 @@
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-attachment-id={file?.id}
                 role="option" aria-selected={i === index} aria-label={title} tabindex="-1"
-                class="result" class:can-drag={file && !file.source_offline}
+                class="result" class:can-drag={!item._queued && !file?.source_offline}
                 title={group.strip || grid ? title : undefined}
-                draggable={!native && Boolean(file && !file.source_offline)}
+                draggable={!native && !item._queued && !file?.source_offline}
                 onpointermove={() => pick(i)}
                 onpointerenter={() => { if (native && file) prewarmDragAttachments([file], { eager: true }); }}
                 onpointerdown={(e) => startDrag(e, hit, file)}
-                ondragstart={(e) => { if (!native && file) { dragging = true; setBrowserAttachmentDragData(e, file); } }}
+                ondragstart={(e) => browserDrag(e, item, file)}
                 ondragend={() => dragging = false}
                 onclick={() => perform(() => jump(hit))}
               >
@@ -557,6 +579,9 @@
         {/if}
       {/if}
       {#if active}
+        <button title="Add to Shelf" aria-label="Add to Shelf" onclick={() => active && perform(() => addToShelf(active!, target))}>
+          <Icon name="layers" size={14} /> <span class="hidden sm:inline">Shelf</span>
+        </button>
         <button class="actions" aria-haspopup="menu" aria-expanded={menu} onclick={toggleActions}><Icon name="menu" size={14} /> Actions <kbd>{mod}J</kbd></button>
       {/if}
     </div>
