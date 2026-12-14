@@ -39,6 +39,7 @@
     onJumpChannel,
     onClickTag,
     onTogglePin,
+    onKeep,
     device,
     onAddTag,
     onRemoveTag,
@@ -77,6 +78,7 @@
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
+    onKeep: (item: Item) => void;
     device: DeviceIdentity;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
@@ -169,6 +171,7 @@
             {onJumpChannel}
             {onClickTag}
             {onTogglePin}
+            {onKeep}
             {device}
             {onAddTag}
             {onRemoveTag}
@@ -230,6 +233,7 @@
               {onJumpChannel}
               {onClickTag}
               {onTogglePin}
+            {onKeep}
               {device}
               {onAddTag}
               {onRemoveTag}

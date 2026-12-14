@@ -3,9 +3,7 @@ import {
   DEFAULT_HUB_URL,
   buildPageBody,
   buildTabDumpPayload,
-  createMultipartItem,
   createTabDump,
-  createTextItem,
   dataUrlToBlob,
   defaultTabDumpTitle,
   detectBrowserName,
@@ -20,6 +18,7 @@ import {
   saveConfig,
   scopeDumpableTabs
 } from './lib/api.js';
+import { retryClip, saveClip, unsentClips } from './lib/recovery.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
 
@@ -53,6 +52,7 @@ const state = {
 const els = {
   connDot: document.getElementById('conn-dot'),
   connHost: document.getElementById('conn-host'),
+  retryClips: document.getElementById('retry-clips'),
   btnSettings: document.getElementById('btn-settings'),
   settingsPanel: document.getElementById('settings-panel'),
   inputHubUrl: document.getElementById('input-hub-url'),
@@ -157,28 +157,64 @@ function toggleSettings(forceOpen) {
 }
 
 function populateChannels(channels) {
-  const previous = state.config.lastChannel || DEFAULT_CHANNEL;
+  const previous = state.config.lastChannel === '_' ? DEFAULT_CHANNEL : state.config.lastChannel;
   els.channelSelect.innerHTML = '';
 
   const list = channels.length > 0
     ? channels
-    : [{ slug: DEFAULT_CHANNEL, name: DEFAULT_CHANNEL, kind: 'scratchpad' }];
+    : [{ slug: DEFAULT_CHANNEL, name: DEFAULT_CHANNEL, kind: 'stream' }];
 
   let matched = false;
   for (const ch of list) {
     const opt = document.createElement('option');
     opt.value = ch.slug;
-    opt.textContent = ch.slug === DEFAULT_CHANNEL
+    opt.textContent = ch.slug === '_'
       ? '_ (scratchpad)'
       : (ch.name && ch.name !== ch.slug ? `${ch.slug} (${ch.name})` : ch.slug);
     if (ch.slug === previous) matched = true;
     els.channelSelect.appendChild(opt);
   }
-  els.channelSelect.value = matched ? previous : list[0].slug;
+  els.channelSelect.value = matched ? previous : (list.find(ch => ch.slug !== '_' && !ch.default_ttl_sec)?.slug || '');
   updateChannelCtas();
 }
 
+async function refreshRetries() {
+  const clips = await unsentClips(state.config);
+  els.retryClips.hidden = clips.length === 0;
+  els.retryClips.textContent = `Retry (${clips.length})`;
+  els.retryClips.title = clips.map(c => `#${c.channel} · ${c.files[0]?.filename || c.body.slice(0, 48)}`).join('\n');
+  return clips;
+}
+
+async function sendFromPopup(channel, { body, files = [] }) {
+  const clips = await unsentClips(state.config);
+  const pending = !files.length && clips.find(c => c.channel === channel && c.body === body && !c.files.length);
+  try {
+    if (pending) await retryClip(state.config, pending);
+    else await saveClip(state.config, channel, { body, files });
+  } finally {
+    await refreshRetries();
+  }
+}
+
+async function retryUnsent() {
+  els.retryClips.disabled = true;
+  try {
+    for (const clip of await unsentClips(state.config)) await retryClip(state.config, clip);
+    markHubReachable();
+    setStatus('Saved pending clips', 'ok');
+    await ext.action.setBadgeText({ text: '' });
+  } catch (err) {
+    syncHubError(err);
+    setStatus(err?.message || 'Retry failed', 'err');
+  } finally {
+    els.retryClips.disabled = false;
+    await refreshRetries();
+  }
+}
+
 async function refreshConnection() {
+  void refreshRetries();
   updateConnectionHeader('warn', 'Connecting...');
   setStatus('Connecting to hub...');
   try {
@@ -277,7 +313,7 @@ async function handleSavePage() {
   els.btnSavePage.disabled = true;
   setStatus(`Saving to #${ch}...`);
   try {
-    await createTextItem(state.config, ch, { body });
+    await sendFromPopup(ch, { body });
     markHubReachable();
     els.pageNote.value = '';
     setStatus(`Saved page to #${ch}`, 'ok');
@@ -604,10 +640,10 @@ async function handleUploadHarvest() {
     const body = note && pageUrl ? `${note}\n${pageUrl}` : (note || pageUrl);
 
     setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}...`);
-    await createMultipartItem(state.config, ch, { body, files });
+    await sendFromPopup(ch, { body, files });
     markHubReachable();
-    els.harvestNote.value = '';
-    state.selectedUrls.clear();
+    if (!failedUrls.length) els.harvestNote.value = '';
+    for (const { url } of selected) if (!failedUrls.includes(url)) state.selectedUrls.delete(url);
     syncTileSelection();
     syncHarvestChrome();
 
@@ -949,6 +985,7 @@ async function handleResetSettings() {
 }
 
 function bindEvents() {
+  els.retryClips.addEventListener('click', () => void retryUnsent());
   els.btnSettings.addEventListener('click', () => toggleSettings());
   els.btnOpenSettingsInline.addEventListener('click', () => toggleSettings(true));
   els.btnSaveSettings.addEventListener('click', () => void handleSaveSettings());

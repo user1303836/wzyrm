@@ -91,6 +91,7 @@ export async function createDayShare(selection: {
   item_ids: string[];
   attachment_ids: string[];
   include_post: boolean;
+  include_body?: boolean;
 }, status?: StatusResponse | null) {
   const created = await createShare({ ...selection, ttl_sec: 86400 });
   const base = status?.tailscale?.serve_active && status.tailscale.serve_url

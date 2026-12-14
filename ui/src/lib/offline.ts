@@ -1,4 +1,4 @@
-import type { BootstrapResponse, Item, QueuedDrop } from './types';
+import type { BootstrapResponse, Channel, Item, QueuedDrop } from './types';
 import type { ChannelIndex } from './channels';
 
 const DB_NAME = 'wzyrm_cache_v1';
@@ -225,29 +225,44 @@ export async function renameCachedChannels(libraryId: string, index: ChannelInde
   }
 }
 
-export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<void> {
+const sessionDrops = new Map<string, QueuedDrop>();
+const persisted = new Map<string, QueuedDrop>();
+
+export const outboxSignal = 'wzyrm_outbox_change';
+
+function signalChange() {
+  try { localStorage.setItem(outboxSignal, crypto.randomUUID()); } catch {}
+}
+
+// A rejected or aborted transaction must keep the original File objects alive.
+export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> {
+  const { memoryOnly, ...value } = drop;
   const normalized: QueuedDrop = {
-    ...drop,
+    ...value,
     libraryId: drop.libraryId ?? getStoredLibraryId() ?? undefined,
     state: drop.state ?? 'queued',
     attempts: drop.attempts ?? 0
   };
   try {
+    if (drop.files.reduce((size, f) => size + f.size, 0) > MAX_OFFLINE_QUEUE_BYTES) {
+      throw new Error('Files over 25 MB are held in this window.');
+    }
     await idbPutStrict(STORE_OUTBOX, null, normalized);
+    persisted.set(drop.id, normalized);
+    sessionDrops.delete(drop.id);
+    signalChange();
   } catch (err) {
-    throw new Error(describeStorageError(err, 'Failed to save offline item to browser storage'));
+    normalized.memoryOnly = describeStorageError(err, 'Local storage unavailable');
+    normalized.state = 'needs_attention';
+    sessionDrops.set(drop.id, normalized);
   }
+  return normalized;
 }
 
-export async function updateOfflineDrop(drop: QueuedDrop): Promise<void> {
-  try {
-    await idbPutStrict(STORE_OUTBOX, null, drop);
-  } catch (err) {
-    throw new Error(describeStorageError(err, 'Failed to update offline outbox item'));
-  }
-}
+export const updateOfflineDrop = enqueueOfflineDrop;
 
 export async function listOfflineDrops(libraryId?: string | null): Promise<QueuedDrop[]> {
+  const active = libraryId !== undefined ? libraryId : getStoredLibraryId();
   try {
     const db = await openIDB();
     const all = await new Promise<QueuedDrop[]>((resolve, reject) => {
@@ -256,15 +271,38 @@ export async function listOfflineDrops(libraryId?: string | null): Promise<Queue
       req.onsuccess = () => resolve((req.result as QueuedDrop[]) ?? []);
       req.onerror = () => reject(req.error);
     });
-    const activeLib = libraryId !== undefined ? libraryId : getStoredLibraryId();
-    const filtered = activeLib
-      ? all.filter((d) => !d.libraryId || d.libraryId === activeLib)
-      : all;
-    filtered.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return filtered;
-  } catch {
-    return [];
+    persisted.clear();
+    for (const drop of all) persisted.set(drop.id, drop);
+  } catch (error) {
+    reportCacheWriteWarning(error);
   }
+  const drops = new Map(persisted);
+  for (const [id, drop] of sessionDrops) drops.set(id, drop);
+  return [...drops.values()].filter(d => !d.libraryId || d.libraryId === active)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function transferSummary(drops: QueuedDrop[]) {
+  const failed = drops.filter(d => d.state === 'needs_attention' || d.state === 'auth_required').length;
+  const waiting = drops.length - failed;
+  return {
+    tone: failed ? 'danger' : 'warn',
+    label: [waiting && `${waiting} waiting`, failed && `${failed} ${failed === 1 ? 'needs' : 'need'} attention`]
+      .filter(Boolean).join(' · ')
+  };
+}
+
+export function transferFiles(drop: QueuedDrop) {
+  return drop.files.map(f => f.blob instanceof File && f.blob.name === f.name
+    ? f.blob : new File([f.blob], f.name, { type: f.type }));
+}
+
+export function changeDestination(drop: QueuedDrop, channel: Pick<Channel, 'id' | 'slug'>): QueuedDrop {
+  return {
+    ...drop, channelId: channel.id, channelSlug: channel.slug,
+    threadId: drop.channelId === channel.id ? drop.threadId : null,
+    state: 'needs_attention', lastError: 'Destination changed. Retry to save.'
+  };
 }
 
 export async function claimLegacyDropsForLibrary(libraryId: string): Promise<void> {
@@ -295,12 +333,26 @@ function getOrCreateDropUrls(drop: QueuedDrop): string[] {
 }
 
 export async function removeOfflineDrop(id: string): Promise<void> {
-  await idbDelete(STORE_OUTBOX, id);
+  if (!sessionDrops.has(id) || persisted.has(id)) {
+    await idbDelete(STORE_OUTBOX, id);
+    persisted.delete(id);
+    signalChange();
+  }
+  sessionDrops.delete(id);
+  releaseDropUrls(id);
+}
+
+function releaseDropUrls(id: string) {
   const urls = dropObjectUrls.get(id);
   if (urls) {
     for (const u of urls) URL.revokeObjectURL(u);
     dropObjectUrls.delete(id);
   }
+}
+
+export function releaseUnusedDropUrls(drops: QueuedDrop[] = []) {
+  const live = new Set(drops.map(d => d.id));
+  for (const id of dropObjectUrls.keys()) if (!live.has(id)) releaseDropUrls(id);
 }
 
 export function queuedDropToOptimisticItem(drop: QueuedDrop): Item {

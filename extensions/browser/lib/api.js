@@ -1,5 +1,5 @@
 export const DEFAULT_HUB_URL = 'http://127.0.0.1:7433';
-export const DEFAULT_CHANNEL = '_';
+export const DEFAULT_CHANNEL = 'general';
 
 const MIME_TO_EXT = {
   'image/jpeg': 'jpg',
@@ -198,10 +198,11 @@ export async function fetchChannels(config, timeoutMs = 5000) {
   });
 }
 
-export async function createTextItem(config, channelSlug, { body, tags = [] }) {
+export async function createTextItem(config, channelSlug, { body, tags = [], captureId }) {
   const base = normalizeHubUrl(config.hubUrl);
   const slug = encodeURIComponent(channelSlug || DEFAULT_CHANNEL);
   const payload = { body: String(body ?? '') };
+  if (captureId) payload.capture_id = captureId;
   if (tags.length > 0) payload.tags = tags;
 
   const res = await fetchWithTimeout(
@@ -217,10 +218,11 @@ export async function createTextItem(config, channelSlug, { body, tags = [] }) {
   return res.json();
 }
 
-export async function createMultipartItem(config, channelSlug, { body = '', tags = [], files = [] }) {
+export async function createMultipartItem(config, channelSlug, { body = '', tags = [], files = [], captureId }) {
   const base = normalizeHubUrl(config.hubUrl);
   const slug = encodeURIComponent(channelSlug || DEFAULT_CHANNEL);
   const form = new FormData();
+  if (captureId) form.append('capture_id', captureId);
   if (body) form.append('body', body);
   if (tags.length > 0) form.append('tags', tags.join(','));
   form.append('source_device', 'browser');

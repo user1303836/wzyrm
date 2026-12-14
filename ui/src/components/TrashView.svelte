@@ -1,0 +1,128 @@
+<script lang="ts">
+  import { showDialog } from '../lib/focus';
+  import { channelLabel } from '../lib/channels';
+  import { formatTimeExact } from '../lib/format';
+  import type { TrashEntry } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  let { entries, error, onRestore, onPurge, onRefresh, onClose }: {
+    entries: TrashEntry[] | null;
+    error: string;
+    onRestore: (entry: TrashEntry) => Promise<void>;
+    onPurge: (entry?: TrashEntry) => Promise<void>;
+    onRefresh: () => void;
+    onClose: () => void;
+  } = $props();
+
+  let confirm = $state.raw<TrashEntry | 'all' | null>(null);
+  let busy = $state(false);
+  let notice = $state('');
+  const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  function label(entry: TrashEntry) {
+    return entry.body?.trim() || entry.filename || 'Untitled post';
+  }
+
+  async function act(operation: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    notice = '';
+    try {
+      await operation();
+    } catch (err) {
+      notice = err instanceof Error ? err.message : 'Could not update Recently Deleted.';
+    } finally {
+      busy = false;
+      confirm = null;
+    }
+  }
+</script>
+
+<dialog use:showDialog data-wzyrm-part="trash" aria-label="Recently Deleted"
+  oncancel={(event) => {
+    if (busy || confirm) { event.preventDefault(); confirm = null; }
+    else onClose();
+  }}
+  onpointerdown={(e) => { if (e.target === e.currentTarget && !busy && !confirm) onClose(); }}>
+  <div class="contents">
+    <header>
+      <Icon name="trash" size={16} />
+      <h2>Recently Deleted</h2>
+      {#if entries?.length}<span class="font-mono-meta">{entries.length}</span>{/if}
+      <button class="close" aria-label="Close Recently Deleted" disabled={busy} onclick={onClose}><Icon name="x" size={15} /></button>
+    </header>
+    {#if error || notice}
+      <p role="alert">{error || notice} <button disabled={busy} onclick={() => { notice = ''; onRefresh(); }}>Refresh</button></p>
+    {/if}
+    {#if !entries}
+      {#if !error}<p>Loading…</p>{/if}
+    {:else if !entries.length}
+      <p class="empty">Trash is empty</p>
+    {:else}
+      <ul>
+        {#each entries as entry (entry.id)}
+          <li>
+            <Icon name={entry.kind === 'attachment' ? 'file' : 'file-text'} size={16} />
+            <div class="detail">
+              <strong title={label(entry)}>{label(entry)}</strong>
+              <div class="meta">
+                <span>{channelLabel(entry.channel_slug)}</span>
+                <span>{entry.kind === 'attachment' ? 'File' : entry.file_count ? `Post with ${entry.file_count} ${entry.file_count === 1 ? 'file' : 'files'}` : 'Post'}</span>
+                <time datetime={entry.deleted_at} title={formatTimeExact(entry.deleted_at)}>{date.format(new Date(entry.deleted_at))}</time>
+              </div>
+            </div>
+            <button class="restore" disabled={busy || !!confirm || entry.parent_deleted}
+              onclick={() => act(() => onRestore(entry))}>{entry.parent_deleted ? 'Restore post first' : 'Restore'}</button>
+            <button class="danger" disabled={busy || !!confirm} title="Delete permanently"
+              aria-label="Delete permanently" onclick={() => confirm = entry}><Icon name="trash" size={14} /></button>
+          </li>
+        {/each}
+      </ul>
+      <footer>
+        {#if confirm}
+          {@const choice = confirm}
+          <span>{choice === 'all' ? 'Permanently delete everything in Trash?' : `Permanently delete “${label(choice)}”?`}</span>
+          <button disabled={busy} onclick={() => confirm = null}>Cancel</button>
+          <button class="danger" disabled={busy} onclick={() => act(() => onPurge(choice === 'all' ? undefined : choice))}>Delete permanently</button>
+        {:else}
+          <button class="danger" disabled={busy} onclick={() => confirm = 'all'}>Empty Trash</button>
+        {/if}
+      </footer>
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  dialog { margin: auto; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-popover); }
+  dialog::backdrop { background: var(--bg-overlay); }
+  .contents { display: flex; flex-direction: column; width: min(660px, 92vw); max-height: 78dvh; font-size: 13px; }
+  header, footer, li, .meta { display: flex; align-items: center; gap: 10px; }
+  header, footer { padding: 11px 16px; }
+  header { border-bottom: 1px solid var(--border-hairline); }
+  h2 { font-size: 15px; letter-spacing: -.015em; font-weight: 600; }
+  header > span, .meta, li, p { color: var(--ink-muted); }
+  .close { margin-left: auto; }
+  ul { overflow-y: auto; }
+  li { padding: 13px 16px; }
+  li + li { border-top: 1px solid var(--border-hairline); }
+  .detail { min-width: 0; flex: 1; }
+  strong, footer span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  strong { color: var(--ink-primary); font-weight: 500; }
+  .meta { margin-top: 3px; gap: 3px 12px; flex-wrap: wrap; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  p { padding: 20px; }
+  .empty { padding: 48px; text-align: center; }
+  button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--ink-secondary); cursor: pointer; padding: 6px 8px; font-size: 12px; border-radius: var(--radius-control); }
+  button:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .restore { background: var(--bg-subtle); color: var(--ink-primary); }
+  button:disabled { cursor: default; color: var(--ink-muted); }
+  .danger:hover, footer .danger { color: var(--status-danger); }
+  footer { justify-content: flex-end; border-top: 1px solid var(--border-subtle); gap: 6px; }
+  footer span { margin-right: auto; }
+  @media (max-width: 560px) {
+    li { flex-wrap: wrap; gap: 6px; }
+    .detail { flex-basis: calc(100% - 24px); }
+    .restore { margin-left: 22px; }
+    footer { flex-wrap: wrap; }
+    footer span { flex-basis: 100%; }
+  }
+</style>

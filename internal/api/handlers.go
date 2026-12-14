@@ -602,6 +602,11 @@ func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 	f.Ext = strings.TrimSpace(q.Get("ext"))
 	f.Tag = strings.TrimSpace(q.Get("tag"))
 	f.BeforeID = strings.TrimSpace(q.Get("before_id"))
+	f.AfterID = strings.TrimSpace(q.Get("after_id"))
+	f.AroundID = strings.TrimSpace(q.Get("around"))
+	if f.Type == "" {
+		f.Type = strings.ToLower(strings.TrimSpace(q.Get("kind")))
+	}
 
 	if rawDate := strings.TrimSpace(q.Get("date")); rawDate != "" {
 		if start, end, ok := db.ParseDateRange(rawDate); ok {
@@ -612,6 +617,8 @@ func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 	if rawAfter := strings.TrimSpace(q.Get("after")); rawAfter != "" {
 		if t, ok := db.ParseFlexibleDate(rawAfter, false); ok {
 			f.After = &t
+		} else if f.AfterID == "" {
+			f.AfterID = rawAfter
 		}
 	}
 	if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
@@ -621,6 +628,25 @@ func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 			f.BeforeID = rawBefore
 		}
 	}
+}
+
+func (s *Server) writeItemsPage(w http.ResponseWriter, r *http.Request, filter db.ListItemsFilter) {
+	page, err := s.db.ListItemsPage(r.Context(), filter)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(page.Items)
+	q := r.URL.Query()
+	if q.Get("page") == "1" || q.Get("paged") == "true" || q.Has("kind") || filter.AroundID != "" || filter.AfterID != "" {
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
+	// Existing CLI and extension clients consume bare arrays.
+	w.Header().Set("X-Total-Count", strconv.Itoa(page.TotalCount))
+	w.Header().Set("X-Has-Older", strconv.FormatBool(page.HasOlder))
+	w.Header().Set("X-Has-Newer", strconv.FormatBool(page.HasNewer))
+	writeJSON(w, http.StatusOK, page.Items)
 }
 
 func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
@@ -642,13 +668,7 @@ func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 	}
 	applyListItemQueryParams(q, &filter)
-	items, err := s.db.ListItems(r.Context(), filter)
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-	s.markLinkedStatus(items)
-	writeJSON(w, http.StatusOK, items)
+	s.writeItemsPage(w, r, filter)
 }
 
 func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) {
@@ -683,13 +703,7 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 		Limit:       limit,
 	}
 	applyListItemQueryParams(q, &filter)
-	items, err := s.db.ListItems(r.Context(), filter)
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-	s.markLinkedStatus(items)
-	writeJSON(w, http.StatusOK, items)
+	s.writeItemsPage(w, r, filter)
 }
 
 func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
@@ -774,6 +788,7 @@ func (s *Server) handleItemText(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		CaptureID    string         `json:"capture_id"`
 		ChannelSlug  string         `json:"channel_slug"`
 		Body         string         `json:"body"`
 		ThreadID     *string        `json:"thread_id"`
@@ -821,6 +836,8 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 
 	var in db.CreateItemInput
 	in.ChannelID = channelID
+	in.Scopes = auth.Scopes
+	in.CaptureID = req.CaptureID
 	in.ActorID = auth.ActorID
 	in.SourceDevice = r.Header.Get("X-Device-Name")
 
@@ -834,6 +851,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.Body = r.FormValue("body")
+		in.CaptureID = r.PostFormValue("capture_id")
 		if raw := r.PostFormValue("metadata"); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &in.Metadata); err != nil {
 				writeError(w, http.StatusBadRequest, "metadata must be a JSON object")
@@ -865,7 +883,8 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 				for _, fh := range fhs {
 					f, err := fh.Open()
 					if err != nil {
-						continue
+						writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
+						return
 					}
 					hash, size, putErr := s.store.Store.Put(r.Context(), f)
 					f.Close()
@@ -907,13 +926,12 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		if len(req.UploadIDs)+len(req.LocalPaths)+len(req.LinkedPaths) > 0 {
 			defer s.store.BeginIngest()()
 		}
-		// Attach completed chunked upload sessions
-		for _, uid := range req.UploadIDs {
-			sess, err := s.db.GetUploadSession(r.Context(), uid)
-			if err != nil || sess.Status != "complete" {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("upload session %s not found or incomplete", uid))
-				return
-			}
+		uploads, err := s.db.CompletedUploads(r.Context(), req.UploadIDs)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		for _, sess := range uploads {
 			kind, normMime := storage.ClassifyAttachment(sess.Filename, sess.MimeType)
 			in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
 				Kind:           kind,
@@ -995,6 +1013,10 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	if ev == nil {
+		writeJSON(w, http.StatusOK, item)
+		return
+	}
 
 	for _, att := range item.Attachments {
 		s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
@@ -1031,16 +1053,19 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Body          *string        `json:"body"`
-		Pinned        *bool          `json:"pinned"`
-		ChannelID     *string        `json:"channel_id"`
-		ChannelSlug   *string        `json:"channel_slug"`
-		ThreadID      *string        `json:"thread_id"`
-		ClearThread   bool           `json:"clear_thread"`
-		Metadata      map[string]any `json:"metadata"`
-		MetadataPatch map[string]any `json:"metadata_patch"`
-		AddRefIDs     []string       `json:"add_ref_ids"`
-		RefRelation   string         `json:"ref_relation"`
+		Body           *string        `json:"body"`
+		Pinned         *bool          `json:"pinned"`
+		ChannelID      *string        `json:"channel_id"`
+		ChannelSlug    *string        `json:"channel_slug"`
+		ThreadID       *string        `json:"thread_id"`
+		ClearThread    bool           `json:"clear_thread"`
+		ClearExpiry    bool           `json:"clear_expiry"`
+		ExpiresAt      *time.Time     `json:"expires_at"`
+		RemoveRuleTags []string       `json:"remove_rule_tags"`
+		Metadata       map[string]any `json:"metadata"`
+		MetadataPatch  map[string]any `json:"metadata_patch"`
+		AddRefIDs      []string       `json:"add_ref_ids"`
+		RefRelation    string         `json:"ref_relation"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -1073,15 +1098,19 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
-		Body:          req.Body,
-		Pinned:        req.Pinned,
-		ChannelID:     targetChannelID,
-		ThreadID:      req.ThreadID,
-		ClearThread:   req.ClearThread,
-		Metadata:      req.Metadata,
-		MetadataPatch: req.MetadataPatch,
-		AddRefIDs:     req.AddRefIDs,
-		RefRelation:   req.RefRelation,
+		Body:           req.Body,
+		Pinned:         req.Pinned,
+		ChannelID:      targetChannelID,
+		ThreadID:       req.ThreadID,
+		ClearThread:    req.ClearThread,
+		Scopes:         auth.Scopes,
+		ClearExpiry:    req.ClearExpiry,
+		ExpiresAt:      req.ExpiresAt,
+		RemoveRuleTags: req.RemoveRuleTags,
+		Metadata:       req.Metadata,
+		MetadataPatch:  req.MetadataPatch,
+		AddRefIDs:      req.AddRefIDs,
+		RefRelation:    req.RefRelation,
 	}, auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
@@ -1105,7 +1134,7 @@ func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ev, err := s.db.SoftDeleteItem(r.Context(), itemID, auth.ActorID)
+	ev, err := s.db.SoftDeleteItem(r.Context(), itemID, auth.ActorID, auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -1157,7 +1186,7 @@ func (s *Server) handleModifyItemTags(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	updated, ev, err := s.db.ModifyItemTags(r.Context(), itemID, req.Add, req.Remove, req.Source, auth.ActorID)
+	updated, ev, err := s.db.ModifyItemTags(r.Context(), itemID, req.Add, req.Remove, req.Source, auth.ActorID, auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -1234,7 +1263,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	att, ev, err := s.db.AddAttachmentToItem(r.Context(), itemID, attIn, auth.ActorID)
+	att, ev, err := s.db.AddAttachmentToItem(r.Context(), itemID, attIn, auth.ActorID, auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -1258,6 +1287,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	raw := q.Get("q")
 	sq := db.ParseSearchQuery(raw)
 	sq.NewestFirst = q.Get("sort") == "newest"
+	sq.OldestFirst = q.Get("sort") == "oldest"
 	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
 		sq.Limit = l
 	}
@@ -1290,7 +1320,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if sq.SimilarTo != nil || sq.Color != "" || sq.Orientation != "" || sq.Screenshot {
 		indexing = s.media.BackfillVisuals(r.Context())
 	}
-	items, err := s.db.Search(r.Context(), sq)
+	var items []model.Item
+	var err error
+	total := -1
+	if q.Get("page") == "1" {
+		items, total, err = s.db.SearchPage(r.Context(), sq)
+	} else {
+		items, err = s.db.Search(r.Context(), sq)
+	}
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -1299,6 +1336,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{
 		"query":   raw,
 		"results": items,
+	}
+	if total >= 0 {
+		response["total_count"] = total
+		response["has_older"] = sq.Offset+len(items) < total
+		response["has_newer"] = sq.Offset > 0
 	}
 	if r.Method == http.MethodPost {
 		response["signature"] = sq.SimilarTo
@@ -1501,18 +1543,8 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, err := s.db.GetChannel(r.Context(), targetSlug)
 	if err != nil {
-		chs, _ := s.db.ListChannels(r.Context())
-		if len(chs) == 0 {
-			writeError(w, http.StatusNotFound, "no target channel")
-			return
-		}
-		ch = &chs[0]
-		for i := range chs {
-			if chs[i].Slug != "_" {
-				ch = &chs[i]
-				break
-			}
-		}
+		mapDBError(w, err)
+		return
 	}
 
 	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
@@ -1536,6 +1568,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	in := db.CreateItemInput{
 		ChannelID:    ch.ID,
 		ActorID:      auth.ActorID,
+		Scopes:       auth.Scopes,
 		SourceDevice: auth.sourceName("mobile-share"),
 		Body:         strings.Join(parts, "\n"),
 	}
@@ -1546,12 +1579,14 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			for _, fh := range fhs {
 				f, err := fh.Open()
 				if err != nil {
-					continue
+					writeError(w, http.StatusBadRequest, "could not read "+fh.Filename)
+					return
 				}
 				hash, size, putErr := s.store.Store.Put(r.Context(), f)
 				f.Close()
 				if putErr != nil {
-					continue
+					writeError(w, http.StatusInternalServerError, "could not save "+fh.Filename)
+					return
 				}
 				kind, normMime := storage.ClassifyAttachment(fh.Filename, fh.Header.Get("Content-Type"))
 				in.Attachments = append(in.Attachments, db.CreateAttachmentInput{
@@ -1567,23 +1602,27 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if strings.TrimSpace(in.Body) != "" || len(in.Attachments) > 0 {
-		if item, ev, err := s.db.CreateItem(r.Context(), in); err == nil {
-			for _, att := range item.Attachments {
-				s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
-				s.media.Enqueue(att.ID)
-			}
-			if len(item.Links) > 0 {
-				s.unfurl.Trigger()
-			}
-			if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
-				s.xdl.Enqueue(item.ID)
-			}
-			s.bus.Publish(ev)
-		}
+	if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 {
+		writeError(w, http.StatusBadRequest, "nothing to share")
+		return
 	}
-
-	http.Redirect(w, r, "/#channel/"+ch.Slug, http.StatusSeeOther)
+	item, ev, err := s.db.CreateItem(r.Context(), in)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	for _, att := range item.Attachments {
+		s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
+		s.media.Enqueue(att.ID)
+	}
+	if len(item.Links) > 0 {
+		s.unfurl.Trigger()
+	}
+	if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
+		s.xdl.Enqueue(item.ID)
+	}
+	s.bus.Publish(ev)
+	http.Redirect(w, r, "/#channel/"+item.ChannelSlug, http.StatusSeeOther)
 }
 
 func (s *Server) markLinkedStatus(items []model.Item) {

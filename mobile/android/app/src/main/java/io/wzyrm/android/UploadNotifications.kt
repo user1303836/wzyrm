@@ -101,19 +101,27 @@ object UploadNotifications {
         manager.notify(nextId(), notif)
     }
 
-    fun postFailed(context: Context, message: String) {
+    fun postFailed(context: Context, message: String, retry: Intent? = null) {
         if (!canPostNotifications(context)) return
         ensureChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val id = nextId()
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_upload)
             .setContentTitle(context.getString(R.string.notif_failed_title))
+            .apply {
+                if (retry != null) {
+                    val action = PendingIntent.getForegroundService(context, id, retry,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+                    addAction(0, context.getString(R.string.offline_retry), action)
+                }
+            }
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
             .setContentIntent(openAppPendingIntent(context))
             .build()
-        manager.notify(nextId(), notif)
+        manager.notify(id, notif)
     }
 
     fun postCancelled(context: Context) {

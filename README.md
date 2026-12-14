@@ -114,7 +114,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ### Capture Without Friction
 - **Capture in place.** Paste screenshots, links or text, add `#tags`, and use the channel beside **Save** to pick a destination without leaving your view. Channels and threads keep their own drafts. Drag attachments into order and save them together or as separate posts.
-- **Drop directly into a channel.** Drag files onto its sidebar name, or hold `Option` on Mac or `Alt` on Windows and Linux to pick a channel beside the pointer. The palette includes the auto-expiring `#_` Scratchpad.
+- **Drop directly into a channel.** Drag files onto its sidebar name, or hold `Option` on Mac or `Alt` on Windows and Linux to pick a channel beside the pointer. Captures from global views and desktop file drops default to `#general`. Pick Scratchpad (`#_`) for temporary saves. **Keep** beside an expiry removes the deadline.
 - **Global Quick-Capture & Double-`Cmd+C` (Desktop):** Hit `Cmd/Ctrl+Shift+Space` from any app to open a borderless floating capture bar with fuzzy keyboard channel switching (`Cmd/Ctrl+J`), drop files onto the Dock/tray icon, or enable opt-in **Double-`Cmd+C` Silent Stash** to copy twice quickly and save directly to `#_`.
 - **Tab Dump:** Capture an entire browser window into one collapsed Tab Dump card (via the Browser Extension's `Tabs` mode or the macOS **Dump browser tabs** action, closing tabs only after confirmed save while keeping pinned tabs open). Triage in a full-canvas workspace grouped by Site, Tag, or Type, auto-extract via rules, or reopen tabs in a fresh browser window.
 - **Readable article archiving:** Web links automatically archive clean Markdown article text so you can read distraction-free (`Read`) and search full article bodies offline in `Cmd/Ctrl+K`.
@@ -144,7 +144,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Sample Editor** opens from Audio, the Stream player, Inspector or the dock. Drag the trim flags, fade handles and envelope points, or enter precise values. Hold `Z` to audition a note and release it to hear the tail. Turn on **Time stretch** to change length independently of pitch using the Akai S950 / S1000-style cyclic engine.
 - **Save region** names a reusable range of the original recording. Click the name to audition or drag it out with ffmpeg on the hub. The Stream player also supports quick slices with `Shift+drag`. For a processed copy, drag a 16-bit or 24-bit stereo WAV from the editor or save it to the source channel. **From** reopens the original with your settings.
 - **Always-on-top Float window & video hover-scrub:** Float 1–8 selected reference images above Figma, Blender, or your IDE with adjustable opacity, and scrub video contact-sheet sprites on hover in the Media Grid.
-- **Share the selection.** Preview a 24-hour link before copying it. Selecting files in a post or on the Shelf keeps the post note and other files private unless you explicitly include them. Revoke links in **Settings → Tokens & Shares**. In a file’s menu, **Remove image** or **Remove file** leaves the rest of the post in place.
+- **Share the selection.** Preview a 24-hour link before copying it. Selecting files in a post or on the Shelf keeps the post note and other files private unless you explicitly include them. Revoke links in **Settings → Tokens & Shares**. Use **Include post note** to share the text with the selected files. **Remove file** leaves the rest of the post in place. **Delete entire post** removes the whole group. Both offer **Undo** and **Recently Deleted** in the sidebar.
 
 ### Themes & Ricing
 - **5 built-in WCAG-AA themes:** `Light` (default), `Paper`, `Mono`, `Dark`, and `Charcoal`, plus OS `System` follow.
@@ -162,7 +162,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ## Storage, Backups, NAS & Agent API
 
-Everything runs locally with uncompressed originals, SHA-256 deduplication, APFS/Linux zero-copy CoW clones, lossless offline queueing, and an auto-maintained `~/.wzyrm/views/<channel>/` symlink mirror for Finder and DAWs.
+Everything runs locally with uncompressed originals, SHA-256 deduplication, APFS/Linux zero-copy CoW clones, recoverable transfers, and an auto-maintained `~/.wzyrm/views/<channel>/` symlink mirror for Finder and DAWs.
 
 In **Settings -> Storage**, you can move your files to an external drive or mounted NAS (verified SHA-256 background copy, safe offline spooling when the drive is disconnected, and **Keep available offline** pinning for key files), schedule automatic incremental backups with 1-click restore, or hand off your entire library to a 24/7 Docker NAS (`docker compose up -d` via [docker-compose.yml](./docker-compose.yml)) reusing existing files in place.
 

@@ -332,10 +332,12 @@
   function fileFor(hit: Hit) {
     const restored = active?.key === hit.key && selected?.id === hit.item.id ? selected.attachmentId : undefined;
     const id = overrides[hit.key] ?? restored;
-    return id ? matchedAttachments(hit.item).find((file) => file.id === id) ?? hit.attachment : hit.attachment;
+    if (!id) return hit.attachment;
+    const files = term ? matchingAttachments(hit.item, term) : matchedAttachments(hit.item);
+    return files.find((file) => file.id === id) ?? hit.attachment;
   }
   const target = $derived(active && fileFor(active));
-  const previewFiles = $derived(active ? matchedAttachments(active.item) : []);
+  const previewFiles = $derived(active ? matchingAttachments(active.item, term) : []);
   const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
   const waiting = $derived(searching ? loading || (indexing && !results.length) : recents === null && !recentError);
@@ -643,7 +645,7 @@
     held = { channels: channelHits, groups };
     selected = { key: hit.key, id: hit.item.id, attachmentId: file?.id };
     if (native && !file?.source_offline) {
-      beginNativePointerDrag(e, () => itemDragFiles(hit.item, file), {
+      beginNativePointerDrag(e, () => file ? [file] : itemDragFiles({ ...hit.item, attachments: [] }), {
         onDragStart: () => {
           dragging = true;
           rememberSearch(libraryId, search);
@@ -656,7 +658,7 @@
   function browserDrag(e: DragEvent, item: Item, file?: Attachment) {
     if (native || item._queued) return;
     dragging = true;
-    setBrowserAttachmentDragData(e, itemDragFiles(item, file));
+    setBrowserAttachmentDragData(e, file ? [file] : itemDragFiles({ ...item, attachments: [] }));
     rememberSearch(libraryId, search);
     if (!file && e.dataTransfer) {
       if (item.body) e.dataTransfer.setData('text/plain', item.body);

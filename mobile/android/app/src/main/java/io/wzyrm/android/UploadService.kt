@@ -3,6 +3,7 @@ package io.wzyrm.android
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
@@ -19,10 +20,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class UploadService : Service() {
     private data class UploadTask(
+        val retryId: String?,
         val hubUrl: String,
         val token: String?,
         val channelSlug: String,
@@ -91,7 +95,7 @@ class UploadService : Service() {
 
                 val config = (application as WzyrmApp).hubConfig
                 queue.add(UploadTask(
-                    config.getHubUrl(), config.getAuthToken(), channelSlug, body, tags, uris, fallbackMime,
+                    intent.getStringExtra(EXTRA_RETRY_ID), config.getHubUrl(), config.getAuthToken(), channelSlug, body, tags, uris, fallbackMime,
                     sendToClipboard = intent.getBooleanExtra(EXTRA_SEND_TO_CLIPBOARD, false)
                 ))
                 drainQueue()
@@ -147,10 +151,10 @@ class UploadService : Service() {
         val app = application as WzyrmApp
         val hubUrl = task.hubUrl
         val token = task.token
-        if (!HubUrl.isValid(hubUrl)) {
-            UploadNotifications.postFailed(this, "Hub URL is not configured.")
-            return
-        }
+        val id = task.retryId ?: UUID.randomUUID().toString()
+        val dir = File(PendingShare.root(noBackupFilesDir, hubUrl), id)
+        if (task.retryId != null && !dir.isDirectory) return
+        var pending: PendingShare? = null
 
         val notifManager = getSystemService(NotificationManager::class.java)
         val powerManager = getSystemService(PowerManager::class.java)
@@ -159,12 +163,16 @@ class UploadService : Service() {
         wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
 
         try {
-            val uploadIds = ArrayList<String>(task.uris.size)
-            val metas = task.uris.map { uri ->
-                ContentResolverReader.inspect(contentResolver, uri, task.fallbackMime)
-            }
-
-            for ((index, meta) in metas.withIndex()) {
+            val share = if (task.retryId != null) PendingShare.read(dir) else PendingShare(
+                task.channelSlug, task.body, task.tags, task.sendToClipboard, task.uris.map { uri ->
+                    val meta = ContentResolverReader.inspect(contentResolver, uri, task.fallbackMime)
+                    ContentResolverByteSource(contentResolver, meta)
+                }
+            )
+            pending = share
+            check(HubUrl.isValid(hubUrl)) { "Hub URL is not configured." }
+            val uploadIds = ArrayList<String>(share.files.size)
+            for ((index, source) in share.files.withIndex()) {
                 var lastNotifTime = 0L
                 val updateNotif = { uploaded: Long, total: Long, force: Boolean ->
                     val now = SystemClock.elapsedRealtime()
@@ -172,10 +180,10 @@ class UploadService : Service() {
                         lastNotifTime = now
                         val notif = UploadNotifications.buildProgress(
                             context = this,
-                            channelSlug = task.channelSlug,
-                            filename = meta.filename,
+                            channelSlug = share.channel,
+                            filename = source.filename,
                             fileIndex = index,
-                            fileCount = metas.size,
+                            fileCount = share.files.size,
                             bytesUploaded = uploaded,
                             totalBytes = total
                         )
@@ -184,35 +192,44 @@ class UploadService : Service() {
                     }
                 }
 
-                updateNotif(0L, meta.sizeBytes, true)
-                val source = ContentResolverByteSource(contentResolver, meta)
+                updateNotif(0L, source.sizeBytes, true)
                 val uploadId = app.chunkedUploader.upload(hubUrl, token, source) { progress ->
                     updateNotif(progress.bytesUploaded, progress.totalBytes, false)
                 }
-                updateNotif(meta.sizeBytes.coerceAtLeast(1L), meta.sizeBytes, true)
+                updateNotif(source.sizeBytes.coerceAtLeast(1L), source.sizeBytes, true)
                 uploadIds.add(uploadId)
             }
 
             app.apiClient.createItem(
                 hubUrl = hubUrl,
                 token = token,
-                channelSlug = task.channelSlug,
-                body = task.body,
-                tags = task.tags,
+                channelSlug = share.channel,
+                body = share.body,
+                tags = share.tags,
                 uploadIds = uploadIds,
-                sendToClipboard = task.sendToClipboard
+                sendToClipboard = share.clipboard,
+                captureId = id
             )
 
             val summary = when {
-                metas.size == 1 -> metas.first().filename
-                metas.size > 1 -> "${metas.size} files uploaded"
-                else -> task.body.lineSequence().firstOrNull()?.take(80).orEmpty().ifBlank { "Saved" }
+                share.files.size == 1 -> share.files.first().filename
+                share.files.size > 1 -> "${share.files.size} files uploaded"
+                else -> share.body.lineSequence().firstOrNull()?.take(80).orEmpty().ifBlank { "Saved" }
             }
-            UploadNotifications.postComplete(this, task.channelSlug, summary)
+            if (task.retryId != null) dir.deleteRecursively()
+            pending = null
+            UploadNotifications.postComplete(this, share.channel, summary)
         } catch (_: CancellationException) {
             // Cancellation notification is posted by ACTION_CANCEL or onTimeout.
         } catch (e: Exception) {
-            UploadNotifications.postFailed(this, e.message ?: "Unable to reach hub")
+            val retry = pending?.let { share ->
+                runCatching {
+                    share.retain(dir)
+                    retryIntent(this, id, share.channel)
+                }.getOrNull()
+            }
+            val message = e.message ?: "Unable to reach hub"
+            UploadNotifications.postFailed(this, if (retry != null) message else "$message. Please share again.", retry)
         } finally {
             if (wakeLock?.isHeld == true) {
                 try {
@@ -224,6 +241,15 @@ class UploadService : Service() {
     }
 
     companion object {
+        private const val EXTRA_RETRY_ID = "retry_id"
+
+        fun retryIntent(context: Context, id: String, channel: String? = null) =
+            Intent(context, UploadService::class.java).apply {
+                action = ACTION_ENQUEUE
+                putExtra(EXTRA_RETRY_ID, UUID.fromString(id).toString())
+                putExtra(EXTRA_CHANNEL_SLUG, channel)
+            }
+
         const val ACTION_ENQUEUE = "io.wzyrm.android.action.ENQUEUE_UPLOAD"
         const val ACTION_CANCEL = "io.wzyrm.android.action.CANCEL_UPLOAD"
         const val EXTRA_CHANNEL_SLUG = "channel_slug"

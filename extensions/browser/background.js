@@ -1,22 +1,21 @@
 import {
   DEFAULT_CHANNEL,
   buildPageBody,
-  createMultipartItem,
-  createTextItem,
   dataUrlToBlob,
   inferImageFilename,
   isRestrictedTabUrl,
   loadConfig,
   makeSnapFilename
 } from './lib/api.js';
+import { saveClip } from './lib/recovery.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
 
 const MENU_ITEMS = [
-  { id: 'wzyrm-save-page', title: 'Save page to wzyrm #_', contexts: ['page'] },
-  { id: 'wzyrm-save-link', title: 'Save link to wzyrm #_', contexts: ['link'] },
-  { id: 'wzyrm-save-image', title: 'Save image to wzyrm #_', contexts: ['image'] },
-  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm #_', contexts: ['selection'] }
+  { id: 'wzyrm-save-page', title: 'Save page to wzyrm #general', contexts: ['page'] },
+  { id: 'wzyrm-save-link', title: 'Save link to wzyrm #general', contexts: ['link'] },
+  { id: 'wzyrm-save-image', title: 'Save image to wzyrm #general', contexts: ['image'] },
+  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm #general', contexts: ['selection'] }
 ];
 
 let badgeTimer = null;
@@ -125,34 +124,34 @@ async function handleContextMenuClick(info, tab) {
   try {
     if (info.menuItemId === 'wzyrm-save-page') {
       const body = buildPageBody({ title: pageTitle, url: pageUrl, note: '' });
-      await createTextItem(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, DEFAULT_CHANNEL, { body });
     } else if (info.menuItemId === 'wzyrm-save-link') {
       const lines = [info.linkUrl];
       if (pageUrl && pageUrl !== info.linkUrl) {
         lines.push(`From: ${pageUrl}`);
       }
-      await createTextItem(config, DEFAULT_CHANNEL, { body: lines.join('\n') });
+      await saveClip(config, DEFAULT_CHANNEL, { body: lines.join('\n') });
     } else if (info.menuItemId === 'wzyrm-save-selection') {
       const snippet = String(info.selectionText || '').trim();
       const body = pageUrl ? `${snippet}\n\n${pageUrl}` : snippet;
-      await createTextItem(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, DEFAULT_CHANNEL, { body });
     } else if (info.menuItemId === 'wzyrm-save-image') {
       const srcUrl = info.srcUrl || '';
       const blob = await fetchImageBlob(srcUrl, tab?.id);
       if (blob) {
         const filename = inferImageFilename(srcUrl, blob.type, 0);
-        await createMultipartItem(config, DEFAULT_CHANNEL, {
+        await saveClip(config, DEFAULT_CHANNEL, {
           body: pageUrl,
           files: [{ blob, filename }]
         });
       } else {
         const body = pageUrl && pageUrl !== srcUrl ? `${srcUrl}\n${pageUrl}` : srcUrl;
-        await createTextItem(config, DEFAULT_CHANNEL, { body });
+        await saveClip(config, DEFAULT_CHANNEL, { body });
       }
     }
     setBadge('OK', '#16a34a', 2000);
   } catch {
-    setBadge('ERR', '#dc2626', 3200);
+    setBadge('ERR', '#dc2626');
   }
 }
 
@@ -243,14 +242,14 @@ async function handleSnapCapture(msg, sender) {
       ? `${cleanNote}\n${sourceUrl}`
       : (cleanNote || sourceUrl);
 
-    const item = await createMultipartItem(config, channel, {
+    const item = await saveClip(config, channel, {
       body,
       files: [{ blob: croppedBlob, filename }]
     });
     setBadge('OK', '#16a34a', 2000);
     return { ok: true, channel, item };
   } catch (err) {
-    setBadge('ERR', '#dc2626', 3200);
+    setBadge('ERR', '#dc2626');
     return { ok: false, error: err?.message || 'Snap upload failed' };
   }
 }

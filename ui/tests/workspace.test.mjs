@@ -42,7 +42,7 @@ test('type matching is consistent for loaded, live and offline items', () => {
 });
 
 test('the active filters generate a scoped saved search and keep the Scratchpad alias', () => {
-  assert.deepEqual(typeFilters.map(type => type.id), ['all', 'image', 'video', 'audio', 'link', 'file', 'tab_dump']);
+  assert.deepEqual(typeFilters.map(type => type.id), ['all', 'image', 'video', 'audio', 'link', 'file', 'tab_dump', 'note']);
   assert.equal(filterQuery({ kind: 'channel', slug: '_' }, 'image', 'after:2026-12-01'), 'in:#_ type:image after:2026-12-01');
   assert.equal(filterQuery({ kind: 'lens', lens: 'pinned' }, 'file'), 'pinned:true type:file,document');
   assert.equal(filterQuery({ kind: 'lens', lens: 'media' }, 'all', 'on:2026-12-14'), 'type:media on:2026-12-14');

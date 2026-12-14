@@ -3,7 +3,9 @@
   import { autofocus } from '../lib/focus';
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
-  import { channelLabel, mergeChannel } from '../lib/channels';
+  import { channelLabel, mergeChannel, permanentDestination } from '../lib/channels';
+  import { channelCapture } from '../lib/capture';
+  import { getStoredLibraryId, listOfflineDrops, outboxSignal, removeOfflineDrop } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     formatComboDisplay,
@@ -17,6 +19,8 @@
   import Icon from './Icon.svelte';
 
   let channels = $state<Channel[]>([]);
+  let libraryId = getStoredLibraryId();
+  let held = $state.raw<{ id: string; body: string; files: File[]; channel: string; library: string }>();
   let selectedId = $state('');
   const selectedSlug = $derived(channels.find((c) => c.id === selectedId)?.slug ?? 'general');
   let body = $state('');
@@ -183,7 +187,7 @@
 
   async function submit() {
     if (sending) return;
-    const destination = selectedId || selectedSlug;
+    const target = selectedId || selectedSlug;
     const submittedBody = body;
     const text = submittedBody.trim();
     const files = [...stagedFiles];
@@ -201,10 +205,29 @@
         ready = hubReady;
         await ready;
       } while (ready !== hubReady);
-      await postItem(destination, {
-        body: text,
-        files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
-      });
+      const channel = channels.find(c => c.id === target || c.slug === target);
+      const library = libraryId;
+      const retry = held && held.library === library && held.body === submittedBody &&
+        held.files.length === files.length && files.every((f, i) => f === held?.files[i]) ? held : undefined;
+      if (library && channel) {
+        const send = channelCapture({ libraryId: library, channel, threadId: null, isCurrent: () => libraryId === library });
+        const result = await send({ body: text, files }, retry?.channel === channel.id ? retry.id : undefined);
+        if (retry && retry.id !== result.id) {
+          held = undefined;
+          // A saved capture can be replayed safely if cleanup has to wait.
+          await removeOfflineDrop(retry.id).catch(() => {});
+        }
+        if ('channelSlug' in result) {
+          if (result.state === 'needs_attention') {
+            held = { id: result.id, body: submittedBody, files, channel: channel.id, library };
+            throw new Error(result.memoryOnly ? 'Keep window open and retry' : result.lastError || 'Failed to post');
+          }
+          errorMsg = result.state === 'auth_required' ? 'Sign in to sync' : 'Waiting in Transfers';
+          return;
+        }
+      } else {
+        await postItem(target, { body: text, files: files.map(f => ({ file: f, name: f.name, type: f.type })) });
+      }
       if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
         await hideQuickCapture().catch(() => {});
       } else {
@@ -362,6 +385,7 @@
       const boot = await fetchBootstrap(signal);
       if (signal.aborted || current !== refreshId) return;
       disconnect?.();
+      libraryId = boot.server_info?.library_id || boot.status?.hub?.library_id || null;
       channels = boot.channels;
       disconnect = watchChannelUpdates(boot.latest_seq, (update) => {
         channels = mergeChannel(channels, update);
@@ -369,8 +393,7 @@
       if (boot.prefs?.hotkeys && typeof boot.prefs.hotkeys === 'object') {
         hotkeys = mergeHotkeys(boot.prefs.hotkeys);
       }
-      selectedId = channels.find((c) => c.id === selectedId)?.id ?? channels.find((c) => c.slug === 'general')?.id
-        ?? channels.find((c) => c.kind !== 'scratchpad')?.id ?? channels[0]?.id ?? '';
+      selectedId = channels.find((c) => c.id === selectedId)?.id ?? permanentDestination(channels)?.id ?? '';
     } catch {}
   }
 
@@ -378,7 +401,7 @@
     focusInput();
     void refreshHubAndChannels();
     const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
-      errorMsg = null;
+      if (!body && !stagedFiles.length) { errorMsg = null; selectedId = ''; }
       closePicker();
       void refreshHubAndChannels();
     });
@@ -388,8 +411,19 @@
       if (pickerOpen) pickerInputEl?.focus();
       else focusInput();
     };
-    const onStorage = (e: StorageEvent) => {
+    const onStorage = async (e: StorageEvent) => {
       if (e.key === 'wzyrm_hotkeys_v1') hotkeys = loadSavedHotkeys();
+      if (e.key !== outboxSignal || !held || sending) return;
+      const original = held;
+      const drops = await listOfflineDrops(original.library);
+      if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel)) return;
+      held = undefined;
+      if (body === original.body && stagedFiles.length === original.files.length &&
+        stagedFiles.every((f, i) => f === original.files[i])) {
+        body = '';
+        stagedFiles = [];
+        errorMsg = null;
+      }
     };
     window.addEventListener('focus', onWinFocus);
     window.addEventListener('storage', onStorage);
@@ -515,7 +549,7 @@
       {#if postedFlash}
         <span class="text-[11px] text-[var(--status-ok)] font-medium">Saved</span>
       {:else if errorMsg}
-        <span class="text-[11px] text-[var(--status-danger)] truncate max-w-[200px]">{errorMsg}</span>
+        <span class="text-[11px] text-[var(--status-danger)] truncate max-w-[200px]" title={errorMsg}>{errorMsg}</span>
       {/if}
       <button
         type="button"
@@ -611,7 +645,7 @@
       class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
     >
       <Icon name="arrow-up" size={12} />
-      <span>{sending ? 'Saving...' : 'Drop'}</span>
+      <span>{sending ? 'Saving...' : errorMsg && held ? 'Retry' : 'Drop'}</span>
     </button>
   </div>
 </div>

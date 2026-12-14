@@ -8,6 +8,11 @@ export function channelLabel(slug?: string, hash = true): string {
   return hash ? `#${slug}` : slug;
 }
 
+export function permanentDestination(channels: Channel[]) {
+  const permanent = (c: Channel) => c.kind !== 'scratchpad' && c.slug !== '_' && !c.default_ttl_sec;
+  return channels.find(c => c.slug === 'general' && permanent(c)) ?? channels.find(permanent);
+}
+
 export function displayChannels(channels: Channel[]) {
   return channels.map((ch) => ch.kind === 'scratchpad' ? { ...ch, name: channelLabel(ch.slug) } : ch);
 }

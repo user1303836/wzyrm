@@ -25,6 +25,9 @@ import type {
   ImageSignature,
   Item,
   ItemsAround,
+  ItemsPage,
+  TrashEntry,
+  TrashKind,
   NearbyDiscoveryResponse,
   OfflinePin,
   OfflinePinsResponse,
@@ -682,6 +685,53 @@ export async function updatePrefs(patch: UserPrefs): Promise<UserPrefs> {
   });
 }
 
+export interface PageCursor {
+  before?: string;
+  after?: string;
+  around?: string;
+  offset?: number;
+}
+
+export async function fetchItemsPage(opts: {
+  channel?: string;
+  threadId?: string | null;
+  lens?: string;
+  type?: string;
+  date?: { after?: string; before?: string } | null;
+  search?: string;
+  sort: SearchSort;
+  cursor: PageCursor;
+  limit: number;
+  signal: AbortSignal;
+}): Promise<ItemsPage> {
+  const { cursor, limit, signal } = opts;
+  const p = new URLSearchParams({ page: '1', limit: String(limit) });
+  if (opts.search !== undefined) {
+    p.set('q', opts.search);
+    p.set('sort', opts.sort);
+    if (cursor.offset) p.set('offset', String(cursor.offset));
+    const result = await reqJSON<SearchPage & Partial<ItemsPage>>(`/api/v1/search?${p}`, { signal });
+    const items = result.results ?? [];
+    return {
+      items, total_count: result.total_count ?? null, archive_count: result.total_count ?? null,
+      has_older: result.has_older ?? items.length === limit, has_newer: false
+    };
+  }
+  const path = opts.channel ? `/api/v1/channels/${encodeURIComponent(opts.channel)}/items` : '/api/v1/items';
+  if (opts.threadId) p.set('thread_id', opts.threadId);
+  if (opts.lens && opts.lens !== 'everything') p.set('lens', opts.lens);
+  if (opts.lens === 'recent') p.set('device', detectDefaultDevice());
+  if (opts.type) p.set('type', opts.type);
+  if (opts.date?.after) p.set('after', opts.date.after);
+  if (opts.date?.before) p.set('before', opts.date.before);
+  if (cursor.before) p.set('before_id', cursor.before);
+  if (cursor.after) p.set('after_id', cursor.after);
+  if (cursor.around) p.set('around', cursor.around);
+  const result = await reqJSON<ItemsPage | Item[]>(`${path}?${p}`, { signal });
+  if (!Array.isArray(result)) return result;
+  return { items: result, total_count: null, archive_count: null, has_older: result.length === limit, has_newer: false };
+}
+
 export async function fetchGlobalItems(
   lens: string,
   before?: string,
@@ -904,6 +954,7 @@ export async function uploadFileChunked(
 export async function postItem(
   channelIdOrSlug: string,
   opts: {
+    captureId?: string;
     body?: string;
     threadId?: string | null;
     files?: { file: File | Blob; name: string; type: string }[];
@@ -918,6 +969,7 @@ export async function postItem(
 
   if (files.length > 0 && !hasLarge && !opts.metadata && !(opts.refItemIds && opts.refItemIds.length > 0)) {
     const form = new FormData();
+    if (opts.captureId) form.append('capture_id', opts.captureId);
     if (opts.body) form.append('body', opts.body);
     if (opts.threadId) form.append('thread_id', opts.threadId);
     form.append('source_device', detectDefaultDevice());
@@ -942,6 +994,7 @@ export async function postItem(
     priority: 'high',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      capture_id: opts.captureId,
       body: opts.body ?? '',
       thread_id: opts.threadId ?? null,
       source_device: detectDefaultDevice(),
@@ -987,6 +1040,9 @@ export async function updateItem(
     channel_slug: string;
     thread_id: string;
     clear_thread: boolean;
+    expires_at: string;
+    clear_expiry: boolean;
+    remove_rule_tags: string[];
     add_ref_ids: string[];
     metadata_patch: Record<string, unknown>;
   }>
@@ -998,8 +1054,24 @@ export async function updateItem(
   });
 }
 
+export function listTrash(countOnly = false, signal?: AbortSignal) {
+  return reqJSON<{ items: TrashEntry[]; total_count: number }>(
+    '/api/v1/trash' + (countOnly ? '?count_only=true' : ''), { signal });
+}
+
+export function restoreDeleted(kind: TrashKind, id: string) {
+  return reqJSON<Item>(`/api/v1/${kind}s/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+}
+
+export function purgeTrash(entry?: TrashEntry) {
+  const path = entry ? `${entry.kind}/${encodeURIComponent(entry.id)}` : 'empty';
+  return reqJSON<{ purged: number; cleanup_pending: boolean }>(`/api/v1/trash/${path}`, {
+    method: entry ? 'DELETE' : 'POST'
+  });
+}
+
 export function deleteAttachment(id: string) {
-  return reqJSON<{ item_id: string; item_deleted: boolean; cleanup_pending: boolean }>(
+  return reqJSON<{ item_id: string; item?: Item; item_deleted: boolean; cleanup_pending: boolean }>(
     `/api/v1/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }
   );
 }
@@ -1056,6 +1128,7 @@ export async function createSavedView(payload: {
   query: string;
   view_state?: SavedViewState;
   icon?: string;
+  position?: number;
 }): Promise<SavedView> {
   return reqJSON<SavedView>('/api/v1/views', {
     method: 'POST',
@@ -1133,6 +1206,7 @@ export async function createShare(payload: {
   item_ids: string[];
   attachment_ids?: string[];
   include_post?: boolean;
+  include_body?: boolean;
   ttl_sec?: number;
   title?: string;
 }): Promise<ShareLink> {

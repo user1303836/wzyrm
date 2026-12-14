@@ -339,7 +339,7 @@ func (d *DB) attributeMatches(ctx context.Context, items []model.Item, text stri
 		if err != nil {
 			return err
 		}
-		rows, err := d.sql.QueryContext(ctx, `SELECT id,transcript_cues_json FROM attachments WHERE transcript_cues_json <> '' AND id IN `+in, args...)
+		rows, err := d.sql.QueryContext(ctx, `SELECT id,transcript_cues_json FROM attachments WHERE deleted_at IS NULL AND transcript_cues_json <> '' AND id IN `+in, args...)
 		if err != nil {
 			return err
 		}

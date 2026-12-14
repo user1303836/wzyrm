@@ -43,6 +43,9 @@
     onOpenTabDump,
     onDownloadAttachment,
     onRevealAttachment,
+    onRemoveFile,
+    onDeletePost,
+    onShareFile,
     onToast
   }: {
     item: Item | null;
@@ -66,6 +69,9 @@
     onOpenTabDump?: (item: Item) => void;
     onDownloadAttachment: (att: Attachment) => void;
     onRevealAttachment: (att: Attachment) => void;
+    onRemoveFile: (att: Attachment) => void;
+    onDeletePost: (item: Item) => void;
+    onShareFile: (att: Attachment) => void;
     onToast?: (msg: string) => void;
   } = $props();
 
@@ -341,6 +347,11 @@
           </button>
         {/if}
 
+        {#if effectiveAtt && !item._queued}
+          <button type="button" onclick={() => onShareFile(effectiveAtt)}
+            class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            title="Share file" aria-label="Share file"><Icon name="share" size={14} /></button>
+        {/if}
         {#if effectiveAtt && !effectiveAtt.source_offline}
           {#if tauriActive}
             <button
@@ -601,6 +612,18 @@
           class="flex items-center gap-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-md -ml-1.5 px-1.5 py-1 cursor-pointer">
           <Icon name="clock" size={14} /> Saved around this time
         </button>
+      {/if}
+
+      {#if !item._queued}
+        <div class="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2 text-[var(--ink-secondary)]">
+          {#if effectiveAtt}
+            <button type="button" title={`Remove ${effectiveAtt.filename}`}
+              class="py-1 hover:text-[var(--status-danger)] cursor-pointer"
+              onclick={() => onRemoveFile(effectiveAtt)}>Remove file</button>
+          {/if}
+          <button type="button" class="py-1 hover:text-[var(--status-danger)] cursor-pointer"
+            onclick={() => onDeletePost(item)}>Delete entire post</button>
+        </div>
       {/if}
 
       <!-- Channel, Extension Pill & Tags -->

@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"time"
 
@@ -18,93 +17,59 @@ func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.T
 	return err
 }
 
-type AttachmentRemoval struct {
-	Event      *model.Event
-	Orphan     bool
-	OtherViews []ViewAttachmentInfo
-}
-
-func (d *DB) DeleteAttachment(ctx context.Context, att *model.Attachment, channelID, actorID string) (*AttachmentRemoval, error) {
+func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ...string) (*model.Event, ViewAttachmentInfo, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
+	var view ViewAttachmentInfo
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, view, err
 	}
 	defer tx.Rollback()
 
-	id := att.ItemID
-	result, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE id=? AND item_id=? AND EXISTS (
-        SELECT 1 FROM items WHERE id=? AND channel_id=? AND deleted_at IS NULL)`, att.ID, id, id, channelID)
+	var parent string
+	err = tx.QueryRowContext(ctx, `SELECT item_id FROM attachments WHERE id=? AND deleted_at IS NULL`, id).Scan(&parent)
+	if err == sql.ErrNoRows {
+		return nil, view, ErrNotFound
+	}
 	if err != nil {
-		return nil, err
+		return nil, view, err
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return nil, ErrNotFound
+	item, err := d.getItemQ(ctx, tx, parent)
+	if err != nil {
+		return nil, view, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins WHERE target_kind='attachment' AND target_id=?`, att.ID); err != nil {
-		return nil, err
+	if err := checkItemWrite(scopes, item.ChannelSlug); err != nil {
+		return nil, view, err
 	}
-
-	removed := &AttachmentRemoval{}
-	if att.BlobHash != "" && att.StorageMode != "linked" {
-		err := tx.QueryRowContext(ctx, `SELECT NOT (
-            EXISTS (SELECT 1 FROM attachments WHERE blob_hash=?1) OR
-            EXISTS (SELECT 1 FROM link_embeds WHERE image_blob_hash=?1 OR favicon_hash=?1) OR
-            EXISTS (SELECT 1 FROM upload_sessions WHERE sha256=?1 AND status='complete' AND attached=0)
-        )`, att.BlobHash).Scan(&removed.Orphan)
-		if err != nil {
-			return nil, err
-		}
-		if removed.Orphan {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM upload_sessions WHERE sha256=? AND attached=1`, att.BlobHash); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if !removed.Orphan {
-		rows, err := tx.QueryContext(ctx, `SELECT a.filename, a.created_at, i.created_at FROM attachments a JOIN items i ON a.item_id=i.id
-            WHERE a.blob_hash=? AND a.linked_path=? AND i.channel_id=? AND i.deleted_at IS NULL`, att.BlobHash, att.LinkedPath, channelID)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name, created, post string
-			if err := rows.Scan(&name, &created, &post); err != nil {
-				return nil, err
-			}
-			for _, ts := range []string{created, post} {
-				removed.OtherViews = append(removed.OtherViews, ViewAttachmentInfo{Filename: name, CreatedAt: parseTime(ts)})
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
+	for i, att := range item.Attachments {
+		if att.ID == id {
+			view = ViewAttachmentInfo{ID: id, ChannelSlug: item.ChannelSlug, StorageMode: att.StorageMode, BlobHash: att.BlobHash, LinkedPath: att.LinkedPath, Filename: att.Filename, CreatedAt: item.CreatedAt, AttachedAt: att.CreatedAt}
+			item.Attachments = append(item.Attachments[:i], item.Attachments[i+1:]...)
+			break
 		}
 	}
 
-	item, err := d.getItemQ(ctx, tx, id)
-	if err != nil {
-		return nil, err
-	}
-	if len(item.Attachments) == 0 && strings.TrimSpace(item.Body) == "" && len(item.Refs) == 0 {
-		removed.Event, err = d.softDeleteItemTx(ctx, tx, id, actorID)
-		if err != nil {
-			return nil, err
-		}
+	var ev *model.Event
+	// Keep the last file with an otherwise empty post so one restore brings back both.
+	if len(item.Attachments) == 0 && strings.TrimSpace(item.Body) == "" && len(item.Refs) == 0 && len(item.Links) == 0 && item.ReplyThreadID == nil {
+		ev, err = d.softDeleteItemTx(ctx, tx, parent, actorID)
 	} else {
-		removed.Event, err = d.attachmentUpdateTx(ctx, tx, item, actorID)
-		if err != nil {
-			return nil, err
+		if _, err := tx.ExecContext(ctx, `UPDATE attachments SET deleted_at=? WHERE id=?`, formatSortableTime(time.Now()), id); err != nil {
+			return nil, view, err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins WHERE target_kind='attachment' AND target_id=?`, id); err != nil {
+			return nil, view, err
+		}
+		ev, err = d.recordItemChangeTx(ctx, tx, item, actorID, "item.updated")
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, view, err
 	}
-	return removed, nil
+	return ev, view, tx.Commit()
 }
 
-func (d *DB) attachmentUpdateTx(ctx context.Context, tx *sql.Tx, item *model.Item, actorID string) (*model.Event, error) {
+func (d *DB) recordItemChangeTx(ctx context.Context, tx *sql.Tx, item *model.Item, actorID, eventType string) (*model.Event, error) {
 	seq, err := d.nextSeqTx(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -117,7 +82,7 @@ func (d *DB) attachmentUpdateTx(ctx context.Context, tx *sql.Tx, item *model.Ite
 	if err := d.reindexItemTx(ctx, tx, item.ID); err != nil {
 		return nil, err
 	}
-	ev := &model.Event{Type: "item.updated", Seq: seq, ItemID: item.ID, ChannelID: item.ChannelID, ThreadID: item.ThreadID, ActorID: actorID, Timestamp: item.UpdatedAt, Payload: item}
+	ev := &model.Event{Type: eventType, Seq: seq, ItemID: item.ID, ChannelID: item.ChannelID, ThreadID: item.ThreadID, ActorID: actorID, Timestamp: item.UpdatedAt, Payload: item}
 	return ev, d.appendEventTx(ctx, tx, ev)
 }
 
@@ -149,7 +114,7 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 	rows, err := tx.QueryContext(ctx, `
 		SELECT i.id, c.slug, COUNT(*) FROM attachments a
 		JOIN items i ON i.id = a.item_id JOIN channels c ON c.id = i.channel_id
-		WHERE i.deleted_at IS NULL AND a.id IN `+in+` GROUP BY i.id`, args...)
+		WHERE i.deleted_at IS NULL AND a.deleted_at IS NULL AND a.id IN `+in+` GROUP BY i.id`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,8 +127,8 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 		if err := rows.Scan(&id, &slug, &count); err != nil {
 			return nil, nil, err
 		}
-		if scopes != nil && !TokenHasScope(scopes, "items:write:"+slug) {
-			return nil, nil, fmt.Errorf("%w: missing required scope: items:write:%s", ErrForbidden, slug)
+		if err := checkItemWrite(scopes, slug); err != nil {
+			return nil, nil, err
 		}
 		parents = append(parents, id)
 		found += count
@@ -217,7 +182,7 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 	}
 	events := make([]model.Event, len(items))
 	for i := range items {
-		ev, err := d.attachmentUpdateTx(ctx, tx, &items[i], actorID)
+		ev, err := d.recordItemChangeTx(ctx, tx, &items[i], actorID, "item.updated")
 		if err != nil {
 			return nil, nil, err
 		}

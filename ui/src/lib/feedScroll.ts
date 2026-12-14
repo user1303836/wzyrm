@@ -1,3 +1,5 @@
+import type { Item } from './types';
+
 type Anchor = 'bottom' | HTMLElement | (() => HTMLElement | null) | null;
 
 export interface FeedAnchor {
@@ -48,7 +50,7 @@ export function createFeedScroll(jumpId?: string) {
   let anchor: Anchor = null;
   let setAnchor: ((anchor: Anchor) => void) | undefined;
 
-  function attach(viewport: HTMLElement, content?: HTMLElement) {
+  function attach(viewport: HTMLElement, content?: HTMLElement, canFollow = () => true) {
     const restore = saved;
     saved = undefined;
     if (!content) {
@@ -91,7 +93,7 @@ export function createFeedScroll(jumpId?: string) {
       if (viewport.scrollTop === lastTop) return;
       const down = viewport.scrollTop > lastTop;
       lastTop = viewport.scrollTop;
-      const next = (down || anchor === 'bottom') && nearBottom(viewport) ? 'bottom' : null;
+      const next = canFollow() && (down || anchor === 'bottom') && nearBottom(viewport) ? 'bottom' : null;
       if (next !== anchor) setAnchor?.(next);
     }
 
@@ -125,4 +127,42 @@ export function createFeedScroll(jumpId?: string) {
     realign: () => setAnchor?.(anchor),
     release: () => setAnchor?.(null)
   };
+}
+
+export function feedEdges(el: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>, headAtTop: boolean) {
+  const top = Math.max(0, el.scrollTop);
+  const bottom = Math.max(0, el.scrollHeight - el.clientHeight - top);
+  const live = headAtTop ? top : bottom;
+  const history = headAtTop ? bottom : top;
+  const threshold = Math.max(220, Math.min(640, el.clientHeight * 0.75));
+  return { older: history <= threshold, newer: live <= threshold, away: live > 96 };
+}
+
+export function visibleAnchor(viewport: HTMLElement) {
+  const top = viewport.getBoundingClientRect().top;
+  const rows = viewport.querySelectorAll<HTMLElement>('[data-item-id]:not([data-item-id^="queued-"])');
+  let first;
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= top || !rect.height) continue;
+    const anchor = { id: row.dataset.itemId!, offset: rect.top - top };
+    // The first post can lose its timestamp when an older page joins the same capture group.
+    if (row !== rows[0]) return anchor;
+    first = anchor;
+  }
+  return first;
+}
+
+export function restoreAnchor(viewport: HTMLElement, anchor?: { id: string; offset: number }) {
+  if (!anchor) return false;
+  const row = viewport.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
+  if (!row) return false;
+  viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;
+  return true;
+}
+
+export function mergeHistory(current: Item[], page: Item[], direction: 'older' | 'newer') {
+  const ids = new Set(current.map(item => item.id));
+  const next = page.filter(item => !ids.has(item.id));
+  return direction === 'older' ? [...current, ...next] : [...next, ...current];
 }

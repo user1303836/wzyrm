@@ -255,9 +255,9 @@ export class ShelfStore {
     });
   }
 
-  restore() {
+  restore(snapshot?: ShelfEntry[]) {
     return this.update((state) => {
-      state.entries = unique([...state.lastClearedShelf, ...state.entries]);
+      state.entries = unique([...(snapshot ?? state.lastClearedShelf), ...state.entries]);
       state.lastClearedShelf = [];
       state.collapsed = false;
     });

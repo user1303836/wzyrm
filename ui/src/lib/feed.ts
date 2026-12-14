@@ -1,7 +1,7 @@
 import type { Item } from './types';
 
 function standalone(item: Item) {
-  return !item.pinned && !item._queued && !item.reply_thread_id && !item.reply_count &&
+  return !item.pinned && !item.expires_at && !item._queued && !item.reply_thread_id && !item.reply_count &&
     item.metadata?.kind !== 'tab_dump';
 }
 

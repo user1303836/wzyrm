@@ -974,6 +974,8 @@ body {
   font-weight: 500;
 }
 
+#retry-clips[hidden] { display: none; }
+
 .footer-right {
   display: flex;
   align-items: center;

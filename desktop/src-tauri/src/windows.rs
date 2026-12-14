@@ -130,9 +130,9 @@ fn now_ms() -> u64 {
 }
 
 pub fn normalize_channel_slug(raw: Option<&str>) -> String {
-    let cleaned = raw.unwrap_or("_").trim().trim_start_matches('#').trim();
+    let cleaned = raw.unwrap_or_default().trim().trim_start_matches('#').trim();
     if cleaned.is_empty() {
-        "_".to_string()
+        "general".to_string()
     } else {
         cleaned.to_string()
     }
@@ -667,8 +667,8 @@ mod tests {
 
     #[test]
     fn normalize_channel_slug_defaults_and_strips_hash() {
-        assert_eq!(normalize_channel_slug(None), "_");
-        assert_eq!(normalize_channel_slug(Some("")), "_");
+        assert_eq!(normalize_channel_slug(None), "general");
+        assert_eq!(normalize_channel_slug(Some("")), "general");
         assert_eq!(normalize_channel_slug(Some("#_")), "_");
         assert_eq!(normalize_channel_slug(Some("#audio")), "audio");
         assert_eq!(normalize_channel_slug(Some("  inspo  ")), "inspo");

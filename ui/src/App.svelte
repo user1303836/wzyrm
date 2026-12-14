@@ -5,9 +5,11 @@
   import { dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, nearBottom, restoreFeedAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { createSpacePreview } from './lib/lightboxPeek';
+  import TrashView from './components/TrashView.svelte';
+  import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type WorkspaceState
@@ -40,6 +42,8 @@
     StatusResponse,
     StorageMigrationState,
     Tag,
+    TrashEntry,
+    TrashKind,
     UserPrefs,
     WSEvent
   } from './lib/types';
@@ -62,7 +66,8 @@
     fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
-    fetchGlobalItems,
+    fetchItemsPage,
+    type PageCursor,
     fetchItem,
     fetchPrefs,
     fetchStatus,
@@ -79,6 +84,9 @@
     listCustomThemes,
     listOfflinePins,
     listSavedViews,
+    listTrash,
+    purgeTrash,
+    restoreDeleted,
     modifyAttachmentTags,
     modifyItemTags,
     normalizeHubUrl,
@@ -88,7 +96,6 @@
     renameDevice,
     retryItemMedia,
     sendToClipboard,
-    searchItems,
     setAuthToken,
     setHubBaseUrl,
     setLibraryRelocatedHandler,
@@ -101,7 +108,12 @@
     type UploadProgress
   } from './lib/api';
   import {
+    changeDestination,
     claimLegacyDropsForLibrary,
+    enqueueOfflineDrop,
+    outboxSignal,
+    releaseUnusedDropUrls,
+    transferFiles,
     getStoredLibraryId,
     listOfflineDrops,
     loadCachedBootstrap,
@@ -117,9 +129,9 @@
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
-  import { channelIndex, channelLabel, displayChannels, mergeChannel, type ChannelUpdate } from './lib/channels';
+  import { channelIndex, channelLabel, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
   import { channelCapture } from './lib/capture';
-  import { createDrafts } from './lib/drafts';
+  import { createDrafts, TransferDrafts, type Draft } from './lib/drafts';
   import { rememberChannel } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
@@ -289,6 +301,16 @@
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
   let feedSearch: AbortController | undefined;
+  let historyRequest: AbortController | undefined;
+  let historyChanges: Map<string, Item | null> | undefined;
+  let countRequest: AbortController | undefined;
+  let countTimer: ReturnType<typeof setTimeout>;
+  let historyError = $state(false);
+  let hasOlder = $state(false);
+  let hasNewer = $state(false);
+  let feedCount = $state<number | null>(null);
+  let archiveCount = $state<number | null>(null);
+  let awayFromLatest = $state(false);
   const recentFeeds = new Map<string, Item[] | null>();
   let activeLibraryId = $state<string | null>(initialLibraryId);
   let feedHub = initialHub;
@@ -301,12 +323,12 @@
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   const draftFor = createDrafts();
+  const transferDrafts = new TransferDrafts();
 
   let wsConnected = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
-  let offlineDrops = $state<QueuedDrop[]>([]);
+  let offlineDrops = $state.raw<QueuedDrop[]>([]);
   const offlineCount = $derived(offlineDrops.length);
-  let retryingOutbox = $state(false);
   let reconnectingStorage = $state(false);
   let storageMigration = $state<StorageMigrationState | null>(null);
   let liveBackupStatus = $state<BackupStatus | null>(null);
@@ -322,7 +344,8 @@
   let offlineCachedBlobs = $state(0);
   let offlineCachedBytes = $state(0);
   let storageInitialAction = $state<'none' | 'restore'>('none');
-  let flushingQueue = false;
+  let flushingQueue = $state(false);
+  let changingDrop = $state(false);
 
   const relocatedTargetUrl = $derived(
     relocatedToOverride || statusInfo?.hub?.relocated_to?.trim() || null
@@ -368,6 +391,13 @@
   let newThreadTitle = $state('');
 
   let toast = $state<{ msg: string; actionLabel?: string; onAction?: () => void } | null>(null);
+  const undo = new UndoStack();
+  let trashOpen = $state(false);
+  let trashCount = $state(0);
+  let trashEntries = $state.raw<TrashEntry[] | null>(null);
+  let trashError = $state('');
+  let trashRequest: AbortController | undefined;
+  let trashTimer: ReturnType<typeof setTimeout>;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let installingYtdlp = $state(false);
   let ytdlpInstallError = $state<string | null>(null);
@@ -552,10 +582,7 @@
   const composeChannelSlug = $derived(
     activeNav.kind === 'channel'
       ? activeNav.slug
-      : channels.find((c) => c.slug === 'general')?.slug ??
-          channels.find((c) => c.kind !== 'scratchpad')?.slug ??
-          channels[0]?.slug ??
-          'general'
+      : permanentDestination(channels)?.slug ?? 'general'
   );
 
   const homeChannelId = $derived(channels.find(ch => ch.slug === composeChannelSlug)?.id);
@@ -612,6 +639,7 @@
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
   const audioLens = $derived(activeNav.kind === 'lens' && activeNav.lens === 'audio');
   let audioBrowser = $state<ReturnType<typeof AudioBrowser>>();
+  const headAtTop = $derived(viewMode !== 'stream' || recentView || sort !== 'newest');
   const feedReady = $derived(!loadingFeed || items.length > 0);
   function atEnd(el: HTMLElement) {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
@@ -625,7 +653,7 @@
       return;
     }
     if (!streamEl) return;
-    const detach = feedScroll.attach(feedViewportEl, streamEl);
+    const detach = feedScroll.attach(feedViewportEl, streamEl, () => !hasNewer && !headAtTop);
     if (resumeFollowing && atEnd(feedViewportEl)) feedScroll.pin();
     resumeFollowing = false;
     return detach;
@@ -684,7 +712,7 @@
     untrack(() => {
       const viewport = feedViewportEl;
       const scroll = feedScroll;
-      if (!viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
+      if (historyRequest || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
       const anchor = captureFeedAnchor(viewport);
       if (!anchor) return;
       void tick().then(() => {
@@ -760,6 +788,129 @@
     toastTimer = setTimeout(() => {
       toast = null;
     }, opts?.durationMs ?? 3200);
+  }
+
+  function offerUndo(message: string, run: UndoAction['run'], key?: string, label = 'Undo') {
+    const action = { run, key };
+    undo.push(action);
+    showToast(message, { actionLabel: label, onAction: () => void performUndo(action), durationMs: 7000 });
+  }
+
+  async function performUndo(action = undo.current) {
+    const revision = connectionRevision;
+    if (!action) return;
+    toast = null;
+    try {
+      if (await undo.undo(action) && revision === connectionRevision && !toast) showToast('Undone');
+    } catch (err) {
+      if (revision !== connectionRevision) return;
+      if (err instanceof HttpError && err.status === 404 && action.key) undo.forget(action.key);
+      showToast(err instanceof Error ? err.message : 'Could not undo this change.');
+    }
+  }
+
+  function scheduleTrashRefresh() {
+    clearTimeout(trashTimer);
+    trashTimer = setTimeout(refreshTrash, 120);
+  }
+
+  async function refreshTrash() {
+    clearTimeout(trashTimer);
+    trashRequest?.abort();
+    const request = trashRequest = new AbortController();
+    const full = trashOpen;
+    try {
+      const result = await listTrash(!full, request.signal);
+      if (request.signal.aborted) return;
+      trashCount = result.total_count;
+      if (full) trashEntries = result.items;
+      trashError = '';
+    } catch (err) {
+      if (!request.signal.aborted && full) trashError = err instanceof Error ? err.message : 'Could not load Recently Deleted.';
+    }
+  }
+
+  function resetRecovery() {
+    undo.clear();
+    trashRequest?.abort();
+    clearTimeout(trashTimer);
+    trashCount = 0;
+    trashOpen = false;
+    trashEntries = null;
+    trashError = '';
+    toast = null;
+  }
+
+  async function restoreFromTrash({ kind, id }: Pick<TrashEntry, 'kind' | 'id'>) {
+    const revision = connectionRevision;
+    const restored = await restoreDeleted(kind, id);
+    if (revision !== connectionRevision) return;
+    undo.forget(`trash:${kind}:${id}`);
+    upsertLocalItem(restored);
+    scheduleTabDumpRefresh();
+    arenaViewRef?.refresh();
+    void refreshBootstrap();
+    await refreshTrash();
+  }
+
+  async function permanentlyDelete(entry?: TrashEntry) {
+    const revision = connectionRevision;
+    const result = await purgeTrash(entry);
+    if (revision !== connectionRevision) return;
+    undo.forget(entry ? `trash:${entry.kind}:${entry.id}` : 'trash:');
+    if (entry?.kind === 'item') {
+      for (const file of trashEntries ?? []) {
+        if (file.item_id === entry.id) undo.forget(`trash:attachment:${file.id}`);
+      }
+    }
+    await refreshTrash();
+    if (result.cleanup_pending) trashError = 'Deleted from Trash. Some storage files could not be cleaned up.';
+  }
+
+  function deleted(message: string, kind: TrashKind, id: string) {
+    offerUndo(message, () => restoreFromTrash({ kind, id }), `trash:${kind}:${id}`);
+    scheduleTrashRefresh();
+    void refreshOfflinePins();
+    void refreshBootstrap();
+  }
+
+  async function deletePost(item: Item) {
+    const revision = connectionRevision;
+    try {
+      await deleteItem(item.id);
+      if (revision !== connectionRevision) return;
+      handleItemRemoved(item.id);
+      deleted('Deleted post', 'item', item.id);
+    } catch { showToast('Could not delete post'); }
+  }
+
+  async function patchAndRefresh(id: string, patch: Parameters<typeof updateItem>[1]) {
+    const revision = connectionRevision;
+    const updated = await updateItem(id, patch);
+    if (revision !== connectionRevision) return;
+    upsertLocalItem(updated);
+    if (activeReplyParent?.id === id) activeReplyParent = updated;
+    scheduleTabDumpRefresh();
+    arenaViewRef?.refresh();
+    refreshLive(null);
+  }
+
+  async function keepItem(item: Item) {
+    if (!item.expires_at) return;
+    const revision = connectionRevision;
+    const expires_at = item.expires_at;
+    try {
+      await patchAndRefresh(item.id, { clear_expiry: true });
+      if (revision === connectionRevision) offerUndo('Kept permanently', () => patchAndRefresh(item.id, { expires_at }));
+    } catch { showToast('Could not keep this post'); }
+  }
+
+  function offerRoutingUndo(item: Item) {
+    const rule = item.routing_applied;
+    const patch = priorRoute(item);
+    if (!rule || !patch) return;
+    const where = item.channel_id !== rule.original_channel_id ? ` to ${channelLabel(item.channel_slug)}` : '';
+    offerUndo(`Applied ${rule.rule_name}${where}`, () => patchAndRefresh(item.id, patch));
   }
 
   function scheduleTabDumpRefresh() {
@@ -1192,15 +1343,11 @@
       const result = await deleteAttachment(att.id);
       if (library !== activeLibraryId) return;
       if (result.item_deleted) handleItemRemoved(result.item_id);
-      else {
-        const updated = await fetchItem(result.item_id);
-        if (library !== activeLibraryId) return;
-        upsertLocalItem(updated);
-      }
-      void refreshOfflinePins();
-      void refreshBootstrap();
-      if (activeNav.kind !== 'channel') void loadFeed(activeNav, { silent: true });
-      showToast(result.cleanup_pending ? 'File removed. Storage cleanup incomplete.' : `Removed ${att.filename}`);
+      else if (result.item) upsertLocalItem(result.item);
+      else refreshLive(result.item_id);
+      if (inspectedTarget?.itemId === result.item_id) inspectedTarget = null;
+      if (result.item_deleted) deleted('Deleted post', 'item', result.item_id);
+      else deleted(`Removed ${att.filename}`, 'attachment', att.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not remove file');
     }
@@ -1271,9 +1418,16 @@
   }
 
   async function handleDeleteView(view: SavedView) {
+    const revision = connectionRevision;
+    const { name, query, icon, view_state, position } = view;
     try {
       await deleteSavedView(view.id);
+      if (revision !== connectionRevision) return;
       replaceSavedViews(savedViews.filter((v) => v.id !== view.id));
+      offerUndo(`Deleted view “${name}”`, async () => {
+        const restored = await createSavedView({ name, query, icon, view_state, position });
+        if (revision === connectionRevision) replaceSavedViews([...savedViews, restored].sort((a, b) => a.position - b.position));
+      });
     } catch {
       showToast('Failed to remove view');
     }
@@ -1302,19 +1456,14 @@
   }
 
   async function moveItemIdToChannel(itemId: string, targetSlug: string) {
-    const existing =
-      items.find((x) => x.id === itemId) ??
-      pinnedItems.find((x) => x.id === itemId) ??
-      threadReplies.find((x) => x.id === itemId);
-    if (existing && existing.channel_slug === targetSlug && !existing.thread_id) {
-      return;
-    }
+    const revision = connectionRevision;
     try {
-      await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
-      showToast(`Moved to ${channelLabel(targetSlug)}`);
-      scheduleTabDumpRefresh();
-      arenaViewRef?.refresh();
-      await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
+      const existing = items.find((x) => x.id === itemId) ?? pinnedItems.find((x) => x.id === itemId)
+        ?? threadReplies.find((x) => x.id === itemId) ?? await fetchItem(itemId);
+      if (revision !== connectionRevision || (existing.channel_slug === targetSlug && !existing.thread_id)) return;
+      const back = priorLocation(existing);
+      await patchAndRefresh(itemId, { channel_slug: targetSlug, clear_thread: true });
+      if (revision === connectionRevision) offerUndo(`Moved to ${channelLabel(targetSlug)}`, () => patchAndRefresh(itemId, back));
     } catch {
       showToast('Move failed');
     }
@@ -1432,22 +1581,7 @@
         showToast('Choose a permanent channel. #archive is temporary.');
         return;
       }
-      const moved = await updateItem(item.id, { channel_id: archive.id, clear_thread: true });
-      if (activeLibraryId !== library) return;
-      upsertLocalItem(moved);
-      void refreshBootstrap();
-      showToast('Moved to #archive', {
-        actionLabel: 'Undo', durationMs: 6000,
-        onAction: async () => {
-          if (activeLibraryId !== library) return;
-          try {
-            const restored = await updateItem(item.id, { channel_id: item.channel_id, thread_id: item.thread_id ?? undefined });
-            if (activeLibraryId !== library) return;
-            upsertLocalItem(restored);
-            void refreshBootstrap();
-          } catch { showToast('Could not undo archive'); }
-        }
-      });
+      await moveItemIdToChannel(item.id, archive.slug);
     } catch { showToast('Could not archive item'); }
   }
 
@@ -1497,18 +1631,12 @@
     }
     entries.push({ kind: 'divider' });
     if (att) entries.push({
-      kind: 'action', id: 'remove-file', label: att.kind === 'image' ? 'Remove image' : 'Remove file',
+      kind: 'action', id: 'remove-file', label: 'Remove file',
       icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
     }, { kind: 'divider' });
     entries.push({
       kind: 'action', id: 'delete', label: 'Delete entire post', icon: 'trash', danger: true,
-      onSelect: async () => {
-        try {
-          await deleteItem(item.id);
-          handleItemRemoved(item.id);
-          void refreshBootstrap();
-        } catch { showToast('Could not delete post'); }
-      }
+      onSelect: () => deletePost(item)
     });
   }
 
@@ -1591,6 +1719,8 @@
 
   function openItemContextMenu(e: MouseEvent, item: Item, triggerEditTags?: () => void) {
     const tauriActive = isTauri();
+    const selected = selectedAttachments.filter((file) => file.item_id === item.id);
+    if (selected.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags);
     const isTabDump = item.metadata?.kind === 'tab_dump';
     const collection = arenaCollections(item)[0];
     const firstLink = item.links?.[0] ?? null;
@@ -1851,10 +1981,7 @@
       await refreshBootstrap();
       if (activeNav.kind === 'channel' && activeNav.slug === ch.slug) {
         const fallbackSlug =
-          channels.find((c) => c.slug === 'general')?.slug ??
-          channels.find((c) => c.kind !== 'scratchpad')?.slug ??
-          channels[0]?.slug ??
-          'general';
+          permanentDestination(channels)?.slug ?? 'general';
         await selectNav({ kind: 'channel', slug: fallbackSlug });
       }
       showToast(`Deleted #${ch.slug}`);
@@ -1871,6 +1998,7 @@
     const prev = activeLibraryId;
     if (prev !== clean) {
       if (prev) {
+        resetRecovery();
         connectionRevision++;
         activeArena = null;
         cancelLiveRefresh();
@@ -1915,10 +2043,18 @@
     return (await listOfflineDrops(library)).map(currentChannels.drop);
   }
 
-  async function refreshOfflineDrops() {
+  async function refreshOfflineDrops(fromOtherWindow = false) {
     const library = activeLibraryId;
     const drops = await readOutbox(library);
-    if (library === activeLibraryId) offlineDrops = drops;
+    if (library !== activeLibraryId) return;
+    if (fromOtherWindow && !saving) {
+      const remaining = new Map(drops.map(drop => [drop.id, drop.channelId]));
+      for (const old of offlineDrops) {
+        if (old.libraryId === library && remaining.get(old.id) !== old.channelId) transferDrafts.release(old.id);
+      }
+    }
+    offlineDrops = drops;
+    syncOptimisticQueuedItems(drops);
   }
 
   async function refreshOfflinePins() {
@@ -2031,6 +2167,7 @@
 
   async function handleLibraryRestored() {
     clearLocalCache(feedHub, activeLibraryId);
+    resetRecovery();
     storageInitialAction = 'none';
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -2206,6 +2343,7 @@
       const library = boot.server_info?.library_id ?? boot.status?.hub?.library_id;
       const initial = !channels.length || activeLibraryId !== library;
       adoptLibraryIdentity(library);
+      if (initial || !trashRequest) scheduleTrashRefresh();
       replaceChannels(boot.channels);
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
@@ -2220,8 +2358,7 @@
 
       if (activeNav.kind === 'channel' && !activeChannel && boot.channels.length &&
           (activeNav.slug === 'general' || activeNav.slug === lastChannel?.slug)) {
-        const fallback = boot.channels.find(c => c.slug === 'general') ??
-          boot.channels.find(c => c.kind !== 'scratchpad') ?? boot.channels[0];
+        const fallback = permanentDestination(boot.channels);
         items = [];
         if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
       }
@@ -2353,6 +2490,9 @@
     const index = rows.findIndex((row) => row.id === id);
     if (index < 0) {
       if (!item) return rows;
+      const first = rows.find(row => !row._queued);
+      const last = rows.at(-1);
+      if (hasNewer && first && item.id > first.id || hasOlder && last && item.id < last.id) return rows;
       if (activeNav.kind === 'lens' && activeNav.lens === 'pinned') {
         return [item, ...rows].sort((a, b) =>
           (b.pinned_at ?? '').localeCompare(a.pinned_at ?? '') || b.id.localeCompare(a.id));
@@ -2387,6 +2527,94 @@
     return true;
   }
 
+  function requestFeed(nav: NavTarget, cursor: PageCursor, signal: AbortSignal, limit = 100) {
+    const date = resolvedDateFilter;
+    return fetchItemsPage({
+      channel: nav.kind === 'channel' ? channels.find(c => c.slug === nav.slug)?.id ?? nav.slug : undefined,
+      threadId: nav.kind === 'channel' ? nav.threadId : undefined,
+      lens: nav.kind === 'lens' ? nav.lens : undefined,
+      search: nav.kind === 'tag' || nav.kind === 'view' ? filterQuery(nav, typeFilter, date?.searchExpr) : undefined,
+      type: typeFilter === 'all' ? undefined : typeFilter,
+      sort, date, cursor, signal, limit
+    });
+  }
+
+  function scheduleFeedCount() {
+    clearTimeout(countTimer);
+    countRequest?.abort();
+    countTimer = setTimeout(async () => {
+      const request = countRequest = new AbortController();
+      try {
+        const page = await requestFeed(activeNav, {}, request.signal, 1);
+        if (request.signal.aborted) return;
+        feedCount = page.total_count;
+        archiveCount = page.archive_count;
+        if (!items.some(it => !it._queued) && page.items.length) void loadFeed(activeNav, { silent: true });
+      } catch {}
+    }, 220);
+  }
+
+  function checkFeedPosition() {
+    const viewport = feedViewportEl;
+    if (!viewport || loadingFeed || feedError || !items.length) return;
+    const edges = feedEdges(viewport, headAtTop);
+    awayFromLatest = edges.away;
+    if (pendingFeedChanges || historyRequest || historyError) return;
+    if (edges.older && hasOlder) void extendFeed('older');
+    else if (edges.newer && hasNewer) void extendFeed('newer');
+  }
+
+  async function extendFeed(direction: 'older' | 'newer') {
+    const rows = items.filter(row => !row._queued);
+    if (!rows.length) return;
+    const request = historyRequest = new AbortController();
+    const changes = historyChanges = new Map<string, Item | null>();
+    const cursor = direction === 'older' ? { before: rows.at(-1)!.id, offset: rows.length } : { after: rows[0].id };
+    try {
+      const page = await requestFeed(activeNav, cursor, request.signal);
+      if (request.signal.aborted) return;
+      const incoming: Item[] = [];
+      for (const row of page.items) {
+        const item = changes.has(row.id) ? changes.get(row.id) : currentChannels.item(row);
+        if (item) incoming.push(item);
+      }
+      const viewport = feedViewportEl;
+      const anchor = viewport && (direction === 'newer') === headAtTop ? visibleAnchor(viewport) : undefined;
+      if (direction === 'newer') feedScroll.release();
+      const next = mergeHistory(items, incoming, direction);
+      const progressed = next.length > items.length;
+      if (direction === 'older') hasOlder = progressed && page.has_older;
+      else hasNewer = progressed && page.has_newer;
+      if (!changes.size) {
+        feedCount = page.total_count;
+        archiveCount = page.archive_count;
+      } else scheduleFeedCount();
+      items = next;
+      if (!hasNewer && offlineDrops.length) syncOptimisticQueuedItems(offlineDrops);
+      await tick();
+      if (!request.signal.aborted && viewport && anchor) restoreAnchor(viewport, anchor);
+    } catch {
+      if (!request.signal.aborted) historyError = true;
+    } finally {
+      if (request === historyRequest) {
+        historyRequest = historyChanges = undefined;
+        checkFeedPosition();
+      }
+    }
+  }
+
+  async function jumpLatest() {
+    focusedItemId = null;
+    if (hasNewer || sort !== 'newest') {
+      sort = 'newest';
+      items = [];
+      await loadFeed(activeNav);
+    }
+    if (headAtTop && feedViewportEl) feedViewportEl.scrollTop = 0;
+    else feedScroll.pin();
+    awayFromLatest = false;
+  }
+
   function resetFeedScroll(jump?: Item, restore?: NavSnapshot) {
     clearTimeout(highlightTimer);
     highlightedItemId = jump?.id ?? null;
@@ -2400,26 +2628,27 @@
     nav: NavTarget,
     opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot }
   ) {
+    const history = nav.kind === 'channel' || nav.kind === 'lens';
+    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && (hasNewer || items.length > 100 && awayFromLatest)
+      && feedViewportEl ? visibleAnchor(feedViewportEl) : undefined);
     if (opts?.silent) invalidateFeeds();
     else if (!opts?.warm) {
       liveChannelId = undefined;
+      hasOlder = hasNewer = awayFromLatest = false;
+      feedCount = archiveCount = null;
       resetFeedScroll(opts?.jump, opts?.restore);
     }
     const reqSeq = ++feedRequestSeq;
     feedSearch?.abort();
+    historyRequest?.abort();
+    historyRequest = historyChanges = undefined;
+    clearTimeout(countTimer);
+    countRequest?.abort();
+    historyError = false;
+    const request = feedSearch = new AbortController();
     const serverType = typeFilter === 'all' ? undefined : typeFilter;
     const dateParams = resolvedDateFilter;
-    const isServerFiltered = Boolean(serverType || dateParams);
     const skipQueued = !!dateParams || serverType === 'tab_dump';
-    const focus = !isServerFiltered && opts?.restore?.focusedItemId;
-    let restoredItem: Promise<Item | null> | undefined;
-    async function withTarget(rows: Item[]) {
-      if (opts?.jump) return includeJumpTarget(rows, opts.jump);
-      if (nav.kind !== 'channel' || !focus || rows.some((item) => item.id === focus) || reqSeq !== feedRequestSeq) return rows;
-      // A jump can be older than both the cached and live page. Mount it before applying scrollTop.
-      const target = await (restoredItem ??= fetchItem(focus).catch(() => null));
-      return target && itemForFeed(target, nav) ? includeJumpTarget(rows, target) : rows;
-    }
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
     const hub = getEffectiveHubUrl();
     const token = getAuthToken();
@@ -2435,6 +2664,8 @@
     const changes = new Map<string, Item | null>();
     pendingFeedChanges = changes;
     const recent = recentFeeds.get(key);
+    const target = opts?.jump?.id ?? anchor?.id;
+    const around = history ? target : undefined;
     let cached = recent ?? (opts?.warm ? items : undefined);
     const restore = async () => {
       if (opts?.silent) return;
@@ -2443,34 +2674,42 @@
       if (recent === undefined && (!savedAfterReconnect || savedAfterReconnect.has(key))) {
         cached = await loadCachedFeed(key, lib) ?? cached;
       }
-      if (!cached?.length || pendingFeedChanges !== changes) return;
+      if (!cached?.length || pendingFeedChanges !== changes || (target && !cached.some(row => row.id === target))) return;
       const rows = skipQueued || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
-      const visible = await withTarget(rows.map(currentChannels.item));
-      if (pendingFeedChanges === changes && !changes.size) items = visible;
+      if (pendingFeedChanges === changes && !changes.size) items = rows.map(currentChannels.item);
     };
     const restoring = restore();
 
     try {
-      let fresh: Item[] = [];
-      if (nav.kind === 'channel') {
-        fresh = await fetchChannelItems(channels.find((c) => c.slug === nav.slug)?.id ?? nav.slug, {
-          threadId: nav.threadId ?? undefined,
-          type: serverType,
-          after: dateParams?.after,
-          beforeDate: dateParams?.before,
-          limit: 100
-        });
-      } else if (nav.kind === 'lens') {
-        fresh = await fetchGlobalItems(nav.lens, undefined, 120, {
-          type: serverType,
-          after: dateParams?.after,
-          beforeDate: dateParams?.before
-        });
-      } else {
-        feedSearch = new AbortController();
-        fresh = await searchItems(filterQuery(nav, typeFilter, dateParams?.searchExpr), 100, feedSearch.signal, sort);
-      }
+      const limit = opts?.silent ? Math.max(100, Math.min(200, items.length)) : 100;
+      const page = await requestFeed(nav, { around }, request.signal, limit).catch(err => {
+        if (around && err instanceof HttpError && err.status === 404) return requestFeed(nav, {}, request.signal, limit);
+        throw err;
+      });
       if (reqSeq !== feedRequestSeq) return;
+      let fresh = page.items;
+      // A reader may already be scrolling the cached head when a jump's context arrives.
+      if (around && feedScroll.reading && page.has_newer && cached?.length && fresh.length && cached[0].id > fresh[0].id) {
+        const newer = await requestFeed(nav, { after: fresh[0].id }, request.signal);
+        if (reqSeq !== feedRequestSeq) return;
+        fresh = mergeHistory(fresh, newer.items, 'newer');
+        page.has_newer = newer.has_newer;
+      }
+      if (history && !around && page.has_older && fresh.length && feedScroll.reading && feedViewportEl) {
+        const visible = visibleAnchor(feedViewportEl);
+        const last = fresh[fresh.length - 1];
+        // A new arrival may push a row the reader is looking at just past the page boundary.
+        if (visible && visible.id < last.id) {
+          const previous = await requestFeed(nav, { before: last.id }, request.signal);
+          if (reqSeq !== feedRequestSeq) return;
+          fresh = mergeHistory(fresh, previous.items, 'older');
+          page.has_older = previous.has_older;
+        }
+      }
+      hasOlder = page.has_older;
+      hasNewer = page.has_newer;
+      feedCount = page.total_count;
+      archiveCount = page.archive_count;
       if (recent && recent.length === fresh.length) {
         let unchanged = true;
         for (let i = 0; i < fresh.length; i++) {
@@ -2479,14 +2718,14 @@
         }
         if (unchanged) fresh = recent;
       }
-      const mergedFresh = skipQueued ? fresh : await mergeQueuedItems(nav, fresh);
-      let next = await withTarget(mergedFresh);
+      let next = skipQueued || page.has_newer ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       // A response started before a live edit or deletion must not replace it.
       for (const [id, change] of changes) next = applyFeedChange(next, id, change);
       items = next;
-      if (nav.kind === 'channel' && !nav.threadId && !isServerFiltered) liveChannelId = activeChannel?.id;
-      if (!changes.size && recentFeeds.get(key) === recent) {
+      if (nav.kind === 'channel' && !nav.threadId && !serverType && !dateParams && !page.has_newer) liveChannelId = activeChannel?.id;
+      if (changes.size) scheduleFeedCount();
+      if (!changes.size && !page.has_newer && recentFeeds.get(key) === recent) {
         rememberFeed(key, fresh);
         if (fresh !== recent) {
           savedAfterReconnect?.add(key);
@@ -2506,7 +2745,7 @@
           fallback = recentFeeds.get(unfilteredKey) ?? await loadCachedFeed(unfilteredKey, lib) ?? [];
         }
         const mergedQueued = skipQueued ? fallback : await mergeQueuedItems(nav, fallback);
-        const visible = await withTarget(mergedQueued.map(currentChannels.item));
+        const visible = mergedQueued.map(currentChannels.item);
         if (reqSeq !== feedRequestSeq || changes.size) return;
         items = visible;
         if (!fallback.length && (!opts?.silent || items.length === 0)) {
@@ -2515,8 +2754,15 @@
       }
     } finally {
       if (reqSeq === feedRequestSeq) {
-        pendingFeedChanges = null;
         loadingFeed = false;
+        await tick();
+        if (reqSeq !== feedRequestSeq) return;
+        if (anchor && feedViewportEl) {
+          feedScroll.release();
+          restoreAnchor(feedViewportEl, anchor);
+        }
+        pendingFeedChanges = null;
+        checkFeedPosition();
       }
     }
   }
@@ -2650,6 +2896,7 @@
     viewMode = mode;
     resetFeedScroll();
     const scroll = feedScroll;
+    void tick().then(checkFeedPosition);
     navigation.push(before);
     if (viewport && anchor) void tick().then(() => {
       if (scroll !== feedScroll || viewport !== feedViewportEl) return;
@@ -2661,8 +2908,8 @@
   }
 
   function queuedInFeed(drop: QueuedDrop, nav: NavTarget) {
-    return (nav.kind === 'lens' && nav.lens === 'everything') ||
-      (nav.kind === 'channel' && nav.slug === drop.channelSlug && (nav.threadId ?? null) === (drop.threadId ?? null));
+    return drop.state !== 'needs_attention' && ((nav.kind === 'lens' && nav.lens === 'everything') ||
+      (nav.kind === 'channel' && nav.slug === drop.channelSlug && (nav.threadId ?? null) === (drop.threadId ?? null)));
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
@@ -2674,44 +2921,24 @@
     return matching.length ? [...matching, ...serverItems] : serverItems;
   }
 
-  function syncOptimisticQueuedItems(currentDrops: QueuedDrop[]) {
-    const byId = new Map(currentDrops.map((d) => [`queued-${d.id}`, d]));
-    let changed = false;
-    const next = items
-      .filter((it) => {
-        if (!it._queued) return true;
-        if (!byId.has(it.id)) {
-          changed = true;
-          return false;
-        }
-        return true;
-      })
-      .map((it) => {
-        if (!it._queued) return it;
-        const drop = byId.get(it.id);
-        if (!drop) return it;
-        if (it._queueState !== (drop.state ?? 'queued') || it._queueError !== drop.lastError) {
-          changed = true;
-          return queuedDropToOptimisticItem(drop);
-        }
-        return it;
-      });
-    if (changed) items = next;
+  function syncOptimisticQueuedItems(drops: QueuedDrop[]) {
+    releaseUnusedDropUrls(drops);
+    if (!drops.length && !items.some(it => it._queued)) return;
+    const queued = hasNewer || resolvedDateFilter ? [] : drops.filter(drop => queuedInFeed(drop, activeNav)).map(queuedDropToOptimisticItem).reverse();
+    items = [...queued, ...items.filter(it => !it._queued)];
   }
 
   async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
     const library = activeLibraryId;
-    if (flushingQueue || !library) return;
+    if (flushingQueue || changingDrop || !library) return;
     const revision = connectionRevision;
     flushingQueue = true;
-    retryingOutbox = Boolean(opts?.includeFailed || opts?.targetId);
     try {
       // Tabs share the same IndexedDB queue and can reconnect simultaneously.
       if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, flush);
       else await flush();
     } finally {
       flushingQueue = false;
-      retryingOutbox = false;
     }
 
     async function flush() {
@@ -2728,19 +2955,29 @@
           : queued.filter((d) => !d.state || d.state === 'queued');
 
       let sentAny = false;
+      let routed = false;
       for (const drop of candidates) {
         if (revision !== connectionRevision || library !== activeLibraryId) return;
         let sentItemId = drop.sentItemId;
         try {
           if (!sentItemId) {
             const saved = await postItem(drop.channelId || drop.channelSlug, {
+              captureId: drop.id,
               body: drop.body,
               threadId: drop.threadId,
               files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
             });
             sentItemId = saved.id;
+            if (revision === connectionRevision) {
+              upsertLocalItem(saved);
+              if (saved.routing_applied) {
+                offerRoutingUndo(saved);
+                routed = true;
+              }
+            }
           }
           await removeOfflineDrop(drop.id);
+          transferDrafts.release(drop.id);
           sentAny = true;
         } catch (err) {
           const attempts = (drop.attempts ?? 0) + 1;
@@ -2750,7 +2987,7 @@
               .catch(() => showToast('Saved to hub. Could not update the Outbox.'));
             continue;
           }
-          if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+          if (err instanceof HttpError && err.status === 401) {
             await updateOfflineDrop({
               ...drop,
               state: 'auth_required',
@@ -2760,7 +2997,7 @@
             showToast('Queued item waiting for sign-in');
             break;
           }
-          if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+          if (err instanceof HttpError) {
             await updateOfflineDrop({
               ...drop,
               state: 'needs_attention',
@@ -2784,23 +3021,69 @@
       offlineDrops = remaining;
       syncOptimisticQueuedItems(remaining);
       if (sentAny) {
-        showToast('Synced offline queue');
-        await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
+        if (!routed && !remaining.length) showToast('Synced offline queue');
+        refreshLive(null);
       }
     }
   }
 
-  async function handleDiscardOfflineDrop(dropId: string) {
+  async function editTransfer(id: string, action: 'discard' | 'restore' | 'change', target?: string) {
+    if (flushingQueue || changingDrop) return;
+    const library = activeLibraryId;
+    const revision = connectionRevision;
+    changingDrop = true;
     try {
-      await removeOfflineDrop(dropId);
-    } catch {
-      showToast('Could not discard queued item');
-      return;
+      if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, edit);
+      else await edit();
+    } catch (err) {
+      if (revision === connectionRevision) showToast(action === 'discard' ? 'Could not discard queued item'
+        : err instanceof Error ? err.message : 'Could not update transfer');
+    } finally {
+      changingDrop = false;
+      await refreshOfflineDrops();
     }
-    const remaining = await readOutbox();
-    offlineDrops = remaining;
-    syncOptimisticQueuedItems(remaining);
-    showToast('Discarded queued item');
+
+    async function edit() {
+      const drop = (await readOutbox(library)).find(d => d.id === id);
+      if (!drop || revision !== connectionRevision) return;
+      const channel = channels.find(c => c.id === (target ?? drop.channelId)) ?? permanentDestination(channels);
+      if (action === 'change') {
+        if (!channel || channel.id !== target || drop.sentItemId) return;
+        await updateOfflineDrop(changeDestination(drop, channel));
+        transferDrafts.release(id);
+        return;
+      }
+      if (action === 'restore') {
+        if (!channel || drop.sentItemId) return;
+        const threadId = channel.id === drop.channelId ? drop.threadId ?? null : null;
+        const draft = draftFor(library, threadId ? `thread:${threadId}` : `channel:${channel.id}`);
+        const files = transferFiles(drop);
+        await removeOfflineDrop(id);
+        transferDrafts.release(id);
+        const existing = draft.value;
+        draft.set({
+          body: existing.body.trim() === drop.body ? existing.body : [existing.body, drop.body].filter(Boolean).join('\n'),
+          files: [...existing.files, ...files], split: existing.split
+        });
+        draft.flush();
+        if (draft.value.body.trim() === drop.body && !existing.files.length && channel.id === drop.channelId) {
+          transferDrafts.hold(id, draft, { body: drop.body, files });
+        }
+        if (revision !== connectionRevision) return;
+        void selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId });
+        capture = { channelId: channel.id, threadId, draft };
+        await tick();
+        composerRef?.focus();
+        return;
+      }
+      await removeOfflineDrop(id);
+      transferDrafts.release(id);
+      if (revision !== connectionRevision) return;
+      offerUndo('Discarded queued item', async () => {
+        await enqueueOfflineDrop(drop);
+        await refreshOfflineDrops();
+      });
+    }
   }
 
   function selectAndFocusComposer(nav: NavTarget) {
@@ -2817,6 +3100,8 @@
       activeNav: $state.snapshot(activeNav),
       viewMode, typeFilter, dateFilter: $state.snapshot(dateFilter), sort, gridDensity,
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
+      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') && (hasNewer || items.length > 100 && awayFromLatest)
+        ? visibleAnchor(viewport) : undefined,
       following: viewport ? viewMode === 'stream' && !feedScroll.reading && atEnd(viewport) : navigation.current?.following,
       focusedItemId,
       quickFind: quickFind && (quickFindRef?.snapshot() ?? quickFind),
@@ -2843,13 +3128,17 @@
     highlightedItemId = null;
     const previous = captureNavigation();
     const same = sameWorkspace(previous, state);
-    if (!same) {
+    if (!same || (state.anchor && !items.some(it => it.id === state.anchor?.id)) ||
+        (hasNewer && !state.anchor && state.following)) {
       inspectedTarget = activeReplyParent = null;
       pinnedDrawerOpen = false;
       void selectNav(state.activeNav, undefined, state);
     } else if (feedViewportEl) {
       if (state.activeTabDumpId || state.activeArenaItemId) feedScroll.save(state.scrollTop);
-      else if (feedViewportEl.scrollTop !== state.scrollTop) {
+      else if (state.anchor) {
+        feedScroll.release();
+        restoreAnchor(feedViewportEl, state.anchor);
+      } else if (feedViewportEl.scrollTop !== state.scrollTop) {
         feedScroll.release();
         feedViewportEl.scrollTop = state.scrollTop;
       }
@@ -3026,7 +3315,7 @@
       activeNav.kind === 'channel' &&
       activeNav.slug === targetSlug &&
       (activeNav.threadId ?? null) === (item.thread_id ?? null);
-    if (targetSlug && (!sameChannel || dateFilter || typeFilter !== 'all' || loadingFeed || activeArena || activeTabDumpId)) {
+    if (targetSlug && (!sameChannel || !items.some(row => row.id === item.id) || dateFilter || typeFilter !== 'all' || loadingFeed || activeArena || activeTabDumpId)) {
       const loading = selectNav({ kind: 'channel', slug: targetSlug, threadId: item.thread_id ?? null }, item);
       const scroll = feedScroll;
       await loading;
@@ -3051,7 +3340,7 @@
 
   async function handleSendDrop(posts: CapturePost[]) {
     const target = capture;
-    const saved = await saveToChannel(posts, destination, target.threadId);
+    const saved = await saveToChannel(posts, destination, target.threadId, false, target.draft);
     if (saved === posts.length && capture === target && !target.draft.hasContent) capture = defaultCapture;
     return saved;
   }
@@ -3060,7 +3349,7 @@
     void saveToChannel([{ body: '', files }], channels.find(ch => ch.slug === slug), null, true);
   }
 
-  async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null, direct = false) {
+  async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null, direct = false, draft?: Draft) {
     if (!channel) {
       showToast('Choose an available channel');
       return 0;
@@ -3074,17 +3363,44 @@
     });
     let saved = 0;
     let queued: QueuedDrop | undefined;
+    let routed = false;
+    let retried = false;
     saving++;
     try {
       for (const post of posts) {
-        const result = await save(post);
-        saved++;
-        if (!isCurrent()) return saved;
+        const retryId = draft && transferDrafts.find(draft, post);
+        const result = await save(post, retryId);
         if ('channelSlug' in result) {
           queued = result;
-          if (queuedInFeed(queued, activeNav)) items = [queuedDropToOptimisticItem(queued), ...items];
-          if (queued.state === 'queued') isOffline = true;
-        } else upsertLocalItem(result);
+          if (draft && result.state === 'needs_attention') {
+            transferDrafts.hold(result.id, draft, post);
+            if (!result.memoryOnly) draft.storedInTransfers(post);
+          } else {
+            saved++;
+            transferDrafts.release(result.id, true);
+          }
+          if (isCurrent() && result.state === 'queued') isOffline = true;
+        } else {
+          saved++;
+          if (retryId) {
+            retried = true;
+            transferDrafts.release(retryId, true);
+            try {
+              await removeOfflineDrop(retryId);
+            } catch {
+              const drop = offlineDrops.find(d => d.id === retryId);
+              if (drop) await updateOfflineDrop({ ...drop, sentItemId: result.id, lastError: 'Saved to hub. Retry to remove the local copy.' });
+            }
+          }
+          if (isCurrent()) {
+            upsertLocalItem(result);
+            if (result.routing_applied) {
+              offerRoutingUndo(result);
+              routed = true;
+            }
+          }
+        }
+        if (!isCurrent()) return saved;
       }
       rememberChannel(activeLibraryId, channel.id);
       const sameChannel = activeNav.kind === 'channel' && activeChannel?.id === channel.id &&
@@ -3095,10 +3411,11 @@
         onAction: () => selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId })
       };
       if (queued) {
-        showToast(queued.state === 'auth_required'
-          ? 'Saved to Outbox — sign in to sync'
+        if (queued.memoryOnly) showToast(`${queued.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+        else if (queued.state === 'needs_attention') showToast(queued.lastError || 'Could not save capture', { durationMs: 5000 });
+        else showToast(queued.state === 'auth_required' ? 'Saved to Outbox — sign in to sync'
           : 'Saved to offline queue — will sync automatically', jump);
-      } else if (direct || channel.id !== homeChannelId) {
+      } else if (!routed && (direct || channel.id !== homeChannelId)) {
         const count = posts[0].files.length;
         const what = direct ? ` ${count} ${count === 1 ? 'file' : 'files'}` : '';
         showToast(`Saved${what} to ${channelLabel(channel.slug)}`, jump);
@@ -3106,9 +3423,9 @@
     } catch (err) {
       if (isCurrent()) showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
     } finally {
-      if (isCurrent() && saved) {
-        if (queued) void refreshOfflineDrops();
-        refreshLive(null);
+      if (isCurrent()) {
+        if (queued || retried) void refreshOfflineDrops();
+        if (saved) refreshLive(null);
       }
       saving--;
       if (!saving) uploadProgress = null;
@@ -3192,6 +3509,8 @@
       const change = itemForFeed(it, activeNav);
       if (change) feedError = null;
       pendingFeedChanges?.set(it.id, change);
+      historyChanges?.set(it.id, change);
+      scheduleFeedCount();
       items = applyFeedChange(items, it.id, change);
     }
 
@@ -3226,6 +3545,8 @@
     cancelLiveRead(itemId);
     invalidateFeeds();
     pendingFeedChanges?.set(itemId, null);
+    historyChanges?.set(itemId, null);
+    scheduleFeedCount();
     items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
@@ -3282,7 +3603,7 @@
     const removedNav = (nav: NavTarget) => nav.kind === 'channel' &&
       (channel ? nav.slug === deletedSlug : !!ev.thread_id && nav.threadId === ev.thread_id);
     const remaining = channels.filter((c) => c.id !== ev.channel_id);
-    const next = remaining.find((c) => c.slug === 'general') ?? remaining.find((c) => c.kind !== 'scratchpad') ?? remaining[0];
+    const next = permanentDestination(remaining);
     function fallback(nav: NavTarget): NavTarget {
       if (!channel && nav.kind === 'channel') return { kind: 'channel', slug: nav.slug };
       return next ? { kind: 'channel', slug: next.slug } : { kind: 'lens', lens: 'everything' };
@@ -3314,6 +3635,17 @@
       if (revision !== connectionRevision) return;
       upsertLocalItem(updated);
       if (activeReplyParent?.id === updated.id) activeReplyParent = updated;
+      if (remove.length) {
+        offerUndo(`Removed #${remove.join(', #')}`, async () => {
+          const restored = file
+            ? await modifyAttachmentTags(file.id, remove, [])
+            : await modifyItemTags(target.id, remove, []);
+          if (revision !== connectionRevision) return;
+          upsertLocalItem(restored);
+          if (activeReplyParent?.id === restored.id) activeReplyParent = restored;
+          refreshLive(null);
+        });
+      }
       refreshLive(null);
     }).catch(() => showToast('Could not update tags'));
   }
@@ -3364,6 +3696,10 @@
   }
 
   function cancelLiveRefresh() {
+    clearTimeout(countTimer);
+    countRequest?.abort();
+    historyRequest?.abort();
+    historyRequest = historyChanges = undefined;
     clearTimeout(savedViewRefresh);
     for (const id of liveReads.keys()) cancelLiveRead(id);
   }
@@ -3401,6 +3737,8 @@
 
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
+    if (ev.type === 'trash.updated' || ev.type === 'item.deleted' || ev.type === 'item.updated' ||
+        (ev.type === 'item.created' && trashCount)) scheduleTrashRefresh();
 
     if (ev.type === 'clipboard.handoff') {
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
@@ -3923,6 +4261,11 @@
       return;
     }
     const editing = isEditing(e);
+    if (undo.current && isUndoShortcut(e, editing) && !quickFind && !lightboxEntry && !readerLink) {
+      e.preventDefault();
+      void performUndo();
+      return;
+    }
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
@@ -4142,6 +4485,7 @@
   }
 
   async function handleHubReconnected() {
+    resetRecovery();
     disconnectWS?.();
     disconnectWS = null;
     wsConnected = false;
@@ -4416,6 +4760,7 @@
       isOffline = true;
     };
     function syncDeviceSettings(event: StorageEvent) {
+      if (event.key === outboxSignal) void refreshOfflineDrops(true);
       if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
       if (event.key === 'wzyrm_device' && !device.id) {
         device = { name: detectDefaultDevice() };
@@ -4423,6 +4768,12 @@
         if (recentView) void loadFeed(activeNav, { silent: true });
       }
     }
+    function warnUnpersisted(event: BeforeUnloadEvent) {
+      if (!offlineDrops.some(drop => drop.memoryOnly)) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -4452,6 +4803,8 @@
       void unlistenFind.then((remove) => remove());
       clearTimeout(highlightTimer);
       if (toastTimer) clearTimeout(toastTimer);
+      clearTimeout(trashTimer);
+      trashRequest?.abort();
       unlistenStash?.();
       unlistenOutboundDrag?.();
       if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
@@ -4460,7 +4813,9 @@
       cancelLiveRefresh();
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
+      window.removeEventListener('beforeunload', warnUnpersisted);
       window.removeEventListener('storage', syncDeviceSettings);
+      releaseUnusedDropUrls();
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
@@ -4538,6 +4893,14 @@
           } catch {
             showToast('Could not rename category');
           }
+        }}
+        {trashCount}
+        onOpenTrash={() => {
+          trashEntries = null;
+          trashError = '';
+          trashOpen = true;
+          toast = null;
+          void refreshTrash();
         }}
         onEditView={handleEditView}
         onDeleteView={handleDeleteView}
@@ -4637,9 +5000,16 @@
                   {formatTTL(activeChannel.default_ttl_sec)}
                 </span>
               {/if}
-              {#if !loadingFeed && !feedError && filteredItems.length > 0}
-                <span data-tauri-drag-region class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5">
-                  {audioLens ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0) : (browseRef?.count() ?? filteredItems.length)}
+              {#if !loadingFeed && !feedError && (audioLens ? filteredItems.length > 0 : feedCount !== null ? (feedCount > 0 || hasFilters) : filteredItems.length > 0)}
+                <span data-tauri-drag-region data-feed-count class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5"
+                  title={hasFilters ? 'Matching posts in this archive' : 'Total posts'}>
+                  {audioLens
+                    ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0).toLocaleString()
+                    : viewMode === 'list' && browseRef
+                      ? browseRef.count().toLocaleString()
+                      : feedCount !== null
+                        ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
+                        : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
                 </span>
               {/if}
             </div>
@@ -4833,7 +5203,7 @@
         <div class="relative flex-1 min-h-0 flex flex-col">
           <div bind:this={feedViewportEl} data-wzyrm-part="feed"
             role="presentation" onpointermove={() => pointToPreview = true}
-            onscroll={(e) => { if (arrivals.length && atLatest(e.currentTarget)) arrivals = []; }}
+            onscroll={(e) => { if (arrivals.length && atLatest(e.currentTarget)) arrivals = []; checkFeedPosition(); }}
             onfocusin={(e) => {
               const id = e.target instanceof Element && e.target.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
               if (id) focusedItemId = id;
@@ -5036,6 +5406,7 @@
                       onFocusItem={(target) => (focusedItemId = target.id)}
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onTogglePin={handleTogglePin}
+                      onKeep={keepItem}
                       onContextMenu={(e, target) => openItemContextMenu(e, target)}
                       onToast={(msg) => showToast(msg)}
                     />
@@ -5070,6 +5441,7 @@
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                       onTogglePin={handleTogglePin}
+                      onKeep={keepItem}
                       onAddTag={changeTags}
                       onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
                       onRemoveAttachmentTag={removeAttachmentTag}
@@ -5088,13 +5460,30 @@
             {/if}
           </div>
 
-          {#if newItemCount}
+          {#if newItemCount && (!hasNewer && !awayFromLatest && !historyError || latestAtTop)}
             <button type="button" class="new-items" data-wzyrm-part="new-items" aria-live="polite"
               style:bottom={latestAtTop ? undefined : (actionsHeight ? actionsHeight + 28 : 12) + 'px'}
               style:top={latestAtTop ? '12px' : undefined} onclick={showLatest}>
               {newItemCount} new {newItemCount === 1 ? 'item' : 'items'}
               <Icon name="arrow-up" size={14} class={latestAtTop ? '' : 'rotate-180'} />
             </button>
+          {/if}
+          {#if !loadingFeed && !feedError && (hasNewer || awayFromLatest || historyError)}
+            <div class="absolute inset-x-0 flex justify-center gap-2 pointer-events-none" style:bottom={`${actionsHeight ? actionsHeight + 32 : 14}px`}>
+              {#if historyError}
+                <button type="button" class="jump-latest" onclick={() => { historyError = false; checkFeedPosition(); }}>Retry loading history</button>
+              {/if}
+              {#if newItemCount && !latestAtTop}
+                <button type="button" class="jump-latest" data-wzyrm-part="new-items" aria-live="polite" onclick={() => hasNewer ? void jumpLatest() : showLatest()}>
+                  {newItemCount} new {newItemCount === 1 ? 'item' : 'items'}
+                  <Icon name="chevron-down" size={14} />
+                </button>
+              {:else if hasNewer || awayFromLatest}
+                <button type="button" class="jump-latest" onclick={jumpLatest}>
+                  <Icon name={headAtTop ? 'arrow-up' : 'chevron-down'} size={14} /> Jump to latest
+                </button>
+              {/if}
+            </div>
           {/if}
 
           <SelectionBar
@@ -5116,7 +5505,8 @@
         <div class="flex flex-col shrink-0" bind:clientHeight={composeHeight}>
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
-            onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
+            onCleared={(restore) => offerUndo('Shelf cleared', restore, 'shelf', 'Restore')}
+            onPosted={(it, library) => { if (activeLibraryId === library) { upsertLocalItem(it); offerRoutingUndo(it); } }} />
         {/key}
         {#if (!activeTabDumpId && !activeArena) || !panels}
         <Composer
@@ -5143,12 +5533,14 @@
 
         {#if toast}
           <div
+            role="status"
+            data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
             style:bottom={`calc(${composeHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
             class="fixed right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
-            <span>{toast.msg}</span>
+            <span class="truncate max-w-[min(55vw,28rem)]">{toast.msg}</span>
             {#if toast.actionLabel && toast.onAction}
               <button
                 type="button"
@@ -5228,6 +5620,7 @@
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onTogglePin={handleTogglePin}
+        onKeep={keepItem}
         onAddTag={changeTags}
         onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
         onRemoveAttachmentTag={removeAttachmentTag}
@@ -5265,6 +5658,9 @@
           onOpenTabDump={(target) => openTabDump(target.id)}
           onDownloadAttachment={handleDownloadSingleAttachment}
           onRevealAttachment={handleRevealAttachment}
+          onRemoveFile={removeAttachment}
+          onDeletePost={deletePost}
+          onShareFile={(att) => shareFiles([att])}
           onToast={(msg) => showToast(msg)}
         />
       {/if}
@@ -5289,7 +5685,8 @@
       {wsConnected}
       {isOffline}
       {offlineDrops}
-      {retryingOutbox}
+      {channels}
+      retryingOutbox={flushingQueue || changingDrop || saving > 0}
       {reconnectingStorage}
       status={statusInfo}
       {serverInfo}
@@ -5309,9 +5706,16 @@
       onReconnectStorage={handleReconnectStorage}
       onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
       onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetId: id })}
-      onDiscardOutboxItem={handleDiscardOfflineDrop}
+      onDiscardOutboxItem={id => editTransfer(id, 'discard')}
+      onRestoreOutboxItem={id => editTransfer(id, 'restore')}
+      onChangeOutboxDestination={(id, target) => editTransfer(id, 'change', target)}
     />
   </div>
+
+  {#if trashOpen}
+    <TrashView entries={trashEntries} error={trashError} onRefresh={refreshTrash} onRestore={restoreFromTrash}
+      onPurge={permanentlyDelete} onClose={() => { trashOpen = false; trashEntries = null; }} />
+  {/if}
 
   {#if quickFind && QuickFind}
     {#key quickFind}
@@ -5637,6 +6041,22 @@
     cursor: pointer;
   }
   .new-items:hover { background: var(--bg-hover); }
+  .jump-latest {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    padding: 6px 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 20px;
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow: var(--shadow-popover);
+  }
+  .jump-latest:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .history-button {
     display: grid;
     place-items: center;

@@ -133,7 +133,37 @@ export interface ImageSignature {
   dominant_colors: string[] | null;
 }
 
+export type TrashKind = 'item' | 'attachment';
+
+export interface TrashEntry {
+  kind: TrashKind;
+  id: string;
+  item_id: string;
+  channel_id: string;
+  channel_slug: string;
+  body?: string;
+  filename?: string;
+  file_count?: number;
+  parent_deleted?: boolean;
+  deleted_at: string;
+}
+
+export interface ItemsPage {
+  items: Item[];
+  total_count: number | null;
+  archive_count: number | null;
+  has_older: boolean;
+  has_newer: boolean;
+}
+
 export interface Item {
+  routing_applied?: {
+    rule_name: string;
+    original_channel_slug: string;
+    original_channel_id: string;
+    original_expires_at?: string;
+    added_tags: string[];
+  };
   id: string;
   seq: number;
   channel_id: string;
@@ -185,7 +215,7 @@ export interface PluginAction {
   scope: 'channel' | 'thread' | 'item';
 }
 
-export type TypeFilter = 'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump';
+export type TypeFilter = 'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump' | 'note';
 export type SearchSort = 'newest' | 'oldest' | 'relevance';
 export type GridDensity = 'compact' | 'standard' | 'large';
 
@@ -229,6 +259,7 @@ export interface ShareLink {
   item_ids: string[];
   attachment_ids?: string[];
   include_post?: boolean;
+  include_body?: boolean;
   title?: string;
   created_by?: string;
   expires_at: string;
@@ -419,6 +450,7 @@ export type QueuedDropState = 'queued' | 'auth_required' | 'needs_attention';
 export interface QueuedDrop {
   id: string;
   sentItemId?: string;
+  memoryOnly?: string;
   libraryId?: string;
   channelSlug: string;
   channelId: string;

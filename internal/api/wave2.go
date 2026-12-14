@@ -465,6 +465,8 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ItemIDs       []string `json:"item_ids"`
 		AttachmentIDs []string `json:"attachment_ids"`
+		AttachmentID  string   `json:"attachment_id"`
+		IncludeBody   bool     `json:"include_body"`
 		IncludePost   bool     `json:"include_post"`
 		TTLSec        *int64   `json:"ttl_sec"`
 		Title         string   `json:"title"`
@@ -472,6 +474,9 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	if req.AttachmentID != "" {
+		req.AttachmentIDs = append(req.AttachmentIDs, req.AttachmentID)
 	}
 	if len(req.ItemIDs)+len(req.AttachmentIDs) == 0 {
 		writeError(w, http.StatusBadRequest, "item_ids or attachment_ids required")
@@ -489,7 +494,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sh, err := s.db.CreateSelectionShare(r.Context(), req.ItemIDs, req.AttachmentIDs, req.IncludePost, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
+	sh, err := s.db.CreateSelectionShare(r.Context(), req.ItemIDs, req.AttachmentIDs, req.IncludePost, req.IncludeBody, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -599,17 +604,13 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		}
 		vm.Items = append(vm.Items, ivm)
 	}
-	for _, id := range sh.ItemIDs {
-		if it, err := s.db.GetItem(r.Context(), id); err == nil {
-			render(it)
-		}
+	items, err := s.db.SharedItems(r.Context(), sh)
+	if err != nil {
+		writeShareStatusHTML(w, http.StatusInternalServerError, "Could not load shared files.")
+		return
 	}
-	if !sh.IncludePost {
-		for _, id := range sh.AttachmentIDs {
-			if att, err := s.db.GetAttachment(r.Context(), id); err == nil {
-				render(&model.Item{CreatedAt: att.CreatedAt, Attachments: []model.Attachment{*att}})
-			}
-		}
+	for i := range items {
+		render(&items[i])
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

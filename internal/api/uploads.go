@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
@@ -646,6 +647,13 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := r.PathValue("hash")
+	if ok, err := s.db.BlobVisible(r.Context(), hash); err != nil {
+		mapDBError(w, err)
+		return
+	} else if !ok {
+		writeError(w, http.StatusNotFound, "blob not found")
+		return
+	}
 	rsc, _, err := s.store.Store.Open(r.Context(), hash)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "blob not found")
@@ -666,57 +674,19 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-	defer s.store.BeginRemoval()()
-	item, err := s.db.GetItem(r.Context(), att.ItemID)
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-	auth, ok := requireScope(w, r, "items:write:"+item.ChannelSlug)
+	auth, ok := requireAnyItemWriteScope(w, r)
 	if !ok {
 		return
 	}
-
-	removal, err := s.db.DeleteAttachment(r.Context(), att, item.ChannelID, auth.ActorID)
+	ev, view, err := s.db.DeleteAttachment(r.Context(), r.PathValue("id"), auth.ActorID, auth.Scopes...)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(removal.Event)
-
-	cleanupPending := false
-	view := func(name string, at time.Time) string {
-		return s.store.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, att.LinkedPath, name, at)
-	}
-	paths := map[string]bool{view(att.Filename, att.CreatedAt): true, view(att.Filename, item.CreatedAt): true}
-	for _, other := range removal.OtherViews {
-		delete(paths, view(other.Filename, other.CreatedAt))
-	}
-	for path := range paths {
-		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				cleanupPending = true
-			}
-		}
-	}
-	if filepath.Base(att.ID) == att.ID {
-		for _, suffix := range []string{".jpg", media.SpriteFilenameSuffix, "_sprite.jpg"} {
-			if err := os.Remove(filepath.Join(s.store.DerivedDir, att.ID+suffix)); err != nil && !os.IsNotExist(err) {
-				cleanupPending = true
-			}
-		}
-	}
-	if removal.Orphan {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
-		defer cancel()
-		if err := s.store.Store.Delete(ctx, att.BlobHash); err != nil {
-			cleanupPending = true
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": att.ItemID, "item_deleted": removal.Event.Type == "item.deleted", "cleanup_pending": cleanupPending})
+	s.bus.Publish(ev)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	s.reconcileViews(ctx, []db.ViewAttachmentInfo{view})
+	updated, _ := ev.Payload.(*model.Item)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": ev.ItemID, "item": updated, "item_deleted": ev.Type == "item.deleted", "cleanup_pending": false})
 }

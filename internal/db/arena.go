@@ -72,7 +72,7 @@ func (d *DB) ArenaImports(ctx context.Context, parentID, slug, threadID string) 
 		       json_extract(i.metadata_json, '$.arena_block_type'),
 		       i.deleted_at IS NULL AND i.thread_id IS ?, COALESCE(a.id, ''), COALESCE(a.kind, '')
 		FROM items i
-		LEFT JOIN attachments a ON a.item_id = i.id
+		LEFT JOIN attachments a ON a.item_id = i.id AND a.deleted_at IS NULL
 		WHERE i.actor_id = 'system:arena'
 		  AND json_extract(i.metadata_json, '$.arena_parent_id') = ?
 		  AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?
@@ -134,7 +134,7 @@ func hydrateArenaCollections(ctx context.Context, q sqlQueryer, items []model.It
 	rows, err := q.QueryContext(ctx, `
 		SELECT i.thread_id, json_extract(i.metadata_json, '$.arena_channel_slug'), i.id,
 			COALESCE(a.id, ''), COALESCE(a.kind, ''), COALESCE(a.thumb_path, '') <> ''
-		FROM items i LEFT JOIN attachments a ON a.item_id = i.id
+		FROM items i LEFT JOIN attachments a ON a.item_id = i.id AND a.deleted_at IS NULL
 		WHERE i.thread_id IN `+in+` AND i.deleted_at IS NULL AND i.actor_id = 'system:arena'
 		ORDER BY i.id
 	`, args...)

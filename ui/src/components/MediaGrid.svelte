@@ -577,7 +577,7 @@
           </div>
         </div>
       {:else}
-        <button type="button" class="target" data-attachment-id={att.id} data-preview-id={att.kind === 'audio' ? undefined : att.id} data-browse-target
+        <button type="button" class="target" data-attachment-id={att.id} data-file-id={att.id} data-preview-id={att.kind === 'audio' ? undefined : att.id} data-browse-target
           aria-label={`${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
           tabindex={tile.key === (focusedCell ?? sheet.cells[0])?.tile.key ? 0 : -1}
           draggable={!inTauri && !att.source_offline}

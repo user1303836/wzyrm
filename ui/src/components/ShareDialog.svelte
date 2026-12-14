@@ -19,6 +19,7 @@
 
   let dialog: HTMLDialogElement;
   let include = $state(false);
+  let includeBody = $state(false);
   let pending = $state(false);
   let error = $state('');
   let url = $state('');
@@ -32,6 +33,9 @@
     };
   }));
 
+  const hasNote = $derived(preview.some(({ item }) => !!item.body && !grants.item_ids.includes(item.id)));
+  const hasSiblings = $derived(preview.some(({ item }) => !grants.item_ids.includes(item.id) &&
+    (item.attachments?.some((file) => !grants.attachment_ids.includes(file.id)) || item.links?.length)));
   const shareable = $derived(preview.some(({ whole, files, item }) =>
     files.length || (whole && (item.body || item.links?.length))));
 
@@ -53,7 +57,7 @@
   });
 
   async function send() {
-    if (pending || include || preview.length !== 1) return;
+    if (pending || include || includeBody || preview.length !== 1) return;
     pending = true;
     error = '';
     try {
@@ -75,7 +79,7 @@
     pending = true;
     error = '';
     try {
-      const result = await createDayShare(grants, status);
+      const result = await createDayShare({ ...grants, include_body: includeBody || include }, status);
       if (result.copied) { onClose(); done(); onCopied(); }
       else url = result.url;
     } catch (err) {
@@ -91,17 +95,20 @@
   onpointerdown={(e) => { if (e.target === dialog && !pending) onClose(); }}>
   <form onsubmit={submit}>
     <header><Icon name="share" size={16} /> Share for 24 hours</header>
-    <p>Anyone with the link can see</p>
+    <p>Recipient preview</p>
     <div class="preview">
       {#each preview as {item, whole, files} (item.id)}
-        {#if whole && item.body}<div class="note">{item.body}</div>{/if}
+        {#if (whole || includeBody) && item.body}<div class="note">{item.body}</div>{/if}
         {#if whole}
           {#each item.links ?? [] as link (link.id)}
             <div class="note">{link.title || link.url}</div>
           {/each}
         {/if}
         {#each files as attachment (attachment.id)}
-          <div class="file"><AssetThumbnail {item} {attachment} size={30} /><span>{attachment.filename}</span></div>
+          <div class="file">
+            <AssetThumbnail {item} {attachment} size={preview.length === 1 && files.length === 1 ? 54 : 30} />
+            <span>{attachment.filename}</span>
+          </div>
         {/each}
         {#if !files.length && !item.body && !item.links?.length}
           <p>References stay private.</p>
@@ -111,7 +118,13 @@
       {/each}
     </div>
     {#if grants.attachment_ids.length}
-      <label><input type="checkbox" bind:checked={include} disabled={pending || !!url} /> Include original post note &amp; sibling files</label>
+      {#if hasNote}
+        <label><input type="checkbox" checked={includeBody || include} onchange={(e) => includeBody = e.currentTarget.checked}
+          disabled={include || pending || !!url} /> Include post note</label>
+      {/if}
+      {#if hasSiblings}
+        <label><input type="checkbox" bind:checked={include} disabled={pending || !!url} /> Include entire post and all files</label>
+      {/if}
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if url}<input use:autofocus={'select'} class="link" aria-label="Share link" readonly value={url} onfocus={(e) => e.currentTarget.select()} />{/if}
@@ -121,7 +134,7 @@
         <button type="submit" class="primary" disabled={pending || !shareable}>{pending ? 'Creating…' : 'Create link'}</button>
       {/if}
     </footer>
-    {#if !url && !include && preview.length === 1 && shareable}
+    {#if !url && !include && !includeBody && preview.length === 1 && shareable}
       <button class="handoff" type="button" disabled={pending} onclick={send}>
         <Icon name="monitor" size={16} />Send to other devices' clipboard
       </button>

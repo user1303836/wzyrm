@@ -237,11 +237,11 @@ func TestAttachmentTagsMigrationRestoreAndRemoval(t *testing.T) {
 	if err := d.VacuumInto(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.DeleteAttachment(ctx, &file, post.ChannelID, "test"); err != nil {
+	if _, _, err := d.DeleteAttachment(ctx, file.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := d.sql.QueryRow("SELECT COUNT(*) FROM attachment_tags").Scan(&n); err != nil || n != 0 {
+	if err := d.sql.QueryRow("SELECT COUNT(*) FROM attachment_tags").Scan(&n); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
 	if _, err := d.RestoreFromSnapshot(ctx, snap, ""); err != nil {

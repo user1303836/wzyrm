@@ -17,13 +17,14 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted }: {
+  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
     shelf: ShelfStore;
     channels: Channel[];
     status?: StatusResponse | null;
     connected?: boolean;
     detached?: boolean;
     onNotify: (message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) => void;
+    onCleared?: (restore: () => Promise<unknown>) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
   } = $props();
 
@@ -82,7 +83,8 @@
       const store = shelf;
       const state = await store.remove(key);
       if (!state.entries.length) {
-        onNotify('Shelf cleared', {
+        if (onCleared) onCleared(() => store.restore(state.lastClearedShelf));
+        else onNotify('Shelf cleared', {
           actionLabel: 'Restore shelf',
           durationMs: 6500,
           onAction: () => { void store.restore().catch(report); }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFeedScroll, nearBottom } from '../src/lib/feedScroll.ts';
+import { createFeedScroll, feedEdges, mergeHistory, nearBottom, restoreAnchor, visibleAnchor } from '../src/lib/feedScroll.ts';
 
 class Viewport extends EventTarget {
   scrollHeight = 1000;
@@ -143,4 +143,42 @@ test('following resumes after a collection only if the saved bottom has not move
   Observer.latest.notify(content);
   assert.equal(viewport.scrollTop, 700);
   detach();
+});
+
+test('history uses opposite scroll edges for a chronological stream and a newest-first grid', () => {
+  const el = new Viewport();
+  assert.deepEqual(feedEdges(el, false), { older: true, newer: false, away: true });
+  assert.deepEqual(feedEdges(el, true), { older: false, newer: true, away: false });
+  el.scroll(600);
+  assert.deepEqual(feedEdges(el, false), { older: false, newer: true, away: false });
+  assert.deepEqual(feedEdges(el, true), { older: true, newer: false, away: true });
+});
+
+test('prepending grouped posts retains the reader even when the first timestamp disappears', () => {
+  const el = new Viewport();
+  el.scroll(70);
+  el.getBoundingClientRect = () => ({ top: 60 });
+  let added = 0;
+  const rows = ['a', 'b'].map((itemId, index) => ({
+    dataset: { itemId },
+    getBoundingClientRect() {
+      const top = 60 + added - el.scrollTop + (index ? (added ? 62 : 90) : 0);
+      return { top, bottom: top + 90, height: 90 };
+    }
+  }));
+  el.querySelectorAll = () => rows;
+  el.querySelector = selector => rows.find(row => selector.includes(`"${row.dataset.itemId}"`));
+  const anchor = visibleAnchor(el);
+  assert.deepEqual(anchor, { id: 'b', offset: 20 });
+  added = 400;
+  assert.equal(restoreAnchor(el, anchor), true);
+  assert.equal(el.scrollTop, 442);
+  assert.deepEqual(visibleAnchor(el), anchor);
+  assert.equal(restoreAnchor(el, { id: 'missing', offset: 0 }), false);
+});
+
+test('pages merge in newest-first order and retain live edits across both cursor boundaries', () => {
+  const live = { id: 'b', body: 'edited' };
+  const older = mergeHistory([live], [{ id: 'b' }, { id: 'a' }], 'older');
+  assert.deepEqual(mergeHistory(older, [{ id: 'c' }, { id: 'b' }], 'newer'), [{ id: 'c' }, live, { id: 'a' }]);
 });
