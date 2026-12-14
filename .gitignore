@@ -25,3 +25,6 @@ desktop/target/
 .vscode/
 .idea/
 *.log
+
+# Local development notes & session logs
+/.dev-notes/
