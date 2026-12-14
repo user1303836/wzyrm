@@ -434,7 +434,7 @@
               aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
               title="Select (⌘/Ctrl+Click, Shift+Click range)"
             >
-              <Icon name="check" size={12} strokeWidth={2.4} />
+              {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
             </button>
           {/if}
 
@@ -513,7 +513,7 @@
                   }`}
                   aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
                 >
-                  <Icon name="check" size={11} strokeWidth={2.3} />
+                  {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}
                 </button>
               {/if}
               <span>{fileExtension(tile.att.filename)}</span>
