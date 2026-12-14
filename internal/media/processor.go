@@ -155,6 +155,10 @@ func (p *Processor) processOne(ctx context.Context, attID string) {
 		p.processVideo(ctx, att)
 	case "audio":
 		p.processAudio(ctx, att)
+	default:
+		ext := FileExtension(att.Filename)
+		meta := buildGenericFileMetadata(ext, att.MimeType)
+		_ = p.db.SaveAttachmentMetadata(ctx, att.ID, db.MediaMetaUpdate{Metadata: meta})
 	}
 }
 
@@ -193,7 +197,7 @@ func (p *Processor) processImage(ctx context.Context, att *model.Attachment) {
 	}
 	defer f.Close()
 
-	img, _, err := image.Decode(f)
+	img, format, err := image.Decode(f)
 	if err != nil {
 		// Fallback to ffmpeg thumbnail for HEIC/AVIF/etc.
 		if p.ffmpegPath != "" {
@@ -211,7 +215,13 @@ func (p *Processor) processImage(ctx context.Context, att *model.Attachment) {
 		thumbPath = ""
 	}
 
-	if ev, err := p.db.UpdateAttachmentMedia(ctx, att.ID, &w, &h, nil, nil, thumbPath, nil); err == nil && ev != nil {
+	metaMap := buildImageMetadata(FileExtension(att.Filename), att.MimeType, format, img)
+	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+		Width:     &w,
+		Height:    &h,
+		ThumbPath: thumbPath,
+		Metadata:  metaMap,
+	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
 }
@@ -269,13 +279,31 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 		}
 	}
 
+	var metaMap map[string]any
+	if isImage {
+		var thumbImg image.Image
+		if thumbPath != "" {
+			if tf, err := os.Open(thumbPath); err == nil {
+				thumbImg, _, _ = image.Decode(tf)
+				tf.Close()
+			}
+		}
+		metaMap = buildImageMetadata(FileExtension(att.Filename), att.MimeType, "", thumbImg)
+	} else {
+		metaMap = buildVideoMetadata(FileExtension(att.Filename), att.MimeType, meta)
+	}
+
 	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
-		Width:        meta.Width,
-		Height:       meta.Height,
-		DurationMs:   meta.DurationMs,
-		ThumbPath:    thumbPath,
-		SpritePath:   spritePath,
-		SpriteFrames: spriteFrames,
+		Width:         meta.Width,
+		Height:        meta.Height,
+		DurationMs:    meta.DurationMs,
+		SampleRate:    meta.SampleRate,
+		BitDepth:      meta.BitDepth,
+		AudioChannels: meta.AudioChannels,
+		ThumbPath:     thumbPath,
+		SpritePath:    spritePath,
+		SpriteFrames:  spriteFrames,
+		Metadata:      metaMap,
 	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
@@ -401,6 +429,7 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 		BitDepth:      meta.BitDepth,
 		AudioChannels: meta.AudioChannels,
 		Waveform:      waveform,
+		Metadata:      buildAudioMetadata(FileExtension(att.Filename), att.MimeType, meta),
 	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
@@ -530,15 +559,21 @@ type ffprobeOutput struct {
 		CodecName        string `json:"codec_name"`
 		Width            int    `json:"width"`
 		Height           int    `json:"height"`
+		PixFmt           string `json:"pix_fmt"`
+		AvgFrameRate     string `json:"avg_frame_rate"`
+		RFrameRate       string `json:"r_frame_rate"`
 		SampleRate       string `json:"sample_rate"`
 		Channels         int    `json:"channels"`
 		BitsPerSample    int    `json:"bits_per_sample"`
 		BitsPerRawSample string `json:"bits_per_raw_sample"`
 		SampleFmt        string `json:"sample_fmt"`
+		BitRate          string `json:"bit_rate"`
 		Duration         string `json:"duration"`
 	} `json:"streams"`
 	Format struct {
-		Duration string `json:"duration"`
+		FormatName string `json:"format_name"`
+		BitRate    string `json:"bit_rate"`
+		Duration   string `json:"duration"`
 	} `json:"format"`
 }
 
@@ -551,6 +586,12 @@ type probedMedia struct {
 	SampleRate    *int
 	BitDepth      *int
 	AudioChannels *int
+	VideoCodec    string
+	AudioCodec    string
+	FPS           float64
+	Bitrate       int
+	PixelFormat   string
+	Container     string
 }
 
 func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedia {
@@ -570,6 +611,12 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 		return res
 	}
 	res.OK = true
+	res.Container = parsed.Format.FormatName
+	if parsed.Format.BitRate != "" {
+		if br, err := strconv.Atoi(parsed.Format.BitRate); err == nil && br > 0 {
+			res.Bitrate = br
+		}
+	}
 
 	if parsed.Format.Duration != "" {
 		if sec, err := strconv.ParseFloat(parsed.Format.Duration, 64); err == nil && sec > 0 {
@@ -579,12 +626,35 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 	}
 
 	for _, st := range parsed.Streams {
-		if st.CodecType == "video" && st.Width > 0 && st.Height > 0 && res.Width == nil {
-			wv, hv := st.Width, st.Height
-			res.Width, res.Height = &wv, &hv
+		if st.CodecType == "video" && res.Width == nil {
+			if st.Width > 0 && st.Height > 0 {
+				wv, hv := st.Width, st.Height
+				res.Width, res.Height = &wv, &hv
+			}
+			if res.VideoCodec == "" && st.CodecName != "" {
+				res.VideoCodec = st.CodecName
+			}
+			if res.PixelFormat == "" && st.PixFmt != "" {
+				res.PixelFormat = st.PixFmt
+			}
+			if res.FPS == 0 {
+				if fps := parseFrameRate(st.AvgFrameRate); fps > 0 {
+					res.FPS = fps
+				} else if fps := parseFrameRate(st.RFrameRate); fps > 0 {
+					res.FPS = fps
+				}
+			}
 		}
 		if st.CodecType == "audio" {
 			res.HasAudio = true
+			if res.AudioCodec == "" && st.CodecName != "" {
+				res.AudioCodec = st.CodecName
+			}
+			if res.Bitrate == 0 && st.BitRate != "" {
+				if br, err := strconv.Atoi(st.BitRate); err == nil && br > 0 {
+					res.Bitrate = br
+				}
+			}
 			if st.SampleRate != "" && res.SampleRate == nil {
 				if rate, err := strconv.Atoi(st.SampleRate); err == nil && rate > 0 {
 					res.SampleRate = &rate

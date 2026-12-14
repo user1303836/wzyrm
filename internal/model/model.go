@@ -90,9 +90,10 @@ type Attachment struct {
 	SpriteURL      string    `json:"sprite_url,omitempty"`
 	SpriteFrames   *int      `json:"sprite_frames,omitempty"`
 	ContentURL     string    `json:"content_url"`
-	Waveform       []float32 `json:"waveform,omitempty"`
-	ExtractedText  string    `json:"extracted_text,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	Waveform       []float32      `json:"waveform,omitempty"`
+	ExtractedText  string         `json:"extracted_text,omitempty"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
 }
 
 type LinkEmbed struct {
@@ -164,10 +165,11 @@ type Event struct {
 
 type SearchQuery struct {
 	Text         string
-	Types        []string // image, video, audio, document, file, link, note
+	Types        []string // image, video, audio, document, file, link, note, tab_dump
 	ChannelSlugs []string
 	Tags         []string
 	Domains      []string
+	Extensions   []string
 	From         string // device or author
 	PinnedOnly   *bool
 	After        *time.Time

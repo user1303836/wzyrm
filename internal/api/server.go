@@ -266,14 +266,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/uploads/{id}", s.handleUploadChunk)
 	s.mux.HandleFunc("POST /api/v1/uploads/{id}/complete", s.handleCompleteUpload)
 
-	// Attachments & Blobs (HTTP Range streaming + derived thumbnails/sprites + audio slice + OCR text)
+	// Attachments & Blobs (HTTP Range streaming + derived thumbnails/sprites + audio slice + metadata + OCR text)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/content", s.handleServeAttachmentContent)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/thumb", s.handleServeAttachmentThumb)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/sprite", s.handleServeAttachmentSprite)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/slice", s.handleSliceAudioAttachment)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/location", s.handleAttachmentLocation)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/metadata", s.handleAttachmentMetadata)
 	s.mux.HandleFunc("PATCH /api/v1/attachments/{id}/text", s.handleUpdateAttachmentText)
 	s.mux.HandleFunc("GET /api/v1/blobs/{hash}", s.handleServeBlob)
+
+	// Shared OS file-extension icon cache
+	s.mux.HandleFunc("GET /api/v1/ext-icons/{ext}", s.handleGetExtIcon)
+	s.mux.HandleFunc("PUT /api/v1/ext-icons/{ext}", s.handlePutExtIcon)
 
 	// Saved views & auto-routing rules
 	s.mux.HandleFunc("GET /api/v1/views", s.handleListViews)

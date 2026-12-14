@@ -157,6 +157,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		{"sprite_frames", `ALTER TABLE attachments ADD COLUMN sprite_frames INTEGER`},
 		{"bit_depth", `ALTER TABLE attachments ADD COLUMN bit_depth INTEGER`},
 		{"audio_channels", `ALTER TABLE attachments ADD COLUMN audio_channels INTEGER`},
+		{"metadata_json", `ALTER TABLE attachments ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'`},
 	} {
 		if err := d.ensureColumn(ctx, "attachments", attCols, spec[0], spec[1]); err != nil {
 			return err

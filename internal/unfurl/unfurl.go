@@ -172,7 +172,7 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	}
 	domain := cleanDomain(resp.Request.URL)
 
-	articleMD, articleText := extractArticleFromNode(doc, resp.Request.URL)
+	articleMD, articleText := extractContentForURL(doc, req.URL, resp.Request.URL, &meta)
 
 	var imgHash, favHash string
 	if meta.ImageURL != "" {
@@ -186,6 +186,25 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	if err == nil && ev != nil {
 		w.publishLinkReadyAndUpdated(ctx, ev, l.ItemID)
 	}
+}
+
+func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageMeta) (articleMD, articleText string) {
+	if isYouTubeURL(reqURL) || isYouTubeURL(finalURL) {
+		// Never run HTML readability over YouTube's SPA shell (which only exposes footer chrome).
+		ytTitle, _, ytDesc, ytImg := extractYouTubeDetails(doc)
+		if ytTitle != "" {
+			meta.Title = ytTitle
+		}
+		if ytImg != "" && meta.ImageURL == "" {
+			meta.ImageURL = ytImg
+		}
+		if ytDesc != "" {
+			meta.Description = buildConcisePreview(ytDesc, 240)
+			return ytDesc, ytDesc
+		}
+		return "", ""
+	}
+	return extractArticleFromNode(doc, finalURL)
 }
 
 func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes int64) string {

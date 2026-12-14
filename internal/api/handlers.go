@@ -461,17 +461,43 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 
 // --- Items ---
 
+func applyListItemQueryParams(r *http.Request, f *db.ListItemsFilter) {
+	q := r.URL.Query()
+	f.Ext = strings.TrimSpace(q.Get("ext"))
+	f.BeforeID = strings.TrimSpace(q.Get("before_id"))
+
+	if rawDate := strings.TrimSpace(q.Get("date")); rawDate != "" {
+		if start, end, ok := db.ParseDateRange(rawDate); ok {
+			f.After = &start
+			f.Before = &end
+		}
+	}
+	if rawAfter := strings.TrimSpace(q.Get("after")); rawAfter != "" {
+		if t, ok := db.ParseFlexibleDate(rawAfter, false); ok {
+			f.After = &t
+		}
+	}
+	if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
+		if t, ok := db.ParseFlexibleDate(rawBefore, true); ok {
+			f.Before = &t
+		} else if f.BeforeID == "" {
+			f.BeforeID = rawBefore
+		}
+	}
+}
+
 func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
-		Lens:     strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens"))),
-		Type:     strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type"))),
-		BeforeID: r.URL.Query().Get("before"),
-		Limit:    limit,
-	})
+	filter := db.ListItemsFilter{
+		Lens:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lens"))),
+		Type:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type"))),
+		Limit: limit,
+	}
+	applyListItemQueryParams(r, &filter)
+	items, err := s.db.ListItems(r.Context(), filter)
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -500,15 +526,16 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 	if lens == "pinned" && threadID == nil && r.URL.Query().Get("include_threads") != "false" {
 		topLevel = false
 	}
-	items, err := s.db.ListItems(r.Context(), db.ListItemsFilter{
+	filter := db.ListItemsFilter{
 		ChannelID: ch.ID,
 		ThreadID:  threadID,
 		TopLevel:  topLevel,
 		Lens:      lens,
 		Type:      typeFilter,
-		BeforeID:  r.URL.Query().Get("before"),
 		Limit:     limit,
-	})
+	}
+	applyListItemQueryParams(r, &filter)
+	items, err := s.db.ListItems(r.Context(), filter)
 	if err != nil {
 		mapDBError(w, err)
 		return

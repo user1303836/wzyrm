@@ -533,13 +533,11 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	} else {
 		runErr = w.execYtdlpForPlatform(ytCtx, ytdlpBin, link, tmpDir, maxBytes)
 	}
-	if runErr != nil {
-		log.Printf("xdl: yt-dlp failed for %s (%s): %v", link.Platform, link.CanonicalURL, runErr)
-		return 0, runErr
-	}
-
 	entries, err := os.ReadDir(tmpDir)
 	if err != nil {
+		if runErr != nil {
+			return 0, runErr
+		}
 		return 0, err
 	}
 	names := make([]string, 0, len(entries))
@@ -550,24 +548,19 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	}
 	sort.Strings(names)
 
-	var captionParts []string
-	for _, name := range names {
-		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ".vtt") || strings.HasSuffix(lower, ".srt") {
-			if raw, err := os.ReadFile(filepath.Join(tmpDir, name)); err == nil {
-				if parsed := ParseSubtitleText(string(raw)); parsed != "" {
-					captionParts = append(captionParts, parsed)
-				}
-			}
-		}
-	}
-	extractedTranscript := strings.Join(captionParts, "\n")
-
 	if info := readYtdlpInfoJSON(tmpDir, names); info != nil {
 		w.enrichLinkFromInfoJSON(ctx, item.ID, link, info)
 	}
 
+	if runErr != nil {
+		log.Printf("xdl: yt-dlp failed for %s (%s): %v", link.Platform, link.CanonicalURL, runErr)
+		return 0, runErr
+	}
+
+	extractedTranscript := readSubtitlesFromDir(tmpDir)
+
 	attached := 0
+	firstAttID := ""
 	for _, name := range names {
 		if isIgnoredYtdlpFile(name) {
 			continue
@@ -612,6 +605,9 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		}
 
 		existingHashes[hash] = true
+		if firstAttID == "" {
+			firstAttID = att.ID
+		}
 		attached++
 		w.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)
 		if w.media != nil {
@@ -619,6 +615,15 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		}
 		if w.bus != nil {
 			w.bus.Publish(ev)
+		}
+	}
+
+	// Best-effort separate subtitle pass on YouTube so timedtext HTTP 429s never abort or discard video downloads.
+	if link.Platform == "youtube" && firstAttID != "" && extractedTranscript == "" && w.runYtdlp == nil && ctx.Err() == nil {
+		if transcript := w.fetchYouTubeSubtitles(ctx, ytdlpBin, link); transcript != "" {
+			if ev, err := w.db.UpdateAttachmentExtractedText(ctx, firstAttID, transcript, "system:xdl"); err == nil && ev != nil && w.bus != nil {
+				w.bus.Publish(ev)
+			}
 		}
 	}
 	return attached, nil
@@ -649,35 +654,164 @@ func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) [
 		// Prefer MP3/M4A/FLAC so SoundCloud/Bandcamp downloads play natively in macOS WKWebView and DAWs.
 		args = append(args, "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio[ext=flac]/bestaudio/best")
 	} else if w.media != nil && w.media.HasFFmpeg() {
-		args = append(args, "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best", "--merge-output-format", "mp4")
+		// Prefer H.264/MP4 <=1080p + M4A so downloaded videos play natively with hardware decode across WKWebView/Safari/Android.
+		args = append(args,
+			"-f", "bv*[height<=1080][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/best",
+			"--merge-output-format", "mp4",
+		)
 	} else {
-		args = append(args, "-f", "best[ext=mp4]/best")
+		args = append(args, "-f", "b[height<=1080][ext=mp4]/best[ext=mp4]/best")
 	}
 
 	if link.Platform == "youtube" {
-		args = append(args, "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt/srt/best")
+		for _, rt := range findJSRuntimes() {
+			args = append(args, "--js-runtimes", rt)
+		}
 	}
 
 	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
 	return args
 }
 
+func (w *Worker) buildYtdlpSubtitleArgs(link MediaLink, outDir string) []string {
+	args := []string{
+		"--no-playlist",
+		"--no-warnings",
+		"--no-progress",
+		"--skip-download",
+		"--ignore-errors",
+		"--write-subs",
+		"--write-auto-subs",
+		"--sub-langs", "en",
+		"--sub-format", "vtt/srt/best",
+	}
+	for _, rt := range findJSRuntimes() {
+		args = append(args, "--js-runtimes", rt)
+	}
+	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
+	return args
+}
+
+func (w *Worker) fetchYouTubeSubtitles(ctx context.Context, ytdlpPath string, link MediaLink) string {
+	subDir, err := os.MkdirTemp(w.store.TempDir, "xdl-subs-*")
+	if err != nil {
+		return ""
+	}
+	defer os.RemoveAll(subDir)
+
+	subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(subCtx, ytdlpPath, w.buildYtdlpSubtitleArgs(link, subDir)...)
+	_ = cmd.Run()
+	return readSubtitlesFromDir(subDir)
+}
+
+func readSubtitlesFromDir(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".vtt") || strings.HasSuffix(lower, ".srt") {
+			if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+				if parsed := ParseSubtitleText(string(raw)); parsed != "" {
+					parts = append(parts, parsed)
+				}
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func findJSRuntimes() []string {
+	candidates := []struct {
+		name      string
+		extraDirs []string
+	}{
+		{"deno", []string{".deno/bin"}},
+		{"node", nil},
+		{"bun", []string{".bun/bin"}},
+		{"quickjs", nil},
+	}
+	home, _ := os.UserHomeDir()
+	var found []string
+	for _, c := range candidates {
+		p := media.FindBinary("", c.name)
+		if p == "" && home != "" {
+			for _, rel := range c.extraDirs {
+				cand := filepath.Join(home, rel, c.name)
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					p = cand
+					break
+				}
+			}
+		}
+		if p != "" {
+			found = append(found, c.name+":"+p)
+		}
+	}
+	return found
+}
+
+func extractYtdlpErrorLine(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(ln, "ERROR:") {
+			return strings.TrimSpace(strings.TrimPrefix(ln, "ERROR:"))
+		}
+	}
+	tail := strings.TrimSpace(stderr)
+	if len(tail) > 300 {
+		tail = tail[len(tail)-300:]
+	}
+	return tail
+}
+
 func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
 	args := w.buildYtdlpArgs(link, outDir, maxBytes)
 	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		tail := strings.TrimSpace(stderr.String())
-		if len(tail) > 400 {
-			tail = tail[len(tail)-400:]
-		}
-		if tail != "" {
-			return fmt.Errorf("%w: %s", err, tail)
+		msg := extractYtdlpErrorLine(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("%s", msg)
 		}
 		return err
 	}
+	combined := strings.ToLower(stdout.String() + "\n" + stderr.String())
+	if strings.Contains(combined, "larger than max-filesize") && !hasDownloadedMediaFile(outDir) {
+		return fmt.Errorf("media exceeds max download size (%d MB)", maxBytes/(1024*1024))
+	}
 	return nil
+}
+
+func hasDownloadedMediaFile(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || isIgnoredYtdlpFile(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 type fxAPIResponse struct {

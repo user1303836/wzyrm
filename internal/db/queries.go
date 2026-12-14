@@ -904,6 +904,9 @@ type ListItemsFilter struct {
 	TopLevel  bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
 	Lens      string // "", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
 	Type      string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
+	Ext       string // optional attachment extension filter (e.g. "xrns", "wav")
+	After     *time.Time
+	Before    *time.Time
 	BeforeID  string
 	Limit     int
 }
@@ -956,6 +959,28 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 	appendItemTypeFilter(f.Lens, &where)
 	if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
 		appendItemTypeFilter(f.Type, &where)
+	}
+
+	if f.Ext != "" {
+		var extConds []string
+		for _, part := range splitCSV(f.Ext) {
+			if ext := normalizeExtension(part); ext != "" {
+				extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
+				args = append(args, "%."+escapeLike(ext))
+			}
+		}
+		if len(extConds) > 0 {
+			where = append(where, "("+strings.Join(extConds, " OR ")+")")
+		}
+	}
+
+	if f.After != nil {
+		where = append(where, "julianday(i.created_at) >= julianday(?)")
+		args = append(args, f.After.UTC().Format(time.RFC3339Nano))
+	}
+	if f.Before != nil {
+		where = append(where, "julianday(i.created_at) <= julianday(?)")
+		args = append(args, f.Before.UTC().Format(time.RFC3339Nano))
 	}
 
 	if f.BeforeID != "" {
@@ -1047,7 +1072,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		SELECT id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		       filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 		       bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-		       waveform_json, extracted_text, created_at
+		       waveform_json, extracted_text, metadata_json, created_at
 		FROM attachments
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -1059,10 +1084,10 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		var a model.Attachment
 		var w, h, sr, bd, ac, sf sql.NullInt64
 		var dur sql.NullInt64
-		var wfJSON, createdAt string
+		var wfJSON, metaJSON, createdAt string
 		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 			&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
-			&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &createdAt); err != nil {
+			&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &metaJSON, &createdAt); err != nil {
 			arows.Close()
 			return err
 		}
@@ -1096,6 +1121,9 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		}
 		if wfJSON != "" {
 			_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
+		}
+		if metaJSON != "" && metaJSON != "{}" {
+			_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
 		}
 		a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
 		if a.ThumbPath != "" {
@@ -1593,18 +1621,18 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, error) {
 	var a model.Attachment
 	var w, h, sr, bd, ac, sf, dur sql.NullInt64
-	var wfJSON, createdAt string
+	var wfJSON, metaJSON, createdAt string
 	err := d.sql.QueryRowContext(ctx, `
 		SELECT a.id, a.item_id, a.kind, a.storage_mode, a.storage_backend, a.blob_hash, a.linked_path,
 		       a.filename, a.mime_type, a.size_bytes, a.width, a.height, a.duration_ms, a.sample_rate,
 		       a.bit_depth, a.audio_channels, a.thumb_path, a.sprite_path, a.sprite_frames,
-		       a.waveform_json, a.extracted_text, a.created_at
+		       a.waveform_json, a.extracted_text, a.metadata_json, a.created_at
 		FROM attachments a
 		JOIN items i ON i.id = a.item_id
 		WHERE a.id = ? AND i.deleted_at IS NULL
 	`, id).Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
 		&a.LinkedPath, &a.Filename, &a.MimeType, &a.SizeBytes, &w, &h, &dur, &sr,
-		&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &createdAt)
+		&bd, &ac, &a.ThumbPath, &a.SpritePath, &sf, &wfJSON, &a.ExtractedText, &metaJSON, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1642,6 +1670,9 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 	if wfJSON != "" {
 		_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
 	}
+	if metaJSON != "" && metaJSON != "{}" {
+		_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
+	}
 	a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
 	if a.ThumbPath != "" {
 		a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
@@ -1664,6 +1695,7 @@ type MediaMetaUpdate struct {
 	SpritePath    string
 	SpriteFrames  *int
 	Waveform      []float32
+	Metadata      map[string]any
 }
 
 func (d *DB) UpdateAttachmentMedia(ctx context.Context, attID string, width, height *int, durationMs *int64, sampleRate *int, thumbPath string, waveform []float32) (*model.Event, error) {
@@ -1707,6 +1739,12 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 			wfJSON = string(b)
 		}
 	}
+	metaJSON := ""
+	if len(u.Metadata) > 0 {
+		if b, err := json.Marshal(u.Metadata); err == nil {
+			metaJSON = string(b)
+		}
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE attachments
@@ -1719,10 +1757,11 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		    thumb_path = CASE WHEN ? != '' THEN ? ELSE thumb_path END,
 		    sprite_path = CASE WHEN ? != '' THEN ? ELSE sprite_path END,
 		    sprite_frames = COALESCE(?, sprite_frames),
-		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END
+		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END,
+		    metadata_json = CASE WHEN ? != '' THEN ? ELSE metadata_json END
 		WHERE id = ?
 	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
-		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, attID)
+		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, attID)
 	if err != nil {
 		return nil, err
 	}
@@ -1756,6 +1795,37 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		return nil, err
 	}
 	return ev, nil
+}
+
+// SaveAttachmentMetadata persists lazily extracted structured metadata and any newly probed dimensions/audio fields.
+func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMetaUpdate) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	metaJSON := "{}"
+	if len(u.Metadata) > 0 {
+		if b, err := json.Marshal(u.Metadata); err == nil {
+			metaJSON = string(b)
+		}
+	}
+	res, err := d.sql.ExecContext(ctx, `
+		UPDATE attachments
+		SET width = COALESCE(?, width),
+		    height = COALESCE(?, height),
+		    duration_ms = COALESCE(?, duration_ms),
+		    sample_rate = COALESCE(?, sample_rate),
+		    bit_depth = COALESCE(?, bit_depth),
+		    audio_channels = COALESCE(?, audio_channels),
+		    metadata_json = ?
+		WHERE id = ?
+	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, attID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (d *DB) UpdateAttachmentExtractedText(ctx context.Context, attID, text, actorID string) (*model.Event, error) {

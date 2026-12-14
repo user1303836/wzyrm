@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,13 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 					q.Domains = append(q.Domains, strings.TrimPrefix(strings.ToLower(p), "www."))
 				}
 				continue
+			case "ext", "extension":
+				for _, p := range parts {
+					if clean := normalizeExtension(p); clean != "" {
+						q.Extensions = append(q.Extensions, clean)
+					}
+				}
+				continue
 			case "from":
 				q.From = strings.ToLower(val)
 				continue
@@ -54,13 +62,19 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 				q.PinnedOnly = &b
 				continue
 			case "after":
-				if t, ok := parseFlexibleDate(val, false); ok {
+				if t, ok := ParseFlexibleDate(val, false); ok {
 					q.After = &t
 					continue
 				}
 			case "before":
-				if t, ok := parseFlexibleDate(val, true); ok {
+				if t, ok := ParseFlexibleDate(val, true); ok {
 					q.Before = &t
+					continue
+				}
+			case "date":
+				if start, end, ok := ParseDateRange(val); ok {
+					q.After = &start
+					q.Before = &end
 					continue
 				}
 			}
@@ -139,6 +153,15 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		where = append(where, "("+strings.Join(dConds, " OR ")+")")
 	}
 
+	if len(q.Extensions) > 0 {
+		var extConds []string
+		for _, ext := range q.Extensions {
+			extConds = append(extConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND LOWER(a.filename) LIKE ? ESCAPE '\')`)
+			args = append(args, "%."+escapeLike(ext))
+		}
+		where = append(where, "("+strings.Join(extConds, " OR ")+")")
+	}
+
 	if q.From != "" {
 		where = append(where, `(LOWER(i.source_device) = ? OR LOWER(i.author_name) = ? OR LOWER(i.author_kind) = ?)`)
 		args = append(args, q.From, q.From, q.From)
@@ -153,11 +176,11 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	}
 
 	if q.After != nil {
-		where = append(where, "i.created_at >= ?")
+		where = append(where, "julianday(i.created_at) >= julianday(?)")
 		args = append(args, q.After.UTC().Format(time.RFC3339Nano))
 	}
 	if q.Before != nil {
-		where = append(where, "i.created_at <= ?")
+		where = append(where, "julianday(i.created_at) <= julianday(?)")
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
@@ -237,15 +260,63 @@ func normalizeTypeAlias(s string) string {
 	}
 }
 
-func parseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
+func normalizeExtension(raw string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), ".")
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
+}
+
+func ParseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return time.Time{}, false
+	}
+	lower := strings.ToLower(val)
+	now := time.Now()
+	switch lower {
+	case "today":
+		y, m, d := now.Date()
+		start := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+		if endOfPeriod {
+			return start.AddDate(0, 0, 1).Add(-time.Millisecond).UTC(), true
+		}
+		return start.UTC(), true
+	case "yesterday":
+		y, m, d := now.AddDate(0, 0, -1).Date()
+		start := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+		if endOfPeriod {
+			return start.AddDate(0, 0, 1).Add(-time.Millisecond).UTC(), true
+		}
+		return start.UTC(), true
+	}
+
+	if len(lower) >= 2 {
+		unit := lower[len(lower)-1]
+		if n, err := strconv.Atoi(lower[:len(lower)-1]); err == nil && n > 0 {
+			switch unit {
+			case 'h':
+				return now.Add(-time.Duration(n) * time.Hour).UTC(), true
+			case 'd':
+				return now.Add(-time.Duration(n) * 24 * time.Hour).UTC(), true
+			case 'w':
+				return now.Add(-time.Duration(n) * 7 * 24 * time.Hour).UTC(), true
+			}
+		}
+	}
+
 	layouts := []struct {
 		layout string
 		add    func(time.Time) time.Time
 	}{
+		{time.RFC3339Nano, func(t time.Time) time.Time { return t }},
 		{time.RFC3339, func(t time.Time) time.Time { return t }},
-		{"2006-01-02", func(t time.Time) time.Time { return t.Add(24*time.Hour - time.Nanosecond) }},
-		{"2006-01", func(t time.Time) time.Time { return t.AddDate(0, 1, 0).Add(-time.Nanosecond) }},
-		{"2006", func(t time.Time) time.Time { return t.AddDate(1, 0, 0).Add(-time.Nanosecond) }},
+		{"2006-01-02", func(t time.Time) time.Time { return t.Add(24*time.Hour - time.Millisecond) }},
+		{"2006-01", func(t time.Time) time.Time { return t.AddDate(0, 1, 0).Add(-time.Millisecond) }},
+		{"2006", func(t time.Time) time.Time { return t.AddDate(1, 0, 0).Add(-time.Millisecond) }},
 	}
 	for _, l := range layouts {
 		if t, err := time.Parse(l.layout, val); err == nil {
@@ -256,6 +327,25 @@ func parseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+func ParseDateRange(val string) (start, end time.Time, ok bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return time.Time{}, time.Time{}, false
+	}
+	lower := strings.ToLower(val)
+	if len(lower) >= 2 && (lower[len(lower)-1] == 'h' || lower[len(lower)-1] == 'd' || lower[len(lower)-1] == 'w') {
+		if s, ok := ParseFlexibleDate(lower, false); ok {
+			return s, time.Now().UTC(), true
+		}
+	}
+	s, ok1 := ParseFlexibleDate(val, false)
+	e, ok2 := ParseFlexibleDate(val, true)
+	if !ok1 || !ok2 {
+		return time.Time{}, time.Time{}, false
+	}
+	return s, e, true
 }
 
 // buildFTSQuery safely converts user input into an FTS5 prefix-capable query without syntax errors.

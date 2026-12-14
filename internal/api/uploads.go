@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/media"
+	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
@@ -290,16 +294,7 @@ func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Requ
 	http.ServeContent(w, r, att.ID+media.SpriteFilenameSuffix, att.CreatedAt, f)
 }
 
-func (s *Server) handleAttachmentLocation(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAnyScope(w, r, "attachments:read", "channels:read"); !ok {
-		return
-	}
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-
+func (s *Server) resolveAttachmentLocation(ctx context.Context, att *model.Attachment) map[string]any {
 	localPath := ""
 	kind := "remote"
 
@@ -309,7 +304,7 @@ func (s *Server) handleAttachmentLocation(w http.ResponseWriter, r *http.Request
 	}
 
 	if localPath == "" && s.store.EnableViewsMirror {
-		if item, err := s.db.GetItem(r.Context(), att.ItemID); err == nil && item != nil {
+		if item, err := s.db.GetItem(ctx, att.ItemID); err == nil && item != nil {
 			for _, ts := range []time.Time{item.CreatedAt, att.CreatedAt} {
 				cand := s.store.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, att.LinkedPath, att.Filename, ts)
 				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
@@ -328,13 +323,170 @@ func (s *Server) handleAttachmentLocation(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"attachment_id": att.ID,
 		"filename":      att.Filename,
 		"local_path":    localPath,
 		"exists_on_hub": localPath != "",
 		"kind":          kind,
+	}
+}
+
+func (s *Server) handleAttachmentLocation(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "attachments:read", "channels:read"); !ok {
+		return
+	}
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.resolveAttachmentLocation(r.Context(), att))
+}
+
+func (s *Server) handleAttachmentMetadata(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "attachments:read", "channels:read"); !ok {
+		return
+	}
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	needsExtract := refresh || len(att.Metadata) == 0 || att.Metadata["friendly_type"] == nil
+	if needsExtract {
+		meta, upd := s.media.ExtractAttachmentMetadata(r.Context(), att)
+		if err := s.db.SaveAttachmentMetadata(r.Context(), att.ID, upd); err == nil {
+			if refreshed, getErr := s.db.GetAttachment(r.Context(), att.ID); getErr == nil {
+				att = refreshed
+			} else {
+				att.Metadata = meta
+			}
+		} else {
+			att.Metadata = meta
+		}
+	}
+
+	meta := att.Metadata
+	if meta == nil {
+		meta = map[string]any{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"attachment": att,
+		"metadata":   meta,
+		"location":   s.resolveAttachmentLocation(r.Context(), att),
 	})
+}
+
+const maxExtIconBytes = 64 * 1024
+
+var (
+	extIconNameRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+	pngMagicBytes = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+)
+
+func parseExtIconName(raw string) (string, bool) {
+	ext := strings.ToLower(strings.TrimSpace(raw))
+	if !extIconNameRe.MatchString(ext) {
+		return "", false
+	}
+	return ext, true
+}
+
+func (s *Server) extIconPath(ext string) string {
+	return filepath.Join(s.cfg.DataDir, "cache", "ext_icons", ext+".png")
+}
+
+func (s *Server) handleGetExtIcon(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "attachments:read", "channels:read"); !ok {
+		return
+	}
+	ext, ok := parseExtIconName(r.PathValue("ext"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "extension must match ^[a-z0-9]{1,16}$")
+		return
+	}
+	f, err := os.Open(s.extIconPath(ext))
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "icon not cached")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+
+	modTime := time.Unix(0, 0)
+	if info, err := f.Stat(); err == nil {
+		modTime = info.ModTime()
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	http.ServeContent(w, r, ext+".png", modTime, f)
+}
+
+func (s *Server) handlePutExtIcon(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAnyScope(w, r, "items:write", "prefs:write", "channels:write"); !ok {
+		return
+	}
+	ext, ok := parseExtIconName(r.PathValue("ext"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "extension must match ^[a-z0-9]{1,16}$")
+		return
+	}
+	if ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); ct != "" && ct != "image/png" && ct != "application/octet-stream" {
+		writeError(w, http.StatusBadRequest, "image/png required")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxExtIconBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read body")
+		return
+	}
+	if len(data) > maxExtIconBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "icon exceeds 64KB limit")
+		return
+	}
+	if len(data) < len(pngMagicBytes) || !bytes.Equal(data[:len(pngMagicBytes)], pngMagicBytes) {
+		writeError(w, http.StatusBadRequest, "valid PNG image required")
+		return
+	}
+
+	dstPath := s.extIconPath(ext)
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ext+"-*.png.tmp")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleSliceAudioAttachment(w http.ResponseWriter, r *http.Request) {

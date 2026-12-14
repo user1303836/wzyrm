@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS attachments (
     sprite_frames INTEGER,
     waveform_json TEXT NOT NULL DEFAULT '',
     extracted_text TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
 

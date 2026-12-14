@@ -1,0 +1,187 @@
+package media
+
+import (
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"testing"
+
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
+)
+
+func TestFriendlyFileTypeMapping(t *testing.T) {
+	cases := []struct {
+		ext, mime, want string
+	}{
+		{"xrns", "application/octet-stream", "Renoise Song"},
+		{".ALS", "application/octet-stream", "Ableton Live Set"},
+		{"rpp", "", "REAPER Project"},
+		{"flp", "", "FL Studio Project"},
+		{"logicx", "", "Logic Pro Project"},
+		{"psd", "", "Adobe Photoshop Document"},
+		{"ai", "", "Adobe Illustrator"},
+		{"blend", "", "Blender Scene"},
+		{"fig", "", "Figma Design"},
+		{"sketch", "", "Sketch Document"},
+		{"vst3", "", "VST3 Plugin"},
+		{"component", "", "Audio Unit Plugin"},
+		{"sf2", "", "SoundFont Bank"},
+		{"mid", "", "MIDI Sequence"},
+		{"pdf", "application/pdf", "PDF Document"},
+		{"xyz99", "application/octet-stream", "XYZ99 File"},
+		{"", "audio/wav", "Audio"},
+	}
+	for _, tc := range cases {
+		if got := FriendlyFileType(tc.ext, tc.mime); got != tc.want {
+			t.Errorf("FriendlyFileType(%q, %q) = %q, want %q", tc.ext, tc.mime, got, tc.want)
+		}
+	}
+}
+
+func TestExtractDominantColorsAndImageMetadata(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 120, 90))
+	bands := []color.RGBA{
+		{R: 220, G: 30, B: 40, A: 255},
+		{R: 30, G: 180, B: 75, A: 255},
+		{R: 35, G: 90, B: 230, A: 255},
+		{R: 240, G: 210, B: 40, A: 255},
+	}
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 120; x++ {
+			img.SetRGBA(x, y, bands[(x/30)%len(bands)])
+		}
+	}
+
+	colors := extractDominantColors(img)
+	if len(colors) < 3 || len(colors) > 5 {
+		t.Fatalf("expected 3-5 dominant colors, got %d: %v", len(colors), colors)
+	}
+	hexRe := regexp.MustCompile(`^#[0-9a-f]{6}$`)
+	for _, c := range colors {
+		if !hexRe.MatchString(c) {
+			t.Fatalf("invalid hex swatch %q", c)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	storeMgr, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := NewProcessor(cfg, database, storeMgr, events.NewBus())
+
+	pngPath := filepath.Join(t.TempDir(), "palette.png")
+	f, err := os.Create(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	att := &model.Attachment{
+		ID:          "att_img",
+		Kind:        "image",
+		StorageMode: "linked",
+		LinkedPath:  pngPath,
+		Filename:    "palette.png",
+		MimeType:    "image/png",
+	}
+	meta, upd := proc.ExtractAttachmentMetadata(context.Background(), att)
+	if meta["format"] != "PNG" || meta["friendly_type"] != "PNG Image" || meta["extension"] != "png" {
+		t.Fatalf("unexpected image metadata: %+v", meta)
+	}
+	if upd.Width == nil || *upd.Width != 120 || upd.Height == nil || *upd.Height != 90 {
+		t.Fatalf("expected dimensions 120x90, got %v x %v", upd.Width, upd.Height)
+	}
+	swatches, _ := meta["dominant_colors"].([]string)
+	if len(swatches) < 3 {
+		t.Fatalf("expected >=3 dominant_colors, got %+v", meta["dominant_colors"])
+	}
+}
+
+func TestExtractAttachmentMetadataVideoAndAudioFFprobe(t *testing.T) {
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	storeMgr, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := NewProcessor(cfg, database, storeMgr, events.NewBus())
+	if !proc.HasFFmpeg() {
+		t.Skip("ffmpeg/ffprobe not installed")
+	}
+
+	tmp := t.TempDir()
+	vidPath := filepath.Join(tmp, "clip.mp4")
+	if out, err := exec.Command(proc.FFmpegPath(), "-y", "-v", "error",
+		"-f", "lavfi", "-i", "color=c=red:s=320x240:r=30:d=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vidPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("gen mp4: %v %s", err, string(out))
+	}
+
+	vMeta, vUpd := proc.ExtractAttachmentMetadata(context.Background(), &model.Attachment{
+		ID:          "att_vid",
+		Kind:        "video",
+		StorageMode: "linked",
+		LinkedPath:  vidPath,
+		Filename:    "clip.mp4",
+		MimeType:    "video/mp4",
+	})
+	if vMeta["video_codec"] != "H.264" || vMeta["container"] != "MP4" || vMeta["audio_codec"] != "AAC" {
+		t.Fatalf("unexpected video metadata: %+v", vMeta)
+	}
+	if fps, _ := vMeta["fps"].(float64); fps < 29 || fps > 31 {
+		t.Fatalf("unexpected fps: %+v", vMeta["fps"])
+	}
+	if vUpd.Width == nil || *vUpd.Width != 320 || vUpd.Height == nil || *vUpd.Height != 240 {
+		t.Fatalf("unexpected video dims: %v x %v", vUpd.Width, vUpd.Height)
+	}
+
+	wavPath := filepath.Join(tmp, "loop.wav")
+	if out, err := exec.Command(proc.FFmpegPath(), "-y", "-v", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1",
+		"-ac", "2", "-c:a", "pcm_s16le", wavPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("gen wav: %v %s", err, string(out))
+	}
+
+	aMeta, aUpd := proc.ExtractAttachmentMetadata(context.Background(), &model.Attachment{
+		ID:          "att_wav",
+		Kind:        "audio",
+		StorageMode: "linked",
+		LinkedPath:  wavPath,
+		Filename:    "loop.wav",
+		MimeType:    "audio/wav",
+	})
+	if aMeta["friendly_type"] != "WAV Audio" || aMeta["container"] != "WAV" || aMeta["sample_rate"] != 44100 || aMeta["channels"] != 2 {
+		t.Fatalf("unexpected audio metadata: %+v", aMeta)
+	}
+	if aUpd.SampleRate == nil || *aUpd.SampleRate != 44100 {
+		t.Fatalf("expected SampleRate=44100 in update, got %+v", aUpd.SampleRate)
+	}
+}
