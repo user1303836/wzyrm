@@ -2,11 +2,16 @@ package io.wzyrm.android
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +28,8 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var hubUrlInput: EditText
     private lateinit var tokenInput: EditText
     private lateinit var statusText: TextView
+    private lateinit var nearbySection: View
+    private lateinit var nearbyListContainer: LinearLayout
     private lateinit var pairingCard: View
     private lateinit var pairingTitle: TextView
     private lateinit var pairingCodeText: TextView
@@ -30,6 +37,8 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var cancelPairingButton: TextView
     private lateinit var testButton: TextView
     private lateinit var saveButton: TextView
+
+    private lateinit var nearbyDiscovery: NearbyHubDiscovery
 
     private var testedHubUrl: String? = null
     private var testedLibraryId: String? = null
@@ -62,6 +71,8 @@ class SetupActivity : AppCompatActivity() {
         hubUrlInput = findViewById(R.id.hubUrlInput)
         tokenInput = findViewById(R.id.tokenInput)
         statusText = findViewById(R.id.statusText)
+        nearbySection = findViewById(R.id.nearbySection)
+        nearbyListContainer = findViewById(R.id.nearbyListContainer)
         pairingCard = findViewById(R.id.pairingCard)
         pairingTitle = findViewById(R.id.pairingTitle)
         pairingCodeText = findViewById(R.id.pairingCodeText)
@@ -87,7 +98,21 @@ class SetupActivity : AppCompatActivity() {
         saveButton.setOnClickListener { saveAndConnect() }
         cancelPairingButton.setOnClickListener { cancelPairing() }
 
+        nearbyDiscovery = NearbyHubDiscovery(this) { hubs ->
+            renderNearbyHubs(hubs)
+        }
+
         handleIncomingPairingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        nearbyDiscovery.start()
+    }
+
+    override fun onStop() {
+        nearbyDiscovery.stop()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,6 +136,84 @@ class SetupActivity : AppCompatActivity() {
         hubUrlInput.setText(rawUri)
         tokenInput.setText("")
         startPairing(link)
+    }
+
+    private fun renderNearbyHubs(hubs: List<NearbyHub>) {
+        nearbyListContainer.removeAllViews()
+        if (hubs.isEmpty()) {
+            nearbySection.visibility = View.GONE
+            return
+        }
+        nearbySection.visibility = View.VISIBLE
+
+        val padH = dp(14)
+        val padV = dp(11)
+        val gap = dp(8)
+        val primaryInk = ContextCompat.getColor(this, R.color.ink_primary)
+        val mutedInk = ContextCompat.getColor(this, R.color.ink_muted)
+        val accentInk = ContextCompat.getColor(this, R.color.accent)
+
+        hubs.forEachIndexed { idx, hub ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_button_secondary)
+                setPadding(padH, padV, padH, padV)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = gap
+                }
+                setOnClickListener { startNearbyPairing(hub) }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val titleView = TextView(this).apply {
+                text = hub.name
+                setTextColor(primaryInk)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val endpoint = if (hub.port == 80) hub.host else "${hub.host}:${hub.port}"
+            val metaRes = if (hub.role == "nas") {
+                R.string.setup_nearby_meta_nas
+            } else {
+                R.string.setup_nearby_meta_desktop
+            }
+            val subtitleView = TextView(this).apply {
+                text = getString(metaRes, endpoint)
+                setTextColor(mutedInk)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.MONOSPACE
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            textCol.addView(titleView)
+            textCol.addView(subtitleView)
+
+            val actionView = TextView(this).apply {
+                text = getString(R.string.setup_nearby_pair_action)
+                setTextColor(accentInk)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(12), 0, 0, 0)
+            }
+
+            row.addView(textCol)
+            row.addView(actionView)
+            nearbyListContainer.addView(row)
+        }
     }
 
     private fun runConnectionTest() {
@@ -214,9 +317,7 @@ class SetupActivity : AppCompatActivity() {
         val gen = ++pairingGeneration
         pairingJob?.cancel()
         val app = application as WzyrmApp
-        val deviceName = Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }
-        val release = Build.VERSION.RELEASE?.trim().orEmpty()
-        val devicePlatform = if (release.isNotEmpty()) "Android $release" else "Android"
+        val (deviceName, devicePlatform) = deviceIdentity()
 
         setBusy(true)
         pairingCard.visibility = View.GONE
@@ -231,40 +332,12 @@ class SetupActivity : AppCompatActivity() {
                     devicePlatform = devicePlatform,
                     onCodeReady = { req ->
                         if (gen == pairingGeneration) {
-                            statusText.visibility = View.GONE
-                            pairingTitle.text = if (!req.hubName.isNullOrBlank()) {
-                                getString(R.string.setup_pairing_confirm_named, req.verifyCode, req.hubName)
-                            } else {
-                                getString(R.string.setup_pairing_confirm, req.verifyCode)
-                            }
-                            pairingCodeText.text = req.verifyCode
-                            pairingSubtitle.text = getString(R.string.setup_pairing_waiting)
-                            pairingCard.visibility = View.VISIBLE
+                            showPairingCode(req.verifyCode, req.hubName)
                         }
                     }
                 )
                 if (gen != pairingGeneration) return@launch
-
-                app.hubConfig.save(link.hubUrl, claimed.sessionToken, claimed.libraryId)
-                app.appScope.launch {
-                    try {
-                        val channels = app.apiClient.listChannels(link.hubUrl, claimed.sessionToken)
-                        if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == link.hubUrl) {
-                            app.hubConfig.saveCachedChannels(channels)
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                val resultIntent = Intent().putExtra(EXTRA_TOKEN_CLEARED, false)
-                setResult(RESULT_OK, resultIntent)
-                if (isTaskRoot || launchedViaDeepLink) {
-                    val mainIntent = Intent(this@SetupActivity, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    startActivity(mainIntent)
-                }
-                finish()
+                completePairedLogin(link.hubUrl, claimed, fallbackLibraryId = null)
             } catch (_: CancellationException) {
                 if (gen == pairingGeneration) {
                     pairingCard.visibility = View.GONE
@@ -284,6 +357,96 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
+    private fun startNearbyPairing(hub: NearbyHub) {
+        val gen = ++pairingGeneration
+        pairingJob?.cancel()
+        val app = application as WzyrmApp
+        val (deviceName, devicePlatform) = deviceIdentity()
+
+        hubUrlInput.setText(hub.url)
+        tokenInput.setText("")
+        setBusy(true)
+        pairingCard.visibility = View.GONE
+        showStatus(getString(R.string.setup_pairing_starting), isError = false, neutral = true)
+
+        pairingJob = lifecycleScope.launch {
+            try {
+                val claimed = app.apiClient.pairNearbyDevice(
+                    hubUrl = hub.url,
+                    deviceName = deviceName,
+                    deviceKind = "android",
+                    devicePlatform = devicePlatform,
+                    onCodeReady = { req ->
+                        if (gen == pairingGeneration) {
+                            showPairingCode(req.verifyCode, req.hubName ?: hub.name)
+                        }
+                    }
+                )
+                if (gen != pairingGeneration) return@launch
+                completePairedLogin(hub.url, claimed, fallbackLibraryId = hub.libraryId)
+            } catch (_: CancellationException) {
+                if (gen == pairingGeneration) {
+                    pairingCard.visibility = View.GONE
+                    showStatus(getString(R.string.setup_pairing_cancelled), isError = false, neutral = true)
+                }
+            } catch (e: Exception) {
+                if (gen == pairingGeneration) {
+                    pairingCard.visibility = View.GONE
+                    showStatus(e.message ?: "Pairing failed", isError = true)
+                }
+            } finally {
+                if (gen == pairingGeneration) {
+                    pairingJob = null
+                    setBusy(false)
+                }
+            }
+        }
+    }
+
+    private fun showPairingCode(verifyCode: String, hubName: String?) {
+        statusText.visibility = View.GONE
+        pairingTitle.text = if (!hubName.isNullOrBlank()) {
+            getString(R.string.setup_pairing_confirm_named, verifyCode, hubName)
+        } else {
+            getString(R.string.setup_pairing_confirm, verifyCode)
+        }
+        pairingCodeText.text = verifyCode
+        pairingSubtitle.text = getString(R.string.setup_pairing_waiting)
+        pairingCard.visibility = View.VISIBLE
+    }
+
+    private fun completePairedLogin(hubUrl: String, claimed: PairingClaimResult, fallbackLibraryId: String?) {
+        val app = application as WzyrmApp
+        val resolvedLibraryId = claimed.libraryId ?: fallbackLibraryId
+        app.hubConfig.save(hubUrl, claimed.sessionToken, resolvedLibraryId)
+        app.appScope.launch {
+            try {
+                val channels = app.apiClient.listChannels(hubUrl, claimed.sessionToken)
+                if (channels.isNotEmpty() && app.hubConfig.getHubUrl() == hubUrl) {
+                    app.hubConfig.saveCachedChannels(channels)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val resultIntent = Intent().putExtra(EXTRA_TOKEN_CLEARED, false)
+        setResult(RESULT_OK, resultIntent)
+        if (isTaskRoot || launchedViaDeepLink) {
+            val mainIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(mainIntent)
+        }
+        finish()
+    }
+
+    private fun deviceIdentity(): Pair<String, String> {
+        val deviceName = Build.MODEL?.trim().orEmpty().ifEmpty { "Android" }
+        val release = Build.VERSION.RELEASE?.trim().orEmpty()
+        val devicePlatform = if (release.isNotEmpty()) "Android $release" else "Android"
+        return deviceName to devicePlatform
+    }
+
     private fun cancelPairing() {
         pairingJob?.cancel()
     }
@@ -293,6 +456,12 @@ class SetupActivity : AppCompatActivity() {
         tokenInput.isEnabled = !busy
         testButton.isEnabled = !busy
         saveButton.isEnabled = !busy
+        nearbyListContainer.isEnabled = !busy
+        for (i in 0 until nearbyListContainer.childCount) {
+            val child = nearbyListContainer.getChildAt(i)
+            child.isEnabled = !busy
+            child.alpha = if (busy) 0.55f else 1f
+        }
         testButton.alpha = if (busy) 0.5f else 1f
         saveButton.alpha = if (busy) 0.5f else 1f
     }
@@ -306,6 +475,14 @@ class SetupActivity : AppCompatActivity() {
             else -> R.color.status_ok
         }
         statusText.setTextColor(ContextCompat.getColor(this, colorRes))
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
     }
 
     companion object {

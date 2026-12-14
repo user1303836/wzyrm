@@ -45,6 +45,16 @@ data class PairingRequestResult(
     val expiresAt: String?
 )
 
+data class NearbyPairingRequestResult(
+    val id: String,
+    val pairToken: String,
+    val verifyCode: String,
+    val status: String,
+    val libraryId: String?,
+    val hubName: String?,
+    val expiresAt: String?
+)
+
 data class PairingPollResult(
     val id: String,
     val status: String,
@@ -210,6 +220,45 @@ class WzyrmApiClient(
         }
     }
 
+    suspend fun requestNearbyPairing(
+        hubUrl: String,
+        deviceName: String,
+        deviceKind: String = "android",
+        devicePlatform: String = "Android"
+    ): NearbyPairingRequestResult = withContext(Dispatchers.IO) {
+        val base = HubUrl.normalize(hubUrl)
+        val payload = JSONObject()
+            .put("device_name", deviceName.trim().ifEmpty { "Android" })
+            .put("device_kind", deviceKind)
+            .put("device_platform", devicePlatform.trim().ifEmpty { "Android" })
+
+        val req = requestBuilder("$base/api/v1/pairing/nearby-request", null)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, parseErrorMessage(resp.code, raw))
+            }
+            val obj = JSONObject(raw)
+            val id = obj.optNonNullString("id", "").trim()
+            val pairToken = obj.optNonNullString("pair_token", "").trim()
+            if (id.isEmpty() || pairToken.isEmpty()) {
+                throw IOException("Nearby pairing response missing id or pair_token")
+            }
+            NearbyPairingRequestResult(
+                id = id,
+                pairToken = pairToken,
+                verifyCode = obj.optNonNullString("verify_code", "").trim(),
+                status = obj.optNonNullString("status", "requested").trim(),
+                libraryId = obj.optNonNullString("library_id", "").trim().ifEmpty { null },
+                hubName = obj.optNonNullString("hub_name", "").trim().ifEmpty { null },
+                expiresAt = obj.optNonNullString("expires_at", "").trim().ifEmpty { null }
+            )
+        }
+    }
+
     suspend fun pairDevice(
         link: PairingLink,
         deviceName: String,
@@ -226,12 +275,38 @@ class WzyrmApiClient(
             devicePlatform = devicePlatform
         )
         onCodeReady(requested)
+        return pollAndClaimPairing(link.hubUrl, requested.id, link.pairToken, pollIntervalMs)
+    }
 
+    suspend fun pairNearbyDevice(
+        hubUrl: String,
+        deviceName: String,
+        deviceKind: String = "android",
+        devicePlatform: String = "Android",
+        pollIntervalMs: Long = DEFAULT_PAIR_POLL_INTERVAL_MS,
+        onCodeReady: (NearbyPairingRequestResult) -> Unit = {}
+    ): PairingClaimResult {
+        val requested = requestNearbyPairing(
+            hubUrl = hubUrl,
+            deviceName = deviceName,
+            deviceKind = deviceKind,
+            devicePlatform = devicePlatform
+        )
+        onCodeReady(requested)
+        return pollAndClaimPairing(hubUrl, requested.id, requested.pairToken, pollIntervalMs)
+    }
+
+    private suspend fun pollAndClaimPairing(
+        hubUrl: String,
+        pairingId: String,
+        pairToken: String,
+        pollIntervalMs: Long
+    ): PairingClaimResult {
         var transientFailures = 0
         while (true) {
             currentCoroutineContext().ensureActive()
             val poll = try {
-                val res = pollPairing(link.hubUrl, requested.id, link.pairToken)
+                val res = pollPairing(hubUrl, pairingId, pairToken)
                 transientFailures = 0
                 res
             } catch (e: ApiException) {
@@ -253,7 +328,7 @@ class WzyrmApiClient(
             }
 
             when (poll.status) {
-                "approved" -> return claimPairing(link.hubUrl, requested.id, link.pairToken)
+                "approved" -> return claimPairing(hubUrl, pairingId, pairToken)
                 "denied" -> throw PairingRejectedException("denied", "Pairing request was denied on your hub.")
                 "expired" -> throw PairingRejectedException("expired", "Pairing code expired. Generate a new code on your hub.")
                 "claimed" -> throw PairingRejectedException("claimed", "Pairing link was already used.")

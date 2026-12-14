@@ -299,4 +299,126 @@ class WzyrmApiClientTest {
             assertEquals("expired", e.reason)
         }
     }
+
+    @Test
+    fun pairNearbyDeviceCompletesNearbyRequestPollAndClaim() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "id": "pair_lan_1",
+                  "pair_token": "ptok_lan_secret",
+                  "verify_code": "739 204",
+                  "status": "requested",
+                  "library_id": "01JNASLIB0000000000000001",
+                  "hub_name": "Home NAS",
+                  "expires_at": "2026-12-14T05:10:00Z"
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":"pair_lan_1","status":"approved","verify_code":"739 204","device_name":"Galaxy S25","device_kind":"android"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "device": {"id": "dev_lan_4", "name": "Galaxy S25", "kind": "android"},
+                  "session_token": "wzyrm_dev_lan9876543210",
+                  "library_id": "01JNASLIB0000000000000001"
+                }
+                """.trimIndent()
+            )
+        )
+
+        var shownCode = ""
+        var shownHub = ""
+        val claimed = client.pairNearbyDevice(
+            hubUrl = server.url("/").toString(),
+            deviceName = "Galaxy S25",
+            deviceKind = "android",
+            devicePlatform = "Android 15",
+            pollIntervalMs = 5L,
+            onCodeReady = { req ->
+                shownCode = req.verifyCode
+                shownHub = req.hubName.orEmpty()
+            }
+        )
+
+        assertEquals("739 204", shownCode)
+        assertEquals("Home NAS", shownHub)
+        assertEquals("wzyrm_dev_lan9876543210", claimed.sessionToken)
+        assertEquals("01JNASLIB0000000000000001", claimed.libraryId)
+
+        val req1 = server.takeRequest()
+        assertEquals("POST", req1.method)
+        assertEquals("/api/v1/pairing/nearby-request", req1.path)
+        assertNull(req1.getHeader("Authorization"))
+        val body1 = JSONObject(req1.body.readUtf8())
+        assertEquals("Galaxy S25", body1.getString("device_name"))
+        assertEquals("android", body1.getString("device_kind"))
+        assertEquals("Android 15", body1.getString("device_platform"))
+
+        val req2 = server.takeRequest()
+        assertEquals("GET", req2.method)
+        assertEquals("/api/v1/pairing/poll?id=pair_lan_1&pair_token=ptok_lan_secret", req2.path)
+
+        val req3 = server.takeRequest()
+        assertEquals("POST", req3.method)
+        assertEquals("/api/v1/pairing/claim", req3.path)
+        val body3 = JSONObject(req3.body.readUtf8())
+        assertEquals("pair_lan_1", body3.getString("id"))
+        assertEquals("ptok_lan_secret", body3.getString("pair_token"))
+    }
+
+    @Test
+    fun requestNearbyPairingPropagatesForbiddenWhenDisabled() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(403).setBody("""{"error":"lan_discovery_disabled"}""")
+        )
+        try {
+            client.requestNearbyPairing(server.url("/").toString(), "Galaxy S25")
+            fail("Expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals(403, e.statusCode)
+            assertEquals("lan_discovery_disabled", e.message)
+        }
+    }
+
+    @Test
+    fun nearbyHubParsesMdnsTxtRecordsAndEndpointUrls() {
+        val nas = NearbyHub.fromServiceRecords(
+            serviceName = "wzyrm-home",
+            host = "192.168.1.50",
+            port = 7433,
+            attributes = mapOf(
+                "v" to "1".toByteArray(),
+                "id" to "01JNASLIB0000000000000001".toByteArray(),
+                "name" to "Home NAS".toByteArray(),
+                "role" to "nas".toByteArray(),
+                "pair" to "1".toByteArray()
+            )
+        )
+        assertEquals("Home NAS", nas?.name)
+        assertEquals("http://192.168.1.50:7433", nas?.url)
+        assertEquals("01JNASLIB0000000000000001", nas?.libraryId)
+        assertEquals("nas", nas?.role)
+        assertTrue(nas?.pairEnabled == true)
+
+        val ipv6 = NearbyHub.fromServiceRecords(
+            serviceName = "Mac Mini",
+            host = "fe80::1%wlan0",
+            port = 7433,
+            attributes = mapOf("pair" to "0".toByteArray())
+        )
+        assertEquals("http://[fe80::1]:7433", ipv6?.url)
+        assertEquals("desktop", ipv6?.role)
+        assertEquals(false, ipv6?.pairEnabled)
+
+        assertNull(NearbyHub.fromServiceRecords("bad", "", 7433, emptyMap()))
+        assertNull(NearbyHub.fromServiceRecords("bad", "192.168.1.50", 0, emptyMap()))
+    }
 }
