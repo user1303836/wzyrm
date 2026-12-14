@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import type { UploadProgress } from '../lib/api';
+  import { escape } from '../lib/focus';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
   import { shouldIgnoreFileDrop } from '../lib/native';
   import Icon from './Icon.svelte';
@@ -39,6 +41,111 @@
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let textareaWidth = $state(0);
   let previewMap = $state<Map<File, PreviewMeta>>(new Map());
+  const mobile = new MediaQuery('(max-width: 767px)');
+  const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
+  let choosing = $state(false);
+  let recording = $state(false);
+  type Recorder = typeof import('./VoiceMemoRecorder.svelte').default;
+  let VoiceMemoRecorder = $state.raw<Recorder>();
+  let MobileAttachSheet = $state.raw<typeof import('./MobileAttachSheet.svelte').default>();
+  let recorder = $state<ReturnType<Recorder>>();
+  let sheetUnavailable = $state(false);
+  let recorderUnavailable = $state(false);
+  let loadingRecorder: Promise<void> | undefined;
+  let attachButton: HTMLButtonElement;
+  let menu = $state<HTMLDivElement>();
+
+  function loadRecorder() {
+    return loadingRecorder ??= import('./VoiceMemoRecorder.svelte')
+      .then(m => { VoiceMemoRecorder = m.default; })
+      .catch(() => { recorderUnavailable = true; });
+  }
+
+  $effect(() => {
+    if (!mobile.current) return;
+    void loadRecorder();
+    import('./MobileAttachSheet.svelte')
+      .then(m => { MobileAttachSheet = m.default; })
+      .catch(() => { sheetUnavailable = true; choosing = false; });
+  });
+
+  function menuRows() {
+    return Array.from(menu?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+  }
+
+  async function openAttachments(last = false) {
+    if (mobile.current && sheetUnavailable) return pickFiles();
+    if (!mobile.current) void loadRecorder();
+    attachButton.focus({ preventScroll: true });
+    choosing = true;
+    await tick();
+    menuRows().at(last ? -1 : 0)?.focus({ preventScroll: true });
+  }
+
+  function closeAttachments() {
+    choosing = false;
+    attachButton.focus({ preventScroll: true });
+  }
+
+  async function recordFromMenu() {
+    const opener = menu;
+    if (!recorder) {
+      await loadRecorder();
+      await tick();
+    }
+    if (!choosing || menu !== opener || !recorder) return;
+    closeAttachments();
+    void recorder.start();
+  }
+
+  function pickFiles(accept = '') {
+    closeAttachments();
+    if (!fileInput) return;
+    fileInput.accept = accept;
+    fileInput.click();
+  }
+
+  function menuKeydown(e: KeyboardEvent) {
+    if (e.key === 'Tab') {
+      closeAttachments();
+      return;
+    }
+    if (!menu || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const rows = menuRows();
+    const index = rows.findIndex(row => row === document.activeElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
+      (index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+    rows[next]?.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    if (!choosing || mobile.current) return;
+    function outside(e: Event) {
+      if (e.target instanceof Node && !menu?.contains(e.target) && !attachButton.contains(e.target)) choosing = false;
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside);
+    };
+  });
+
+  let destination: string;
+  $effect(() => {
+    if (!recording) destination = placeholder;
+    else if (destination !== placeholder) recorder?.cancel();
+  });
+
+  function finishMemo(file?: File) {
+    if (file) {
+      const send = !hasDraft;
+      addFiles([file]);
+      if (send) void handleSubmit();
+    }
+    if (!mobile.current) void tick().then(() => file ? focus() : attachButton?.focus({ preventScroll: true }));
+  }
 
   export function focus() {
     textareaEl?.focus();
@@ -67,10 +174,11 @@
     if (t.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'].includes(ext)) {
       return 'image';
     }
+    if (t.startsWith('audio/')) return 'audio';
     if (t.startsWith('video/') || ['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext)) {
       return 'video';
     }
-    if (t.startsWith('audio/') || ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aiff', 'aif', 'aac', 'opus'].includes(ext)) {
+    if (['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aiff', 'aif', 'aac', 'opus'].includes(ext)) {
       return 'audio';
     }
     return 'file';
@@ -386,61 +494,151 @@
       </div>
     {/if}
 
-    <div class="flex items-end gap-2 px-2.5 py-2">
-      <button
-        type="button"
-        onclick={() => fileInput?.click()}
-        class="w-8 h-8 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-center shrink-0 transition cursor-pointer"
-        title="Attach files (supports multi-GB chunked upload)"
-        aria-label="Attach files"
-      >
-        <Icon name="plus" size={16} strokeWidth={1.6} />
-      </button>
-
-      {#if onRestoreShelf || onOpenShelf}
-        {@const shelfAction = onRestoreShelf ? 'Restore shelf' : 'Open shelf window'}
-        <button type="button" onclick={onRestoreShelf ?? onOpenShelf} title={shelfAction} aria-label={shelfAction}
-          class="w-8 h-8 -ml-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] grid place-items-center shrink-0 cursor-pointer">
-          <Icon name="layers" size={16} />
-        </button>
-      {/if}
+    <div class="composer-row">
       <input
         bind:this={fileInput}
         type="file"
         multiple
         class="hidden"
-        oncancel={() => textareaEl?.focus()}
+        oncancel={() => attachButton.focus({ preventScroll: true })}
         onchange={(e) => {
           const target = e.currentTarget;
-          if (target.files?.length) appendFiles(Array.from(target.files));
+          if (target.files?.length) {
+            addFiles(target.files);
+            if (!mobile.current) focus();
+          }
           target.value = '';
         }}
       />
+      <div class="draft" hidden={recording}>
+        <button type="button" class="attach" bind:this={attachButton}
+          aria-haspopup={mobile.current ? 'dialog' : 'menu'} aria-expanded={choosing}
+          title="Attach files" aria-label="Attach files"
+          onclick={() => choosing ? closeAttachments() : openAttachments()}
+          onkeydown={e => {
+            if (!mobile.current && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+              e.preventDefault();
+              void openAttachments(e.key === 'ArrowUp');
+            }
+          }}>
+          <Icon name="plus" size={mobile.current ? 19 : 16} />
+        </button>
 
-      <textarea
-        bind:this={textareaEl}
-        bind:clientWidth={textareaWidth}
-        bind:value={body}
-        rows="1"
-        placeholder={hint && textareaWidth >= 360 ? `${placeholder} ${hint}` : placeholder}
-        oninput={autoResize}
-        onkeydown={handleKeydown}
-        onpaste={handlePaste}
-        class="flex-1 min-w-0 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] placeholder-shown:whitespace-nowrap placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis max-h-44 py-1"
-      ></textarea>
+        {#if choosing}
+          {#if mobile.current && MobileAttachSheet}
+            <MobileAttachSheet onClose={closeAttachments} onChoose={pickFiles} />
+          {:else if !mobile.current}
+            <div bind:this={menu} use:escape={closeAttachments} class="attach-menu animate-item-in"
+              data-wzyrm-context-menu role="menu" aria-label="Attachments" tabindex="-1" onkeydown={menuKeydown}>
+              <button type="button" role="menuitem" tabindex="-1" onclick={() => pickFiles()}>
+                <Icon name="upload" /> Upload a File
+              </button>
+              <button type="button" role="menuitem" tabindex="-1" disabled={sending || recorderUnavailable}
+                onclick={recordFromMenu}>
+                <Icon name="mic" /> {recorderUnavailable ? 'Recorder unavailable' : 'Record Voice Memo'}
+              </button>
+            </div>
+          {/if}
+        {/if}
 
-      <button
-        type="button"
-        disabled={sending || (!body.trim() && stagedFiles.length === 0)}
-        onclick={handleSubmit}
-        class={`h-8 px-3 inline-flex items-center justify-center rounded-lg text-xs font-medium shrink-0 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-          offline
-            ? 'bg-[var(--status-warn)] text-white'
-            : 'bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)]'
-        }`}
-      >
-        {sending ? 'Sending...' : offline ? 'Queue' : 'Send'}
-      </button>
+        {#if onRestoreShelf || onOpenShelf}
+          {@const shelfAction = onRestoreShelf ? 'Restore shelf' : 'Open shelf window'}
+          <button type="button" onclick={onRestoreShelf ?? onOpenShelf} title={shelfAction} aria-label={shelfAction}
+            class="attach -ml-1">
+            <Icon name="layers" size={16} />
+          </button>
+        {/if}
+
+        <textarea
+          bind:this={textareaEl}
+          bind:clientWidth={textareaWidth}
+          bind:value={body}
+          rows="1"
+          placeholder={hint && textareaWidth >= 360 ? `${placeholder} ${hint}` : placeholder}
+          oninput={autoResize}
+          onkeydown={handleKeydown}
+          onpaste={handlePaste}
+          class="flex-1 min-w-0 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] placeholder-shown:whitespace-nowrap placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis max-h-44 py-1"
+        ></textarea>
+
+        {#if !mobile.current || hasDraft || sending}
+          <button type="button" class="send" disabled={sending || !hasDraft} onclick={handleSubmit}
+            aria-label={sending ? 'Sending...' : offline ? 'Queue' : 'Send'}>
+            {#if mobile.current}
+              <Icon name={sending || offline ? 'clock' : 'arrow-up'} size={19} />
+            {:else}
+              {sending ? 'Sending...' : offline ? 'Queue' : 'Send'}
+            {/if}
+          </button>
+        {/if}
+      </div>
+      {#if VoiceMemoRecorder}
+        <VoiceMemoRecorder bind:this={recorder} bind:active={recording} showMic={mobile.current && !hasDraft && !sending}
+          attach={hasDraft} {offline} disabled={sending} onFinish={finishMemo} />
+      {/if}
     </div>
   </div>
 </div>
+
+<style>
+  .composer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 8px 10px;
+    position: relative;
+  }
+  .draft:not([hidden]) { display: contents; }
+  .composer-row button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 32px;
+    border-radius: var(--radius-control);
+    cursor: pointer;
+    transition: background-color 120ms;
+  }
+  .composer-row button:disabled { opacity: .4; cursor: default; }
+  .composer-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .attach { width: 32px; color: var(--ink-secondary); }
+  .attach:hover, .attach[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-primary); }
+  .attach-menu {
+    position: absolute;
+    bottom: calc(100% + 7px);
+    left: 0;
+    padding: 4px;
+    min-width: 204px;
+    z-index: 30;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-overlay);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-popover);
+  }
+  .attach-menu button {
+    justify-content: flex-start;
+    width: 100%;
+    gap: 10px;
+    padding-inline: 10px;
+    color: var(--ink-primary);
+    font-size: 13px;
+    letter-spacing: -.005em;
+  }
+  .attach-menu button :global(svg) { color: var(--ink-secondary); }
+  .attach-menu button:is(:hover, :focus-visible):enabled { background: var(--bg-hover); outline: none; }
+  .send {
+    padding-inline: 12px;
+    border-radius: var(--radius-card);
+    background: var(--action-primary-bg);
+    color: var(--action-primary-ink);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .send:hover:enabled { background: var(--action-primary-hover); }
+  @media (max-width: 767px) {
+    .composer-row { padding: 5px; gap: 6px; }
+    .composer-row textarea { margin-bottom: 4px; font-size: 16px; }
+    .composer-row .send, .composer-row .attach { width: 40px; height: 40px; border-radius: 50%; padding: 0; }
+    .send { animation: fadeSlideUp 120ms ease-out; }
+  }
+</style>

@@ -16,6 +16,8 @@ import android.os.Environment
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -29,7 +31,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -52,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private var loadedHubUrl: String = ""
     private var clearWebTokenOnNextLoad: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingMicrophone: PermissionRequest? = null
 
     @Volatile
     private var isPageAtTop: Boolean = true
@@ -88,6 +93,31 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val microphonePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val request = pendingMicrophone ?: return@registerForActivityResult
+        pendingMicrophone = null
+        if (granted && isTrustedMicrophoneRequest(request)) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else {
+            request.deny()
+        }
+    }
+
+    private fun isTrustedMicrophoneRequest(request: PermissionRequest): Boolean {
+        val hub = (application as WzyrmApp).hubConfig.getHubUrl()
+        return !isFinishing && !isDestroyed && hub.isNotEmpty() &&
+            request.resources.singleOrNull() == PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+            HubUrl.isSameOrigin(hub, request.origin.toString()) &&
+            HubUrl.isSameOrigin(hub, webView.url.orEmpty())
+    }
+
+    private fun cancelPendingMicrophone() {
+        pendingMicrophone?.deny()
+        pendingMicrophone = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -148,6 +178,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingMicrophone()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         webView.removeJavascriptInterface(JS_BRIDGE_NAME)
@@ -211,6 +242,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                cancelPendingMicrophone()
                 offlineContainer.visibility = View.GONE
                 loadingBar.visibility = View.VISIBLE
                 loadingBar.progress = 15
@@ -247,6 +279,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onPermissionRequest(request: PermissionRequest) {
+                when {
+                    pendingMicrophone != null || !isTrustedMicrophoneRequest(request) -> request.deny()
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED -> request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    else -> {
+                        pendingMicrophone = request
+                        microphonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingMicrophone === request) pendingMicrophone = null
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -256,33 +304,13 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
 
-                val allowMultiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                val acceptTypes = fileChooserParams.acceptTypes
-                    ?.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-                    .orEmpty()
-
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
-                    if (acceptTypes.size == 1 && acceptTypes.first().contains('/')) {
-                        type = acceptTypes.first()
-                    } else {
-                        type = "*/*"
-                        val validMimes = acceptTypes.filter { it.contains('/') }
-                        if (validMimes.isNotEmpty()) {
-                            putExtra(Intent.EXTRA_MIME_TYPES, validMimes.toTypedArray())
-                        }
-                    }
-                }
-
-                return try {
-                    fileChooserLauncher.launch(Intent.createChooser(intent, null))
-                    true
+                try {
+                    fileChooserLauncher.launch(filePickerIntent(fileChooserParams))
                 } catch (_: ActivityNotFoundException) {
                     this@MainActivity.filePathCallback = null
                     filePathCallback.onReceiveValue(null)
-                    false
                 }
+                return true
             }
         }
 
@@ -431,7 +459,7 @@ class MainActivity : AppCompatActivity() {
                     var el = ev.target;
                     var atTop = window.scrollY <= 0;
                     while (el && el !== document.body && el !== document.documentElement) {
-                      if (el.scrollTop > 0) { atTop = false; break; }
+                      if (el.scrollTop > 0 || el.dataset?.wzyrmPart === 'composer') { atTop = false; break; }
                       el = el.parentElement;
                     }
                     if (window.$JS_BRIDGE_NAME) window.$JS_BRIDGE_NAME.setAtTop(atTop);
@@ -446,6 +474,55 @@ class MainActivity : AppCompatActivity() {
     private fun tokenFingerprint(token: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
+    }
+
+    private fun pickerMimeType(value: String): String? {
+        val type = value.trim().lowercase(Locale.ROOT)
+        if ('/' in type) return type
+        if (!type.startsWith('.')) return null
+        return when (val extension = type.drop(1)) {
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "txt" -> "text/plain"
+            "md" -> "text/markdown"
+            "rtf" -> "application/rtf"
+            "csv" -> "text/csv"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "epub" -> "application/epub+zip"
+            "pages" -> "application/vnd.apple.pages"
+            "numbers" -> "application/vnd.apple.numbers"
+            "key" -> "application/vnd.apple.keynote"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        }
+    }
+
+    private fun filePickerIntent(params: WebChromeClient.FileChooserParams): Intent {
+        val multiple = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val types = params.acceptTypes.orEmpty().flatMap { it.orEmpty().split(',') }
+            .mapNotNull(::pickerMimeType).distinct()
+        val visual = when (types.singleOrNull()) {
+            "image/*" -> PickVisualMedia.ImageOnly
+            "video/*" -> PickVisualMedia.VideoOnly
+            else -> null
+        }
+        if (visual != null) {
+            val request = PickVisualMediaRequest(visual)
+            return if (multiple) {
+                ActivityResultContracts.PickMultipleVisualMedia().createIntent(this, request)
+            } else {
+                PickVisualMedia().createIntent(this, request)
+            }
+        }
+        return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            type = types.singleOrNull() ?: "*/*"
+            if (types.size > 1 && "*/*" !in types) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+        }
     }
 
     private fun extractChosenUris(data: Intent): Array<Uri>? {
