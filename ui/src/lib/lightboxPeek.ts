@@ -1,0 +1,29 @@
+export function createSpacePreview<T>(open: (target: T, peek: boolean) => void, dismiss: () => void) {
+  let pending: { timer: ReturnType<typeof setTimeout>; target: T } | undefined;
+  let peeking = false;
+
+  function press(target: T) {
+    if (pending || peeking) return;
+    const timer = setTimeout(() => {
+      pending = undefined;
+      peeking = true;
+      open(target, true);
+    }, 180);
+    pending = { timer, target };
+  }
+
+  function finish(tap: boolean) {
+    if (pending) {
+      const { timer, target } = pending;
+      clearTimeout(timer);
+      pending = undefined;
+      if (tap) open(target, false);
+    } else if (peeking) {
+      peeking = false;
+      dismiss();
+    } else return false;
+    return true;
+  }
+
+  return { press, release: () => finish(true), cancel: () => finish(false) };
+}

@@ -11,6 +11,10 @@
   --titlebar-height: 44px;
   --utility-width: 42px;
   --bg-media: #101114;
+  --media-light: #fff;
+  --media-gray: #808080;
+  --media-checker: repeating-conic-gradient(#e2e2e2 0 25%, #fff 0 50%);
+  --media-grid: rgb(0 0 0 / 24%);
   --media-control-bg: rgb(0 0 0 / 56%);
   --media-control-border: #ffffff;
   --crop-line: #ffffff;

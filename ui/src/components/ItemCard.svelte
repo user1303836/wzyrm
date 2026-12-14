@@ -855,6 +855,7 @@
           {:else}
             <button
               type="button"
+              data-preview-id={img.id}
               onclick={(e) => handleImageTileClick(e, img)}
               class="w-full h-full block text-left cursor-zoom-in"
             >
@@ -991,6 +992,7 @@
           {:else}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
+              data-preview-id={vid.id}
               src={mediaUrlFor(vid.content_url, vid.id)}
               poster={vid.thumb_url ? mediaUrlFor(vid.thumb_url, vid.id) : undefined}
               controls
@@ -1025,6 +1027,7 @@
                 </div>
               {/if}
               <button type="button" class="truncate text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer hover:underline"
+                data-preview-id={vid.id}
                 title="Preview, capture frames or trim video" aria-label={`Preview ${vid.filename}`}
                 onclick={() => onOpenLightbox(vid, item)}>{vid.filename}</button>
             </div>
@@ -1096,6 +1099,7 @@
         {@const isSel = selectedIds.has(f.id)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
+          data-preview-id={f.id}
           draggable={!inTauri && !f.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([f], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
@@ -1152,7 +1156,9 @@
           <FileTypeIcon filename={f.filename} localPath={f.linked_path} size={36} />
 
           <div class="min-w-0 flex-1">
-            <div class="text-xs font-medium text-[var(--ink-primary)] truncate">{f.filename}</div>
+            <button type="button" data-preview-id={f.id} class="block max-w-full text-xs font-medium text-[var(--ink-primary)] truncate cursor-pointer">
+              {f.filename}
+            </button>
             <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
               {fileExtension(f.filename)} · {formatBytes(f.size_bytes)}
               {#if f.storage_mode === 'linked'}

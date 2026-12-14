@@ -3,6 +3,7 @@
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusPanel, restoreFocus, showDialog } from './lib/focus';
   import { createFeedScroll } from './lib/feedScroll';
+  import { createSpacePreview } from './lib/lightboxPeek';
   import {
     createNavHistory, navFromHash, sameWorkspace, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type WorkspaceState
@@ -132,6 +133,7 @@
     formatComboDisplay,
     historyDirection,
     HOTKEY_DEFS,
+    isEditableTarget,
     isEditing,
     loadSavedHotkeys,
     matchesHotkey,
@@ -376,6 +378,7 @@
   let auditionNonce = $state(0);
   let auditionToggleNonce = $state(0);
   let feedViewportEl: HTMLDivElement | undefined = $state();
+  let pointToPreview = false;
   let streamEl: HTMLDivElement | undefined = $state();
   let feedScroll = $state.raw(createFeedScroll());
   let resumeFollowing = false;
@@ -408,7 +411,15 @@
     fallbackItem?: Item | null;
     edit?: { field: 'tag' | 'note' };
   } | null>(null);
-  let lightboxEntry = $state<{ att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext } | null>(null);
+  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean };
+  let lightboxEntry = $state<Preview | null>(null);
+  const spacePreview = createSpacePreview<Preview>(({ att, item }, peek) => {
+    if (isEditableTarget(document.activeElement) || document.querySelector('dialog[open]') || lightboxEntry || readerLink) return;
+    if (peek) lightboxEntry = { att, item, peek };
+    else openLightbox(att, item);
+  }, () => {
+    if (lightboxEntry?.peek) lightboxEntry = null;
+  });
   let restoreLoop = $state.raw<Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null>(null);
   let readerQuote = $state.raw<Quote | null>(null);
   let readerMatch = $state.raw<MatchContext>();
@@ -608,22 +619,19 @@
     (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
   );
 
+  const previewFiles = $derived(lightboxEntry?.att.kind === 'file' || lightboxEntry?.att.kind === 'document');
   const lightboxList = $derived.by(() => {
     const list: { att: Attachment; item: Item }[] = [];
     const src = arenaViewRef?.visibleBlocks() ?? (viewMode === 'grid' || recentView ? filteredItems : streamItems);
     for (const it of src) {
       for (const att of it.attachments ?? []) {
-        if (att.kind === 'image' || att.kind === 'video') {
+        if (previewFiles ? att.kind === 'file' || att.kind === 'document' : att.kind === 'image' || att.kind === 'video') {
           list.push({ att, item: it });
         }
       }
     }
     return list;
   });
-
-  const lightboxIdx = $derived(
-    lightboxEntry ? lightboxList.findIndex((e) => e.att.id === lightboxEntry!.att.id) : -1
-  );
 
   const headerTitle = $derived.by(() => {
     if (activeNav.kind === 'channel') {
@@ -665,7 +673,7 @@
   }
 
   $effect(() => {
-    if (lightboxEntry) rememberOpened(activeLibraryId, lightboxEntry.item.id, lightboxEntry.att.id);
+    if (lightboxEntry && !lightboxEntry.peek) rememberOpened(activeLibraryId, lightboxEntry.item.id, lightboxEntry.att.id);
     else if (readerLink) rememberOpened(activeLibraryId, readerLink.item_id);
     else if (activeArena) rememberOpened(activeLibraryId, activeArena.parent.id);
     else if (activeTabDumpId) rememberOpened(activeLibraryId, activeTabDumpId);
@@ -718,6 +726,11 @@
     const before = captureNavigation();
     lightboxEntry = { att, item, piece, match };
     navigation.push(before);
+  }
+
+  function closeLightbox() {
+    if (lightboxEntry?.peek) spacePreview.cancel();
+    else if (lightboxEntry) goBack();
   }
 
   function openReader(link: LinkEmbed, quote?: Quote, match?: MatchContext) {
@@ -1457,7 +1470,7 @@
     const visual = matchedAttachments(item).find((file) => file.kind === 'image' || file.kind === 'video');
     if (visual) entries.push({
       kind: 'action', id: 'preview', label: 'Open preview', icon: visual.kind === 'image' ? 'image' : 'video', shortcut: 'Space',
-      onSelect: () => { lightboxEntry = { att: visual, item }; }
+      onSelect: () => openLightbox(visual, item)
     });
 
     if (collection) {
@@ -3710,6 +3723,11 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown') pointToPreview = false;
+    if (e.key === 'Escape' && spacePreview.cancel()) {
+      e.preventDefault();
+      return;
+    }
     if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (e.defaultPrevented || e.isComposing) return;
     const editing = isEditing(e);
@@ -3747,15 +3765,18 @@
       return;
     }
 
-    // Space Quick Look toggle (closes active Lightbox/Reader, or opens preview / toggles audio on focused item)
+    const tile = e.key === ' ' && feedViewportEl
+      ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
+        feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
+      : null;
     if (
       e.key === ' ' &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
       !editing &&
-      !isInteractiveControl(e.target) &&
-      !isInteractiveControl(document.activeElement) &&
+      !document.activeElement?.closest('[role="dialog"]') &&
+      (tile || (!isInteractiveControl(e.target) && !isInteractiveControl(document.activeElement))) &&
       !quickFind &&
       !settingsOpen &&
       !addDeviceOpen &&
@@ -3765,16 +3786,21 @@
       (!activeArena || lightboxEntry || readerLink) &&
       !activeTabDumpId
     ) {
+      if (e.repeat) { e.preventDefault(); return; }
       if (lightboxEntry || readerLink) {
         e.preventDefault();
         goBack();
         return;
       }
-      const focused = focusedItemId ? streamItems.find((it) => it.id === focusedItemId) : null;
+      const id = tile?.dataset.previewId;
+      const focused = (id && streamItems.find(it => it.attachments?.some(file => file.id === id))) || toolbarItem;
       if (focused) {
         const files = matchedAttachments(focused);
         const audio = files.find((a) => a.kind === 'audio');
-        const visual = files.find((a) => a.kind === 'image' || a.kind === 'video');
+        const visual = focused.attachments?.find(a => a.id === id) ??
+          files.find(a => a.kind !== 'audio' && selectedIds.has(a.id)) ??
+          files.find(a => a.kind === 'image' || a.kind === 'video') ??
+          files.find(a => a.kind === 'file' || a.kind === 'document');
         const readable = focused.links?.find((l) => Boolean(l.article_markdown));
 
         if (isAudioAuditionContext && audio) {
@@ -3784,7 +3810,7 @@
         }
         if (visual) {
           e.preventDefault();
-          openLightbox(visual, focused);
+          spacePreview.press({ att: visual, item: focused });
           return;
         }
         if (readable) {
@@ -4253,6 +4279,7 @@
     }
 
     return () => {
+      spacePreview.cancel();
       feedSearch?.abort();
       overlayRequest?.abort();
       history.scrollRestoration = scrollRestoration;
@@ -4282,8 +4309,11 @@
 
 <svelte:window
   onkeydown={handleWindowKeydown}
+  onkeyup={(e) => { if (e.key === ' ' && spacePreview.release()) e.preventDefault(); }}
+  onblur={spacePreview.cancel}
   onpaste={handleWindowPaste}
 />
+<svelte:document onvisibilitychange={() => { if (document.hidden) spacePreview.cancel(); }} />
 
 {#if isPairRoute}
   {#if panels}
@@ -4638,6 +4668,7 @@
 
         <div class="relative flex-1 min-h-0 flex flex-col">
           <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
+            role="presentation" onpointermove={() => pointToPreview = true}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
@@ -5118,36 +5149,30 @@
   {/if}
 
   {#if lightboxEntry}
-    {#key lightboxEntry.att.id}
-      <Lightbox
-        entry={lightboxEntry}
-        initialShowText={lightboxEntry.match?.source === 'ocr'}
-        highlightQuery={lightboxEntry.match}
-        initialTimestampMs={lightboxEntry.match?.timestamp_ms}
-        hasPrev={lightboxIdx > 0}
-        hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
-        {tauriMac}
-        --window-zoom={uiZoom}
-        {storageAvailable}
-        {storageVolumeLabel}
-        onReconnectStorage={handleReconnectStorage}
-        onClose={() => { if (lightboxEntry) goBack(); }}
-        onPrev={() => {
-          if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
-        }}
-        onNext={() => {
-          if (lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1) lightboxEntry = lightboxList[lightboxIdx + 1];
-        }}
-        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
-        onInspect={(att, target) => {
-          goBack();
-          openInspector(target, att.id);
-        }}
-        onDownload={handleDownloadSingleAttachment}
-        channel={activeArena?.parent.channel_slug || composeChannelSlug}
-        onSaved={upsertLocalItem}
-      />
-    {/key}
+    <Lightbox
+      entry={lightboxEntry}
+      items={lightboxList}
+      {selectedIds}
+      onToggle={toggleSelectAttachment}
+      onNavigate={(next) => lightboxEntry = { ...next, peek: lightboxEntry?.peek }}
+      initialShowText={lightboxEntry.match?.source === 'ocr'}
+      highlightQuery={lightboxEntry.match}
+      initialTimestampMs={lightboxEntry.match?.timestamp_ms}
+      {tauriMac}
+      --window-zoom={uiZoom}
+      {storageAvailable}
+      {storageVolumeLabel}
+      onReconnectStorage={handleReconnectStorage}
+      onClose={closeLightbox}
+      onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+      onInspect={(att, target) => {
+        closeLightbox();
+        openInspector(target, att.id);
+      }}
+      onDownload={handleDownloadSingleAttachment}
+      channel={activeArena?.parent.channel_slug || composeChannelSlug}
+      onSaved={upsertLocalItem}
+    />
   {/if}
 
   {#if panels}

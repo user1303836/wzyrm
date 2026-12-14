@@ -107,8 +107,15 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 - **Post actions.** Hover for Copy, Pin, More and the move handle. Use **More** or right-click for Reply, Edit tags, sharing and other actions. **Archive** moves a post to the permanent `#archive` channel, creating it on first use. Choose **Undo** to move it back.
 - **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or choose **Inspect** from the post menu to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
 - **Workspace tools.** Hover over the right rail for tool names and shortcuts. In a narrow window, open **More** in the header. **Pinned items** (`Cmd/Ctrl+Shift+P`) opens the channel’s pins.
-- **Quick Look, Zoom & Audio Auto-Audition:** Press `Space` on a focused image, video, or archived article to preview it, use `Cmd/Ctrl` + `+`/`-`/`0` to adjust UI scale, and in the **Audio** lens press `↑`/`↓` to step through tracks with auto-audition.
+- **Quick Look.** In Stream, Grid or Files, focus or point at an attachment. Hold `Space` to peek and release to dismiss, or tap to keep the preview open. Space opens a focused archived article in Reader. In **Audio**, press `↑`/`↓` to audition tracks. Use `Cmd/Ctrl` + `+`/`-`/`0` to adjust the desktop UI scale.
 - **Custom Shortcuts:** Press `?` or open **Settings -> Hotkeys** (`Cmd/Ctrl+,`) to rebind any shortcut.
+
+### Lightbox shortcuts
+- Use `←` and `→` to browse and `X` to pick files. Your selection is ready to tag, drag or keep on the Shelf when you close the preview. Toggle the filmstrip with `F`.
+- Double-click to switch between Fit and actual size (200% for small images). Pinch or use `+` and `-` to zoom. Drag or scroll to pan. Press `1` for 100% or `0` for Fit.
+- Choose **Compare** or Shift-click a thumbnail. Pick another thumbnail to change B, press `S` to swap, or hold `\` to see B over A. Zoom and pan follow either image. Opening one of two selected images starts in Compare.
+- Check transparency against the four background swatches. Press `E` or hold Alt/Option, then click a pixel to copy its hex color.
+- Press `Cmd/Ctrl+C` to copy an image. Press `C` and draw a crop to copy just that region or use **Drag Crop** to take the PNG straight into another app.
 
 ### Dragging Files, Audio Slices & Floating References (Desktop App)
 - **Gather on the shelf.** Right-click a post or file and choose **Add to Shelf**, use **Shelf** in Quick Find, or select several files and choose **Keep on Shelf**. It stays with this library on this device. Click a tile or press Space to preview. Drag within the strip to reorder, or press Alt/Option with Left or Right. **Restore shelf** is available after clearing, including from the composer after the toast disappears.

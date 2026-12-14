@@ -1,3 +1,7 @@
+export function withCorsParam(url: string): string {
+  return appendAssetQueryParam(url, 'cors', '1');
+}
+
 export function appendAssetQueryParam(url: string, key: string, value: string): string {
   if (!url || /^(blob:|data:)/i.test(url)) return url;
   const hashIdx = url.indexOf('#');

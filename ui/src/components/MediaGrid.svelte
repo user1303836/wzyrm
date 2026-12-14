@@ -451,6 +451,7 @@
           {:else}
             <button
               type="button"
+              data-preview-id={tile.att.id}
               onclick={(e) => handleMediaClick(e, tile.att, tile.item)}
               onpointermove={(e) => {
                 if (tile.att.kind === 'video' && tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1) {
@@ -582,6 +583,7 @@
         <!-- Audio or generic file tile -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
+          data-preview-id={tile.att.kind === 'audio' ? undefined : tile.att.id}
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
@@ -648,7 +650,13 @@
                 <FileTypeIcon filename={tile.att.filename} localPath={tile.att.linked_path} size={44} />
               </div>
             {/if}
-            <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all">{tile.att.filename}</div>
+            {#if tile.att.kind === 'audio'}
+              <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all">{tile.att.filename}</div>
+            {:else}
+              <button type="button" data-preview-id={tile.att.id} class="text-xs font-medium text-[var(--ink-primary)] line-clamp-2 break-all cursor-pointer">
+                {tile.att.filename}
+              </button>
+            {/if}
             <AttachmentTags item={tile.item} file={tile.att} {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
           </div>
 

@@ -22,6 +22,11 @@
     | 'folder-plus'
     | 'folder-open'
     | 'plus'
+    | 'minus'
+    | 'filmstrip'
+    | 'pipette'
+    | 'compare'
+    | 'swap'
     | 'hash'
     | 'chevron-right'
     | 'chevron-down'
@@ -112,6 +117,18 @@
   {#if name === 'search'}
     <circle cx="11" cy="11" r="7" />
     <path d="M20 20l-3.5-3.5" />
+  {:else if name === 'minus'}
+    <path d="M5 12h14" />
+  {:else if name === 'filmstrip'}
+    <rect x="2.5" y="4" width="19" height="16" rx="2" />
+    <path d="M3 8h18M3 16h18M7 4v4m0 8v4M17 4v4m0 8v4M12 4v4m0 8v4" />
+  {:else if name === 'pipette'}
+    <path d="m10 7 7 7m-5-5 6-6a2.1 2.1 0 0 1 3 3l-6 6M11 8l-7.5 7.5L3 21l5.5-.5L16 13" />
+  {:else if name === 'compare'}
+    <rect x="2" y="4" width="8" height="16" rx="1.5" />
+    <rect x="14" y="4" width="8" height="16" rx="1.5" />
+  {:else if name === 'swap'}
+    <path d="M3 7h17l-4-4m5 14H4l4 4" />
   {:else if name === 'more'}
     <g fill="currentColor" stroke="none">
       <circle cx="5" cy="12" r="1.7" />

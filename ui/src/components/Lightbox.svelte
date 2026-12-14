@@ -4,36 +4,41 @@
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
-  import { appendAssetQueryParam, resolveAssetUrl, savePiece } from '../lib/api';
-  import { copyPng, copyTextWithFallback } from '../lib/assetActions';
+  import { savePiece } from '../lib/api';
+  import { copyAttachments, copyPng, copyTextWithFallback } from '../lib/assetActions';
   import { capturePng, mediaSource, pieceFilename, type Crop, type MediaPiece, type Region } from '../lib/pieces';
   import {
     beginNativePointerDrag, forgetGeneratedPng, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
+  import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import CropOverlay from './CropOverlay.svelte';
+  import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import LightboxCompare, { PreviewMedia, type Backdrop } from './LightboxCompare.svelte';
+  import LightboxFilmstrip from './LightboxFilmstrip.svelte';
   import type VideoPlayer from './VideoPlayer.svelte';
 
+  type Entry = { att: Attachment; item: Item };
   let {
-    entry, channel, hasPrev, hasNext, tauriMac, storageAvailable, storageVolumeLabel,
+    entry, items, selectedIds, channel, tauriMac, storageAvailable, storageVolumeLabel,
     initialShowText = false, highlightQuery, initialTimestampMs,
-    onReconnectStorage, onClose, onPrev, onNext, onJumpChannel, onDownload, onInspect, onSaved
+    onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
   }: {
-    entry: { att: Attachment; item: Item; piece?: MediaPiece };
+    entry: Entry & { piece?: MediaPiece; peek?: boolean };
+    items: Entry[];
+    selectedIds: Set<string>;
     initialShowText?: boolean;
     highlightQuery?: MatchContext;
     initialTimestampMs?: number;
     channel: string;
-    hasPrev: boolean;
-    hasNext: boolean;
     tauriMac: boolean;
     storageAvailable: boolean;
     storageVolumeLabel: string;
     onReconnectStorage: () => Promise<void> | void;
     onClose: () => void;
-    onPrev: () => void;
-    onNext: () => void;
+    onNavigate: (entry: Entry) => void;
+    onToggle: (att: Attachment) => void;
     onJumpChannel: (slug: string) => void;
     onDownload: (att: Attachment) => void;
     onInspect: (att: Attachment, item: Item) => void;
@@ -42,86 +47,129 @@
 
   const att = $derived(entry.att);
   const native = isTauri();
-  const initial = untrack(() => entry.piece);
+  const initial = $derived(entry.piece);
+  const isImage = $derived(att.kind === 'image');
+  const primary = $derived(new PreviewMedia(att));
+  const image = $derived(primary.image);
+  const index = $derived(items.findIndex(file => file.att.id === att.id));
+  const multiple = $derived(index >= 0 && items.length > 1);
+  const alternatives = $derived(items.filter(file => file.att.kind === 'image' && file.att.id !== att.id));
+  const text = $derived(att.extracted_text?.trim() ? att.extracted_text : '');
+  const backdrops = { dark: 'Dark', light: 'Light', checkerboard: 'Checkerboard', gray: 'Mid Gray' } as const;
+
   let dialog: HTMLDialogElement;
-  let mediaFailed = $state(false);
-  let corsMode = $state<'anonymous' | undefined>('anonymous');
-  let retry = $state(0);
   let busy = $state(false);
   let notice = $state('');
+  let swatch = $state('');
+  let copied = $state(false);
   let timer: ReturnType<typeof setTimeout>;
-  let image = $state<HTMLImageElement>();
+  let copyTimer: ReturnType<typeof setTimeout>;
   let video = $state<HTMLVideoElement>();
-  let width = $state(0);
-  let height = $state(0);
-  let displayWidth = $state(0);
-  let displayHeight = $state(0);
   let showText = $state(untrack(() => initialShowText));
   let recognized = $state<HTMLElement>();
-  $effect(() => {
-    if (recognized && showText && highlightQuery) return highlightPassage(recognized, highlightQuery, recognized, 'search-match');
-  });
-  let cropping = $state(initial?.derived_kind === 'image_crop');
+  let cropping = $state(untrack(() => initial?.derived_kind === 'image_crop'));
   let adjusting = $state(false);
-  let crop = $state<Crop | null>(initial?.derived_kind === 'image_crop' ? initial.crop : null);
+  let crop = $state<Crop | null>(untrack(() => initial?.derived_kind === 'image_crop' ? initial.crop : null));
   let rendered = $state.raw<{ file: Attachment; blob: Blob; piece: MediaPiece } | null>(null);
   let player = $state<ReturnType<typeof VideoPlayer>>();
-  let trimming = $state(initial?.derived_kind === 'video_clip');
+  let trimming = $state(untrack(() => initial?.derived_kind === 'video_clip'));
   let pressedBackdrop = false;
   let disposed = false;
-  const src = $derived.by(() => {
-    let url = resolveAssetUrl(att.content_url);
-    if (corsMode === 'anonymous') url = appendAssetQueryParam(url, 'cors', '1');
-    if (retry) url = appendAssetQueryParam(url, 'retry', String(retry));
-    return url;
-  });
-  const hasCrop = $derived(att.kind === 'image' && cropping && !mediaFailed && !adjusting && Boolean(image && crop?.w && crop.h));
-  const text = $derived(att.extracted_text?.trim() ? att.extracted_text : '');
+  let viewer = $state<ReturnType<typeof LightboxCompare>>();
+  let view = $state.raw<View>(null);
+  let stripOpen = $state(true);
+  let backdrop = $state<Backdrop>(storedBackdrop());
+  let eyedropper = $state(false);
+  let option = $state(false);
+  let flickKey = $state(false);
+  let flickButton = $state(false);
+  let compareId = $state(untrack(() =>
+    isImage && !entry.peek && !initial && !initialShowText && selectedIds.has(att.id)
+      ? alternatives.find(file => selectedIds.has(file.att.id))?.att.id : undefined
+  ));
+  const reference = $derived(compareId ? alternatives.find(file => file.att.id === compareId) : undefined);
+  const secondary = $derived(reference && new PreviewMedia(reference.att));
+  const flick = $derived(!!secondary?.image && (flickKey || flickButton));
+  const picking = $derived(isImage && !!primary.corsMode && !cropping && (eyedropper || option));
+  const hasCrop = $derived(cropping && !adjusting && !!(image && crop?.w && crop.h));
+  const frame = $derived(primary.frame(secondary));
+  const scale = $derived(transformFor(frame, view).scale);
+  const browsing = $derived(!cropping && !trimming);
+  const sequence = $derived(secondary ? alternatives : items);
+  const position = $derived(secondary ? sequence.findIndex(item => item.att.id === compareId) : index);
+
+  function storedBackdrop(): Backdrop {
+    try {
+      const value = localStorage.getItem('wzyrm_lightbox_backdrop');
+      if (value && Object.hasOwn(backdrops, value)) return value as Backdrop;
+    } catch {}
+    return 'dark';
+  }
+
+  function setBackdrop(value: Backdrop) {
+    backdrop = value;
+    try { localStorage.setItem('wzyrm_lightbox_backdrop', value); } catch {}
+  }
 
   onMount(() => {
-    if (native && !att.source_offline) prewarmDragAttachments([att], { eager: true });
     window.addEventListener('keydown', keydown, true);
     window.addEventListener('copy', onCopy, true);
     return () => {
       disposed = true;
       clearTimeout(timer);
+      clearTimeout(copyTimer);
       window.removeEventListener('keydown', keydown, true);
       window.removeEventListener('copy', onCopy, true);
     };
   });
 
-  function tell(message: string) {
+  $effect(() => {
+    if (native && !att.source_offline) prewarmDragAttachments([att], { eager: true });
+  });
+
+  $effect(() => {
+    if (recognized && showText && highlightQuery) return highlightPassage(recognized, highlightQuery, recognized, 'search-match');
+  });
+
+  function tell(message: string, color = '') {
     if (disposed) return;
     notice = message;
+    swatch = color;
     clearTimeout(timer);
-    timer = setTimeout(() => notice = '', 3200);
+    timer = setTimeout(() => notice = '', color ? 1600 : 3200);
   }
 
-  function retryLoad() {
-    mediaFailed = false;
-    corsMode = 'anonymous';
-    retry += 1;
+  async function pickColor(hex: string) {
+    if (await copyTextWithFallback(hex)) tell(`${hex} copied`, hex);
+    else tell('Could not copy this color.');
   }
 
-  function handleMediaError() {
-    video = undefined;
-    if (corsMode === 'anonymous' && storageAvailable && !att.source_offline) {
-      corsMode = undefined;
-      cropping = false;
-      adjusting = false;
-      return;
+  function confirmCopy() {
+    if (disposed) return;
+    copied = true;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => copied = false, 1500);
+  }
+
+  function handleMediaError(media: PreviewMedia) {
+    if (media === primary) {
+      video = undefined;
+      cropping = adjusting = eyedropper = option = false;
     }
-    mediaFailed = true;
+    media.error(storageAvailable);
   }
 
   $effect(() => {
-    const available = storageAvailable;
-    if (available && untrack(() => mediaFailed)) retryLoad();
+    if (storageAvailable) untrack(() => {
+      if (primary.failed) primary.reload();
+      if (secondary?.failed) secondary.reload();
+    });
   });
 
   $effect(() => {
     rendered = null;
-    if (!image || !cropping || !crop?.w || !crop.h || adjusting || !width || !height || mediaFailed) return;
+    copied = false;
+    if (!image || !cropping || !crop?.w || !crop.h || adjusting) return;
     const piece: MediaPiece = { ...mediaSource(att), derived_kind: 'image_crop', crop: { ...crop } };
     let cancelled = false;
     let file: Attachment | undefined;
@@ -141,24 +189,75 @@
     };
   });
 
+  function compare(next?: Entry) {
+    flickKey = flickButton = false;
+    compareId = next?.att.id;
+    if (next) {
+      showText = cropping = adjusting = false;
+      stripOpen = true;
+    }
+  }
+
+  function toggleCompare() {
+    if (secondary) compare();
+    else compare(alternatives.find(file => selectedIds.has(file.att.id)) ??
+      items.slice(index + 1).find(file => file.att.kind === 'image') ?? alternatives[0]);
+  }
+
+  function navigate(next: Entry, swap = false) {
+    compare(swap ? entry : undefined);
+    if (!swap) view = null;
+    showText = cropping = adjusting = trimming = copied = false;
+    crop = null;
+    video = undefined;
+    notice = '';
+    if (next.att.kind !== 'image') eyedropper = option = false;
+    onNavigate(next);
+  }
+
+  function choose(next: Entry, asReference: boolean) {
+    if (att.id === next.att.id) return;
+    if (isImage && next.att.kind === 'image' && (secondary || asReference)) compare(next);
+    else navigate(next);
+  }
+
+  function step(delta: number) {
+    const next = sequence[position + delta];
+    if (next && position >= 0) choose(next, false);
+  }
+
+  function toggleCrop() {
+    compare();
+    eyedropper = option = showText = adjusting = copied = false;
+    cropping = !cropping;
+    if (!cropping) dialog.focus({ preventScroll: true });
+  }
+
   function dismiss() {
+    if (entry.peek) return onClose();
     if (player && document.fullscreenElement) return void player.toggleFullscreen();
-    if (cropping) { cropping = false; adjusting = false; }
+    if (picking) eyedropper = option = false;
+    else if (cropping) toggleCrop();
     else if (trimming) trimming = false;
     else if (showText) showText = false;
+    else if (secondary) compare();
     else return onClose();
     dialog.focus({ preventScroll: true });
   }
 
-  function canCopyCrop(target: EventTarget | null): boolean {
-    if (!hasCrop || document.fullscreenElement || isEditableTarget(target)) return false;
-    if (window.getSelection()?.toString()) return false;
+  function ownsFocus() {
+    // A button disabled during copy or removed during navigation can leave focus on body.
     const active = document.activeElement;
-    return !active || active === document.body || dialog.contains(active);
+    return dialog.open && (!active || active === document.body || dialog.contains(active));
+  }
+
+  function canCopyImage(target: EventTarget | null): boolean {
+    return !!image && (!cropping || hasCrop) && !document.fullscreenElement &&
+      !isEditableTarget(target) && !window.getSelection()?.toString() && ownsFocus();
   }
 
   function onCopy(e: ClipboardEvent) {
-    if (e.defaultPrevented || !canCopyCrop(e.target)) return;
+    if (e.defaultPrevented || !canCopyImage(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (!busy) void perform('copy');
@@ -168,31 +267,53 @@
     if (e.defaultPrevented || e.isComposing || (document.fullscreenElement && !player)) return;
     const key = e.key.toLowerCase();
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
-      if (canCopyCrop(e.target)) {
+      if (canCopyImage(e.target)) {
         e.preventDefault();
         e.stopPropagation();
-        void perform('copy');
+        if (!e.repeat) void perform('copy');
       }
       return;
     }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
-    if (e.metaKey || e.ctrlKey || e.altKey || (!volume && isEditableTarget(e.target)) || !dialog.contains(document.activeElement)) return;
+    if (e.metaKey || e.ctrlKey || (!volume && isEditableTarget(e.target)) || !ownsFocus()) return;
     if (key === 'escape') {
-      dismiss();
-    } else if (!player?.handleKey(e)) {
-      if (cropping || trimming || volume || document.fullscreenElement) return;
-      if (key === 'arrowleft' && hasPrev) onPrev();
-      else if (key === 'arrowright' && hasNext) onNext();
-      else if (key === ' ' && e.target === dialog && att.kind === 'image') onClose();
+      if (!e.repeat) dismiss();
+    } else if (key === ' ' && entry.peek) {
+      e.preventDefault();
+    } else if (key === 'alt' && image && primary.corsMode && !cropping && !viewer?.isDragging()) {
+      if (!e.repeat) option = true;
+    } else if (e.altKey) return;
+    else if (!player?.handleKey(e)) {
+      if (volume || document.fullscreenElement) return;
+      if (image && (key === '+' || key === '=')) viewer?.zoom('in');
+      else if (image && key === '-') viewer?.zoom('out');
+      else if (image && key === '0') viewer?.zoom('fit');
+      else if (image && key === '1') viewer?.zoom('actual');
+      else if (image && primary.corsMode && key === 'c') { if (!e.repeat) toggleCrop(); }
+      else if (!browsing) return;
+      else if (key === 'arrowleft') step(-1);
+      else if (key === 'arrowright') step(1);
+      else if (key === ' ' && (e.target === dialog || e.target === document.body) && !player) { if (!e.repeat) onClose(); }
+      else if (key === 'x') { if (!e.repeat) onToggle(att); }
+      else if (key === 'f' && multiple) { if (!e.repeat) stripOpen = !stripOpen; }
+      else if (image && primary.corsMode && key === 'e') { if (!e.repeat) eyedropper = !eyedropper; }
+      else if (reference && key === 's') { if (!e.repeat) navigate(reference, true); }
+      else if (reference && key === '\\') flickKey = true;
       else return;
     }
     e.preventDefault();
     e.stopPropagation();
   }
 
+  function keyup(e: KeyboardEvent) {
+    if (e.key === 'Alt') option = false;
+    if (e.key === '\\' || e.code === 'Backslash') flickKey = false;
+  }
+
   async function perform(action: 'copy' | 'save' | 'clip', region?: Region) {
     if (busy) return;
     busy = true;
+    const source = primary;
     try {
       if (action === 'clip') {
         if (!region) return;
@@ -203,8 +324,15 @@
       }
       let piece: MediaPiece;
       let png: Promise<Blob>;
-      if (att.kind === 'image') {
-        if (!image || !crop?.w || !crop.h) return;
+      if (isImage) {
+        if (!image) return;
+        if (!cropping && action === 'copy') {
+          if (native || !primary.corsMode) await copyAttachments([att], true);
+          else await copyPng(capturePng(image, { x: 0, y: 0, w: image.naturalWidth, h: image.naturalHeight }));
+          if (primary === source) confirmCopy();
+          return;
+        }
+        if (!hasCrop || !crop) return;
         const rect = { ...crop };
         piece = rendered?.piece ?? { ...mediaSource(att), derived_kind: 'image_crop', crop: rect };
         png = rendered ? Promise.resolve(rendered.blob) : capturePng(image, rect);
@@ -216,7 +344,9 @@
       }
       if (action === 'copy') {
         await copyPng(png);
-        tell(att.kind === 'image' ? 'Crop copied' : 'Frame copied');
+        if (primary !== source) return;
+        if (isImage) confirmCopy();
+        else tell('Frame copied');
       } else {
         const saved = await savePiece(channel, piece, { file: await png, name: pieceFilename(att, piece) });
         onSaved(saved);
@@ -230,6 +360,8 @@
   }
 </script>
 
+<svelte:window onkeyup={keyup} onblur={() => { option = flickKey = flickButton = false; }} />
+
 {#snippet drag(file: Attachment | null, label: string)}
   <button type="button" class="drag" disabled={!file} draggable={!native && !!file}
     onpointerenter={() => native && file && prewarmDragAttachments([file])}
@@ -240,49 +372,144 @@
   </button>
 {/snippet}
 
-{#snippet stage(content: Snippet)}
-  <div class="stage" class:movie={att.kind === 'video'} data-lightbox-backdrop role="presentation"
-    onpointerdown={(e) => pressedBackdrop = e.isPrimary && e.target === e.currentTarget}
-    onclick={(e) => {
-      if (pressedBackdrop && e.target === e.currentTarget && !cropping && !document.fullscreenElement) onClose();
-    }}>
-    {#if hasPrev && !cropping && !trimming}
-      <button class="nav prev" type="button" aria-label="Previous" onclick={onPrev}><Icon name="chevron-left" size={18} /></button>
-    {/if}
-    {@render content()}
-    {#if hasNext && !cropping && !trimming}
-      <button class="nav next" type="button" aria-label="Next" onclick={onNext}><Icon name="chevron-right" size={18} /></button>
-    {/if}
-    {#if notice}<div class="notice" role="status">{notice}</div>{/if}
+{#snippet copyImage()}
+  {@const label = cropping ? 'Copy Crop' : 'Copy'}
+  <button type="button" class="copy" class:copied disabled={busy || !image || (cropping && !hasCrop)}
+    aria-label={label} title={`${label} (${isMacPlatform ? '⌘C' : 'Ctrl+C'})`} onclick={() => perform('copy')}>
+    <Icon name={copied ? 'check' : 'copy'} size={15} />
+    <span class="tool-label">{label}</span>
+    {#if cropping}<kbd>{isMacPlatform ? '⌘C' : 'Ctrl+C'}</kbd>{/if}
+    {#if copied}<span class="sr-only" role="status">{cropping ? 'Crop copied' : 'Image copied'}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet offline(media: PreviewMedia)}
+  <div class="offline" data-lightbox-nas-offline={!storageAvailable}>
+    <Icon name="hard-drive" size={18} />
+    {#if !storageAvailable}
+      <p>This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.</p>
+      <button type="button" onclick={() => void onReconnectStorage()}>Reconnect</button>
+    {:else}<p>This preview is unavailable.</p>{/if}
+    <button type="button" onclick={() => media.reload()}>Try again</button>
   </div>
 {/snippet}
 
-<dialog bind:this={dialog} use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox" oncancel={(e) => { e.preventDefault(); dismiss(); }}>
+{#snippet stage(content: Snippet)}
+  <div class="stage" class:movie={att.kind === 'video'} data-lightbox-backdrop={!isImage || undefined} role="presentation"
+    onpointerdown={(e) => pressedBackdrop = e.isPrimary && e.target === e.currentTarget}
+    onclick={(e) => {
+      if (pressedBackdrop && e.target === e.currentTarget && browsing && !picking && !document.fullscreenElement) onClose();
+    }}>
+    {#if position > 0 && browsing && !secondary}
+      <button class="nav prev" type="button" aria-label="Previous" onclick={() => step(-1)}><Icon name="chevron-left" size={18} /></button>
+    {/if}
+    {@render content()}
+    {#if position >= 0 && position < sequence.length - 1 && browsing && !secondary}
+      <button class="nav next" type="button" aria-label="Next" onclick={() => step(1)}><Icon name="chevron-right" size={18} /></button>
+    {/if}
+    {#if notice}
+      <div class="notice" role="status">
+        {#if swatch}<i style:background-color={swatch}></i>{/if}
+        {notice}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet still()}
+  {#if isImage}
+    <LightboxCompare bind:this={viewer} {primary} {secondary} bind:view {backdrop} {flick} {picking}
+      {cropping} {adjusting} {selectedIds} {onToggle} {onClose} {offline} onError={handleMediaError}
+      onPick={pickColor} onReadError={() => { eyedropper = option = false; tell('Could not read image pixels.'); }}>
+      {#snippet overlay()}
+        {#if image}
+          <CropOverlay width={image.naturalWidth} height={image.naturalHeight} bind:rect={crop} bind:adjusting />
+        {/if}
+      {/snippet}
+    </LightboxCompare>
+  {:else if primary.failed || att.source_offline}
+    {@render offline(primary)}
+  {:else}
+    <div class="document">
+      <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={76} />
+      <strong>{att.filename}</strong>
+      <span class="meta">{att.metadata?.friendly_type || att.mime_type} · {formatBytes(att.size_bytes)}</span>
+      {#if text}<div class="recognized">{text}</div>{/if}
+    </div>
+  {/if}
+{/snippet}
+
+<dialog bind:this={dialog} use:showDialog aria-label={att.filename} data-wzyrm-part="lightbox"
+  data-peek={entry.peek || undefined} data-flick={flick || undefined}
+  oncancel={(e) => { e.preventDefault(); dismiss(); }}>
   <header class:mac={tauriMac} data-tauri-drag-region>
+    <button type="button" class="select" role="checkbox" aria-checked={selectedIds.has(att.id)} aria-label="Select current file"
+      title={selectedIds.has(att.id) ? 'Deselect (X)' : 'Select (X)'} onclick={() => onToggle(att)}>
+      <span>{#if selectedIds.has(att.id)}<Icon name="check" size={13} strokeWidth={2} />{/if}</span>
+    </button>
     <strong title={att.filename} data-tauri-drag-region>{att.filename}</strong>
-    <span class="meta desktop">{formatBytes(att.size_bytes)}</span>
+    {#if entry.peek}<span class="peek">Peek</span>{/if}
+    {#if image && !secondary}<span class="meta dimensions">{image.naturalWidth} × {image.naturalHeight}</span>{/if}
+    <span class="meta bytes">{formatBytes(att.size_bytes)}</span>
     {#if entry.item.channel_slug}
-      <button type="button" class="desktop channel" title={`#${entry.item.channel_slug}`} onclick={() => { onJumpChannel(entry.item.channel_slug!); onClose(); }}>#{entry.item.channel_slug}</button>
+      <button type="button" class="channel" title={`#${entry.item.channel_slug}`}
+        onclick={() => { onJumpChannel(entry.item.channel_slug!); onClose(); }}>#{entry.item.channel_slug}</button>
     {/if}
     <div class="spacer" data-tauri-drag-region></div>
-    {#if att.kind === 'image' && !mediaFailed}
-      {#if text}
-        <button type="button" aria-pressed={showText} onclick={() => { showText = !showText; cropping = false; }}>
-          <Icon name="file-text" size={14} />Text
+
+    {#if isImage}
+      {#if secondary}
+        <button type="button" aria-label="Swap" title="Swap images (S)" onclick={() => reference && navigate(reference, true)}>
+          <Icon name="swap" size={16} /><span class="tool-label">Swap</span>
         </button>
-      {/if}
-      {#if corsMode}
-        <button type="button" aria-pressed={cropping} onclick={() => { cropping = !cropping; showText = false; }}>
-          <Icon name="crop" size={14} />Crop
+        <button type="button" class="flick" aria-label="Flick A/B" title="Hold to show B over A (\)" disabled={!secondary.image}
+          aria-pressed={flick} onpointerdown={(e) => {
+            if (!e.button) { e.currentTarget.setPointerCapture(e.pointerId); flickButton = true; }
+          }}
+          onpointerup={() => flickButton = false} onpointercancel={() => flickButton = false}
+          onlostpointercapture={() => flickButton = false}
+          onkeydown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flickButton = true; } }}
+          onkeyup={() => flickButton = false} onblur={() => flickButton = false}>
+          <Icon name="layers" size={16} /><span class="tool-label">Flick A/B</span>
         </button>
+      {:else if !primary.failed}
+        {#if text}
+          <button type="button" aria-label="Text" aria-pressed={showText} title="Recognized text"
+            onclick={() => { showText = !showText; cropping = adjusting = false; }}>
+            <Icon name="file-text" size={15} /><span class="tool-label">Text</span>
+          </button>
+        {/if}
+        {#if primary.corsMode}
+          <button type="button" aria-label="Crop" aria-pressed={cropping} title="Crop (C)" onclick={toggleCrop}>
+            <Icon name="crop" size={15} /><span class="tool-label">Crop</span>
+          </button>
+        {/if}
       {/if}
-    {:else if att.kind === 'video' && !mediaFailed}
-      {#if corsMode}
+      {#if !cropping}
+        {#if !primary.failed && primary.corsMode}
+          <button type="button" aria-pressed={picking} aria-label="Eyedropper"
+            title={`Eyedropper (E or hold ${isMacPlatform ? 'Option' : 'Alt'})`} onclick={() => eyedropper = !eyedropper}>
+            <Icon name="pipette" size={16} /><span class="tool-label">Eyedropper</span>
+          </button>
+        {/if}
+        {#if multiple && alternatives.length}
+          <button type="button" aria-label={secondary ? 'Exit Compare' : 'Compare'} aria-pressed={!!secondary}
+            title={secondary ? 'Exit Compare' : 'Compare images. Shift-click a thumbnail to choose B.'} onclick={toggleCompare}>
+            <Icon name="compare" size={16} /><span class="tool-label">{secondary ? 'Exit Compare' : 'Compare'}</span>
+          </button>
+        {/if}
+        {#if !primary.failed}
+          <span class="divider"></span>
+          {@render copyImage()}
+        {/if}
+      {/if}
+    {:else if att.kind === 'video' && !primary.failed}
+      {#if primary.corsMode}
         <button type="button" aria-label="Copy Frame" title="Copy Frame" disabled={!video || busy} onclick={() => perform('copy')}>
-          <Icon name="copy" size={14} /><span class="frame-label">Copy Frame</span>
+          <Icon name="copy" size={14} /><span class="tool-label">Copy Frame</span>
         </button>
         <button type="button" aria-label="Save Frame" title="Save Frame" disabled={!video || busy} onclick={() => perform('save')}>
-          <Icon name="bookmark" size={14} /><span class="frame-label">Save Frame</span>
+          <Icon name="bookmark" size={14} /><span class="tool-label">Save Frame</span>
         </button>
       {/if}
       <button type="button" aria-pressed={trimming} title="Trim video (I / O)" onclick={() => trimming = !trimming}>
@@ -291,45 +518,21 @@
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
     <button type="button" title="Info" aria-label="Info" onclick={() => onInspect(att, entry.item)}>
-      <Icon name="info" size={15} /><span class="desktop">Info</span>
+      <Icon name="info" size={16} />
     </button>
     <button type="button" title="Download original" aria-label="Download original" onclick={() => onDownload(att)}>
-      <Icon name="download" size={15} /><span class="desktop">Download</span>
+      <Icon name="download" size={16} />
     </button>
-    <button type="button" aria-label="Close lightbox" onclick={onClose}><Icon name="x" size={16} /></button>
+    <span class="divider"></span>
+    <button class="close" type="button" title="Close lightbox" aria-label="Close lightbox" onclick={onClose}><Icon name="x" size={17} /></button>
   </header>
 
   <div class="body">
-    {#snippet still()}
-      {#if mediaFailed}
-        <div class="offline" data-lightbox-nas-offline={!storageAvailable}>
-          <Icon name="hard-drive" size={18} />
-          {#if !storageAvailable}
-            <p>This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.</p>
-            <button type="button" onclick={() => void onReconnectStorage()}>Reconnect</button>
-          {:else}<p>This preview is unavailable.</p>{/if}
-          <button type="button" onclick={retryLoad}>Try again</button>
-        </div>
-      {:else}
-        {#key `${corsMode ?? 'nocors'}:${retry}`}
-          <img bind:this={image} bind:clientWidth={displayWidth} bind:clientHeight={displayHeight}
-            crossorigin={corsMode} src={src} alt={att.filename} draggable="false"
-            onload={() => { if (image) { width = image.naturalWidth; height = image.naturalHeight; } }}
-            onerror={handleMediaError} />
-        {/key}
-        {#if cropping && width && height}
-          <div class="overlay" style:width={displayWidth + 'px'} style:height={displayHeight + 'px'}>
-            <CropOverlay {width} {height} bind:rect={crop} bind:adjusting />
-          </div>
-        {/if}
-      {/if}
-    {/snippet}
-
-    {#if att.kind === 'video' && !mediaFailed}
+    {#if att.kind === 'video' && !primary.failed}
       {#await import('./VideoPlayer.svelte') then { default: Player }}
-        {#key `${corsMode ?? 'nocors'}:${retry}`}
-          <Player bind:this={player} bind:trimming {att} {initial} {initialTimestampMs} {src} {corsMode} {stage}
-            onReady={(node) => video = node} onError={handleMediaError} onNotice={tell}>
+        {#key `${att.id}:${primary.corsMode}:${primary.retry}`}
+          <Player bind:this={player} bind:trimming {att} {initial} {initialTimestampMs} src={primary.src} corsMode={primary.corsMode} {stage}
+            onReady={(node) => video = node} onError={() => handleMediaError(primary)} onNotice={tell}>
             {#snippet clipActions(clip: Attachment | null, region: Region)}
               {@render drag(clip, 'Drag Clip')}
               <button type="button" class="primary" disabled={!clip || busy} onclick={() => perform('clip', region)}>Save Clip</button>
@@ -352,66 +555,174 @@
       </aside>
     {/if}
   </div>
-  {#if cropping && !mediaFailed}
-    <footer aria-label="Crop tools">
+
+  {#if cropping && !primary.failed}
+    <footer class="crop-tools" aria-label="Crop tools">
       <span class="meta">{crop?.w && crop.h ? `${crop.w} × ${crop.h}` : 'Drag to select a crop'}</span>
       <button type="button" disabled={!crop} onclick={() => crop = null}>Reset</button>
-      <button type="button" disabled={!hasCrop || busy} title={isMacPlatform ? 'Copy Crop (⌘C)' : 'Copy Crop (Ctrl+C)'} onclick={() => perform('copy')}>
-        <Icon name="copy" size={14} />Copy Crop <kbd>{isMacPlatform ? '⌘C' : 'Ctrl+C'}</kbd>
-      </button>
+      <span class="divider"></span>
+      {@render copyImage()}
       {@render drag(rendered?.file ?? null, 'Drag Crop')}
       <button class="primary" type="button" disabled={!hasCrop || busy} onclick={() => perform('save')}>Save Crop</button>
+    </footer>
+  {:else if !trimming && (multiple || isImage)}
+    <footer class="tools" aria-label="Preview tools">
+      <div class="tools-left">
+        {#if multiple}
+          <button type="button" aria-label="Filmstrip" title="Filmstrip (F)" aria-pressed={stripOpen} onclick={() => stripOpen = !stripOpen}>
+            <Icon name="filmstrip" size={16} />
+          </button>
+          <span class="meta count">{index + 1} / {items.length}</span>
+        {/if}
+        {#if isImage && !primary.failed}
+          {#if multiple}<span class="divider"></span>{/if}
+          <div class="backdrops" role="group" aria-label="Image background">
+            {#each Object.entries(backdrops) as [key, label]}
+              <button type="button" aria-pressed={key === backdrop} title={label} aria-label={label}
+                onclick={() => setBackdrop(key as Backdrop)}><i class={key}></i></button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      {#if multiple && stripOpen}
+        <LightboxFilmstrip {items} activeId={att.id} compareId={secondary?.file.id} {selectedIds} onChoose={choose} {onToggle} />
+      {/if}
+      {#if isImage && !primary.failed}
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={!view} onclick={() => viewer?.zoom('out')}>
+            <Icon name="minus" size={15} />
+          </button>
+          <output aria-label="Zoom level">{view ? Math.round(scale * 100) + '%' : 'Fit'}</output>
+          <button type="button" aria-label="Zoom in" title="Zoom in (+)" disabled={scale >= maxScale(frame)} onclick={() => viewer?.zoom('in')}>
+            <Icon name="plus" size={15} />
+          </button>
+          <span class="divider"></span>
+          <button class="fit" type="button" title={view ? 'Fit (0)' : 'Actual size (1)'}
+            onclick={() => viewer?.zoom(view ? 'fit' : 'actual')}>{view ? 'Fit' : '1:1'}</button>
+        </div>
+      {/if}
     </footer>
   {/if}
 </dialog>
 
 <style>
-  dialog[open] { display: flex; flex-direction: column; margin: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; background: var(--bg-media); color: var(--ink-primary); font-size: 12px; }
-  header, footer, button { display: flex; align-items: center; gap: 5px; }
-  header, footer { background: var(--bg-elevated); flex: none; padding: 7px 12px; min-height: 44px; user-select: none; }
+  dialog[open] {
+    display: flex; flex-direction: column; margin: 0; width: 100vw; max-width: none;
+    height: 100dvh; max-height: none; overflow: hidden; background: var(--bg-media);
+    color: var(--ink-primary); font-size: 12px;
+  }
+  header, footer, button, .tools-left, .backdrops, .zoom, .notice { display: flex; align-items: center; gap: 5px; }
+  header, footer {
+    background: var(--bg-elevated); flex: none; padding: 6px 12px; min-height: 44px;
+    user-select: none; white-space: nowrap;
+  }
+  header { border-bottom: 1px solid var(--border-hairline); gap: 3px; }
   header.mac { height: var(--titlebar-height); min-height: 0; padding-block: 0; padding-left: var(--traffic-light-inset); }
-  .channel { display: block; max-width: 20vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  strong { font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .meta, kbd { font: 11px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-secondary); white-space: nowrap; }
-  .meta { padding-inline: 6px; }
-  .spacer { flex: 1; height: 28px; }
-  button { flex: none; cursor: pointer; min-height: 30px; padding: 0 9px; color: var(--ink-secondary); border-radius: var(--radius-control); }
-  button:hover, button[aria-pressed="true"] { background: var(--bg-selected); color: var(--ink-primary); }
+  strong, .channel { display: block; overflow: hidden; text-overflow: ellipsis; }
+  header strong { font-size: 13px; font-weight: 500; letter-spacing: -0.015em; margin-inline: 2px 6px; }
+  .channel { max-width: 15vw; }
+  .meta, kbd, .zoom, .peek {
+    font: 11px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink-secondary); white-space: nowrap;
+  }
+  .meta { padding-inline: 4px; }
+  .peek { padding: 3px 6px; background: var(--bg-subtle); border-radius: 4px; }
+  .spacer { flex: 1; height: 28px; min-width: 6px; }
+  .divider { height: 16px; width: 1px; margin-inline: 5px; background: var(--border-subtle); }
+  button {
+    flex: none; cursor: pointer; min-height: 30px; padding: 0 8px; justify-content: center;
+    color: var(--ink-secondary); font-weight: 500; border-radius: var(--radius-control);
+    transition: background-color 100ms;
+  }
+  button:enabled:hover, button[aria-pressed="true"] { background: var(--bg-hover); color: var(--ink-primary); }
+  header button[aria-pressed="true"], .copy.copied { background: var(--accent-soft); color: var(--accent); }
   button:focus-visible { outline: 2px solid var(--accent); }
-  .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
-  .primary:hover { background: var(--action-primary-hover); color: var(--action-primary-ink); }
   button:disabled { opacity: .55; cursor: default; }
+  .select { padding: 0 6px; }
+  .select span { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; border: 1px solid var(--ink-muted); }
+  .select[aria-checked="true"] span { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
+  button.primary:enabled:hover { background: var(--action-primary-hover); color: var(--action-primary-ink); }
   .drag:enabled { cursor: grab; touch-action: none; }
   .drag:active { cursor: grabbing; }
+  .flick { touch-action: none; }
   .body, .stage { flex: 1; min-height: 0; min-width: 0; display: flex; }
-  .stage { align-items: center; justify-content: center; position: relative; padding: 16px; }
-  .movie { container-type: size; }
+  .stage { align-items: center; justify-content: center; position: relative; }
+  .movie { container-type: size; padding: 16px; }
   :global(:fullscreen) .movie .nav { display: none; }
-  img { max-width: 100%; max-height: 100%; user-select: none; }
-  .overlay { position: absolute; }
-  .nav, .offline, .notice { color: var(--ink-primary); background: var(--bg-elevated); }
-  .nav { position: absolute; z-index: 1; width: 32px; height: 32px; justify-content: center; border-radius: 50%; padding: 0; }
+  .nav, .offline, .notice, .document { color: var(--ink-primary); background: var(--bg-elevated); }
+  .nav {
+    position: absolute; z-index: 1; width: 32px; height: 32px; border-radius: 50%; padding: 0;
+    border: 1px solid var(--border-subtle); opacity: .86; transition: opacity 100ms;
+  }
+  .nav:hover, .nav:focus-visible { opacity: 1; }
   .prev { left: 12px; }
   .next { right: 12px; }
-  .notice { position: absolute; top: 14px; max-width: 95%; padding: 7px 12px; border-radius: var(--radius-card); box-shadow: var(--shadow-toolbar); pointer-events: none; }
-  .offline { padding: 20px; border-radius: var(--radius-overlay); max-width: 360px; text-align: center; }
+  .notice {
+    position: absolute; top: 14px; max-width: 95%; padding: 7px 12px; gap: 8px;
+    border-radius: var(--radius-card); box-shadow: var(--shadow-toolbar); pointer-events: none;
+  }
+  .notice i, .backdrops i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border-strong); }
+  .offline, .document { padding: 20px; border-radius: var(--radius-overlay); max-width: min(360px, 85%); text-align: center; }
+  .document { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(660px, 88%); max-height: 90%; }
+  .document strong { max-width: 100%; white-space: nowrap; }
   .offline button { display: inline-flex; border: 1px solid var(--border-subtle); margin-top: 10px; }
   aside { background: var(--bg-canvas); width: min(340px, 38vw); padding: 12px; display: flex; flex-direction: column; }
-  .recognized { margin-top: 8px; user-select: text; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; padding: 4px 8px; font-size: 13px; line-height: 1.6; }
-  footer { justify-content: center; flex-wrap: wrap; }
+  .recognized { margin-top: 8px; user-select: text; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; padding: 4px 8px; font-size: 13px; line-height: 1.6; text-align: left; }
+  footer { border-top: 1px solid var(--border-hairline); }
+  .crop-tools { justify-content: center; flex-wrap: wrap; }
   kbd { border: 1px solid var(--border-strong); padding: 1px 4px; border-radius: 4px; }
-  @media (max-width: 860px) {
-    header .drag span, header button span.desktop { display: none; }
+  .tools {
+    display: grid; grid-template-columns: 210px minmax(0, 1fr) 210px;
+    gap: 12px; padding-block: 6px;
+  }
+  .tools-left { grid-column: 1; gap: 2px; }
+  .tools-left button { padding-inline: 7px; }
+  .backdrops, .zoom { gap: 1px; }
+  .backdrops button, .zoom button { padding: 0; width: 26px; }
+  .backdrops i { border-color: var(--border-strong); }
+  .backdrops button[aria-pressed="true"] { background: transparent; }
+  .backdrops button[aria-pressed="true"] i { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dark { background: var(--bg-media); }
+  .light { background: var(--media-light); }
+  .checkerboard { background: var(--media-checker) 0 0 / 8px 8px; }
+  .gray { background: var(--media-gray); }
+  .zoom { grid-column: 3; justify-content: flex-end; font-size: 12px; }
+  .zoom output { width: 54px; text-align: center; color: var(--ink-primary); }
+  .zoom .fit { width: 42px; }
+  @media (max-width: 1120px) {
+    .channel, .bytes { display: none; }
   }
   @media (max-width: 960px) {
-    .frame-label { display: none; }
+    .dimensions, header .drag span, header .tool-label { display: none; }
+  }
+  @media (max-width: 780px) {
+    .tools { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+    .zoom { grid-column: 2; grid-row: 1; }
+    .tools :global(.filmstrip) { grid-column: 1 / -1; grid-row: 2; }
   }
   @media (max-width: 680px) {
-    header, footer { gap: 2px; padding: 5px; }
-    header .desktop, header .drag span, kbd { display: none; }
-    button { min-height: 38px; padding-inline: 7px; }
+    header, footer { gap: 1px; padding: 4px 6px; }
+    kbd, header .divider, .count { display: none; }
+    button { min-height: 36px; padding-inline: 6px; }
     .body { flex-direction: column; }
-    .stage { padding: 6px; }
+    .movie { padding: 6px; }
     aside { width: 100%; max-height: 42%; }
+    .prev { left: 5px; }
+    .next { right: 5px; }
   }
+  @media (max-width: 450px) {
+    header { position: relative; flex-wrap: wrap; justify-content: center; gap: 0; }
+    header strong { flex: 1; margin-right: 36px; }
+    header .peek { position: absolute; right: 44px; top: 12px; }
+    [data-peek] header strong { margin-right: 86px; }
+    .close { position: absolute; right: 6px; top: 4px; }
+    header button { min-width: 34px; }
+    .spacer { flex-basis: 100%; height: 0; }
+    .crop-tools .meta { width: 100%; text-align: center; }
+    footer .divider { display: none; }
+    .backdrops button { width: 24px; }
+    .zoom output { width: 44px; }
+    .zoom .fit { width: 34px; }
+  }
+  @media (max-width: 360px) { .crop-tools .copy .tool-label { display: none; } }
 </style>

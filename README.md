@@ -134,6 +134,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Inspector** (`I`) shows media metadata, file locations, native file icons, color swatches and extension filters. Use **More** on a post to edit tags, reply, share or archive it in `#archive`.
 
 ### Creative Drag-Out & Sharing
+- **Inspect and compare.** Hold Space over a file to peek, or tap to keep it open. In the lightbox, double-click for actual size, press **E** to sample a color, or Shift-click a thumbnail to compare two images with linked zoom and pan. Use **X** to pick files as you browse. [Lightbox shortcuts](./docs/GETTING_STARTED.md#lightbox-shortcuts)
 - **Direct OS multi-file drag-out (Desktop):** Select one or multiple images, `.wav`/`.flac` loops, videos, or project files (hover checkboxes, `Cmd/Ctrl+Click`, or `Shift+Click`) and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames.
 - **Save a piece.** In an image preview, draw a crop to copy, drag or save a full-resolution PNG. Use **Text** for available OCR. In a video preview, copy or save a frame, or choose **Trim** and drag the ends of the filmstrip. Press **Play** to loop the selection. **Save Clip** and **Save Loop** keep the range without duplicating the source. Dragging a range needs ffmpeg and ffprobe on the hub.
 - **Return to the source.** Select text in Reader to save an attributed highlight, or select tabs in a Tab Dump to save a reference collection. Use the **From** link on a saved piece to reopen the selection.

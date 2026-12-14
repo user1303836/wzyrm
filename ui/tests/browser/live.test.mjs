@@ -365,6 +365,47 @@ async function uploadImages(page, names) {
   return { card, post };
 }
 
+test('Lightbox peeks without navigation and keeps filmstrip picks after comparison', async t => {
+  const page = await openPage(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { card, post } = await uploadImages(page, ['proof-a.png', 'proof-b.png', 'proof-c.png']);
+  const [a, b, c] = post.attachments;
+  const tile = card.locator('[data-preview-id="' + b.id + '"]');
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const strip = box.getByRole('group', { name: 'Filmstrip' });
+  const length = await page.evaluate(() => history.length);
+  await tile.focus();
+  await page.keyboard.down('Space');
+  await box.getByText('Peek', { exact: true }).waitFor();
+  assert.equal(await box.getAttribute('aria-label'), b.filename);
+  await page.keyboard.up('Space');
+  await box.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => history.length), length);
+
+  await tile.press('Space');
+  await strip.waitFor();
+  await page.keyboard.press('x');
+  await strip.getByRole('button', { name: 'Deselect ' + b.filename }).waitFor();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await box.getAttribute('aria-label'), a.filename);
+  await box.getByRole('checkbox', { name: 'Select current file' }).click();
+  await strip.getByRole('button', { name: 'Preview ' + c.filename }).click({ modifiers: ['Shift'] });
+  const imageA = box.getByRole('img', { name: a.filename });
+  const imageB = box.getByRole('img', { name: c.filename });
+  await imageB.dblclick();
+  await box.getByLabel('Zoom level').filter({ hasText: '200%' }).waitFor();
+  assert.equal((await imageA.boundingBox()).width, (await imageB.boundingBox()).width);
+  await page.keyboard.down('Backslash');
+  await imageA.waitFor({ state: 'hidden' });
+  await page.keyboard.up('Backslash');
+  await imageA.waitFor();
+  await page.keyboard.press('Escape');
+  await imageB.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  await page.getByRole('region', { name: 'Selected files actions' }).getByText('2 files selected').waitFor();
+});
+
 test('selection tags stay on three of nine images in Stream, Grid and Quick Find', async t => {
   const page = await openPage(t);
   const { card, post } = await uploadImages(page, Array.from({ length: 9 }, (_, n) => `frame-${n}.png`));
