@@ -626,3 +626,49 @@ func TestResolveChannel(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, body := range []string{"wave field", "wave field", "waves and wind", "wave wave wave"} {
+		it, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, it.ID)
+	}
+	check := func(offset, limit int, expected ...string) {
+		t.Helper()
+		q := ParseSearchQuery("wave")
+		q.Offset, q.Limit = offset, limit
+		hits, err := d.Search(ctx, q)
+		if err != nil || len(hits) != len(expected) {
+			t.Fatalf("offset %d, limit %d: got %d hits, want %d, err %v", offset, limit, len(hits), len(expected), err)
+		}
+		for i, id := range expected {
+			if hits[i].ID != id {
+				t.Fatalf("hit %d: got %s, want %s", i, hits[i].ID, id)
+			}
+		}
+	}
+	check(0, 3, ids[3], ids[1], ids[0])
+	check(1, 2, ids[1], ids[0])
+	check(0, 60, ids[3], ids[1], ids[0], ids[2])
+	if _, err := d.sql.Exec("UPDATE items SET deleted_at = created_at WHERE id = ?", ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.sql.Exec("INSERT INTO items_fts(item_id, body) VALUES('missing', 'wave wave wave wave')"); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2, ids[1], ids[0])
+	check(1, 2, ids[0], ids[2])
+}

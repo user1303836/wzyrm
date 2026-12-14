@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
 	"strings"
 	"time"
@@ -104,6 +105,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		where = append(where, "items_fts MATCH ?")
 		args = append(args, ftsExpr)
 	}
+	baseConditions := len(where)
 
 	if len(q.ChannelSlugs) > 0 {
 		ph := make([]string, len(q.ChannelSlugs))
@@ -186,6 +188,11 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 
 	orderBy := "i.id DESC"
 	if ftsExpr != "" {
+		if len(where) == baseConditions && q.Offset == 0 {
+			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
+				return hits, err
+			}
+		}
 		orderBy = "bm25(items_fts), i.id DESC"
 	}
 
@@ -200,6 +207,38 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		LIMIT ? OFFSET ?
 	`
 	return d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
+}
+
+func (d *DB) firstTextPage(ctx context.Context, expr string, limit int) ([]model.Item, bool, error) {
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
+	var ids string
+	var count int
+	err = tx.QueryRowContext(ctx, `
+		SELECT json_group_array(item_id), count(*) FROM (
+			SELECT item_id FROM items_fts WHERE items_fts MATCH ?
+			ORDER BY bm25(items_fts), item_id DESC LIMIT ?
+		)`, expr, limit).Scan(&ids, &count)
+	if err != nil {
+		return nil, false, err
+	}
+	if count == 0 {
+		return []model.Item{}, true, nil
+	}
+
+	hits, err := d.queryAndHydrateItemsQ(ctx, tx, `
+		SELECT `+itemSelectColumns+`
+		FROM json_each(?) hit
+		JOIN items i ON i.id = hit.value
+		JOIN channels c ON c.id = i.channel_id
+		WHERE i.deleted_at IS NULL
+		ORDER BY hit.key`, []any{ids}, count, true)
+	// A stale FTS row can displace a live result. Fall back to filtering before LIMIT.
+	return hits, len(hits) == count, err
 }
 
 func tokenizeSearch(raw string) []string {

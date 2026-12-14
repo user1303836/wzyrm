@@ -49,9 +49,9 @@ func benchmarkInbox(b *testing.B) *DB {
 		INSERT INTO item_tags(item_id, tag_id) SELECT id, 'tag'||(1+(seq+1)%20) FROM items WHERE seq%11=0;
 		INSERT INTO item_refs(source_item_id, target_item_id) SELECT id, printf('%026d', seq-5) FROM items WHERE seq%113=0;
 		INSERT INTO items_fts(item_id, body, filenames, extracted_text, link_text, tags)
-		SELECT i.id, i.body, coalesce(a.filename,''), '', coalesce(l.url,''), coalesce(t.name,'')
+		SELECT i.id, i.body, coalesce(a.filename,''), '', coalesce(l.url,''), coalesce(group_concat(t.name, ' '),'')
 		FROM items i LEFT JOIN attachments a ON a.item_id=i.id LEFT JOIN link_embeds l ON l.item_id=i.id
-		LEFT JOIN item_tags it ON it.item_id=i.id LEFT JOIN tags t ON t.id=it.tag_id;
+		LEFT JOIN item_tags it ON it.item_id=i.id LEFT JOIN tags t ON t.id=it.tag_id GROUP BY i.id;
 		UPDATE meta SET value='6000' WHERE key='seq';
 		COMMIT;
 	`)
@@ -149,11 +149,11 @@ func BenchmarkInbox(b *testing.B) {
 			return err
 		})
 	})
-	for _, query := range []string{"synth", "design", "ext:pdf", "ext:missing", "date:2026-02-10", "after:2026-02 before:2026-03", "after:2026-01", "type:tab_dump"} {
+	for _, query := range []string{"synth", "design", "5991", "nohits", "ext:pdf", "ext:missing", "date:2026-02-10", "after:2026-02 before:2026-03", "after:2026-01", "type:tab_dump"} {
 		b.Run("Search/"+query, func(b *testing.B) {
 			measureInbox(b, func() error {
 				items, err := d.Search(ctx, ParseSearchQuery(query))
-				if err == nil && (len(items) == 0) != (query == "ext:missing") {
+				if err == nil && (len(items) == 0) != (query == "ext:missing" || query == "nohits") {
 					b.Fatalf("unexpected result count: %d", len(items))
 				}
 				return err
