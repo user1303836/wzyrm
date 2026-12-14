@@ -32,6 +32,11 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
+const (
+	SpriteFrameCount     = 10
+	SpriteFilenameSuffix = "_sprite_v2.jpg"
+)
+
 var (
 	ErrInvalidSliceRange  = errors.New("slice range out of bounds")
 	ErrUnprocessableMedia = errors.New("attachment has no playable audio stream")
@@ -280,18 +285,27 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 	if p.ffmpegPath == "" {
 		return "", 0
 	}
-	const targetFrames = 10
-	spritePath := filepath.Join(p.store.DerivedDir, attID+"_sprite.jpg")
+	const targetFrames = SpriteFrameCount
+	spritePath := filepath.Join(p.store.DerivedDir, attID+SpriteFilenameSuffix)
 
-	vf := "scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile=10x1"
+	// Normalize SAR first, then fit each frame inside 320x320 with even dims so native DAR is preserved.
+	scaleChain := fmt.Sprintf("scale='trunc(iw*sar/2)*2':'trunc(ih/2)*2',setsar=1,scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2,tile=%dx1", targetFrames)
+	vf := scaleChain
 	if durMs != nil && *durMs > 0 {
 		durSec := float64(*durMs) / 1000.0
 		fps := float64(targetFrames) / durSec
 		if fps < 0.01 {
 			fps = 0.01
 		}
-		vf = fmt.Sprintf("fps=%.6f,scale=160:90:force_original_aspect_ratio=increase,crop=160:90,tile=%dx1", fps, targetFrames)
+		vf = fmt.Sprintf("fps=%.6f,%s", fps, scaleChain)
 	}
+
+	tmpFile, err := os.CreateTemp(p.store.DerivedDir, attID+"_sprite_v2_*.jpg")
+	if err != nil {
+		return "", 0
+	}
+	tmpPath := tmpFile.Name()
+	tmpFile.Close()
 
 	sCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -301,18 +315,66 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 		"-frames:v", "1",
 		"-vf", vf,
 		"-q:v", "5",
-		spritePath,
+		tmpPath,
 	)
 	if err := cmd.Run(); err != nil {
-		_ = os.Remove(spritePath)
+		_ = os.Remove(tmpPath)
 		return "", 0
 	}
-	st, err := os.Stat(spritePath)
+	st, err := os.Stat(tmpPath)
 	if err != nil || st.Size() <= 0 {
-		_ = os.Remove(spritePath)
+		_ = os.Remove(tmpPath)
 		return "", 0
 	}
+	if err := os.Rename(tmpPath, spritePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0
+	}
+	_ = os.Remove(filepath.Join(p.store.DerivedDir, attID+"_sprite.jpg"))
 	return spritePath, targetFrames
+}
+
+// EnsureVideoSprite lazily regenerates legacy or missing video contact sheets into v2 aspect-preserving sprites.
+func (p *Processor) EnsureVideoSprite(ctx context.Context, att *model.Attachment) (string, int, error) {
+	if p == nil || att == nil || att.Kind != "video" {
+		return "", 0, fmt.Errorf("video attachment required")
+	}
+	if !p.HasFFmpeg() {
+		return "", 0, fmt.Errorf("ffmpeg unavailable")
+	}
+	if strings.HasSuffix(att.SpritePath, SpriteFilenameSuffix) {
+		if st, err := os.Stat(att.SpritePath); err == nil && st.Size() > 0 {
+			frames := SpriteFrameCount
+			if att.SpriteFrames != nil && *att.SpriteFrames > 0 {
+				frames = *att.SpriteFrames
+			}
+			return att.SpritePath, frames, nil
+		}
+	}
+
+	inputPath, cleanup, err := p.resolveInputPath(ctx, att)
+	if err != nil {
+		return "", 0, err
+	}
+	defer cleanup()
+
+	durMs := att.DurationMs
+	if durMs == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		meta := p.probeMedia(probeCtx, inputPath)
+		cancel()
+		durMs = meta.DurationMs
+	}
+
+	sp, frames := p.generateVideoSprite(ctx, att.ID, inputPath, durMs)
+	if sp == "" || frames <= 0 {
+		return "", 0, fmt.Errorf("failed to generate video sprite")
+	}
+	_, _ = p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+		SpritePath:   sp,
+		SpriteFrames: &frames,
+	})
+	return sp, frames, nil
 }
 
 func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {

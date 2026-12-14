@@ -123,27 +123,9 @@ func (m *Manager) CheckLinkedOnline(linkedPath string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
-// pointing at the canonical local blob (or linked file). Non-fatal if OS/backend doesn't support it.
-func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) {
-	if !m.EnableViewsMirror {
-		return
-	}
-	var target string
-	if storageMode == "linked" {
-		target = linkedPath
-	} else if lp, ok := m.Store.LocalPath(blobHash); ok {
-		target = lp
-	}
-	if target == "" {
-		return
-	}
-
+// ViewSymlinkPath returns the deterministic path under views/<channel-slug>/ for an attachment.
+func (m *Manager) ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename string, createdAt time.Time) string {
 	chDir := filepath.Join(m.ViewsDir, sanitizeChannelDir(channelSlug))
-	if err := os.MkdirAll(chDir, 0o755); err != nil {
-		return
-	}
-
 	rawBase := filepath.Base(strings.TrimSpace(filename))
 	rawExt := filepath.Ext(rawBase)
 	rawStem := strings.TrimSuffix(rawBase, rawExt)
@@ -170,7 +152,30 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 		}
 	}
 	linkName := fmt.Sprintf("%s_%s_%s%s", createdAt.UTC().Format("2006-01-02"), base, shortHash, ext)
-	linkPath := filepath.Join(chDir, linkName)
+	return filepath.Join(chDir, linkName)
+}
+
+// EnsureViewSymlink creates a human-readable symlink inside views/<channel-slug>/<date>_<filename>
+// pointing at the canonical local blob (or linked file). Non-fatal if OS/backend doesn't support it.
+func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPath, filename string, createdAt time.Time) {
+	if !m.EnableViewsMirror {
+		return
+	}
+	var target string
+	if storageMode == "linked" {
+		target = linkedPath
+	} else if lp, ok := m.Store.LocalPath(blobHash); ok {
+		target = lp
+	}
+	if target == "" {
+		return
+	}
+
+	linkPath := m.ViewSymlinkPath(channelSlug, blobHash, linkedPath, filename, createdAt)
+	chDir := filepath.Dir(linkPath)
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		return
+	}
 
 	relTarget, err := filepath.Rel(chDir, target)
 	if err != nil {

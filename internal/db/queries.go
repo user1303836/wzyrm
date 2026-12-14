@@ -1102,7 +1102,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
 		}
 		if a.SpritePath != "" {
-			a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite"
+			a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
 		}
 		a.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[a.ItemID]; ok {
@@ -1563,7 +1563,7 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		resAtt.ThumbURL = "/api/v1/attachments/" + attID + "/thumb"
 	}
 	if resAtt.SpritePath != "" {
-		resAtt.SpriteURL = "/api/v1/attachments/" + attID + "/sprite"
+		resAtt.SpriteURL = "/api/v1/attachments/" + attID + "/sprite?v=2"
 	}
 
 	var tidPtr *string
@@ -1647,7 +1647,7 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
 	}
 	if a.SpritePath != "" {
-		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite"
+		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
 	}
 	a.CreatedAt = parseTime(createdAt)
 	return &a, nil
