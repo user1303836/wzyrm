@@ -350,7 +350,7 @@
     if (!pinning) return input.focus();
     const defaultLabel = [...chips.map(f => f.label), parsed.text.trim()].filter(Boolean).join(' ');
     pinName = (defaultLabel || term).slice(0, 28) || workspace?.title || '';
-    pinMode = search ? (grid ? 'grid' : 'stream') : workspace?.viewMode ?? 'stream';
+    pinMode = (search ? grid : workspace?.viewMode === 'grid') ? 'grid' : 'stream';
     pinSort = search ? 'relevance' : workspace?.sort ?? 'newest';
     pinDensity = workspace?.gridDensity ?? 'standard';
     includeFilters = !search;

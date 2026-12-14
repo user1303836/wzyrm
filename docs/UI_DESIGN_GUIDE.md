@@ -110,7 +110,9 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `header` | Top channel / lens header (`App.svelte`) |
 | `active-filters` | Contextual row for active filters, Save view and Clear |
 | `utility-rail` | Desktop workspace tools (`RightUtilityRail.svelte`) |
-| `feed` | Scrollable main stream / grid viewport (`App.svelte`) |
+| `feed` | Scrollable Stream, Grid or List viewport (`App.svelte`) |
+| `contact-sheet`, `contact-sheet-toolbar` | Grid canvas and its size, layout and spacing controls |
+| `files-list` | Files extension filters and details table |
 | `card` | Individual stream entry (`ItemCard.svelte`) |
 | `composer` | Bottom composer & staged preview bar (`Composer.svelte`) |
 | `status-strip` | Persistent bottom status footer (`StatusStrip.svelte`) |
@@ -171,7 +173,7 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 * **Left sidebar** starts at `240px` on desktop. Drag its `4px` right edge between `196px` and `360px`, double-click to reset, or collapse it with `Mod+\`.
 * **macOS Tauri Overlay Titlebar** reserves the first `44pt` above the sidebar brand as a drag region. When the main header or Lightbox reaches the left window edge, leave `88pt` clear for the traffic lights. Keep the controls centered at `22pt` as the webview zoom changes. Tao 0.35.3 adds the configured `y` to the native button frame height. On macOS 27, `y = 24` gives a `22pt` center. Recheck the button frames when updating Tao.
 * **Main and drawer headers** share a `44px` row at default zoom with a `1px` bottom rule in `--border-hairline`. Compact the toolbar according to the remaining column width.
-* **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and Stream/Grid on one line. Show Quick Find when the sidebar is hidden. Use a second row only for active type, date or tag filters, with removable chips, Save view and Clear.
+* **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and view switch on one line. Files adds List to Stream and Grid. Show Quick Find when the sidebar is hidden. Use a second row only for active type, date or tag filters, with removable chips, Save view and Clear.
 * **Right utility rail** uses `42px` of `--bg-sidebar` with a left hairline. At `48rem` and above, show Pinned items, Filter by date, New thread and Dump browser tabs in channels, Inspector, and Plugin actions when available. Each `16px` icon shows an immediate label and any shortcut to its left on hover or keyboard focus. Narrow windows offer the same actions in More.
 * **Right drawers** for Inspector, Pinned, Thread and Saved around this time sit immediately left of the rail. Show one at a time. Below `720px` of available workspace width, the drawer covers the feed.
 * **Bottom status strip:** `26px`–`28px` full-width footer sitting in `--bg-frame`, separated by `1px` `--border-hairline` on top.
@@ -235,12 +237,14 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * A fresh workspace opens permanent `#general`. Fold unused extra starter channels under More channels. Show Scratchpad with its configured expiry (`14d` by default) and retain `#_` for search, capture and automation.
 * Keep Add a device and Settings at the bottom.
 
-### 4.2 Feed Stream & Compact Media Grids (`ItemCard.svelte`, `MediaGrid.svelte`)
+### 4.2 Stream, contact sheet and Files list
+* **Grid** sizes thumbnails against the available canvas, keeping the focused or central photo in place as the canvas changes. Square tiles and justified rows use `4px` or `12px` gaps. Keep the controls in a quiet strip above collapsible days and the date scrubber along the right edge. Shift-drag adds to the selection. Dragging from a gap starts a new selection.
+* **Files** defaults to List. Keep Name, Kind and right-aligned Size visible as the canvas narrows. Hide Channel first, then Saved. Show extension filters only when there are multiple extensions. Expand one preview directly below its row.
 * Keep captures directly on `--bg-canvas`. A pinned entry has one quiet `2px` accent rule on its left.
 * Share one metadata line across consecutive captures up to five minutes apart from the same device and author in the same channel and thread. Start a new line across local midnight, pins, reply roots, queued posts and tab dumps. Omit the local device name. Every timestamp exposes the full date and time on hover.
 * Reveal Copy, Pin, More and the move handle on hover or focus. Keep Delete at the bottom of the menu, separated from common actions. Show post tag removal controls in the footer only during editing.
 * Tagging a selection affects only those files. Multi-file posts also have **Tag entire post** in the hover toolbar. Show file tags on their tiles, omit inherited duplicates and reveal removal on hover or focus. Keep untagged tiles clear. Inspector separates **This file** and **Post**. In filtered results, show matching files and offer **Show all** in Stream to reveal siblings.
-* **Discord-Inspired Multi-Image Grid Layout:**
+* **Multi-image posts in Stream**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
     * **1 image:** Single natural-aspect container, `max-w-[440px]`, `max-h-[380px]`, `rounded-lg`, `1px` `--border-subtle`.
     * **2 images:** `grid-cols-2`, `gap-1`, `max-w-[500px]`, `aspect-[4/3]` or `h-52`.

@@ -62,8 +62,8 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
   },
   {
     id: 'toggle_view',
-    label: 'Toggle Stream / Grid View',
-    description: 'Switch between chronological stream and visual media grid',
+    label: 'Switch view',
+    description: 'Cycle through Stream, Grid and List where available',
     category: 'Workspace',
     defaultCombo: 'Mod+Shift+G',
     allowInInput: true

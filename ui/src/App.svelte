@@ -187,6 +187,7 @@
   import AudioBrowser from './components/AudioBrowser.svelte';
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
   import { sampleEditor } from './lib/audioEngine';
+  import FilesListView from './components/FilesListView.svelte';
   import Composer from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
@@ -243,7 +244,15 @@
   let sidebarCollapsed = $state<boolean>(false);
 
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: 'general', threadId: null });
-  let viewMode = $state<'stream' | 'grid'>('stream');
+  let viewMode = $state<WorkspaceState['viewMode']>('stream');
+  const viewModes = $derived<WorkspaceState['viewMode'][]>(
+    activeNav.kind === 'lens' && activeNav.lens === 'file' ? ['stream', 'grid', 'list'] : ['stream', 'grid']
+  );
+  let browseRef = $state<{
+    handleKey: (e: KeyboardEvent) => boolean;
+    focusedFile: () => Attachment | undefined;
+    count: () => number;
+  }>();
   let typeFilter = $state<TypeFilter>('all');
   let dateFilter = $state<DateFilterValue | null>(null);
   let sort = $state<WorkspaceState['sort']>('newest');
@@ -573,7 +582,12 @@
   }
   $effect(() => {
     if (!feedViewportEl || !feedReady) return;
-    if (viewMode === 'grid' || recentView || audioLens) return feedScroll.attach(feedViewportEl);
+    if (viewMode !== 'stream' || recentView || audioLens) {
+      const viewport = feedViewportEl, scroll = feedScroll;
+      // Wait for the contact sheet's first width measurement before restoring a history offset.
+      void tick().then(() => { if (viewport.isConnected && scroll === feedScroll) scroll.attach(viewport); });
+      return;
+    }
     if (!streamEl) return;
     const detach = feedScroll.attach(feedViewportEl, streamEl);
     if (resumeFollowing && atEnd(feedViewportEl)) feedScroll.pin();
@@ -583,11 +597,13 @@
 
   const filteredItems = $derived(typeFilter === 'all' ? items : items.filter((it) => matchesType(it, typeFilter)));
 
+  const browseFile = $derived(browseRef?.focusedFile());
   const toolbarItem = $derived(
-    filteredItems.find((item) => item.id === focusedItemId) ??
+    filteredItems.find((item) => item.id === (browseFile?.item_id ?? focusedItemId)) ??
     filteredItems.find((item) => item.id === selectedAttachments[0]?.item_id) ??
     filteredItems[0]
   );
+  const toolbarFile = $derived(browseFile ?? selectedAttachments.find(att => att.item_id === toolbarItem?.id));
   const filterChip = $derived(typeFilters.find((option) => option.id === typeFilter)?.chip);
   const hasFilters = $derived(typeFilter !== 'all' || !!resolvedDateFilter || activeNav.kind === 'tag');
   const utilities = $derived(utilityActions({
@@ -976,9 +992,13 @@
     if (inTauri) prewarmDragAttachments(range);
   }
 
+  function selectFiles(files: Attachment[]) {
+    selectedAttachments = files;
+    lastSelectedAttId = files.at(-1)?.id ?? null;
+  }
+
   function clearSelection() {
-    selectedAttachments = [];
-    lastSelectedAttId = null;
+    selectFiles([]);
   }
 
   async function handleDownloadSingleAttachment(att: Attachment) {
@@ -1104,7 +1124,7 @@
     const name = viewDraft.name.trim();
     try {
       await handlePinView(name, viewDraft.query.trim(), {
-        view_mode: viewMode,
+        view_mode: viewMode === 'list' ? 'stream' : viewMode,
         type_filter: typeFilter,
         date_filter: dateFilter ?? undefined,
         sort,
@@ -2413,7 +2433,7 @@
 
   function toggleInspector() {
     if (inspectedTarget) inspectedTarget = null;
-    else if (toolbarItem) openInspector(toolbarItem, selectedAttachments.find((att) => att.item_id === toolbarItem.id)?.id);
+    else if (toolbarItem) openInspector(toolbarItem, toolbarFile?.id);
     else showToast('No items to inspect');
   }
 
@@ -3774,6 +3794,19 @@
       return;
     }
 
+    if (browseRef && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
+        (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
+      const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
+      const browsing = e.key === 'Escape'
+        ? !inspectedTarget && !pinnedDrawerOpen && !mobileSidebarOpen
+        : e.target.matches('body, [data-browse-target]') ||
+          (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
+      if (browsing && browseRef.handleKey(e)) {
+        e.preventDefault();
+        return;
+      }
+    }
+
     const tile = e.key === ' ' && feedViewportEl
       ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
         feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
@@ -3854,7 +3887,7 @@
       const target = toolbarItem;
       if (target) {
         e.preventDefault();
-        openInspector(target, selectedAttachments.find((att) => att.item_id === target.id)?.id);
+        openInspector(target, toolbarFile?.id);
         return;
       }
     }
@@ -3953,7 +3986,7 @@
           return;
         case 'toggle_view':
           if (activeArena) return arenaViewRef?.toggleView();
-          changeViewMode(viewMode === 'stream' ? 'grid' : 'stream');
+          changeViewMode(viewModes[(viewModes.indexOf(viewMode) + 1) % viewModes.length]);
           return;
         case 'toggle_pinned':
           togglePinnedDrawer();
@@ -4488,7 +4521,7 @@
               {/if}
               {#if !loadingFeed && !feedError && filteredItems.length > 0}
                 <span data-tauri-drag-region class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5">
-                  {audioLens ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0) : filteredItems.length}
+                  {audioLens ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0) : (browseRef?.count() ?? filteredItems.length)}
                 </span>
               {/if}
             </div>
@@ -4501,12 +4534,12 @@
             </button>
             {#if !audioLens}
             <div class="view-switch" role="group" aria-label="View mode">
-              {#each ['stream', 'grid'] as mode}
-                {@const label = mode === 'stream' ? 'Stream' : 'Grid'}
+              {#each viewModes as mode}
+                {@const label = mode === 'stream' ? 'Stream' : mode === 'grid' ? 'Grid' : 'List'}
                 <button type="button" class="header-button" aria-pressed={viewMode === mode} aria-label={label}
                   title={`${label} (${formatComboDisplay(hotkeys.toggle_view)})`}
-                  onclick={() => changeViewMode(mode === 'stream' ? 'stream' : 'grid')}>
-                  <Icon name={mode === 'stream' ? 'list' : 'grid'} size={14} />
+                  onclick={() => changeViewMode(mode)}>
+                  <Icon name={mode === 'stream' ? 'list' : mode === 'grid' ? 'grid' : 'table'} size={14} />
                   <span class="hidden @[520px]/toolbar:inline">{label}</span>
                 </button>
               {/each}
@@ -4678,7 +4711,7 @@
         {/if}
 
         <div class="relative flex-1 min-h-0 flex flex-col">
-          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class={['flex-1 overflow-y-auto', !audioLens && 'px-3 sm:px-6 py-4']}
+          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class={['flex-1 overflow-y-auto', !audioLens && viewMode === 'stream' && 'px-3 sm:px-6 py-4']}
             role="presentation" onpointermove={() => pointToPreview = true}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if loadingFeed && filteredItems.length === 0}
@@ -4825,9 +4858,15 @@
                   No matching items
                 </div>
               </div>
-            {:else if viewMode === 'grid'}
-              <div class="max-w-6xl mx-auto pb-14" data-grid-density={gridDensity}>
-                <MediaGrid
+            {:else if viewMode !== 'stream'}
+              {@const Browser = viewMode === 'list' ? FilesListView : MediaGrid}
+              <Browser
+                  bind:this={browseRef}
+                  libraryId={activeLibraryId}
+                  {gridDensity}
+                  {typeFilter}
+                  onFocusItem={(item) => focusedItemId = item.id}
+                  onSelectFiles={selectFiles}
                   items={filteredItems}
                   activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                   {selectedIds}
@@ -4850,7 +4889,6 @@
                   onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item)}
                   onDragError={(msg) => showToast(msg)}
                 />
-              </div>
             {:else}
               <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-0.5 pb-4">
                 {#each streamItems as it, idx (it.id)}
@@ -5450,10 +5488,4 @@
   }
   .history-button:hover:enabled { background: var(--bg-hover); color: var(--ink-primary); }
   .history-button:disabled { color: var(--ink-faint); cursor: default; }
-  [data-grid-density="compact"] :global([data-grid-date-group] > .grid) {
-    grid-template-columns: repeat(auto-fill, minmax(min(126px, 100%), 1fr));
-  }
-  [data-grid-density="large"] :global([data-grid-date-group] > .grid) {
-    grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr));
-  }
 </style>

@@ -1,15 +1,17 @@
 <script lang="ts">
   import { extractNormalizedExt, getCachedFileTypeIcon, resolveFileTypeIcon } from '../lib/fileIcons';
-  import Icon from './Icon.svelte';
+  import Icon, { type IconName } from './Icon.svelte';
 
   let {
     filename,
     localPath = null,
-    size = 36
+    size = 36,
+    compact = false
   }: {
     filename: string;
     localPath?: string | null;
     size?: number;
+    compact?: boolean;
   } = $props();
 
   const ext = $derived(extractNormalizedExt(filename));
@@ -36,6 +38,13 @@
   });
 
   const badgeLabel = $derived(ext ? ext.slice(0, 5).toUpperCase() : '');
+  const glyph = $derived<IconName>(
+    ['psd', 'psb', 'sketch', 'fig'].includes(ext) ? 'layers' :
+    ['zip', 'rar', '7z', 'gz', 'tar'].includes(ext) ? 'archive' :
+    ['xrns', 'als', 'flp', 'wav', 'mp3', 'aiff'].includes(ext) ? 'music' :
+    ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? 'image' :
+    ['txt', 'md', 'rtf', 'pdf', 'doc', 'docx'].includes(ext) ? 'file-text' : 'file'
+  );
 </script>
 
 {#if iconUrl && !loadFailed}
@@ -51,6 +60,11 @@
       onerror={() => (loadFailed = true)}
       class="w-full h-full object-contain block"
     />
+  </div>
+{:else if compact}
+  <div data-file-type-icon={ext || 'file'} class="flex items-center justify-center text-[var(--ink-secondary)]"
+    style:width={`${size}px`} style:height={`${size}px`}>
+    <Icon name={glyph} size={17} />
   </div>
 {:else}
   <div
