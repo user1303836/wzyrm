@@ -29,7 +29,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.SystemStatus {
 	ts := s.probeTailscale(ctx, refresh)
 
-	totalBlobs, totalBytes, _ := s.store.Local.Stats()
+	totalBlobs, totalBytes, _ := s.store.Local.CachedStats(refresh)
 	backend := s.store.Store.BackendName()
 	if backend == "s3" {
 		if dbBlobs, dbBytes, err := s.db.BlobCountsFromDB(ctx); err == nil {

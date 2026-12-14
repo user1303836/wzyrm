@@ -11,12 +11,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // LocalStore stores content-addressed blobs under <root>/<h[0:2]>/<h[2:4]>/<hash>.
 type LocalStore struct {
 	Root    string
 	TempDir string
+
+	statsMu      sync.Mutex
+	statsDirty   atomic.Bool
+	statsAt      time.Time
+	blobs, bytes int64
 }
 
 func NewLocalStore(root, tempDir string) (*LocalStore, error) {
@@ -88,6 +96,7 @@ func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error
 		return hashHex, n, nil
 	}
 
+	defer l.statsDirty.Store(true)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", 0, err
 	}
@@ -130,6 +139,7 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 		return hashHex, size, mode, nil
 	}
 
+	defer l.statsDirty.Store(true)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", 0, "", err
 	}
@@ -167,6 +177,7 @@ func (l *LocalStore) CommitTempFile(tempPath string) (string, int64, error) {
 		_ = os.Remove(tempPath)
 		return hashHex, size, nil
 	}
+	defer l.statsDirty.Store(true)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", 0, err
 	}
@@ -220,6 +231,9 @@ func (l *LocalStore) Delete(ctx context.Context, hash string) error {
 		return nil
 	}
 	err = os.Remove(p)
+	if err == nil {
+		l.statsDirty.Store(true)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -228,9 +242,21 @@ func (l *LocalStore) Delete(ctx context.Context, hash string) error {
 
 // Stats walks the local blob directory and counts content-addressed blobs and total bytes on disk.
 func (l *LocalStore) Stats() (totalBlobs int64, totalBytes int64, err error) {
+	return l.CachedStats(true)
+}
+
+// CachedStats coalesces status probes. The expiry also picks up out-of-process changes.
+func (l *LocalStore) CachedStats(refresh bool) (totalBlobs int64, totalBytes int64, err error) {
 	if l == nil || l.Root == "" {
 		return 0, 0, nil
 	}
+	l.statsMu.Lock()
+	defer l.statsMu.Unlock()
+	if !refresh && !l.statsDirty.Load() && time.Since(l.statsAt) < 3*time.Second {
+		return l.blobs, l.bytes, nil
+	}
+	// A concurrent write during the walk must invalidate its result.
+	l.statsDirty.Store(false)
 	err = filepath.WalkDir(l.Root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if os.IsNotExist(walkErr) {
@@ -253,6 +279,11 @@ func (l *LocalStore) Stats() (totalBlobs int64, totalBytes int64, err error) {
 		totalBytes += info.Size()
 		return nil
 	})
+	if err == nil {
+		l.statsAt, l.blobs, l.bytes = time.Now(), totalBlobs, totalBytes
+	} else {
+		l.statsDirty.Store(true)
+	}
 	return totalBlobs, totalBytes, err
 }
 
