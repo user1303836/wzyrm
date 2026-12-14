@@ -10,7 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+
 	"strconv"
 	"strings"
 	"time"
@@ -318,9 +318,28 @@ func parseFrameRate(raw string) float64 {
 }
 
 type colorBucket struct {
-	rSum, gSum, bSum float64
-	count            int
+	rSum, gSum, bSum uint32
+	count            uint32
 	score            float64
+}
+
+type paletteColor struct{ r, g, b float64 }
+
+func (bk *colorBucket) average() paletteColor {
+	return paletteColor{float64(bk.rSum) / float64(bk.count), float64(bk.gSum) / float64(bk.count), float64(bk.bSum) / float64(bk.count)}
+}
+
+func (bk *colorBucket) outranks(other *colorBucket) bool {
+	if bk.score == 0 {
+		return false
+	}
+	if other == nil {
+		return true
+	}
+	if bk.score != other.score {
+		return bk.score > other.score
+	}
+	return bk.count > other.count
 }
 
 // extractDominantColors computes 3-5 well-separated #rrggbb hex swatches in pure Go.
@@ -336,79 +355,77 @@ func extractDominantColors(img image.Image) []string {
 	stepX := max(1, w/48)
 	stepY := max(1, h/48)
 
-	buckets := make(map[int]*colorBucket, 256)
+	// Four bits per channel, at most 95 samples on each axis.
+	var buckets [1 << 12]colorBucket
+	var touched [len(buckets)]uint16
+	keys := touched[:0]
+	direct, _ := img.(image.RGBA64Image)
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
-			r16, g16, b16, a16 := img.At(x, y).RGBA()
-			if a16>>8 < 128 {
+			var r, g, bl, a uint32
+			if direct != nil {
+				c := direct.RGBA64At(x, y)
+				r, g, bl, a = uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
+			} else {
+				r, g, bl, a = img.At(x, y).RGBA()
+			}
+			if a>>8 < 128 {
 				continue
 			}
-			r := float64(r16 >> 8)
-			g := float64(g16 >> 8)
-			bl := float64(b16 >> 8)
-			key := (int(r)>>4)<<8 | (int(g)>>4)<<4 | (int(bl) >> 4)
-			bk, ok := buckets[key]
-			if !ok {
-				bk = &colorBucket{}
-				buckets[key] = bk
+			key := (r>>12)<<8 | (g>>12)<<4 | (bl >> 12)
+			bk := &buckets[key]
+			if bk.count == 0 {
+				keys = append(keys, uint16(key))
 			}
-			bk.rSum += r
-			bk.gSum += g
-			bk.bSum += bl
+			bk.rSum += r >> 8
+			bk.gSum += g >> 8
+			bk.bSum += bl >> 8
 			bk.count++
 		}
 	}
-	if len(buckets) == 0 {
+	if len(keys) == 0 {
 		return nil
 	}
-
-	list := make([]*colorBucket, 0, len(buckets))
-	for _, bk := range buckets {
-		avgR := bk.rSum / float64(bk.count)
-		avgG := bk.gSum / float64(bk.count)
-		avgB := bk.bSum / float64(bk.count)
-		maxC := max(avgR, max(avgG, avgB))
-		minC := min(avgR, min(avgG, avgB))
+	for _, key := range keys {
+		bk := &buckets[key]
+		avg := bk.average()
+		maxC := max(avg.r, avg.g, avg.b)
+		minC := min(avg.r, avg.g, avg.b)
 		sat := 0.0
 		if maxC > 0 {
 			sat = (maxC - minC) / maxC
 		}
 		// Gently prefer saturated accents without drowning dominant neutrals.
 		bk.score = float64(bk.count) * (1.0 + 0.35*sat)
-		list = append(list, bk)
 	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].score != list[j].score {
-			return list[i].score > list[j].score
-		}
-		return list[i].count > list[j].count
-	})
-
-	type rgb struct{ r, g, b float64 }
-	var chosen []rgb
+	chosen := make([]paletteColor, 0, 5)
 	const minDistSq = 42.0 * 42.0
 
-	for _, bk := range list {
-		cand := rgb{
-			r: bk.rSum / float64(bk.count),
-			g: bk.gSum / float64(bk.count),
-			b: bk.bSum / float64(bk.count),
-		}
-		tooClose := false
-		for _, prev := range chosen {
-			dr, dg, db := cand.r-prev.r, cand.g-prev.g, cand.b-prev.b
-			if dr*dr+dg*dg+db*db < minDistSq {
-				tooClose = true
-				break
+	for len(chosen) < 5 {
+		var best *colorBucket
+		var next paletteColor
+		for _, key := range keys {
+			bk := &buckets[key]
+			if !bk.outranks(best) {
+				continue
+			}
+			cand := bk.average()
+			for _, prev := range chosen {
+				dr, dg, db := cand.r-prev.r, cand.g-prev.g, cand.b-prev.b
+				if dr*dr+dg*dg+db*db < minDistSq {
+					bk.score = 0
+					break
+				}
+			}
+			if bk.score > 0 {
+				best, next = bk, cand
 			}
 		}
-		if tooClose {
-			continue
-		}
-		chosen = append(chosen, cand)
-		if len(chosen) >= 5 {
+		if best == nil {
 			break
 		}
+		chosen = append(chosen, next)
+		best.score = 0
 	}
 
 	out := make([]string, 0, len(chosen))
