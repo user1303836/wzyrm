@@ -209,6 +209,8 @@ export function resolveApiUrl(path: string): string {
   return path.startsWith('/') ? `${base}${path}` : `${base}/${path}`;
 }
 
+export { appendAssetQueryParam } from './assetUrl';
+
 export function resolveAssetUrl(path?: string): string {
   if (!path) return '';
   const resolved = resolveApiUrl(path);

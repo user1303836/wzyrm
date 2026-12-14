@@ -424,8 +424,10 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 		isAPI := strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/share-target"
 
 		origin := r.Header.Get("Origin")
-		if origin != "" {
+		if isAPI || origin != "" {
 			w.Header().Add("Vary", "Origin")
+		}
+		if origin != "" {
 			if s.isTrustedOrigin(origin, r) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")

@@ -3,7 +3,7 @@
   import { onMount, untrack } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
   import { formatBytes, formatDurationPrecise } from '../lib/format';
-  import { resolveAssetUrl, savePiece } from '../lib/api';
+  import { appendAssetQueryParam, resolveAssetUrl, savePiece } from '../lib/api';
   import { copyPng, copyTextWithFallback } from '../lib/assetActions';
   import { capturePng, regionAttachment, mediaSource, pieceFilename, type Crop, type MediaPiece } from '../lib/pieces';
   import {
@@ -39,6 +39,7 @@
   const initial = untrack(() => entry.piece);
   let dialog: HTMLDialogElement;
   let mediaFailed = $state(false);
+  let corsMode = $state<'anonymous' | undefined>('anonymous');
   let retry = $state(0);
   let busy = $state(false);
   let notice = $state('');
@@ -59,7 +60,12 @@
   let frameReady = $state(false);
   let pressedBackdrop = false;
   let disposed = false;
-  const src = $derived(resolveAssetUrl(att.content_url + (retry ? '?retry=' + retry : '')));
+  const src = $derived.by(() => {
+    let url = resolveAssetUrl(att.content_url);
+    if (corsMode === 'anonymous') url = appendAssetQueryParam(url, 'cors', '1');
+    if (retry) url = appendAssetQueryParam(url, 'retry', String(retry));
+    return url;
+  });
   const region = $derived(start !== null && end !== null && start < end ? { start_ms: start, end_ms: end } : null);
   const clip = $derived(region && regionAttachment(att, region));
   const text = $derived(att.extracted_text?.trim() ? att.extracted_text : '');
@@ -83,7 +89,18 @@
 
   function retryLoad() {
     mediaFailed = false;
+    corsMode = 'anonymous';
     retry += 1;
+  }
+
+  function handleMediaError() {
+    if (corsMode === 'anonymous' && storageAvailable && !att.source_offline) {
+      corsMode = undefined;
+      cropping = false;
+      adjusting = false;
+      return;
+    }
+    mediaFailed = true;
   }
 
   $effect(() => {
@@ -224,9 +241,11 @@
           <Icon name="file-text" size={14} />Text
         </button>
       {/if}
-      <button type="button" aria-pressed={cropping} onclick={() => { cropping = !cropping; showText = false; }}>
-        <Icon name="crop" size={14} />Crop
-      </button>
+      {#if corsMode}
+        <button type="button" aria-pressed={cropping} onclick={() => { cropping = !cropping; showText = false; }}>
+          <Icon name="crop" size={14} />Crop
+        </button>
+      {/if}
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
     <button type="button" title="Info" aria-label="Info" onclick={() => onInspect(att, entry.item)}>
@@ -255,15 +274,19 @@
           <button type="button" onclick={retryLoad}>Try again</button>
         </div>
       {:else if att.kind === 'video'}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video bind:this={video} crossorigin="anonymous" src={src} poster={resolveAssetUrl(att.thumb_url)}
-          controls playsinline autoplay={!initial} onloadedmetadata={restoreVideo}
-          onloadeddata={() => frameReady = true} onerror={() => mediaFailed = true}></video>
+        {#key `${corsMode ?? 'nocors'}:${retry}`}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video bind:this={video} crossorigin={corsMode} src={src} poster={resolveAssetUrl(att.thumb_url)}
+            controls playsinline autoplay={!initial} onloadedmetadata={restoreVideo}
+            onloadeddata={() => frameReady = true} onerror={handleMediaError}></video>
+        {/key}
       {:else}
-        <img bind:this={image} bind:clientWidth={displayWidth} bind:clientHeight={displayHeight}
-          crossorigin="anonymous" src={src} alt={att.filename} draggable="false"
-          onload={() => { if (image) { width = image.naturalWidth; height = image.naturalHeight; } }}
-          onerror={() => mediaFailed = true} />
+        {#key `${corsMode ?? 'nocors'}:${retry}`}
+          <img bind:this={image} bind:clientWidth={displayWidth} bind:clientHeight={displayHeight}
+            crossorigin={corsMode} src={src} alt={att.filename} draggable="false"
+            onload={() => { if (image) { width = image.naturalWidth; height = image.naturalHeight; } }}
+            onerror={handleMediaError} />
+        {/key}
         {#if cropping && width && height}
           <div class="overlay" style:width={displayWidth + 'px'} style:height={displayHeight + 'px'}>
             <CropOverlay {width} {height} bind:rect={crop} bind:adjusting />
@@ -295,9 +318,11 @@
     </footer>
   {:else if att.kind === 'video' && !mediaFailed}
     <footer aria-label="Video tools">
-      <button type="button" disabled={!frameReady || busy} onclick={() => perform('copy')}><Icon name="copy" size={14} />Copy Frame</button>
-      <button type="button" disabled={!frameReady || busy} onclick={() => perform('save')}><Icon name="bookmark" size={14} />Save Frame</button>
-      <span class="divider"></span>
+      {#if corsMode}
+        <button type="button" disabled={!frameReady || busy} onclick={() => perform('copy')}><Icon name="copy" size={14} />Copy Frame</button>
+        <button type="button" disabled={!frameReady || busy} onclick={() => perform('save')}><Icon name="bookmark" size={14} />Save Frame</button>
+        <span class="divider"></span>
+      {/if}
       <button type="button" onclick={() => mark('i')} disabled={!frameReady} title="Set In (I)" aria-label="Set In (I)">
         Set In <kbd>I</kbd>
       </button>

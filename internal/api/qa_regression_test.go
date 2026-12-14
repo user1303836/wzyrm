@@ -181,6 +181,13 @@ func TestCORSAllowlistAndWebSocketOriginCheck(t *testing.T) {
 		}
 	}
 
+	// Origin-less API GETs must still send Vary: Origin so immutable media
+	// responses cached in no-cors mode cannot poison later CORS requests.
+	noOrigin := doReq(h, http.MethodGet, "/api/v1/items", nil, nil)
+	if !strings.Contains(strings.Join(noOrigin.Header().Values("Vary"), ","), "Origin") {
+		t.Fatalf("origin-less API GET missing Vary: Origin (got %v)", noOrigin.Header().Values("Vary"))
+	}
+
 	// Trusted origins receive proper CORS headers.
 	for _, origin := range []string{"tauri://localhost", "http://localhost:5173", "http://127.0.0.1:7433", "chrome-extension://abcdefghijklmnop"} {
 		rec := doReq(h, http.MethodGet, "/api/v1/items", nil, map[string]string{"Origin": origin})
