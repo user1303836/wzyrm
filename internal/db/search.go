@@ -138,10 +138,19 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		}
 	}
 
-	for _, tag := range q.Tags {
+	orderBy := "i.id DESC"
+	tags := q.Tags
+	if ftsExpr == "" && len(tags) > 0 {
+		joins = append(joins, "JOIN item_tags first_tag ON first_tag.item_id = i.id")
+		where = append(where, "first_tag.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)")
+		args = append(args, tags[0])
+		orderBy = "first_tag.item_id DESC"
+		tags = tags[1:]
+	}
+	for _, tag := range tags {
 		where = append(where, `EXISTS (
-			SELECT 1 FROM item_tags it JOIN tags tg ON tg.id = it.tag_id
-			WHERE it.item_id = i.id AND tg.name = ? COLLATE NOCASE
+			SELECT 1 FROM item_tags it WHERE it.item_id = i.id
+			AND it.tag_id = (SELECT id FROM tags WHERE name = ? COLLATE NOCASE)
 		)`)
 		args = append(args, tag)
 	}
@@ -186,7 +195,6 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
-	orderBy := "i.id DESC"
 	if ftsExpr != "" {
 		if len(where) == baseConditions && q.Offset == 0 {
 			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {

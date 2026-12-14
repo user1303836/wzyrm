@@ -603,6 +603,27 @@ func TestListTagsCountsOnlyLiveItems(t *testing.T) {
 		tags[1].Name != "audio" || tags[1].Count != 1 || tags[2].Name != "keys" || tags[2].Count != 1 {
 		t.Fatalf("unexpected live tag counts: %+v", tags)
 	}
+	for _, tc := range []struct {
+		query  string
+		offset int
+		want   string
+	}{
+		{"tag:Music", 0, "#music #audio"},
+		{"tag:music", 1, "#music #keys"},
+		{"tag:keys,music", 0, "#music #keys"},
+		{"keys tag:music", 0, "#music #keys"},
+		{"in:general #music #audio", 0, "#music #audio"},
+		{"tag:keys,deleted", 0, ""},
+		{"tag:nonexistent", 0, ""},
+	} {
+		q := ParseSearchQuery(tc.query)
+		q.Limit, q.Offset = 1, tc.offset
+		hits, err := d.Search(ctx, q)
+		if err != nil || (tc.want == "" && len(hits) != 0) ||
+			(tc.want != "" && (len(hits) != 1 || hits[0].Body != tc.want)) {
+			t.Fatalf("%q offset %d: got %+v, %v", tc.query, tc.offset, hits, err)
+		}
+	}
 }
 
 func TestResolveChannel(t *testing.T) {

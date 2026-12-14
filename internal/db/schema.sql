@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS item_tags (
     PRIMARY KEY (item_id, tag_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_item_tags_tag_item ON item_tags(tag_id, item_id DESC);
+DROP INDEX IF EXISTS idx_item_tags_tag;
 
 CREATE TABLE IF NOT EXISTS item_refs (
     source_item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,

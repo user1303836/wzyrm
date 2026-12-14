@@ -2034,7 +2034,7 @@ func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
 		SELECT t.id, t.name, counts.cnt
 		FROM (
 			SELECT it.tag_id, COUNT(*) AS cnt
-			FROM item_tags it NOT INDEXED
+			FROM item_tags it
 			CROSS JOIN items i INDEXED BY idx_items_active_date
 			WHERE i.id = it.item_id AND i.deleted_at IS NULL
 			GROUP BY it.tag_id
