@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod clipboard;
 pub mod drag;
 pub mod drag_preview;
+pub mod files;
 pub mod hub;
 pub mod icons;
 pub mod links;
@@ -128,6 +129,7 @@ pub fn run() {
             hub::set_ui_zoom,
             hub::get_host_settings,
             hub::set_host_settings,
+            files::pick_folder,
             icons::get_file_type_icon,
             windows::show_quick_capture,
             windows::hide_quick_capture,
