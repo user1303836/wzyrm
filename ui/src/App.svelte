@@ -36,6 +36,7 @@
     fetchPrefs,
     fetchStatus,
     fetchTabDump,
+    getAuthToken,
     getDownloadUrl,
     getEffectiveHubUrl,
     HttpError,
@@ -184,6 +185,11 @@
   let loadingFeed = $state(true);
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
+  const recentFeeds = new Map<string, Item[] | null>();
+  let feedHub = getEffectiveHubUrl();
+  let feedToken = getAuthToken();
+  let savedAfterReconnect: Set<string> | undefined;
+  let pendingFeedChanges: Map<string, Item | null> | null = null;
   let sending = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   let stagedFiles = $state<File[]>([]);
@@ -1285,7 +1291,7 @@
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
-      await saveCachedBootstrap(boot);
+      void saveCachedBootstrap(boot);
       return true;
     } catch {
       isOffline = true;
@@ -1342,32 +1348,70 @@
     await loadPinnedForActiveChannel();
   }
 
+  function invalidateFeeds(changed?: Item) {
+    for (const [key, rows] of recentFeeds) {
+      if (!rows) continue;
+      if (changed?.channel_slug && key.startsWith('ch:') && !key.startsWith(`ch:${changed.channel_slug}:`)) {
+        const referenced = rows.some((row) =>
+          row.id === changed.id || row.refs?.some((ref) => ref.target_item_id === changed.id)
+        );
+        if (!referenced) continue;
+      }
+      // Skip known-stale disk snapshots while online, but retain the offline fallback.
+      recentFeeds.set(key, null);
+    }
+  }
+
+  function rememberFeed(key: string, rows: Item[]) {
+    recentFeeds.delete(key);
+    recentFeeds.set(key, rows);
+    if (recentFeeds.size > 8) recentFeeds.delete(recentFeeds.keys().next().value!);
+  }
+
+  function applyFeedChange(rows: Item[], id: string, item: Item | null) {
+    const index = rows.findIndex((row) => row.id === id);
+    if (index < 0) return item ? [item, ...rows] : rows;
+    const next = rows.slice();
+    if (item) next[index] = item;
+    else next.splice(index, 1);
+    return next;
+  }
+
   async function loadFeed(
     nav: NavTarget,
     opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null }
   ) {
+    if (opts?.silent) invalidateFeeds();
     const reqSeq = ++feedRequestSeq;
     const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
     const activeDate = opts?.date !== undefined ? opts.date : dateFilter;
     const dateParams = resolveDateFilterParams(activeDate);
     const isServerFiltered = Boolean(serverType || dateParams);
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
-    if (!opts?.silent) {
+    const hub = getEffectiveHubUrl();
+    const token = getAuthToken();
+    if (feedHub !== hub || feedToken !== token) {
+      recentFeeds.clear();
+      savedAfterReconnect = new Set();
+      feedHub = hub;
+      feedToken = token;
+    }
+    const changes = new Map<string, Item | null>();
+    pendingFeedChanges = changes;
+    const recent = recentFeeds.get(key);
+    let cached = recent;
+    const restore = async () => {
+      if (opts?.silent) return;
       loadingFeed = true;
       feedError = null;
-    }
-
-    let cached: Item[] | null = null;
-    try {
-      cached = await loadCachedFeed(key);
-    } catch {}
-    if (reqSeq !== feedRequestSeq) return;
-
-    if (cached && cached.length > 0 && !opts?.silent) {
-      const mergedCached = isServerFiltered ? cached : await mergeQueuedItems(nav, cached);
-      if (reqSeq !== feedRequestSeq) return;
-      items = mergedCached;
-    }
+      if (recent === undefined && (!savedAfterReconnect || savedAfterReconnect.has(key))) {
+        cached = await loadCachedFeed(key);
+      }
+      if (!cached?.length || pendingFeedChanges !== changes) return;
+      const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
+      if (pendingFeedChanges === changes && !changes.size) items = rows;
+    };
+    const restoring = restore();
 
     try {
       let fresh: Item[] = [];
@@ -1397,26 +1441,38 @@
         fresh = await searchItems(qParts.join(' '), 100);
       }
       if (reqSeq !== feedRequestSeq) return;
-      await saveCachedFeed(key, fresh);
-      if (reqSeq !== feedRequestSeq) return;
+      if (recent?.length === fresh.length && JSON.stringify(recent) === JSON.stringify(fresh)) fresh = recent;
       const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
-      items = mergedFresh;
+      // A response started before a live edit or deletion must not replace it.
+      let next = mergedFresh;
+      for (const [id, change] of changes) next = applyFeedChange(next, id, change);
+      items = next;
+      if (!changes.size && recentFeeds.get(key) === recent) {
+        rememberFeed(key, fresh);
+        if (fresh !== recent) {
+          savedAfterReconnect?.add(key);
+          void saveCachedFeed(key, fresh);
+        }
+      }
       isOffline = false;
       feedError = null;
     } catch (err) {
+      await restoring;
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
-      if (!cached || cached.length === 0) {
-        const mergedQueued = isServerFiltered ? [] : await mergeQueuedItems(nav, []);
-        if (reqSeq !== feedRequestSeq) return;
+      if (!cached?.length && !(opts?.silent && items.length) && !changes.size) {
+        const fallback = recent === null ? (await loadCachedFeed(key)) ?? [] : [];
+        const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
+        if (reqSeq !== feedRequestSeq || changes.size) return;
         items = mergedQueued;
-        if (!opts?.silent || items.length === 0) {
+        if (!fallback.length && (!opts?.silent || items.length === 0)) {
           feedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
         }
       }
     } finally {
       if (reqSeq === feedRequestSeq) {
+        pendingFeedChanges = null;
         loadingFeed = false;
       }
     }
@@ -1455,7 +1511,7 @@
       })
       .map(queuedDropToOptimisticItem)
       .reverse();
-    return [...matching, ...serverItems];
+    return matching.length ? [...matching, ...serverItems] : serverItems;
   }
 
   async function flushOfflineQueue() {
@@ -1630,6 +1686,7 @@
   }
 
   function upsertLocalItem(it: Item) {
+    invalidateFeeds(it);
     const matchesCurrent =
       (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
       (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
@@ -1639,14 +1696,11 @@
 
     if (matchesCurrent) {
       feedError = null;
-      const idx = items.findIndex((x) => x.id === it.id);
-      if (idx >= 0) {
-        items = items.map((x) => (x.id === it.id ? it : x));
-      } else {
-        items = [it, ...items];
-      }
+      pendingFeedChanges?.set(it.id, it);
+      items = applyFeedChange(items, it.id, it);
     } else if (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && !it.pinned) {
-      items = items.filter((x) => x.id !== it.id);
+      pendingFeedChanges?.set(it.id, null);
+      items = applyFeedChange(items, it.id, null);
     }
 
     if (activeReplyThreadId && it.thread_id === activeReplyThreadId) {
@@ -1673,7 +1727,9 @@
   }
 
   function handleItemRemoved(itemId: string) {
-    items = items.filter((x) => x.id !== itemId);
+    invalidateFeeds();
+    pendingFeedChanges?.set(itemId, null);
+    items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
     selectedAttachments = selectedAttachments.filter((a) => a.item_id !== itemId);
@@ -1790,6 +1846,7 @@
     }
 
     if (ev.type === 'views.updated') {
+      invalidateFeeds();
       if (Array.isArray(ev.payload)) {
         savedViews = dedupeById(ev.payload as SavedView[]);
       } else {
@@ -1835,6 +1892,7 @@
       ev.type === 'thread.created' ||
       ev.type === 'thread.deleted'
     ) {
+      invalidateFeeds();
       await refreshBootstrap();
       return;
     }
@@ -1860,8 +1918,11 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
+      const hub = feedHub;
+      const token = feedToken;
       try {
         const fresh = await fetchItem(ev.item_id);
+        if (hub !== feedHub || token !== feedToken) return;
         upsertLocalItem(fresh);
         if (activeReplyParent && activeReplyParent.id === fresh.id) {
           activeReplyParent = fresh;
@@ -2234,6 +2295,9 @@
   }
 
   async function handleHubReconnected() {
+    feedRequestSeq++;
+    pendingFeedChanges = null;
+    recentFeeds.clear();
     clearDragCache();
     latestSeq = 0;
     items = [];
@@ -2381,7 +2445,7 @@
     if (initNav) activeNav = initNav;
 
     loadCachedBootstrap().then((cached) => {
-      if (cached) {
+      if (cached && !serverInfo) {
         categories = cached.categories;
         channels = cached.channels;
         tags = cached.tags;
