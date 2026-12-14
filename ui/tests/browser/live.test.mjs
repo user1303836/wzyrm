@@ -537,3 +537,29 @@ test('switching libraries retires the previous inspector and ignores late status
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.evaluate(() => localStorage.wzyrm_library_id), 'second-library');
 });
+
+test('browser Shelf drag reorders the saved references even after pointer cancellation', async t => {
+  const page = await openPage(t);
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  const arrival = page.locator('[data-wzyrm-part="incoming"]');
+  const entries = [];
+  for (const name of ['First drag', 'Second drag', 'Third drag']) {
+    const post = await save(page, name, { source_device: 'Office Phone' });
+    entries.push(post.id);
+    await arrival.getByText(new RegExp(name)).waitFor();
+    await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+    await shelf.locator(`[data-key="item:${post.id}"]`).waitFor();
+    await arrival.getByRole('button', { name: 'Dismiss arrival' }).click();
+    await arrival.waitFor({ state: 'detached' });
+  }
+  const tiles = shelf.locator('button.tile');
+  await tiles.first().dragTo(tiles.last());
+  await page.waitForFunction(id =>
+    document.querySelector('[data-wzyrm-part="shelf"] [data-key]')?.dataset.key === 'item:' + id, entries[1]);
+  await shelf.getByRole('button', { name: 'Save as Reference' }).click();
+  const form = page.getByRole('dialog', { name: 'Save as Reference' });
+  const posted = page.waitForResponse(r => r.url().endsWith('/api/v1/items') && r.request().method() === 'POST');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  const result = await (await posted).json();
+  assert.deepEqual(result.metadata.shelf_entries.map(e => e.item_id), [entries[1], entries[2], entries[0]]);
+});

@@ -215,7 +215,8 @@
   }
 </script>
 
-<svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={resetDrag} onblur={resetDrag} />
+<svelte:window onpointermove={pointerMove} onpointerup={pointerUp}
+  onpointercancel={(e) => { if (origin?.pointer === e.pointerId) resetDrag(); }} onblur={resetDrag} />
 
 {#if entries.length}
   <div class="shelf" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
