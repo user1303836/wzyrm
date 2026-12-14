@@ -3,6 +3,7 @@ package db
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -195,5 +196,55 @@ func BenchmarkTaggedCorpus(b *testing.B) {
 			b.Fatalf("got %d docs, want 1500", len(docs))
 		}
 		return err
+	})
+}
+
+func BenchmarkRecentWrites(b *testing.B) {
+	d := benchmarkInbox(b)
+	ctx := b.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tabs := make([]TabDumpTabInput, 128)
+	for i := range tabs {
+		tabs[i] = TabDumpTabInput{URL: "https://example.org/post/" + strconv.Itoa(i)}
+	}
+	if _, err := d.CreateTabDump(ctx, CreateTabDumpInput{ChannelID: ch.ID, Tabs: tabs}); err != nil {
+		b.Fatal(err)
+	}
+	links, err := d.ListPendingLinks(ctx, len(tabs))
+	if err != nil || len(links) != len(tabs) {
+		b.Fatalf("pending links: %d, err %v", len(links), err)
+	}
+	b.Run("LinkReady", func(b *testing.B) {
+		i := 0
+		measureInbox(b, func() error {
+			link := links[i%len(links)]
+			i++
+			_, err := d.UpdateLinkEmbed(ctx, link.ID, link.URL, link.Domain, "Synth design", "Article", "", "", "ready")
+			return err
+		})
+	})
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "Sketch"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("Edit", func(b *testing.B) {
+		i := 0
+		measureInbox(b, func() error {
+			i++
+			body := "Updated sketch " + strconv.Itoa(i)
+			_, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{Body: &body}, "me")
+			return err
+		})
+	})
+	b.Run("Tags", func(b *testing.B) {
+		add, remove := []string{"synth"}, []string{"keys"}
+		measureInbox(b, func() error {
+			add, remove = remove, add
+			_, _, err := d.ModifyItemTags(ctx, item.ID, add, remove, "manual", "me")
+			return err
+		})
 	})
 }

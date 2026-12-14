@@ -1482,7 +1482,7 @@ func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*mo
 		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), seq, id); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id = ?`, id); err != nil {
+	if err := d.deleteItemFTSTx(ctx, tx, id); err != nil {
 		return nil, err
 	}
 

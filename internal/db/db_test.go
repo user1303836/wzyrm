@@ -693,3 +693,73 @@ func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
 	check(0, 2, ids[1], ids[0])
 	check(1, 2, ids[0], ids[2])
 }
+
+func TestRecentFTSRowReuseAndEviction(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(body string) string {
+		t.Helper()
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	first := create("before")
+	create("middle")
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reindexItemTx(ctx, tx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	last := create("unrelated")
+	if d.ftsRows[first] == 0 || d.ftsRows[first] != d.ftsRows[last] {
+		t.Fatal("expected reuse of the rolled-back row ID")
+	}
+	body := "after"
+	if _, _, err := d.UpdateItem(ctx, first, UpdateItemInput{Body: &body}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{"before": "", "after": first, "unrelated": last} {
+		hits, err := d.Search(ctx, ParseSearchQuery(query))
+		if err != nil || (want == "" && len(hits) > 0) || (want != "" && (len(hits) != 1 || hits[0].ID != want)) {
+			t.Fatalf("search %q: %+v, %v", query, hits, err)
+		}
+	}
+
+	tx, err = d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range len(d.ftsKeys) {
+		if err := d.writeItemFTSTx(ctx, tx, d.NewID(), "other", "", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.ftsRows) != len(d.ftsKeys) || d.ftsRows[first] != 0 {
+		t.Fatal("recent FTS row IDs should be bounded")
+	}
+	if _, err := d.SoftDeleteItem(ctx, first, "me"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.sql.QueryRow("SELECT count(*) FROM items_fts WHERE item_id = ?", first).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("deleted document remains after eviction: %d, %v", n, err)
+	}
+}
