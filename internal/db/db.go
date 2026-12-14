@@ -172,6 +172,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	for _, spec := range [][2]string{
+		{"deleted_at", `ALTER TABLE attachments ADD COLUMN deleted_at TEXT`},
 		{"sprite_path", `ALTER TABLE attachments ADD COLUMN sprite_path TEXT NOT NULL DEFAULT ''`},
 		{"sprite_frames", `ALTER TABLE attachments ADD COLUMN sprite_frames INTEGER`},
 		{"bit_depth", `ALTER TABLE attachments ADD COLUMN bit_depth INTEGER`},
@@ -253,6 +254,17 @@ func (d *DB) migrate(ctx context.Context) error {
 		return err
 	}
 
+	if err := d.ensureColumn(ctx, "shares", shareCols, "include_body", `ALTER TABLE shares ADD COLUMN include_body INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	if _, err := d.sql.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_attachments_trash ON attachments(deleted_at DESC) WHERE deleted_at IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS idx_items_trash ON items(deleted_at DESC) WHERE deleted_at IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS idx_attachments_live_kind ON attachments(kind, item_id) WHERE deleted_at IS NULL;
+	`); err != nil {
+		return err
+	}
+
 	if err := d.ensureLibraryID(ctx); err != nil {
 		return err
 	}
@@ -260,7 +272,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("clean up orphaned offline pins: %w", err)
 	}
 
-	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '4')`)
+	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '5')`)
 	return nil
 }
 
@@ -402,6 +414,7 @@ var restoreTables = []string{
 	"channels",
 	"threads",
 	"items",
+	"capture_receipts",
 	"attachments",
 	"link_embeds",
 	"tags",
@@ -762,7 +775,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	if sourceName != "" {
 		filenames = append(filenames, sourceName)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT filename, extracted_text FROM attachments WHERE item_id = ?`, itemID)
+	rows, err := tx.QueryContext(ctx, `SELECT filename, extracted_text FROM attachments WHERE item_id = ? AND deleted_at IS NULL`, itemID)
 	if err != nil {
 		return err
 	}
@@ -801,7 +814,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 			SELECT tag_id FROM item_tags WHERE item_id = ?1
 			UNION ALL
 			SELECT at.tag_id FROM attachments a JOIN attachment_tags at ON at.attachment_id = a.id
-			WHERE a.item_id = ?1
+			WHERE a.item_id = ?1 AND a.deleted_at IS NULL
 		)`, itemID).Scan(&tagNames)
 	if err != nil {
 		return err

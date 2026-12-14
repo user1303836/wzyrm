@@ -116,6 +116,7 @@ await test('all JS files pass node --check syntax validation', () => {
     'background.js',
     'popup.js',
     'lib/api.js',
+    'lib/recovery.js',
     'content/harvest.js',
     'content/snap.js'
   ];
@@ -218,7 +219,7 @@ await test('lib/api.js talks cleanly to wzyrm REST endpoints (channels, JSON ite
 
   try {
     const channels = await fetchChannels(config);
-    assert.deepEqual(channels.map((c) => c.slug), ['_', 'design']);
+    assert.deepEqual(channels.map((c) => c.slug), ['design', '_']);
     assert.equal(requests[0].headers.authorization, 'Bearer tok_secret_123');
     assert.equal(requests[0].headers['x-device-name'], 'browser');
 

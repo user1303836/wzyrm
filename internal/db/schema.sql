@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS items (
     deleted_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS capture_receipts (
+    actor_id TEXT NOT NULL,
+    capture_id TEXT NOT NULL,
+    item_id TEXT NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL,
+    PRIMARY KEY (actor_id, capture_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_items_channel_created ON items(channel_id, thread_id, deleted_at, id DESC);
 CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, id) WHERE thread_id IS NOT NULL AND deleted_at IS NULL;
 -- Keep ID first so broad date filters can stop at LIMIT without sorting.
@@ -101,7 +109,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     extracted_text TEXT NOT NULL DEFAULT '',
     transcript_cues_json TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    deleted_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments(item_id);
@@ -229,6 +238,7 @@ CREATE TABLE IF NOT EXISTS shares (
     item_ids_json TEXT NOT NULL,
     attachment_ids_json TEXT NOT NULL DEFAULT '[]',
     include_post INTEGER NOT NULL DEFAULT 0,
+    include_body INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL,

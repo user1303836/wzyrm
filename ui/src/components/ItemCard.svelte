@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ExpiryBadge from './ExpiryBadge.svelte';
   import { onDestroy } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -57,6 +58,7 @@
     activeTag,
     onClickTag,
     onTogglePin,
+    onKeep,
     onAddTag,
     onRemoveTag,
     onRemoveAttachmentTag,
@@ -98,6 +100,7 @@
     activeTag?: string;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
+    onKeep: (item: Item) => void;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
@@ -410,7 +413,7 @@
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}
-  class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors animate-item-in ${
+  class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
     focused ? 'ring-1 ring-[var(--accent-border)] bg-[var(--bg-hover)]/45' : ''
@@ -450,6 +453,9 @@
         <span class="font-mono-meta truncate text-[11px] text-[var(--ink-muted)]">· {item.source_device?.toLowerCase()}</span>
       {/if}
 
+      {#if item.expires_at}
+        <ExpiryBadge {item} {onKeep} />
+      {/if}
       {#if item._queued}
         <span
           class={`text-[10.5px] font-mono-meta px-1.5 py-0.5 rounded-sm ${

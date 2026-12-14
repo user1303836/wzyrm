@@ -292,6 +292,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 	for _, pl := range plans {
 		targetID := pl.targetCh.ID
 		_, events, err := s.db.UpdateItem(r.Context(), pl.tab.ID, db.UpdateItemInput{
+			Scopes:      auth.Scopes,
 			ChannelID:   &targetID,
 			ClearThread: true,
 		}, auth.ActorID)
@@ -302,7 +303,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 		s.publishItemChanges(r.Context(), pl.tab.ChannelSlug, events...)
 
 		if len(pl.addTags) > 0 {
-			if _, tagEv, err := s.db.ModifyItemTags(r.Context(), pl.tab.ID, pl.addTags, nil, "rule", auth.ActorID); err == nil && tagEv != nil {
+			if _, tagEv, err := s.db.ModifyItemTags(r.Context(), pl.tab.ID, pl.addTags, nil, "rule", auth.ActorID, auth.Scopes...); err == nil && tagEv != nil {
 				s.bus.Publish(tagEv)
 			}
 		}
@@ -430,6 +431,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		case "move":
 			targetID := targetCh.ID
 			_, events, err := s.db.UpdateItem(r.Context(), it.ID, db.UpdateItemInput{
+				Scopes:      auth.Scopes,
 				ChannelID:   &targetID,
 				ClearThread: req.ClearThread,
 			}, auth.ActorID)
@@ -440,7 +442,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 			s.publishItemChanges(r.Context(), it.ChannelSlug, events...)
 			affected++
 		case "tag":
-			_, ev, err := s.db.ModifyItemTags(r.Context(), it.ID, req.AddTags, req.RemoveTags, "manual", auth.ActorID)
+			_, ev, err := s.db.ModifyItemTags(r.Context(), it.ID, req.AddTags, req.RemoveTags, "manual", auth.ActorID, auth.Scopes...)
 			if err != nil {
 				mapDBError(w, err)
 				return
@@ -448,7 +450,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 			s.bus.Publish(ev)
 			affected++
 		case "delete":
-			ev, err := s.db.SoftDeleteItem(r.Context(), it.ID, auth.ActorID)
+			ev, err := s.db.SoftDeleteItem(r.Context(), it.ID, auth.ActorID, auth.Scopes...)
 			if err != nil {
 				mapDBError(w, err)
 				return

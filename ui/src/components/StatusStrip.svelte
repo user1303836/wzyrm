@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { channelLabel } from '../lib/channels';
-  import { escape, focusPanel } from '../lib/focus';
+  import { transferSummary } from '../lib/offline';
+  import TransferPanel from './TransferPanel.svelte';
   import { version as APP_VERSION } from '../../package.json';
-  import type { QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
-  import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
+  import type { Channel, QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
+  import { formatBytes } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
   import Icon from './Icon.svelte';
 
@@ -23,7 +23,10 @@
     onReconnectStorage,
     onRetryAllOutbox,
     onRetryOutboxItem,
-    onDiscardOutboxItem
+    onDiscardOutboxItem,
+    onRestoreOutboxItem,
+    onChangeOutboxDestination,
+    channels
   }: {
     wsConnected: boolean;
     isOffline: boolean;
@@ -38,9 +41,12 @@
     onOpenStorage?: () => void;
     onOpenHotkeys: () => void;
     onReconnectStorage?: () => Promise<void> | void;
-    onRetryAllOutbox?: () => Promise<void> | void;
-    onRetryOutboxItem?: (id: string) => Promise<void> | void;
-    onDiscardOutboxItem?: (id: string) => Promise<void> | void;
+    channels: Channel[];
+    onRetryAllOutbox: () => void;
+    onRetryOutboxItem: (id: string) => void;
+    onDiscardOutboxItem: (id: string) => void;
+    onRestoreOutboxItem: (id: string) => void;
+    onChangeOutboxDestination: (id: string, channelId: string) => void;
   } = $props();
 
   let outboxOpen = $state(false);
@@ -160,33 +166,7 @@
     return parts.join(' · ');
   });
 
-  const needsAttentionCount = $derived(
-    offlineDrops.filter((d) => d.state === 'needs_attention').length
-  );
-  const authBlockedCount = $derived(
-    offlineDrops.filter((d) => d.state === 'auth_required').length
-  );
-
-  const outboxBadge = $derived.by(() => {
-    const n = offlineDrops.length;
-    if (n === 0) return null;
-    if (needsAttentionCount > 0) {
-      return {
-        tone: 'danger' as const,
-        label: n === 1 ? '1 needs attention' : `${n} need attention`
-      };
-    }
-    if (authBlockedCount > 0) {
-      return {
-        tone: 'warn' as const,
-        label: `${n} waiting · Sign in`
-      };
-    }
-    return {
-      tone: 'warn' as const,
-      label: `${n} queued`
-    };
-  });
+  const outboxBadge = $derived(offlineDrops.length ? transferSummary(offlineDrops) : null);
 
   const versionLabel = $derived.by(() => {
     const v = status?.hub?.version || serverInfo?.version || APP_VERSION;
@@ -196,6 +176,7 @@
 
 <footer
   data-wzyrm-part="status-strip"
+  style:z-index={outboxOpen ? 60 : undefined}
   class="relative h-[26px] w-full shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] px-3 pb-px flex items-center justify-between gap-3 text-[11px] leading-4 text-[var(--ink-muted)] select-none z-20"
 >
   <div class="flex items-center gap-1.5 min-w-0">
@@ -284,7 +265,7 @@
               ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)] hover:opacity-85'
               : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)] hover:opacity-85'
           }`}
-          title="Offline outbox"
+          title="Transfers"
         >
           <span
             class={`w-1.5 h-1.5 rounded-full ${
@@ -295,142 +276,9 @@
         </button>
 
         {#if outboxOpen}
-          <button
-            type="button"
-            aria-label="Close outbox"
-            onclick={() => (outboxOpen = false)}
-            class="fixed inset-0 z-30 cursor-default"
-          ></button>
-
-          <div
-            data-outbox-popover="true"
-            tabindex="-1"
-            use:focusPanel
-            use:escape={() => outboxOpen = false}
-            role="dialog"
-            aria-label="Offline Outbox"
-            class="absolute left-0 bottom-[calc(100%+8px)] z-40 w-[348px] max-w-[calc(100vw-24px)] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden text-xs animate-item-in"
-            style="box-shadow: var(--shadow-popover);"
-          >
-            <div class="px-3 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-[12.5px] font-semibold text-[var(--ink-primary)]">Outbox</span>
-                <span class="font-mono-meta text-[10.5px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] tabular-nums">
-                  {offlineDrops.length}
-                </span>
-              </div>
-              <div class="flex items-center gap-1">
-                {#if onRetryAllOutbox}
-                  <button
-                    type="button"
-                    data-outbox-retry-all="true"
-                    disabled={retryingOutbox}
-                    onclick={() => onRetryAllOutbox()}
-                    class="h-6 px-2 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
-                  >
-                    {retryingOutbox ? 'Retrying…' : 'Retry all'}
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  onclick={() => (outboxOpen = false)}
-                  class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-                  aria-label="Close outbox"
-                >
-                  <Icon name="x" size={12} />
-                </button>
-              </div>
-            </div>
-
-            {#if authBlockedCount > 0}
-              <div class="px-3 py-2 bg-[var(--status-warn-soft)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
-                <span class="text-[11px] text-[var(--status-warn)]">
-                  Hub requires sign-in or access token before syncing.
-                </span>
-                <button
-                  type="button"
-                  onclick={() => {
-                    outboxOpen = false;
-                    onOpenSetup();
-                  }}
-                  class="px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--ink-primary)] cursor-pointer shrink-0"
-                >
-                  Hub Setup
-                </button>
-              </div>
-            {/if}
-
-            <div class="max-h-[280px] overflow-y-auto divide-y divide-[var(--border-hairline)]">
-              {#each offlineDrops as drop (drop.id)}
-                {@const totalBytes = drop.files.reduce((s, f) => s + f.size, 0)}
-                <div class="px-3 py-2.5 space-y-1.5" data-outbox-item={drop.id}>
-                  <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono-meta">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-[var(--ink-secondary)]">{channelLabel(drop.channelSlug)}</span>
-                      <span class="text-[var(--ink-muted)]">· <time datetime={drop.createdAt} title={formatTimeExact(drop.createdAt)}>{formatRelativeDate(drop.createdAt)}</time></span>
-                    </div>
-                    <span
-                      class={`px-1.5 py-0.2 rounded-sm shrink-0 ${
-                        drop.state === 'needs_attention'
-                          ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
-                          : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
-                      }`}
-                    >
-                      {drop.state === 'auth_required'
-                        ? 'Sign in'
-                        : drop.state === 'needs_attention'
-                          ? 'Needs attention'
-                          : 'Queued'}
-                    </span>
-                  </div>
-
-                  {#if drop.body}
-                    <div class="text-[12px] text-[var(--ink-primary)] line-clamp-2 break-words">
-                      {drop.body}
-                    </div>
-                  {/if}
-
-                  {#if drop.files.length > 0}
-                    <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-                      {drop.files.length === 1
-                        ? `${drop.files[0].name} · ${formatBytes(totalBytes)}`
-                        : `${drop.files.length} files · ${formatBytes(totalBytes)}`}
-                    </div>
-                  {/if}
-
-                  {#if drop.lastError}
-                    <div class="font-mono-meta text-[10.5px] text-[var(--status-danger)] break-words leading-snug">
-                      {drop.lastError}
-                    </div>
-                  {/if}
-
-                  <div class="pt-0.5 flex items-center justify-end gap-1.5">
-                    {#if onRetryOutboxItem}
-                      <button
-                        type="button"
-                        data-outbox-retry={drop.id}
-                        disabled={retryingOutbox}
-                        onclick={() => onRetryOutboxItem(drop.id)}
-                        class="h-6 px-2 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
-                      >
-                        Retry
-                      </button>
-                    {/if}
-                    {#if onDiscardOutboxItem}
-                      <button
-                        type="button"
-                        data-outbox-discard={drop.id}
-                        onclick={() => onDiscardOutboxItem(drop.id)}
-                        class="h-6 px-2 rounded-md text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
-                      >
-                        Discard
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
+          <TransferPanel drops={offlineDrops} {channels} busy={retryingOutbox} onClose={() => outboxOpen = false}
+            onSetup={onOpenSetup} onRetryAll={onRetryAllOutbox} onRetry={onRetryOutboxItem}
+            onDiscard={onDiscardOutboxItem} onRestore={onRestoreOutboxItem} onDestination={onChangeOutboxDestination} />
         {/if}
       </div>
     {/if}

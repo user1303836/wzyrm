@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ExpiryBadge from './ExpiryBadge.svelte';
   import type { Item } from '../lib/types';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact, formatTimeShort } from '../lib/format';
@@ -15,6 +16,7 @@
     onFocusItem,
     onJumpChannel,
     onTogglePin,
+    onKeep,
     onContextMenu,
     onToast
   }: {
@@ -26,6 +28,7 @@
     onFocusItem?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onTogglePin: (item: Item) => void;
+    onKeep: (item: Item) => void;
     onContextMenu?: (e: MouseEvent, item: Item) => void;
     onToast?: (msg: string) => void;
   } = $props();
@@ -90,7 +93,7 @@
     onFocusItem?.(item);
     onOpen(item);
   }}
-  class={`group relative rounded-lg border px-3 py-2.5 transition animate-item-in cursor-pointer ${
+  class={`group relative rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
     focused
@@ -145,6 +148,7 @@
           {/if}
           <span>·</span>
           <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
+          {#if item.expires_at}<ExpiryBadge {item} {onKeep} />{/if}
         </div>
       </div>
     </div>

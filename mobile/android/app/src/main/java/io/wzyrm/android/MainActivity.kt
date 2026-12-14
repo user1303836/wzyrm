@@ -40,6 +40,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
@@ -169,6 +174,16 @@ class MainActivity : AppCompatActivity() {
         val currentConfigured = (application as WzyrmApp).hubConfig.getHubUrl()
         if (currentConfigured.isNotEmpty() && currentConfigured != loadedHubUrl) {
             loadHub(force = true)
+        }
+        lifecycleScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                PendingShare.root(noBackupFilesDir, currentConfigured).listFiles()
+                    ?.firstOrNull { !it.isHidden && it.isDirectory }?.name
+            } ?: return@launch
+            Snackbar.make(mainRoot, R.string.notif_failed_title, Snackbar.LENGTH_LONG)
+                .setAction(R.string.offline_retry) {
+                    ContextCompat.startForegroundService(this@MainActivity, UploadService.retryIntent(this@MainActivity, id))
+                }.show()
         }
     }
 

@@ -1,0 +1,253 @@
+package db
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+func TestArchivePages(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i := range 201 {
+		in := CreateItemInput{ChannelID: ch.ID, Body: fmt.Sprintf("entry %03d", i)}
+		if i == 0 {
+			in.Attachments = []CreateAttachmentInput{{Kind: "audio", Filename: "oldest.wav"}}
+		}
+		if i%2 == 0 {
+			in.Tags = []string{"even"}
+		}
+		item, _, err := d.CreateItem(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	for _, channel := range []string{"", ch.ID} {
+		check := func(f ListItemsFilter, total, first, last, stride int, older, newer bool) {
+			t.Helper()
+			f.ChannelID = channel
+			f.Limit = 5
+			p, err := d.ListItemsPage(ctx, f)
+			if err != nil || p.TotalCount != total || p.ArchiveCount != 201 || p.HasOlder != older || p.HasNewer != newer || len(p.Items) != (first-last)/stride+1 {
+				t.Fatalf("filter %+v, page %+v, err %v", f, p, err)
+			}
+			for i, it := range p.Items {
+				if it.ID != ids[first-i*stride] {
+					t.Fatalf("unexpected item %s, want %d", it.Body, first-i*stride)
+				}
+			}
+		}
+		check(ListItemsFilter{Type: "audio"}, 1, 0, 0, 1, false, false)
+		check(ListItemsFilter{Type: "note"}, 200, 200, 196, 1, true, false)
+		check(ListItemsFilter{}, 201, 200, 196, 1, true, false)
+		check(ListItemsFilter{BeforeID: ids[196]}, 201, 195, 191, 1, true, true)
+		check(ListItemsFilter{AfterID: ids[193]}, 201, 198, 194, 1, true, true)
+		check(ListItemsFilter{BeforeID: ids[3]}, 201, 2, 0, 1, false, true)
+		check(ListItemsFilter{AfterID: ids[199]}, 201, 200, 200, 1, true, false)
+		check(ListItemsFilter{AroundID: ids[86]}, 201, 88, 84, 1, true, true)
+		check(ListItemsFilter{AroundID: ids[0]}, 201, 4, 0, 1, false, true)
+		check(ListItemsFilter{AroundID: ids[200]}, 201, 200, 196, 1, true, false)
+		check(ListItemsFilter{AroundID: ids[74], Tag: "even"}, 101, 78, 70, 2, true, true)
+		check(ListItemsFilter{AfterID: ids[74], Tag: "even"}, 101, 84, 76, 2, true, true)
+		if _, err := d.ListItemsPage(ctx, ListItemsFilter{ChannelID: channel, Type: "audio", AroundID: ids[180]}); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		if _, err := d.ListItemsPage(ctx, ListItemsFilter{ChannelID: channel, BeforeID: ids[10], AfterID: ids[1]}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatal(err)
+		}
+	}
+	q := ParseSearchQuery("entry #even")
+	q.Limit, q.Offset, q.NewestFirst = 5, 100, true
+	if page, n, err := d.SearchPage(ctx, q); err != nil || n != 101 || len(page) != 1 || page[0].ID != ids[0] {
+		t.Fatalf("saved search last page: %v, total %d, %v", page, n, err)
+	}
+	q.OldestFirst, q.NewestFirst = true, false
+	if page, n, err := d.SearchPage(ctx, q); err != nil || n != 101 || len(page) != 1 || page[0].ID != ids[200] {
+		t.Fatalf("oldest-first saved search: %v, total %d, %v", page, n, err)
+	}
+	pin := true
+	for _, i := range []int{10, 2, 150, 36} {
+		if _, _, err := d.UpdateItem(ctx, ids[i], UpdateItemInput{Pinned: &pin}, "me"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := d.ListItemsPage(ctx, ListItemsFilter{Lens: "pinned", BeforeID: ids[150], Limit: 2})
+	if err != nil || len(p.Items) != 2 || p.Items[0].ID != ids[2] || p.Items[1].ID != ids[10] || p.HasOlder || !p.HasNewer {
+		t.Fatal(p, err)
+	}
+}
+
+func TestTrustKeepMoveUndoAndRoute(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	scratch, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	general, err := d.GetChannel(ctx, "general")
+	if err != nil || general.DefaultTTLSec != nil {
+		t.Fatal(general, err)
+	}
+	th, _, err := d.CreateThread(ctx, scratch.ID, nil, "Drafts", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: scratch.ID, ThreadID: &th.ID, Body: "A scratch note"})
+	if err != nil || post.ExpiresAt == nil {
+		t.Fatal(post, err)
+	}
+	move := UpdateItemInput{ChannelID: &general.ID, Scopes: []string{"items:write:_"}}
+	if _, _, err := d.UpdateItem(ctx, post.ID, move, "me"); !errors.Is(err, ErrForbidden) {
+		t.Fatal(err)
+	}
+	move.Scopes = []string{"items:write:general", "items:write:_"}
+	moved, _, err := d.UpdateItem(ctx, post.ID, move, "me")
+	if err != nil || moved.ExpiresAt != nil || moved.ThreadID != nil {
+		t.Fatal(moved, err)
+	}
+	back, _, err := d.UpdateItem(ctx, post.ID, UpdateItemInput{ChannelID: &scratch.ID, ThreadID: &th.ID, ExpiresAt: post.ExpiresAt}, "me")
+	if err != nil || back.ThreadID == nil || *back.ThreadID != th.ID || !post.ExpiresAt.Equal(*back.ExpiresAt) {
+		t.Fatal(back, err)
+	}
+	kept, _, err := d.UpdateItem(ctx, post.ID, UpdateItemInput{ClearExpiry: true}, "me")
+	if err != nil || kept.ExpiresAt != nil || kept.Pinned || kept.ChannelID != scratch.ID {
+		t.Fatal(kept, err)
+	}
+
+	_, _, err = d.CreateRoutingRule(ctx, CreateRoutingRuleInput{Name: "Sketches", MatchContains: "sketch", ActionChannelSlug: "_", ActionAddTags: []string{"drawing", "inline", "manual"}}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CreateItemInput{ChannelID: general.ID, Body: "sketch #inline", Tags: []string{"manual"}, Scopes: []string{"items:write:general"}}
+	if _, _, err := d.CreateItem(ctx, in); !errors.Is(err, ErrForbidden) {
+		t.Fatal(err)
+	}
+	in.Scopes = move.Scopes
+	routed, _, err := d.CreateItem(ctx, in)
+	if err != nil || routed.RoutingApplied == nil || routed.ExpiresAt == nil || routed.RoutingApplied.OriginalChannelSlug != "general" || !slices.Equal(routed.RoutingApplied.AddedTags, []string{"drawing"}) {
+		t.Fatal(routed, err)
+	}
+	reverted, _, err := d.UpdateItem(ctx, routed.ID, UpdateItemInput{ChannelID: &general.ID, RemoveRuleTags: []string{"drawing", "inline", "manual"}}, "me")
+	if err != nil || reverted.ExpiresAt != nil || len(reverted.Tags) != 2 || hasTag(reverted.Tags, "drawing") {
+		t.Fatal(reverted, err)
+	}
+}
+
+func TestTrustMigrationTrashAndIndex(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "existing.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := recallPost(t, d, CreateItemInput{Body: "rememberthis", Attachments: []CreateAttachmentInput{
+		{Kind: "image", Filename: "first.jpg"}, {Kind: "image", Filename: "second.jpg"}, {Kind: "audio", Filename: "nyxloop.wav", ExtractedText: "distantmelody"},
+	}})
+	att := post.Attachments[2]
+	if _, err := d.sql.Exec("DROP INDEX idx_attachments_trash; DROP INDEX idx_attachments_live_kind; ALTER TABLE attachments DROP COLUMN deleted_at; ALTER TABLE shares DROP COLUMN include_body;"); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, _, err = d.ModifyAttachmentTags(ctx, att.ID, []string{"night"}, nil, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	checkSearch := func(want int, queries ...string) {
+		t.Helper()
+		for _, q := range queries {
+			if hits, err := d.Search(ctx, ParseSearchQuery(q)); err != nil || len(hits) != want {
+				t.Fatalf("%s returned %d, want %d, err %v", q, len(hits), want, err)
+			}
+		}
+	}
+	queries := []string{"nyxloop", "distantmelody", "tag:night", "type:audio", "ext:wav"}
+	checkSearch(1, queries...)
+	if _, _, err = d.DeleteAttachment(ctx, att.ID, "me", "items:write:notes"); !errors.Is(err, ErrForbidden) {
+		t.Fatal(err)
+	}
+	if _, _, err = d.DeleteAttachment(ctx, att.ID, "me", "items:write:general"); err != nil {
+		t.Fatal(err)
+	}
+	checkSearch(0, queries...)
+	checkSearch(1, "rememberthis", "first")
+	if tags, err := d.ListTags(ctx); err != nil || len(tags) != 0 {
+		t.Fatal(tags, err)
+	}
+	if _, err := d.GetAttachment(ctx, att.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ModifyAttachmentTags(ctx, att.ID, []string{"late"}, nil, "manual", "me"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err = d.SoftDeleteItem(ctx, post.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	checkSearch(0, "rememberthis")
+	trash, total, err := d.ListTrash(ctx, nil, false)
+	if err != nil || total != 2 || trash[0].Kind != "item" || trash[1].ID != att.ID || !trash[1].ParentDeleted {
+		t.Fatal(trash, err)
+	}
+	if _, _, err = d.Restore(ctx, "attachment", att.ID, "me"); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	restored, ev, err := d.Restore(ctx, "item", post.ID, "me")
+	if err != nil || ev.Type != "item.created" || len(restored.Attachments) != 2 {
+		t.Fatal(restored, ev, err)
+	}
+	checkSearch(1, "rememberthis")
+	checkSearch(0, queries...)
+	restored, ev, err = d.Restore(ctx, "attachment", att.ID, "me")
+	if err != nil || ev.Type != "item.updated" || len(restored.Attachments) != 3 || !hasTag(restored.Attachments[2].Tags, "night") {
+		t.Fatal(restored, ev, err)
+	}
+	checkSearch(1, queries...)
+	if _, err = d.PurgeTrash(ctx, "item", post.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+
+	past := time.Now().Add(-time.Hour)
+	expired := recallPost(t, d, CreateItemInput{Body: "yesterday", ExpiresAt: &past})
+	if _, err = d.SweepExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rescued, _, err := d.Restore(ctx, "item", expired.ID, "me")
+	if err != nil || rescued.ExpiresAt != nil {
+		t.Fatal(rescued, err)
+	}
+}
+
+func TestPurgePreservesReplies(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	parent := recallPost(t, d, CreateItemInput{Body: "root"})
+	th, _, err := d.CreateThread(ctx, parent.ChannelID, &parent.ID, "Discussion", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := recallPost(t, d, CreateItemInput{Body: "stillhere", ThreadID: &th.ID})
+	if _, err = d.SoftDeleteItem(ctx, parent.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.PurgeTrash(ctx, "item", parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := d.Search(ctx, model.SearchQuery{Text: "stillhere"})
+	if err != nil || len(hits) != 1 || hits[0].ID != reply.ID {
+		t.Fatal(hits, err)
+	}
+}

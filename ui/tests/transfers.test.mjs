@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { acceptsHandoffs, addArrival, fromOtherDevice, handoffSetting, liveArrival, transfer } from '../src/lib/transfers.ts';
+import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
+import { permanentDestination } from '../src/lib/channels.ts';
+import { changeDestination, enqueueOfflineDrop, listOfflineDrops, MAX_OFFLINE_QUEUE_BYTES, removeOfflineDrop,
+  transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
 import { itemDragFiles, shelfEntry } from '../src/lib/shelf.ts';
 
 const local = { name: 'Studio', id: 'desktop' };
@@ -79,4 +83,74 @@ test('clipboard preference defaults to accepting and respects a saved opt-out', 
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
     else delete globalThis.localStorage;
   }
+});
+
+test('a failed transaction preserves the original File, note and library in memory', async () => {
+  const blob = new File(['data'], 'three.wav', { type: 'audio/wav' });
+  const input = { id: 'offline', channelId: 'gone', channelSlug: 'gone', threadId: 'thread',
+    libraryId: 'one', files: [{ blob, name: blob.name, type: blob.type, size: blob.size }],
+    body: 'keep me', createdAt: new Date().toISOString() };
+  const held = await enqueueOfflineDrop(input);
+  assert.ok(held.memoryOnly);
+  assert.equal(held.state, 'needs_attention');
+  assert.deepEqual(await listOfflineDrops('two'), []);
+  assert.deepEqual(await listOfflineDrops(null), []);
+  const [drop] = await listOfflineDrops('one');
+  assert.equal(transferFiles(drop)[0], blob);
+  assert.equal(drop.body, input.body);
+  const moved = changeDestination(drop, { id: 'ok', slug: 'general' });
+  assert.equal(moved.threadId, null);
+  await updateOfflineDrop(moved);
+  const [changed] = await listOfflineDrops('one');
+  assert.equal(changed.channelSlug, 'general');
+  assert.equal(await transferFiles(changed)[0].text(), 'data');
+  await removeOfflineDrop(held.id);
+  assert.deepEqual(await listOfflineDrops('one'), []);
+  await enqueueOfflineDrop(changed);
+  assert.equal(transferFiles((await listOfflineDrops('one'))[0])[0], blob);
+  await removeOfflineDrop(held.id);
+});
+
+test('over-limit files can be restored by name and type without a disk write', async () => {
+  const blob = new Blob(['payload']);
+  const drop = await enqueueOfflineDrop({ id: 'large', libraryId: 'copy', files: [
+    { blob, name: 'session.mov', type: 'video/quicktime', size: MAX_OFFLINE_QUEUE_BYTES + 1 }
+  ] });
+  assert.match(drop.memoryOnly, /25 MB/);
+  const [file] = transferFiles(drop);
+  assert.equal(file.type, 'video/quicktime');
+  assert.equal(file.name, 'session.mov');
+  assert.equal(await file.text(), 'payload');
+  await removeOfflineDrop(drop.id);
+});
+
+test('waiting and failed transfer counts are distinct', () => {
+  assert.equal(transferSummary([{ state: 'needs_attention' }]).label, '1 needs attention');
+  assert.equal(transferSummary([{}, { state: 'queued' }, { state: 'auth_required' }]).label, '2 waiting · 1 needs attention');
+  assert.equal(transferSummary([{ state: 'auth_required' }, { state: 'needs_attention' }]).label, '2 need attention');
+});
+
+test('retrying a split in Transfers removes only the retried file and keeps the other draft', async () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel');
+  const files = ['first', 'second', 'third'].map(s => new File([s], s));
+  draft.set({ body: 'first #idea', files, split: true });
+  await draft.submit(async posts => {
+    held.hold('second', draft, posts[1]);
+    held.hold('third', draft, posts[2]);
+    return 1;
+  });
+  assert.equal(held.find(draft, { body: '#idea', files: [files[1]] }), 'second');
+  held.release('second');
+  assert.deepEqual(draft.value, { body: '#idea', files: [files[2]], split: false });
+  draft.set({ ...draft.value, body: '#idea\nnew work' });
+  held.release('third');
+  assert.deepEqual(draft.value, { body: 'new work', files: [], split: false });
+});
+
+test('ordinary capture destinations never fall back to a temporary channel', () => {
+  const scratch = { slug: '_', kind: 'scratchpad' };
+  const temporary = { slug: 'prune', default_ttl_sec: 86400 };
+  assert.equal(permanentDestination([scratch, temporary]), undefined);
+  assert.equal(permanentDestination([scratch, temporary, { slug: 'safe' }, { slug: 'general' }]).slug, 'general');
 });

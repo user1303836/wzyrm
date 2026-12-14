@@ -1,0 +1,90 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/user1303836/wzyrm/internal/media"
+)
+
+func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	auth, ok := requireAnyItemWriteScope(w, r)
+	if !ok {
+		return
+	}
+	entries, total, err := s.db.ListTrash(r.Context(), auth.Scopes, r.URL.Query().Get("count_only") == "true")
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": entries, "total_count": total})
+}
+
+func (s *Server) handleRestore(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := requireAnyItemWriteScope(w, r)
+		if !ok {
+			return
+		}
+		item, ev, err := s.db.Restore(r.Context(), kind, r.PathValue("id"), auth.ActorID, auth.Scopes...)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		s.publishItemChanges(r.Context(), "", ev)
+		for _, att := range item.Attachments {
+			if (kind == "item" || att.ID == r.PathValue("id")) && att.ThumbPath == "" && s.media != nil {
+				s.media.Enqueue(att.ID)
+			}
+		}
+		writeJSON(w, http.StatusOK, item)
+	}
+}
+
+func (s *Server) handlePurgeTrash(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyItemWriteScope(w, r)
+	if !ok {
+		return
+	}
+	kind := r.PathValue("kind")
+	if r.Method == http.MethodDelete && kind != "item" && kind != "attachment" {
+		writeError(w, http.StatusBadRequest, "expected item or attachment")
+		return
+	}
+	defer s.store.BeginRemoval()()
+	result, err := s.db.PurgeTrash(r.Context(), kind, r.PathValue("id"), auth.Scopes...)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	pending := false
+	for _, id := range result.AttachmentIDs {
+		if filepath.Base(id) != id {
+			continue
+		}
+		for _, suffix := range []string{".jpg", media.SpriteFilenameSuffix, "_sprite.jpg"} {
+			if err := os.Remove(filepath.Join(s.store.DerivedDir, id+suffix)); err != nil && !os.IsNotExist(err) {
+				pending = true
+			}
+		}
+	}
+	for _, hash := range result.Orphans {
+		if err := s.store.Store.Delete(ctx, hash); err != nil && !os.IsNotExist(err) {
+			pending = true
+		}
+	}
+	if result.Count > 0 {
+		if ev, err := s.db.AppendEvent(ctx, "trash.updated", auth.ActorID, nil); err == nil {
+			s.bus.Publish(ev)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": result.Count, "cleanup_pending": pending})
+}

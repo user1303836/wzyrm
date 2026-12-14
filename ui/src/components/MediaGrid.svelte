@@ -348,7 +348,7 @@
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
           {#each grp.tiles as tile (tile.key)}
     {#if tile.kind === 'arena'}
-      <div role="group" data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
+      <div role="group" data-item-id={tile.item.id} data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
         <ArenaCollectionCard item={tile.item} collection={tile.collection} onOpen={onOpenArena} tile />
       </div>
     {:else if tile.kind === 'tab_dump'}
@@ -357,6 +357,7 @@
         <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition shrink-0"></div>
         <button
           type="button"
+          data-item-id={tile.item.id}
           data-tab-dump-tile={tile.item.id}
           oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
           onclick={() => {
@@ -402,6 +403,8 @@
       {#if tile.att.kind === 'image' || tile.att.kind === 'video'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
+          data-item-id={tile.item.id}
+          data-file-id={tile.att.id}
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
@@ -582,6 +585,8 @@
         <!-- Audio or generic file tile -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
+          data-item-id={tile.item.id}
+          data-file-id={tile.att.id}
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
@@ -692,6 +697,7 @@
         href={tile.url}
         target="_blank"
         rel="noopener noreferrer"
+        data-item-id={tile.item.id}
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         class="aspect-square rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] flex flex-col transition"
       >
@@ -711,6 +717,7 @@
     {:else}
       <button
         type="button"
+        data-item-id={tile.item.id}
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
         class="aspect-square rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between transition cursor-pointer"

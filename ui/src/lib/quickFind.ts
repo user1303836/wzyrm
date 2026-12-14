@@ -64,6 +64,11 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
     }
     if (extensions.length) attachments = attachments.filter(matchesExtension);
   }
+  const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
+  if (filename && !item.similarity) {
+    const exact = attachments.filter(file => file.filename.toLowerCase() === filename);
+    if (exact.length) return exact;
+  }
   const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
   const source = direct && attachments.find(a => a.id === direct);
   if (source && !(tags.length && item.match_context?.source === 'tag')) return [source];

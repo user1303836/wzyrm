@@ -99,7 +99,7 @@ func saveViewState(ctx context.Context, tx *sql.Tx, id string, state *model.Save
 		return nil
 	}
 	if !slices.Contains([]string{"", "stream", "grid"}, state.ViewMode) ||
-		!slices.Contains([]string{"", "all", "image", "video", "audio", "link", "file", "tab_dump"}, state.TypeFilter) ||
+		!slices.Contains([]string{"", "all", "image", "video", "audio", "link", "file", "tab_dump", "note"}, state.TypeFilter) ||
 		!slices.Contains([]string{"", "newest", "oldest", "relevance"}, state.Sort) ||
 		!slices.Contains([]string{"", "compact", "standard", "large"}, state.GridDensity) {
 		return fmt.Errorf("%w: invalid saved view options", ErrInvalidInput)
@@ -645,7 +645,7 @@ func normalizeRuleTags(raw []string) []string {
 	return out
 }
 
-func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelSlug string, in CreateItemInput, extractedURLs []string) (targetChannelSlug string, addTags []string) {
+func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelSlug string, in CreateItemInput, extractedURLs []string) (targetChannelSlug string, addTags []string, ruleName string) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, name, enabled, priority, match_channel, match_domain, match_kind, match_ext,
 		       match_contains, action_channel_slug, action_add_tags_json, created_at
@@ -654,12 +654,12 @@ func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelS
 		ORDER BY priority ASC, created_at ASC
 	`)
 	if err != nil {
-		return "", nil
+		return "", nil, ""
 	}
 	rules, err := scanRoutingRules(rows)
 	rows.Close()
 	if err != nil || len(rules) == 0 {
-		return "", nil
+		return "", nil, ""
 	}
 
 	domains := make([]string, 0, len(extractedURLs))
@@ -701,7 +701,11 @@ func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelS
 		if !ruleMatches(rule, lowerSrcSlug, domains, kinds, exts, lowerBody, lowerFilenames) {
 			continue
 		}
+		if ruleName == "" {
+			ruleName = rule.Name
+		}
 		if targetChannelSlug == "" && rule.ActionChannelSlug != "" {
+			ruleName = rule.Name
 			targetChannelSlug = rule.ActionChannelSlug
 		}
 		for _, t := range rule.ActionAddTags {
@@ -711,7 +715,7 @@ func (d *DB) evaluateRoutingRulesTx(ctx context.Context, tx *sql.Tx, srcChannelS
 			}
 		}
 	}
-	return targetChannelSlug, addTags
+	return targetChannelSlug, addTags, ruleName
 }
 
 func ruleMatches(r model.RoutingRule, srcSlug string, domains []string, kinds, exts map[string]bool, lowerBody string, lowerFilenames []string) bool {
@@ -798,61 +802,72 @@ func ruleMatches(r model.RoutingRule, srcSlug string, domains []string, kinds, e
 }
 
 func (d *DB) CreateShare(ctx context.Context, itemIDs []string, title, createdBy string, ttl time.Duration) (*model.Share, error) {
-	return d.CreateSelectionShare(ctx, itemIDs, nil, false, title, createdBy, ttl)
+	return d.CreateSelectionShare(ctx, itemIDs, nil, false, false, title, createdBy, ttl)
 }
 
-func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []string, includePost bool, title, createdBy string, ttl time.Duration) (*model.Share, error) {
+func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []string, includePost, includeBody bool, title, createdBy string, ttl time.Duration) (*model.Share, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	files := make([]string, 0, len(attachmentIDs))
+	files, cleaned := []string{}, []string{}
 	seen := make(map[string]bool)
-	parents := make(map[string]bool)
 	for _, raw := range attachmentIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {
 			return nil, ErrInvalidInput
 		}
-		if seen[id] {
-			continue
+		if !seen[id] {
+			files = append(files, id)
+			seen[id] = true
 		}
+	}
+
+	parents := make(map[string]bool)
+	filesJSON, _ := json.Marshal(files)
+	rows, err := d.sql.QueryContext(ctx, `SELECT a.item_id FROM json_each(?) f JOIN attachments a ON a.id=f.value
+		JOIN items i ON i.id=a.item_id WHERE a.deleted_at IS NULL AND i.deleted_at IS NULL ORDER BY f.key`, string(filesJSON))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := 0
+	for rows.Next() {
 		var parent string
-		err := d.sql.QueryRowContext(ctx, `SELECT a.item_id FROM attachments a JOIN items i ON i.id=a.item_id WHERE a.id=? AND i.deleted_at IS NULL`, id).Scan(&parent)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		if err != nil {
+		if err := rows.Scan(&parent); err != nil {
 			return nil, err
 		}
-		files = append(files, id)
-		seen[id] = true
+		found++
 		parents[parent] = true
 		if includePost {
 			itemIDs = append(itemIDs, parent)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if found != len(files) {
+		return nil, ErrNotFound
+	}
 
-	// Persist only whole-post grants in item_ids_json. Losing an attachment must never widen a grant.
-	cleaned := make([]string, 0, len(itemIDs))
+	// Only whole-post grants go in item_ids_json. Losing a file must never widen a grant.
 	clear(seen)
 	for _, raw := range itemIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" || seen[id] || (parents[id] && !includePost) {
 			continue
 		}
-		var exists int
-		err := d.sql.QueryRowContext(ctx, `SELECT 1 FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&exists)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
 		seen[id] = true
 		cleaned = append(cleaned, id)
 	}
 	if len(files)+len(cleaned) == 0 {
 		return nil, ErrInvalidInput
+	}
+	idsJSON, _ := json.Marshal(cleaned)
+	if err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`, string(idsJSON)).Scan(&found); err != nil {
+		return nil, err
+	}
+	if found != len(cleaned) {
+		return nil, ErrNotFound
 	}
 
 	if ttl <= 0 {
@@ -867,8 +882,6 @@ func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []
 
 	now := time.Now().UTC()
 	exp := now.Add(ttl)
-	idsJSON, _ := json.Marshal(cleaned)
-	filesJSON, _ := json.Marshal(files)
 
 	sh := &model.Share{
 		ID:            d.NewID(),
@@ -877,16 +890,17 @@ func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []
 		ItemIDs:       cleaned,
 		AttachmentIDs: files,
 		IncludePost:   includePost,
+		IncludeBody:   includeBody,
 		Title:         strings.TrimSpace(title),
 		CreatedBy:     createdBy,
 		ExpiresAt:     exp,
 		CreatedAt:     now,
 	}
 
-	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO shares (id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sh.ID, sh.Token, string(idsJSON), string(filesJSON), includePost, sh.Title, sh.CreatedBy,
+	_, err = d.sql.ExecContext(ctx, `
+		INSERT INTO shares (id, token, item_ids_json, attachment_ids_json, include_post, include_body, title, created_by, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sh.ID, sh.Token, string(idsJSON), string(filesJSON), includePost, includeBody, sh.Title, sh.CreatedBy,
 		exp.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
@@ -894,9 +908,56 @@ func (d *DB) CreateSelectionShare(ctx context.Context, itemIDs, attachmentIDs []
 	return sh, nil
 }
 
+func (d *DB) SharedItems(ctx context.Context, sh *model.Share) ([]model.Item, error) {
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var items []model.Item
+	if len(sh.ItemIDs) > 0 {
+		ids, _ := json.Marshal(sh.ItemIDs)
+		items, err = d.queryAndHydrateItemsQ(ctx, tx, `SELECT `+itemSelectColumns+`
+			FROM json_each(?) g JOIN items i ON i.id=g.value JOIN channels c ON c.id=i.channel_id
+			WHERE i.deleted_at IS NULL ORDER BY g.key`, []any{string(ids)}, len(sh.ItemIDs), false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sh.IncludePost || len(sh.AttachmentIDs) == 0 {
+		return items, nil
+	}
+	ids, _ := json.Marshal(sh.AttachmentIDs)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT i.id, CASE WHEN ? THEN i.body ELSE '' END, a.created_at, a.id, a.kind, a.filename, a.size_bytes
+		FROM json_each(?) g JOIN attachments a ON a.id=g.value JOIN items i ON i.id=a.item_id
+		WHERE i.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY g.key`, sh.IncludeBody, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byPost := make(map[string]int)
+	for rows.Next() {
+		var id, body, created string
+		var a model.Attachment
+		if err := rows.Scan(&id, &body, &created, &a.ID, &a.Kind, &a.Filename, &a.SizeBytes); err != nil {
+			return nil, err
+		}
+		index, ok := byPost[id]
+		if !ok {
+			index = len(items)
+			byPost[id] = index
+			items = append(items, model.Item{ID: id, Body: body, CreatedAt: parseTime(created)})
+		}
+		items[index].Attachments = append(items[index].Attachments, a)
+	}
+	return items, rows.Err()
+}
+
 func (d *DB) ListShares(ctx context.Context) ([]model.Share, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, revoked_at, created_at
+		SELECT id, token, item_ids_json, attachment_ids_json, include_post, include_body, title, created_by, expires_at, revoked_at, created_at
 		FROM shares
 		ORDER BY created_at DESC
 	`)
@@ -918,7 +979,7 @@ func (d *DB) ListShares(ctx context.Context) ([]model.Share, error) {
 
 func (d *DB) GetShareByToken(ctx context.Context, token string) (*model.Share, error) {
 	return scanShare(d.sql.QueryRowContext(ctx, `
-        SELECT id, token, item_ids_json, attachment_ids_json, include_post, title, created_by, expires_at, revoked_at, created_at
+        SELECT id, token, item_ids_json, attachment_ids_json, include_post, include_body, title, created_by, expires_at, revoked_at, created_at
         FROM shares WHERE token = ?
     `, token))
 }
@@ -927,7 +988,7 @@ func scanShare(row interface{ Scan(...any) error }) (*model.Share, error) {
 	var sh model.Share
 	var idsJSON, filesJSON, expStr, createdStr string
 	var revokedStr sql.NullString
-	err := row.Scan(&sh.ID, &sh.Token, &idsJSON, &filesJSON, &sh.IncludePost, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr)
+	err := row.Scan(&sh.ID, &sh.Token, &idsJSON, &filesJSON, &sh.IncludePost, &sh.IncludeBody, &sh.Title, &sh.CreatedBy, &expStr, &revokedStr, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

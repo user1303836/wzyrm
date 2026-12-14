@@ -22,6 +22,7 @@ export interface WorkspaceState {
 export interface NavSnapshot extends WorkspaceState {
   activeNav: NavTarget;
   scrollTop: number;
+  anchor?: { id: string; offset: number };
   following?: boolean;
   focusedItemId: string | null;
   quickFind?: QuickFindState;

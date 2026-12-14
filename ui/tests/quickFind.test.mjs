@@ -18,6 +18,15 @@ test('targets filenames, extension, OCR, kind aliases and quoted matches indepen
   assert.deepEqual(matchingAttachments({}, 'anything'), []);
 });
 
+test('an exact third filename wins over partial sibling matches and stale search evidence', () => {
+  const post = { match_context: { source: 'filename', attachment_id: 'a' }, attachments: [
+    { id: 'a', filename: 'old-final-study.jpg' }, { id: 'b', filename: 'final-study.jpg.png' }, item.attachments[2]
+  ] };
+  for (const q of ['final-study.jpg', '"FINAL-STUDY.JPG"', 'in:#general final-study.jpg']) {
+    assert.deepEqual(matchingAttachments(post, q).map(f => f.id), ['c']);
+  }
+});
+
 test('from other devices is case-insensitive, preserves recency and never duplicates results', () => {
   const items = [' Phone ', 'MAC', 'mac', 'phone', undefined, '', 'laptop', 's25', 's25'].map((source_device, id) => ({ source_device, id }));
   const { other, recent } = splitByDevice(items, ' mac ');

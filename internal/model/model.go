@@ -40,6 +40,14 @@ type Thread struct {
 	LastActivityAt time.Time `json:"last_activity_at"`
 }
 
+type RoutingApplied struct {
+	RuleName            string     `json:"rule_name"`
+	OriginalChannelSlug string     `json:"original_channel_slug"`
+	OriginalChannelID   string     `json:"original_channel_id"`
+	OriginalExpiresAt   *time.Time `json:"original_expires_at,omitempty"`
+	AddedTags           []string   `json:"added_tags"`
+}
+
 type Item struct {
 	ID            string         `json:"id"`
 	Seq           int64          `json:"seq"`
@@ -66,9 +74,10 @@ type Item struct {
 	ReplyThreadID *string        `json:"reply_thread_id,omitempty"`
 	ReplyCount    int            `json:"reply_count,omitempty"`
 
-	MatchContext         *MatchContext `json:"match_context,omitempty"`
-	MatchedAttachmentIDs []string      `json:"matched_attachment_ids,omitempty"`
-	Similarity           *Similarity   `json:"similarity,omitempty"`
+	RoutingApplied       *RoutingApplied `json:"routing_applied,omitempty"`
+	MatchContext         *MatchContext   `json:"match_context,omitempty"`
+	MatchedAttachmentIDs []string        `json:"matched_attachment_ids,omitempty"`
+	Similarity           *Similarity     `json:"similarity,omitempty"`
 }
 
 type TranscriptCue struct {
@@ -225,6 +234,7 @@ type SearchQuery struct {
 	SimilarTo           *ImageSignature
 	ExcludeAttachmentID string
 
+	OldestFirst bool
 	NewestFirst bool
 	Limit       int
 	Offset      int
@@ -277,6 +287,7 @@ type Share struct {
 	ItemIDs       []string   `json:"item_ids"`
 	AttachmentIDs []string   `json:"attachment_ids"`
 	IncludePost   bool       `json:"include_post"`
+	IncludeBody   bool       `json:"include_body"`
 	Title         string     `json:"title"`
 	CreatedBy     string     `json:"created_by,omitempty"`
 	ExpiresAt     time.Time  `json:"expires_at"`

@@ -14,7 +14,7 @@ const pruneOfflinePins = `
 	WHERE (target_kind = 'channel' AND NOT EXISTS (SELECT 1 FROM channels WHERE id = target_id))
 	   OR (target_kind = 'item' AND NOT EXISTS (SELECT 1 FROM items WHERE id = target_id AND deleted_at IS NULL))
 	   OR (target_kind = 'attachment' AND NOT EXISTS (
-			SELECT 1 FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = target_id AND i.deleted_at IS NULL
+			SELECT 1 FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = target_id AND a.deleted_at IS NULL AND i.deleted_at IS NULL
 	   ))`
 
 type ManagedBlobInfo struct {
@@ -106,7 +106,7 @@ func listViewsQ(ctx context.Context, q sqlQueryer, filter string, args ...any) (
 		FROM attachments a
 		JOIN items i ON i.id = a.item_id
 		JOIN channels c ON c.id = i.channel_id
-		WHERE `+filter, args...)
+		WHERE a.deleted_at IS NULL AND (`+filter+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -234,14 +234,14 @@ func (d *DB) ListBlobHashesForTarget(ctx context.Context, targetKind, targetID s
 	var query string
 	switch kind {
 	case "attachment":
-		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = ? AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
+		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.id = ? AND a.deleted_at IS NULL AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
 	case "item":
-		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.item_id = ? AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
+		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE a.item_id = ? AND a.deleted_at IS NULL AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
 	case "channel":
 		if ch, err := d.GetChannel(ctx, id); err == nil {
 			id = ch.ID
 		}
-		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE i.channel_id = ? AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
+		query = `SELECT DISTINCT a.blob_hash FROM attachments a JOIN items i ON i.id = a.item_id WHERE i.channel_id = ? AND a.deleted_at IS NULL AND i.deleted_at IS NULL AND a.storage_mode != 'linked' AND a.blob_hash != ''`
 	}
 	rows, err := d.sql.QueryContext(ctx, query, id)
 	if err != nil {
@@ -264,7 +264,7 @@ func (d *DB) ListOfflinePinnedBlobHashes(ctx context.Context) (map[string]bool, 
 		SELECT DISTINCT a.blob_hash
 		FROM attachments a
 		JOIN items i ON i.id = a.item_id
-		WHERE i.deleted_at IS NULL
+		WHERE i.deleted_at IS NULL AND a.deleted_at IS NULL
 		  AND a.storage_mode != 'linked'
 		  AND a.blob_hash != ''
 		  AND (

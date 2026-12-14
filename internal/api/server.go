@@ -348,6 +348,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/items/{id}/clipboard", s.handleSendClipboard)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/retry-media", s.handleRetryItemMedia)
 
+	s.mux.HandleFunc("POST /api/v1/items/{id}/restore", s.handleRestore("item"))
+	s.mux.HandleFunc("POST /api/v1/attachments/{id}/restore", s.handleRestore("attachment"))
+	s.mux.HandleFunc("GET /api/v1/trash", s.handleListTrash)
+	s.mux.HandleFunc("DELETE /api/v1/trash/{kind}/{id}", s.handlePurgeTrash)
+	s.mux.HandleFunc("POST /api/v1/trash/empty", s.handlePurgeTrash)
+
 	// Managed tools (yt-dlp SHA-256 verified install/update)
 	s.mux.HandleFunc("POST /api/v1/tools/ytdlp/install", s.handleInstallYtdlp)
 

@@ -20,7 +20,7 @@ const imageHashExpr = `CASE WHEN json_valid(metadata_json) THEN json_extract(met
 func (d *DB) StoredImageSignature(ctx context.Context, hash string) (*model.ImageSignature, error) {
 	var raw string
 	err := d.sql.QueryRowContext(ctx, `SELECT a.metadata_json FROM attachments a
-		JOIN items i ON i.id = a.item_id WHERE a.kind = 'image' AND a.blob_hash = ? AND i.deleted_at IS NULL
+		JOIN items i ON i.id = a.item_id WHERE a.deleted_at IS NULL AND a.kind = 'image' AND a.blob_hash = ? AND i.deleted_at IS NULL
 		ORDER BY CASE WHEN json_valid(a.metadata_json) THEN json_extract(a.metadata_json, '$.dhash') END IS NOT NULL DESC,
 		a.id DESC LIMIT 1`, hash).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -38,7 +38,7 @@ func (d *DB) StoredImageSignature(ctx context.Context, hash string) (*model.Imag
 // The partial index lets a backfill resume past unsupported and offline images.
 func (d *DB) UnhashedImages(ctx context.Context, after string, limit int) ([]string, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT id FROM attachments
-		WHERE kind = 'image' AND `+imageHashExpr+` IS NULL AND id > ?
+		WHERE deleted_at IS NULL AND kind = 'image' AND `+imageHashExpr+` IS NULL AND id > ?
 		AND EXISTS (SELECT 1 FROM items i WHERE i.id = attachments.item_id AND i.deleted_at IS NULL)
 		ORDER BY id LIMIT ?`, after, limit)
 	if err != nil {
@@ -265,7 +265,7 @@ type fileHit struct {
 	model.Similarity
 }
 
-func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order string, args []any, limit int) ([]model.Item, error) {
+func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order string, args []any, limit int, total *int) ([]model.Item, error) {
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -342,6 +342,9 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 				continue
 			}
 			if count-offset > limit {
+				if total != nil {
+					continue
+				}
 				break
 			}
 		}
@@ -352,6 +355,12 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if total != nil {
+		*total = count
+		if q.SimilarTo != nil {
+			*total = len(hits)
+		}
 	}
 	if q.SimilarTo != nil {
 		slices.SortFunc(hits, func(a, b fileHit) int {

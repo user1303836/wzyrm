@@ -1,0 +1,70 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { UndoStack, isUndoShortcut, priorLocation, priorRoute } from '../src/lib/undo.ts';
+
+test('toast and keyboard can undo an action only once and preserve earlier actions', async () => {
+  const stack = new UndoStack();
+  const calls = [];
+  const first = { run: async () => calls.push('post') };
+  const second = { run: async () => calls.push('file') };
+  stack.push(first);
+  stack.push(second);
+  assert.deepEqual(await Promise.all([stack.undo(), stack.undo(second)]), [true, false]);
+  assert.equal(await stack.undo(second), false);
+  assert.equal(await stack.undo(), true);
+  assert.deepEqual(calls, ['file', 'post']);
+  assert.equal(await stack.undo(), false);
+});
+
+test('a failed undo stays retryable and a late completion cannot consume a new action', async () => {
+  const stack = new UndoStack();
+  const newer = { run: async () => {} };
+  let tries = 0;
+  stack.push({ run: async () => {
+    if (!tries++) throw Error('offline');
+    stack.push(newer);
+  }});
+  await assert.rejects(stack.undo(), /offline/);
+  assert.equal(await stack.undo(), true);
+  assert.equal(stack.current, newer);
+  stack.clear();
+  assert.equal(await stack.undo(newer), false);
+});
+
+test('purges and manual restores invalidate only affected deletes', async () => {
+  const stack = new UndoStack();
+  const calls = [];
+  for (const key of ['shelf', 'trash:item:1', 'trash:attachment:2']) {
+    stack.push({ key, run: async () => calls.push(key) });
+  }
+  stack.forget('trash:attachment:2');
+  assert.equal(stack.current.key, 'trash:item:1');
+  stack.forget('trash:');
+  await stack.undo();
+  assert.deepEqual(calls, ['shelf']);
+});
+
+test('plain Cmd or Ctrl Z belongs to the workspace only outside editable controls', () => {
+  for (const mod of ['metaKey', 'ctrlKey']) {
+    const key = { [mod]: true, key: 'z' };
+    assert.ok(isUndoShortcut(key, false));
+    assert.ok(!isUndoShortcut(key, true));
+    for (const flag of ['shiftKey', 'altKey', 'defaultPrevented', 'repeat', 'isComposing']) {
+      assert.ok(!isUndoShortcut({ ...key, [flag]: true }, false));
+    }
+  }
+  assert.ok(!isUndoShortcut({ key: 'z' }, false));
+});
+
+test('undo restores the original thread and deadline and only removes rule tags', () => {
+  const expires_at = '2027-01-01T12:00:00.333Z';
+  const original = { channel_id: 'scratch', thread_id: 'thread', expires_at };
+  assert.deepEqual(priorLocation(original), original);
+  assert.deepEqual(priorLocation({ channel_id: 'general' }), { channel_id: 'general', clear_thread: true, clear_expiry: true });
+  const rule = { original_channel_id: 'scratch', original_expires_at: expires_at, added_tags: ['auto'] };
+  assert.deepEqual(priorRoute({ channel_id: 'general', routing_applied: rule }), {
+    channel_id: 'scratch', clear_thread: true, expires_at, remove_rule_tags: ['auto']
+  });
+  assert.deepEqual(priorRoute({ channel_id: 'scratch', routing_applied: rule }), { remove_rule_tags: ['auto'] });
+  assert.equal(priorRoute({}), undefined);
+});

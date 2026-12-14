@@ -290,7 +290,7 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
      * Local only: `Local hub` (clicking opens Setup/Connection modal with gentle hint to connect phone/other devices)
      * Disconnected: `Offline`
   2. **Storage atom:** Quiet icon + `Local · CoW · 142 MB` or `Local · 142 MB` or `S3/R2 · 142 MB` (derived from `/api/v1/status`).
-  3. **Offline Queue atom (only rendered when `offlineCount > 0`):** Subtle amber dot + `2 queued`.
+  3. The **Transfers** button appears only while saves are pending. Show counts such as `2 waiting · 1 needs attention`. Open the recovery panel from this button.
 * **Right cluster:**
   1. **Version pill:** Subtle `# v0.1.0` chip (matching Hermes's bottom-right `# v1.0.2` aesthetic).
   2. **Hotkeys trigger:** Quiet `?` icon button opening the Hotkeys reference / customization tab.

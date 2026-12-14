@@ -8,7 +8,8 @@ export const typeFilters = [
   { id: 'audio', label: 'Audio', chip: 'Audio', icon: 'music' },
   { id: 'link', label: 'Link', chip: 'Links', icon: 'link' },
   { id: 'file', label: 'File', chip: 'Files', icon: 'file' },
-  { id: 'tab_dump', label: 'Dumps', chip: 'Dumps', icon: 'browser-tabs' }
+  { id: 'tab_dump', label: 'Dumps', chip: 'Dumps', icon: 'browser-tabs' },
+  { id: 'note', label: 'Note', chip: 'Notes', icon: 'file-text' }
 ] as const;
 
 export type TypeFilter = typeof typeFilters[number]['id'];
@@ -16,6 +17,7 @@ export type TypeFilter = typeof typeFilters[number]['id'];
 export function matchesType(item: Item, type: TypeFilter) {
   if (type === 'all') return true;
   if (type === 'tab_dump') return item.metadata?.kind === 'tab_dump';
+  if (type === 'note') return !!item.body && !item.attachments?.length;
   if (type === 'link') return !!item.links?.length;
   return !!item.attachments?.some(({ kind }) => kind === type || (type === 'file' && kind === 'document'));
 }

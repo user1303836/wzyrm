@@ -43,6 +43,12 @@ class HubConfigTest {
     }
 
     @Test
+    fun scratchpadMustBePickedForEachTemporaryShare() {
+        config.rememberChannel("_")
+        assertEquals("general", config.shareDestination(channels))
+    }
+
+    @Test
     fun missingDestinationFallsBackToGeneralWithoutRestoringRemovedChips() {
         config.rememberChannel("general")
         config.rememberChannel("removed")

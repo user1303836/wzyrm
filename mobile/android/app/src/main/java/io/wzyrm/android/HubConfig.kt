@@ -34,7 +34,7 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
 
     fun shareDestination(channels: List<ChannelSummary>): String {
         val last = recentChannels().firstOrNull()
-        return channels.firstOrNull { it.slug == last }?.slug ?: pickDefaultChannelSlug(channels)
+        return channels.firstOrNull { it.slug == last && !isScratchpad(it) }?.slug ?: pickDefaultChannelSlug(channels)
     }
 
     fun getHubUrl(): String {

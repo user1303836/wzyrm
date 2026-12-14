@@ -1,57 +1,49 @@
 import { HttpError, postItem, type UploadProgress } from './api';
 import { detectDefaultDevice } from './format';
-import { enqueueOfflineDrop, MAX_OFFLINE_QUEUE_BYTES } from './offline';
+import { enqueueOfflineDrop } from './offline';
 import type { CapturePost } from './stagedFiles';
 import type { Channel, Item, QueuedDrop } from './types';
 
 interface Destination {
   libraryId: string | null;
-  channel: Channel;
+  channel: Pick<Channel, 'id' | 'slug'>;
   threadId: string | null;
   isCurrent: () => boolean;
-  onProgress: (progress: UploadProgress) => void;
+  onProgress?: (progress: UploadProgress) => void;
 }
 
 export function channelCapture({ libraryId, channel, threadId, isCurrent, onProgress }: Destination) {
   let previous: QueuedDrop | undefined;
 
-  return async ({ body, files }: CapturePost): Promise<Item | QueuedDrop> => {
-    let authError = previous?.lastError;
-    // Once a split is queued, later files must not overtake it during a reconnect.
+  return async ({ body, files }: CapturePost, retryId?: string): Promise<Item | QueuedDrop> => {
+    const id = retryId ?? crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    let state = previous?.state ?? 'queued';
+    let lastError = previous?.lastError;
+    // Later parts of a split must not overtake an unsent file on reconnect.
     if (!previous) {
       try {
         return await postItem(channel.id, {
-          body, threadId, onProgress,
+          captureId: id, body, threadId, onProgress,
           files: files.map(file => ({ file, name: file.name, type: file.type }))
         });
       } catch (err) {
-        if (!isCurrent()) throw err;
+        if (!isCurrent() || (err instanceof HttpError && err.data?.error === 'library_relocated')) throw err;
         if (err instanceof HttpError) {
-          if (err.status !== 401 && err.status !== 403) throw err;
-          authError = err.message || 'Sign in required';
+          state = err.status === 401 ? 'auth_required' : 'needs_attention';
+          lastError = err.message;
+        } else {
+          lastError = 'Could not reach the hub. Waiting for a connection.';
         }
       }
     }
-    if (files.reduce((sum, file) => sum + file.size, 0) > MAX_OFFLINE_QUEUE_BYTES) {
-      throw new Error('Offline: files over 25 MB require an active hub connection');
-    }
     const created = Math.max(Date.now(), previous ? Date.parse(previous.createdAt) + 1 : 0);
-    const drop: QueuedDrop = {
-      id: crypto.randomUUID?.() ?? `${created}-${Math.random()}`,
-      libraryId: libraryId ?? undefined,
-      channelSlug: channel.slug,
-      channelId: channel.id,
-      threadId,
-      body,
+    previous = await enqueueOfflineDrop({
+      id, libraryId: libraryId ?? undefined,
+      channelSlug: channel.slug, channelId: channel.id, threadId, body,
       files: files.map(blob => ({ blob, name: blob.name, type: blob.type, size: blob.size })),
       createdAt: new Date(created).toISOString(),
-      sourceDevice: detectDefaultDevice(),
-      state: authError ? 'auth_required' : 'queued',
-      lastError: authError,
-      attempts: authError ? 1 : 0
-    };
-    await enqueueOfflineDrop(drop);
-    previous = drop;
-    return drop;
+      sourceDevice: detectDefaultDevice(), state, lastError, attempts: previous ? 0 : 1
+    });
+    return previous;
   };
 }

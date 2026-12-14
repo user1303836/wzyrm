@@ -129,7 +129,8 @@ test('desktop rail tooltips and the narrow More menu expose the same tools', asy
   for (const name of labels) await page.getByRole('menuitem', { name, exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await header.getByRole('button', { name: 'Filter' }).click();
-  assert.equal(await page.getByRole('menuitemradio').count(), 7);
+  assert.equal(await page.getByRole('menuitemradio').count(), 8);
+  await page.getByRole('menuitemradio', { name: 'Note' }).waitFor();
   await page.getByRole('menuitemradio', { name: 'Image' }).click();
   await row.getByText('Images').waitFor();
   await row.getByRole('button', { name: 'Clear', exact: true }).click();
@@ -919,19 +920,22 @@ test('cached jumps and prepended history respect a reader who has moved on', { t
   assert.ok(Math.abs(error) <= 2);
   await feed.evaluate(el => el.scrollTop = 0);
   await scrollState(feed);
+  const first = feed.getByText('Page row 1', { exact: true });
+  const top = (await first.boundingBox()).y;
   await save(page, 'Fresh while reading');
   const live = page.waitForResponse(response => response.request() === request.request());
   await request.continue();
   await (await live).finished();
   await feed.getByText('Fresh while reading').waitFor();
+  await feed.getByText('Outside the page', { exact: true }).waitFor();
   const before = await scrollState(feed);
-  assert.equal(before.top, 0);
+  assert.ok(before.top > 0);
+  assert.ok(Math.abs((await first.boundingBox()).y - top) <= 1);
 
   await page.request.patch('/api/v1/items/' + older.id, { data: { body: 'Earlier history' } });
   await feed.getByText('Earlier history').waitFor();
   const after = await scrollState(feed);
-  assert.ok(after.height > before.height);
-  assert.ok(Math.abs(after.top - (after.height - before.height)) <= 1);
+  assert.ok(Math.abs(after.top - before.top - (after.height - before.height)) <= 1);
 });
 
 test('a long thread opens at its latest reply and follows sends but respects reading history', { timeout: 15000 }, async t => {
@@ -1400,4 +1404,150 @@ test('composer queues the rest of a split in order if the connection drops', asy
   const posts = rows.filter(item => names.includes(item.attachments?.[0]?.filename)).reverse();
   assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
   assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
+});
+
+test('Transfers keeps a rejected file and its note together across reload and destination changes', async t => {
+  const page = await openPage(t);
+  const notes = await (await page.request.get('/api/v1/channels/notes')).json();
+  const text = 'Take the print specs to the new room';
+  const composer = page.locator('main textarea');
+  await composer.fill(text);
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'margins.txt', mimeType: 'text/plain', buffer: Buffer.from('18 mm')
+  });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await composer.press('Enter');
+  const trigger = page.locator('[data-outbox-trigger]');
+  await trigger.waitFor();
+  assert.equal(await composer.inputValue(), text);
+  assert.equal(await trigger.innerText(), '1 needs attention');
+  await page.reload();
+  await trigger.click();
+  const panel = page.locator('[data-outbox-popover]');
+  await panel.getByText('margins.txt').waitFor();
+  await panel.getByLabel('Change destination').selectOption(notes.id);
+  await panel.getByText(/Destination changed/).waitFor();
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await trigger.waitFor({ state: 'detached' });
+  assert.equal(await composer.inputValue(), '');
+  const rows = await (await page.request.get('/api/v1/channels/notes/items')).json();
+  const saves = rows.filter(row => row.body === text);
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].attachments[0].filename, 'margins.txt');
+  assert.equal(await (await page.request.get(saves[0].attachments[0].content_url)).text(), '18 mm');
+});
+
+test('scrollback preserves grouped rows and a search jump can page in both directions', { timeout: 15000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const slug = 'scrollback';
+  const response = await context.request.post('/api/v1/channels', { data: { name: 'Scrollback', slug } });
+  assert.equal(response.status(), 201);
+  const records = [];
+  for (let i = 1; i <= 150; i++) {
+    const body = i === 64 ? 'northboundmarker' : 'Session ' + i;
+    const result = await context.request.post('/api/v1/channels/scrollback/items', { data: { body, source_device: 'Recorder' } });
+    records.push((await result.json()).id);
+  }
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  const card = i => feed.locator(`article[data-item-id="${records[i - 1]}"]`);
+  const jump = page.getByRole('button', { name: 'Jump to latest' });
+  await page.locator('[data-channel-drop-slug="scrollback"]').click();
+  await assertLatest(feed, 'Session 150');
+  assert.equal(await page.locator('[data-feed-count]').innerText(), '150');
+  await delay(160);
+  const top = await feed.evaluate(el => {
+    el.scrollTop = 90;
+    return el.querySelectorAll('article')[3].getBoundingClientRect().top;
+  });
+  await card(1).waitFor();
+  await scrollState(feed);
+  assert.ok(Math.abs((await card(54).boundingBox()).y - top) <= 1);
+  await jump.click();
+  await assertLatest(feed, 'Session 150');
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  const around = page.waitForResponse(r => new URL(r.url()).searchParams.get('around') === records[63]);
+  await (await find(page, 'northboundmarker')).press('Enter');
+  const result = await (await around).json();
+  assert.ok(result.has_older && result.has_newer);
+  await card(63).waitFor();
+  await card(65).waitFor();
+  await jump.waitFor();
+  await scrollState(feed);
+  await feed.evaluate(el => el.scrollTop = 0);
+  await card(1).waitFor();
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  await card(150).waitFor();
+  assert.deepEqual(await feed.locator('article[data-item-id]').evaluateAll(rows => rows.map(el => el.dataset.itemId)), records);
+  await jump.click();
+  await assertLatest(feed, 'Session 150');
+});
+
+test('Retry all leaves a refused file in Transfers and each routed save can be undone', async t => {
+  const page = await openPage(t);
+  const rule = await page.request.post('/api/v1/rules', {
+    data: { name: 'Proofs', match_contains: 'proofbatch', action_channel_slug: 'notes', action_add_tags: ['proofbatch', 'review'] }
+  });
+  assert.ok(rule.ok());
+  const names = ['refused.txt', 'second-proof.txt', 'third-proof.txt'];
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await stageSplit(page, 'Print run #proofbatch', names);
+  await page.locator('[data-outbox-trigger]').click();
+  const panel = page.locator('[data-outbox-popover]');
+  await panel.getByText(names[2], { exact: true }).waitFor();
+  await page.route(generalItems, route => route.fulfill({ status: 403, json: { error: 'Destination is read-only' } }), { times: 1 });
+  await panel.getByRole('button', { name: 'Retry all' }).click();
+  await panel.getByText('Destination is read-only').waitFor();
+  assert.equal(await panel.locator('[data-outbox-item]').count(), 1);
+  await panel.getByText(names[0], { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Close transfers' }).click();
+  const toast = page.locator('[data-wzyrm-part="action-toast"]');
+  await toast.getByText(/Applied Proofs/).waitFor();
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  const returned = page.locator('main article:not([data-item-id^="queued-"])');
+  await returned.getByText(names[2], { exact: true }).waitFor();
+  await toast.getByText('Undone').waitFor();
+  await page.locator('main h1').click();
+  await page.keyboard.press('Control+z');
+  await returned.getByText(names[1], { exact: true }).waitFor();
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
+  const saved = rows.filter(item => names.includes(item.attachments?.[0]?.filename));
+  assert.deepEqual(saved.map(post => post.attachments[0].filename).sort(), names.slice(1));
+  for (const post of saved) assert.deepEqual(post.tags.map(tag => tag.name), ['proofbatch']);
+});
+
+test('removing one file and deleting a post can be reversed by Undo or Recently Deleted', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'A note to recover');
+  const noteCard = page.locator(`main article[data-item-id="${note.id}"]`);
+  const names = ['left-proof.png', 'middle-proof.png', 'right-proof.png'];
+  const { card, post } = await uploadImages(page, names);
+  const middle = card.getByAltText(names[1], { exact: true });
+  const undo = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Undo' });
+  for (const viaTrash of [false, true]) {
+    await middle.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Remove file', exact: true }).click();
+    await middle.waitFor({ state: 'detached' });
+    const item = await (await page.request.get('/api/v1/items/' + post.id)).json();
+    assert.deepEqual(item.attachments.map(file => file.filename), [names[0], names[2]]);
+    if (!viaTrash) await undo.click();
+    await noteCard.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+    await noteCard.waitFor({ state: 'detached' });
+    if (viaTrash) {
+      await page.getByRole('button', { name: /Recently Deleted/ }).click();
+      const trash = page.getByRole('dialog', { name: 'Recently Deleted' });
+      for (const text of [names[1], note.body]) {
+        const entry = trash.getByRole('listitem').filter({ hasText: text });
+        await entry.getByRole('button', { name: 'Restore', exact: true }).click();
+        await entry.waitFor({ state: 'detached' });
+      }
+      await trash.getByRole('button', { name: 'Close Recently Deleted' }).click();
+    } else {
+      await undo.click();
+    }
+    await middle.waitFor();
+    await noteCard.waitFor();
+  }
 });

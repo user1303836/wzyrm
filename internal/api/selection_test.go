@@ -141,8 +141,8 @@ func TestDeleteSingleAttachment(t *testing.T) {
 	if pins, err := d.ListOfflinePins(ctx); err != nil || len(pins) != 0 {
 		t.Fatal(pins, err)
 	}
-	if _, err := s.store.Store.Stat(ctx, a.BlobHash); err == nil {
-		t.Fatal("orphan blob")
+	if _, err := s.store.Store.Stat(ctx, a.BlobHash); err != nil {
+		t.Fatal("removed file must stay recoverable", err)
 	}
 	if _, err := os.Lstat(mirror); linkErr == nil && !os.IsNotExist(err) {
 		t.Fatal("orphan view", err)
@@ -251,6 +251,9 @@ func TestAttachmentDeletePreservesPendingUpload(t *testing.T) {
 		t.Fatal(res.Code, res.Body.String())
 	}
 	remove(next.Attachments[0].ID)
+	if res := doReq(h, "POST", "/api/v1/trash/empty", nil, nil); res.Code != 200 {
+		t.Fatal(res.Code, res.Body.String())
+	}
 	if _, err := s.store.Store.Stat(ctx, att.BlobHash); err == nil {
 		t.Fatal("completed, attached upload kept an orphan alive")
 	}

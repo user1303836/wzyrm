@@ -151,7 +151,17 @@ func parseDuration(q *model.SearchQuery, raw string) bool {
 }
 
 func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, error) {
-	items, err := d.search(ctx, q)
+	return d.searchWithMatches(ctx, q, nil)
+}
+
+func (d *DB) SearchPage(ctx context.Context, q model.SearchQuery) ([]model.Item, int, error) {
+	var count int
+	items, err := d.searchWithMatches(ctx, q, &count)
+	return items, count, err
+}
+
+func (d *DB) searchWithMatches(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
+	items, err := d.search(ctx, q, total)
 	if err == nil && q.Text != "" {
 		err = d.attributeMatches(ctx, items, q.Text)
 	}
@@ -163,7 +173,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	return items, err
 }
 
-func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, error) {
+func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
 	limit := q.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 60
@@ -205,7 +215,7 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 			files += " INDEXED BY idx_attachments_item"
 			orderBy = "a.item_id DESC"
 		}
-		joins = append(joins, files+" ON a.item_id = i.id")
+		joins = append(joins, files+" ON a.item_id = i.id AND a.deleted_at IS NULL")
 		where = append(where, fileConditions(q, &args)...)
 	}
 	if len(q.Types) > 0 {
@@ -216,19 +226,19 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 				if fileSearch {
 					typeConds = append(typeConds, "a.kind = ?")
 				} else {
-					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = ?)`)
+					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind = ?)`)
 				}
 				args = append(args, t)
 			case "media":
 				if fileSearch {
 					typeConds = append(typeConds, "a.kind IN ('image','video')")
 				} else {
-					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind IN ('image','video'))`)
 				}
 			case "link":
 				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
 			case "note":
-				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
+				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL))`)
 			case "tab_dump":
 				typeConds = append(typeConds, tabDumpCondition)
 			}
@@ -300,8 +310,10 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
-	if ftsExpr != "" && !q.NewestFirst {
-		if !fileSearch && len(where) == baseConditions && q.Offset == 0 {
+	if q.OldestFirst {
+		orderBy = "i.id ASC"
+	} else if ftsExpr != "" && !q.NewestFirst {
+		if total == nil && !fileSearch && len(where) == baseConditions && q.Offset == 0 {
 			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
 				return hits, err
 			}
@@ -315,7 +327,7 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		` + strings.Join(joins, " ") + `
 		WHERE ` + strings.Join(where, " AND ")
 	if fileSearch {
-		items, err := d.searchFiles(ctx, q, from, orderBy, args, limit)
+		items, err := d.searchFiles(ctx, q, from, orderBy, args, limit, total)
 		if !visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
 			for i := range items {
 				if firstFileTag(items[i].Tags, q.Tags) == "" {
@@ -325,9 +337,19 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		}
 		return items, err
 	}
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if total != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(total); err != nil {
+			return nil, err
+		}
+	}
 	args = append(args, limit, q.Offset)
 	sqlQuery := "SELECT " + itemSelectColumns + from + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
-	items, err := d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
+	items, err := d.queryAndHydrateItemsQ(ctx, tx, sqlQuery, args, limit, true)
 	if err == nil && len(q.Tags) == 1 {
 		matchSingleTag(items, q.Tags[0])
 	}
@@ -454,7 +476,7 @@ func normalizeTypeAlias(s string) string {
 }
 
 func extensionFilter(extensions []string, args *[]any) string {
-	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND ` + extensionCondition(extensions, args) + `)`
+	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND ` + extensionCondition(extensions, args) + `)`
 }
 
 func extensionCondition(extensions []string, args *[]any) string {

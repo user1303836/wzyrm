@@ -31,6 +31,8 @@
     onOpenSearch,
     onOpenAddDevice,
     onOpenSettings,
+    trashCount,
+    onOpenTrash,
     onCreateChannel,
     onCreateCategory,
     onToggleCategory,
@@ -61,6 +63,8 @@
     onOpenSearch: () => void;
     onOpenAddDevice?: () => void;
     onOpenSettings: () => void;
+    trashCount: number;
+    onOpenTrash: () => void;
     onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
     onCreateCategory: (name: string) => Promise<void>;
     onToggleCategory: (cat: Category) => Promise<void>;
@@ -779,7 +783,13 @@
   </div>
 
   <!-- Hermes-style bottom utility anchor -->
-  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5">
+  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5" hidden={dragging}>
+    <button type="button" class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-3 cursor-pointer"
+      onclick={() => { onOpenTrash(); onCloseMobile(); }}>
+      <Icon name="trash" size={16} class="text-[var(--ink-muted)]" />
+      <span>Recently Deleted</span>
+      {#if trashCount > 0}<span class="ml-auto text-[11px] font-mono-meta text-[var(--ink-muted)]">{trashCount}</span>{/if}
+    </button>
     {#if onOpenAddDevice}
       <button
         type="button"

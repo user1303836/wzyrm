@@ -1,5 +1,5 @@
 import { get, writable, type Writable } from 'svelte/store';
-import { planPosts, type SavePosts } from './stagedFiles.ts';
+import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
 
 export const draftLimit = 32;
 export const draftTextLimit = 64 * 1024;
@@ -56,6 +56,7 @@ function combine(before: DraftValue, after: DraftValue): DraftValue {
 export class Draft {
   private state: Writable<DraftValue>;
   private pending?: DraftValue;
+  private queuedPost?: CapturePost;
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
   private subscribers = 0;
@@ -111,14 +112,22 @@ export class Draft {
   }
 
   set(value: DraftValue) {
+    this.queuedPost = undefined;
     if (value.files.length < 2) value.split = false;
     this.state.set(value);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 200);
   }
 
+  storedInTransfers(post: CapturePost) {
+    if (this.pending) this.queuedPost ??= post;
+  }
+
   private persistedBody() {
-    return [this.pending?.body, this.value.body].filter(Boolean).join('\n');
+    const { body } = this.value;
+    // A second text-only copy after reload could be sent without its queued files.
+    if (!this.pending && this.queuedPost && body.trim() === this.queuedPost.body) return '';
+    return [this.pending?.body, body].filter(Boolean).join('\n');
   }
 
   flush() {
@@ -144,6 +153,7 @@ export class Draft {
     const original = this.value;
     const posts = planPosts(original.body, original.files, original.split);
     if (!posts.length) return false;
+    this.queuedPost = undefined;
     this.pending = original;
     this.state.set(empty());
     this.flush();
@@ -193,4 +203,39 @@ export function createDrafts() {
     }
     return draft;
   };
+}
+
+// A rejection can be retried either in the original draft or in Transfers.
+export class TransferDrafts {
+  private held = new Map<string, { draft: Draft; post: CapturePost }>();
+
+  hold(id: string, draft: Draft, post: CapturePost) {
+    this.held.set(id, { draft, post });
+  }
+
+  find(draft: Draft, post: CapturePost) {
+    for (const [id, held] of this.held) {
+      if (held.draft === draft && held.post.body === post.body &&
+          held.post.files.length === post.files.length &&
+          held.post.files.every((file, i) => file === post.files[i])) return id;
+    }
+  }
+
+  release(id: string, submitted = false) {
+    const held = this.held.get(id);
+    this.held.delete(id);
+    if (!held || submitted) return;
+    const { draft, post } = held;
+    const value = draft.value;
+    if (!post.files.every(file => value.files.includes(file))) return;
+    const files = value.files.filter(file => !post.files.includes(file));
+    let body = value.body;
+    if (!post.files.length || post.files.includes(value.files[0])) {
+      if (body.trim() === post.body) {
+        body = value.split && files.length ? planPosts(body, value.files, true)[1]?.body ?? '' : '';
+      } else if (body.startsWith(post.body + '\n')) body = body.slice(post.body.length + 1);
+    }
+    draft.set({ ...value, body, files });
+    draft.flush();
+  }
 }
