@@ -48,6 +48,10 @@ pub struct HubConfig {
     pub double_copy_enabled: bool,
     #[serde(default = "default_ui_zoom", alias = "uiZoom")]
     pub ui_zoom: f64,
+    #[serde(default, alias = "libraryId")]
+    pub library_id: Option<String>,
+    #[serde(default, alias = "libraryName")]
+    pub library_name: Option<String>,
 }
 
 impl Default for HubConfig {
@@ -59,6 +63,8 @@ impl Default for HubConfig {
             quick_capture_shortcut: default_quick_capture_shortcut(),
             double_copy_enabled: false,
             ui_zoom: DEFAULT_UI_ZOOM,
+            library_id: None,
+            library_name: None,
         }
     }
 }
@@ -223,18 +229,25 @@ fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("hub.json"))
 }
 
+fn clean_opt_str(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn normalize_hub_config(cfg: &mut HubConfig) {
+    cfg.url = normalize_hub_url(&cfg.url);
+    cfg.token = clean_opt_str(cfg.token.take());
+    cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
+    cfg.library_id = clean_opt_str(cfg.library_id.take());
+    cfg.library_name = clean_opt_str(cfg.library_name.take());
+}
+
 pub fn load_hub_config_from_path(path: &Path) -> HubConfig {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return HubConfig::default();
     };
     match serde_json::from_str::<HubConfig>(&raw) {
         Ok(mut cfg) => {
-            cfg.url = normalize_hub_url(&cfg.url);
-            cfg.token = cfg
-                .token
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty());
-            cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
+            normalize_hub_config(&mut cfg);
             cfg
         }
         Err(_) => HubConfig::default(),
@@ -265,12 +278,7 @@ where
     let path = config_file_path(app)?;
     let mut cfg = load_hub_config_from_path(&path);
     mutate(&mut cfg);
-    cfg.url = normalize_hub_url(&cfg.url);
-    cfg.token = cfg
-        .token
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
-    cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
+    normalize_hub_config(&mut cfg);
     save_hub_config_to_path(&path, &cfg)?;
     Ok(cfg)
 }
@@ -450,17 +458,43 @@ pub fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
     Ok(load_hub_config(&app))
 }
 
+pub fn apply_hub_config_update(
+    cfg: &mut HubConfig,
+    url: String,
+    token: Option<String>,
+    autostart_local: bool,
+    library_id: Option<String>,
+    library_name: Option<String>,
+) {
+    let next_url = normalize_hub_url(&url);
+    let url_changed = next_url != cfg.url;
+    cfg.url = next_url;
+    cfg.token = token;
+    cfg.autostart_local = autostart_local;
+    if let Some(id) = library_id {
+        cfg.library_id = Some(id);
+    } else if url_changed {
+        cfg.library_id = None;
+    }
+    if let Some(name) = library_name {
+        cfg.library_name = Some(name);
+    } else if url_changed {
+        cfg.library_name = None;
+    }
+    normalize_hub_config(cfg);
+}
+
 #[tauri::command]
 pub fn set_hub_config(
     app: AppHandle,
     url: String,
     token: Option<String>,
     autostart_local: bool,
+    library_id: Option<String>,
+    library_name: Option<String>,
 ) -> Result<HubConfig, String> {
     update_hub_config(&app, |cfg| {
-        cfg.url = url;
-        cfg.token = token;
-        cfg.autostart_local = autostart_local;
+        apply_hub_config_update(cfg, url, token, autostart_local, library_id, library_name);
     })
 }
 
@@ -732,6 +766,8 @@ mod tests {
             quick_capture_shortcut: "CommandOrControl+Alt+Space".to_string(),
             double_copy_enabled: true,
             ui_zoom: 1.2,
+            library_id: Some("01JXYZLIBRARYID".to_string()),
+            library_name: Some("Home Studio".to_string()),
         };
         save_hub_config_to_path(&path, &custom).unwrap();
         assert_eq!(load_hub_config_from_path(&path), custom);
@@ -746,14 +782,43 @@ mod tests {
         assert_eq!(legacy.quick_capture_shortcut, DEFAULT_QUICK_CAPTURE_SHORTCUT);
         assert!(!legacy.double_copy_enabled);
         assert_eq!(legacy.ui_zoom, DEFAULT_UI_ZOOM);
+        assert_eq!(legacy.library_id, None);
+        assert_eq!(legacy.library_name, None);
 
         // Alias + out-of-range zoom values clamp cleanly on load.
         std::fs::write(
             &path,
-            r#"{"url":"http://127.0.0.1:7433","uiZoom":2.5}"#,
+            r#"{"url":"http://127.0.0.1:7433","uiZoom":2.5,"libraryId":" lib_abc ","libraryName":" Studio "}"#,
         )
         .unwrap();
-        assert_eq!(load_hub_config_from_path(&path).ui_zoom, MAX_UI_ZOOM);
+        let aliased = load_hub_config_from_path(&path);
+        assert_eq!(aliased.ui_zoom, MAX_UI_ZOOM);
+        assert_eq!(aliased.library_id.as_deref(), Some("lib_abc"));
+        assert_eq!(aliased.library_name.as_deref(), Some("Studio"));
+
+        // Preserves library identity on same URL when omitted, clears stale identity on URL switch.
+        let mut updated = aliased;
+        apply_hub_config_update(
+            &mut updated,
+            "http://127.0.0.1:7433".into(),
+            Some("tok".into()),
+            true,
+            None,
+            None,
+        );
+        assert_eq!(updated.library_id.as_deref(), Some("lib_abc"));
+        assert_eq!(updated.library_name.as_deref(), Some("Studio"));
+
+        apply_hub_config_update(
+            &mut updated,
+            "https://other.ts.net".into(),
+            Some("tok2".into()),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(updated.library_id, None);
+        assert_eq!(updated.library_name, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

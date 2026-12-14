@@ -482,6 +482,7 @@ mod tests {
                 content_url: format!("/api/v1/attachments/att_{i}/content"),
                 kind: None,
                 thumb_url: None,
+                size_bytes: None,
             })
             .collect();
         let capped = cap_float_items(many).unwrap();
