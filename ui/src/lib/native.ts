@@ -14,6 +14,7 @@ export interface HubConfig {
   autostart_local: boolean;
   quick_capture_shortcut?: string;
   double_copy_enabled?: boolean;
+  ui_zoom?: number;
 }
 
 export interface FloatPayload {
@@ -61,6 +62,13 @@ export interface CloseBrowserWindowParams {
   keepPinned: boolean;
 }
 
+export interface RevealAttachmentParams {
+  attachmentId: string;
+  filename: string;
+  downloadUrl?: string | null;
+  localPath?: string | null;
+}
+
 type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 type TauriListenFn = <T>(
   event: string,
@@ -91,6 +99,14 @@ export function isTauri(): boolean {
 export function isTauriMacOS(): boolean {
   if (!isTauri() || typeof navigator === 'undefined') return false;
   return /Mac/i.test(navigator.platform || navigator.userAgent || '');
+}
+
+export function fileManagerRevealLabel(): string {
+  if (typeof navigator === 'undefined') return 'Open File Location';
+  const ua = navigator.platform || navigator.userAgent || '';
+  if (/Mac/i.test(ua)) return 'Reveal in Finder';
+  if (/Win/i.test(ua)) return 'Show in Explorer';
+  return 'Show in File Manager';
 }
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -499,4 +515,38 @@ export async function closeBrowserWindow(params: CloseBrowserWindowParams): Prom
     urlsToClose: params.urlsToClose,
     keepPinned: params.keepPinned
   });
+}
+
+export async function revealAttachmentInFileManager(params: RevealAttachmentParams): Promise<string> {
+  if (!isTauri()) {
+    throw new Error('Reveal in file manager is only available in the desktop app');
+  }
+  return invokeTauri<string>('reveal_in_file_manager', {
+    attachmentId: params.attachmentId,
+    filename: params.filename,
+    downloadUrl: params.downloadUrl ?? null,
+    localPath: params.localPath ?? null
+  });
+}
+
+function clampZoom(z: number): number {
+  if (!Number.isFinite(z)) return 1;
+  return Math.round(Math.max(0.7, Math.min(1.5, z)) * 100) / 100;
+}
+
+export async function getUiZoom(): Promise<number> {
+  if (!isTauri()) return 1;
+  try {
+    const z = await invokeTauri<number>('get_ui_zoom');
+    return clampZoom(z);
+  } catch {
+    return 1;
+  }
+}
+
+export async function setUiZoom(zoom: number): Promise<number> {
+  const clamped = clampZoom(zoom);
+  if (!isTauri()) return clamped;
+  const res = await invokeTauri<number>('set_ui_zoom', { zoom: clamped });
+  return clampZoom(typeof res === 'number' ? res : clamped);
 }

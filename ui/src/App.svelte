@@ -25,14 +25,18 @@
     createSavedView,
     createShare,
     createThread,
+    deleteChannel,
     deleteItem,
     deleteSavedView,
+    fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
     fetchGlobalItems,
     fetchItem,
     fetchPrefs,
     fetchStatus,
+    fetchTabDump,
+    getDownloadUrl,
     getEffectiveHubUrl,
     HttpError,
     installYtdlp,
@@ -47,6 +51,7 @@
     setAuthToken,
     setHubBaseUrl,
     updateCategory,
+    updateChannel,
     updateItem,
     updatePrefs,
     type UploadProgress
@@ -89,17 +94,23 @@
     checkLocalHub,
     clearDragCache,
     downloadAttachments,
+    fileManagerRevealLabel,
     getHubConfig,
+    getUiZoom,
     isTauri,
     isTauriMacOS,
     listenTauriEvent,
     openExternalUrl,
     openFloatWindow,
+    openUrlsInNewBrowserWindow,
     prewarmDragAttachments,
+    revealAttachmentInFileManager,
     revealInFinder,
     saveAttachmentToDownloads,
+    setUiZoom,
     type StashEventPayload
   } from './lib/native';
+  import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
 
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -108,6 +119,7 @@
   import TabDumpView from './components/TabDumpView.svelte';
   import TabDumpModal from './components/TabDumpModal.svelte';
   import DragPreview from './components/DragPreview.svelte';
+  import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
   import QuickFind from './components/QuickFind.svelte';
@@ -201,6 +213,10 @@
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
   let tabDumpModalOpen = $state(false);
+  let tabDumpModalChannelSlug = $state<string | null>(null);
+  let pendingDeleteChannel = $state<Channel | null>(null);
+  let deletingChannel = $state(false);
+  let uiZoom = $state<number>(1.0);
 
   let highlightedItemId = $state<string | null>(null);
   let focusedItemId = $state<string | null>(null);
@@ -691,13 +707,447 @@
   }
 
   async function handleCopyItem(item: Item) {
-    const text = item.body || item.links?.[0]?.url || item.attachments?.[0]?.filename || '';
+    const text =
+      item.body?.trim() ||
+      item.links?.[0]?.article_text?.trim() ||
+      item.links?.[0]?.article_markdown?.trim() ||
+      item.links?.[0]?.description?.trim() ||
+      item.links?.[0]?.url ||
+      item.attachments?.[0]?.filename ||
+      '';
     if (!text) return;
+    const ok = await copyTextWithFallback(text);
+    showToast(ok ? 'Copied to clipboard' : 'Copy failed');
+  }
+
+  async function applyUiZoom(next: number, showFeedback = true) {
+    const clamped = Math.round(Math.max(0.7, Math.min(1.5, next)) * 100) / 100;
     try {
-      await navigator.clipboard.writeText(text);
-      showToast('Copied to clipboard');
+      const actual = await setUiZoom(clamped);
+      uiZoom = actual;
+      if (showFeedback) {
+        showToast(`Zoom ${Math.round(actual * 100)}%`, { durationMs: 1400 });
+      }
     } catch {
-      showToast('Copy failed');
+      uiZoom = clamped;
+    }
+  }
+
+  async function handleRevealAttachment(att: Attachment) {
+    if (att.source_offline) {
+      showToast('Linked source is offline');
+      return;
+    }
+    try {
+      let localPath: string | null = null;
+      try {
+        const loc = await fetchAttachmentLocation(att.id);
+        if (loc.exists_on_hub && loc.local_path) {
+          localPath = loc.local_path;
+        }
+      } catch {}
+      await revealAttachmentInFileManager({
+        attachmentId: att.id,
+        filename: att.filename,
+        downloadUrl: getDownloadUrl(att.content_url),
+        localPath
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to open file location');
+    }
+  }
+
+  async function moveItemToChannel(target: Item, targetSlug: string) {
+    try {
+      await updateItem(target.id, { channel_slug: targetSlug, clear_thread: true });
+      showToast(`Moved to #${targetSlug}`);
+      scheduleTabDumpRefresh();
+      await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
+    } catch {
+      showToast('Move failed');
+    }
+  }
+
+  function buildMoveChannelSubmenu(item: Item): ContextMenuEntry {
+    const destinations = channels.filter(
+      (c) => c.slug !== item.channel_slug && c.id !== item.channel_id
+    );
+    return {
+      kind: 'submenu',
+      id: 'move-channel',
+      label: 'Move to Channel',
+      icon: 'arrow-right',
+      items: destinations.map((ch) => ({
+        kind: 'action' as const,
+        id: `move-${ch.id}`,
+        label: ch.slug,
+        icon: ch.kind === 'scratchpad' ? 'inbox' : 'hash',
+        onSelect: () => moveItemToChannel(item, ch.slug)
+      }))
+    };
+  }
+
+  async function openTabDumpUrlsInWindow(item: Item) {
+    try {
+      const detail = await fetchTabDump(item.id);
+      const urls = detail.tabs
+        .map(
+          (t) =>
+            t.links?.[0]?.canonical_url ||
+            t.links?.[0]?.url ||
+            (typeof t.metadata?.tab_url === 'string' ? t.metadata.tab_url : t.body)
+        )
+        .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
+      if (urls.length === 0) {
+        showToast('No remaining tabs to open');
+        return;
+      }
+      const opened = await openUrlsInNewBrowserWindow(urls);
+      showToast(`Opened ${opened} ${opened === 1 ? 'tab' : 'tabs'} in a new browser window`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to open tabs');
+    }
+  }
+
+  function openAttachmentContextMenu(
+    e: MouseEvent,
+    att: Attachment,
+    item: Item,
+    triggerEditTags?: () => void
+  ) {
+    const tauriActive = isTauri();
+    const isSel = selectedIds.has(att.id);
+    const entries: ContextMenuEntry[] = [];
+
+    if (att.kind === 'image' || att.kind === 'video') {
+      entries.push({
+        kind: 'action',
+        id: 'preview',
+        label: 'Open Preview',
+        icon: att.kind === 'video' ? 'video' : 'image',
+        onSelect: () => {
+          lightboxEntry = { att, item };
+        }
+      });
+    }
+    if (tauriActive && att.kind === 'image' && !att.source_offline) {
+      entries.push({
+        kind: 'action',
+        id: 'float',
+        label: 'Float Window',
+        icon: 'pip',
+        onSelect: () => handleFloatImages([att])
+      });
+    }
+    if (tauriActive && !att.source_offline) {
+      entries.push({
+        kind: 'action',
+        id: 'reveal',
+        label: fileManagerRevealLabel(),
+        icon: 'folder-open',
+        onSelect: () => handleRevealAttachment(att)
+      });
+    }
+    if (!att.source_offline) {
+      entries.push({
+        kind: 'action',
+        id: 'download',
+        label: 'Download File',
+        icon: 'download',
+        onSelect: () => handleDownloadSingleAttachment(att)
+      });
+    }
+    entries.push({
+      kind: 'action',
+      id: 'share',
+      label: 'Create 24h Share Link',
+      icon: 'share',
+      onSelect: () => handleShareItemIds([item.id], att.filename)
+    });
+
+    entries.push({ kind: 'divider' });
+
+    entries.push({
+      kind: 'action',
+      id: 'select',
+      label: isSel ? 'Deselect' : 'Select',
+      icon: 'check',
+      onSelect: () => toggleSelectAttachment(att)
+    });
+    entries.push({
+      kind: 'action',
+      id: 'pin',
+      label: item.pinned ? 'Unpin' : 'Pin',
+      icon: item.pinned ? 'pin-filled' : 'pin',
+      onSelect: () => handleTogglePin(item)
+    });
+    entries.push(buildMoveChannelSubmenu(item));
+    entries.push({
+      kind: 'action',
+      id: 'edit-tags',
+      label: 'Edit Tags',
+      icon: 'tag',
+      onSelect: () => {
+        if (triggerEditTags) triggerEditTags();
+        else jumpToItem(item);
+      }
+    });
+
+    entries.push({ kind: 'divider' });
+    entries.push({
+      kind: 'action',
+      id: 'delete',
+      label: 'Delete',
+      icon: 'trash',
+      danger: true,
+      onSelect: async () => {
+        await deleteItem(item.id);
+        handleItemRemoved(item.id);
+        refreshBootstrap();
+      }
+    });
+
+    openContextMenu(e, entries);
+  }
+
+  function openItemContextMenu(e: MouseEvent, item: Item, triggerEditTags?: () => void) {
+    const tauriActive = isTauri();
+    const isTabDump = item.metadata?.kind === 'tab_dump';
+    const firstLink = item.links?.[0] ?? null;
+    const firstAtt = item.attachments?.[0] ?? null;
+    const copyableText =
+      item.body?.trim() ||
+      firstLink?.article_text?.trim() ||
+      firstLink?.article_markdown?.trim() ||
+      firstLink?.description?.trim() ||
+      '';
+    const entries: ContextMenuEntry[] = [];
+
+    if (isTabDump) {
+      entries.push({
+        kind: 'action',
+        id: 'open-dump',
+        label: 'Open Tab Dump',
+        icon: 'app-window',
+        onSelect: () => openTabDump(item.id)
+      });
+      entries.push({
+        kind: 'action',
+        id: 'open-dump-win',
+        label: 'Open Tabs in New Window',
+        icon: 'external-link',
+        onSelect: () => openTabDumpUrlsInWindow(item)
+      });
+    } else {
+      if (firstLink) {
+        const linkUrl = firstLink.canonical_url || firstLink.url;
+        entries.push({
+          kind: 'action',
+          id: 'open-link',
+          label: 'Open Link in Browser',
+          icon: 'external-link',
+          onSelect: () => {
+            openExternalUrl(linkUrl).catch(() => {});
+          }
+        });
+        entries.push({
+          kind: 'action',
+          id: 'copy-url',
+          label: 'Copy URL',
+          icon: 'link',
+          onSelect: async () => {
+            const ok = await copyTextWithFallback(linkUrl);
+            showToast(ok ? 'URL copied' : 'Copy failed');
+          }
+        });
+        if (firstLink.article_markdown) {
+          entries.push({
+            kind: 'action',
+            id: 'open-reader',
+            label: 'Open Reader',
+            icon: 'book-open',
+            onSelect: () => {
+              readerLink = firstLink;
+            }
+          });
+        }
+      }
+      if (copyableText) {
+        entries.push({
+          kind: 'action',
+          id: 'copy-text',
+          label: 'Copy Text',
+          icon: 'copy',
+          onSelect: async () => {
+            const ok = await copyTextWithFallback(copyableText);
+            showToast(ok ? 'Text copied' : 'Copy failed');
+          }
+        });
+      }
+      if (firstAtt && tauriActive && !firstAtt.source_offline) {
+        entries.push({
+          kind: 'action',
+          id: 'reveal',
+          label: fileManagerRevealLabel(),
+          icon: 'folder-open',
+          onSelect: () => handleRevealAttachment(firstAtt)
+        });
+      }
+      if (firstAtt && !firstAtt.source_offline) {
+        entries.push({
+          kind: 'action',
+          id: 'download',
+          label: 'Download File',
+          icon: 'download',
+          onSelect: () => handleDownloadSingleAttachment(firstAtt)
+        });
+      }
+    }
+
+    entries.push({ kind: 'divider' });
+
+    entries.push({
+      kind: 'action',
+      id: 'pin',
+      label: item.pinned ? 'Unpin' : 'Pin',
+      icon: item.pinned ? 'pin-filled' : 'pin',
+      onSelect: () => handleTogglePin(item)
+    });
+    if (!isTabDump) {
+      entries.push({
+        kind: 'action',
+        id: 'thread',
+        label: 'Open Thread',
+        icon: 'reply',
+        onSelect: () => openReplyThread(item)
+      });
+    }
+    entries.push(buildMoveChannelSubmenu(item));
+    if (!isTabDump) {
+      entries.push({
+        kind: 'action',
+        id: 'edit-tags',
+        label: 'Edit Tags',
+        icon: 'tag',
+        onSelect: () => {
+          if (triggerEditTags) triggerEditTags();
+          else jumpToItem(item);
+        }
+      });
+    }
+    entries.push({
+      kind: 'action',
+      id: 'share',
+      label: 'Create 24h Share Link',
+      icon: 'share',
+      onSelect: () => handleShareItemIds([item.id], item.body?.slice(0, 64))
+    });
+    if (firstAtt) {
+      const isSel = selectedIds.has(firstAtt.id);
+      entries.push({
+        kind: 'action',
+        id: 'select',
+        label: isSel ? 'Deselect' : 'Select',
+        icon: 'check',
+        onSelect: () => toggleSelectAttachment(firstAtt)
+      });
+    }
+
+    entries.push({ kind: 'divider' });
+    entries.push({
+      kind: 'action',
+      id: 'delete',
+      label: 'Delete',
+      icon: 'trash',
+      danger: true,
+      onSelect: async () => {
+        await deleteItem(item.id);
+        handleItemRemoved(item.id);
+        refreshBootstrap();
+      }
+    });
+
+    openContextMenu(e, entries);
+  }
+
+  function openChannelContextMenu(e: MouseEvent, ch: Channel, startRename: () => void) {
+    const entries: ContextMenuEntry[] = [];
+    if (isTauriMacOS()) {
+      entries.push({
+        kind: 'action',
+        id: 'dump-here',
+        label: 'Dump Browser Tabs Here',
+        icon: 'app-window',
+        onSelect: () => {
+          tabDumpModalChannelSlug = ch.slug;
+          tabDumpModalOpen = true;
+        }
+      });
+    }
+    if (ch.kind !== 'scratchpad') {
+      entries.push({
+        kind: 'action',
+        id: 'rename',
+        label: 'Rename Channel',
+        icon: 'file-text',
+        onSelect: () => startRename()
+      });
+    }
+    entries.push({
+      kind: 'action',
+      id: 'copy-name',
+      label: 'Copy Channel Name',
+      icon: 'copy',
+      onSelect: async () => {
+        const ok = await copyTextWithFallback(`#${ch.slug}`);
+        showToast(ok ? `Copied #${ch.slug}` : 'Copy failed');
+      }
+    });
+    if (ch.slug !== '_' && ch.slug !== 'general' && ch.kind !== 'scratchpad') {
+      entries.push({ kind: 'divider' });
+      entries.push({
+        kind: 'action',
+        id: 'delete-channel',
+        label: 'Delete Channel',
+        icon: 'trash',
+        danger: true,
+        onSelect: () => {
+          pendingDeleteChannel = ch;
+        }
+      });
+    }
+    openContextMenu(e, entries);
+  }
+
+  async function handleRenameChannel(ch: Channel, newName: string) {
+    try {
+      const updated = await updateChannel(ch.slug, { name: newName });
+      await refreshBootstrap();
+      if (activeNav.kind === 'channel' && activeNav.slug === ch.slug && updated.slug !== ch.slug) {
+        await selectNav({ kind: 'channel', slug: updated.slug });
+      }
+      showToast(`Renamed to #${updated.slug}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Rename failed');
+    }
+  }
+
+  async function confirmDeleteChannel() {
+    const ch = pendingDeleteChannel;
+    if (!ch || deletingChannel) return;
+    deletingChannel = true;
+    try {
+      await deleteChannel(ch.slug);
+      pendingDeleteChannel = null;
+      await refreshBootstrap();
+      if (activeNav.kind === 'channel' && activeNav.slug === ch.slug) {
+        await selectNav({ kind: 'channel', slug: '_' });
+      }
+      showToast(`Deleted #${ch.slug}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete channel failed');
+    } finally {
+      deletingChannel = false;
     }
   }
 
@@ -1442,11 +1892,30 @@
   function handleWindowKeydown(e: KeyboardEvent) {
     if (windowMode === 'quick-capture' || windowMode === 'float') return;
 
+    if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
+      if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        applyUiZoom(uiZoom + 0.1);
+        return;
+      }
+      if ((e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract') && !e.shiftKey) {
+        e.preventDefault();
+        applyUiZoom(uiZoom - 0.1);
+        return;
+      }
+      if ((e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') && !e.shiftKey) {
+        e.preventDefault();
+        applyUiZoom(1.0);
+        return;
+      }
+    }
+
     const modalActive =
       quickFindOpen ||
       settingsOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
+      Boolean(pendingDeleteChannel) ||
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
@@ -1533,6 +2002,9 @@
           e.preventDefault();
         } else if (readerLink) {
           readerLink = null;
+          e.preventDefault();
+        } else if (pendingDeleteChannel) {
+          pendingDeleteChannel = null;
           e.preventDefault();
         } else if (tabDumpModalOpen) {
           tabDumpModalOpen = false;
@@ -1799,6 +2271,11 @@
     (async () => {
       let tauriAutostart = false;
       if (inTauri) {
+        getUiZoom()
+          .then((z) => {
+            uiZoom = z;
+          })
+          .catch(() => {});
         const cfg = await getHubConfig();
         if (cfg?.url) {
           setHubBaseUrl(cfg.url);
@@ -1944,6 +2421,8 @@
             showToast('Move failed');
           }
         }}
+        onRenameChannel={handleRenameChannel}
+        onChannelContextMenu={openChannelContextMenu}
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
@@ -2079,7 +2558,10 @@
             {#if tauriMac && activeChannel}
               <button
                 type="button"
-                onclick={() => (tabDumpModalOpen = true)}
+                onclick={() => {
+                  tabDumpModalChannelSlug = null;
+                  tabDumpModalOpen = true;
+                }}
                 class="h-7 px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
                 title="Dump open browser tabs into this channel"
                 aria-label="Dump Tabs"
@@ -2265,6 +2747,8 @@
                   onToggleSelectAttachment={toggleSelectAttachment}
                   onRangeSelectAttachment={rangeSelectAttachment}
                   onDownloadAttachment={handleDownloadSingleAttachment}
+                  onItemContextMenu={(e, item) => openItemContextMenu(e, item)}
+                  onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item)}
                   onDragError={(msg) => showToast(msg)}
                 />
               </div>
@@ -2296,6 +2780,7 @@
                         handleItemRemoved(target.id);
                         refreshBootstrap();
                       }}
+                      onContextMenu={(e, target) => openItemContextMenu(e, target)}
                       onToast={(msg) => showToast(msg)}
                     />
                   {:else}
@@ -2338,6 +2823,8 @@
                       onToggleSelectAttachment={toggleSelectAttachment}
                       onRangeSelectAttachment={rangeSelectAttachment}
                       onDownloadAttachment={handleDownloadSingleAttachment}
+                      onItemContextMenu={openItemContextMenu}
+                      onAttachmentContextMenu={openAttachmentContextMenu}
                       onDragError={(msg) => showToast(msg)}
                     />
                   {/if}
@@ -2471,6 +2958,8 @@
         }}
         onToggleSelectAttachment={toggleSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
+        onItemContextMenu={openItemContextMenu}
+        onAttachmentContextMenu={openAttachmentContextMenu}
         onDragError={(msg) => showToast(msg)}
       />
     </div>
@@ -2542,8 +3031,10 @@
     {wsConnected}
     {installingYtdlp}
     {ytdlpInstallError}
+    {uiZoom}
     onClose={() => (settingsOpen = false)}
     onChangeTheme={handleChangeTheme}
+    onChangeUiZoom={(z) => applyUiZoom(z, false)}
     onRefreshThemes={refreshCustomThemesList}
     onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
     onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
@@ -2576,8 +3067,11 @@
   <TabDumpModal
     open={tabDumpModalOpen}
     {channels}
-    defaultChannelSlug={composeChannelSlug}
-    onClose={() => (tabDumpModalOpen = false)}
+    defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
+    onClose={() => {
+      tabDumpModalOpen = false;
+      tabDumpModalChannelSlug = null;
+    }}
     onCreated={(created, tabCount) => {
       upsertLocalItem(created);
       refreshBootstrap();
@@ -2590,5 +3084,52 @@
     onToast={(msg) => showToast(msg)}
   />
 
+  {#if pendingDeleteChannel}
+    <div
+      class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Delete #${pendingDeleteChannel.slug}`}
+    >
+      <button
+        type="button"
+        aria-label="Cancel"
+        onclick={() => !deletingChannel && (pendingDeleteChannel = null)}
+        class="fixed inset-0 cursor-default"
+      ></button>
+      <div
+        data-wzyrm-part="modal"
+        class="relative z-10 w-full max-w-[380px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3 animate-item-in"
+        style="box-shadow: var(--shadow-popover);"
+      >
+        <div class="text-[14px] font-semibold text-[var(--ink-primary)]">
+          Delete #{pendingDeleteChannel.slug}?
+        </div>
+        <p class="text-xs text-[var(--ink-muted)] leading-relaxed">
+          Items in this channel will no longer appear in the channel list. This cannot be undone from the UI.
+        </p>
+        <div class="pt-1 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={deletingChannel}
+            onclick={() => (pendingDeleteChannel = null)}
+            class="h-8 px-3 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={deletingChannel}
+            onclick={confirmDeleteChannel}
+            class="h-8 px-3 rounded-md bg-[var(--status-danger)] text-white text-xs font-medium hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+          >
+            {deletingChannel ? 'Deleting…' : 'Delete Channel'}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   <DragPreview />
+  <ContextMenu />
 {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
@@ -39,6 +40,8 @@
     onToggleSelectAttachment,
     onRangeSelectAttachment,
     onDownloadAttachment,
+    onItemContextMenu,
+    onAttachmentContextMenu,
     onDragError
   }: {
     item: Item;
@@ -67,11 +70,14 @@
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
   let addingTag = $state(false);
   let tagDraft = $state('');
+  let tagInputEl: HTMLInputElement | undefined = $state();
   let copied = $state(false);
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let copiedEmbedId = $state<string | null>(null);
@@ -198,6 +204,12 @@
     );
   }
 
+  async function openTagEditor() {
+    addingTag = true;
+    await tick();
+    tagInputEl?.focus();
+  }
+
   function submitTag(e: SubmitEvent) {
     e.preventDefault();
     const cleaned = tagDraft.trim().replace(/^#/, '');
@@ -260,6 +272,9 @@
   data-wzyrm-part="card"
   data-item-id={item.id}
   onclick={() => onFocusItem?.(item)}
+  oncontextmenu={(e) => {
+    if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
+  }}
   class={`group relative rounded-lg px-3 py-2.5 transition animate-item-in ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
@@ -643,6 +658,9 @@
           onpointerenter={() => inTauri && prewarmDragAttachments([img])}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, img)}
+          oncontextmenu={(e) => {
+            if (!item._queued) onAttachmentContextMenu?.(e, img, item, openTagEditor);
+          }}
           class={`group/img relative rounded-lg overflow-hidden border bg-[var(--bg-subtle)] transition select-none ${tileBoxClass} ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
@@ -707,6 +725,9 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           onpointerenter={() => inTauri && prewarmDragAttachments([vid])}
+          oncontextmenu={(e) => {
+            if (!item._queued) onAttachmentContextMenu?.(e, vid, item, openTagEditor);
+          }}
           class={`group/vid relative rounded-lg overflow-hidden border transition ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
@@ -803,19 +824,26 @@
   {#if audios.length > 0}
     <div class="mt-2 space-y-2">
       {#each audios as aud, aIdx (aud.id)}
-        <AudioPlayer
-          attachment={aud}
-          selected={selectedIds.has(aud.id)}
-          {selectionMode}
-          selectedGroup={selectedAttachments}
-          {themeKey}
-          auditionActive={auditionActive && aIdx === 0}
-          auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
-          auditionToggleNonce={auditionActive && aIdx === 0 ? auditionToggleNonce : 0}
-          onToggleSelect={onToggleSelectAttachment}
-          onDownload={onDownloadAttachment}
-          {onDragError}
-        />
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          oncontextmenu={(e) => {
+            if (!item._queued) onAttachmentContextMenu?.(e, aud, item, openTagEditor);
+          }}
+        >
+          <AudioPlayer
+            attachment={aud}
+            selected={selectedIds.has(aud.id)}
+            {selectionMode}
+            selectedGroup={selectedAttachments}
+            {themeKey}
+            auditionActive={auditionActive && aIdx === 0}
+            auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
+            auditionToggleNonce={auditionActive && aIdx === 0 ? auditionToggleNonce : 0}
+            onToggleSelect={onToggleSelectAttachment}
+            onDownload={onDownloadAttachment}
+            {onDragError}
+          />
+        </div>
       {/each}
     </div>
   {/if}
@@ -831,6 +859,9 @@
           onpointerenter={() => inTauri && prewarmDragAttachments([f])}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, f)}
+          oncontextmenu={(e) => {
+            if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
+          }}
           onclick={(e) => {
             if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
               e.preventDefault();
@@ -998,6 +1029,7 @@
       {#if addingTag}
         <form onsubmit={submitTag} class="inline-flex items-center">
           <input
+            bind:this={tagInputEl}
             bind:value={tagDraft}
             placeholder="add tag..."
             class="font-mono-meta text-[11px] w-24 px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"

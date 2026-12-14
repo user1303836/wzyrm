@@ -1,5 +1,6 @@
 import type {
   APIToken,
+  AttachmentLocationResponse,
   AutoExtractResponse,
   BatchItemsPayload,
   BatchItemsResponse,
@@ -664,6 +665,12 @@ export async function batchItems(payload: BatchItemsPayload): Promise<BatchItems
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+}
+
+export async function fetchAttachmentLocation(attachmentId: string): Promise<AttachmentLocationResponse> {
+  return reqJSON<AttachmentLocationResponse>(
+    `/api/v1/attachments/${encodeURIComponent(attachmentId)}/location`
+  );
 }
 
 export async function invokePluginAction(

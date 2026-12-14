@@ -15,6 +15,7 @@
     onJumpChannel,
     onTogglePin,
     onDelete,
+    onContextMenu,
     onToast
   }: {
     item: Item;
@@ -26,6 +27,7 @@
     onJumpChannel: (slug: string) => void;
     onTogglePin: (item: Item) => void;
     onDelete: (item: Item) => void;
+    onContextMenu?: (e: MouseEvent, item: Item) => void;
     onToast?: (msg: string) => void;
   } = $props();
 
@@ -84,6 +86,7 @@
 <article
   data-wzyrm-part="card"
   data-item-id={item.id}
+  oncontextmenu={(e) => onContextMenu?.(e, item)}
   onclick={() => {
     onFocusItem?.(item);
     onOpen(item);

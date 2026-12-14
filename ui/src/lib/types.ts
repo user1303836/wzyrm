@@ -383,3 +383,11 @@ export interface BatchItemsResponse {
   ok: boolean;
   affected: number;
 }
+
+export interface AttachmentLocationResponse {
+  attachment_id: string;
+  filename: string;
+  local_path: string;
+  exists_on_hub: boolean;
+  kind: 'linked' | 'view' | 'blob' | 'remote';
+}

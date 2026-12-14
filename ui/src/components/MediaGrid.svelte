@@ -20,6 +20,8 @@
     onToggleSelectAttachment,
     onRangeSelectAttachment,
     onDownloadAttachment,
+    onItemContextMenu,
+    onAttachmentContextMenu,
     onDragError
   }: {
     items: Item[];
@@ -31,6 +33,8 @@
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onItemContextMenu?: (e: MouseEvent, item: Item) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -44,6 +48,47 @@
   const selectionMode = $derived(selectedIds.size > 0);
   let suppressClickAfterDrag = false;
   let scrubState = $state<{ attId: string; ratio: number } | null>(null);
+  let spriteDims = $state<Record<string, { w: number; h: number }>>({});
+
+  function captureSpriteDims(node: HTMLImageElement, url: string) {
+    let currentUrl = url;
+    const record = () => {
+      if (node.naturalWidth > 0 && node.naturalHeight > 0) {
+        const prev = spriteDims[currentUrl];
+        if (!prev || prev.w !== node.naturalWidth || prev.h !== node.naturalHeight) {
+          spriteDims = { ...spriteDims, [currentUrl]: { w: node.naturalWidth, h: node.naturalHeight } };
+        }
+      }
+    };
+    if (node.complete && node.naturalWidth > 0) record();
+    node.addEventListener('load', record);
+    return {
+      update(nextUrl: string) {
+        currentUrl = nextUrl;
+        if (node.complete && node.naturalWidth > 0) record();
+      },
+      destroy() {
+        node.removeEventListener('load', record);
+      }
+    };
+  }
+
+  function spriteImgStyle(
+    dims: { w: number; h: number } | undefined,
+    cols: number,
+    frameIdx: number
+  ): string {
+    if (!dims || dims.w <= 0 || dims.h <= 0 || cols <= 0) {
+      return 'width: 100%; height: 100%; opacity: 0;';
+    }
+    const r = dims.w / cols / dims.h;
+    if (r >= 1) {
+      const tx = ((frameIdx + 0.5) / cols) * 100;
+      return `height: 100%; width: ${(cols * r * 100).toFixed(4)}%; left: 50%; top: 0; transform: translateX(-${tx.toFixed(4)}%);`;
+    }
+    const tx = (frameIdx / cols) * 100;
+    return `width: ${(cols * 100).toFixed(4)}%; height: ${((1 / r) * 100).toFixed(4)}%; left: 0; top: 50%; transform: translate(-${tx.toFixed(4)}%, -50%);`;
+  }
 
   function tabDumpMeta(item: Item) {
     const meta = (item.metadata ?? {}) as Record<string, unknown>;
@@ -141,6 +186,7 @@
         <button
           type="button"
           data-tab-dump-tile={tile.item.id}
+          oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
           onclick={() => {
             if (onOpenTabDump) onOpenTabDump(tile.item);
             else if (tile.item.channel_slug) onJumpChannel(tile.item.channel_slug);
@@ -188,6 +234,7 @@
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
           class={`group relative aspect-square rounded-lg overflow-hidden border bg-[var(--bg-subtle)] select-none transition ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
@@ -217,33 +264,45 @@
                 draggable="false"
                 class="w-full h-full object-cover"
               />
-            {:else if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubState?.attId === tile.att.id}
-              {@const frames = tile.att.sprite_frames!}
-              {@const idx = Math.min(frames - 1, Math.floor(scrubState.ratio * frames))}
-              {@const posPct = frames > 1 ? (idx / (frames - 1)) * 100 : 0}
-              <div
-                class="w-full h-full bg-no-repeat bg-black"
-                style={`background-image: url("${resolveAssetUrl(tile.att.sprite_url)}"); background-size: ${frames * 100}% 100%; background-position: ${posPct}% 0%;`}
-              ></div>
-              <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
-                <div
-                  class="h-full bg-[var(--accent)]"
-                  style={`width: ${Math.round(scrubState.ratio * 100)}%`}
-                ></div>
-              </div>
-            {:else if tile.att.thumb_url}
-              <img
-                src={resolveAssetUrl(tile.att.thumb_url)}
-                alt={tile.att.filename}
-                loading="lazy"
-                draggable="false"
-                class="w-full h-full object-cover"
-              />
             {:else}
-              <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] p-3">
-                <Icon name="video" size={22} class="mb-1.5" />
-                <span class="text-[11px] truncate max-w-full">{tile.att.filename}</span>
-              </div>
+              {#if tile.att.thumb_url}
+                <img
+                  src={resolveAssetUrl(tile.att.thumb_url)}
+                  alt={tile.att.filename}
+                  loading="lazy"
+                  draggable="false"
+                  class="w-full h-full object-cover"
+                />
+              {:else}
+                <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] p-3">
+                  <Icon name="video" size={22} class="mb-1.5" />
+                  <span class="text-[11px] truncate max-w-full">{tile.att.filename}</span>
+                </div>
+              {/if}
+
+              {#if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubState?.attId === tile.att.id}
+                {@const spriteUrl = resolveAssetUrl(tile.att.sprite_url)}
+                {@const frames = tile.att.sprite_frames!}
+                {@const idx = Math.min(frames - 1, Math.floor(scrubState.ratio * frames))}
+                {@const dims = spriteDims[spriteUrl]}
+                <div class="pointer-events-none absolute inset-0 overflow-hidden">
+                  <img
+                    src={spriteUrl}
+                    alt=""
+                    draggable="false"
+                    data-scrub-sprite={tile.att.id}
+                    use:captureSpriteDims={spriteUrl}
+                    class="absolute max-w-none max-h-none pointer-events-none select-none"
+                    style={spriteImgStyle(dims, frames, idx)}
+                  />
+                </div>
+                <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
+                  <div
+                    class="h-full bg-[var(--accent)]"
+                    style={`width: ${Math.round(scrubState.ratio * 100)}%`}
+                  ></div>
+                </div>
+              {/if}
             {/if}
           </button>
 
@@ -305,6 +364,7 @@
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att])}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, tile.att)}
+          oncontextmenu={(e) => onAttachmentContextMenu?.(e, tile.att, tile.item)}
           onclick={(e) => {
             if (suppressClickAfterDrag) return;
             if (e.shiftKey && onRangeSelectAttachment) {
@@ -395,6 +455,7 @@
         href={tile.url}
         target="_blank"
         rel="noopener noreferrer"
+        oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         class="aspect-square rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] flex flex-col transition"
       >
         {#if tile.imageUrl}
@@ -413,6 +474,7 @@
     {:else}
       <button
         type="button"
+        oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
         class="aspect-square rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between transition cursor-pointer"
       >

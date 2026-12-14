@@ -1,0 +1,345 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import {
+    closeContextMenu,
+    subscribeContextMenu,
+    type ContextMenuAction,
+    type ContextMenuEntry,
+    type ContextMenuState,
+    type ContextMenuSubmenu
+  } from '../lib/contextMenu';
+  import Icon from './Icon.svelte';
+
+  let menu = $state<ContextMenuState>({ open: false, x: 0, y: 0, entries: [] });
+  let menuEl: HTMLDivElement | undefined = $state();
+  let subMenuEl: HTMLDivElement | undefined = $state();
+  let posX = $state(0);
+  let posY = $state(0);
+  let activeIdx = $state(-1);
+
+  let openSubmenuId = $state<string | null>(null);
+  let subActiveIdx = $state(-1);
+  let subX = $state(0);
+  let subY = $state(0);
+
+  const openSubmenu = $derived.by((): ContextMenuSubmenu | null => {
+    if (!openSubmenuId) return null;
+    const found = menu.entries.find((e) => e.kind === 'submenu' && e.id === openSubmenuId);
+    return found && found.kind === 'submenu' ? found : null;
+  });
+
+  function selectableIndices(entries: ContextMenuEntry[]): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.kind !== 'divider' && !e.disabled) out.push(i);
+    }
+    return out;
+  }
+
+  async function clampMainPosition(rawX: number, rawY: number) {
+    posX = rawX;
+    posY = rawY;
+    await tick();
+    if (!menuEl) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = menuEl.getBoundingClientRect();
+    const pad = 8;
+    const x = rawX + rect.width > vw - pad ? Math.max(pad, rawX - rect.width) : Math.max(pad, rawX);
+    const y = rawY + rect.height > vh - pad ? Math.max(pad, rawY - rect.height) : Math.max(pad, rawY);
+    posX = Math.min(x, Math.max(pad, vw - rect.width - pad));
+    posY = Math.min(y, Math.max(pad, vh - rect.height - pad));
+  }
+
+  async function positionSubmenuForRow(rowEl: HTMLElement | null) {
+    await tick();
+    if (!menuEl || !subMenuEl) return;
+    const parentRect = menuEl.getBoundingClientRect();
+    const rowRect = rowEl?.getBoundingClientRect() ?? parentRect;
+    const subRect = subMenuEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 8;
+
+    let left = parentRect.right - 2;
+    if (left + subRect.width > vw - pad) {
+      left = Math.max(pad, parentRect.left - subRect.width + 2);
+    }
+    let top = rowRect.top - 4;
+    if (top + subRect.height > vh - pad) {
+      top = Math.max(pad, vh - subRect.height - pad);
+    }
+    subX = Math.max(pad, left);
+    subY = Math.max(pad, top);
+  }
+
+  function triggerAction(action: ContextMenuAction) {
+    if (action.disabled) return;
+    closeContextMenu();
+    action.onSelect();
+  }
+
+  async function showSubmenu(entry: ContextMenuSubmenu, rowEl: HTMLElement | null, focusFirst = false) {
+    if (entry.disabled) return;
+    openSubmenuId = entry.id;
+    const idxs = selectableIndices(entry.items);
+    subActiveIdx = focusFirst && idxs.length > 0 ? idxs[0] : -1;
+    await positionSubmenuForRow(rowEl);
+  }
+
+  function stepIndex(entries: ContextMenuEntry[], current: number, delta: number): number {
+    const valid = selectableIndices(entries);
+    if (valid.length === 0) return -1;
+    const pos = valid.indexOf(current);
+    if (pos < 0) return delta > 0 ? valid[0] : valid[valid.length - 1];
+    return valid[(pos + delta + valid.length) % valid.length];
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (!menu.open) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openSubmenuId) {
+        openSubmenuId = null;
+        subActiveIdx = -1;
+      } else {
+        closeContextMenu();
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openSubmenu) {
+        subActiveIdx = stepIndex(openSubmenu.items, subActiveIdx, 1);
+      } else {
+        activeIdx = stepIndex(menu.entries, activeIdx, 1);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openSubmenu) {
+        subActiveIdx = stepIndex(openSubmenu.items, subActiveIdx, -1);
+      } else {
+        activeIdx = stepIndex(menu.entries, activeIdx, -1);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowRight' && !openSubmenu && activeIdx >= 0) {
+      const cur = menu.entries[activeIdx];
+      if (cur && cur.kind === 'submenu' && !cur.disabled) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rowEl = menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`) ?? null;
+        showSubmenu(cur, rowEl, true);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' && openSubmenu) {
+      e.preventDefault();
+      e.stopPropagation();
+      openSubmenuId = null;
+      subActiveIdx = -1;
+      return;
+    }
+
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openSubmenu && subActiveIdx >= 0) {
+        const sub = openSubmenu.items[subActiveIdx];
+        if (sub && sub.kind === 'action') triggerAction(sub);
+      } else if (activeIdx >= 0) {
+        const cur = menu.entries[activeIdx];
+        if (cur?.kind === 'action') {
+          triggerAction(cur);
+        } else if (cur?.kind === 'submenu') {
+          const rowEl = menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`) ?? null;
+          showSubmenu(cur, rowEl, true);
+        }
+      }
+    }
+  }
+
+  onMount(() => {
+    const unsub = subscribeContextMenu((next) => {
+      menu = next;
+      openSubmenuId = null;
+      subActiveIdx = -1;
+      activeIdx = -1;
+      if (next.open) {
+        clampMainPosition(next.x, next.y);
+      }
+    });
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!menu.open) return;
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-wzyrm-context-menu]')) return;
+      closeContextMenu();
+    };
+    const onScroll = (e: Event) => {
+      if (!menu.open) return;
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-wzyrm-context-menu]')) return;
+      closeContextMenu();
+    };
+    const onBlurOrResize = () => {
+      if (menu.open) closeContextMenu();
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', handleKeydown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('blur', onBlurOrResize);
+    window.addEventListener('resize', onBlurOrResize);
+
+    return () => {
+      unsub();
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', handleKeydown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('blur', onBlurOrResize);
+      window.removeEventListener('resize', onBlurOrResize);
+    };
+  });
+</script>
+
+{#if menu.open}
+  <div
+    bind:this={menuEl}
+    data-wzyrm-context-menu
+    role="menu"
+    aria-label="Context actions"
+    style={`left: ${posX}px; top: ${posY}px; box-shadow: var(--shadow-popover);`}
+    class="fixed z-[950] min-w-[212px] max-w-[264px] py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
+  >
+    {#each menu.entries as entry, idx (entry.kind === 'divider' ? `div-${idx}` : entry.id)}
+      {#if entry.kind === 'divider'}
+        <div role="separator" class="my-1 h-px bg-[var(--border-hairline)]"></div>
+      {:else if entry.kind === 'submenu'}
+        {@const isActive = activeIdx === idx || openSubmenuId === entry.id}
+        <button
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={openSubmenuId === entry.id}
+          disabled={entry.disabled}
+          data-cm-idx={idx}
+          onmouseenter={(e) => {
+            activeIdx = idx;
+            showSubmenu(entry, e.currentTarget, false);
+          }}
+          onclick={(e) => {
+            e.stopPropagation();
+            showSubmenu(entry, e.currentTarget, true);
+          }}
+          class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 rounded-[5px] flex items-center justify-between gap-2.5 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            isActive
+              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+              : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+          }`}
+        >
+          <span class="flex items-center gap-2 min-w-0">
+            {#if entry.icon}
+              <Icon name={entry.icon} size={14} class="text-[var(--ink-secondary)]" />
+            {/if}
+            <span class="truncate">{entry.label}</span>
+          </span>
+          <Icon name="chevron-right" size={13} class="text-[var(--ink-muted)]" />
+        </button>
+      {:else}
+        {@const isActive = activeIdx === idx}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={entry.disabled}
+          data-cm-idx={idx}
+          onmouseenter={() => {
+            activeIdx = idx;
+            openSubmenuId = null;
+            subActiveIdx = -1;
+          }}
+          onclick={(e) => {
+            e.stopPropagation();
+            triggerAction(entry);
+          }}
+          class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 rounded-[5px] flex items-center justify-between gap-3 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            entry.danger
+              ? isActive
+                ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
+                : 'text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]'
+              : isActive
+                ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+          }`}
+        >
+          <span class="flex items-center gap-2 min-w-0">
+            {#if entry.icon}
+              <Icon
+                name={entry.icon}
+                size={14}
+                class={entry.danger ? 'text-[var(--status-danger)]' : 'text-[var(--ink-secondary)]'}
+              />
+            {/if}
+            <span class="truncate">{entry.label}</span>
+          </span>
+          {#if entry.shortcut}
+            <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
+              {entry.shortcut}
+            </span>
+          {/if}
+        </button>
+      {/if}
+    {/each}
+  </div>
+
+  {#if openSubmenu}
+    <div
+      bind:this={subMenuEl}
+      data-wzyrm-context-menu
+      data-wzyrm-context-submenu={openSubmenu.id}
+      role="menu"
+      aria-label={openSubmenu.label}
+      style={`left: ${subX}px; top: ${subY}px; box-shadow: var(--shadow-popover);`}
+      class="fixed z-[951] min-w-[180px] max-w-[240px] max-h-[260px] overflow-y-auto py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
+    >
+      {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
+        {#if sub.kind === 'divider'}
+          <div role="separator" class="my-1 h-px bg-[var(--border-hairline)]"></div>
+        {:else}
+          {@const sActive = subActiveIdx === sIdx}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={sub.disabled}
+            onmouseenter={() => (subActiveIdx = sIdx)}
+            onclick={(e) => {
+              e.stopPropagation();
+              triggerAction(sub);
+            }}
+            class={`w-[calc(100%-8px)] mx-1 h-[28px] px-2 rounded-[5px] flex items-center gap-2 text-left transition cursor-pointer disabled:opacity-40 ${
+              sActive
+                ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            {#if sub.icon}
+              <Icon name={sub.icon} size={13} class="text-[var(--ink-muted)]" />
+            {/if}
+            <span class="font-mono-meta text-[12px] truncate">{sub.label}</span>
+          </button>
+        {/if}
+      {/each}
+    </div>
+  {/if}
+{/if}

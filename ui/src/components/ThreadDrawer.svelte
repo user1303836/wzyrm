@@ -30,6 +30,8 @@
     onRetryMedia,
     onToggleSelectAttachment,
     onDownloadAttachment,
+    onItemContextMenu,
+    onAttachmentContextMenu,
     onDragError
   }: {
     parentItem: Item | null;
@@ -57,6 +59,8 @@
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
+    onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
@@ -117,6 +121,8 @@
           {onRetryMedia}
           {onToggleSelectAttachment}
           {onDownloadAttachment}
+          {onItemContextMenu}
+          {onAttachmentContextMenu}
           {onDragError}
         />
       </div>
@@ -168,6 +174,8 @@
             {onRetryMedia}
             {onToggleSelectAttachment}
             {onDownloadAttachment}
+            {onItemContextMenu}
+            {onAttachmentContextMenu}
             {onDragError}
           />
         {/each}

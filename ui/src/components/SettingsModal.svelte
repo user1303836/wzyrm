@@ -22,6 +22,7 @@
     findHotkeyConflict,
     formatComboDisplay,
     HOTKEY_DEFS,
+    isMacPlatform,
     type HotkeyActionDef,
     type HotkeyActionId,
     type HotkeyMap
@@ -85,8 +86,10 @@
     wsConnected,
     installingYtdlp = false,
     ytdlpInstallError = null,
+    uiZoom = 1,
     onClose,
     onChangeTheme,
+    onChangeUiZoom,
     onRefreshThemes,
     onReloadActiveCustomTheme,
     onToggleAutoDownloadMedia,
@@ -114,8 +117,10 @@
     wsConnected: boolean;
     installingYtdlp?: boolean;
     ytdlpInstallError?: string | null;
+    uiZoom?: number;
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
+    onChangeUiZoom?: (nextZoom: number) => void;
     onRefreshThemes: () => Promise<void>;
     onReloadActiveCustomTheme: () => Promise<void>;
     onToggleAutoDownloadMedia: (enabled: boolean) => void;
@@ -679,6 +684,58 @@
               {/if}
             </div>
           </div>
+
+          {#if isTauri() && onChangeUiZoom}
+            {@const zoomPct = Math.round(uiZoom * 100)}
+            {@const modSym = isMacPlatform ? '⌘' : 'Ctrl+'}
+            <div class="pt-4 border-t border-[var(--border-hairline)] flex items-center justify-between gap-4">
+              <div>
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Interface Scale</div>
+                <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5 font-mono-meta">
+                  {modSym}- / {modSym}+ / {modSym}0
+                </p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                {#if zoomPct !== 100}
+                  <button
+                    type="button"
+                    onclick={() => onChangeUiZoom(1)}
+                    class="h-7 px-2 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                {/if}
+                <div class="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={uiZoom <= 0.71}
+                    onclick={() => onChangeUiZoom(uiZoom - 0.1)}
+                    class="h-7 w-7 flex items-center justify-center text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    aria-label="Zoom out"
+                    title={`Zoom out (${modSym}-)`}
+                  >
+                    −
+                  </button>
+                  <span
+                    data-ui-zoom-pct
+                    class="px-2.5 font-mono-meta text-[11.5px] text-[var(--ink-primary)] tabular-nums border-x border-[var(--border-hairline)] select-none"
+                  >
+                    {zoomPct}%
+                  </span>
+                  <button
+                    type="button"
+                    disabled={uiZoom >= 1.49}
+                    onclick={() => onChangeUiZoom(uiZoom + 0.1)}
+                    class="h-7 w-7 flex items-center justify-center text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    aria-label="Zoom in"
+                    title={`Zoom in (${modSym}+)`}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            </div>
+          {/if}
 
           <!-- Multi-Platform Auto-Download Media -->
           <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">

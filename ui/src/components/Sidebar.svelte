@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
@@ -24,6 +25,8 @@
     onDeleteView,
     onDropItemOnChannel,
     onDropItemsOnChannel,
+    onRenameChannel,
+    onChannelContextMenu,
     onCloseMobile
   }: {
     categories: Category[];
@@ -45,6 +48,8 @@
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
+    onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
+    onChannelContextMenu?: (e: MouseEvent, channel: Channel, startRename: () => void) => void;
     onCloseMobile: () => void;
   } = $props();
 
@@ -55,6 +60,24 @@
   let showNewCategory = $state(false);
   let newCatName = $state('');
   let tagsExpanded = $state(false);
+  let renamingChannelId = $state<string | null>(null);
+  let renameDraft = $state('');
+  let renameInputEl: HTMLInputElement | undefined = $state();
+
+  async function startInlineRename(ch: Channel) {
+    renamingChannelId = ch.id;
+    renameDraft = ch.name;
+    await tick();
+    renameInputEl?.focus();
+    renameInputEl?.select();
+  }
+
+  async function commitInlineRename(ch: Channel) {
+    const next = renameDraft.trim();
+    renamingChannelId = null;
+    if (!next || next === ch.name || !onRenameChannel) return;
+    await onRenameChannel(ch, next);
+  }
 
   const lenses: { id: GlobalLens; label: string; icon: IconName }[] = [
     { id: 'everything', label: 'Everything', icon: 'layers' },
@@ -289,6 +312,7 @@
       <div class="pt-1 border-t border-[var(--border-hairline)]">
         <button
           type="button"
+          oncontextmenu={(e) => onChannelContextMenu?.(e, scratchpad, () => startInlineRename(scratchpad))}
           onclick={() => {
             onSelect({ kind: 'channel', slug: scratchpad.slug });
             onCloseMobile();
@@ -418,8 +442,32 @@
       <div class="space-y-0.5">
         {#each uncategorized as ch (ch.id)}
           <div>
+            {#if renamingChannelId === ch.id}
+              <form
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  commitInlineRename(ch);
+                }}
+                class="px-1.5 py-0.5"
+              >
+                <input
+                  bind:this={renameInputEl}
+                  bind:value={renameDraft}
+                  onblur={() => commitInlineRename(ch)}
+                  onkeydown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      renamingChannelId = null;
+                    }
+                  }}
+                  aria-label={`Rename #${ch.slug}`}
+                  class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none"
+                />
+              </form>
+            {:else}
             <button
               type="button"
+              oncontextmenu={(e) => onChannelContextMenu?.(e, ch, () => startInlineRename(ch))}
               onclick={() => {
                 onSelect({ kind: 'channel', slug: ch.slug });
                 onCloseMobile();
@@ -443,6 +491,7 @@
                 <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]">{ch.item_count}</span>
               {/if}
             </button>
+            {/if}
 
             {#if ch.threads && ch.threads.length > 0}
               <div class="ml-4 pl-2 border-l border-[var(--border-hairline)] mt-0.5 space-y-0.5">
@@ -485,8 +534,32 @@
           {#if !group.cat.collapsed}
             <div class="space-y-0.5 mt-0.5">
               {#each group.channels as ch (ch.id)}
+                {#if renamingChannelId === ch.id}
+                  <form
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      commitInlineRename(ch);
+                    }}
+                    class="px-1.5 py-0.5"
+                  >
+                    <input
+                      bind:this={renameInputEl}
+                      bind:value={renameDraft}
+                      onblur={() => commitInlineRename(ch)}
+                      onkeydown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          renamingChannelId = null;
+                        }
+                      }}
+                      aria-label={`Rename #${ch.slug}`}
+                      class="w-full h-[28px] px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[13px] text-[var(--ink-primary)] outline-none"
+                    />
+                  </form>
+                {:else}
                 <button
                   type="button"
+                  oncontextmenu={(e) => onChannelContextMenu?.(e, ch, () => startInlineRename(ch))}
                   onclick={() => {
                     onSelect({ kind: 'channel', slug: ch.slug });
                     onCloseMobile();
@@ -510,6 +583,7 @@
                     <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]">{ch.item_count}</span>
                   {/if}
                 </button>
+                {/if}
               {/each}
             </div>
           {/if}
