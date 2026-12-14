@@ -314,7 +314,7 @@ export async function testHubConnection(
 }
 
 export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
-  return reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal });
+  return reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal, priority: signal ? 'low' : 'auto' });
 }
 
 export function sendToClipboard(itemId: string, files?: string | string[]): Promise<{ ok: boolean }> {
@@ -926,6 +926,7 @@ export async function postItem(
     }
     return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/items`, {
       method: 'POST',
+      priority: 'high',
       body: form
     });
   }
@@ -938,6 +939,7 @@ export async function postItem(
 
   return reqJSON<Item>(`/api/v1/channels/${encodeURIComponent(channelIdOrSlug)}/items`, {
     method: 'POST',
+    priority: 'high',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       body: opts.body ?? '',

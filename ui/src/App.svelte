@@ -1,8 +1,12 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { autofocus, escape, focusPanel, restoreFocus, showDialog } from './lib/focus';
-  import { createFeedScroll } from './lib/feedScroll';
+  import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, restoreFocus, showDialog } from './lib/focus';
+  import { dismissLayer } from './lib/layerStack';
+  import { installTooltips } from './lib/tooltip';
+  import { installEdgeScroll } from './lib/edgeScroll';
+  import { captureFeedAnchor, createFeedScroll, nearBottom, restoreFeedAnchor } from './lib/feedScroll';
+  import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { createSpacePreview } from './lib/lightboxPeek';
   import {
     createNavHistory, navFromHash, sameWorkspace, workspaceQuery, workspaceState,
@@ -55,6 +59,7 @@
     deleteSavedView,
     denyPairingSession,
     discoverNearbyHubs,
+    fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
     fetchGlobalItems,
@@ -62,6 +67,7 @@
     fetchPrefs,
     fetchStatus,
     fetchTabDump,
+    fileLink,
     getAuthToken,
     getEffectiveHubUrl,
     getLibraryHandoffStatus,
@@ -167,9 +173,11 @@
     type StashEventPayload
   } from './lib/native';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
+  import { copyFeedback, type CopySource } from './lib/copyFeedback';
+  import CopyFeedback from './components/CopyFeedback.svelte';
   import { highlightPassage, rememberUse, youtubeAt } from './lib/quickFind';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
   import { lenses } from './lib/sidebar';
   import { filterQuery, matchesType, typeFilters, utilityActions, type TypeFilter, type UtilityId } from './lib/workspace';
@@ -218,12 +226,20 @@
   const inTauri = isTauri();
   const tauriMac = isTauriMacOS();
 
-  let categories = $state<Category[]>([]);
-  let channels = $state<Channel[]>([]);
+  const initialLibraryId = getStoredLibraryId();
+  const initialHub = getEffectiveHubUrl();
+  const cached = auxiliaryWindow || isPairRoute ? null : loadLocalCache(initialHub, initialLibraryId);
+  const lastChannel = cached?.channels.find(c => c.id === cached.channelId);
+  const startNav: NavTarget = navFromHash(location.hash, cached?.savedViews) ??
+    { kind: 'channel', slug: lastChannel?.slug ?? 'general', threadId: null };
+  const warm = startNav.kind === 'channel' && !startNav.threadId && startNav.slug === lastChannel?.slug;
+
+  let categories = $state<Category[]>(cached?.categories ?? []);
+  let channels = $state<Channel[]>(cached?.channels ?? []);
   const currentChannels = $derived(channelIndex(channels));
   let channelRevision = 0;
-  let tags = $state<Tag[]>([]);
-  let savedViews = $state<SavedView[]>([]);
+  let tags = $state<Tag[]>(cached?.tags ?? []);
+  let savedViews = $state<SavedView[]>(cached?.savedViews ?? []);
   let viewRevision = 0;
   let routingRules = $state<RoutingRule[]>([]);
   let customThemes = $state<CustomThemeMeta[]>([]);
@@ -243,8 +259,8 @@
   let autoTagVocabularyOnly = $state<boolean>(false);
   let sidebarCollapsed = $state<boolean>(false);
 
-  let activeNav = $state<NavTarget>({ kind: 'channel', slug: 'general', threadId: null });
-  let viewMode = $state<WorkspaceState['viewMode']>('stream');
+  let activeNav = $state<NavTarget>(startNav);
+  let viewMode = $state<WorkspaceState['viewMode']>(warm ? lastChannel!.default_view : 'stream');
   const viewModes = $derived<WorkspaceState['viewMode'][]>(
     activeNav.kind === 'lens' && activeNav.lens === 'file' ? ['stream', 'grid', 'list'] : ['stream', 'grid']
   );
@@ -265,17 +281,18 @@
   let savingFilter = $state(false);
   let viewDraft = $state<{ name: string; query: string } | null>(null);
 
+  onMount(installTooltips);
   onMount(() => subscribeContextMenu((menu) => menuAnchor = menu.anchor));
 
-  let items = $state.raw<Item[]>([]);
-  let loadingFeed = $state(true);
+  let items = $state.raw<Item[]>(warm ? cached!.items : []);
+  let loadingFeed = $state(!warm);
   let feedError = $state<string | null>(null);
   let feedRequestSeq = 0;
   let feedSearch: AbortController | undefined;
   const recentFeeds = new Map<string, Item[] | null>();
-  const initialLibraryId = getStoredLibraryId();
   let activeLibraryId = $state<string | null>(initialLibraryId);
-  let feedHub = getEffectiveHubUrl();
+  let feedHub = initialHub;
+  let liveChannelId = $state<string>();
   let feedToken = getAuthToken();
   let feedLibraryId: string | null = initialLibraryId;
   let savedAfterReconnect: Set<string> | undefined;
@@ -414,7 +431,8 @@
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
-  let sendingReply = $state(false);
+  let sendingReplies = $state(0);
+  const creatingThreads = new Map<string, ReturnType<typeof createThread>>();
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
   let inspectedTarget = $state<{
@@ -498,6 +516,24 @@
   const activeChannel = $derived.by(() => {
     const nav = activeNav;
     return nav.kind === 'channel' ? channels.find((c) => c.slug === nav.slug) ?? null : null;
+  });
+
+  $effect(() => {
+    if (!liveChannelId || liveChannelId !== activeChannel?.id || activeNav.kind !== 'channel' ||
+        activeNav.threadId || typeFilter !== 'all' || dateFilter || loadingFeed || feedError ||
+        activeLibraryId !== feedLibraryId || !activeLibraryId) return;
+    const hub = feedHub;
+    const library = activeLibraryId;
+    const snapshot = { categories, channels, tags, savedViews, channelId: liveChannelId, items };
+    function save() {
+      if (hub === getEffectiveHubUrl() && library === activeLibraryId) saveLocalCache(hub, library, snapshot);
+    }
+    const timer = setTimeout(save, 180);
+    window.addEventListener('pagehide', save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', save);
+    };
   });
 
   const activeThread = $derived.by(() => {
@@ -622,17 +658,61 @@
 
   const streamItems = $derived(sort === 'newest' ? [...filteredItems].reverse() : filteredItems);
   const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
-  const oldestId = $derived(streamItems[0]?.id);
+  const latestAtTop = $derived(viewMode === 'grid' ? sort !== 'oldest' : recentView);
+  let arrivals = $state.raw<string[]>([]);
+  const newItemCount = $derived.by(() => {
+    if (!arrivals.length) return 0;
+    const ids = new Set(arrivals);
+    return filteredItems.filter(item => ids.has(item.id)).length;
+  });
+
+  function atLatest(viewport: HTMLElement) {
+    return latestAtTop ? viewport.scrollTop <= 24 : nearBottom(viewport);
+  }
+
+  function showLatest() {
+    if (!feedViewportEl) return;
+    arrivals = [];
+    if (latestAtTop) feedViewportEl.scrollTop = 0;
+    else if (streamEl) feedScroll.pin();
+    else feedViewportEl.scrollTop = feedViewportEl.scrollHeight;
+  }
 
   $effect.pre(() => {
-    const viewport = feedViewportEl;
-    if (!oldestId || !viewport || !streamEl || !feedScroll.reading) return;
-    const first = streamEl.querySelector<HTMLElement>('[data-item-id]');
-    if (!first || first.dataset.itemId === oldestId) return;
-    // Measure the retained row, so simultaneous arrivals below it don't count as prepended history.
-    const top = first.getBoundingClientRect().top;
-    void tick().then(() => {
-      if (first.isConnected && feedScroll.reading) viewport.scrollTop += first.getBoundingClientRect().top - top;
+    void filteredItems;
+    // Only row mutations should restore this anchor. A view switch has its own target.
+    untrack(() => {
+      const viewport = feedViewportEl;
+      const scroll = feedScroll;
+      if (!viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
+      const anchor = captureFeedAnchor(viewport);
+      if (!anchor) return;
+      void tick().then(() => {
+        if (scroll === feedScroll && viewport === feedViewportEl && (!streamEl || scroll.reading)) {
+          restoreFeedAnchor(viewport, anchor);
+        }
+      });
+    });
+  });
+
+  const drawer = $derived(pinnedDrawerOpen && activeChannel ? 'pinned' : activeReplyParent ? 'thread'
+    : panels && inspectedItem ? 'inspector' : aroundAnchor ? 'around' : null);
+  $effect.pre(() => {
+    void drawer;
+    void sidebarCollapsed;
+    untrack(() => {
+      const viewport = feedViewportEl;
+      if (!viewport) return;
+      const anchor = captureFeedAnchor(viewport);
+      if (!anchor) return;
+      const scroll = feedScroll;
+      const following = !scroll.reading && atEnd(viewport);
+      scroll.release();
+      void tick().then(() => {
+        if (viewport !== feedViewportEl || scroll !== feedScroll) return;
+        restoreFeedAnchor(viewport, anchor);
+        if (following && atEnd(viewport)) scroll.pin();
+      });
     });
   });
 
@@ -1022,14 +1102,53 @@
     }
   }
 
-  async function copyFiles(files: Attachment[]) {
+  async function copyFiles(files: Attachment[], source: CopySource) {
     const library = activeLibraryId;
+    const done = copyFeedback(source);
     try {
-      showToast(await copyAttachments(files));
+      const result = await copyAttachments(files);
+      done();
+      if (files.length === 1 && files[0].kind === 'image' && result === 'File link copied') showToast(result);
       for (const file of files) rememberUse(library, file.item_id, file.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function copyValue(source: CopySource, value: string | Promise<string>, item?: Item, file?: Attachment) {
+    const done = copyFeedback(source);
+    const library = activeLibraryId;
+    try {
+      const text = typeof value === 'string' ? value : await value;
+      if (!text || !await copyTextWithFallback(text)) return showToast('Copy failed');
+      if (item) rememberUse(library, item.id, file?.id);
+      done();
+    } catch {
+      showToast('Copy failed');
+    }
+  }
+
+  function fileAlternate(item: Item, file: Attachment, kind: 'link' | 'download' | 'path'): ContextMenuAction['alt'] {
+    if (kind === 'path') return {
+      label: 'Copy File Path', icon: 'copy',
+      onSelect: (e) => copyValue(e, fetchAttachmentLocation(file.id).then(loc => loc.exists_on_hub ? loc.local_path : ''), item, file)
+    };
+    const url = new URL(fileLink(file));
+    if (kind === 'download') url.searchParams.set('download', '1');
+    return {
+      label: kind === 'download' ? 'Copy Download Link' : file.kind === 'image' ? 'Copy Image Link' : 'Copy File Link',
+      icon: 'link', onSelect: (e) => copyValue(e, url.href, item, file)
+    };
+  }
+
+  function copyFileAction(item: Item, file: Attachment): ContextMenuAction {
+    const image = file.kind === 'image';
+    return {
+      kind: 'action', id: 'copy-attachment', icon: 'copy',
+      label: image ? 'Copy Image' : inTauri ? 'Copy File' : 'Copy File Link',
+      alt: image || inTauri ? fileAlternate(item, file, 'link') : undefined,
+      onSelect: (e) => copyFiles([file], e)
+    };
   }
 
   async function handleDownloadSelected() {
@@ -1420,15 +1539,7 @@
     }
     addItemActions(entries, item, triggerEditTags, att);
     entries.push({ kind: 'divider' });
-    if (!att.source_offline) {
-      entries.push({
-        kind: 'action',
-        id: 'copy-attachment',
-        label: att.kind === 'image' ? 'Copy Image' : tauriActive ? 'Copy File' : 'Copy File Link',
-        icon: 'copy',
-        onSelect: () => copyFiles([att])
-      });
-    }
+    if (!att.source_offline) entries.push(copyFileAction(item, att));
     if (tauriActive && att.kind === 'image' && !att.source_offline) {
       entries.push({
         kind: 'action',
@@ -1443,6 +1554,7 @@
         kind: 'action',
         id: 'reveal',
         label: fileManagerRevealLabel(),
+        alt: fileAlternate(item, att, 'path'),
         icon: 'folder-open',
         onSelect: () => handleRevealAttachment(att)
       });
@@ -1452,6 +1564,7 @@
         kind: 'action',
         id: 'download',
         label: 'Download File',
+        alt: fileAlternate(item, att, 'download'),
         icon: 'download',
         onSelect: () => handleDownloadSingleAttachment(att)
       });
@@ -1530,6 +1643,7 @@
           kind: 'action',
           id: 'open-link',
           label: 'Open Link in Browser',
+          alt: { label: 'Copy Link URL', icon: 'link', onSelect: (e) => copyValue(e, linkUrl, item) },
           icon: 'external-link',
           onSelect: () => {
             openExternalUrl(linkUrl).catch(() => {});
@@ -1540,11 +1654,7 @@
           id: 'copy-url',
           label: 'Copy URL',
           icon: 'link',
-          onSelect: async () => {
-            const ok = await copyTextWithFallback(linkUrl);
-            if (ok) rememberUse(activeLibraryId, item.id);
-            showToast(ok ? 'URL copied' : 'Copy failed');
-          }
+          onSelect: (e) => copyValue(e, linkUrl, item)
         });
         if (firstLink.article_markdown) {
           entries.push({
@@ -1564,18 +1674,16 @@
           id: 'copy-text',
           label: 'Copy Text',
           icon: 'copy',
-          onSelect: async () => {
-            const ok = await copyTextWithFallback(copyableText);
-            if (ok) rememberUse(activeLibraryId, item.id);
-            showToast(ok ? 'Text copied' : 'Copy failed');
-          }
+          onSelect: (e) => copyValue(e, copyableText, item)
         });
       }
+      if (firstAtt && !firstAtt.source_offline) entries.push(copyFileAction(item, firstAtt));
       if (firstAtt && tauriActive && !firstAtt.source_offline) {
         entries.push({
           kind: 'action',
           id: 'reveal',
           label: fileManagerRevealLabel(),
+          alt: fileAlternate(item, firstAtt, 'path'),
           icon: 'folder-open',
           onSelect: () => handleRevealAttachment(firstAtt)
         });
@@ -1585,6 +1693,7 @@
           kind: 'action',
           id: 'download',
           label: 'Download File',
+          alt: fileAlternate(item, firstAtt, 'download'),
           icon: 'download',
           onSelect: () => handleDownloadSingleAttachment(firstAtt)
         });
@@ -1659,10 +1768,7 @@
       id: 'copy-name',
       label: 'Copy Channel Name',
       icon: 'copy',
-      onSelect: async () => {
-        const ok = await copyTextWithFallback(`#${ch.slug}`);
-        showToast(ok ? `Copied #${ch.slug}` : 'Copy failed');
-      }
+      onSelect: (e) => copyValue(e, `#${ch.slug}`)
     });
     if (ch.slug !== '_' && ch.slug !== 'general' && ch.kind !== 'scratchpad') {
       entries.push({ kind: 'divider' });
@@ -1924,6 +2030,7 @@
   }
 
   async function handleLibraryRestored() {
+    clearLocalCache(feedHub, activeLibraryId);
     storageInitialAction = 'none';
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -2111,13 +2218,11 @@
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
 
-      if (
-        activeNav.kind === 'channel' &&
-        activeNav.slug === 'general' &&
-        boot.channels.length > 0 &&
-        !boot.channels.some((c) => c.slug === 'general')
-      ) {
-        const fallback = boot.channels.find((c) => c.kind !== 'scratchpad') ?? boot.channels[0];
+      if (activeNav.kind === 'channel' && !activeChannel && boot.channels.length &&
+          (activeNav.slug === 'general' || activeNav.slug === lastChannel?.slug)) {
+        const fallback = boot.channels.find(c => c.slug === 'general') ??
+          boot.channels.find(c => c.kind !== 'scratchpad') ?? boot.channels[0];
+        items = [];
         if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
       }
 
@@ -2145,7 +2250,7 @@
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
-      void saveCachedBootstrap(boot, boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? activeLibraryId);
+      void saveCachedBootstrap(boot, library ?? activeLibraryId, getEffectiveHubUrl());
       return boot;
     } catch {
       if (!signal?.aborted && connRev === connectionRevision) isOffline = true;
@@ -2285,6 +2390,7 @@
   function resetFeedScroll(jump?: Item, restore?: NavSnapshot) {
     clearTimeout(highlightTimer);
     highlightedItemId = jump?.id ?? null;
+    arrivals = [];
     feedScroll = createFeedScroll(jump?.id);
     resumeFollowing = Boolean(restore?.following);
     if (restore || sort !== 'newest') feedScroll.save(restore?.scrollTop ?? 0);
@@ -2292,10 +2398,13 @@
 
   async function loadFeed(
     nav: NavTarget,
-    opts?: { silent?: boolean; jump?: Item; restore?: NavSnapshot }
+    opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot }
   ) {
     if (opts?.silent) invalidateFeeds();
-    else resetFeedScroll(opts?.jump, opts?.restore);
+    else if (!opts?.warm) {
+      liveChannelId = undefined;
+      resetFeedScroll(opts?.jump, opts?.restore);
+    }
     const reqSeq = ++feedRequestSeq;
     feedSearch?.abort();
     const serverType = typeFilter === 'all' ? undefined : typeFilter;
@@ -2326,13 +2435,13 @@
     const changes = new Map<string, Item | null>();
     pendingFeedChanges = changes;
     const recent = recentFeeds.get(key);
-    let cached = recent;
+    let cached = recent ?? (opts?.warm ? items : undefined);
     const restore = async () => {
       if (opts?.silent) return;
-      loadingFeed = true;
+      loadingFeed = !opts?.warm;
       feedError = null;
       if (recent === undefined && (!savedAfterReconnect || savedAfterReconnect.has(key))) {
-        cached = await loadCachedFeed(key, lib);
+        cached = await loadCachedFeed(key, lib) ?? cached;
       }
       if (!cached?.length || pendingFeedChanges !== changes) return;
       const rows = skipQueued || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
@@ -2376,6 +2485,7 @@
       // A response started before a live edit or deletion must not replace it.
       for (const [id, change] of changes) next = applyFeedChange(next, id, change);
       items = next;
+      if (nav.kind === 'channel' && !nav.threadId && !isServerFiltered) liveChannelId = activeChannel?.id;
       if (!changes.size && recentFeeds.get(key) === recent) {
         rememberFeed(key, fresh);
         if (fresh !== recent) {
@@ -2533,9 +2643,21 @@
   function changeViewMode(mode: typeof viewMode) {
     if (mode === viewMode) return;
     const before = captureNavigation();
+    const viewport = feedViewportEl;
+    const anchor = viewport && captureFeedAnchor(viewport, focusedItemId);
+    const refocus = viewport?.contains(document.activeElement);
+    if (focusedItemId && focusedItemId !== anchor?.id) focusedItemId = null;
     viewMode = mode;
     resetFeedScroll();
+    const scroll = feedScroll;
     navigation.push(before);
+    if (viewport && anchor) void tick().then(() => {
+      if (scroll !== feedScroll || viewport !== feedViewportEl) return;
+      scroll.release();
+      const row = restoreFeedAnchor(viewport, anchor, true);
+      if (row && refocus) focusNearest(row);
+      if (atEnd(viewport)) scroll.pin();
+    });
   }
 
   function queuedInFeed(drop: QueuedDrop, nav: NavTarget) {
@@ -2985,7 +3107,7 @@
       if (isCurrent()) showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
     } finally {
       if (isCurrent() && saved) {
-        if (queued) await refreshOfflineDrops();
+        if (queued) void refreshOfflineDrops();
         refreshLive(null);
       }
       saving--;
@@ -3548,6 +3670,12 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
+      if (ev.type === 'item.created' && !ev.replayed && ev.client_id !== clientId && feedViewportEl &&
+          !atLatest(feedViewportEl) && !items.some(item => item.id === ev.item_id) &&
+          (activeNav.kind === 'view' || !ev.payload || itemForFeed(ev.payload, activeNav))) {
+        feedScroll.release();
+        arrivals = [...arrivals.slice(-199), ev.item_id];
+      }
       refreshLive(ev.item_id);
       if (ev.actor_id !== 'system:arena' && (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged')) {
         refreshLive(null);
@@ -3595,15 +3723,21 @@
     const parentId = parent.id;
     const revision = connectionRevision;
     let saved = 0;
-    sendingReply = true;
+    sendingReplies++;
     try {
       const channel = parent.channel_id || parent.channel_slug || activeChannel?.id || '_';
       let tid = activeReplyThreadId;
       if (!tid) {
-        const th = await createThread(channel, {
-          title: (parent.body || 'Reply thread').slice(0, 48),
-          parent_item_id: parentId
-        });
+        const key = `${revision}:${parentId}`;
+        let creating = creatingThreads.get(key);
+        if (!creating) {
+          creating = createThread(channel, {
+            title: (parent.body || 'Reply thread').slice(0, 48),
+            parent_item_id: parentId
+          }).finally(() => creatingThreads.delete(key));
+          creatingThreads.set(key, creating);
+        }
+        const th = await creating;
         if (revision !== connectionRevision) return 0;
         tid = th.id;
         if (activeReplyParent?.id === parentId) activeReplyThreadId = tid;
@@ -3622,7 +3756,7 @@
     } catch {
       showToast('Failed to send reply (hub unreachable)');
     } finally {
-      sendingReply = false;
+      sendingReplies--;
     }
     return saved;
   }
@@ -3715,29 +3849,39 @@
     if (navigation.go(e.button === 3 ? -1 : 1)) e.preventDefault();
   }
 
-  function stepFocusedItem(delta: number, autoAudition: boolean) {
-    const pool = autoAudition
-      ? streamItems.filter((it) => (it.attachments ?? []).some((a) => a.kind === 'audio'))
-      : streamItems;
-    if (pool.length === 0) return;
-
-    const curIdx = focusedItemId ? pool.findIndex((it) => it.id === focusedItemId) : -1;
-    const nextIdx =
-      curIdx < 0
-        ? delta > 0
-          ? 0
-          : pool.length - 1
-        : (curIdx + delta + pool.length) % pool.length;
-
-    const target = pool[nextIdx];
+  function stepFocusedItem(e: KeyboardEvent) {
+    const viewport = feedViewportEl;
+    const key = navigationKey(e);
+    if (!viewport || !key || (key !== 'ArrowDown' && key !== 'ArrowUp' &&
+        !(viewMode === 'grid' && (key === 'ArrowLeft' || key === 'ArrowRight')))) return;
+    if (e.target !== document.body && e.target instanceof Element &&
+        !viewport.contains(e.target) && !e.target.closest('.view-switch')) return;
+    const audition = viewMode === 'stream' && isAudioAuditionContext;
+    const audioIds = audition && new Set(streamItems.filter(it => it.attachments?.some(a => a.kind === 'audio')).map(it => it.id));
+    const rows = Array.from(viewport.querySelectorAll<HTMLElement>('[data-item-id]'))
+      .filter(row => !audioIds || audioIds.has(row.dataset.itemId!));
+    if (!rows.length) return;
+    const direction = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : -1;
+    let index = rows.findIndex(row => row.contains(document.activeElement));
+    if (index < 0) index = rows.findIndex(row => row.dataset.itemId === focusedItemId);
+    if (index < 0) {
+      const { top, bottom } = viewport.getBoundingClientRect();
+      const visible = (row: HTMLElement) => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > top && rect.top < bottom;
+      };
+      index = direction > 0 ? rows.findIndex(visible) : rows.length - 1 - [...rows].reverse().findIndex(visible);
+      if (index < 0 || index >= rows.length) index = direction > 0 ? 0 : rows.length - 1;
+    } else if (viewMode === 'grid' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      index = gridNeighbor(rows, index, direction) ?? index;
+    } else {
+      index = Math.max(0, Math.min(index + direction, rows.length - 1));
+    }
+    e.preventDefault();
     feedScroll.release();
-    focusedItemId = target.id;
-    if (autoAudition) auditionNonce += 1;
-
-    requestAnimationFrame(() => {
-      const el = feedViewportEl?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(target.id)}"]`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
+    focusedItemId = rows[index].dataset.itemId!;
+    if (audition) auditionNonce++;
+    focusNearest(rows[index]);
   }
 
   function isInteractiveControl(target: EventTarget | null): boolean {
@@ -3745,6 +3889,24 @@
     return Boolean(
       target.closest('button, a, summary, [role="button"], [role="switch"], [role="checkbox"], [role="slider"], input, textarea, select')
     );
+  }
+
+  function dismissWorkspace(e: KeyboardEvent) {
+    return dismissLayer(e, [
+      pendingDeleteChannel && (() => { if (!deletingChannel) pendingDeleteChannel = null; }),
+      tabDumpModalOpen && (() => tabDumpModalOpen = false),
+      addDeviceOpen && (() => addDeviceOpen = false),
+      onboardingOpen && (() => { onboardingOpen = autoOpenedOnboarding = false; }),
+      settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
+      (quickFind || lightboxEntry || readerLink) && goBack,
+      mobileSidebarOpen && (() => mobileSidebarOpen = false),
+      showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
+      (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
+      selectedAttachments.length > 0 && clearSelection,
+      !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
+      activeArena && (() => { if (!arenaViewRef?.clearSelection()) goBack(); }),
+      !!focusedItemId && (() => focusedItemId = null)
+    ], true);
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -3755,6 +3917,11 @@
     }
     if (auxiliaryWindow || isPairRoute || document.querySelector('dialog[open], [data-wzyrm-context-menu], [data-date-filter-popover], [data-outbox-popover]')) return;
     if (e.defaultPrevented || e.isComposing) return;
+    if (e.key === 'Escape') {
+      if (draggingFiles) return;
+      dismissWorkspace(e);
+      return;
+    }
     const editing = isEditing(e);
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -3892,23 +4059,9 @@
       }
     }
 
-    // Arrow-key navigation (+ Auto-Audition in Audio lens / filter)
-    if (
-      (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
-      !e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !modalActive &&
-      !activeArena &&
-      !activeTabDumpId &&
-      viewMode === 'stream' &&
-      !editing
-    ) {
-      if (isAudioAuditionContext || focusedItemId) {
-        e.preventDefault();
-        stepFocusedItem(e.key === 'ArrowDown' ? 1 : -1, isAudioAuditionContext);
-        return;
-      }
+    if (!modalActive && !activeArena && !activeTabDumpId && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
+      stepFocusedItem(e);
+      if (e.defaultPrevented) return;
     }
 
     for (const def of HOTKEY_DEFS) {
@@ -3918,59 +4071,7 @@
       if (!matchesHotkey(e, combo, Boolean(def.allowInInput))) continue;
 
       if (def.id === 'escape') {
-        if (lightboxEntry || readerLink || quickFind) {
-          goBack();
-          e.preventDefault();
-        } else if (pendingDeleteChannel) {
-          pendingDeleteChannel = null;
-          e.preventDefault();
-        } else if (tabDumpModalOpen) {
-          tabDumpModalOpen = false;
-          e.preventDefault();
-        } else if (onboardingOpen) {
-          onboardingOpen = false;
-          autoOpenedOnboarding = false;
-          e.preventDefault();
-        } else if (addDeviceOpen) {
-          addDeviceOpen = false;
-          e.preventDefault();
-        } else if (settingsOpen) {
-          settingsOpen = false;
-          e.preventDefault();
-        } else if (mobileSidebarOpen) {
-          mobileSidebarOpen = false;
-          e.preventDefault();
-        } else if (aroundAnchor) {
-          aroundAnchor = null;
-          e.preventDefault();
-        } else if (showNewThread) {
-          showNewThread = false;
-          newThreadTitle = '';
-          e.preventDefault();
-        } else if (activeTabDumpId && !inspectedTarget && !activeReplyParent) {
-          if (!tabDumpViewRef?.clearSelection()) {
-            goBack();
-          }
-          e.preventDefault();
-        } else if (selectedAttachments.length > 0) {
-          clearSelection();
-          e.preventDefault();
-        } else if (pinnedDrawerOpen) {
-          pinnedDrawerOpen = false;
-          e.preventDefault();
-        } else if (inspectedTarget) {
-          inspectedTarget = null;
-          e.preventDefault();
-        } else if (activeReplyParent) {
-          activeReplyParent = null;
-          e.preventDefault();
-        } else if (activeArena) {
-          if (!arenaViewRef?.clearSelection()) goBack();
-          e.preventDefault();
-        } else if (focusedItemId) {
-          focusedItemId = null;
-          e.preventDefault();
-        }
+        dismissWorkspace(e);
         return;
       }
 
@@ -4166,9 +4267,9 @@
     }
 
     const initialHash = location.hash;
+    const stopEdgeScroll = installEdgeScroll();
+    const stopLongPress = installLongPress();
     void loadQuickFind();
-    const initNav = navFromHash(initialHash);
-    if (initNav) activeNav = initNav;
     const scrollRestoration = history.scrollRestoration;
     history.scrollRestoration = 'manual';
     navigation.reset(history);
@@ -4184,18 +4285,20 @@
     });
     void refreshOfflineDrops();
 
-    loadCachedBootstrap(activeLibraryId).then((cached) => {
-      if (cached && !serverInfo) {
-        categories = cached.categories;
-        channels = cached.channels;
-        tags = cached.tags;
-        if (!viewRevision) savedViews = cached.saved_views ?? cached.views ?? [];
-        routingRules = cached.routing_rules ?? cached.rules ?? [];
-        if (cached.custom_themes) customThemes = cached.custom_themes;
-        serverInfo = cached.server_info;
-        if (cached.status) statusInfo = cached.status;
-        if (cached.prefs) applyPrefsObject(cached.prefs);
-        latestSeq = cached.latest_seq;
+    loadCachedBootstrap(initialLibraryId, initialHub).then((offline) => {
+      if (offline && !serverInfo && activeLibraryId === initialLibraryId && getEffectiveHubUrl() === initialHub) {
+        if (!cached) {
+          categories = offline.categories;
+          channels = offline.channels;
+          tags = offline.tags;
+          if (!viewRevision) savedViews = offline.saved_views ?? offline.views ?? [];
+        }
+        routingRules = offline.routing_rules ?? offline.rules ?? [];
+        if (offline.custom_themes) customThemes = offline.custom_themes;
+        serverInfo = offline.server_info;
+        if (offline.status) statusInfo = offline.status;
+        if (offline.prefs) applyPrefsObject(offline.prefs);
+        latestSeq = offline.latest_seq;
       }
     });
 
@@ -4234,6 +4337,14 @@
         if (cfg?.url) {
           setHubBaseUrl(cfg.url);
           setAuthToken(cfg.token ?? null);
+          if (getEffectiveHubUrl() !== initialHub) {
+            channels = [];
+            categories = [];
+            savedViews = [];
+            tags = [];
+            items = [];
+            loadingFeed = true;
+          }
         }
         if (cfg?.library_id) {
           adoptLibraryIdentity(cfg.library_id);
@@ -4271,7 +4382,12 @@
         applyWorkspace(workspaceState(activeNav, activeChannel?.default_view));
         navigation.reset();
       }
-      if (atStart || !feedRequestSeq) await loadFeed(activeNav);
+      if (atStart || !feedRequestSeq) {
+        const reconcile = warm && activeLibraryId === initialLibraryId &&
+          initialHub === getEffectiveHubUrl() && activeChannel?.id === lastChannel?.id;
+        if (warm && !reconcile && !feedRequestSeq) items = [];
+        await loadFeed(activeNav, { warm: reconcile, silent: reconcile && !!boot });
+      }
       if (typeof requestIdleCallback === 'function') {
         warmPanels = requestIdleCallback(loadPanels);
       }
@@ -4325,6 +4441,8 @@
       feedSearch?.abort();
       overlayRequest?.abort();
       history.scrollRestoration = scrollRestoration;
+      stopEdgeScroll();
+      stopLongPress();
       window.removeEventListener('popstate', onPop);
       window.removeEventListener('keydown', handleHistoryKey, true);
       window.removeEventListener('mouseup', handleHistoryMouse);
@@ -4487,22 +4605,22 @@
             <button type="button" class="header-button" onclick={toggleSidebar}
               aria-label={narrowSidebar.current ? 'Open channels' : 'Toggle sidebar'}
               aria-expanded={narrowSidebar.current ? mobileSidebarOpen : !sidebarCollapsed}
-              title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}>
+              data-shortcut={formatComboDisplay(hotkeys.toggle_sidebar)}>
               <Icon name={narrowSidebar.current ? 'menu' : 'sidebar'} />
             </button>
             <div class="flex shrink-0">
               <button type="button" class="history-button" aria-label="Back" disabled={!navControls.canBack}
-                title={`Back (${formatComboDisplay(hotkeys.history_back)})`} onclick={goBack}>
+                data-shortcut={formatComboDisplay(hotkeys.history_back)} onclick={goBack}>
                 <Icon name="chevron-left" size={16} />
               </button>
               <button type="button" class="history-button" aria-label="Forward" disabled={!navControls.canForward}
-                title={`Forward (${formatComboDisplay(hotkeys.history_forward)})`} onclick={() => navigation.go(1)}>
+                data-shortcut={formatComboDisplay(hotkeys.history_forward)} onclick={() => navigation.go(1)}>
                 <Icon name="chevron-right" size={16} />
               </button>
             </div>
             {#if sidebarCollapsed || narrowSidebar.current}
               <button type="button" class="header-button" aria-label="Quick Find" onclick={() => openQuickFind(null)}
-                title={`Quick Find (${formatComboDisplay(hotkeys.quick_find)})`}>
+                data-shortcut={formatComboDisplay(hotkeys.quick_find)}>
                 <Icon name="search" />
               </button>
             {/if}
@@ -4529,7 +4647,7 @@
           <div class="header-actions flex items-center gap-1 @[440px]/toolbar:gap-2 shrink-0">
             <button type="button" class="header-button" class:active={hasFilters} aria-label="Filter"
               data-filter-trigger aria-haspopup="menu" aria-expanded={menuAnchor?.hasAttribute('data-filter-trigger') ?? false}
-              onclick={(e) => openFilters(e.currentTarget)} title="Filter">
+              onclick={(e) => openFilters(e.currentTarget)} data-tip>
               <Icon name="filter" /><span class="hidden @[390px]/toolbar:inline">Filter</span>
             </button>
             {#if !audioLens}
@@ -4537,7 +4655,7 @@
               {#each viewModes as mode}
                 {@const label = mode === 'stream' ? 'Stream' : mode === 'grid' ? 'Grid' : 'List'}
                 <button type="button" class="header-button" aria-pressed={viewMode === mode} aria-label={label}
-                  title={`${label} (${formatComboDisplay(hotkeys.toggle_view)})`}
+                  data-shortcut={formatComboDisplay(hotkeys.toggle_view)}
                   onclick={() => changeViewMode(mode)}>
                   <Icon name={mode === 'stream' ? 'list' : mode === 'grid' ? 'grid' : 'table'} size={14} />
                   <span class="hidden @[520px]/toolbar:inline">{label}</span>
@@ -4546,7 +4664,7 @@
             </div>
             {/if}
             {#if narrowSidebar.current}
-              <button type="button" class="header-button" title="More" aria-label="More" aria-haspopup="menu"
+              <button type="button" class="header-button" data-tip aria-label="More" aria-haspopup="menu"
                 data-utility-overflow aria-expanded={menuAnchor?.hasAttribute('data-utility-overflow') ?? false}
                 onclick={(e) => openMore(e.currentTarget)}>
                 <Icon name="more" /><span class="hidden @[490px]/toolbar:inline">More</span>
@@ -4581,15 +4699,17 @@
                 </button>
               {/if}
             </div>
-            <button type="button" aria-haspopup="dialog" onclick={() => viewDraft = {
-              name: [
-                activeNav.kind === 'tag' ? `#${activeNav.tag}` : headerTitle,
-                typeFilter === 'all' ? '' : filterChip,
-                resolvedDateFilter?.label
-              ].filter(Boolean).join(' · '),
-              query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr)
-            }}><Icon name="bookmark" size={13} />Save view</button>
-            <button type="button" onclick={clearFilters}>Clear</button>
+            <div class="filter-actions">
+              <button type="button" aria-haspopup="dialog" onclick={() => viewDraft = {
+                name: [
+                  activeNav.kind === 'tag' ? `#${activeNav.tag}` : headerTitle,
+                  typeFilter === 'all' ? '' : filterChip,
+                  resolvedDateFilter?.label
+                ].filter(Boolean).join(' · '),
+                query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr)
+              }}><Icon name="bookmark" size={13} />Save view</button>
+              <button type="button" onclick={clearFilters}>Clear</button>
+            </div>
           </div>
         {/if}
 
@@ -4711,8 +4831,14 @@
         {/if}
 
         <div class="relative flex-1 min-h-0 flex flex-col">
-          <div bind:this={feedViewportEl} data-wzyrm-part="feed" class={['flex-1 overflow-y-auto', !audioLens && viewMode === 'stream' && 'px-3 sm:px-6 py-4']}
+          <div bind:this={feedViewportEl} data-wzyrm-part="feed"
             role="presentation" onpointermove={() => pointToPreview = true}
+            onscroll={(e) => { if (arrivals.length && atLatest(e.currentTarget)) arrivals = []; }}
+            onfocusin={(e) => {
+              const id = e.target instanceof Element && e.target.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
+              if (id) focusedItemId = id;
+            }}
+            class={['flex-1 overflow-y-auto', !audioLens && viewMode === 'stream' && 'px-3 sm:px-6 py-4']}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
             {#if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
@@ -4962,6 +5088,15 @@
             {/if}
           </div>
 
+          {#if newItemCount}
+            <button type="button" class="new-items" data-wzyrm-part="new-items" aria-live="polite"
+              style:bottom={latestAtTop ? undefined : (actionsHeight ? actionsHeight + 28 : 12) + 'px'}
+              style:top={latestAtTop ? '12px' : undefined} onclick={showLatest}>
+              {newItemCount} new {newItemCount === 1 ? 'item' : 'items'}
+              <Icon name="arrow-up" size={14} class={latestAtTop ? '' : 'rotate-180'} />
+            </button>
+          {/if}
+
           <SelectionBar
             bind:actionsHeight
             selected={selectedAttachments}
@@ -4969,7 +5104,7 @@
             onKeepOnShelf={keepSelectionOnShelf}
             onTagSelected={tagSelectedItems}
             onFloatImages={handleFloatImages}
-            onCopySelected={() => copyFiles(selectedAttachments)}
+            onCopySelected={(e) => copyFiles(selectedAttachments, e)}
             onShareSelected={() => shareFiles(selectedAttachments)}
             onClear={clearSelection}
             onDragError={(msg) => showToast(msg)}
@@ -4986,6 +5121,7 @@
         {#if (!activeTabDumpId && !activeArena) || !panels}
         <Composer
           bind:this={composerRef}
+          focusShortcut={formatComboDisplay(hotkeys.focus_composer)}
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
           onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
             ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
@@ -5068,7 +5204,7 @@
         replies={threadReplies}
         loading={loadingReplies}
         error={repliesError}
-        sending={sendingReply}
+        sending={sendingReplies > 0}
         offline={isOffline}
         {selectedIds}
         {selectedAttachments}
@@ -5147,7 +5283,7 @@
     {#key connectionRevision}
       <PersistentAudioDock hidden={!!audioBrowser} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
-        bottomSpace={composeHeight + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
+        bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
       {wsConnected}
@@ -5235,7 +5371,7 @@
   {/if}
 
   {#if panels}
-    <panels.ReaderModal link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_slug || composeChannelSlug}
+    <panels.ReaderModal libraryId={activeLibraryId} link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_slug || composeChannelSlug}
       onSaved={upsertLocalItem} onClose={goBack} />
 
     <panels.SettingsModal
@@ -5476,7 +5612,31 @@
   <ContextMenu />
 {/if}
 
+<CopyFeedback />
+
 <style>
+  .new-items {
+    position: absolute;
+    z-index: 25;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding-inline: 12px;
+    color: var(--ink-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: var(--shadow-toolbar);
+    cursor: pointer;
+  }
+  .new-items:hover { background: var(--bg-hover); }
   .history-button {
     display: grid;
     place-items: center;

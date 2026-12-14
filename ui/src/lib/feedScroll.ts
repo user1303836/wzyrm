@@ -1,5 +1,44 @@
 type Anchor = 'bottom' | HTMLElement | (() => HTMLElement | null) | null;
 
+export interface FeedAnchor {
+  id: string;
+  attachment?: string;
+  offset: number;
+}
+
+export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null): FeedAnchor | undefined {
+  const bounds = viewport.getBoundingClientRect();
+  const active = focused !== undefined && document.activeElement?.closest<HTMLElement>('[data-item-id]');
+  const preferred = active && viewport.contains(active) ? active
+    : focused && viewport.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(focused)}"]`);
+  function measure(row: HTMLElement): FeedAnchor {
+    return { id: row.dataset.itemId!, attachment: row.dataset.attachmentId, offset: row.getBoundingClientRect().top - bounds.top };
+  }
+  if (preferred) {
+    const rect = preferred.getBoundingClientRect();
+    if (preferred === active || (rect.bottom > bounds.top && rect.top < bounds.bottom)) return measure(preferred);
+  }
+  for (const row of viewport.querySelectorAll<HTMLElement>('[data-item-id]')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > bounds.top && rect.top < bounds.bottom) return measure(row);
+  }
+}
+
+export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, switching = false) {
+  const selector = `[data-item-id="${CSS.escape(anchor.id)}"]`;
+  const row = (anchor.attachment && viewport.querySelector<HTMLElement>(`${selector}[data-attachment-id="${CSS.escape(anchor.attachment)}"]`))
+    || viewport.querySelector<HTMLElement>(selector);
+  if (!row) return;
+  const rect = row.getBoundingClientRect();
+  const top = rect.top - viewport.getBoundingClientRect().top;
+  if (switching && top >= 0 && top + rect.height <= viewport.clientHeight) return row;
+  const offset = switching
+    ? Math.max(0, Math.min(anchor.offset, viewport.clientHeight - rect.height))
+    : anchor.offset <= -rect.height ? 0 : anchor.offset;
+  viewport.scrollTop += top - offset;
+  return row;
+}
+
 export function nearBottom(viewport: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>) {
   return viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 24;
 }

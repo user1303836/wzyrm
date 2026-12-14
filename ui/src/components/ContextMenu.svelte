@@ -2,12 +2,15 @@
   import { onMount, tick } from 'svelte';
   import {
     closeContextMenu,
+    resolveAction,
     subscribeContextMenu,
     type ContextMenuAction,
     type ContextMenuEntry,
     type ContextMenuState,
     type ContextMenuSubmenu
   } from '../lib/contextMenu';
+  import { dismissLayer } from '../lib/layerStack';
+  import { isMacPlatform } from '../lib/hotkeys';
   import Icon from './Icon.svelte';
 
   let menu = $state<ContextMenuState>({ open: false, x: 0, y: 0, entries: [] });
@@ -16,6 +19,7 @@
   let posX = $state(0);
   let posY = $state(0);
   let activeIdx = $state(-1);
+  let alternate = $state(false);
 
   let openSubmenuId = $state<string | null>(null);
   let subActiveIdx = $state(-1);
@@ -85,10 +89,11 @@
     subY = Math.max(pad, top);
   }
 
-  function triggerAction(action: ContextMenuAction) {
+  function triggerAction(action: ContextMenuAction, event: MouseEvent | KeyboardEvent) {
     if (action.disabled) return;
+    const { onSelect } = resolveAction(action, alternate || event.altKey);
     closeContextMenu();
-    action.onSelect();
+    void onSelect(event);
   }
 
   async function showSubmenu(entry: ContextMenuSubmenu, rowEl: HTMLElement | null, focusFirst = false) {
@@ -108,13 +113,18 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Alt') {
+      alternate = true;
+      if (menu.open) e.preventDefault();
+      return;
+    }
     if (!menu.open || e.isComposing || e.defaultPrevented) return;
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && e.key !== ' ') {
       const action = menu.entries.find((entry) => entry.kind === 'action' && entry.shortcut?.toLowerCase() === e.key.toLowerCase());
       if (action?.kind === 'action') {
         e.preventDefault();
         e.stopPropagation();
-        triggerAction(action);
+        triggerAction(action, e);
         return;
       }
     }
@@ -126,14 +136,10 @@
     }
 
     if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      if (openSubmenuId) {
-        openSubmenuId = null;
-        subActiveIdx = -1;
-      } else {
-        closeContextMenu();
-      }
+      dismissLayer(e, [
+        !!openSubmenuId && (() => { openSubmenuId = null; subActiveIdx = -1; }),
+        closeContextMenu
+      ]);
       return;
     }
 
@@ -192,11 +198,11 @@
       e.stopPropagation();
       if (openSubmenu && subActiveIdx >= 0) {
         const sub = openSubmenu.items[subActiveIdx];
-        if (sub && sub.kind === 'action') triggerAction(sub);
+        if (sub && sub.kind === 'action') triggerAction(sub, e);
       } else if (activeIdx >= 0) {
         const cur = menu.entries[activeIdx];
         if (cur?.kind === 'action') {
-          triggerAction(cur);
+          triggerAction(cur, e);
         } else if (cur?.kind === 'submenu') {
           const rowEl = menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`) ?? null;
           showSubmenu(cur, rowEl, true);
@@ -246,11 +252,16 @@
       closeContextMenu();
     };
     const onBlurOrResize = () => {
+      alternate = false;
       if (menu.open) closeContextMenu();
+    };
+    const onKeyup = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') alternate = false;
     };
 
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', handleKeydown, true);
+    window.addEventListener('keyup', onKeyup, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('blur', onBlurOrResize);
     window.addEventListener('resize', onBlurOrResize);
@@ -259,6 +270,7 @@
       unsub();
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', handleKeydown, true);
+      window.removeEventListener('keyup', onKeyup, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('blur', onBlurOrResize);
       window.removeEventListener('resize', onBlurOrResize);
@@ -312,6 +324,7 @@
         </button>
       {:else}
         {@const isActive = activeIdx === idx}
+        {@const action = resolveAction(entry, alternate)}
         <button
           type="button"
           role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
@@ -326,10 +339,10 @@
           }}
           onclick={(e) => {
             e.stopPropagation();
-            triggerAction(entry);
+            triggerAction(entry, e);
           }}
           class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 rounded-[5px] flex items-center justify-between gap-3 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-            entry.danger
+            action.danger
               ? isActive
                 ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
                 : 'text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]'
@@ -339,21 +352,23 @@
           }`}
         >
           <span class="flex items-center gap-2 min-w-0">
-            {#if entry.icon}
+            {#if action.icon}
               <Icon
-                name={entry.icon}
+                name={action.icon}
                 size={14}
-                class={entry.danger ? 'text-[var(--status-danger)]' : 'text-[var(--ink-secondary)]'}
+                class={action.danger ? 'text-[var(--status-danger)]' : 'text-[var(--ink-secondary)]'}
               />
             {/if}
-            <span class="truncate">{entry.label}</span>
+            {@render actionLabel(entry, action)}
           </span>
           {#if entry.checked}
             <Icon name="check" size={14} class="text-[var(--accent)]" />
-          {:else if entry.shortcut}
+          {:else if action.shortcut}
             <kbd aria-hidden="true" class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] rounded-sm px-1 shrink-0">
-              {entry.shortcut}
+              {action.shortcut}
             </kbd>
+          {:else if entry.alt}
+            {@render modifier()}
           {/if}
         </button>
       {/if}
@@ -375,6 +390,7 @@
           <div role="separator" class="my-1 h-px bg-[var(--border-hairline)]"></div>
         {:else}
           {@const sActive = subActiveIdx === sIdx}
+          {@const action = resolveAction(sub, alternate)}
           <button
             type="button"
             role="menuitem"
@@ -383,7 +399,7 @@
             onpointermove={() => { if (!sub.disabled) subActiveIdx = sIdx; }}
             onclick={(e) => {
               e.stopPropagation();
-              triggerAction(sub);
+              triggerAction(sub, e);
             }}
             class={`w-[calc(100%-8px)] mx-1 h-[28px] px-2 rounded-[5px] flex items-center gap-2 text-left transition cursor-pointer disabled:opacity-40 ${
               sActive
@@ -391,13 +407,35 @@
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            {#if sub.icon}
-              <Icon name={sub.icon} size={13} class="text-[var(--ink-muted)]" />
+            {#if action.icon}
+              <Icon name={action.icon} size={13} class="text-[var(--ink-muted)]" />
             {/if}
-            <span class="font-mono-meta text-[12px] truncate">{sub.label}</span>
+            <span class="font-mono-meta text-[12px] min-w-0" class:danger={action.danger}>
+              {@render actionLabel(sub, action)}
+            </span>
+            {#if sub.alt}{@render modifier()}{/if}
           </button>
         {/if}
       {/each}
     </div>
   {/if}
 {/if}
+
+{#snippet actionLabel(base: ContextMenuAction, action: ContextMenuAction)}
+  <span class="grid min-w-0">
+    <span class="col-start-1 row-start-1 truncate">{action.label}</span>
+    {#if base.alt}
+      <span aria-hidden="true" class="col-start-1 row-start-1 truncate invisible">{alternate ? base.label : base.alt.label}</span>
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet modifier()}
+  <kbd aria-hidden="true" class:invisible={!alternate} class="ml-auto shrink-0 font-mono-meta text-[11px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] rounded-sm px-1">
+    {isMacPlatform ? '⌥' : 'Alt'}
+  </kbd>
+{/snippet}
+
+<style>
+  .danger { color: var(--status-danger); }
+</style>

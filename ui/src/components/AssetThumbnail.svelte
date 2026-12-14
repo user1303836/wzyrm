@@ -19,7 +19,7 @@
 
 <span class="asset-thumbnail" class:fill style:--size={`${size}px`}>
   {#if image && image !== failed}
-    <img src={resolveAssetUrl(image)} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
+    <img src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
   {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
     <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
   {:else}
@@ -36,6 +36,8 @@
     flex: none;
     width: var(--size);
     height: var(--size);
+    aspect-ratio: 1;
+    contain: size;
     display: grid;
     place-items: center;
     border-radius: var(--radius-control);

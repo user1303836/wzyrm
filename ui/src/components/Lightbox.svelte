@@ -1,11 +1,13 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
+  import { dismissLayer } from '../lib/layerStack';
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
   import { savePiece } from '../lib/api';
   import { copyAttachments, copyPng, copyTextWithFallback } from '../lib/assetActions';
+  import { copyFeedback } from '../lib/copyFeedback';
   import { capturePng, mediaSource, pieceFilename, type Crop, type MediaPiece, type Region } from '../lib/pieces';
   import {
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
@@ -276,9 +278,8 @@
     }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
     if (e.metaKey || e.ctrlKey || (!volume && isEditableTarget(e.target)) || !ownsFocus()) return;
-    if (key === 'escape') {
-      if (!e.repeat) dismiss();
-    } else if (key === ' ' && entry.peek) {
+    if (dismissLayer(e, [dismiss])) return;
+    if (key === ' ' && entry.peek) {
       e.preventDefault();
     } else if (key === 'alt' && image && primary.corsMode && !cropping && !viewer?.isDragging()) {
       if (!e.repeat) option = true;
@@ -310,8 +311,9 @@
     if (e.key === '\\' || e.code === 'Backslash') flickKey = false;
   }
 
-  async function perform(action: 'copy' | 'save' | 'clip', region?: Region) {
+  async function perform(action: 'copy' | 'save' | 'clip', region?: Region, event?: MouseEvent) {
     if (busy) return;
+    const copied = action === 'copy' && !isImage && copyFeedback(event ?? null);
     busy = true;
     const source = primary;
     try {
@@ -346,6 +348,7 @@
         await copyPng(png);
         if (primary !== source) return;
         if (isImage) confirmCopy();
+        else if (copied) copied();
         else tell('Frame copied');
       } else {
         const saved = await savePiece(channel, piece, { file: await png, name: pieceFilename(att, piece) });
@@ -505,7 +508,7 @@
       {/if}
     {:else if att.kind === 'video' && !primary.failed}
       {#if primary.corsMode}
-        <button type="button" aria-label="Copy Frame" title="Copy Frame" disabled={!video || busy} onclick={() => perform('copy')}>
+        <button type="button" aria-label="Copy Frame" data-tip disabled={!video || busy} onclick={(e) => perform('copy', undefined, e)}>
           <Icon name="copy" size={14} /><span class="tool-label">Copy Frame</span>
         </button>
         <button type="button" aria-label="Save Frame" title="Save Frame" disabled={!video || busy} onclick={() => perform('save')}>
@@ -524,7 +527,7 @@
       <Icon name="download" size={16} />
     </button>
     <span class="divider"></span>
-    <button class="close" type="button" title="Close lightbox" aria-label="Close lightbox" onclick={onClose}><Icon name="x" size={17} /></button>
+    <button class="close" type="button" data-shortcut="Esc" aria-label="Close lightbox" onclick={onClose}><Icon name="x" size={17} /></button>
   </header>
 
   <div class="body">
@@ -548,7 +551,11 @@
 
     {#if showText && text}
       <aside>
-        <button type="button" onclick={async () => tell(await copyTextWithFallback(text) ? 'Text copied' : 'Copy failed')}>
+        <button type="button" onclick={async (e) => {
+          const done = copyFeedback(e);
+          if (await copyTextWithFallback(text)) done();
+          else tell('Copy failed');
+        }}>
           <Icon name="copy" size={14} />Copy recognized text
         </button>
         <div class="recognized" bind:this={recognized}>{text}</div>

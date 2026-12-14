@@ -187,7 +187,7 @@
         <time datetime={current.created_at} title={formatTimeExact(current.created_at)} data-tauri-drag-region>{localDate(current.created_at)} · {localTime(current.created_at)}</time>
       </div>
       {#if !inline}{@render ranges()}{/if}
-      <button class="close" title={floating ? 'Back to Quick Find' : 'Close timeline'} aria-label="Close timeline" onclick={onClose}>
+      <button class="close" data-tip={floating ? 'Back to Quick Find' : 'Close timeline'} data-shortcut="Esc" aria-label="Close timeline" onclick={onClose}>
         <Icon name="x" size={16} />
       </button>
     </header>

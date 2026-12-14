@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
@@ -129,14 +130,16 @@
     throw new Error('Could not copy this item.');
   }
 
-  async function act(entry: Entry, action: 'shelf' | 'copy') {
+  async function act(entry: Entry, action: 'shelf' | 'copy', event?: MouseEvent) {
     busy = true;
     try {
       if (action === 'shelf') {
         await shelf.add(entry.files.length ? entry.files.map((file) => shelfEntry(entry.item, file)) : [shelfEntry(entry.item)]);
         update(entry.item.id, { shelved: true, message: '' });
       } else {
+        const done = copyFeedback(event ?? null);
         const message = await copy(entry);
+        done();
         update(entry.item.id, { message });
       }
     } catch (error) {
@@ -203,7 +206,7 @@
           ondragstart={browserDrag} title="Drag to another app">
           <Icon name="grip" size={14} />{preparing ? 'Preparing…' : 'Drag'}
         </button>
-        <button type="button" disabled={busy} onclick={() => act(entry, 'copy')}><Icon name="copy" size={14} />Copy</button>
+        <button type="button" disabled={busy} onclick={(e) => act(entry, 'copy', e)}><Icon name="copy" size={14} />Copy</button>
         <button type="button" disabled={busy} onclick={() => act(entry, 'shelf')} aria-label="Add to Shelf">
           <Icon name={entry.shelved ? 'check' : 'plus'} size={14} />Shelf
         </button>

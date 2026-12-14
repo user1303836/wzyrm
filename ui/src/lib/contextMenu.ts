@@ -1,4 +1,4 @@
-import { isEditableTarget } from './hotkeys';
+import { isEditableTarget } from './hotkeys.ts';
 import type { IconName } from '../components/Icon.svelte';
 
 export interface ContextMenuAction {
@@ -10,7 +10,8 @@ export interface ContextMenuAction {
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
-  onSelect: () => void | Promise<void>;
+  onSelect: (event: MouseEvent | KeyboardEvent) => void | Promise<void>;
+  alt?: Pick<ContextMenuAction, 'label' | 'icon' | 'onSelect' | 'danger'>;
 }
 
 export interface ContextMenuDivider {
@@ -28,6 +29,12 @@ export interface ContextMenuSubmenu {
 }
 
 export type ContextMenuEntry = ContextMenuAction | ContextMenuDivider | ContextMenuSubmenu;
+
+export function resolveAction(action: ContextMenuAction, alternate: boolean): ContextMenuAction {
+  if (!alternate || !action.alt) return action;
+  const { label, icon = action.icon, onSelect, danger } = action.alt;
+  return { ...action, label, icon, onSelect, danger, shortcut: undefined };
+}
 
 export function moreLikeThisAction(onSelect: ContextMenuAction['onSelect']): ContextMenuAction {
   return { kind: 'action', id: 'more-like-this', icon: 'image', label: 'More like this', onSelect };
@@ -139,4 +146,49 @@ export function closeContextMenu(): void {
   if (!state.open) return;
   state = { open: false, x: 0, y: 0, entries: [] };
   emit();
+}
+
+const pressTargets = '[data-wzyrm-part="card"], [data-grid-date-group] [data-item-id], [data-wzyrm-part="pinned-drawer"] article, [data-wzyrm-part="rail"] .destination';
+
+export function installLongPress() {
+  let press: { id: number; x: number; y: number; target: Element } | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  let handled = false;
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  function cancel() {
+    clearTimeout(timer);
+    press = undefined;
+  }
+  window.addEventListener('pointerdown', e => {
+    cancel();
+    handled = false;
+    if (!e.isPrimary || e.button !== 0 || e.pointerType === 'mouse' || !(e.target instanceof Element)) return;
+    if (!e.target.closest(pressTargets) || isEditableTarget(e.target) || e.target.closest('.card-actions, [role="slider"]')) return;
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target };
+    timer = setTimeout(() => {
+      if (!press?.target.isConnected) return;
+      const { target, x, y } = press;
+      press = undefined;
+      const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: y });
+      handled = !target.dispatchEvent(menu);
+    }, 450);
+  }, options);
+  window.addEventListener('pointermove', e => {
+    if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) cancel();
+  }, options);
+  for (const event of ['pointerup', 'pointercancel', 'dragstart', 'scroll', 'blur', 'pagehide']) {
+    window.addEventListener(event, cancel, options);
+  }
+  function suppress(event: MouseEvent) {
+    if (event.type === 'contextmenu') cancel();
+    // Touch release can retarget its click to a menu action under the finger.
+    if (handled && (event.type === 'contextmenu' || event.detail > 0)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+  window.addEventListener('click', suppress, options);
+  window.addEventListener('contextmenu', suppress, options);
+  return () => { controller.abort(); cancel(); };
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { onDestroy } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -18,7 +19,7 @@
   import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { getStoredLibraryId } from '../lib/offline';
-  import { copyAttachments } from '../lib/assetActions';
+  import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
@@ -119,17 +120,11 @@
   let addingTag = $state(false);
   let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
-  let copied = $state(false);
-  let copyTimer: ReturnType<typeof setTimeout>;
-  let embedTimer: ReturnType<typeof setTimeout>;
   let dragTimer: ReturnType<typeof setTimeout>;
   onDestroy(() => {
-    clearTimeout(copyTimer);
-    clearTimeout(embedTimer);
     clearTimeout(dragTimer);
   });
   let expandedEmbedIds = $state<Set<string>>(new Set());
-  let copiedEmbedId = $state<string | null>(null);
   let brokenEmbedImgs = $state<Set<string>>(new Set());
   let failedMediaIds = $state<Set<string>>(new Set());
   let mediaRetryNonce = $state<Record<string, number>>({});
@@ -198,6 +193,23 @@
   const audios = $derived(visible.filter((a) => a.kind === 'audio'));
   const files = $derived(visible.filter((a) => a.kind === 'document' || a.kind === 'file'));
   const hasVisualAttachments = $derived(images.length > 0 || videos.length > 0);
+
+  // The keyed tile keeps its first box even when a later item.updated supplies dimensions.
+  function reservePreview(node: HTMLElement, initial: Attachment | null) {
+    function update(file: Attachment | null) {
+      if (!file) {
+        node.style.aspectRatio = node.style.width = '';
+      } else if (!node.style.aspectRatio) {
+        const video = file.kind === 'video';
+        const ratio = file.width && file.height && file.width > 0 && file.height > 0
+          ? file.width / file.height : video ? 16 / 9 : 4 / 3;
+        node.style.aspectRatio = String(ratio);
+        if (!video) node.style.width = `${Math.max(96, Math.min(file.width || 440, 440, 380 * ratio))}px`;
+      }
+    }
+    update(initial);
+    return { update };
+  }
 
   const imageGridClass = $derived.by(() => {
     const n = images.length;
@@ -271,15 +283,10 @@
     e.stopPropagation();
     const text = embedFullText(lk);
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      rememberUse(getStoredLibraryId(), item.id);
-      copiedEmbedId = lk.id;
-      clearTimeout(embedTimer);
-      embedTimer = setTimeout(() => {
-        if (copiedEmbedId === lk.id) copiedEmbedId = null;
-      }, 1400);
-    } catch {}
+    const done = copyFeedback(e);
+    if (!await copyTextWithFallback(text)) return onDragError?.('Copy failed');
+    rememberUse(getStoredLibraryId(), item.id);
+    done();
   }
 
   function handleMoveItemPointerDown(e: PointerEvent) {
@@ -342,19 +349,20 @@
     tagInput?.focus();
   }
 
-  async function copyContent() {
+  async function copyContent(event: MouseEvent) {
+    const done = copyFeedback(event);
     const text = item.body || item.links?.[0]?.url;
     const file = savedRegion || visible[0];
     try {
       if (selectedFiles.length) await copyAttachments(selectedFiles);
-      else if (text) await navigator.clipboard.writeText(text);
+      else if (text) {
+        if (!await copyTextWithFallback(text)) return onDragError?.('Copy failed');
+      }
       else if (file) await copyAttachments([file]);
       else return;
       rememberUse(getStoredLibraryId(), item.id, selectedFiles[0]?.id ?? (text || savedRegion ? undefined : file?.id));
-      copied = true;
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => (copied = false), 1200);
-    } catch {}
+      done();
+    } catch { onDragError?.('Copy failed'); }
   }
 
   function dragTargetsFor(att: Attachment): Attachment[] {
@@ -403,6 +411,7 @@
 <article
   data-wzyrm-part="card"
   data-item-id={item.id}
+  tabindex="-1"
   data-grouped={grouped || undefined}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
@@ -410,10 +419,10 @@
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}
-  class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors animate-item-in ${
+  class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
-    focused ? 'ring-1 ring-[var(--accent-border)] bg-[var(--bg-hover)]/45' : ''
+    focused ? 'ring-1 ring-[var(--accent-border)] focus-visible:ring-0 bg-[var(--bg-hover)]/45' : ''
   } ${
     item._queued
       ? 'bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30'
@@ -475,26 +484,26 @@
         <time class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5"
           datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
       {/if}
-      <button type="button" onclick={copyContent} title="Copy"
+      <button type="button" onclick={copyContent} data-tip
         aria-label={selectedFiles.length ? 'Copy selected files' : 'Copy content'}>
-        {#if showActionIcons}<Icon name={copied ? 'check' : 'copy'} size={14} />{/if}
+        {#if showActionIcons}<Icon name="copy" size={14} />{/if}
       </button>
       <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}
-        title={item.pinned ? 'Unpin' : 'Pin to channel'} aria-label={item.pinned ? 'Unpin item' : 'Pin item'}>
+        data-tip aria-label={item.pinned ? 'Unpin item' : 'Pin item'}>
         {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />{/if}
       </button>
       {#if allAttachments.length > 1}
-        <button type="button" onclick={openTagEditor} title="Tag entire post" aria-label="Tag entire post">
+        <button type="button" onclick={openTagEditor} data-tip aria-label="Tag entire post">
           {#if showActionIcons}<Icon name="tag" size={14} />{/if}
         </button>
       {/if}
-      <button type="button" aria-haspopup="menu" aria-label="More" title="More"
+      <button type="button" aria-haspopup="menu" aria-label="More" data-tip
         onclick={(e) => onItemContextMenu?.(e, item, openTagEditor)}>
         <Icon name="more" size={14} />
       </button>
       {#if onMoveItem}
         <button type="button" data-move-item-grip={item.id} onpointerdown={handleMoveItemPointerDown}
-          onclick={(e) => e.stopPropagation()} title="Move to channel" aria-label="Move item to another channel">
+          onclick={(e) => e.stopPropagation()} data-tip aria-label="Move item to another channel">
           {#if showActionIcons || draggingMove}<Icon name="grip" size={14} />{/if}
         </button>
       {/if}
@@ -662,8 +671,8 @@
                     onclick={(e) => copyEmbedText(e, lk)}
                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
                   >
-                    <Icon name={copiedEmbedId === lk.id ? 'check' : 'copy'} size={11} />
-                    <span>{copiedEmbedId === lk.id ? 'Copied' : 'Copy text'}</span>
+                    <Icon name="copy" size={11} />
+                    <span>Copy text</span>
                   </button>
                   {#if showReader && onOpenReader}
                     <button
@@ -732,7 +741,7 @@
                 class={`sm:w-[196px] shrink-0 bg-[var(--bg-subtle)] overflow-hidden block border-t sm:border-t-0 sm:border-l border-[var(--border-hairline)] ${
                   expanded
                     ? 'aspect-[16/10] sm:aspect-auto sm:h-[112px] sm:self-start sm:border-b'
-                    : 'aspect-[16/10] sm:aspect-auto sm:max-h-[132px]'
+                    : 'aspect-[16/10] sm:h-[132px]'
                 }`}
               >
                 <img
@@ -794,7 +803,7 @@
         {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
           images.length === 1
-            ? 'w-fit max-w-full'
+            ? 'max-w-full max-h-[380px] min-h-10 self-start'
             : images.length === 3
               ? spanThreeFirst
                 ? 'row-span-2 h-full min-h-0'
@@ -804,6 +813,8 @@
                 : 'aspect-square'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
+          use:reservePreview={images.length === 1 ? img : null}
+          data-attachment-id={img.id}
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
@@ -857,7 +868,7 @@
               type="button"
               data-preview-id={img.id}
               onclick={(e) => handleImageTileClick(e, img)}
-              class="w-full h-full block text-left cursor-zoom-in"
+              class="absolute inset-0 w-full h-full block text-left cursor-zoom-in"
             >
               <img
                 src={mediaUrlFor(img.thumb_url || img.content_url, img.id)}
@@ -869,9 +880,7 @@
                     markMediaFailed(img.id);
                   }
                 }}
-                class={images.length === 1
-                  ? 'block min-w-24 min-h-10 max-h-[380px] object-contain'
-                  : 'block w-full h-full object-cover'}
+                class={images.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
               />
             </button>
           {/if}
@@ -919,6 +928,7 @@
         {@const isSel = selectedIds.has(vid.id)}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
+          data-attachment-id={vid.id}
           onpointerenter={() => inTauri && prewarmDragAttachments([vid], { eager: true })}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, vid, item, openTagEditor);
@@ -993,6 +1003,7 @@
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
               data-preview-id={vid.id}
+              use:reservePreview={vid}
               src={mediaUrlFor(vid.content_url, vid.id)}
               poster={vid.thumb_url ? mediaUrlFor(vid.thumb_url, vid.id) : undefined}
               controls
@@ -1002,7 +1013,7 @@
                   markMediaFailed(vid.id);
                 }
               }}
-              class="w-full max-h-[400px] bg-black block"
+              class="w-full min-h-24 max-h-[400px] object-contain bg-[var(--bg-media)] block"
             ></video>
           {/if}
 
@@ -1382,10 +1393,11 @@
   .card-actions button[aria-pressed="true"] { color: var(--accent); }
   .card-actions button[data-move-item-grip] { cursor: grab; touch-action: none; }
   .card-actions button[data-move-item-grip]:active { cursor: grabbing; }
-  @media (hover: none) {
+  @media (hover: none), (width < 48rem) {
     [data-grouped] .card-actions { top: 0; }
     article { padding-right: 42px; }
     .card-actions { opacity: 1; pointer-events: auto; border: none; box-shadow: none; background: transparent; }
     .card-actions :is(time, button:not([aria-haspopup])) { display: none; }
+    .card-actions button { width: 32px; height: 32px; }
   }
 </style>

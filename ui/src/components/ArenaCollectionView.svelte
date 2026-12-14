@@ -6,6 +6,7 @@
   import { fetchChannelItems } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { copyFeedback, type CopySource } from '../lib/copyFeedback';
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
   import { isEditableTarget } from '../lib/hotkeys';
@@ -174,7 +175,7 @@
     const key = e.key.toLowerCase();
     if (e.metaKey || e.ctrlKey) {
       if (key === 'a') toggleAll();
-      else if (key === 'c') void copy(selected.length ? selected : [current]);
+      else if (key === 'c') void copy(selected.length ? selected : [current], e);
       else return false;
     } else if (key === 'i') {
       onInspect(current, current.attachments?.[0]?.id);
@@ -206,14 +207,16 @@
     });
   }
 
-  async function copy(targets: Item[]) {
+  async function copy(targets: Item[], source: CopySource) {
+    const done = copyFeedback(source);
     try {
       if (targets.every((b) => b.attachments?.length)) {
-        onToast(await copyAttachments(targets.flatMap((b) => b.attachments ?? [])));
+        await copyAttachments(targets.flatMap((b) => b.attachments ?? []));
       } else {
         const text = targets.map((b) => b.links?.[0]?.article_markdown || blockURL(b) || b.body).join('\n\n');
-        onToast(await copyTextWithFallback(text) ? 'Copied' : 'Copy failed');
+        if (!await copyTextWithFallback(text)) return onToast('Copy failed');
       }
+      done();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Copy failed');
     }
@@ -391,7 +394,7 @@
         <Icon name="grip" size={14} /><span class="font-mono-meta">{selected.length} selected</span>
       </button>
       <button type="button" onclick={keep}><Icon name="layers" size={14} />Add to Shelf</button>
-      <button type="button" onclick={() => copy(selected)}><Icon name="copy" size={14} />Copy</button>
+      <button type="button" onclick={e => copy(selected, e)}><Icon name="copy" size={14} />Copy</button>
       <button type="button" onclick={download}
         title="Download selection" aria-label="Download selection"><Icon name="download" size={14} /></button>
       <select aria-label="Move selected blocks to channel" disabled={moving}

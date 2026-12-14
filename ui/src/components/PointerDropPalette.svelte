@@ -2,6 +2,7 @@
   import { channelLabel } from '../lib/channels';
   import { paletteChannels, palettePosition } from '../lib/destinations';
   import { isMacPlatform } from '../lib/hotkeys';
+  import { dismissLayer } from '../lib/layerStack';
   import { shouldIgnoreFileDrop } from '../lib/native';
   import type { Channel } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -95,7 +96,7 @@
   ondragleave={(e) => { if (!e.relatedTarget) reset(); }}
   onpointermove={(e) => { if (pointer && !e.buttons) reset(); }}
   onkeydown={(e) => {
-    if (e.key === 'Escape') reset();
+    if (draggingFiles) dismissLayer(e, [reset]);
     if (e.key === 'Alt') showPalette();
   }}
   onkeyup={(e) => { if (e.key === 'Alt') { anchor = null; hover = ''; } }} />

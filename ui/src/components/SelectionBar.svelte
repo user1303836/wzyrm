@@ -24,7 +24,7 @@
     selected: Attachment[];
     actionsHeight?: number;
     onDownloadAll: () => void;
-    onCopySelected: () => void;
+    onCopySelected: (event: MouseEvent) => void;
     onTagSelected: (tags: string[]) => void;
     onKeepOnShelf: () => void;
     onFloatImages?: (images: Attachment[]) => void;
@@ -131,7 +131,7 @@
         <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
     {/if}
-    <button type="button" onclick={onCopySelected} aria-label="Copy selected files" title="Copy selected files"
+    <button type="button" onclick={onCopySelected} aria-label="Copy selected files" data-tip
       class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
       <Icon name="copy" size={14} /><span class="hidden @[680px]/feed:inline">Copy</span>
     </button>
@@ -162,7 +162,7 @@
       type="button"
       onclick={onClear}
       class="inline-flex items-center gap-1 px-2 py-1 rounded-lg opacity-80 hover:opacity-100 hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-      title="Clear selection (Esc)" aria-label="Clear selection"
+      data-shortcut="Esc" aria-label="Clear selection"
     >
       <Icon name="x" size={13} />
       <span class="hidden @[680px]/feed:inline">Clear</span>

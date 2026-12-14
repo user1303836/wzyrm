@@ -141,13 +141,17 @@ async function idbDelete(store: string, key: string): Promise<void> {
   });
 }
 
-export async function loadCachedBootstrap(libraryId?: string | null): Promise<BootstrapResponse | null> {
+type CachedBootstrap = BootstrapResponse & { cacheHub?: string };
+
+export async function loadCachedBootstrap(libraryId?: string | null, hub?: string): Promise<BootstrapResponse | null> {
   const lib = libraryId ?? getStoredLibraryId();
+  const matches = (entry: CachedBootstrap) => !hub || (entry.cacheHub ?? location.origin) === hub;
   if (lib) {
-    const scoped = await idbGet<BootstrapResponse>(STORE_KV, scopedBootstrapKey(lib));
-    if (scoped) return scoped;
+    const scoped = await idbGet<CachedBootstrap>(STORE_KV, scopedBootstrapKey(lib));
+    if (scoped) return matches(scoped) ? scoped : null;
   }
-  const legacy = await idbGet<BootstrapResponse>(STORE_KV, 'bootstrap');
+  const legacy = await idbGet<CachedBootstrap>(STORE_KV, 'bootstrap');
+  if (legacy && !matches(legacy)) return null;
   if (legacy && lib) {
     const legacyLib = legacy.server_info?.library_id ?? legacy.status?.hub?.library_id ?? null;
     if (legacyLib && legacyLib !== lib) return null;
@@ -157,11 +161,12 @@ export async function loadCachedBootstrap(libraryId?: string | null): Promise<Bo
 
 export async function saveCachedBootstrap(
   data: BootstrapResponse,
-  libraryId?: string | null
+  libraryId?: string | null,
+  hub?: string
 ): Promise<void> {
   const lib = libraryId ?? data.server_info?.library_id ?? data.status?.hub?.library_id ?? getStoredLibraryId();
   if (lib) setStoredLibraryId(lib);
-  return idbPutSoft(STORE_KV, scopedBootstrapKey(lib), data);
+  return idbPutSoft(STORE_KV, scopedBootstrapKey(lib), { ...data, cacheHub: hub });
 }
 
 export async function loadCachedFeed(

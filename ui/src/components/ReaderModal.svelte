@@ -6,13 +6,16 @@
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { quoteRange } from '../lib/quoteRange';
+  import { readingPosition, saveReadingPosition } from '../lib/readingPosition';
+  import { copyFeedback } from '../lib/copyFeedback';
   import type { Quote } from '../lib/pieces';
   import Icon from './Icon.svelte';
 
   let {
-    link, quote, highlightQuery, channel, onSaved, onClose
+    link, libraryId, quote, highlightQuery, channel, onSaved, onClose
   }: {
     link: LinkEmbed | null;
+    libraryId: string | null;
     quote: Quote | null;
     highlightQuery?: MatchContext;
     channel: string;
@@ -20,7 +23,6 @@
     onClose: () => void;
   } = $props();
 
-  let copied = $state(false);
   let article = $state<HTMLElement>();
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
   let busy = $state(false);
@@ -30,7 +32,7 @@
   function feedback(text: string) {
     message = text;
     clearTimeout(timer);
-    timer = setTimeout(() => { message = ''; copied = false; }, 2400);
+    timer = setTimeout(() => { message = ''; }, 2400);
   }
 
   function trackSelection() {
@@ -56,6 +58,9 @@
   $effect(() => {
     if (!article || !link) return;
     const scroller = article.parentElement!;
+    const library = libraryId;
+    const id = link.id;
+    scroller.scrollTop = readingPosition(library, id, { highlightQuery, quote });
     document.addEventListener('selectionchange', trackSelection);
     window.addEventListener('resize', trackSelection);
     scroller.addEventListener('scroll', trackSelection);
@@ -75,11 +80,30 @@
         scroller.scrollTop += bounds.top - viewport.top - Math.max(12, (viewport.height - bounds.height) / 2);
       } else feedback('This passage has changed.');
     }
+    let last = scroller.scrollTop;
+    let current = last;
+    let pending: ReturnType<typeof setTimeout>;
+    function flush() {
+      clearTimeout(pending);
+      if (scroller.isConnected) current = scroller.scrollTop;
+      if (last === current) return;
+      last = current;
+      saveReadingPosition(library, id, last);
+    }
+    function schedule() {
+      current = scroller.scrollTop;
+      clearTimeout(pending);
+      pending = setTimeout(flush, 150);
+    }
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('pagehide', flush);
     return () => {
+      scroller.removeEventListener('scroll', schedule);
+      window.removeEventListener('pagehide', flush);
+      flush();
       clearTimeout(timer);
       if (clearMatch) clearMatch();
       message = '';
-      copied = false;
       selection = null;
       CSS.highlights?.delete('reader-quote');
       document.removeEventListener('selectionchange', trackSelection);
@@ -247,11 +271,11 @@
 
   const blocks = $derived(parseMarkdown(link?.article_markdown || link?.article_text || ''));
 
-  async function copyMarkdown() {
-    const text = link?.article_markdown || link?.article_text;
+  async function copyText(event: MouseEvent, text?: string) {
     if (!text) return;
-    copied = await copyTextWithFallback(text);
-    feedback(copied ? '' : 'Copy failed');
+    const done = copyFeedback(event);
+    if (await copyTextWithFallback(text)) done();
+    else feedback('Copy failed');
   }
 </script>
 
@@ -285,11 +309,11 @@
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onclick={copyMarkdown}
+            onclick={(e) => copyText(e, link?.article_markdown || link?.article_text)}
             class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
           >
-            <Icon name={copied ? 'check' : 'copy'} size={12} />
-            <span>{copied ? 'Copied' : link.article_markdown ? 'Copy Markdown' : 'Copy Text'}</span>
+            <Icon name="copy" size={12} />
+            <span>{link.article_markdown ? 'Copy Markdown' : 'Copy Text'}</span>
           </button>
           <a
             href={link.canonical_url || link.url}
@@ -304,7 +328,7 @@
             type="button"
             onclick={onClose}
             class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            aria-label="Close reader"
+            aria-label="Close reader" data-shortcut="Esc"
           >
             <Icon name="x" size={15} />
           </button>
@@ -418,7 +442,7 @@
     {#if selection}
       <div class="quote-bar" role="group" aria-label="Selected text" style:left={selection.x + 'px'} style:top={selection.y + 'px'}>
         <button type="button" onmousedown={(e) => e.preventDefault()}
-          onclick={async () => { if (selection) feedback(await copyTextWithFallback(selection.text) ? 'Quote copied' : 'Copy failed'); }}>
+          onclick={(e) => copyText(e, selection?.text)}>
           <Icon name="copy" size={13} /> Copy Quote
         </button>
         <button type="button" onmousedown={(e) => e.preventDefault()} disabled={busy} onclick={saveHighlight}>

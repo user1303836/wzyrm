@@ -15,6 +15,7 @@
   let {
     draft,
     reply = false,
+    focusShortcut,
     channels = [],
     channel,
     onPick,
@@ -27,6 +28,7 @@
   }: {
     draft: Draft;
     reply?: boolean;
+    focusShortcut?: string;
     channels?: Channel[];
     channel?: Channel;
     onPick?: (channel: Channel) => void;
@@ -334,9 +336,9 @@
   }
 
   async function handleSubmit() {
-    if (sending || (!reply && !channel)) return;
+    if (!reply && !channel) return;
     textareaEl?.focus();
-    await draft.submit(onSubmit);
+    await draft.submit(onSubmit, true);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -503,7 +505,7 @@
       <div class="draft" hidden={recording}>
         <button type="button" class="attach" bind:this={attachButton}
           aria-haspopup={mobile.current ? 'dialog' : 'menu'} aria-expanded={choosing}
-          title="Attach files" aria-label="Attach files"
+          data-tip aria-label="Attach files"
           onclick={() => choosing ? closeAttachments() : openAttachments()}
           onkeydown={e => {
             if (!mobile.current && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -523,7 +525,7 @@
               <button type="button" role="menuitem" tabindex="-1" onclick={() => pickFiles()}>
                 <Icon name="upload" /> Upload a File
               </button>
-              <button type="button" role="menuitem" tabindex="-1" disabled={sending || recorderUnavailable}
+              <button type="button" role="menuitem" tabindex="-1" disabled={recorderUnavailable}
                 onclick={recordFromMenu}>
                 <Icon name="mic" /> {recorderUnavailable ? 'Recorder unavailable' : 'Record Voice Memo'}
               </button>
@@ -533,7 +535,7 @@
 
         {#if onRestoreShelf || onOpenShelf}
           {@const shelfAction = onRestoreShelf ? 'Restore shelf' : 'Open shelf window'}
-          <button type="button" onclick={onRestoreShelf ?? onOpenShelf} title={shelfAction} aria-label={shelfAction}
+          <button type="button" onclick={onRestoreShelf ?? onOpenShelf} data-tip aria-label={shelfAction}
             class="attach -ml-1">
             <Icon name="layers" size={16} />
           </button>
@@ -545,6 +547,7 @@
           bind:value={$draft.body}
           rows="1"
           {placeholder}
+          data-tip={focusShortcut ? 'Focus composer' : undefined} data-shortcut={focusShortcut}
           aria-label={reply ? 'Write a reply' : 'Drop anything'}
           onkeydown={handleKeydown}
           onpaste={handlePaste}
@@ -554,16 +557,16 @@
         {#if onPick && !reply}
           <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
         {/if}
-        {#if !mobile.current || hasDraft || sending}
-          <button type="button" class="send" disabled={sending || !hasDraft || (!reply && !channel)} onclick={handleSubmit}
-            title={offline && !reply ? 'Save to Outbox' : `${action} (Enter)`} aria-label={action} aria-busy={sending}>
-            {sending ? (reply ? 'Replying...' : 'Saving...') : action}
+        {#if !mobile.current || hasDraft}
+          <button type="button" class="send" disabled={!hasDraft || (!reply && !channel)} onclick={handleSubmit}
+            data-tip={offline && !reply ? 'Save to Outbox' : action} data-shortcut="Enter" aria-label={action} aria-busy={sending && !hasDraft}>
+            {action}
           </button>
         {/if}
       </div>
       {#if VoiceMemoRecorder}
-        <VoiceMemoRecorder bind:this={recorder} bind:active={recording} showMic={mobile.current && !hasDraft && !sending}
-          attach={hasDraft} {offline} disabled={sending} onFinish={finishMemo} />
+        <VoiceMemoRecorder bind:this={recorder} bind:active={recording} showMic={mobile.current && !hasDraft}
+          attach={hasDraft} {offline} disabled={false} onFinish={finishMemo} />
       {/if}
     </div>
   </div>

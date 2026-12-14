@@ -890,20 +890,34 @@ test('streams follow delayed media and live drops until the reader scrolls away 
   const before = await assertLatest(feed, 'Delayed image');
   gate.resolve();
   await feed.locator('img[alt="late.png"]').evaluate(img => img.decode());
-  assert.ok((await assertLatest(feed, 'Delayed image')).height > before.height + 100);
+  assert.equal((await assertLatest(feed, 'Delayed image')).height, before.height);
 
   await post('Live at bottom');
   await assertLatest(feed, 'Live at bottom');
   await feed.evaluate(el => el.scrollTop = 240);
   await post('Live while reading');
   await feed.getByText('Live while reading').waitFor();
+  const arrivals = page.getByRole('button', { name: '1 new item', exact: true });
+  await arrivals.waitFor();
   assert.equal((await scrollState(feed)).top, 240);
   const composer = page.locator('main textarea');
   await composer.fill('My new note');
   await composer.press('Enter');
   await assertLatest(feed, 'My new note');
+  await arrivals.waitFor({ state: 'hidden' });
 
-  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const pinned = page.getByRole('button', { name: 'Pinned items', exact: true });
+  const drawer = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  await pinned.click();
+  await drawer.locator('article').click({ button: 'right' });
+  const menu = page.locator('[data-wzyrm-context-menu][role="menu"]');
+  await menu.waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert.ok(await drawer.isVisible());
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  await pinned.click();
   await page.getByTitle('Jump to item in channel').click();
   await feed.locator('.item-jump-highlight').getByText('Note 1', { exact: true }).waitFor();
   await post('After jump');

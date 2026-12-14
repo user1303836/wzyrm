@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { autofocus, showDialog } from '../lib/focus';
   import { onMount } from 'svelte';
   import { fetchItem, sendToClipboard } from '../lib/api';
@@ -70,11 +71,12 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (pending || !shareable) return;
+    const done = copyFeedback(e.submitter);
     pending = true;
     error = '';
     try {
       const result = await createDayShare(grants, status);
-      if (result.copied) { onClose(); onCopied(); }
+      if (result.copied) { onClose(); done(); onCopied(); }
       else url = result.url;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not create a link.';
