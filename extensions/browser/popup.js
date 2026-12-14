@@ -17,7 +17,8 @@ import {
   loadConfig,
   normalizeHubUrl,
   originPatternForUrl,
-  saveConfig
+  saveConfig,
+  scopeDumpableTabs
 } from './lib/api.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
@@ -36,7 +37,13 @@ const state = {
   failedHostOrigins: [],
   savingPage: false,
   uploadingHarvest: false,
+  allWindowTabs: [],
+  currentWindowId: null,
+  tabsScope: 'current',
   windowTabs: [],
+  windowOrder: [],
+  windowCount: 0,
+  hasMultipleWindows: false,
   tabsScanned: false,
   excludedTabKeys: new Set(),
   confirmingTabClose: false,
@@ -86,6 +93,9 @@ const els = {
   btnUploadHarvest: document.getElementById('btn-upload-harvest'),
   snapNote: document.getElementById('snap-note'),
   btnStartSnap: document.getElementById('btn-start-snap'),
+  tabsScopeBar: document.getElementById('tabs-scope-bar'),
+  btnScopeCurrent: document.getElementById('btn-scope-current'),
+  btnScopeAll: document.getElementById('btn-scope-all'),
   tabsSummary: document.getElementById('tabs-summary'),
   btnTabsSelectAll: document.getElementById('btn-tabs-select-all'),
   btnRefreshTabs: document.getElementById('btn-refresh-tabs'),
@@ -673,12 +683,20 @@ function syncTabsChrome() {
   const pinnedTotal = state.windowTabs.filter((t) => t.pinned).length;
   const selected = selectedWindowTabs();
   const keepPinned = els.tabsKeepPinned.checked;
-  const { tabs: payloadTabs, tabIdsToClose } = buildTabDumpPayload(selected, { keepPinned });
+  const { tabs: payloadTabs, tabIdsToClose, closeWindowCount } = buildTabDumpPayload(selected, {
+    keepPinned,
+    activeTabId: state.activeTab?.id ?? null,
+    currentWindowId: state.currentWindowId
+  });
 
   els.tabsTabCount.textContent = String(total);
   els.tabsTabCount.hidden = total === 0;
 
-  const summaryParts = [`${total} ${total === 1 ? 'tab' : 'tabs'} in this window`];
+  const isAllScope = state.tabsScope === 'all' && state.hasMultipleWindows;
+  const scopeLabel = isAllScope && state.windowCount > 1
+    ? `${total} ${total === 1 ? 'tab' : 'tabs'} across ${state.windowCount} windows`
+    : `${total} ${total === 1 ? 'tab' : 'tabs'} in this window`;
+  const summaryParts = [scopeLabel];
   if (pinnedTotal > 0) summaryParts.push(`${pinnedTotal} pinned`);
   if (selected.length !== total) summaryParts.push(`${selected.length} selected`);
   els.tabsSummary.textContent = summaryParts.join(' · ');
@@ -692,6 +710,11 @@ function syncTabsChrome() {
     : 'Select all';
 
   els.tabsEmpty.hidden = total > 0;
+  if (total === 0) {
+    els.tabsEmpty.textContent = state.hasMultipleWindows && state.tabsScope === 'current'
+      ? 'No web tabs in this window — switch to All windows.'
+      : 'No web tabs in this window to dump.';
+  }
   els.btnDumpKeep.disabled = state.dumpingTabs || payloadTabs.length === 0;
   els.btnDumpClose.disabled = state.dumpingTabs || payloadTabs.length === 0 || tabIdsToClose.length === 0;
   els.btnDumpClose.title = payloadTabs.length > 0 && tabIdsToClose.length === 0
@@ -704,18 +727,20 @@ function syncTabsChrome() {
       els.tabsConfirmBar.hidden = true;
     } else {
       const n = tabIdsToClose.length;
-      els.tabsConfirmText.textContent = `Close ${n} ${n === 1 ? 'tab' : 'tabs'} after saving to #${activeChannel()}?`;
+      const winClause = closeWindowCount > 1 ? ` across ${closeWindowCount} windows` : '';
+      els.tabsConfirmText.textContent = `Close ${n} ${n === 1 ? 'tab' : 'tabs'}${winClause} after saving to #${activeChannel()}?`;
       els.tabsConfirmBar.hidden = false;
     }
   } else {
     els.tabsConfirmBar.hidden = true;
   }
 
-  return { payloadTabs, tabIdsToClose };
+  return { payloadTabs, tabIdsToClose, closeWindowCount };
 }
 
 function syncTabRowCheckboxes() {
   for (const row of els.tabsList.children) {
+    if (!row.classList.contains('tab-row')) continue;
     const cb = row.querySelector('input[type="checkbox"]');
     if (cb) cb.checked = !state.excludedTabKeys.has(row.dataset.key);
   }
@@ -726,8 +751,30 @@ function renderTabsList() {
   syncTabsChrome();
   if (state.windowTabs.length === 0) return;
 
+  const showWindowHeaders = state.tabsScope === 'all' && state.windowCount > 1;
+  const countsByWindow = new Map();
+  if (showWindowHeaders) {
+    for (const tab of state.windowTabs) {
+      countsByWindow.set(tab.windowId, (countsByWindow.get(tab.windowId) || 0) + 1);
+    }
+  }
+
   const frag = document.createDocumentFragment();
+  let lastWindowId = Symbol('none');
+  let otherWindowIdx = countsByWindow.has(state.currentWindowId) ? 1 : 0;
+
   for (const tab of state.windowTabs) {
+    if (showWindowHeaders && tab.windowId !== lastWindowId) {
+      lastWindowId = tab.windowId;
+      const header = document.createElement('div');
+      header.className = 'tab-group-header';
+      const isCurrent = state.currentWindowId != null && tab.windowId === state.currentWindowId;
+      const winName = isCurrent ? 'This window' : `Window ${++otherWindowIdx}`;
+      const count = countsByWindow.get(tab.windowId) || 0;
+      header.textContent = `${winName} · ${count} ${count === 1 ? 'tab' : 'tabs'}`;
+      frag.appendChild(header);
+    }
+
     const key = tabItemKey(tab);
     const row = document.createElement('label');
     row.className = 'tab-row';
@@ -772,29 +819,60 @@ function renderTabsList() {
   els.tabsList.appendChild(frag);
 }
 
-async function loadWindowTabs() {
-  state.tabsScanned = true;
+function applyTabsScope(nextScope) {
+  const scoped = scopeDumpableTabs(state.allWindowTabs, state.currentWindowId, nextScope);
+  state.hasMultipleWindows = scoped.hasMultipleWindows;
+  state.tabsScope = scoped.hasMultipleWindows && nextScope === 'all' ? 'all' : 'current';
+  state.windowTabs = scoped.tabs;
+  state.windowOrder = scoped.windowOrder;
+  state.windowCount = scoped.windowCount;
   state.excludedTabKeys.clear();
   state.confirmingTabClose = false;
   els.tabsConfirmBar.hidden = true;
+
+  els.tabsScopeBar.hidden = !scoped.hasMultipleWindows;
+  if (scoped.hasMultipleWindows) {
+    els.btnScopeCurrent.textContent = `This window (${scoped.currentCount})`;
+    els.btnScopeAll.textContent = `All windows (${scoped.allCount})`;
+    const isAll = state.tabsScope === 'all';
+    els.btnScopeCurrent.classList.toggle('active', !isAll);
+    els.btnScopeCurrent.setAttribute('aria-pressed', String(!isAll));
+    els.btnScopeAll.classList.toggle('active', isAll);
+    els.btnScopeAll.setAttribute('aria-pressed', String(isAll));
+  }
+
+  renderTabsList();
+}
+
+async function loadWindowTabs() {
+  state.tabsScanned = true;
   els.tabsTitle.placeholder = defaultTabDumpTitle();
 
   try {
-    const rawTabs = await ext.tabs.query({ currentWindow: true });
-    state.windowTabs = filterDumpableTabs(rawTabs, state.config.hubUrl);
+    const [rawAllTabs, rawCurrentTabs] = await Promise.all([
+      ext.tabs.query({}),
+      ext.tabs.query({ currentWindow: true })
+    ]);
+    state.currentWindowId = rawCurrentTabs?.[0]?.windowId ?? state.activeTab?.windowId ?? null;
+    state.allWindowTabs = filterDumpableTabs(rawAllTabs, state.config.hubUrl);
   } catch (err) {
-    state.windowTabs = [];
+    state.allWindowTabs = [];
+    state.currentWindowId = null;
     els.tabsSummary.textContent = 'Unable to read window tabs';
     setStatus(err?.message || 'Unable to read tabs', 'err');
   }
-  renderTabsList();
+  applyTabsScope(state.tabsScope);
 }
 
 async function handleDumpTabs({ closeAfter }) {
   if (state.dumpingTabs) return;
   const selected = selectedWindowTabs();
   const keepPinned = els.tabsKeepPinned.checked;
-  const { tabs: payloadTabs, tabIdsToClose } = buildTabDumpPayload(selected, { keepPinned });
+  const { tabs: payloadTabs, tabIdsToClose, closeWindowCount } = buildTabDumpPayload(selected, {
+    keepPinned,
+    activeTabId: state.activeTab?.id ?? null,
+    currentWindowId: state.currentWindowId
+  });
   if (payloadTabs.length === 0) return;
 
   const ch = activeChannel();
@@ -825,7 +903,8 @@ async function handleDumpTabs({ closeAfter }) {
         closedCount = settled.filter((r) => r.status === 'fulfilled').length;
       }
       els.tabsTitle.value = '';
-      setStatus(`Dumped ${savedCount} tabs & closed ${closedCount} to #${ch}`, 'ok');
+      const winSuffix = closeWindowCount > 1 ? ` across ${closeWindowCount} windows` : '';
+      setStatus(`Dumped ${savedCount} tabs & closed ${closedCount}${winSuffix} to #${ch}`, 'ok');
       await loadWindowTabs();
     } else {
       els.tabsTitle.value = '';
@@ -939,6 +1018,8 @@ function bindEvents() {
   els.btnStartSnap.addEventListener('click', () => void handleStartSnap());
 
   els.btnRefreshTabs.addEventListener('click', () => void loadWindowTabs());
+  els.btnScopeCurrent.addEventListener('click', () => applyTabsScope('current'));
+  els.btnScopeAll.addEventListener('click', () => applyTabsScope('all'));
   els.tabsKeepPinned.addEventListener('change', () => syncTabsChrome());
   els.btnTabsSelectAll.addEventListener('click', () => {
     if (state.windowTabs.length === 0) return;

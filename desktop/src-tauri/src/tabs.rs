@@ -29,13 +29,21 @@ pub struct DetectedTab {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BrowserWindowTabs {
     pub browser: String,
+    pub window_id: String,
+    pub window_index: usize,
     pub window_title: String,
     pub tabs: Vec<DetectedTab>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawJxaWindowTabs {
+    #[serde(default, alias = "window_id")]
+    id: Option<String>,
+    #[serde(default, alias = "window_index")]
+    index: Option<usize>,
+    #[serde(default, alias = "title")]
     window_title: Option<String>,
+    #[serde(default)]
     tabs: Vec<RawJxaTab>,
 }
 
@@ -112,44 +120,64 @@ pub fn parse_running_browsers_from_lsappinfo(output: &str) -> Vec<&'static str> 
     found
 }
 
-pub fn parse_jxa_tabs_json(
+pub fn parse_jxa_windows_json(
     raw_json: &str,
     browser: &str,
     hub_url: &str,
-) -> Result<Option<BrowserWindowTabs>, String> {
+) -> Result<Vec<BrowserWindowTabs>, String> {
     let trimmed = raw_json.trim();
     if trimmed.is_empty() || trimmed == "null" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let raw: RawJxaWindowTabs =
-        serde_json::from_str(trimmed).map_err(|e| format!("failed to parse tabs from {browser}: {e}"))?;
+    let raw_windows: Vec<RawJxaWindowTabs> = serde_json::from_str(trimmed)
+        .map_err(|e| format!("failed to parse tabs from {browser}: {e}"))?;
 
-    let mut tabs = Vec::with_capacity(raw.tabs.len());
-    for t in raw.tabs {
-        if !is_dumpable_tab_url(&t.url, Some(hub_url)) {
+    let mut windows = Vec::with_capacity(raw_windows.len());
+    for (pos, raw) in raw_windows.into_iter().enumerate() {
+        let mut tabs = Vec::with_capacity(raw.tabs.len());
+        for t in raw.tabs {
+            if !is_dumpable_tab_url(&t.url, Some(hub_url)) {
+                continue;
+            }
+            let url = t.url.trim().to_string();
+            let title = t
+                .title
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| url.clone());
+            tabs.push(DetectedTab {
+                url,
+                title,
+                pinned: t.pinned,
+            });
+        }
+
+        if tabs.is_empty() {
             continue;
         }
-        let title = t
-            .title
+
+        let window_index = raw.index.filter(|&idx| idx > 0).unwrap_or(pos + 1);
+        let window_id = raw
+            .id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| t.url.clone());
-        tabs.push(DetectedTab {
-            url: t.url.trim().to_string(),
-            title,
-            pinned: t.pinned,
+            .unwrap_or_else(|| window_index.to_string());
+        let window_title = raw
+            .window_title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Window {window_index}"));
+
+        windows.push(BrowserWindowTabs {
+            browser: browser.to_string(),
+            window_id,
+            window_index,
+            window_title,
+            tabs,
         });
     }
 
-    if tabs.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(BrowserWindowTabs {
-        browser: browser.to_string(),
-        window_title: raw.window_title.unwrap_or_default().trim().to_string(),
-        tabs,
-    }))
+    Ok(windows)
 }
 
 pub fn format_automation_error(browser: &str, stderr: &str) -> String {
@@ -175,35 +203,83 @@ const JXA_DETECT_TABS: &str = r#"
 function run(argv) {
   var browser = argv[0];
   var app = Application(browser);
-  if (!app.running()) return "null";
+  if (!app.running()) return "[]";
   var wins = app.windows();
-  if (!wins || wins.length === 0) return "null";
-  var win = wins[0];
-  var winTitle = "";
-  try { winTitle = String(win.name() || ""); } catch (e) {}
-  var tabs = win.tabs();
-  var out = [];
-  for (var i = 0; i < tabs.length; i++) {
-    var t = tabs[i];
-    var url = "";
-    var title = "";
-    var pinned = false;
-    try { url = String(t.url() || ""); } catch (e) {}
-    if (!url) continue;
+  if (!wins || wins.length === 0) return "[]";
+  var windowsOut = [];
+  for (var wi = 0; wi < wins.length; wi++) {
     try {
-      title = browser === "Safari" ? String(t.name() || "") : String(t.title() || "");
-    } catch (e) {}
-    try {
-      if (browser === "Arc") {
-        var loc = String(t.location() || "");
-        pinned = (loc === "pinned" || loc === "topApp");
-      } else if (typeof t.pinned === "function") {
-        pinned = Boolean(t.pinned());
+      var win = wins[wi];
+      var tabs = [];
+      try { tabs = win.tabs(); } catch (e) { continue; }
+      if (!tabs || tabs.length === 0) continue;
+
+      var winId = String(wi + 1);
+      try {
+        var rawId = win.id();
+        if (rawId !== undefined && rawId !== null && String(rawId).trim() !== "") {
+          winId = String(rawId).trim();
+        }
+      } catch (e) {}
+
+      var winTitle = "";
+      try { winTitle = String(win.name() || "").trim(); } catch (e) {}
+      if (!winTitle) {
+        try { winTitle = String(win.title() || "").trim(); } catch (e) {}
       }
+      if (!winTitle) {
+        try {
+          var active = browser === "Safari" ? win.currentTab() : win.activeTab();
+          if (active) {
+            winTitle = browser === "Safari"
+              ? String(active.name() || "").trim()
+              : String(active.title() || "").trim();
+          }
+        } catch (e) {}
+      }
+
+      var out = [];
+      for (var i = 0; i < tabs.length; i++) {
+        var t = tabs[i];
+        var url = "";
+        var title = "";
+        var pinned = false;
+        try { url = String(t.url() || ""); } catch (e) {}
+        if (!url) continue;
+        try {
+          title = browser === "Safari" ? String(t.name() || "") : String(t.title() || "");
+        } catch (e) {}
+        try {
+          if (browser === "Arc") {
+            var loc = String(t.location() || "");
+            pinned = (loc === "pinned" || loc === "topApp");
+          } else if (typeof t.pinned === "function") {
+            pinned = Boolean(t.pinned());
+          }
+        } catch (e) {}
+        out.push({ url: url, title: title, pinned: pinned });
+      }
+      if (out.length === 0) continue;
+
+      if (!winTitle) {
+        for (var j = 0; j < out.length; j++) {
+          var fallbackTitle = String(out[j].title || "").trim();
+          if (fallbackTitle) {
+            winTitle = fallbackTitle;
+            break;
+          }
+        }
+      }
+
+      windowsOut.push({
+        id: winId,
+        index: wi + 1,
+        title: winTitle,
+        tabs: out
+      });
     } catch (e) {}
-    out.push({ url: url, title: title, pinned: pinned });
   }
-  return JSON.stringify({ window_title: winTitle, tabs: out });
+  return JSON.stringify(windowsOut);
 }
 "#;
 
@@ -213,6 +289,7 @@ function run(argv) {
   var browser = argv[0];
   var keepPinned = argv[1] === "true";
   var targetUrls = JSON.parse(argv[2]);
+  var targetWindowId = argv.length > 3 ? String(argv[3] || "").trim() : "";
   var urlSet = {};
   for (var k = 0; k < targetUrls.length; k++) {
     urlSet[targetUrls[k]] = true;
@@ -221,8 +298,39 @@ function run(argv) {
   if (!app.running()) return "0";
   var wins = app.windows();
   if (!wins || wins.length === 0) return "0";
-  var win = wins[0];
-  var tabs = win.tabs();
+
+  var win = null;
+  if (targetWindowId) {
+    var anyHadNativeId = false;
+    for (var wi = 0; wi < wins.length; wi++) {
+      var candidate = wins[wi];
+      var cid = "";
+      try {
+        var rawId = candidate.id();
+        if (rawId !== undefined && rawId !== null && String(rawId).trim() !== "") {
+          cid = String(rawId).trim();
+          anyHadNativeId = true;
+        }
+      } catch (e) {}
+      if (cid && cid === targetWindowId) {
+        win = candidate;
+        break;
+      }
+    }
+    // Only fall back to 1-based index when the browser does not expose native window IDs.
+    if (!win && !anyHadNativeId) {
+      var idx = parseInt(targetWindowId, 10);
+      if (String(idx) === targetWindowId && idx >= 1 && idx <= wins.length) {
+        win = wins[idx - 1];
+      }
+    }
+    if (!win) return "0";
+  } else {
+    win = wins[0];
+  }
+
+  var tabs = [];
+  try { tabs = win.tabs(); } catch (e) { return "0"; }
   var closed = 0;
   var kept = 0;
   for (var i = tabs.length - 1; i >= 0; i--) {
@@ -364,9 +472,10 @@ pub async fn detect_browser_tabs(app: AppHandle) -> Result<Vec<BrowserWindowTabs
             for browser in browsers {
                 match run_jxa(JXA_DETECT_TABS, &[browser]) {
                     Ok(stdout) => {
-                        if let Ok(Some(win_tabs)) = parse_jxa_tabs_json(&stdout, browser, &hub_url)
+                        if let Ok(win_tabs_list) =
+                            parse_jxa_windows_json(&stdout, browser, &hub_url)
                         {
-                            results.push(win_tabs);
+                            results.extend(win_tabs_list);
                         }
                     }
                     Err(stderr) => {
@@ -414,6 +523,7 @@ pub fn expand_close_target_urls(urls: Vec<String>) -> Vec<String> {
 #[tauri::command]
 pub async fn close_browser_window(
     browser: String,
+    window_id: Option<String>,
     urls_to_close: Vec<String>,
     keep_pinned: bool,
 ) -> Result<usize, String> {
@@ -425,7 +535,7 @@ pub async fn close_browser_window(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (safe_browser, keep_pinned);
+        let _ = (safe_browser, window_id, keep_pinned);
         Err("native browser tab closing is only available on macOS".to_string())
     }
 
@@ -434,10 +544,16 @@ pub async fn close_browser_window(
         let urls_json = serde_json::to_string(&valid_urls)
             .map_err(|e| format!("failed to serialize URL list: {e}"))?;
         let keep_str = if keep_pinned { "true" } else { "false" };
+        let target_window_id = window_id
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
 
         tokio::task::spawn_blocking(move || {
-            let stdout = run_jxa(JXA_CLOSE_TABS, &[safe_browser, keep_str, &urls_json])
-                .map_err(|stderr| format_automation_error(safe_browser, &stderr))?;
+            let stdout = run_jxa(
+                JXA_CLOSE_TABS,
+                &[safe_browser, keep_str, &urls_json, &target_window_id],
+            )
+            .map_err(|stderr| format_automation_error(safe_browser, &stderr))?;
             Ok(stdout.trim().parse::<usize>().unwrap_or(0))
         })
         .await
@@ -501,31 +617,81 @@ mod tests {
     }
 
     #[test]
-    fn parse_jxa_tabs_json_filters_and_normalizes_tabs() {
-        let raw = r#"{
-            "window_title": "Research",
-            "tabs": [
-                {"url": "chrome://newtab", "title": "New Tab", "pinned": false},
-                {"url": "http://127.0.0.1:7433/#_", "title": "wzyrm", "pinned": true},
-                {"url": "https://figma.com/file/abc", "title": "Design System", "pinned": true},
-                {"url": "https://rust-lang.org/", "title": "", "pinned": false}
-            ]
-        }"#;
-        let parsed = parse_jxa_tabs_json(raw, "Brave Browser", "http://127.0.0.1:7433")
-            .unwrap()
-            .unwrap();
-        assert_eq!(parsed.browser, "Brave Browser");
-        assert_eq!(parsed.window_title, "Research");
-        assert_eq!(parsed.tabs.len(), 2);
+    fn parse_jxa_windows_json_filters_windows_and_preserves_ids() {
+        let raw = r#"[
+            {
+                "id": "1042",
+                "index": 1,
+                "title": "Research",
+                "tabs": [
+                    {"url": "chrome://newtab", "title": "New Tab", "pinned": false},
+                    {"url": "http://127.0.0.1:7433/#_", "title": "wzyrm", "pinned": true},
+                    {"url": "https://figma.com/file/abc", "title": "Design System", "pinned": true},
+                    {"url": "https://rust-lang.org/", "title": "", "pinned": false}
+                ]
+            },
+            {
+                "id": "1043",
+                "index": 2,
+                "title": "Internal Only",
+                "tabs": [
+                    {"url": "chrome://settings", "title": "Settings", "pinned": false},
+                    {"url": "http://localhost:5173/", "title": "Vite", "pinned": false}
+                ]
+            },
+            {
+                "id": "",
+                "index": 3,
+                "title": "   ",
+                "tabs": [
+                    {"url": "https://news.ycombinator.com/", "title": "Hacker News", "pinned": false}
+                ]
+            }
+        ]"#;
+        let parsed = parse_jxa_windows_json(raw, "Brave Browser", "http://127.0.0.1:7433").unwrap();
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].browser, "Brave Browser");
+        assert_eq!(parsed[0].window_id, "1042");
+        assert_eq!(parsed[0].window_index, 1);
+        assert_eq!(parsed[0].window_title, "Research");
+        assert_eq!(parsed[0].tabs.len(), 2);
         assert_eq!(
-            parsed.tabs[0],
+            parsed[0].tabs[0],
             DetectedTab {
                 url: "https://figma.com/file/abc".into(),
                 title: "Design System".into(),
                 pinned: true,
             }
         );
-        assert_eq!(parsed.tabs[1].title, "https://rust-lang.org/");
+        assert_eq!(parsed[0].tabs[1].title, "https://rust-lang.org/");
+
+        assert_eq!(parsed[1].browser, "Brave Browser");
+        assert_eq!(parsed[1].window_id, "3");
+        assert_eq!(parsed[1].window_index, 3);
+        assert_eq!(parsed[1].window_title, "Window 3");
+        assert_eq!(parsed[1].tabs.len(), 1);
+        assert_eq!(parsed[1].tabs[0].url, "https://news.ycombinator.com/");
+    }
+
+    #[test]
+    fn parse_jxa_windows_json_handles_empty_and_null_inputs() {
+        assert!(parse_jxa_windows_json("", "Google Chrome", "http://127.0.0.1:7433")
+            .unwrap()
+            .is_empty());
+        assert!(parse_jxa_windows_json("null", "Google Chrome", "http://127.0.0.1:7433")
+            .unwrap()
+            .is_empty());
+        assert!(parse_jxa_windows_json("[]", "Google Chrome", "http://127.0.0.1:7433")
+            .unwrap()
+            .is_empty());
+        assert!(parse_jxa_windows_json(
+            r#"[{"id":"7","index":1,"title":"Empty","tabs":[]}]"#,
+            "Safari",
+            "http://127.0.0.1:7433"
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]

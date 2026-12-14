@@ -277,6 +277,7 @@ export function filterDumpableTabs(rawTabs, hubUrl = '') {
     const faviconUrl = /^https?:\/\//i.test(rawFavicon) ? rawFavicon : '';
     out.push({
       id: tab?.id ?? null,
+      windowId: tab?.windowId ?? null,
       url,
       title: String(tab?.title || '').trim(),
       favicon_url: faviconUrl,
@@ -287,10 +288,54 @@ export function filterDumpableTabs(rawTabs, hubUrl = '') {
   return out;
 }
 
-export function buildTabDumpPayload(selectedTabs, { keepPinned = true } = {}) {
+export function scopeDumpableTabs(allTabs, currentWindowId, scope = 'current') {
+  const list = Array.isArray(allTabs) ? allTabs : [];
+  const windowOrder = [];
+  const windowSet = new Set();
+
+  if (currentWindowId != null && list.some((t) => t.windowId === currentWindowId)) {
+    windowOrder.push(currentWindowId);
+    windowSet.add(currentWindowId);
+  }
+  for (const tab of list) {
+    if (tab.windowId != null && !windowSet.has(tab.windowId)) {
+      windowSet.add(tab.windowId);
+      windowOrder.push(tab.windowId);
+    }
+  }
+
+  const currentTabs = currentWindowId != null
+    ? list.filter((t) => t.windowId === currentWindowId)
+    : list;
+
+  const hasMultipleWindows = windowOrder.length > 1 || (currentWindowId != null && list.length > currentTabs.length);
+  let scopedTabs;
+  if (scope === 'all' && hasMultipleWindows) {
+    const rank = new Map(windowOrder.map((id, idx) => [id, idx]));
+    scopedTabs = [...list].sort((a, b) => {
+      const ra = rank.has(a.windowId) ? rank.get(a.windowId) : windowOrder.length;
+      const rb = rank.has(b.windowId) ? rank.get(b.windowId) : windowOrder.length;
+      return ra - rb;
+    });
+  } else {
+    scopedTabs = currentTabs;
+  }
+
+  return {
+    tabs: scopedTabs,
+    currentCount: currentTabs.length,
+    allCount: list.length,
+    windowCount: windowOrder.length,
+    windowOrder,
+    hasMultipleWindows
+  };
+}
+
+export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTabId = null, currentWindowId = null } = {}) {
   const deduped = [];
   const byUrl = new Map();
-  const tabIdsToClose = [];
+  const closeEntries = [];
+  const closeWindowIds = new Set();
 
   for (const tab of selectedTabs) {
     if (!tab?.url) continue;
@@ -310,11 +355,26 @@ export function buildTabDumpPayload(selectedTabs, { keepPinned = true } = {}) {
       deduped.push(entry);
     }
     if (tab.id != null && !(keepPinned && tab.pinned)) {
-      tabIdsToClose.push(tab.id);
+      closeEntries.push(tab);
+      if (tab.windowId != null) closeWindowIds.add(tab.windowId);
     }
   }
 
-  return { tabs: deduped, tabIdsToClose };
+  // Close tabs in other windows before the active popup tab so fallback loops never abort mid-close.
+  closeEntries.sort((a, b) => {
+    const rank = (t) => {
+      if (activeTabId != null && t.id === activeTabId) return 2;
+      if (currentWindowId != null && t.windowId === currentWindowId) return 1;
+      return 0;
+    };
+    return rank(a) - rank(b);
+  });
+
+  return {
+    tabs: deduped,
+    tabIdsToClose: closeEntries.map((t) => t.id),
+    closeWindowCount: closeWindowIds.size
+  };
 }
 
 export function defaultTabDumpTitle(date = new Date()) {

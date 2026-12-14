@@ -23,7 +23,8 @@ import {
   isRestrictedTabUrl,
   makeSnapFilename,
   normalizeHubUrl,
-  originPatternForUrl
+  originPatternForUrl,
+  scopeDumpableTabs
 } from '../lib/api.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,7 +97,7 @@ await test('popup.html references only existing local assets and has zero emoji 
     assert.ok(fs.existsSync(path.join(rootDir, ref)), `missing asset referenced by popup.html: ${ref}`);
   }
 
-  for (const id of ['tab-tabs', 'panel-tabs', 'tabs-keep-pinned', 'tabs-confirm-bar', 'btn-dump-keep', 'btn-dump-close']) {
+  for (const id of ['tab-tabs', 'panel-tabs', 'tabs-scope-bar', 'btn-scope-current', 'btn-scope-all', 'tabs-keep-pinned', 'tabs-confirm-bar', 'btn-dump-keep', 'btn-dump-close']) {
     assert.ok(html.includes(`id="${id}"`), `popup.html missing Tab Dump element #${id}`);
   }
 
@@ -344,21 +345,22 @@ await test('tab dump filtering strips internal/hub pages and preserves pinned ta
   assert.equal(isDumpableTabUrl('https://example.com/doc', hubUrl), true);
 
   const filtered = filterDumpableTabs([
-    { id: 1, url: 'chrome://settings', title: 'Settings', pinned: false },
-    { id: 2, url: 'http://127.0.0.1:7433/', title: 'wzyrm', pinned: true },
-    { id: 3, url: 'https://mail.google.com/mail/u/0/', title: 'Inbox', favIconUrl: 'https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico', pinned: true },
-    { id: 4, url: 'https://example.com/a', title: 'Alpha', favIconUrl: 'chrome://favicon/https://example.com', pinned: false },
-    { id: 5, url: 'https://example.com/a', title: 'Alpha dup', pinned: false },
-    { id: 6, url: 'https://example.com/b', title: 'Beta', pinned: false }
+    { id: 1, windowId: 10, url: 'chrome://settings', title: 'Settings', pinned: false },
+    { id: 2, windowId: 10, url: 'http://127.0.0.1:7433/', title: 'wzyrm', pinned: true },
+    { id: 3, windowId: 10, url: 'https://mail.google.com/mail/u/0/', title: 'Inbox', favIconUrl: 'https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico', pinned: true },
+    { id: 4, windowId: 10, url: 'https://example.com/a', title: 'Alpha', favIconUrl: 'chrome://favicon/https://example.com', pinned: false },
+    { id: 5, windowId: 10, url: 'https://example.com/a', title: 'Alpha dup', pinned: false },
+    { id: 6, windowId: 10, url: 'https://example.com/b', title: 'Beta', pinned: false }
   ], hubUrl);
 
   assert.deepEqual(filtered.map((t) => t.id), [3, 4, 5, 6]);
   assert.equal(filtered[0].favicon_url, 'https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico');
   assert.equal(filtered[1].favicon_url, '');
 
-  const kept = buildTabDumpPayload(filtered, { keepPinned: true });
+  const kept = buildTabDumpPayload(filtered, { keepPinned: true, activeTabId: 4, currentWindowId: 10 });
   assert.equal(kept.tabs.length, 3);
-  assert.deepEqual(kept.tabIdsToClose, [4, 5, 6]);
+  assert.deepEqual(kept.tabIdsToClose, [5, 6, 4]);
+  assert.equal(kept.closeWindowCount, 1);
 
   const closeAll = buildTabDumpPayload(filtered, { keepPinned: false });
   assert.deepEqual(closeAll.tabIdsToClose, [3, 4, 5, 6]);
@@ -366,6 +368,42 @@ await test('tab dump filtering strips internal/hub pages and preserves pinned ta
   assert.equal(defaultTabDumpTitle(new Date(2026, 11, 13)), '12/13/2026 Tab Dump');
   assert.equal(detectBrowserName('Mozilla/5.0 Chrome/130.0.0.0 Edg/130.0.0.0'), 'Edge');
   assert.equal(detectBrowserName('Mozilla/5.0 Gecko/20100101 Firefox/132.0'), 'Firefox');
+});
+
+await test('multi-window tab dump scopes current vs all windows and closes other windows first', () => {
+  const hubUrl = 'http://127.0.0.1:7433';
+  const all = filterDumpableTabs([
+    { id: 21, windowId: 20, url: 'https://linear.app/inbox', title: 'Linear', pinned: false },
+    { id: 22, windowId: 20, url: 'https://figma.com/file/abc', title: 'Figma', pinned: true },
+    { id: 11, windowId: 10, url: 'https://example.com/one', title: 'One', pinned: false },
+    { id: 12, windowId: 10, url: 'https://example.com/two', title: 'Two', pinned: false },
+    { id: 31, windowId: 30, url: 'https://example.com/one', title: 'One dup', pinned: false }
+  ], hubUrl);
+
+  const singleScoped = scopeDumpableTabs(all, 10, 'current');
+  assert.equal(singleScoped.hasMultipleWindows, true);
+  assert.equal(singleScoped.currentCount, 2);
+  assert.equal(singleScoped.allCount, 5);
+  assert.equal(singleScoped.windowCount, 3);
+  assert.deepEqual(singleScoped.tabs.map((t) => t.id), [11, 12]);
+
+  const allScoped = scopeDumpableTabs(all, 10, 'all');
+  assert.deepEqual(allScoped.tabs.map((t) => t.id), [11, 12, 21, 22, 31]);
+
+  const payload = buildTabDumpPayload(allScoped.tabs, {
+    keepPinned: true,
+    activeTabId: 11,
+    currentWindowId: 10
+  });
+  assert.equal(payload.tabs.length, 4);
+  assert.equal(payload.closeWindowCount, 3);
+  assert.deepEqual(payload.tabIdsToClose, [21, 31, 12, 11]);
+
+  // Current window has 0 dumpable tabs, but another window has tabs -> scope toggle still appears.
+  const emptyCurrent = scopeDumpableTabs(all.filter((t) => t.windowId === 20), 10, 'current');
+  assert.equal(emptyCurrent.currentCount, 0);
+  assert.equal(emptyCurrent.allCount, 2);
+  assert.equal(emptyCurrent.hasMultipleWindows, true);
 });
 
 await test('content/snap.js clamps to client viewport, measures dim badge width, and hides HUD before size guard', () => {

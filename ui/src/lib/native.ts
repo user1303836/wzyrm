@@ -48,8 +48,17 @@ export interface DetectedTab {
 
 export interface BrowserWindowTabs {
   browser: string;
+  window_id: string;
+  window_index: number;
   window_title: string;
   tabs: DetectedTab[];
+}
+
+export interface CloseBrowserWindowParams {
+  browser: string;
+  windowId?: string | null;
+  urlsToClose: string[];
+  keepPinned: boolean;
 }
 
 type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -482,15 +491,12 @@ export async function detectBrowserTabs(): Promise<BrowserWindowTabs[]> {
   return invokeTauri<BrowserWindowTabs[]>('detect_browser_tabs');
 }
 
-export async function closeBrowserWindow(
-  browser: string,
-  urlsToClose: string[],
-  keepPinned: boolean
-): Promise<number> {
+export async function closeBrowserWindow(params: CloseBrowserWindowParams): Promise<number> {
   if (!isTauri()) return 0;
   return invokeTauri<number>('close_browser_window', {
-    browser,
-    urlsToClose,
-    keepPinned
+    browser: params.browser,
+    windowId: params.windowId || null,
+    urlsToClose: params.urlsToClose,
+    keepPinned: params.keepPinned
   });
 }

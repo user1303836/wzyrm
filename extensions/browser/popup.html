@@ -194,6 +194,11 @@
       </section>
 
       <section class="panel" id="panel-tabs" role="tabpanel" aria-labelledby="tab-tabs" hidden>
+        <div class="tabs-scope-bar" id="tabs-scope-bar" role="group" aria-label="Tab dump scope" hidden>
+          <button type="button" class="scope-btn active" data-scope="current" id="btn-scope-current" aria-pressed="true">This window (0)</button>
+          <button type="button" class="scope-btn" data-scope="all" id="btn-scope-all" aria-pressed="false">All windows (0)</button>
+        </div>
+
         <div class="tabs-meta">
           <span class="mono muted" id="tabs-summary">Loading window tabs...</span>
           <div class="tabs-meta-actions">

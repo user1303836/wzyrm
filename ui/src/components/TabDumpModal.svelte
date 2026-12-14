@@ -1,7 +1,12 @@
 <script lang="ts">
   import type { Channel, Item } from '../lib/types';
   import { createTabDump } from '../lib/api';
-  import { closeBrowserWindow, detectBrowserTabs, type BrowserWindowTabs } from '../lib/native';
+  import {
+    closeBrowserWindow,
+    detectBrowserTabs,
+    type BrowserWindowTabs,
+    type DetectedTab
+  } from '../lib/native';
   import Icon from './Icon.svelte';
 
   let {
@@ -24,41 +29,124 @@
   let submitting = $state<'close' | 'keep' | null>(null);
   let errorMsg = $state<string | null>(null);
   let windows = $state<BrowserWindowTabs[]>([]);
-  let selectedIdx = $state(0);
+  let selectedKeys = $state<Set<string>>(new Set());
   let targetSlug = $state('_');
   let keepPinned = $state(true);
 
-  const selectedWindow = $derived(windows[selectedIdx] ?? null);
+  function windowKey(w: BrowserWindowTabs, idx: number): string {
+    return `${w.browser}::${w.window_id || idx}`;
+  }
 
-  const tabsToDump = $derived.by(() => {
-    if (!selectedWindow) return [];
-    return keepPinned ? selectedWindow.tabs.filter((t) => !t.pinned) : selectedWindow.tabs;
-  });
+  function domainOf(url: string): string {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  }
 
-  const pinnedCount = $derived.by(() => {
-    if (!selectedWindow) return 0;
-    return selectedWindow.tabs.filter((t) => t.pinned).length;
-  });
-
-  const uniqueDomainsCount = $derived.by(() => {
+  function domainCountFor(list: DetectedTab[]): number {
     const set = new Set<string>();
-    for (const t of tabsToDump) {
-      try {
-        set.add(new URL(t.url).hostname.replace(/^www\./, '').toLowerCase());
-      } catch {}
+    for (const t of list) {
+      const d = domainOf(t.url);
+      if (d) set.add(d);
     }
     return set.size;
+  }
+
+  function windowDumpableTabs(w: BrowserWindowTabs): DetectedTab[] {
+    return keepPinned ? w.tabs.filter((t) => !t.pinned) : w.tabs;
+  }
+
+  function dedupeTabs(winList: BrowserWindowTabs[], excludePinned: boolean): DetectedTab[] {
+    const seen = new Set<string>();
+    const out: DetectedTab[] = [];
+    for (const w of winList) {
+      for (const t of w.tabs) {
+        if (excludePinned && t.pinned) continue;
+        const norm = t.url.trim();
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  const selectedWindows = $derived(
+    windows.filter((w, idx) => selectedKeys.has(windowKey(w, idx)))
+  );
+
+  const allSelected = $derived(
+    windows.length > 0 && selectedWindows.length === windows.length
+  );
+
+  const onlyActiveSelected = $derived(
+    windows.length > 0 &&
+      selectedWindows.length === 1 &&
+      selectedKeys.has(windowKey(windows[0], 0))
+  );
+
+  const allDumpableCount = $derived(dedupeTabs(windows, keepPinned).length);
+
+  const tabsToDump = $derived(dedupeTabs(selectedWindows, keepPinned));
+
+  const pinnedCount = $derived.by(() => {
+    const seen = new Set<string>();
+    let count = 0;
+    for (const w of selectedWindows) {
+      for (const t of w.tabs) {
+        if (!t.pinned) continue;
+        const norm = t.url.trim();
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        count++;
+      }
+    }
+    return count;
   });
+
+  const uniqueDomainsCount = $derived(domainCountFor(tabsToDump));
+
+  const closeCtaLabel = $derived.by(() => {
+    if (submitting === 'close') return 'Saving & Closing…';
+    if (selectedWindows.length > 1) {
+      return `Dump & Close ${selectedWindows.length} Windows (${tabsToDump.length})`;
+    }
+    return `Dump & Close Window (${tabsToDump.length})`;
+  });
+
+  function toggleWindow(w: BrowserWindowTabs, idx: number) {
+    const key = windowKey(w, idx);
+    const next = new Set(selectedKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    selectedKeys = next;
+  }
+
+  function selectAllWindows() {
+    selectedKeys = new Set(windows.map((w, idx) => windowKey(w, idx)));
+  }
+
+  function selectActiveOnly() {
+    if (windows.length === 0) {
+      selectedKeys = new Set();
+      return;
+    }
+    selectedKeys = new Set([windowKey(windows[0], 0)]);
+  }
 
   async function scan() {
     loading = true;
     errorMsg = null;
     try {
       const detected = await detectBrowserTabs();
-      windows = detected.filter((w) => w.tabs.length > 0);
-      selectedIdx = 0;
+      const nonEmpty = detected.filter((w) => w.tabs.length > 0);
+      windows = nonEmpty;
+      selectedKeys = nonEmpty.length > 0 ? new Set([windowKey(nonEmpty[0], 0)]) : new Set();
     } catch (err) {
       windows = [];
+      selectedKeys = new Set();
       errorMsg = err instanceof Error ? err.message : 'Unable to read open browser tabs';
     } finally {
       loading = false;
@@ -75,13 +163,16 @@
   });
 
   async function executeDump(closeAfter: boolean) {
-    if (!selectedWindow || tabsToDump.length === 0 || submitting) return;
+    if (selectedWindows.length === 0 || tabsToDump.length === 0 || submitting) return;
     submitting = closeAfter ? 'close' : 'keep';
     errorMsg = null;
 
+    const browsers = [...new Set(selectedWindows.map((w) => w.browser).filter(Boolean))];
+    const browserLabel = browsers.join(', ');
+
     try {
       const res = await createTabDump(targetSlug, {
-        browser: selectedWindow.browser,
+        browser: browserLabel,
         tabs: tabsToDump.map((t) => ({
           url: t.url,
           title: t.title || undefined,
@@ -89,17 +180,28 @@
         }))
       });
 
-      // Only close browser tabs after POST /tab-dumps returns 201 Created.
+      // Only close checked browser windows after POST /tab-dumps returns 201 Created.
       if (closeAfter) {
-        try {
-          await closeBrowserWindow(
-            selectedWindow.browser,
-            tabsToDump.map((t) => t.url),
-            keepPinned
+        const closeErrors: string[] = [];
+        for (const win of selectedWindows) {
+          const urlsToClose = windowDumpableTabs(win).map((t) => t.url);
+          if (urlsToClose.length === 0) continue;
+          try {
+            await closeBrowserWindow({
+              browser: win.browser,
+              windowId: win.window_id,
+              urlsToClose,
+              keepPinned
+            });
+          } catch (closeErr) {
+            const msg = closeErr instanceof Error ? closeErr.message : 'could not close window';
+            closeErrors.push(`${win.browser}: ${msg}`);
+          }
+        }
+        if (closeErrors.length > 0) {
+          onToast?.(
+            `Saved ${res.tab_count} tabs, but couldn't close ${closeErrors.length} ${closeErrors.length === 1 ? 'window' : 'windows'} (${closeErrors[0]})`
           );
-        } catch (closeErr) {
-          const msg = closeErr instanceof Error ? closeErr.message : 'could not close browser window';
-          onToast?.(`Saved ${res.tab_count} tabs, but ${msg}`);
         }
       }
 
@@ -139,7 +241,7 @@
 
     <div
       data-wzyrm-part="modal"
-      class="relative z-10 w-full max-w-[500px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[84vh] animate-item-in"
+      class="relative z-10 w-full max-w-[520px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
       <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
@@ -171,7 +273,7 @@
         </div>
       </div>
 
-      <div class="p-4 overflow-y-auto flex-1 space-y-4 text-xs">
+      <div class="p-4 overflow-y-auto flex-1 space-y-3.5 text-xs">
         {#if loading}
           <div class="py-10 flex flex-col items-center justify-center gap-2.5 text-[var(--ink-muted)]">
             <svg class="w-4 h-4 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -206,37 +308,98 @@
         {:else}
           {#if windows.length > 1}
             <div class="space-y-1.5">
-              <div class="text-[11px] font-medium text-[var(--ink-secondary)]">Browser Window</div>
-              <div class="grid grid-cols-1 gap-1.5">
-                {#each windows as win, idx (win.browser + idx)}
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11px] font-medium text-[var(--ink-secondary)]">
+                  Windows <span class="font-mono-meta text-[var(--ink-muted)] tabular-nums">({selectedWindows.length}/{windows.length})</span>
+                </span>
+                <div class="flex items-center gap-1">
                   <button
                     type="button"
-                    onclick={() => (selectedIdx = idx)}
-                    class={`px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
-                      idx === selectedIdx
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]/55 text-[var(--ink-primary)]'
+                    onclick={selectActiveOnly}
+                    class={`h-6 px-2 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                      onlyActiveSelected
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-selected)] text-[var(--ink-primary)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    Active only
+                  </button>
+                  <button
+                    type="button"
+                    onclick={selectAllWindows}
+                    class={`h-6 px-2 rounded-md border text-[11px] font-medium transition cursor-pointer tabular-nums ${
+                      allSelected
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    Select all ({windows.length} windows · {allDumpableCount} {allDumpableCount === 1 ? 'tab' : 'tabs'})
+                  </button>
+                </div>
+              </div>
+
+              <div class="max-h-[172px] overflow-y-auto space-y-1.5 pr-0.5">
+                {#each windows as win, idx (windowKey(win, idx))}
+                  {@const isChecked = selectedKeys.has(windowKey(win, idx))}
+                  {@const winTabs = windowDumpableTabs(win)}
+                  {@const winDomains = domainCountFor(winTabs)}
+                  {@const isActiveWin = win.window_index === 1}
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isChecked}
+                    onclick={() => toggleWindow(win, idx)}
+                    class={`w-full px-2.5 py-2 rounded-lg border text-left flex items-center gap-2.5 transition cursor-pointer ${
+                      isChecked
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/45 text-[var(--ink-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)]'
                     }`}
                   >
-                    <div class="min-w-0">
-                      <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{win.browser}</div>
-                      {#if win.window_title}
-                        <div class="text-[11px] text-[var(--ink-muted)] truncate">{win.window_title}</div>
-                      {/if}
+                    <span
+                      class={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition ${
+                        isChecked
+                          ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent'
+                      }`}
+                    >
+                      <Icon name="check" size={10} strokeWidth={2.4} />
+                    </span>
+
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="text-[12px] font-medium text-[var(--ink-primary)] truncate">{win.browser}</span>
+                        {#if isActiveWin}
+                          <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] shrink-0">
+                            Active
+                          </span>
+                        {/if}
+                      </div>
+                      <div class="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+                        {win.window_title || `Window ${win.window_index || idx + 1}`}
+                      </div>
                     </div>
-                    <span class="font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-secondary)] shrink-0 tabular-nums">
-                      {win.tabs.length} {win.tabs.length === 1 ? 'tab' : 'tabs'}
+
+                    <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0 tabular-nums whitespace-nowrap">
+                      {winTabs.length} {winTabs.length === 1 ? 'tab' : 'tabs'} · {winDomains} {winDomains === 1 ? 'domain' : 'domains'}
                     </span>
                   </button>
                 {/each}
               </div>
             </div>
-          {:else if selectedWindow}
+          {:else}
+            {@const single = windows[0]}
             <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2.5 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">{selectedWindow.browser}</div>
-                {#if selectedWindow.window_title}
-                  <div class="text-[11px] text-[var(--ink-muted)] truncate">{selectedWindow.window_title}</div>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[12.5px] font-medium text-[var(--ink-primary)]">{single.browser}</span>
+                  {#if single.window_index === 1}
+                    <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-secondary)]">
+                      Active
+                    </span>
+                  {/if}
+                </div>
+                {#if single.window_title}
+                  <div class="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">{single.window_title}</div>
                 {/if}
               </div>
               <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)] shrink-0 tabular-nums">
@@ -270,7 +433,18 @@
             </div>
           </div>
 
-          {#if pinnedCount > 0}
+          {#if windows.length > 1 && selectedWindows.length > 0}
+            <div class="flex items-center justify-between gap-2 font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
+              <span>
+                {tabsToDump.length} {tabsToDump.length === 1 ? 'tab' : 'tabs'} · {uniqueDomainsCount} {uniqueDomainsCount === 1 ? 'domain' : 'domains'}{selectedWindows.length > 1 ? ` across ${selectedWindows.length} windows` : ''}
+              </span>
+              {#if pinnedCount > 0}
+                <span class="text-[var(--ink-muted)]">
+                  {keepPinned ? `${pinnedCount} pinned kept open` : `${pinnedCount} pinned incl.`}
+                </span>
+              {/if}
+            </div>
+          {:else if pinnedCount > 0}
             <p class="text-[11px] font-mono-meta text-[var(--ink-muted)]">
               {keepPinned
                 ? `${pinnedCount} pinned ${pinnedCount === 1 ? 'tab' : 'tabs'} excluded and will stay open.`
@@ -278,10 +452,14 @@
             </p>
           {/if}
 
-          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-[190px] overflow-y-auto divide-y divide-[var(--border-hairline)]">
-            {#if tabsToDump.length === 0}
+          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-[176px] overflow-y-auto divide-y divide-[var(--border-hairline)]">
+            {#if selectedWindows.length === 0}
               <div class="px-3 py-4 text-center text-[11.5px] text-[var(--ink-muted)]">
-                All tabs in this window are pinned. Uncheck "Keep pinned tabs open" to dump them.
+                Select at least one window above to dump its tabs.
+              </div>
+            {:else if tabsToDump.length === 0}
+              <div class="px-3 py-4 text-center text-[11.5px] text-[var(--ink-muted)]">
+                All tabs in the selected {selectedWindows.length === 1 ? 'window' : 'windows'} are pinned. Uncheck "Keep pinned tabs open" to dump them.
               </div>
             {:else}
               {#each tabsToDump as t, idx (t.url + idx)}
@@ -305,11 +483,11 @@
         {/if}
       </div>
 
-      {#if !loading && windows.length > 0 && selectedWindow}
+      {#if !loading && windows.length > 0}
         <div class="px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
-            disabled={tabsToDump.length === 0 || Boolean(submitting)}
+            disabled={selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
             onclick={() => executeDump(false)}
             class="h-8 px-3 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12px] font-medium text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-40"
           >
@@ -317,11 +495,11 @@
           </button>
           <button
             type="button"
-            disabled={tabsToDump.length === 0 || Boolean(submitting)}
+            disabled={selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
             onclick={() => executeDump(true)}
             class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[12px] font-medium transition cursor-pointer disabled:opacity-40"
           >
-            {submitting === 'close' ? 'Saving & Closing…' : `Dump & Close Window (${tabsToDump.length})`}
+            {closeCtaLabel}
           </button>
         </div>
       {/if}

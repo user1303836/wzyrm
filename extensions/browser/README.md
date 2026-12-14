@@ -15,7 +15,7 @@ Zero-build Manifest V3 companion clipper for `wzyrm`. Works in Chrome, Arc, Brav
 - **Save:** Save the active tab URL, title, note, and inline `#tags` to any channel (default `#_`).
 - **Images:** Discover images on the page (`<img>`, `<picture>`, high-res `srcset`, CSS `background-image`), filter by size and format, multi-select thumbnails, and upload together in one multi-image item with the source URL attached.
 - **Snap:** Hover any DOM element on the page (`Up`/`Down` to walk parent/child, `Esc` to cancel) and click to capture a cropped Retina-accurate PNG straight to your chosen channel.
-- **Tabs:** Dump all open web tabs in the current window into a single Tab Dump card, keeping pinned tabs open by default and closing tabs only after `wzyrmd` confirms persistence.
+- **Tabs:** Dump open web tabs from the current window or across all windows into a single Tab Dump card, keeping pinned tabs open by default and closing tabs only after `wzyrmd` confirms persistence.
 - **Context Menu:** Right-click any page, link, image, or text selection to save directly to `#_`.
 
 ## Verify
