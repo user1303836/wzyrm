@@ -1,4 +1,5 @@
 import type { IconName } from '../components/Icon.svelte';
+import { dismissLayer } from './layerStack.ts';
 
 export interface DragPreviewThumb {
   url?: string | null;
@@ -87,9 +88,7 @@ function ensureGlobalListeners() {
     if (state.active) stopDragPreview();
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (state.active && !channelMoveState.active && e.key === 'Escape') {
-      stopDragPreview();
-    }
+    if (state.active && !channelMoveState.active) dismissLayer(e, [stopDragPreview]);
   };
 
   window.addEventListener('dragover', onDragOver, true);
@@ -290,11 +289,8 @@ export function beginChannelMovePointerDrag(
 
   const onKeyDown = (ke: KeyboardEvent) => {
     if (ke.key === 'Escape') {
-      if (started) {
-        ke.preventDefault();
-        ke.stopPropagation();
-      }
-      cleanup();
+      if (started) dismissLayer(ke, [cleanup]);
+      else cleanup();
     }
   };
 

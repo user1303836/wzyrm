@@ -278,6 +278,53 @@ body,
   color: var(--ink-primary);
 }
 
+/* Keep the ring inside cropped media, flush rows and full-bleed panels. */
+:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: var(--focus-offset, 2px) !important;
+  scroll-margin-block: 4px;
+}
+:is(.transition-colors, .transition):focus-visible {
+  transition-property: background-color, border-color, color, opacity, transform;
+}
+:is(dialog, [tabindex="-1"]:not([data-item-id]), [role="option"], [role="menuitem"], [role="menuitemradio"],
+    [data-attachment-id] > button, [data-wzyrm-part="lightbox"] video, .view-switch button):focus-visible {
+  --focus-offset: -3px;
+}
+[data-attachment-id] > button:focus-visible {
+  box-shadow: inset 0 0 0 4px var(--bg-canvas);
+}
+:focus-visible.opacity-0, :has(> :focus-visible).opacity-0 { opacity: 1; }
+
+.shortcut-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 1000;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  max-width: calc(100vw - 12px);
+  padding: 4px 8px;
+  font: 500 12px/16px var(--font-sans);
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-toolbar);
+}
+.shortcut-tip kbd {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  padding-inline: 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+  font: 11px/17px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .font-mono-meta {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -285,6 +332,13 @@ body,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (hover: none), (width < 48rem) {
+  [data-wzyrm-part="card"], [data-grid-date-group], [data-wzyrm-part="pinned-drawer"] article,
+  [data-wzyrm-part="rail"] .destination {
+    -webkit-touch-callout: none;
+  }
 }
 
 /* The webview zooms independently of the native window controls. */
@@ -381,15 +435,25 @@ body,
 .filter-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   flex: none;
   gap: 4px;
   padding: 5px 12px;
   border-bottom: 1px solid var(--border-hairline);
 }
 .filter-row button { padding: 0 7px; height: 24px; }
-.filter-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; }
-.filter-chips button { max-width: 100%; background: var(--bg-subtle); }
-.filter-chips span { overflow: hidden; text-overflow: ellipsis; }
+.filter-chips { display: contents; }
+.filter-actions { margin-left: auto; display: flex; gap: 4px; }
+.filter-chips button {
+  max-width: 100%;
+  min-height: 24px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  background: var(--bg-subtle);
+}
+.filter-chips svg { flex: none; }
 @container feed (width < 440px) {
   .filter-row { padding-inline: 6px; }
   .filter-row button { padding-inline: 5px; font-size: 11.5px; }
@@ -478,23 +542,9 @@ body,
   animation: fadeSlideUp 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@keyframes itemHighlightPulse {
-  0% {
-    background: var(--accent-soft-hover);
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
-  70% {
-    background: var(--accent-soft);
-    box-shadow: inset 2px 0 0 var(--accent-border);
-  }
-  100% {
-    background: transparent;
-    box-shadow: none;
-  }
-}
-
 .item-jump-highlight {
-  animation: itemHighlightPulse 1.6s ease-out;
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 ::highlight(search-match), ::highlight(note-match) {
@@ -535,6 +585,12 @@ mark.qf-mark {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
   .wzyrm-spin {
     animation-duration: 3s;
   }

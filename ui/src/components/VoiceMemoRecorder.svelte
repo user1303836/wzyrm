@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { formatDuration } from '../lib/format';
+  import { dismissLayer } from '../lib/layerStack';
   import { minMemoMs, recordVoiceMemo, slideToCancel, WaveHistory, type VoiceSession } from '../lib/voiceMemo';
   import Icon from './Icon.svelte';
 
@@ -111,10 +112,9 @@
   $effect(() => {
     if (!active) return;
     function keydown(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      cancel();
+      if (e.key === 'Escape' && !document.querySelector('dialog[open], [role="dialog"], [data-wzyrm-context-menu]')) {
+        dismissLayer(e, [cancel]);
+      }
     }
     function visibilityChanged() {
       if (document.hidden && !finishing) cancel();

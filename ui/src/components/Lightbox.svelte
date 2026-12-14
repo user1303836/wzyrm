@@ -1,11 +1,13 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
+  import { dismissLayer } from '../lib/layerStack';
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { Attachment, Item, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
   import { appendAssetQueryParam, resolveAssetUrl, savePiece } from '../lib/api';
   import { copyPng, copyTextWithFallback } from '../lib/assetActions';
+  import { copyFeedback } from '../lib/copyFeedback';
   import { capturePng, mediaSource, pieceFilename, type Crop, type MediaPiece, type Region } from '../lib/pieces';
   import {
     beginNativePointerDrag, forgetGeneratedPng, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
@@ -177,9 +179,8 @@
     }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
     if (e.metaKey || e.ctrlKey || e.altKey || (!volume && isEditableTarget(e.target)) || !dialog.contains(document.activeElement)) return;
-    if (key === 'escape') {
-      dismiss();
-    } else if (!player?.handleKey(e)) {
+    if (dismissLayer(e, [dismiss])) return;
+    if (!player?.handleKey(e)) {
       if (cropping || trimming || volume || document.fullscreenElement) return;
       if (key === 'arrowleft' && hasPrev) onPrev();
       else if (key === 'arrowright' && hasNext) onNext();
@@ -190,8 +191,9 @@
     e.stopPropagation();
   }
 
-  async function perform(action: 'copy' | 'save' | 'clip', region?: Region) {
+  async function perform(action: 'copy' | 'save' | 'clip', region?: Region, event?: MouseEvent) {
     if (busy) return;
+    const copied = action === 'copy' && copyFeedback(event ?? dialog.querySelector('[data-copy-crop]'));
     busy = true;
     try {
       if (action === 'clip') {
@@ -216,7 +218,7 @@
       }
       if (action === 'copy') {
         await copyPng(png);
-        tell(att.kind === 'image' ? 'Crop copied' : 'Frame copied');
+        if (copied) copied();
       } else {
         const saved = await savePiece(channel, piece, { file: await png, name: pieceFilename(att, piece) });
         onSaved(saved);
@@ -278,7 +280,7 @@
       {/if}
     {:else if att.kind === 'video' && !mediaFailed}
       {#if corsMode}
-        <button type="button" aria-label="Copy Frame" title="Copy Frame" disabled={!video || busy} onclick={() => perform('copy')}>
+        <button type="button" aria-label="Copy Frame" data-tip disabled={!video || busy} onclick={e => perform('copy', undefined, e)}>
           <Icon name="copy" size={14} /><span class="frame-label">Copy Frame</span>
         </button>
         <button type="button" aria-label="Save Frame" title="Save Frame" disabled={!video || busy} onclick={() => perform('save')}>
@@ -296,7 +298,7 @@
     <button type="button" title="Download original" aria-label="Download original" onclick={() => onDownload(att)}>
       <Icon name="download" size={15} /><span class="desktop">Download</span>
     </button>
-    <button type="button" aria-label="Close lightbox" onclick={onClose}><Icon name="x" size={16} /></button>
+    <button type="button" aria-label="Close lightbox" data-shortcut="Esc" onclick={onClose}><Icon name="x" size={16} /></button>
   </header>
 
   <div class="body">
@@ -345,7 +347,11 @@
 
     {#if showText && text}
       <aside>
-        <button type="button" onclick={async () => tell(await copyTextWithFallback(text) ? 'Text copied' : 'Copy failed')}>
+        <button type="button" onclick={async e => {
+          const done = copyFeedback(e);
+          if (await copyTextWithFallback(text)) done();
+          else tell('Copy failed');
+        }}>
           <Icon name="copy" size={14} />Copy recognized text
         </button>
         <div class="recognized" bind:this={recognized}>{text}</div>
@@ -356,7 +362,8 @@
     <footer aria-label="Crop tools">
       <span class="meta">{crop?.w && crop.h ? `${crop.w} × ${crop.h}` : 'Drag to select a crop'}</span>
       <button type="button" disabled={!crop} onclick={() => crop = null}>Reset</button>
-      <button type="button" disabled={!hasCrop || busy} title={isMacPlatform ? 'Copy Crop (⌘C)' : 'Copy Crop (Ctrl+C)'} onclick={() => perform('copy')}>
+      <button type="button" data-copy-crop disabled={!hasCrop || busy} data-tip="Copy Crop"
+        data-shortcut={isMacPlatform ? '⌘C' : 'Ctrl+C'} onclick={e => perform('copy', undefined, e)}>
         <Icon name="copy" size={14} />Copy Crop <kbd>{isMacPlatform ? '⌘C' : 'Ctrl+C'}</kbd>
       </button>
       {@render drag(rendered?.file ?? null, 'Drag Crop')}

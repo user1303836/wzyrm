@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { DeviceIdentity } from '../lib/transfers';
   import { channelLabel } from '../lib/channels';
-  import { focusPanel } from '../lib/focus';
+  import { focusPanel, rovingList } from '../lib/focus';
   import { createFeedScroll } from '../lib/feedScroll';
   import type { Draft } from '../lib/drafts';
   import type { SavePosts } from '../lib/stagedFiles';
@@ -125,6 +125,7 @@
   <aside
     tabindex="-1"
     use:focusPanel={'drawer'}
+    use:rovingList={'article[data-item-id]'}
     data-wzyrm-part="thread-drawer"
     class="workspace-drawer w-[380px] lg:w-[400px]"
   >
@@ -140,7 +141,7 @@
         type="button"
         onclick={onClose}
         class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-        aria-label="Close thread"
+        aria-label="Close thread" data-shortcut="Esc"
       >
         <Icon name="x" size={14} />
       </button>

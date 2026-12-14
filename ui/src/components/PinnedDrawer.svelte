@@ -1,7 +1,7 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact } from '../lib/format';
-  import { autofocus, focusPanel } from '../lib/focus';
+  import { autofocus, focusPanel, rovingList } from '../lib/focus';
   import type { Attachment, Channel, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
   import { resolveAssetUrl } from '../lib/api';
@@ -82,6 +82,7 @@
   <aside
     tabindex="-1"
     use:focusPanel={'drawer'}
+    use:rovingList={'article'}
     data-wzyrm-part="pinned-drawer"
     class="workspace-drawer w-[360px] lg:w-[380px]"
     aria-label={`Pinned items in ${channelLabel(channel.slug)}`}
@@ -104,7 +105,7 @@
         class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
         use:autofocus
         aria-label="Close pinned drawer"
-        title="Close (Esc)"
+        data-shortcut="Esc"
       >
         <Icon name="x" size={14} />
       </button>
@@ -164,7 +165,7 @@
                   type="button"
                   onclick={() => onUnpin(it)}
                   class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
-                  title="Unpin"
+                  data-tip
                   aria-label="Unpin item"
                 >
                   <Icon name="x" size={13} />

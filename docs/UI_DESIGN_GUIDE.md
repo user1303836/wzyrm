@@ -171,9 +171,9 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 * **Left sidebar** starts at `240px` on desktop. Drag its `4px` right edge between `196px` and `360px`, double-click to reset, or collapse it with `Mod+\`.
 * **macOS Tauri Overlay Titlebar** reserves the first `44pt` above the sidebar brand as a drag region. When the main header or Lightbox reaches the left window edge, leave `88pt` clear for the traffic lights. Keep the controls centered at `22pt` as the webview zoom changes. Tao 0.35.3 adds the configured `y` to the native button frame height. On macOS 27, `y = 24` gives a `22pt` center. Recheck the button frames when updating Tao.
 * **Main and drawer headers** share a `44px` row at default zoom with a `1px` bottom rule in `--border-hairline`. Compact the toolbar according to the remaining column width.
-* **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and Stream/Grid on one line. Show Quick Find when the sidebar is hidden. Use a second row only for active type, date or tag filters, with removable chips, Save view and Clear.
+* **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and Stream/Grid on one line. Show Quick Find when the sidebar is hidden. Let active type, date and tag chips wrap below it. Keep Save view and Clear in the same visible strip, including on phones.
 * **Right utility rail** uses `42px` of `--bg-sidebar` with a left hairline. At `48rem` and above, show Pinned items, Filter by date, New thread and Dump browser tabs in channels, Inspector, and Plugin actions when available. Each `16px` icon shows an immediate label and any shortcut to its left on hover or keyboard focus. Narrow windows offer the same actions in More.
-* **Right drawers** for Inspector, Pinned, Thread and Saved around this time sit immediately left of the rail. Show one at a time. Below `720px` of available workspace width, the drawer covers the feed.
+* **Right drawers** for Inspector, Pinned, Thread and Saved around this time sit immediately left of the rail. Show one at a time. Preserve the first visible item and its offset when a drawer opens or closes. Below `720px` of available workspace width, the drawer covers the feed.
 * **Bottom status strip:** `26px`–`28px` full-width footer sitting in `--bg-frame`, separated by `1px` `--border-hairline` on top.
 
 ### 2.4 Radius & Shadow Tokens (Strict Hierarchy)
@@ -236,9 +236,12 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * Keep Add a device and Settings at the bottom.
 
 ### 4.2 Feed Stream & Compact Media Grids (`ItemCard.svelte`, `MediaGrid.svelte`)
+* On return, paint the last channel from a local snapshot scoped to the hub URL and library. Keep up to 40 recent items and reconcile them in place as live data arrives.
+* Keep the focused or first visible item in view across Stream and Grid. Follow new items only at the latest end of the feed. While reading history, offer a clickable count of arrivals.
+* Reserve thumbnail dimensions before decoding. Keep the initial aspect ratio through metadata updates, using 4:3 for unknown images and 16:9 for unknown videos.
 * Keep captures directly on `--bg-canvas`. A pinned entry has one quiet `2px` accent rule on its left.
 * Share one metadata line across consecutive captures up to five minutes apart from the same device and author in the same channel and thread. Start a new line across local midnight, pins, reply roots, queued posts and tab dumps. Omit the local device name. Every timestamp exposes the full date and time on hover.
-* Reveal Copy, Pin, More and the move handle on hover or focus. Keep Delete at the bottom of the menu, separated from common actions. Show post tag removal controls in the footer only during editing.
+* Reveal Copy, Pin, More and the move handle on hover or focus. On touch screens keep More visible. A 450ms press on a card, file or channel opens its menu. Cancel after 8px of movement. Keep Delete at the bottom of the menu, separated from common actions. Show post tag removal controls in the footer only during editing.
 * Tagging a selection affects only those files. Multi-file posts also have **Tag entire post** in the hover toolbar. Show file tags on their tiles, omit inherited duplicates and reveal removal on hover or focus. Keep untagged tiles clear. Inspector separates **This file** and **Post**. In filtered results, show matching files and offer **Show all** in Stream to reveal siblings.
 * **Discord-Inspired Multi-Image Grid Layout:**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
@@ -257,8 +260,9 @@ This is a signature realization of `Memory → Find → Act`:
   * Every attachment tile renders a crisp `18px` circular/rounded-square checkbox in its top-left corner—hidden at rest, revealed smoothly on hover (`120ms opacity`) or persistently visible whenever `selectedIds.size > 0`.
   * Clicking the checkbox OR `Mod+Click` anywhere on the attachment toggles selection (without opening Lightbox).
   * `Shift+Click` selects a contiguous range within the current item/grid.
-  * `Escape` clears all selections.
+  * `Escape` dismisses one layer at a time, starting with the innermost menu or editor. Clear selections after overlays and drawers close.
   * Selected state: `2px` solid `--accent` ring (`ring-2 ring-[var(--accent)]`) + checked accent checkbox.
+* Increase scroll speed as a drag approaches the top or bottom of the feed, sidebar or drawer. Stop on exit, drop or drag end.
 * **Drag-Out Gestures & Pre-Warming:**
   * **Single-file instant drag:** Dragging any image, file chip, video footer grip, or `AudioPlayer` left-side 6-dot grip handle drags that single file straight into Figma, Ableton Live, REAPER, Renoise, or Finder/Explorer.
   * **Multi-file drag:** Dragging *any* selected attachment OR dragging the floating **Selection Pill** exports ALL selected attachments together in one OS drag session.
@@ -268,7 +272,7 @@ This is a signature realization of `Memory → Find → Act`:
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.
   * Surface: `--action-primary-bg` (`#1F1F23` in light) with `--action-primary-ink` text (high contrast, unmistakably a live tool bar without neon noise), `rounded-full` or `rounded-xl`, soft overlay shadow.
   * Show the selected count and direct drag, copy, share, download and clear actions. Right-clicking a file targets that file. The recipient preview starts with just the chosen files. Keep **Delete entire post** separate from removing a file.
-* **Selections within media.** Place **Trim** beside frame capture in the video header, matching **Crop** for images. Expand the scrubbable filmstrip to 44px while trimming. Keep the start and end grips outside the cut, reserve the top edge for moving the range, and loop the selection on playback. Escape leaves fullscreen, Trim or Crop before closing the lightbox. Keep **Save Loop** beside **Drag Slice** on the waveform. Show quote actions only while text is selected in Reader. A single **From** button reopens the source and its selection, including the selected tabs of a reference collection.
+* **Selections within media.** Place **Trim** beside frame capture in the video header, matching **Crop** for images. Expand the scrubbable filmstrip to 44px while trimming. Keep the start and end grips outside the cut, reserve the top edge for moving the range, and loop the selection on playback. Escape leaves fullscreen, Trim or Crop before closing the lightbox. Keep **Save Loop** beside **Drag Slice** on the waveform. Remember reading positions for the last 128 articles per library. Explicit quote and search jumps take priority. Show quote actions only while text is selected in Reader. A single **From** button reopens the source and its selection, including the selected tabs of a reference collection.
 
 ### 4.4 AudioPlayer (`AudioPlayer.svelte`)
 * Compact horizontal strip (`max-w-[520px]`, `--bg-subtle` fill, `1px` `--border-subtle`, `rounded-lg`):
@@ -314,7 +318,7 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
   * **Memory safety:** Revoke every `ObjectURL` immediately when a file is removed, when submitted, or on component destroy.
   * Show an insertion line on drag and support `Alt+ArrowLeft` and `Alt+ArrowRight` on a focused tile. With multiple files, offer **One post** by default and **Split (N posts)** for individual saves in staged order. Keep the note on the first post and tags on every post.
 * **Controls** keep the `+` and Shelf actions on the left of an auto-growing, borderless `Drop anything...` field. Keep a searchable destination pill visible beside **Save** while typing. Picking a channel targets one capture without navigating. Reply drawers use `Write a reply...` and **Reply** with no destination switcher.
-* **Drafts** belong to a library and channel or thread ID. Keep staged files in memory and debounce text to local storage. Persist up to 32 drafts per library, 65,536 characters per draft and 262,144 total. Clear saved work immediately and retain any unsaved files or newer edits.
+* **Drafts** belong to a library and channel or thread ID. Keep staged files in memory and debounce text to local storage. Persist up to 32 drafts per library, 65,536 characters per draft and 262,144 total. Leave the composer ready for the next drop while saves and background processing run. Retain unsaved files and newer edits after a failure.
 * **External files** can go straight to a sidebar channel or a row in the pointer palette. Only show the `Alt` / `Option` hint during a drag. Anchor the palette once so users can reach a row. Rank favorites, recent destinations and popular channels, reserving a row for Scratchpad. Offer **Jump** after a save to another channel.
 
 ### 4.8 Ultra-Fast Quick Find (`QuickFind.svelte`)
@@ -328,7 +332,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 * **Empty search** loads the latest 40 saves and up to four captures from other devices across channels. Update both Quick Find windows on arrival and keep a short, library-scoped history of used item and attachment IDs.
 * **Preview** follows the highlighted row or grid tile. Match filenames, extensions, types and extracted text. The preview filmstrip can override the file for clipboard, download, and drag actions.
 * **Instant results** come from cached channels and recent items while waiting for the ranked response after a `90ms` debounce.
-* **Result rows** stay compact, with room for up to two additional lines of excerpt when a text match is available.
+* **Result rows** reserve space for thumbnails, badges and up to two lines of excerpt. Keep the row under a stationary pointer stable when ranked results arrive.
   * Left: `36×36px` rounded thumbnail for images/videos (or crisp `36×36` `--bg-subtle` tile with `16px` vector icon for audio/link/file/note).
   * Center: Single-line primary text with subtle `<mark>` term highlighting (`--accent-soft` fill, bold primary ink—never garish yellow neon), secondary mono line with `#channel`, relative time, link domain or attachment filename/size.
   * The entire result row or grid tile supports dragging the shown attachment out. Keep actions accessible in the footer.
@@ -341,6 +345,8 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 * **Footer bar:** Quiet single-line keycap legend (`↵ Jump · ⌘C Copy · ⌘D Save · Esc Close`).
 
 ### 4.9 Hotkeys, Settings & Radical-Ease Onboarding
+* Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
+* Hold Alt or Option to reveal alternate menu actions in place. Confirm successful copies with a checkmark beside the pointer or focused control for about 900ms.
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:
   * **General** includes theme, device label and a per-device switch for receiving explicit clipboard handoffs.
   * **Connection:** Current Hub URL, Tailscale reachability badge, 1-click Copy Phone/Remote URL, "Open Setup Guide" button.

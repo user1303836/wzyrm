@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissLayer } from '../lib/layerStack';
   import { untrack } from 'svelte';
   import {
     buildDateFilter, buildPresetDateFilter, monthNames, orderedRange, parseDateInput,
@@ -146,14 +147,10 @@
   function keydown(event: KeyboardEvent) {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (pickerYear) {
-        pickerYear = null;
-        void calendar?.focusDay();
-      } else {
-        onClose();
-      }
+      dismissLayer(event, [
+        pickerYear != null && (() => { pickerYear = null; void calendar?.focusDay(); }),
+        onClose
+      ]);
       return;
     }
     if (event.target instanceof HTMLInputElement) {

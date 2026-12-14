@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { autofocus, escape, focusPanel, restoreFocus, showDialog } from '../lib/focus';
+  import { autofocus, escape, focusPanel, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
   import {
@@ -196,13 +196,17 @@
     save({ width: prefs.width });
   }
 
+  function resetWidth() {
+    save({ width: sidebarWidth.default });
+  }
+
   function resizeKey(e: KeyboardEvent) {
     let width = prefs.width;
     if (e.key === 'ArrowLeft') width -= 8;
     else if (e.key === 'ArrowRight') width += 8;
     else if (e.key === 'Home') width = sidebarWidth.min;
     else if (e.key === 'End') width = sidebarWidth.max;
-    else if (e.key === 'Enter') width = sidebarWidth.default;
+    else if (e.key === 'Enter') { e.preventDefault(); return resetWidth(); }
     else return;
     e.preventDefault();
     save({ width: clampSidebarWidth(width) });
@@ -379,7 +383,7 @@
           {#if ch.item_count > 0}<span>{ch.item_count}</span>{/if}
         </span>
       </button>
-      <button type="button" class="row-menu" aria-label={`Actions for ${name}`} aria-haspopup="menu"
+      <button type="button" class="row-menu" data-tip aria-label={`Actions for ${name}`} aria-haspopup="menu"
         onclick={(event) => channelMenu(event, ch)}>
         <Icon name="more" size={14} />
       </button>
@@ -388,7 +392,7 @@
   {#if ch.threads?.length}
     <div class="ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5">
       {#each ch.threads as th (th.id)}
-        <button type="button"
+        <button type="button" data-sidebar-thread aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
             isChannelActive(ch.slug, th.id)
@@ -426,7 +430,7 @@
         <Icon name="bookmark" class="text-[var(--ink-muted)]" />
         <span class="truncate">{view.name}</span>
       </button>
-      <button type="button" class="row-menu" aria-label={`Actions for ${view.name}`} aria-haspopup="menu"
+      <button type="button" class="row-menu" data-tip aria-label={`Actions for ${view.name}`} aria-haspopup="menu"
         onclick={(event) => viewMenu(event, view)}>
         <Icon name="more" size={14} />
       </button>
@@ -459,7 +463,8 @@
       aria-orientation="horizontal" aria-valuemin={sidebarWidth.min} aria-valuemax={sidebarWidth.max}
       aria-valuenow={prefs.width} aria-valuetext={`${prefs.width} pixels`}
       onpointerdown={startResize} onpointermove={resize} onlostpointercapture={finishResize}
-      ondblclick={() => save({ width: sidebarWidth.default })} onkeydown={resizeKey}></div>
+      title="Drag to resize. Double-click or press Enter to reset."
+      ondblclick={resetWidth} onkeydown={resizeKey}></div>
   {/if}
   <!-- macOS Tauri Overlay Titlebar safe strip -->
   {#if tauriMac}
@@ -478,7 +483,7 @@
 
     <button type="button" bind:this={configureButton}
       onclick={() => configuring = true} aria-haspopup="dialog" aria-expanded={configuring}
-      title="Configure lenses" aria-label="Configure lenses"
+      data-tip aria-label="Configure lenses"
       class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
       <Icon name="sliders" size={14} />
     </button>
@@ -523,7 +528,7 @@
   <div class="px-2 pb-2">
     <button
       type="button"
-      aria-label="Quick Find"
+      aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
       onclick={() => { onOpenSearch(); onCloseMobile(); }}
       class="w-full px-[7px] h-9 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[12.5px] text-[var(--ink-muted)] flex items-center justify-between transition cursor-pointer"
     >
@@ -538,7 +543,11 @@
   </div>
 
   <!-- Scrollable navigation -->
-  <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+  <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-4"
+    use:rovingList={{
+      rows: 'nav button, .nav-row, [data-sidebar-thread], button[aria-expanded], [data-sidebar-tag]',
+      stops: '.nav-row:has([data-channel-drop-slug]), [data-sidebar-thread]'
+    }}>
     <!-- Global Lenses (Single-column calm vertical list) -->
     <nav aria-label="Views" class="space-y-0.5">
       {#each visibleLenses as id (id)}
@@ -601,7 +610,7 @@
               if (showNewCategory) showNewChannel = false;
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            title="New category"
+            data-tip
             aria-label="New category"
           >
             <Icon name="folder-plus" size={13} />
@@ -613,7 +622,7 @@
               if (showNewChannel) showNewCategory = false;
             }}
             class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            title="New channel"
+            data-tip
             aria-label="New channel"
           >
             <Icon name="plus" size={13} />
@@ -758,6 +767,7 @@
           <div class="flex flex-wrap gap-1 px-2">
             {#each tags.slice(0, 60) as tg (tg.id)}
               <button
+                data-sidebar-tag
                 type="button"
                 onclick={() => {
                   onSelect({ kind: 'tag', tag: tg.name });
@@ -798,6 +808,7 @@
     {/if}
     <button
       type="button"
+      aria-label="Settings" data-shortcut={formatComboDisplay(settingsCombo)}
       onclick={() => {
         onOpenSettings();
         onCloseMobile();
@@ -825,7 +836,7 @@
     z-index: 1;
   }
   .resize:hover, .resize.resizing { background: var(--border-strong); }
-  .resize:focus-visible { background: var(--accent); outline: none; }
+  .resize:focus-visible { background: var(--accent); }
   .section-title {
     padding-inline: 8px;
     margin-bottom: 4px;
@@ -894,7 +905,7 @@
   aside:not(.dragging) .nav-row:is(:hover, :focus-within) .destination { padding-right: 28px; }
   aside:not(.dragging) .nav-row:is(:hover, :focus-within) .nav-count { display: none; }
   .row-menu:hover { background: var(--bg-canvas); color: var(--ink-primary); }
-  @media (hover: none) {
+  @media (hover: none), (width < 48rem) {
     .row-menu { opacity: 1; pointer-events: auto; }
     .destination { padding-right: 28px; }
   }

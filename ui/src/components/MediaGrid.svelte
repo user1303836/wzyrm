@@ -348,12 +348,12 @@
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
           {#each grp.tiles as tile (tile.key)}
     {#if tile.kind === 'arena'}
-      <div role="group" data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
+      <div role="group" data-item-id={tile.item.id} data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
         <ArenaCollectionCard item={tile.item} collection={tile.collection} onOpen={onOpenArena} tile />
       </div>
     {:else if tile.kind === 'tab_dump'}
       {@const td = tabDumpMeta(tile.item)}
-      <div class="group aspect-square flex flex-col">
+      <div data-item-id={tile.item.id} class="group aspect-square flex flex-col">
         <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition shrink-0"></div>
         <button
           type="button"
@@ -402,6 +402,7 @@
       {#if tile.att.kind === 'image' || tile.att.kind === 'video'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
+          data-item-id={tile.item.id} data-attachment-id={tile.att.id}
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
@@ -462,7 +463,7 @@
               onpointerleave={() => {
                 if (scrubId === tile.att.id) scrubId = null;
               }}
-              class="w-full h-full block cursor-zoom-in relative"
+              class="absolute inset-0 w-full h-full block cursor-zoom-in"
             >
               {#if tile.att.kind === 'image'}
                 <img
@@ -582,6 +583,10 @@
         <!-- Audio or generic file tile -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
+          data-item-id={tile.item.id} data-attachment-id={tile.att.id} tabindex="-1"
+          onkeydown={e => {
+            if (e.key === 'Enter' && e.target === e.currentTarget) onInspectAttachment?.(tile.att, tile.item);
+          }}
           draggable={!inTauri && !tile.att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([tile.att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, tile.att)}
@@ -689,6 +694,7 @@
       {/if}
     {:else if tile.kind === 'link'}
       <a
+        data-item-id={tile.item.id}
         href={tile.url}
         target="_blank"
         rel="noopener noreferrer"
@@ -710,6 +716,7 @@
       </a>
     {:else}
       <button
+        data-item-id={tile.item.id}
         type="button"
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
@@ -725,3 +732,13 @@
     {/each}
   </div>
 </div>
+
+<style>
+  [data-item-id] {
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    aspect-ratio: 1;
+    align-self: start;
+  }
+</style>

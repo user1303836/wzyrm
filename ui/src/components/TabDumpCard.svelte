@@ -85,12 +85,16 @@
 <article
   data-wzyrm-part="card"
   data-item-id={item.id}
+  tabindex="-1"
+  onkeydown={e => {
+    if (e.target === e.currentTarget && e.key === 'Enter') onOpen(item);
+  }}
   oncontextmenu={(e) => onContextMenu?.(e, item)}
   onclick={() => {
     onFocusItem?.(item);
     onOpen(item);
   }}
-  class={`group relative rounded-lg border px-3 py-2.5 transition animate-item-in cursor-pointer ${
+  class={`group relative rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
     focused
@@ -150,7 +154,7 @@
     </div>
 
     <div class="flex items-center gap-1 shrink-0">
-      <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition">
+      <div class="dump-actions opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition">
         <button
           type="button"
           onclick={handleQuickOpenWindow}
@@ -182,7 +186,7 @@
             onContextMenu?.(e, item);
           }}
           class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          title="More" aria-label="More" aria-haspopup="menu"
+          data-tip aria-label="More" aria-haspopup="menu"
         >
           <Icon name="more" size={14} />
         </button>
@@ -202,3 +206,10 @@
     </div>
   </div>
 </article>
+
+<style>
+  @media (hover: none), (width < 48rem) {
+    .dump-actions { opacity: 1; }
+    .dump-actions button:not([aria-haspopup]) { display: none; }
+  }
+</style>

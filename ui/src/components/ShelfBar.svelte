@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { tick, untrack } from 'svelte';
   import { autofocus, showDialog } from '../lib/focus';
   import { fetchItem, HttpError, postShelfReference } from '../lib/api';
@@ -90,14 +91,15 @@
     } catch (err) { report(err); }
   }
 
-  async function copy() {
+  async function copy(event: MouseEvent) {
+    const done = copyFeedback(event);
     const text = entries.map(({ item, attachment }) => !attachment && !item.attachments?.length
       ? item.body || item.links?.[0]?.url : undefined);
     try {
       if (text.every(Boolean)) {
         if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
-        onNotify('Text copied');
-      } else onNotify(await copyAttachments(files));
+      } else await copyAttachments(files);
+      done();
       for (const entry of entries) rememberUse(shelf.libraryId, entry.item.id, entry.attachment?.id);
     } catch (err) { report(err); }
   }

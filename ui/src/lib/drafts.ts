@@ -55,7 +55,7 @@ function combine(before: DraftValue, after: DraftValue): DraftValue {
 
 export class Draft {
   private state: Writable<DraftValue>;
-  private pending?: DraftValue;
+  private pending: { value: DraftValue; failed: boolean }[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
   private subscribers = 0;
@@ -86,7 +86,7 @@ export class Draft {
   }
 
   get canEvict() {
-    if (this.subscribers || this.pending) return false;
+    if (this.subscribers || this.pending.length) return false;
     const { body, files } = this.value;
     return !files.length && body === this.stored && body.length <= draftTextLimit;
   }
@@ -95,8 +95,8 @@ export class Draft {
   identify(library: string, key: string) {
     const previous = this.key;
     const saved = this.stored;
-    const draft = this.pending ? this : new Draft(library, key);
-    if (this.pending) {
+    const draft = this.pending.length ? this : new Draft(library, key);
+    if (this.pending.length) {
       this.library = library;
       this.key = key;
       this.stored = read(library).get(key) ?? '';
@@ -118,7 +118,7 @@ export class Draft {
   }
 
   private persistedBody() {
-    return [this.pending?.body, this.value.body].filter(Boolean).join('\n');
+    return [...this.pending.map(entry => entry.value.body), this.value.body].filter(Boolean).join('\n');
   }
 
   flush() {
@@ -131,7 +131,7 @@ export class Draft {
   redirect(target: Draft): Draft {
     if (target === this || target.library !== this.library) return this;
     if (!this.hasContent) return target;
-    if (target.hasContent || target.pending || this.pending) return this;
+    if (target.hasContent || target.pending.length || this.pending.length) return this;
     target.set(this.value);
     target.flush();
     this.set(empty());
@@ -139,12 +139,13 @@ export class Draft {
     return target;
   }
 
-  async submit(save: SavePosts) {
-    if (this.pending) return false;
+  async submit(save: SavePosts, allowConcurrent = false) {
+    if (this.pending.length && !allowConcurrent) return false;
     const original = this.value;
     const posts = planPosts(original.body, original.files, original.split);
     if (!posts.length) return false;
-    this.pending = original;
+    const entry = { value: original, failed: false };
+    this.pending.push(entry);
     this.state.set(empty());
     this.flush();
     let saved = 0;
@@ -152,14 +153,21 @@ export class Draft {
       saved = await save(posts);
       return saved === posts.length;
     } finally {
-      this.pending = undefined;
-      if (saved < posts.length) {
-        const remaining = saved ? {
+      if (saved === posts.length) {
+        this.pending.splice(this.pending.indexOf(entry), 1);
+      } else {
+        entry.failed = true;
+        entry.value = saved ? {
           body: posts[saved].body,
           files: original.files.slice(saved),
           split: posts.length - saved > 1
         } : original;
-        this.state.set(combine(remaining, this.value));
+      }
+      // Requests can finish out of order. Restore failed captures in submission order.
+      if (this.pending.length && this.pending.every(entry => entry.failed)) {
+        const restored = this.pending.reduceRight((draft, entry) => combine(entry.value, draft), this.value);
+        this.pending = [];
+        this.state.set(restored);
       }
       this.flush();
     }

@@ -1,3 +1,75 @@
+import { dismissLayer } from './layerStack.ts';
+import { isEditableTarget } from './hotkeys.ts';
+
+export function focusNearest(row: HTMLElement) {
+  const target = row.matches('button, a[href], [tabindex]') ? row
+    : row.querySelector<HTMLElement>('button:enabled, a[href]');
+  target?.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+export function navigationKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      isEditableTarget(event.target) || (event.target instanceof Element &&
+      event.target.closest('audio, video, [role="slider"], [role="menu"], [role="listbox"]'))) return;
+  return event.key;
+}
+
+export function rovingList(node: HTMLElement, config: string | { rows: string; stops: string }) {
+  const selector = typeof config === 'string' ? config : config.rows;
+  let observer: MutationObserver | undefined;
+  function updateStops() {
+    if (typeof config === 'string') return;
+    const rows = Array.from(node.querySelectorAll<HTMLElement>(config.stops));
+    const current = rows.find(row => row.contains(document.activeElement)) ??
+      rows.find(row => row.matches('[aria-current]') || row.querySelector('[aria-current]')) ?? rows[0];
+    for (const row of rows) {
+      for (const button of row.matches('button') ? [row] : row.querySelectorAll('button')) {
+        button.tabIndex = row === current ? 0 : -1;
+      }
+    }
+  }
+  if (typeof config !== 'string') {
+    observer = new MutationObserver(updateStops);
+    observer.observe(node, { childList: true, subtree: true, attributeFilter: ['aria-current'] });
+    node.addEventListener('focusin', updateStops);
+    updateStops();
+  }
+  function keydown(event: KeyboardEvent) {
+    const key = navigationKey(event);
+    if (!key || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return;
+    const rows = Array.from(node.querySelectorAll<HTMLElement>(selector))
+      .filter(row => !row.matches(':disabled') && row.getClientRects().length);
+    if (!rows.length) return;
+    const index = rows.findIndex(row => row.contains(document.activeElement));
+    const next = key === 'Home' ? 0 : key === 'End' ? rows.length - 1
+      : key === 'ArrowDown' ? Math.min(index + 1, rows.length - 1) : index < 0 ? rows.length - 1 : Math.max(0, index - 1);
+    event.preventDefault();
+    focusNearest(rows[next]);
+  }
+  node.addEventListener('keydown', keydown);
+  return { destroy() {
+    observer?.disconnect();
+    node.removeEventListener('focusin', updateStops);
+    node.removeEventListener('keydown', keydown);
+  } };
+}
+
+export function gridNeighbor(rows: HTMLElement[], index: number, direction: number) {
+  const current = rows[index]?.getBoundingClientRect();
+  if (!current) return;
+  let closest: number | undefined;
+  let best = Infinity;
+  for (let n = index + direction; n >= 0 && n < rows.length; n += direction) {
+    const rect = rows[n].getBoundingClientRect();
+    if (Math.abs(rect.top - current.top) < 1) continue;
+    if (closest !== undefined && Math.abs(rect.top - rows[closest].getBoundingClientRect().top) >= 1) break;
+    const distance = Math.abs(rect.left - current.left);
+    if (distance < best) { closest = n; best = distance; }
+  }
+  return closest;
+}
+
 export function autofocus(node: HTMLElement, mode: 'select' | 'end' | 'focus' = 'focus') {
   // Let the enclosing action capture the opener and Svelte finish binding the value.
   queueMicrotask(() => {
@@ -13,10 +85,7 @@ export function autofocus(node: HTMLElement, mode: 'select' | 'end' | 'focus' = 
 
 export function escape(node: HTMLElement, cancel: () => void) {
   function keydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
-    e.preventDefault();
-    e.stopPropagation();
-    cancel();
+    dismissLayer(e, [cancel]);
   }
   node.addEventListener('keydown', keydown);
   return { destroy: () => node.removeEventListener('keydown', keydown) };

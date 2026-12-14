@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
@@ -19,11 +20,13 @@
     onConnect: () => void;
   } = $props();
 
-  async function copy(item: Item, file?: Attachment) {
+  async function copy(event: MouseEvent, item: Item, file?: Attachment) {
+    const done = copyFeedback(event);
     try {
-      if (file) return onToast(await copyAttachments([file]));
+      if (file) { await copyAttachments([file]); return done(); }
       const text = item.body || item.links?.[0]?.url;
-      onToast(text && await copyTextWithFallback(text) ? 'Copied' : 'Could not copy this post');
+      if (text && await copyTextWithFallback(text)) done();
+      else onToast('Could not copy this post');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not copy');
     }
@@ -55,14 +58,14 @@
   <h2>From other devices</h2>
   {#each items as item (item.id)}
     {#each item.attachments?.length ? item.attachments : [undefined] as file (file?.id)}
-      <article data-item-id={item.id} data-recent-file={file?.id}>
+      <article data-item-id={item.id} data-attachment-id={file?.id} data-recent-file={file?.id} tabindex="-1">
         <TransferThumbnail {item} {file} size={64} onOpen={() => open(item, file)} onError={onToast} />
         <button class="summary" onclick={() => open(item, file)}>
           <span class="label">{itemTitle(item, file)}</span>
           <span class="meta">{item.source_device} · {channelLabel(item.channel_slug)} · <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatRelativeDate(item.created_at)}</time></span>
         </button>
         <div class="actions">
-          <button onclick={() => copy(item, file)}><Icon name="copy" size={15} />Copy</button>
+          <button onclick={(e) => copy(e, item, file)}><Icon name="copy" size={15} />Copy</button>
           <button onclick={() => open(item, file)}><Icon name="external-link" size={15} />Open</button>
           {#if file}
             <button onclick={() => onDownload(file)}><Icon name="download" size={15} />Download</button>

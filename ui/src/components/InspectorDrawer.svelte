@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import { onDestroy, tick } from 'svelte';
-  import { autofocus, escape, focusPanel } from '../lib/focus';
+  import { autofocus, escape, focusPanel, rovingList } from '../lib/focus';
   import TagInput from './TagInput.svelte';
   import { fileTags, hasTag, matchedAttachments } from '../lib/tags';
   import type {
@@ -83,8 +84,6 @@
   let metaReqSeq = 0;
 
   let ocrExpanded = $state(false);
-  let copiedTimer: ReturnType<typeof setTimeout>;
-  let copiedKey = $state<string | null>(null);
 
   let audioEl: HTMLAudioElement | undefined = $state();
   let audioPlaying = $state(false);
@@ -211,7 +210,6 @@
 
   onDestroy(() => {
     stopAudio();
-    clearTimeout(copiedTimer);
     clearTimeout(savedTimer);
   });
 
@@ -246,17 +244,10 @@
     noteInput?.blur();
   }
 
-  async function copyVal(value: string, key: string, toastMsg?: string) {
-    if (!value) return;
-    try {
-      if (!await copyTextWithFallback(value)) return onToast?.('Copy failed');
-      copiedKey = key;
-      clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => {
-        if (copiedKey === key) copiedKey = null;
-      }, 1300);
-      if (toastMsg) onToast?.(toastMsg);
-    } catch {}
+  async function copyVal(event: MouseEvent, value: string) {
+    const done = copyFeedback(event);
+    if (value && await copyTextWithFallback(value)) done();
+    else onToast?.('Copy failed');
   }
 
   function formatFullDate(iso?: string): string {
@@ -336,6 +327,7 @@
   <aside
     tabindex="-1"
     use:focusPanel={'drawer'}
+    use:rovingList={'button, a[href]'}
     data-wzyrm-part="inspector-drawer"
     class="workspace-drawer w-[348px] lg:w-[364px]"
     aria-label="Item inspector"
@@ -356,7 +348,7 @@
             class={`p-1.5 rounded-md hover:bg-[var(--bg-hover)] transition cursor-pointer ${
               item.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
             }`}
-            title={item.pinned ? 'Unpin' : 'Pin'}
+            data-tip
             aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
           >
             <Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />
@@ -369,7 +361,7 @@
               type="button"
               onclick={() => onRevealAttachment(effectiveAtt)}
               class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-              title={fileManagerRevealLabel()}
+              data-tip
               aria-label={fileManagerRevealLabel()}
             >
               <Icon name="folder-open" size={14} />
@@ -379,7 +371,7 @@
             type="button"
             onclick={() => onDownloadAttachment(effectiveAtt)}
             class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            title={`Download ${effectiveAtt.filename}`}
+            data-tip="Download"
             aria-label={`Download ${effectiveAtt.filename}`}
           >
             <Icon name="download" size={14} />
@@ -390,7 +382,7 @@
           type="button"
           onclick={onClose}
           class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-          title="Close (Esc)"
+          data-shortcut="Esc"
           aria-label="Close inspector"
         >
           <Icon name="x" size={14} />
@@ -840,7 +832,7 @@
                         oncontextmenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          void copyVal(hex, `color-${hex}`, `Copied ${hex}`);
+                          void copyVal(e, hex);
                         }}
                         title={`Find images with ${hex}. Right-click to copy.`}
                         aria-label={`Find images with ${hex}`}
@@ -1003,11 +995,11 @@
                 <span class="text-[var(--ink-muted)] shrink-0">Location</span>
                 <button
                   type="button"
-                  onclick={() => {
+                  onclick={(e) => {
                     if (tauriActive) {
                       onRevealAttachment(effectiveAtt);
                     } else {
-                      copyVal(effectiveLocalPath, 'location', 'Path copied');
+                      copyVal(e, effectiveLocalPath);
                     }
                   }}
                   title={tauriActive ? `${fileManagerRevealLabel()}: ${effectiveLocalPath}` : `Copy path: ${effectiveLocalPath}`}
@@ -1023,12 +1015,12 @@
                 <span class="text-[var(--ink-muted)] shrink-0">SHA-256</span>
                 <button
                   type="button"
-                  onclick={() => copyVal(effectiveAtt.blob_hash!, 'sha256', 'SHA-256 copied')}
+                  onclick={(e) => copyVal(e, effectiveAtt.blob_hash!)}
                   class="inline-flex items-center gap-1 font-mono-meta text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
                   title={`Copy full SHA-256 (${effectiveAtt.blob_hash})`}
                 >
                   <span>{effectiveAtt.blob_hash.slice(0, 10)}…{effectiveAtt.blob_hash.slice(-6)}</span>
-                  <Icon name={copiedKey === 'sha256' ? 'check' : 'copy'} size={11} />
+                  <Icon name="copy" size={11} />
                 </button>
               </div>
             {/if}
@@ -1050,11 +1042,11 @@
               <button
                 type="button"
                 aria-label={effectiveAtt.kind === 'image' ? 'Copy recognized text' : 'Copy extracted text'}
-                onclick={() => copyVal(effectiveAtt.extracted_text!, 'ocr', 'Text copied')}
+                onclick={(e) => copyVal(e, effectiveAtt.extracted_text!)}
                 class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
-                <Icon name={copiedKey === 'ocr' ? 'check' : 'copy'} size={11} />
-                <span>{copiedKey === 'ocr' ? 'Copied' : effectiveAtt.kind === 'image' ? 'Copy recognized text' : 'Copy'}</span>
+                <Icon name="copy" size={11} />
+                <span>{effectiveAtt.kind === 'image' ? 'Copy recognized text' : 'Copy'}</span>
               </button>
             </div>
             {#if ocrExpanded}
