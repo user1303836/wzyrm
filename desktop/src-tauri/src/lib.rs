@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod drag;
+pub mod drag_preview;
 pub mod hub;
 pub mod icons;
 pub mod links;
@@ -15,6 +16,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub hub: hub::HubManager,
     pub icons: icons::FileIconCache,
+    pub outbound_drag: drag::OutboundDragTracker,
     pub windows: windows::WindowManager,
     pub clipboard: clipboard::ClipboardWatcher,
     pub tray: tray::TrayState,
@@ -32,6 +34,7 @@ impl AppState {
             http_client,
             hub: hub::HubManager::new(),
             icons: icons::FileIconCache::new(),
+            outbound_drag: drag::OutboundDragTracker::new(),
             windows: windows::WindowManager::new(),
             clipboard: clipboard::ClipboardWatcher::new(),
             tray: tray::TrayState::new(),
@@ -97,6 +100,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             drag::prepare_drag_files,
             drag::start_native_drag,
+            drag::is_outbound_drag_active,
             drag::reveal_in_finder,
             drag::reveal_in_file_manager,
             drag::save_attachment_to_downloads,

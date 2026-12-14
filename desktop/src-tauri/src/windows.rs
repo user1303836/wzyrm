@@ -480,6 +480,8 @@ mod tests {
                 id: format!("att_{i}"),
                 filename: format!("img_{i}.png"),
                 content_url: format!("/api/v1/attachments/att_{i}/content"),
+                kind: None,
+                thumb_url: None,
             })
             .collect();
         let capped = cap_float_items(many).unwrap();

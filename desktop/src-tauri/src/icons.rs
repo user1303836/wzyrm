@@ -104,7 +104,11 @@ pub fn encode_base64(input: &[u8]) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Vec<u8>> {
+pub(crate) fn render_nsimage_rect_to_png(
+    image: &objc2_app_kit::NSImage,
+    width: usize,
+    height: usize,
+) -> Option<Vec<u8>> {
     use objc2::AnyThread;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSGraphicsContext,
@@ -112,13 +116,12 @@ fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Ve
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
 
-    let size = px as isize;
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            size,
-            size,
+            width as isize,
+            height as isize,
             8,
             4,
             true,
@@ -130,7 +133,7 @@ fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Ve
     }?;
 
     let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
-    let pt_size = NSSize::new(px as f64, px as f64);
+    let pt_size = NSSize::new(width as f64, height as f64);
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), pt_size);
 
     NSGraphicsContext::saveGraphicsState_class();
@@ -151,6 +154,11 @@ fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Ve
     } else {
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+fn render_nsimage_to_png(image: &objc2_app_kit::NSImage, px: usize) -> Option<Vec<u8>> {
+    render_nsimage_rect_to_png(image, px, px)
 }
 
 #[cfg(target_os = "macos")]
