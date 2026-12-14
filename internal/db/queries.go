@@ -837,6 +837,11 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	// Insert cross-channel item references
+	if in.Metadata["kind"] == "shelf_collection" {
+		if err := validateShelfTargets(ctx, tx, in.RefItemIDs, metaBytes); err != nil {
+			return nil, nil, err
+		}
+	}
 	rel := in.RefRelation
 	if rel == "" {
 		rel = "embed"
@@ -882,6 +887,46 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 	return item, ev, nil
+}
+
+func validateShelfTargets(ctx context.Context, tx *sql.Tx, ids []string, metadata []byte) error {
+	var shelf struct {
+		Entries []struct {
+			ItemID string `json:"item_id"`
+			FileID string `json:"attachment_id"`
+		} `json:"shelf_entries"`
+	}
+	if err := json.Unmarshal(metadata, &shelf); err != nil || len(ids) == 0 || (shelf.Entries != nil && len(shelf.Entries) == 0) {
+		return fmt.Errorf("%w: empty or invalid shelf", ErrInvalidInput)
+	}
+	refs := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		var available bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE id=? AND deleted_at IS NULL)`, id).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("%w: a shelf item is no longer available", ErrInvalidInput)
+		}
+		refs[id] = true
+	}
+	for _, entry := range shelf.Entries {
+		if !refs[entry.ItemID] {
+			return fmt.Errorf("%w: missing shelf reference", ErrInvalidInput)
+		}
+		if entry.FileID == "" {
+			continue
+		}
+		var available bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attachments WHERE id=? AND item_id=?)`,
+			entry.FileID, entry.ItemID).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("%w: a shelf file is no longer available", ErrInvalidInput)
+		}
+	}
+	return nil
 }
 
 func (d *DB) insertBodyLinkTx(ctx context.Context, tx *sql.Tx, id, rawURL string, now time.Time) error {

@@ -482,3 +482,20 @@ test('a library relocation during a chunk shows the handoff and retains the stag
   await page.getByRole('button', { name: 'Remove recording.bin' }).waitFor();
   assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
 });
+
+test('a new window prunes Shelf saves deleted while the app was closed', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const note = await save(page, 'Removed while away', { source_device: 'Phone' });
+  const incoming = page.locator('[data-wzyrm-part="incoming"]');
+  await incoming.getByRole('button', { name: 'Add to Shelf' }).click();
+  const shelf = '[data-wzyrm-part="shelf"]';
+  await page.locator(shelf).waitFor();
+  const key = await page.evaluate(() => 'wzyrm_shelf:' + localStorage.wzyrm_library_id);
+  await page.close();
+  assert.equal((await context.request.delete('/api/v1/items/' + note.id)).status(), 200);
+  const next = await openPage(t, context);
+  await next.waitForFunction(key => !JSON.parse(localStorage.getItem(key)).entries.length, key);
+  assert.equal(await next.locator(shelf).count(), 0);
+});

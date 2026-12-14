@@ -58,3 +58,36 @@ func TestShelfReferencePostAndTextExport(t *testing.T) {
 		t.Fatalf("missing text: %d", rec.Code)
 	}
 }
+
+func TestShelfRejectsDeletedItemsAndFiles(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	post := selectionFixture(t, h, "still here", "removed.jpg", "keep.jpg")
+	save := func(attachment string, want int) {
+		t.Helper()
+		target := map[string]string{"item_id": post.ID}
+		if attachment != "" {
+			target["attachment_id"] = attachment
+		}
+		data, _ := json.Marshal(map[string]any{"channel_slug": "notes", "ref_item_ids": []string{post.ID},
+			"metadata": map[string]any{"kind": "shelf_collection", "shelf_entries": []any{target}}})
+		rec := doReq(h, "POST", "/api/v1/items", bytes.NewReader(data), nil)
+		if rec.Code != want {
+			t.Errorf("save %q returned %d, want %d", attachment, rec.Code, want)
+		}
+	}
+	if rec := doReq(h, "DELETE", "/api/v1/attachments/"+post.Attachments[0].ID, nil, nil); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	save(post.Attachments[0].ID, 400)
+	save(post.Attachments[1].ID, 201)
+	if _, err := d.SoftDeleteItem(t.Context(), post.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	save("", 400)
+	save(post.Attachments[1].ID, 400)
+	items, err := d.Search(t.Context(), model.SearchQuery{ChannelSlugs: []string{"notes"}})
+	if err != nil || len(items) != 1 {
+		t.Errorf("created ghost references: %d %v", len(items), err)
+	}
+}

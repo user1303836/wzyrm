@@ -4372,7 +4372,7 @@
 
         <div class="flex flex-col shrink-0" bind:clientHeight={composeHeight}>
         {#key activeLibraryId}
-          <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
+          <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
         {/key}
         {#if !activeTabDumpId || !panels}
