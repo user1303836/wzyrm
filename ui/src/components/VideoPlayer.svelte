@@ -1,0 +1,421 @@
+<script lang="ts">
+  import { onMount, untrack, type Snippet } from 'svelte';
+  import { resolveAssetUrl } from '../lib/api';
+  import { formatDurationPrecise as time } from '../lib/format';
+  import { prewarmDragAttachments } from '../lib/native';
+  import { regionAttachment, type MediaPiece, type Region } from '../lib/pieces';
+  import type { Attachment } from '../lib/types';
+  import {
+    adjustTrim, clipRange, FRAME_MS, handleBounds, markClip, playbackMs,
+    sliderKeyMs, timelineMs, timelinePercent, videoDurationMs, type TrimHandle
+  } from '../lib/videoTimeline';
+  import Icon from './Icon.svelte';
+
+  let {
+    att, initial, src, corsMode, trimming = $bindable(), stage, clipActions, onReady, onError, onNotice
+  }: {
+    att: Attachment;
+    initial?: MediaPiece;
+    src: string;
+    corsMode?: 'anonymous';
+    trimming: boolean;
+    stage: Snippet<[Snippet]>;
+    clipActions: Snippet<[Attachment | null, Region]>;
+    onReady: (node: HTMLVideoElement) => void;
+    onError: () => void;
+    onNotice: (message: string) => void;
+  } = $props();
+
+  let player: HTMLDivElement;
+  let video: HTMLVideoElement;
+  let timeline: HTMLDivElement;
+  let seconds = $state(0);
+  let current = $state(0);
+  let playing = $state(false);
+  let buffering = $state(false);
+  let loop = $state(false);
+  let muted = $state(false);
+  let volume = $state(1);
+  let fullscreen = $state(false);
+  let selection = $state.raw<Region | null>(untrack(() => initial?.derived_kind === 'video_clip' ? initial : null));
+  let hover = $state<number | null>(null);
+  let spriteFailed = $state(false);
+  let adjustingWithKey = $state(false);
+  let drag = $state.raw<{
+    id: number; handle?: TrimHandle; rect: DOMRect; x: number;
+    range: Region; time: number; resume: boolean;
+  }>();
+
+  const sprite = $derived(resolveAssetUrl(att.sprite_url));
+  const frames = $derived(att.sprite_frames ?? 0);
+  const duration = $derived(videoDurationMs(seconds, att.duration_ms));
+  const range = $derived(clipRange(duration, selection));
+  const bounds = $derived(trimming ? range : clipRange(duration));
+  const changed = $derived(range.start_ms > 0 || range.end_ms < duration);
+  const clip = $derived(trimming && changed && !drag && !att.source_offline ? regionAttachment(att, range) : null);
+  const length = $derived(range.end_ms - range.start_ms);
+
+  onMount(() => {
+    const node = video;
+    return () => node.pause();
+  });
+
+  $effect(() => {
+    if (clip && !adjustingWithKey) prewarmDragAttachments([clip]);
+  });
+
+  $effect(() => {
+    if (!playing || buffering) return;
+    function update() {
+      if (video.paused) return;
+      syncTime();
+      frame = requestAnimationFrame(update);
+    }
+    let frame = requestAnimationFrame(update);
+    return () => cancelAnimationFrame(frame);
+  });
+
+  $effect(() => {
+    const active = trimming;
+    untrack(() => {
+      if (drag) cancelDrag();
+      hover = null;
+      if (active && duration && (current < range.start_ms || current > range.end_ms)) seek(range.start_ms);
+    });
+  });
+
+  function load() {
+    seconds = video.duration;
+    if (initial) {
+      video.pause();
+      seek(initial.derived_kind === 'video_frame' ? initial.timestamp_ms : range.start_ms);
+    }
+  }
+
+  function syncTime() {
+    if (!duration || drag) return;
+    const at = Math.round(video.currentTime * 1000);
+    const previewing = trimming && !video.paused;
+    current = playbackMs(at, bounds, previewing);
+    if (previewing && current !== at && !video.seeking) video.currentTime = current / 1000;
+  }
+
+  function seek(ms: number) {
+    current = playbackMs(ms, bounds, false);
+    if (Math.round(video.currentTime * 1000) !== current) video.currentTime = current / 1000;
+  }
+
+  function play() {
+    if (video.ended || (trimming && current >= range.end_ms)) seek(bounds.start_ms);
+    void video.play().catch((err) => {
+      if (err.name !== 'AbortError') onNotice('Could not play this video.');
+    });
+  }
+
+  function togglePlay() {
+    if (video.paused) play();
+    else video.pause();
+  }
+
+  function setVolume(value: number) {
+    muted = value === 0;
+    if (value > 0) volume = value;
+  }
+
+  export async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === player) await document.exitFullscreen();
+      else await player.requestFullscreen();
+    } catch {
+      onNotice('Fullscreen is unavailable.');
+    }
+  }
+
+  function cut(handle: TrimHandle, selection: Region) {
+    return handle === 'end' ? selection.end_ms : selection.start_ms;
+  }
+
+  function edit(handle: TrimHandle, next: Region) {
+    if (!video.paused) video.pause();
+    selection = next;
+    seek(cut(handle, next));
+  }
+
+  function beginDrag(e: PointerEvent) {
+    if (!duration || e.button !== 0 || !e.isPrimary || drag) return;
+    const target = e.target as HTMLElement;
+    e.preventDefault();
+    target.focus({ preventScroll: true });
+    timeline.setPointerCapture(e.pointerId);
+    const handle = target.dataset.handle as TrimHandle | undefined;
+    drag = {
+      id: e.pointerId, handle, rect: timeline.getBoundingClientRect(), x: e.clientX,
+      range, time: current, resume: !handle && !video.paused
+    };
+    video.pause();
+    move(e);
+  }
+
+  function move(e: PointerEvent) {
+    if (!duration) return;
+    if (!drag) {
+      const handle = (e.target as HTMLElement).dataset.handle as TrimHandle | undefined;
+      hover = handle ? cut(handle, range) : timelineMs(e.clientX, timeline.getBoundingClientRect(), duration);
+      return;
+    }
+    if (drag.id !== e.pointerId) return;
+    const { handle, rect } = drag;
+    if (handle) {
+      // Measure from the initial grab point so a wide grip never jumps under the pointer.
+      const delta = (e.clientX - drag.x) / rect.width * duration;
+      const at = cut(handle, drag.range) + delta;
+      edit(handle, adjustTrim(drag.range, handle, at, duration));
+    } else {
+      seek(timelineMs(e.clientX, rect, duration));
+    }
+    hover = current;
+  }
+
+  function cancelDrag() {
+    if (!drag) return;
+    selection = drag.range;
+    seek(drag.time);
+    if (timeline.hasPointerCapture(drag.id)) timeline.releasePointerCapture(drag.id);
+    drag = undefined;
+    hover = null;
+  }
+
+  function endDrag(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (e.type !== 'pointerup') return cancelDrag();
+    move(e);
+    const resume = drag.resume;
+    drag = undefined;
+    hover = null;
+    if (resume) play();
+  }
+
+  export function handleKey(e: KeyboardEvent) {
+    const key = e.key.toLowerCase();
+    if (drag) return key !== 'tab';
+    const at = Math.round(video.currentTime * 1000);
+    if (key === ' ') {
+      if (!e.repeat) togglePlay();
+    } else if (key === 'm') {
+      if (!e.repeat) muted = !muted;
+    } else if (!duration) return false;
+    else if (key === 'i' || key === 'o') {
+      adjustingWithKey = true;
+      trimming = true;
+      selection = markClip(range, key, at, duration);
+      seek(key === 'i' ? range.start_ms : range.end_ms);
+    } else if (key === ',' || key === '.') {
+      if (video.paused) seek(at + (key === ',' ? -FRAME_MS : FRAME_MS));
+    } else if (key === 'j' || key === 'l') {
+      seek(at + (key === 'j' ? -5000 : 5000));
+    } else {
+      const target = e.target as HTMLElement;
+      if (target instanceof HTMLInputElement) return false;
+      if (!trimming && !fullscreen && !timeline.contains(target) && !e.shiftKey) return false;
+      const handle = target.dataset.handle as TrimHandle | undefined;
+      const limits = handle ? handleBounds(range, handle, duration) : bounds;
+      const next = sliderKeyMs(e.key, e.shiftKey, handle ? cut(handle, range) : at, limits);
+      if (next === null) return false;
+      if (handle) {
+        adjustingWithKey = true;
+        edit(handle, adjustTrim(range, handle, next, duration));
+      } else seek(next);
+    }
+    return true;
+  }
+</script>
+
+<svelte:document onfullscreenchange={() => fullscreen = document.fullscreenElement === player} />
+<svelte:window onkeyup={() => adjustingWithKey = false} onblur={() => adjustingWithKey = false} />
+
+{#snippet picture()}
+  <button type="button" class="picture" tabindex="-1" aria-label="Toggle video playback" onclick={togglePlay}>
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video bind:this={video} crossorigin={corsMode} {src} poster={resolveAssetUrl(att.thumb_url) || undefined}
+      playsinline autoplay={!initial} loop={loop && !trimming} bind:volume bind:muted
+      onloadedmetadata={load} ondurationchange={() => seconds = video.duration}
+      onloadeddata={() => onReady(video)} onerror={onError}
+      onplay={() => playing = true} onpause={() => { playing = false; syncTime(); }}
+      onwaiting={() => buffering = true} onplaying={() => buffering = false}
+      ontimeupdate={syncTime} onseeked={syncTime}
+      onended={() => { if (trimming && !drag) play(); }}></video>
+    {#if !playing && !trimming && !drag}
+      <span class="paused"><Icon name="play" size={22} /></span>
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet handle(kind: TrimHandle, label: string)}
+  {@const limits = handleBounds(range, kind, duration)}
+  {@const value = cut(kind, range)}
+  <div class="handle" data-handle={kind} role="slider" tabindex="0" aria-label={label}
+    aria-valuemin={limits.start_ms} aria-valuemax={limits.end_ms} aria-valuenow={value}
+    aria-valuetext={value / 1000 + ' seconds'}></div>
+{/snippet}
+
+<div class="player" bind:this={player} data-wzyrm-part="video-player">
+  {@render stage(picture)}
+  <footer class:trimming aria-label="Video tools">
+    <div class="transport">
+      <button type="button" class="play" aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause (Space)' : 'Play (Space)'}
+        onclick={togglePlay}>
+        <Icon name={playing ? 'pause' : 'play'} size={18} />
+      </button>
+      <span class="time">{time(current)} <span>/ {time(duration)}</span></span>
+    </div>
+
+    <div class="timeline" bind:this={timeline} role="group" aria-label="Video timeline"
+      style:--start={timelinePercent(range.start_ms, duration) + '%'}
+      style:--end={timelinePercent(range.end_ms, duration) + '%'}
+      style:--position={timelinePercent(current, duration) + '%'}
+      onpointerdown={beginDrag} onpointermove={move} onpointerup={endDrag}
+      onpointerleave={() => { if (!drag) hover = null; }} onpointercancel={endDrag} onlostpointercapture={endDrag}>
+      <div class="track">
+        {#if sprite && frames > 0 && !spriteFailed}
+          {#each Array(frames) as _, i}
+            <span class="tile">
+              <img src={sprite} alt="" draggable="false" onerror={() => spriteFailed = true}
+                style:width={frames * 100 + '%'} style:left={-i * 100 + '%'}
+                style:object-position={(i + 0.5) / frames * 100 + '% center'} />
+            </span>
+          {/each}
+        {/if}
+      </div>
+      <div class="scrub" role="slider" tabindex="0" aria-label="Seek video"
+        aria-valuemin={bounds.start_ms} aria-valuemax={bounds.end_ms}
+        aria-valuenow={current} aria-valuetext={time(current)}></div>
+      {#if trimming}
+        <div class="selection"></div>
+        {@render handle('start', 'Clip start')}
+        {#if changed}{@render handle('move', 'Move clip')}{/if}
+        {@render handle('end', 'Clip end')}
+      {/if}
+      <span class="playhead"></span>
+      {#if hover !== null}
+        <span class="preview" style:--hover={timelinePercent(hover, duration) + '%'}>{time(hover)}{String(hover % 100).padStart(2, '0')}</span>
+      {/if}
+    </div>
+
+    <div class="sound">
+      <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute (M)' : 'Mute (M)'}
+        onclick={() => muted = !muted}>
+        <Icon name={muted ? 'volume-off' : 'volume'} />
+      </button>
+      <input type="range" aria-label="Volume" min="0" max="1" step="0.01" value={muted ? 0 : volume}
+        oninput={(e) => setVolume(e.currentTarget.valueAsNumber)} />
+      <button type="button" aria-label="Loop" aria-pressed={trimming || loop} disabled={trimming}
+        title={trimming ? 'Trim preview loops automatically' : 'Loop'} onclick={() => loop = !loop}>
+        <Icon name="repeat" />
+      </button>
+      {#if document.fullscreenEnabled}
+        <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onclick={toggleFullscreen}>
+          <Icon name={fullscreen ? 'exit-fullscreen' : 'fullscreen'} />
+        </button>
+      {/if}
+    </div>
+
+    {#if trimming}
+      <div class="tools">
+        <span class="time" data-range data-start-ms={range.start_ms} data-end-ms={range.end_ms}>
+          {time(range.start_ms)} – {time(range.end_ms)} <span>· {length < 60000 ? (length / 1000).toFixed(1) + 's' : time(length)}</span>
+        </span>
+        <button type="button" class="reset" disabled={!changed || !!drag} onclick={() => edit('start', clipRange(duration))}>Reset</button>
+        {@render clipActions(clip, range)}
+      </div>
+    {/if}
+  </footer>
+</div>
+
+<style>
+  .player { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--bg-media); user-select: none; }
+  .picture { display: grid; place-items: center; position: relative; cursor: pointer; }
+  video { max-width: 100cqw; max-height: 100cqh; }
+  .player:fullscreen video { width: 100cqw; height: 100cqh; object-fit: contain; }
+  .paused { display: grid; place-items: center; position: absolute; width: 44px; height: 44px; padding-left: 2px; border-radius: 50%; color: var(--crop-line); background: var(--crop-mask); pointer-events: none; }
+
+  footer, .transport, .sound, .tools { display: flex; align-items: center; }
+  footer { flex: none; gap: 12px; padding: 12px 16px; background: var(--bg-elevated); }
+  .trimming { flex-wrap: wrap; padding-block: 16px 10px; }
+  .transport { gap: 10px; }
+  .sound { gap: 2px; }
+  .tools { margin-left: auto; gap: 4px; flex-wrap: wrap; justify-content: center; }
+  .time, .preview { white-space: nowrap; font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
+  .time span { color: var(--ink-secondary); }
+  .tools .time { margin-right: 6px; }
+  footer button { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-control); color: var(--ink-secondary); cursor: pointer; }
+  .play { width: 32px; height: 32px; color: var(--ink-primary); border-radius: 50%; background: var(--bg-subtle); }
+  footer button:enabled:hover { color: var(--ink-primary); background: var(--bg-selected); }
+  footer button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+  footer button:disabled { cursor: default; }
+  .reset { width: auto; padding-inline: 8px; }
+  .reset:disabled { opacity: .55; }
+  input { appearance: none; width: 68px; height: 28px; margin-right: 6px; cursor: pointer; }
+  input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+  input::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: var(--ink-primary); }
+  input::-moz-range-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+  input::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: var(--ink-primary); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .timeline {
+    --grip: 20px;
+    position: relative;
+    flex: 1;
+    height: 26px;
+    margin-inline: 6px;
+    touch-action: none;
+    cursor: pointer;
+  }
+  .trimming .timeline { order: -1; flex: 1 0 calc(100% - 2 * var(--grip)); margin-inline: var(--grip); height: 44px; }
+  .track, .scrub { position: absolute; inset: 0; border-radius: 4px; }
+  .track { display: flex; overflow: hidden; isolation: isolate; background: var(--bg-selected); pointer-events: none; }
+  .tile { flex: 1; min-width: 0; overflow: hidden; }
+  .tile img { position: relative; max-width: none; height: 100%; object-fit: cover; }
+  .track::after, .trimming .track::before { content: ''; position: absolute; inset: 0 0 0 var(--position); background: var(--crop-mask); z-index: 1; }
+  .trimming .track::before { inset: 0 calc(100% - var(--start)) 0 0; }
+  .trimming .track::after { left: var(--end); }
+  .selection, [data-handle="move"] { position: absolute; left: var(--start); right: calc(100% - var(--end)); }
+  .selection { inset-block: -2px; border-block: 3px solid var(--accent); pointer-events: none; }
+  .handle { position: absolute; inset-block: -2px; display: grid; place-items: center; width: var(--grip); background: var(--accent); cursor: ew-resize; }
+  [data-handle="start"], [data-handle="end"] { border-inline: 1px solid color-mix(in srgb, var(--accent-fg) 55%, transparent); }
+  .handle::after { content: ''; width: 2px; height: 16px; border-radius: 2px; background: var(--accent-fg); }
+  .handle:focus-visible { outline-color: var(--ink-primary); }
+  [data-handle="start"] { right: calc(100% - var(--start)); border-radius: 6px 0 0 6px; }
+  [data-handle="end"] { left: var(--end); border-radius: 0 6px 6px 0; }
+  [data-handle="move"] { top: -9px; bottom: auto; height: 14px; width: auto; background: none; cursor: grab; }
+  [data-handle="move"]:active { cursor: grabbing; }
+  [data-handle="move"]::after { width: min(32px, 100%); height: 7px; border: 3px solid var(--accent); border-radius: 4px; }
+  .playhead { position: absolute; inset-block: -4px; left: var(--position); width: 4px; transform: translateX(-50%); border: 1px solid var(--crop-outline); border-radius: 2px; background: var(--crop-line); pointer-events: none; }
+  .preview { position: absolute; bottom: calc(100% + 12px); left: clamp(28px, var(--hover), 100% - 28px); transform: translateX(-50%); padding: 4px 7px; border-radius: var(--radius-control); color: var(--action-primary-ink); background: var(--action-primary-bg); pointer-events: none; }
+
+  @media (pointer: coarse) {
+    .timeline { --grip: 28px; height: 32px; }
+    footer button { min-width: 36px; height: 38px; }
+  }
+  @media (max-width: 820px) {
+    footer { padding-inline: 10px; column-gap: 6px; }
+    .transport { gap: 6px; }
+    .tools { gap: 2px; }
+    input { width: 54px; margin-right: 2px; }
+    .time { font-size: 11px; }
+  }
+  @media (max-width: 735px) {
+    .trimming .sound { margin-left: auto; }
+    .tools { flex: 1 0 100%; }
+  }
+  @media (max-width: 520px) {
+    footer { flex-wrap: wrap; }
+    .timeline { order: -1; flex-basis: 90%; margin-inline: 12px; }
+    .sound { margin-left: auto; }
+    .tools .time { flex-basis: 100%; text-align: center; margin: 0 0 3px; }
+  }
+  @media (max-width: 360px) {
+    input { width: 34px; }
+    .sound { gap: 0; }
+  }
+</style>

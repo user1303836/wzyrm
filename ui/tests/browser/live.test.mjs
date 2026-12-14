@@ -1,9 +1,9 @@
 // Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -560,4 +560,86 @@ test('browser Shelf drag reorders the saved references even after pointer cancel
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   const result = await (await posted).json();
   assert.deepEqual(result.metadata.shelf_entries.map(e => e.item_id), [entries[1], entries[2], entries[0]]);
+});
+
+test('Lightbox drags both cuts, previews the clip and restores the saved millisecond bounds', { timeout: 30000 }, async t => {
+  const page = await openPage(t);
+  if (!await page.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'))) {
+    return t.skip('This browser cannot play H.264');
+  }
+  const path = join(home, 'timeline.mp4');
+  try {
+    execFileSync('ffprobe', ['-version'], { timeout: 3000 });
+    execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=6',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', path], { timeout: 10000 });
+  } catch (err) {
+    if (err.code === 'ENOENT') return t.skip('Requires ffmpeg and ffprobe');
+    throw err;
+  }
+  const upload = await page.request.post('/api/v1/channels/general/items', {
+    multipart: { files: { name: 'timeline.mp4', mimeType: 'video/mp4', buffer: await readFile(path) } }
+  });
+  assert.equal(upload.status(), 201);
+  const source = (await upload.json()).attachments[0];
+  await page.getByRole('button', { name: 'Preview timeline.mp4' }).click();
+  const dialog = page.getByRole('dialog', { name: 'timeline.mp4' });
+  const video = dialog.locator('video');
+  const playhead = () => video.evaluate(el => Math.round(el.currentTime * 1000));
+  const trim = dialog.getByRole('button', { name: 'Trim' });
+  const timeline = dialog.getByRole('group', { name: 'Video timeline' });
+  const handle = kind => timeline.locator(`[data-handle="${kind}"]`);
+  const position = kind => handle(kind).evaluate(el => Number(el.getAttribute('aria-valuenow')));
+  await timeline.locator('img').first().evaluate(img => img.decode(), undefined, { timeout: 10000 });
+  assert.equal(await video.evaluate(el => el.controls), false);
+  await trim.click();
+  const track = await timeline.boundingBox();
+  async function drag(kind, delta) {
+    const grip = await handle(kind).boundingBox();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + delta * track.width, y - 70, { steps: 5 });
+    const ms = await position(kind);
+    assert.equal(await playhead(), ms);
+    await page.mouse.up();
+    return ms;
+  }
+  const start = await drag('start', 0.23);
+  const end = await drag('end', -0.31);
+  assert.ok(Math.abs(start - 1380) < 10 && Math.abs(end - 4140) < 10);
+  await page.keyboard.press(',');
+  assert.equal(await playhead(), end - 33);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(start => {
+    const v = document.querySelector('dialog video');
+    return !v.paused && v.currentTime * 1000 >= start && v.currentTime * 1000 < start + 1000;
+  }, start);
+  await page.keyboard.press('Space');
+  assert.ok(await dialog.getByRole('button', { name: 'Drag Clip' }).isEnabled());
+  const posted = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+  await dialog.getByRole('button', { name: 'Save Clip' }).click();
+  const saved = await (await posted).json();
+  assert.equal(saved.metadata.derived_kind, 'video_clip');
+  assert.deepEqual([saved.metadata.start_ms, saved.metadata.end_ms], [start, end]);
+  const slice = await page.request.get(`/api/v1/attachments/${source.id}/video-slice?start_ms=${start}&end_ms=${end}`);
+  assert.equal(slice.status(), 200);
+  assert.equal((await slice.body()).toString('ascii', 4, 8), 'ftyp');
+  await page.keyboard.press('Escape');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'false');
+  assert.ok(await dialog.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await page.locator(`article[data-item-id="${saved.id}"]`).getByRole('button', { name: /^From / }).click();
+  await dialog.getByRole('button', { name: 'Save Frame', disabled: false }).waitFor();
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual([await position('start'), await position('end')], [start, end]);
+  assert.equal(await playhead(), start);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('.');
+  await page.keyboard.press('i');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('o');
+  assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
 });

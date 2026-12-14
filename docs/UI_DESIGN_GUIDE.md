@@ -122,6 +122,8 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `shelf-collection` | Ordered references in a saved Shelf post |
 | `around-time` | Cross-channel timeline with the original save marked by `[data-anchor="true"]` |
 | `asset-preview` | Live media, reader and file preview (`AssetPreview.svelte`) |
+| `lightbox` | Image and video preview, header actions and media stage |
+| `video-player` | Video canvas, playback controls and trim timeline within Lightbox |
 | `quick-capture` | Floating `⌘⇧Space` capture shell (`QuickCaptureView.svelte`) |
 | `float-board` | Always-on-top moodboard window (`FloatBoardView.svelte`) |
 | `reader` | Clean Markdown article reader modal (`ReaderModal.svelte`) |
@@ -263,7 +265,7 @@ This is a signature realization of `Memory → Find → Act`:
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.
   * Surface: `--action-primary-bg` (`#1F1F23` in light) with `--action-primary-ink` text (high contrast, unmistakably a live tool bar without neon noise), `rounded-full` or `rounded-xl`, soft overlay shadow.
   * Show the selected count and direct drag, copy, share, download and clear actions. Right-clicking a file targets that file. The recipient preview starts with just the chosen files. Keep **Delete entire post** separate from removing a file.
-* **Selections within media.** Use the lightbox for crop handles, OCR text, frame capture and video In/Out marks. Escape exits crop mode first. Keep **Save Loop** beside **Drag Slice** on the waveform. Show quote actions only while text is selected in Reader. A single **From** button reopens the source and its selection, including the selected tabs of a reference collection.
+* **Selections within media.** Place **Trim** beside frame capture in the video header, matching **Crop** for images. Expand the scrubbable filmstrip to 44px while trimming. Keep the start and end grips outside the cut, reserve the top edge for moving the range, and loop the selection on playback. Escape leaves fullscreen, Trim or Crop before closing the lightbox. Keep **Save Loop** beside **Drag Slice** on the waveform. Show quote actions only while text is selected in Reader. A single **From** button reopens the source and its selection, including the selected tabs of a reference collection.
 
 ### 4.4 AudioPlayer (`AudioPlayer.svelte`)
 * Compact horizontal strip (`max-w-[520px]`, `--bg-subtle` fill, `1px` `--border-subtle`, `rounded-lg`):
