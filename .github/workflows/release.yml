@@ -166,7 +166,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hub-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-hub-${{ matrix.goos }}-${{ matrix.goarch }}
           path: release-assets/*
           if-no-files-found: error
 
@@ -312,7 +312,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.name }}
+          name: release-desktop-${{ matrix.name }}
           path: release-assets/*
           if-no-files-found: error
 
@@ -359,7 +359,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apk
+          name: release-android-apk
           path: release-assets/*
           if-no-files-found: error
 
@@ -386,7 +386,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: browser-extension
+          name: release-browser-extension
           path: release-assets/*
           if-no-files-found: error
 
@@ -433,6 +433,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -462,6 +464,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: all-assets
           merge-multiple: true
 
