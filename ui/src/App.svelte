@@ -2535,6 +2535,7 @@
 
   function handleItemRemoved(itemId: string) {
     reconcileSource(itemId);
+    if (readerLink?.item_id === itemId) readerLink = null;
     cancelLiveRead(itemId);
     invalidateFeeds();
     pendingFeedChanges?.set(itemId, null);
@@ -2560,6 +2561,43 @@
     }
     if (focusedItemId === itemId) {
       focusedItemId = null;
+    }
+  }
+
+  function handleContainerRemoved(ev: WSEvent) {
+    const channel = ev.type === 'channel.deleted';
+    const removed = (row: Item) => channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
+    const visible = [
+      ...items, ...pinnedItems, ...threadReplies, activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
+      ...$shelf.entries.map(entry => entry.item), ...$shelf.lastClearedShelf.map(entry => entry.item)
+    ];
+    const ids = new Set<string>();
+    for (const row of visible) {
+      if (!row) continue;
+      if (removed(row)) ids.add(row.id);
+      for (const ref of row.refs ?? []) {
+        if (ref.target && removed(ref.target)) ids.add(ref.target.id);
+      }
+      if (!channel && ev.thread_id && row.reply_thread_id === ev.thread_id) refreshLive(row.id);
+    }
+    incoming?.removeWhere(removed);
+    for (const id of ids) handleItemRemoved(id);
+    if (!channel && ev.thread_id === activeReplyThreadId) {
+      repliesRequestSeq++;
+      activeReplyParent = null;
+      activeReplyThreadId = null;
+      threadReplies = [];
+    }
+    recentRevision++;
+    if (activeNav.kind !== 'channel') return;
+    if (channel && (activeNav.slug === ev.payload?.slug || activeChannel?.id === ev.channel_id)) {
+      pinnedDrawerOpen = false;
+      pinnedRequestSeq++;
+      const remaining = channels.filter(c => c.id !== ev.channel_id);
+      const next = remaining.find(c => c.slug === 'general') ?? remaining.find(c => c.kind !== 'scratchpad') ?? remaining[0];
+      void selectNav(next ? { kind: 'channel', slug: next.slug } : { kind: 'lens', lens: 'everything' });
+    } else if (!channel && activeNav.threadId === ev.thread_id) {
+      void selectNav({ kind: 'channel', slug: activeNav.slug });
     }
   }
 
@@ -2861,6 +2899,7 @@
       ev.type === 'thread.deleted'
     ) {
       invalidateFeeds();
+      if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted') handleContainerRemoved(ev);
       await refreshBootstrap();
       return;
     }

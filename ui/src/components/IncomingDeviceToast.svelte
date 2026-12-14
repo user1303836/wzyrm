@@ -82,6 +82,11 @@
     if (next) enqueue(next);
   }
 
+  export function removeWhere(removed: (item: Item) => boolean) {
+    queue = queue.filter((entry) => !removed(entry.item));
+    if (!queue.length) dismiss();
+  }
+
   export function reconcile(id: string, source?: Item) {
     const entry = queue.find((entry) => entry.item.id === id);
     if (!entry) return;

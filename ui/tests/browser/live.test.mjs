@@ -369,3 +369,53 @@ test('arrivals keep the composer and expanded or collapsed Shelf usable at both 
     }
   }
 });
+
+test('remote channel deletion clears the open inspector, Shelf, search and destination', async t => {
+  const page = await openPage(t);
+  const channel = '/api/v1/channels/travel';
+  const created = await page.request.post('/api/v1/channels', { data: { name: 'Travel', slug: 'travel' } });
+  assert.equal(created.status(), 201);
+  await page.locator('[data-channel-drop-slug="travel"]').click();
+  const result = await page.request.post(channel + '/items', { data: { body: 'travelcanary', source_device: 'Phone' } });
+  assert.equal(result.status(), 201);
+  const post = await result.json();
+  const part = name => page.locator(`[data-wzyrm-part="${name}"]`);
+  const arrival = part('incoming');
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await part('shelf').waitFor();
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.hover();
+  await card.getByRole('button', { name: 'Inspect item' }).click();
+  await part('inspector-drawer').waitFor();
+  await find(page, post.body);
+  await page.locator('#qf-results').getByRole('option', { name: post.body }).waitFor();
+  assert.equal((await page.request.delete(channel)).status(), 200);
+  await page.locator('[data-channel-drop-slug="travel"]').waitFor({ state: 'detached' });
+  await page.locator('#qf-results').getByText(/No matches/).waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForURL('**/#channel/general');
+  for (const row of [card, arrival, part('shelf'), part('inspector-drawer')]) await row.waitFor({ state: 'detached' });
+  await page.locator('main textarea').fill('Back to general');
+  await page.locator('main textarea').press('Enter');
+  await page.locator('main article').getByText('Back to general', { exact: true }).waitFor();
+});
+
+test('deleting the open reply thread removes its rows and resets the parent', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Delete replies parent');
+  const created = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
+  const thread = await created.json();
+  const reply = await save(page, 'Remove all replies', { thread_id: thread.id });
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.getByText('1 reply').waitFor();
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(reply.body, { exact: true }).waitFor();
+  assert.equal((await page.request.delete('/api/v1/threads/' + thread.id)).status(), 200);
+  await drawer.waitFor({ state: 'detached' });
+  await card.getByText('1 reply').waitFor({ state: 'detached' });
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await drawer.getByText(/No replies yet/).waitFor();
+});
