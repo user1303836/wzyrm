@@ -109,6 +109,8 @@
     revealInFinder,
     saveAttachmentToDownloads,
     setUiZoom,
+    shouldIgnoreFileDrop,
+    subscribeNativeOutboundDragEvents,
     type StashEventPayload
   } from './lib/native';
   import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
@@ -799,15 +801,47 @@
     }
   }
 
-  async function moveItemToChannel(target: Item, targetSlug: string) {
+  async function moveItemIdToChannel(itemId: string, targetSlug: string) {
+    const existing =
+      items.find((x) => x.id === itemId) ??
+      pinnedItems.find((x) => x.id === itemId) ??
+      threadReplies.find((x) => x.id === itemId);
+    if (existing && existing.channel_slug === targetSlug && !existing.thread_id) {
+      return;
+    }
     try {
-      await updateItem(target.id, { channel_slug: targetSlug, clear_thread: true });
+      await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
       showToast(`Moved to #${targetSlug}`);
       scheduleTabDumpRefresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
     } catch {
       showToast('Move failed');
     }
+  }
+
+  async function moveItemIdsToChannel(itemIds: string[], targetSlug: string) {
+    if (itemIds.length === 0) return;
+    if (itemIds.length === 1) {
+      await moveItemIdToChannel(itemIds[0], targetSlug);
+      return;
+    }
+    try {
+      const res = await batchItems({
+        item_ids: itemIds,
+        action: 'move',
+        channel_slug: targetSlug,
+        clear_thread: true
+      });
+      showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
+      scheduleTabDumpRefresh();
+      await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
+    } catch {
+      showToast('Move failed');
+    }
+  }
+
+  async function moveItemToChannel(target: Item, targetSlug: string) {
+    await moveItemIdToChannel(target.id, targetSlug);
   }
 
   function buildMoveChannelSubmenu(item: Item): ContextMenuEntry {
@@ -2311,6 +2345,11 @@
   let dragDepth = 0;
   function onWinDragEnter(e: DragEvent) {
     if (windowMode) return;
+    if (shouldIgnoreFileDrop(e)) {
+      dragDepth = 0;
+      windowDragOver = false;
+      return;
+    }
     if (e.dataTransfer?.types.includes('Files')) {
       dragDepth++;
       windowDragOver = true;
@@ -2318,6 +2357,11 @@
   }
   function onWinDragLeave(e: DragEvent) {
     if (windowMode) return;
+    if (shouldIgnoreFileDrop(e)) {
+      dragDepth = 0;
+      windowDragOver = false;
+      return;
+    }
     if (e.dataTransfer?.types.includes('Files')) {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) windowDragOver = false;
@@ -2325,12 +2369,24 @@
   }
   function onWinDragOver(e: DragEvent) {
     if (windowMode) return;
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      dragDepth = 0;
+      windowDragOver = false;
+      return;
+    }
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
   }
   function onWinDrop(e: DragEvent) {
     if (windowMode) return;
     dragDepth = 0;
     windowDragOver = false;
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
       e.preventDefault();
       stagedFiles = [...stagedFiles, ...Array.from(e.dataTransfer.files)];
@@ -2395,6 +2451,7 @@
     });
 
     let unlistenStash: (() => void) | null = null;
+    let unlistenOutboundDrag: (() => void) | null = null;
 
     (async () => {
       let tauriAutostart = false;
@@ -2418,6 +2475,7 @@
               : `Stashed to #${payload.channel}`;
           showToast(label);
         });
+        unlistenOutboundDrag = await subscribeNativeOutboundDragEvents();
       }
 
       let ok = await refreshBootstrap();
@@ -2470,6 +2528,7 @@
     return () => {
       unwatchTheme();
       unlistenStash?.();
+      unlistenOutboundDrag?.();
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
       clearInterval(statusInterval);
@@ -2524,31 +2583,8 @@
           await refreshBootstrap();
         }}
         onDeleteView={handleDeleteView}
-        onDropItemOnChannel={async (itemId, targetSlug) => {
-          try {
-            await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
-            showToast(`Moved to #${targetSlug}`);
-            scheduleTabDumpRefresh();
-            await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
-          } catch {
-            showToast('Move failed');
-          }
-        }}
-        onDropItemsOnChannel={async (itemIds, targetSlug) => {
-          try {
-            const res = await batchItems({
-              item_ids: itemIds,
-              action: 'move',
-              channel_slug: targetSlug,
-              clear_thread: true
-            });
-            showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
-            scheduleTabDumpRefresh();
-            await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
-          } catch {
-            showToast('Move failed');
-          }
-        }}
+        onDropItemOnChannel={moveItemIdToChannel}
+        onDropItemsOnChannel={moveItemIdsToChannel}
         onRenameChannel={handleRenameChannel}
         onChannelContextMenu={openChannelContextMenu}
         onCloseMobile={() => (mobileSidebarOpen = false)}
@@ -2571,6 +2607,7 @@
             onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
             onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
             onOpenReader={(lk) => (readerLink = lk)}
+            onMoveItemsToChannel={moveItemIdsToChannel}
             onMutated={() => {
               refreshBootstrap();
               loadFeed(activeNav, { silent: true });
@@ -2980,6 +3017,7 @@
                       onToggleSelectAttachment={toggleSelectAttachment}
                       onRangeSelectAttachment={rangeSelectAttachment}
                       onDownloadAttachment={handleDownloadSingleAttachment}
+                      onMoveItem={moveItemIdToChannel}
                       onItemContextMenu={openItemContextMenu}
                       onAttachmentContextMenu={openAttachmentContextMenu}
                       onDragError={(msg) => showToast(msg)}
@@ -3117,6 +3155,7 @@
         }}
         onToggleSelectAttachment={toggleSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
+        onMoveItem={moveItemIdToChannel}
         onItemContextMenu={openItemContextMenu}
         onAttachmentContextMenu={openAttachmentContextMenu}
         onDragError={(msg) => showToast(msg)}

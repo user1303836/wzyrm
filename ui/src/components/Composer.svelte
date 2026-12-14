@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { UploadProgress } from '../lib/api';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { shouldIgnoreFileDrop } from '../lib/native';
   import Icon from './Icon.svelte';
 
   let {
@@ -238,9 +239,29 @@
       addFiles(files);
     }
   }
+  function handleComposerDragOver(e: DragEvent) {
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    }
+  }
+
+  function handleComposerDrop(e: DragEvent) {
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
 </script>
 
-<div data-wzyrm-part="composer" class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  data-wzyrm-part="composer"
+  ondragover={handleComposerDragOver}
+  ondrop={handleComposerDrop}
+  class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0"
+>
   {#if progress}
     <div class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs">
       <span class="truncate text-[var(--ink-primary)]">Uploading {progress.filename}</span>

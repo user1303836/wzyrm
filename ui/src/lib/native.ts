@@ -1,11 +1,19 @@
 import type { Attachment } from './types';
 import { getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
-import { setTransparentDragImage, startDragPreview, stopDragPreview } from './dragPreview';
+import {
+  isInternalMoveDragActive,
+  setTransparentDragImage,
+  startDragPreview,
+  stopDragPreview,
+  type DragPreviewThumb
+} from './dragPreview';
 
 export interface DragAttachment {
   id: string;
   filename: string;
   content_url: string;
+  kind?: string;
+  thumb_url?: string | null;
 }
 
 export interface HubConfig {
@@ -130,78 +138,234 @@ export async function listenTauriEvent<T>(
   }
 }
 
+const OUTBOUND_DRAG_GRACE_MS = 750;
+const OUTBOUND_DRAG_FAILSAFE_MS = 30000;
+let nativeOutboundDragActive = false;
+let nativeOutboundDragEndedAt = 0;
+let outboundSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let outboundSubscribed = false;
+let browserInternalDragActive = false;
+let browserInternalDragEndedAt = 0;
+let browserDragListenersBound = false;
+
+export function markOutboundDragStart(): void {
+  nativeOutboundDragActive = true;
+  if (outboundSafetyTimer) clearTimeout(outboundSafetyTimer);
+  outboundSafetyTimer = setTimeout(() => {
+    outboundSafetyTimer = null;
+    if (nativeOutboundDragActive) {
+      nativeOutboundDragActive = false;
+      nativeOutboundDragEndedAt = Date.now();
+    }
+  }, OUTBOUND_DRAG_FAILSAFE_MS);
+}
+
+export function markOutboundDragEnd(): void {
+  if (outboundSafetyTimer) {
+    clearTimeout(outboundSafetyTimer);
+    outboundSafetyTimer = null;
+  }
+  nativeOutboundDragActive = false;
+  nativeOutboundDragEndedAt = Date.now();
+}
+
+export async function checkNativeOutboundDragActive(): Promise<boolean> {
+  if (!isTauri()) return isOutboundDragActive();
+  try {
+    const active = await invokeTauri<boolean>('is_outbound_drag_active');
+    return Boolean(active) || isOutboundDragActive();
+  } catch {
+    return isOutboundDragActive();
+  }
+}
+
+function bindBrowserInternalDragListeners(): void {
+  if (browserDragListenersBound || typeof window === 'undefined') return;
+  browserDragListenersBound = true;
+  const finish = () => {
+    if (!browserInternalDragActive) return;
+    browserInternalDragActive = false;
+    browserInternalDragEndedAt = Date.now();
+  };
+  window.addEventListener('dragend', finish, true);
+  // Bubble-phase drop lets Composer/App see active=true first, then starts the grace window even if dragend never fires.
+  window.addEventListener('drop', finish, false);
+}
+
+export function markBrowserInternalDragStart(): void {
+  bindBrowserInternalDragListeners();
+  browserInternalDragActive = true;
+}
+
+export function isOutboundDragActive(): boolean {
+  const now = Date.now();
+  if (nativeOutboundDragActive || now - nativeOutboundDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
+    return true;
+  }
+  if (browserInternalDragActive || now - browserInternalDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
+    return true;
+  }
+  return isInternalMoveDragActive();
+}
+
+export function shouldIgnoreFileDrop(e: DragEvent): boolean {
+  if (isOutboundDragActive()) return true;
+  const types = e.dataTransfer?.types;
+  if (types) {
+    for (let i = 0; i < types.length; i++) {
+      if (types[i].startsWith('application/x-wzyrm-')) return true;
+    }
+  }
+  return false;
+}
+
+export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  outboundSubscribed = true;
+  const unStart = await listenTauriEvent<{ filenames?: string[] }>(
+    'wzyrm://outbound-drag-start',
+    () => markOutboundDragStart()
+  );
+  const unEnd = await listenTauriEvent<{ filenames?: string[] }>(
+    'wzyrm://outbound-drag-end',
+    () => markOutboundDragEnd()
+  );
+  return () => {
+    outboundSubscribed = false;
+    unStart();
+    unEnd();
+  };
+}
+
 // Key by id + content_url so trimmed audio slices with query params never collide with the full file.
 const preparedPathCache = new Map<string, string>();
+const preparedGroupCache = new Set<string>();
 const inflightPrepares = new Map<string, Promise<string | null>>();
 
 function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url'>): string {
   return `${att.id}::${att.content_url}`;
 }
 
-function toDragAttachment(att: Pick<Attachment, 'id' | 'filename' | 'content_url'>): DragAttachment {
+function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url'>[]): string {
+  return attachments.map(dragCacheKey).join('|');
+}
+
+function toDragAttachment(
+  att: Pick<Attachment, 'id' | 'filename' | 'content_url'> &
+    Partial<Pick<Attachment, 'kind' | 'thumb_url'>>
+): DragAttachment {
   return {
     id: att.id,
     filename: att.filename,
-    content_url: att.content_url
+    content_url: att.content_url,
+    kind: att.kind,
+    thumb_url: att.thumb_url ?? null
   };
+}
+
+function buildAttachmentPreviewThumbs(attachments: Attachment[]): DragPreviewThumb[] {
+  return attachments.slice(0, 3).map((a) => ({
+    url:
+      a.kind === 'image'
+        ? resolveAssetUrl(a.thumb_url || a.content_url)
+        : a.kind === 'video' && a.thumb_url
+          ? resolveAssetUrl(a.thumb_url)
+          : null,
+    icon: a.kind === 'audio' ? 'music' : a.kind === 'video' ? 'video' : a.kind === 'image' ? 'image' : 'file-text',
+    isVideo: a.kind === 'video'
+  }));
 }
 
 export function clearDragCache(): void {
   preparedPathCache.clear();
+  preparedGroupCache.clear();
   inflightPrepares.clear();
 }
 
 export async function prepareDragFiles(attachments: Attachment[]): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
 
-  const missing = attachments.filter((a) => !preparedPathCache.has(dragCacheKey(a)) && !a.source_offline);
-  if (missing.length > 0) {
+  const valid = attachments.filter((a) => !a.source_offline);
+  if (valid.length === 0) return [];
+
+  const groupKey = dragGroupKey(valid);
+  const missing = valid.filter((a) => !preparedPathCache.has(dragCacheKey(a)));
+  const needsGroupPreview = valid.length > 1 && !preparedGroupCache.has(groupKey);
+
+  if (missing.length > 0 || needsGroupPreview) {
     const hubUrl = getEffectiveHubUrl();
     const token = getAuthToken();
+    const batch = valid.length > 1 ? valid : missing;
     const paths = await invokeTauri<string[]>('prepare_drag_files', {
       hubUrl,
       token,
-      items: missing.map(toDragAttachment)
+      items: batch.map(toDragAttachment)
     });
-    missing.forEach((att, idx) => {
+    batch.forEach((att, idx) => {
       if (paths[idx]) {
         preparedPathCache.set(dragCacheKey(att), paths[idx]);
       }
     });
+    if (valid.length > 1 && paths.length === valid.length) {
+      preparedGroupCache.add(groupKey);
+    }
   }
 
-  return attachments
+  return valid
     .map((a) => preparedPathCache.get(dragCacheKey(a)))
     .filter((p): p is string => Boolean(p));
 }
 
 export function prewarmDragAttachments(attachments: Attachment[]): void {
   if (!isTauri() || attachments.length === 0) return;
-  const toWarm = attachments.filter((a) => {
-    const key = dragCacheKey(a);
-    return !a.source_offline && !preparedPathCache.has(key) && !inflightPrepares.has(key);
-  });
-  if (toWarm.length === 0) return;
+  const valid = attachments.filter((a) => !a.source_offline);
+  if (valid.length === 0) return;
 
-  const p = prepareDragFiles(toWarm)
+  const groupKey = dragGroupKey(valid);
+  const needsGroup = valid.length > 1 && !preparedGroupCache.has(groupKey) && !inflightPrepares.has(groupKey);
+  const toWarm = valid.filter((a) => {
+    const key = dragCacheKey(a);
+    return !preparedPathCache.has(key) && !inflightPrepares.has(key);
+  });
+  if (toWarm.length === 0 && !needsGroup) return;
+
+  const targetList = needsGroup ? valid : toWarm;
+  const inflightKeys = needsGroup ? [groupKey, ...toWarm.map(dragCacheKey)] : toWarm.map(dragCacheKey);
+
+  const p = prepareDragFiles(targetList)
     .then(() => null)
     .catch(() => null)
     .finally(() => {
-      for (const a of toWarm) inflightPrepares.delete(dragCacheKey(a));
+      for (const k of inflightKeys) inflightPrepares.delete(k);
     });
 
-  for (const a of toWarm) {
-    inflightPrepares.set(dragCacheKey(a), p);
+  for (const k of inflightKeys) {
+    inflightPrepares.set(k, p);
   }
 }
 
-export async function startNativeDrag(paths: string[], iconPath?: string | null): Promise<void> {
+export async function startNativeDrag(
+  paths: string[],
+  iconPath?: string | null,
+  items?: DragAttachment[] | null
+): Promise<void> {
   if (!isTauri() || paths.length === 0) return;
+  if (!outboundSubscribed) {
+    await subscribeNativeOutboundDragEvents();
+  }
   stopDragPreview();
-  await invokeTauri<void>('start_native_drag', {
-    paths,
-    iconPath: iconPath ?? null
-  });
+  markOutboundDragStart();
+  try {
+    // On macOS, start_native_drag returns when NSDraggingSession begins; wzyrm://outbound-drag-end clears the guard on drop/cancel.
+    await invokeTauri<void>('start_native_drag', {
+      paths,
+      iconPath: iconPath ?? null,
+      items: items ?? null
+    });
+  } catch (err) {
+    markOutboundDragEnd();
+    throw err;
+  }
 }
 
 export async function startNativeDragForAttachments(
@@ -213,10 +377,13 @@ export async function startNativeDragForAttachments(
   const valid = attachments.filter((a) => !a.source_offline);
   if (valid.length === 0) return false;
 
-  const allCached = valid.every((a) => preparedPathCache.has(dragCacheKey(a)));
+  const dragItems = valid.map(toDragAttachment);
+  const allCached =
+    valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
+    (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
   if (allCached) {
     const paths = valid.map((a) => preparedPathCache.get(dragCacheKey(a))!);
-    await startNativeDrag(paths, null);
+    await startNativeDrag(paths, null, dragItems);
     return true;
   }
 
@@ -224,7 +391,7 @@ export async function startNativeDragForAttachments(
   try {
     const paths = await prepareDragFiles(valid);
     if (paths.length === 0) return false;
-    await startNativeDrag(paths, null);
+    await startNativeDrag(paths, null, dragItems);
     return true;
   } finally {
     opts?.onPreparingChange?.(false);
@@ -257,7 +424,10 @@ export function beginNativePointerDrag(
       cleanup();
       opts?.onDragStart?.();
       const valid = targets.filter((a) => !a.source_offline);
-      const allCached = valid.length > 0 && valid.every((a) => preparedPathCache.has(dragCacheKey(a)));
+      const allCached =
+        valid.length > 0 &&
+        valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
+        (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
       if (!allCached && valid.length > 0) {
         const first = valid[0];
         startDragPreview(
@@ -266,6 +436,7 @@ export function beginNativePointerDrag(
             title: valid.length === 1 ? first.filename : `${valid.length} files`,
             subtitle: 'Preparing native drag…',
             thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
+            thumbs: buildAttachmentPreviewThumbs(valid),
             icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
             count: valid.length
           },
@@ -299,10 +470,12 @@ export function beginNativePointerDrag(
 export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): void {
   if (!e.dataTransfer || att.source_offline) return;
   e.stopPropagation();
+  markBrowserInternalDragStart();
   const absUrl = new URL(resolveAssetUrl(att.content_url), window.location.origin).href;
   const mime = att.mime_type || 'application/octet-stream';
   const safeName = att.filename.replace(/:/g, '_');
   try {
+    e.dataTransfer.setData('application/x-wzyrm-attachment', att.id);
     e.dataTransfer.setData('DownloadURL', `${mime}:${safeName}:${absUrl}`);
     e.dataTransfer.setData('text/uri-list', absUrl);
     e.dataTransfer.setData('text/plain', absUrl);
@@ -314,7 +487,13 @@ export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): voi
       kind: 'file',
       title: att.filename,
       subtitle: att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
-      thumbUrl: att.kind === 'image' ? resolveAssetUrl(att.thumb_url || att.content_url) : null,
+      thumbUrl:
+        att.kind === 'image'
+          ? resolveAssetUrl(att.thumb_url || att.content_url)
+          : att.kind === 'video' && att.thumb_url
+            ? resolveAssetUrl(att.thumb_url)
+            : null,
+      thumbs: buildAttachmentPreviewThumbs([att]),
       icon: att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text',
       count: 1
     },

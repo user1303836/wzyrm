@@ -2,7 +2,7 @@
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
-  import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
+  import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import { openUrlsInNewBrowserWindow } from '../lib/native';
   import Icon from './Icon.svelte';
 
@@ -41,6 +41,7 @@
     onOpenMobileSidebar,
     onOpenLightbox,
     onOpenReader,
+    onMoveItemsToChannel,
     onMutated,
     onToast
   }: {
@@ -54,6 +55,7 @@
     onOpenMobileSidebar: () => void;
     onOpenLightbox?: (att: Attachment, item: Item) => void;
     onOpenReader: (link: LinkEmbed) => void;
+    onMoveItemsToChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onMutated: () => void;
     onToast: (msg: string) => void;
   } = $props();
@@ -345,31 +347,52 @@
     selectedIds = next;
   }
 
-  function handleTabDragStart(e: DragEvent, it: Item) {
-    e.stopPropagation();
+  function handleTabPointerDown(e: PointerEvent, it: Item) {
     const draggingSelected = selectedIds.has(it.id) && selectedIds.size > 1;
-    const ids = draggingSelected ? [...selectedIds] : [it.id];
-    if (e.dataTransfer) {
-      if (ids.length > 1) {
-        e.dataTransfer.setData('application/x-wzyrm-items', JSON.stringify(ids));
-      } else {
-        e.dataTransfer.setData('application/x-wzyrm-item', it.id);
-      }
-      e.dataTransfer.effectAllowed = 'move';
-    }
-    setTransparentDragImage(e);
-    startDragPreview(
-      {
+    const dragItems = draggingSelected ? tabs.filter((t) => selectedIds.has(t.id)) : [it];
+    const ids = dragItems.map((t) => t.id);
+
+    const thumbs: DragPreviewThumb[] = dragItems
+      .slice(0, 3)
+      .map((t) => {
+        const visual = t.attachments?.find((a) => a.kind === 'image' || a.thumb_url);
+        const imgUrl = visual
+          ? resolveAssetUrl(visual.thumb_url || visual.content_url)
+          : t.links?.[0]?.image_url
+            ? resolveAssetUrl(t.links[0].image_url)
+            : null;
+        return { url: imgUrl, icon: 'link' as const, isVideo: visual?.kind === 'video' };
+      })
+      .filter((x) => Boolean(x.url));
+
+    beginChannelMovePointerDrag(e, {
+      itemIds: ids,
+      sourceChannelSlug: null,
+      preview: {
         kind: ids.length > 1 ? 'group' : 'tab',
         title: ids.length > 1 ? `${ids.length} tabs` : tabTitle(it),
         subtitle: ids.length > 1 ? 'Drop on a channel to extract' : `${tabDomain(it)} · Drop on a channel`,
-        thumbUrl: ids.length === 1 ? tabFavicon(it) : null,
+        thumbUrl: thumbs[0]?.url ?? null,
+        thumbs,
         icon: ids.length > 1 ? 'layers' : 'link',
         count: ids.length
       },
-      e.clientX,
-      e.clientY
-    );
+      onDropChannel: async (droppedIds, targetSlug) => {
+        if (onMoveItemsToChannel) {
+          await onMoveItemsToChannel(droppedIds, targetSlug);
+        } else {
+          await batchItems({
+            item_ids: droppedIds,
+            action: 'move',
+            channel_slug: targetSlug,
+            clear_thread: true
+          });
+          onToast(`Moved ${droppedIds.length} ${droppedIds.length === 1 ? 'tab' : 'tabs'} to #${targetSlug}`);
+          await loadDump(true);
+          onMutated();
+        }
+      }
+    });
   }
 
   async function handleAutoExtract() {
@@ -918,17 +941,16 @@
                             <Icon name="check" size={10} strokeWidth={2.4} />
                           </button>
 
-                          <div
-                            role="button"
-                            tabindex="0"
-                            draggable="true"
-                            ondragstart={(e) => handleTabDragStart(e, tab)}
-                            class="p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing shrink-0"
+                          <button
+                            type="button"
+                            onpointerdown={(e) => handleTabPointerDown(e, tab)}
+                            onclick={(e) => e.stopPropagation()}
+                            class="p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
                             title="Drag onto a sidebar channel to extract"
                             aria-label={`Drag ${title} to a channel`}
                           >
                             <Icon name="grip" size={12} />
-                          </div>
+                          </button>
 
                           <div class="w-4 h-4 flex items-center justify-center shrink-0">
                             {#if fav}
@@ -1158,17 +1180,16 @@
                     <Icon name="check" size={10} strokeWidth={2.4} />
                   </button>
 
-                  <div
-                    role="button"
-                    tabindex="0"
-                    draggable="true"
-                    ondragstart={(e) => handleTabDragStart(e, tab)}
-                    class="mt-0.5 p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing shrink-0"
+                  <button
+                    type="button"
+                    onpointerdown={(e) => handleTabPointerDown(e, tab)}
+                    onclick={(e) => e.stopPropagation()}
+                    class="mt-0.5 p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
                     title="Drag onto a sidebar channel to extract"
                     aria-label={`Drag ${title} to a channel`}
                   >
                     <Icon name="grip" size={13} />
-                  </div>
+                  </button>
 
                   <div class="mt-0.5 w-4 h-4 flex items-center justify-center shrink-0">
                     {#if fav}

@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
+  import { subscribeChannelMoveDrag, type ChannelMoveDragState } from '../lib/dragPreview';
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
@@ -54,6 +55,12 @@
   } = $props();
 
   let dragOverSlug = $state<string | null>(null);
+  let pointerDrag = $state<ChannelMoveDragState>({
+    active: false,
+    sourceChannelSlug: null,
+    hoveredSlug: null,
+    hoveredValid: false
+  });
   let showNewChannel = $state(false);
   let newChanName = $state('');
   let newChanCategory = $state<string>('');
@@ -130,6 +137,21 @@
     await onCreateCategory(name);
     newCatName = '';
     showNewCategory = false;
+  }
+
+  onMount(() => {
+    return subscribeChannelMoveDrag((next) => {
+      pointerDrag = next;
+    });
+  });
+
+  function isValidDropHighlight(slug: string): boolean {
+    if (dragOverSlug === slug) return true;
+    return pointerDrag.active && pointerDrag.hoveredSlug === slug && pointerDrag.hoveredValid;
+  }
+
+  function isSameChannelHover(slug: string): boolean {
+    return pointerDrag.active && pointerDrag.hoveredSlug === slug && !pointerDrag.hoveredValid;
   }
 
   function handleChannelDragOver(e: DragEvent, slug: string) {
@@ -312,6 +334,9 @@
       <div class="pt-1 border-t border-[var(--border-hairline)]">
         <button
           type="button"
+          data-channel-drop-slug={scratchpad.slug}
+          data-channel-drop-active={isValidDropHighlight(scratchpad.slug) ? 'true' : undefined}
+          data-channel-drop-same={isSameChannelHover(scratchpad.slug) ? 'true' : undefined}
           oncontextmenu={(e) => onChannelContextMenu?.(e, scratchpad, () => startInlineRename(scratchpad))}
           onclick={() => {
             onSelect({ kind: 'channel', slug: scratchpad.slug });
@@ -321,8 +346,8 @@
           ondragleave={() => (dragOverSlug = null)}
           ondrop={(e) => handleChannelDrop(e, scratchpad.slug)}
           class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
-            dragOverSlug === scratchpad.slug
-              ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
+            isValidDropHighlight(scratchpad.slug)
+              ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
               : isChannelActive(scratchpad.slug)
                 ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                 : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -467,6 +492,9 @@
             {:else}
             <button
               type="button"
+              data-channel-drop-slug={ch.slug}
+              data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
+              data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
               oncontextmenu={(e) => onChannelContextMenu?.(e, ch, () => startInlineRename(ch))}
               onclick={() => {
                 onSelect({ kind: 'channel', slug: ch.slug });
@@ -476,8 +504,8 @@
               ondragleave={() => (dragOverSlug = null)}
               ondrop={(e) => handleChannelDrop(e, ch.slug)}
               class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
-                dragOverSlug === ch.slug
-                  ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
+                isValidDropHighlight(ch.slug)
+                  ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
                   : isChannelActive(ch.slug)
                     ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -559,6 +587,9 @@
                 {:else}
                 <button
                   type="button"
+                  data-channel-drop-slug={ch.slug}
+                  data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
+                  data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
                   oncontextmenu={(e) => onChannelContextMenu?.(e, ch, () => startInlineRename(ch))}
                   onclick={() => {
                     onSelect({ kind: 'channel', slug: ch.slug });
@@ -568,8 +599,8 @@
                   ondragleave={() => (dragOverSlug = null)}
                   ondrop={(e) => handleChannelDrop(e, ch.slug)}
                   class={`w-full h-[30px] px-2.5 rounded-md text-[13px] flex items-center justify-between transition cursor-pointer ${
-                    dragOverSlug === ch.slug
-                      ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)] text-[var(--ink-primary)]'
+                    isValidDropHighlight(ch.slug)
+                      ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent)] text-[var(--ink-primary)] font-medium'
                       : isChannelActive(ch.slug)
                         ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'

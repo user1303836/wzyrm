@@ -9,7 +9,7 @@
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
-  import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
+  import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -43,6 +43,7 @@
     onToggleSelectAttachment,
     onRangeSelectAttachment,
     onDownloadAttachment,
+    onMoveItem,
     onItemContextMenu,
     onAttachmentContextMenu,
     onDragError
@@ -75,6 +76,7 @@
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
     onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
     onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
     onDragError?: (msg: string) => void;
@@ -87,6 +89,7 @@
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let copiedEmbedId = $state<string | null>(null);
   let brokenEmbedImgs = $state<Set<string>>(new Set());
+  let draggingMove = $state(false);
   let suppressClickAfterDrag = false;
 
   const inTauri = isTauri();
@@ -181,32 +184,53 @@
     } catch {}
   }
 
-  function handleMoveItemDragStart(e: DragEvent) {
-    if (item._queued) return;
-    e.stopPropagation();
-    e.dataTransfer?.setData('application/x-wzyrm-item', item.id);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    setTransparentDragImage(e);
-    const firstImg = images[0];
+  function handleMoveItemPointerDown(e: PointerEvent) {
+    if (item._queued || !onMoveItem) return;
     const firstAtt = allAttachments[0];
     const firstLink = item.links?.[0];
     const title =
-      firstLink?.title ||
-      firstAtt?.filename ||
-      item.body.trim().split('\n')[0]?.slice(0, 60) ||
-      'Move item';
-    startDragPreview(
-      {
+      allAttachments.length > 1
+        ? `${allAttachments.length} attachments`
+        : firstLink?.title ||
+          firstAtt?.filename ||
+          item.body.trim().split('\n')[0]?.slice(0, 60) ||
+          'Move item';
+
+    const thumbs: DragPreviewThumb[] = allAttachments.slice(0, 3).map((a) => ({
+      url:
+        a.kind === 'image'
+          ? resolveAssetUrl(a.thumb_url || a.content_url)
+          : a.kind === 'video' && a.thumb_url
+            ? resolveAssetUrl(a.thumb_url)
+            : null,
+      icon: a.kind === 'audio' ? 'music' : a.kind === 'video' ? 'video' : a.kind === 'image' ? 'image' : 'file-text',
+      isVideo: a.kind === 'video'
+    }));
+
+    if (thumbs.length === 0 && firstLink?.image_url) {
+      thumbs.push({ url: resolveAssetUrl(firstLink.image_url), icon: 'link' });
+    }
+
+    beginChannelMovePointerDrag(e, {
+      itemIds: [item.id],
+      sourceChannelSlug: item.channel_slug ?? null,
+      preview: {
         kind: 'item',
         title,
         subtitle: 'Drop on a channel',
-        thumbUrl: firstImg ? resolveAssetUrl(firstImg.thumb_url || firstImg.content_url) : null,
-        icon: firstLink ? 'link' : firstAtt?.kind === 'audio' ? 'music' : firstAtt ? 'file-text' : 'grip',
-        count: 1
+        thumbUrl: thumbs[0]?.url ?? null,
+        thumbs,
+        icon: firstLink ? 'link' : firstAtt?.kind === 'audio' ? 'music' : firstAtt?.kind === 'video' ? 'video' : firstAtt ? 'file-text' : 'grip',
+        count: allAttachments.length > 1 ? allAttachments.length : 1
       },
-      e.clientX,
-      e.clientY
-    );
+      onDragStart: () => {
+        draggingMove = true;
+      },
+      onDragEnd: () => {
+        draggingMove = false;
+      },
+      onDropChannel: (_ids, targetSlug) => onMoveItem(item.id, targetSlug)
+    });
   }
 
   async function openTagEditor() {
@@ -336,21 +360,25 @@
 
     {#if !item._queued}
       <div
-        class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]"
+        class={`${
+          draggingMove ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+        } flex items-center gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]`}
         style="box-shadow: var(--shadow-toolbar);"
       >
-        <!-- Explicit channel-refile drag handle (so dragging media directly exports instead) -->
-        <div
-          role="button"
-          tabindex="0"
-          draggable="true"
-          ondragstart={handleMoveItemDragStart}
-          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
-          title="Drag onto a sidebar channel to move this item"
-          aria-label="Move item to another channel"
-        >
-          <Icon name="grip" size={13} />
-        </div>
+        <!-- Pointer-event channel-refile grip (works reliably in macOS WKWebView & browsers) -->
+        {#if onMoveItem}
+          <button
+            type="button"
+            data-move-item-grip={item.id}
+            onpointerdown={handleMoveItemPointerDown}
+            onclick={(e) => e.stopPropagation()}
+            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing touch-none"
+            title="Drag onto a sidebar channel to move this item"
+            aria-label="Move item to another channel"
+          >
+            <Icon name="grip" size={13} />
+          </button>
+        {/if}
         {#if onInspectItem}
           <button
             type="button"

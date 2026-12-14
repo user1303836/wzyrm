@@ -32,6 +32,7 @@
     onRetryMedia,
     onToggleSelectAttachment,
     onDownloadAttachment,
+    onMoveItem,
     onItemContextMenu,
     onAttachmentContextMenu,
     onDragError
@@ -63,6 +64,7 @@
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
+    onMoveItem?: (itemId: string, targetChannelSlug: string) => void | Promise<void>;
     onItemContextMenu?: (e: MouseEvent, item: Item, triggerEditTags: () => void) => void;
     onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item, triggerEditTags: () => void) => void;
     onDragError?: (msg: string) => void;
@@ -127,6 +129,7 @@
           {onRetryMedia}
           {onToggleSelectAttachment}
           {onDownloadAttachment}
+          {onMoveItem}
           {onItemContextMenu}
           {onAttachmentContextMenu}
           {onDragError}
@@ -182,6 +185,7 @@
             {onRetryMedia}
             {onToggleSelectAttachment}
             {onDownloadAttachment}
+            {onMoveItem}
             {onItemContextMenu}
             {onAttachmentContextMenu}
             {onDragError}
