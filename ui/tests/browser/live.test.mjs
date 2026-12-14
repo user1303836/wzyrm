@@ -499,3 +499,41 @@ test('a new window prunes Shelf saves deleted while the app was closed', async t
   await next.waitForFunction(key => !JSON.parse(localStorage.getItem(key)).entries.length, key);
   assert.equal(await next.locator(shelf).count(), 0);
 });
+
+test('switching libraries retires the previous inspector and ignores late status responses', { timeout: 15000 }, async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'From the previous library');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.hover();
+  await card.getByRole('button', { name: 'Inspect item' }).click();
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await drawer.waitFor();
+  const composer = page.locator('main textarea');
+  const path = '/api/v1/channels/general/items';
+  await page.route(path, route => route.fulfill({
+    status: 409, json: { error: 'library_relocated', relocated_to: baseURL }
+  }), { times: 1 });
+  const delayed = Promise.withResolvers();
+  await page.route('/api/v1/status?refresh=1', route => delayed.resolve(route), { times: 1 });
+  await composer.fill('Check connection');
+  await composer.press('Enter');
+  await page.locator('[data-relocation-switch-btn]').waitFor();
+  const previous = await delayed.promise;
+  const previousStatus = await previous.fetch();
+  const boot = await (await page.request.get('/api/v1/bootstrap')).json();
+  const status = await (await page.request.get('/api/v1/status')).json();
+  boot.server_info.library_id = status.hub.library_id = 'second-library';
+  boot.status = status;
+  await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
+  await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
+  await page.route('**/api/v1/channels/general/items*', route => route.fulfill({ json: [] }));
+  await page.locator('[data-relocation-switch-btn]').click();
+  await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
+  await card.waitFor({ state: 'detached' });
+  await drawer.waitFor({ state: 'detached' });
+  const oldResponse = page.waitForResponse(response => response.request() === previous.request());
+  await previous.fulfill({ response: previousStatus });
+  await (await oldResponse).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => localStorage.wzyrm_library_id), 'second-library');
+});

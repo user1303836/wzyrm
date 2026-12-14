@@ -1509,6 +1509,21 @@
     if (prev !== clean) {
       if (prev) {
         connectionRevision++;
+        cancelLiveRefresh();
+        feedRequestSeq++;
+        pinnedRequestSeq++;
+        repliesRequestSeq++;
+        pendingFeedChanges = null;
+        recentFeeds.clear();
+        items = pinnedItems = threadReplies = [];
+        inspectedTarget = activeReplyParent = null;
+        activeReplyThreadId = activeTabDumpId = focusedItemId = null;
+        pinnedDrawerOpen = false;
+        readerLink = lightboxEntry = restoreLoop = null;
+        activeDownloads = {};
+        offlineDrops = [];
+        offlinePins = [];
+        offlineCachedBytes = offlineCachedBlobs = 0;
         clearSelection();
         sharing = null;
         quickFindOpen = false;
@@ -1523,12 +1538,16 @@
   }
 
   async function refreshOfflineDrops() {
-    offlineDrops = await listOfflineDrops(activeLibraryId);
+    const library = activeLibraryId;
+    const drops = await listOfflineDrops(library);
+    if (library === activeLibraryId) offlineDrops = drops;
   }
 
   async function refreshOfflinePins() {
+    const revision = connectionRevision;
     try {
       const res = await listOfflinePins();
+      if (revision !== connectionRevision) return;
       offlinePins = res.pins ?? [];
       offlineCachedBlobs = res.cached_blobs ?? 0;
       offlineCachedBytes = res.cached_bytes ?? 0;
@@ -1745,8 +1764,11 @@
   }
 
   async function refreshStatus(forceRefresh = false) {
+    const revision = connectionRevision;
     try {
-      statusInfo = await fetchStatus(forceRefresh);
+      const status = await fetchStatus(forceRefresh);
+      if (revision !== connectionRevision) return;
+      statusInfo = status;
       adoptLibraryIdentity(statusInfo.hub?.library_id);
       const effEnabled =
         statusInfo.media?.enabled ??
@@ -1791,9 +1813,10 @@
   }
 
   async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
+    const revision = connectionRevision;
     try {
       const boot = await fetchBootstrap(signal);
-      if (signal?.aborted) return null;
+      if (signal?.aborted || revision !== connectionRevision) return null;
       const name = boot.device_name || detectDefaultDevice();
       if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
       categories = boot.categories;
@@ -1803,7 +1826,7 @@
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
-        if (signal?.aborted) return null;
+        if (signal?.aborted || revision !== connectionRevision) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
@@ -1847,7 +1870,7 @@
       void saveCachedBootstrap(boot, boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? activeLibraryId);
       return boot;
     } catch {
-      if (!signal?.aborted) isOffline = true;
+      if (!signal?.aborted && revision === connectionRevision) isOffline = true;
       return null;
     }
   }
@@ -2113,7 +2136,9 @@
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
-    const queued = await listOfflineDrops(activeLibraryId);
+    const library = activeLibraryId;
+    const queued = await listOfflineDrops(library);
+    if (library !== activeLibraryId) return serverItems;
     offlineDrops = queued;
     const matching = queued
       .filter((q) => {
@@ -2377,6 +2402,7 @@
   }
 
   async function handleSendDrop(body: string, files: File[]): Promise<boolean> {
+    const revision = connectionRevision;
     const slug = composeChannelSlug;
     const targetCh = channels.find((c) => c.slug === slug);
     const threadId = activeNav.kind === 'channel' ? (activeNav.threadId ?? null) : null;
@@ -2390,9 +2416,11 @@
         files: files.map((f) => ({ file: f, name: f.name, type: f.type })),
         onProgress: (p) => (uploadProgress = p)
       });
+      if (revision !== connectionRevision) return true;
       upsertLocalItem(created);
       refreshBootstrap();
     } catch (err) {
+      if (revision !== connectionRevision) return false;
       const isAuthErr = err instanceof HttpError && (err.status === 401 || err.status === 403);
       if (err instanceof HttpError && !isAuthErr) {
         showToast(err.message || `Request failed (HTTP ${err.status})`);
@@ -2427,7 +2455,8 @@
           );
           return false;
         }
-        offlineDrops = await listOfflineDrops(activeLibraryId);
+        await refreshOfflineDrops();
+        if (revision !== connectionRevision) return true;
         const belongsHere =
           (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
           (activeNav.kind === 'channel' &&
