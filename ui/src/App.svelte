@@ -320,6 +320,7 @@
   });
 
   const streamItems = $derived([...filteredItems].reverse());
+  const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
 
   const isAudioAuditionContext = $derived(
     (activeNav.kind === 'lens' && activeNav.lens === 'audio') || typeFilter === 'audio'
@@ -2910,12 +2911,10 @@
             {:else}
               <div class="max-w-3xl mx-auto space-y-1.5 pb-14">
                 {#each streamItems as it, idx (it.id)}
-                  {@const curDay = formatDateDivider(it.created_at)}
-                  {@const prevDay = idx > 0 ? formatDateDivider(streamItems[idx - 1].created_at) : null}
-                  {#if curDay !== prevDay}
+                  {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
-                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{curDay}</span>
+                      <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{streamDays[idx]}</span>
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
                     </div>
                   {/if}
