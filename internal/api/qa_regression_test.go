@@ -484,3 +484,69 @@ func TestAudioSliceValidationAndErrors(t *testing.T) {
 		t.Fatalf("corrupt wav slice: code=%d, want 422 (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRevokeClosesExistingEventStreams(t *testing.T) {
+	srv, d := newTestServer(t)
+	h := srv.Handler()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pair, session, err := d.CreatePairingSession(ctx, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.RequestPairing(ctx, pair, "Phone", "android", "Android"); err != nil {
+		t.Fatal(err)
+	}
+	_, dev, secret, err := d.ApprovePairingSession(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ClaimPairingSession(ctx, session.ID, pair); err != nil {
+		t.Fatal(err)
+	}
+	token, meta, err := d.CreateAPIToken(ctx, "watch", []string{"channels:read"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := selectionFixture(t, h, "before revocation")
+	connect := func(header http.Header) *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events?since_seq=0", &websocket.DialOptions{HTTPHeader: header})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		if _, data, err := conn.Read(ctx); err != nil || !bytes.Contains(data, []byte(first.ID)) {
+			t.Fatalf("missing initial event %s: %v", data, err)
+		}
+		return conn
+	}
+	phone := connect(http.Header{"Cookie": {"wzyrm_session=" + secret}})
+	watch := connect(http.Header{"Authorization": {"Bearer " + token}})
+	owner := connect(nil)
+	for _, path := range []string{"devices/" + dev.ID, "tokens/" + meta.ID} {
+		if rec := doReq(h, "DELETE", "/api/v1/"+path, nil, nil); rec.Code != 200 {
+			t.Fatal(path, rec.Code, rec.Body.String())
+		}
+	}
+	after := selectionFixture(t, h, "after revocation")
+	for name, conn := range map[string]*websocket.Conn{"phone": phone, "watch": watch, "owner": owner} {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				if name == "owner" || ctx.Err() != nil {
+					t.Errorf("%s unexpected read failure: %v", name, err)
+				}
+				break
+			}
+			if bytes.Contains(data, []byte(after.ID)) {
+				if name != "owner" {
+					t.Errorf("revoked %s received a later save", name)
+				}
+				break
+			}
+		}
+	}
+}
