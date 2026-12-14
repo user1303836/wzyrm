@@ -2511,9 +2511,15 @@
 
       let ok = await refreshBootstrap();
       if (!ok && inTauri && tauriAutostart) {
-        for (let attempt = 0; attempt < 6 && !ok; attempt++) {
-          await new Promise((r) => setTimeout(r, 450));
+        const delays = Array<number>(6).fill(450);
+        // Split only the first interval while a local daemon may still be binding.
+        if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl())) {
+          delays.splice(0, 1, 30, 60, 120, 240);
+        }
+        for (const delay of delays) {
+          await new Promise((r) => setTimeout(r, delay));
           ok = await refreshBootstrap();
+          if (ok) break;
         }
       }
 
