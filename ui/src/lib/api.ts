@@ -314,9 +314,9 @@ export async function fetchItem(id: string): Promise<Item> {
   return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`);
 }
 
-export async function searchItems(query: string, limit = 60): Promise<Item[]> {
+export async function searchItems(query: string, limit = 60, signal?: AbortSignal): Promise<Item[]> {
   const p = new URLSearchParams({ q: query, limit: String(limit) });
-  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`);
+  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`, { signal });
   return res.results ?? [];
 }
 
