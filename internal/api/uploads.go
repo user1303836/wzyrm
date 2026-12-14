@@ -174,14 +174,7 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var hash string
-	var size int64
-	if s.store.Store.BackendName() == "local" {
-		hash, size, err = s.store.Local.CommitTempFile(sess.TempPath)
-	} else {
-		hash, size, _, err = s.store.Store.PutFromFile(r.Context(), sess.TempPath, false)
-		_ = os.Remove(sess.TempPath)
-	}
+	hash, size, err := s.store.CommitTempFile(r.Context(), sess.TempPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "finalize upload: "+err.Error())
 		return
@@ -194,6 +187,7 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	sess.Status = "complete"
 	sess.SHA256 = hash
 	sess.ReceivedBytes = size
+	s.notifyStorageIfSpooled(r.Context(), authFromCtx(r.Context()).ActorID)
 	writeJSON(w, http.StatusOK, sess)
 }
 
@@ -215,6 +209,15 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"error":       "source_offline",
 				"linked_path": att.LinkedPath,
+			})
+			return
+		}
+		if errors.Is(err, storage.ErrVolumeOffline) {
+			vol := s.store.VolumeStatus(false)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":          "storage_offline",
+				"volume_label":   vol.VolumeLabel,
+				"offline_reason": vol.OfflineReason,
 			})
 			return
 		}

@@ -124,8 +124,13 @@ func (d *DB) HubCounts(ctx context.Context) (itemCount, channelCount, pinnedCoun
 	return itemCount, channelCount, pinnedCount, err
 }
 
+// StorageUsage counts distinct managed blobs and bytes from SQLite metadata without walking disk.
+func (d *DB) StorageUsage(ctx context.Context) (totalBlobs, totalBytes int64, err error) {
+	return d.BlobCountsFromDB(ctx)
+}
+
 // BlobCountsFromDB estimates distinct managed blobs and bytes from SQLite metadata
-// (useful as a fallback for remote S3 backends where blobs may not all be in local cache).
+// (useful for remote S3 and external/NAS storage without walking the filesystem).
 func (d *DB) BlobCountsFromDB(ctx context.Context) (totalBlobs, totalBytes int64, err error) {
 	err = d.sql.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)

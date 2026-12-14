@@ -249,6 +249,7 @@ type WorkspaceBootstrap struct {
 
 type ServerInfo struct {
 	Version            string `json:"version"`
+	LibraryID          string `json:"library_id"`
 	StorageBackend     string `json:"storage_backend"`
 	TailscaleMode      string `json:"tailscale_mode"`
 	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
@@ -259,27 +260,36 @@ type ServerInfo struct {
 }
 
 type TailscaleStatus struct {
-	Mode        string `json:"mode"`
-	Installed   bool   `json:"installed"`
-	Connected   bool   `json:"connected"`
-	DNSName     string `json:"dns_name"`
-	TailnetName string `json:"tailnet_name"`
-	ServeActive bool   `json:"serve_active"`
-	ServeURL    string `json:"serve_url"`
+	Mode          string `json:"mode"`
+	Installed     bool   `json:"installed"`
+	Connected     bool   `json:"connected"`
+	DNSName       string `json:"dns_name"`
+	TailnetName   string `json:"tailnet_name"`
+	ServeActive   bool   `json:"serve_active"`
+	ServeVerified bool   `json:"serve_verified"`
+	ServeURL      string `json:"serve_url"`
 }
 
 type StorageStatus struct {
-	Backend     string `json:"backend"`
-	BlobDir     string `json:"blob_dir"`
-	TotalBlobs  int64  `json:"total_blobs"`
-	TotalBytes  int64  `json:"total_bytes"`
-	ViewsMirror bool   `json:"views_mirror"`
-	CoWEnabled  bool   `json:"cow_enabled"`
+	Backend       string `json:"backend"`
+	BlobDir       string `json:"blob_dir"`
+	VolumeID      string `json:"volume_id,omitempty"`
+	VolumeLabel   string `json:"volume_label,omitempty"`
+	Available     bool   `json:"available"`
+	OfflineReason string `json:"offline_reason,omitempty"`
+	SpooledCount  int64  `json:"spooled_count"`
+	SpooledBytes  int64  `json:"spooled_bytes"`
+	FreeBytes     int64  `json:"free_bytes"`
+	TotalBlobs    int64  `json:"total_blobs"`
+	TotalBytes    int64  `json:"total_bytes"`
+	ViewsMirror   bool   `json:"views_mirror"`
+	CoWEnabled    bool   `json:"cow_enabled"`
 }
 
 type HubStatus struct {
-	Version            string          `json:"version"`
-	Listen             string          `json:"listen"`
+	Version               string          `json:"version"`
+	LibraryID             string          `json:"library_id"`
+	Listen                string          `json:"listen"`
 	DataDir            string          `json:"data_dir"`
 	UptimeSec          int64           `json:"uptime_sec"`
 	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`

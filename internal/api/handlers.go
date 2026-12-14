@@ -21,27 +21,61 @@ import (
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	libID, _ := s.db.LibraryID(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"version": version.Normalized(),
+		"ok":         true,
+		"version":    version.Normalized(),
+		"library_id": libID,
 	})
+}
+
+func (s *Server) buildStorageStatus(ctx context.Context, refresh bool) model.StorageStatus {
+	backend := s.store.Store.BackendName()
+	vol := s.store.VolumeStatus(true)
+
+	var totalBlobs, totalBytes int64
+	if s.store.IsExternal() || backend == "s3" {
+		totalBlobs, totalBytes, _ = s.db.StorageUsage(ctx)
+	} else {
+		totalBlobs, totalBytes, _ = s.store.Local.CachedStats(refresh)
+	}
+
+	return model.StorageStatus{
+		Backend:       backend,
+		BlobDir:       s.cfg.Storage.BlobDir,
+		VolumeID:      vol.VolumeID,
+		VolumeLabel:   vol.VolumeLabel,
+		Available:     vol.Available,
+		OfflineReason: vol.OfflineReason,
+		SpooledCount:  vol.SpooledCount,
+		SpooledBytes:  vol.SpooledBytes,
+		FreeBytes:     vol.FreeBytes,
+		TotalBlobs:    totalBlobs,
+		TotalBytes:    totalBytes,
+		ViewsMirror:   s.store.EnableViewsMirror,
+		CoWEnabled:    s.store.EnableCoWClone,
+	}
+}
+
+func (s *Server) notifyStorageIfSpooled(ctx context.Context, actorID string) {
+	if s == nil || s.store == nil || s.bus == nil || !s.store.IsExternal() {
+		return
+	}
+	st := s.buildStorageStatus(ctx, false)
+	if !st.Available || st.SpooledCount > 0 {
+		s.bus.Publish(&model.Event{
+			Type:      "storage.updated",
+			ActorID:   actorID,
+			Timestamp: time.Now().UTC(),
+			Payload:   st,
+		})
+	}
 }
 
 func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.SystemStatus {
 	ts := s.probeTailscale(ctx, refresh)
-
-	totalBlobs, totalBytes, _ := s.store.Local.CachedStats(refresh)
-	backend := s.store.Store.BackendName()
-	if backend == "s3" {
-		if dbBlobs, dbBytes, err := s.db.BlobCountsFromDB(ctx); err == nil {
-			if dbBlobs > totalBlobs {
-				totalBlobs = dbBlobs
-			}
-			if dbBytes > totalBytes {
-				totalBytes = dbBytes
-			}
-		}
-	}
+	storageStatus := s.buildStorageStatus(ctx, refresh)
+	libID, _ := s.db.LibraryID(ctx)
 
 	itemCount, channelCount, pinnedCount, _ := s.db.HubCounts(ctx)
 	uptime := int64(time.Since(s.startedAt).Seconds())
@@ -54,16 +88,10 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 
 	return model.SystemStatus{
 		Tailscale: ts,
-		Storage: model.StorageStatus{
-			Backend:     backend,
-			BlobDir:     s.cfg.Storage.BlobDir,
-			TotalBlobs:  totalBlobs,
-			TotalBytes:  totalBytes,
-			ViewsMirror: s.store.EnableViewsMirror,
-			CoWEnabled:  s.store.EnableCoWClone,
-		},
+		Storage:   storageStatus,
 		Hub: model.HubStatus{
 			Version:               version.Normalized(),
+			LibraryID:             libID,
 			Listen:                s.cfg.Server.Listen,
 			DataDir:               s.cfg.DataDir,
 			UptimeSec:             uptime,
@@ -95,6 +123,66 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
 	writeJSON(w, http.StatusOK, s.buildSystemStatus(r.Context(), refresh))
+}
+
+func (s *Server) handleStorageReconnect(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireAnyScope(w, r, "channels:write", "prefs:write", "items:write")
+	if !ok {
+		return
+	}
+	res := s.store.Reconnect(r.Context())
+	st := s.buildStorageStatus(r.Context(), true)
+	if s.bus != nil {
+		s.bus.Publish(&model.Event{
+			Type:      "storage.updated",
+			ActorID:   auth.ActorID,
+			Timestamp: time.Now().UTC(),
+			Payload:   st,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":      res.Available,
+		"volume_id":      res.VolumeID,
+		"volume_label":   res.VolumeLabel,
+		"offline_reason": res.OfflineReason,
+		"flushed_count":  res.FlushedCount,
+		"flushed_bytes":  res.FlushedBytes,
+		"spooled_count":  res.SpooledCount,
+		"spooled_bytes":  res.SpooledBytes,
+		"storage":        st,
+	})
+}
+
+// StartStorageMonitor periodically reconciles external storage availability and flushes spooled blobs.
+func (s *Server) StartStorageMonitor(ctx context.Context) {
+	if s == nil || s.store == nil || !s.store.IsExternal() {
+		return
+	}
+	go func() {
+		prev := s.store.VolumeStatus(false)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				res := s.store.Reconnect(ctx)
+				cur := s.store.VolumeStatus(false)
+				if res.FlushedCount > 0 || cur.Available != prev.Available || cur.SpooledCount != prev.SpooledCount || cur.OfflineReason != prev.OfflineReason {
+					if s.bus != nil {
+						s.bus.Publish(&model.Event{
+							Type:      "storage.updated",
+							ActorID:   "system:storage",
+							Timestamp: time.Now().UTC(),
+							Payload:   s.buildStorageStatus(ctx, false),
+						})
+					}
+					prev = cur
+				}
+			}
+		}
+	}()
 }
 
 func (s *Server) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +276,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"plugin_actions": s.plugins.ListActions(),
 		"server_info": model.ServerInfo{
 			Version:            version.Normalized(),
+			LibraryID:          status.Hub.LibraryID,
 			StorageBackend:     s.store.Store.BackendName(),
 			TailscaleMode:      s.cfg.Tailscale.Mode,
 			FFmpegEnabled:      s.media.HasFFmpeg(),
@@ -768,6 +857,9 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.bus.Publish(ev)
+	if len(item.Attachments) > 0 {
+		s.notifyStorageIfSpooled(r.Context(), auth.ActorID)
+	}
 	writeJSON(w, http.StatusCreated, item)
 }
 
@@ -1094,7 +1186,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 
 	targetSlug := strings.TrimSpace(r.FormValue("channel"))
 	if targetSlug == "" {
-		targetSlug = "_"
+		targetSlug = "general"
 	}
 	ch, err := s.db.GetChannel(r.Context(), targetSlug)
 	if err != nil {
@@ -1104,6 +1196,12 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ch = &chs[0]
+		for i := range chs {
+			if chs[i].Slug != "_" {
+				ch = &chs[i]
+				break
+			}
+		}
 	}
 
 	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)

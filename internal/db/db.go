@@ -35,6 +35,9 @@ type DB struct {
 	writeMu sync.Mutex
 	entropy *ulid.MonotonicEntropy
 
+	libMu sync.RWMutex
+	libID string
+
 	// Under writeMu. Keep row IDs for follow-up tagging, unfurl and media writes.
 	ftsRows map[string]int64
 	ftsKeys [512]string
@@ -186,6 +189,7 @@ func (d *DB) migrate(ctx context.Context) error {
 	}
 
 	extraDDL := []string{
+		`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS user_prefs (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS saved_views (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', query TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS routing_rules (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0, match_channel TEXT NOT NULL DEFAULT '', match_domain TEXT NOT NULL DEFAULT '', match_kind TEXT NOT NULL DEFAULT '', match_ext TEXT NOT NULL DEFAULT '', match_contains TEXT NOT NULL DEFAULT '', action_channel_slug TEXT NOT NULL DEFAULT '', action_add_tags_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)`,
@@ -199,7 +203,71 @@ func (d *DB) migrate(ctx context.Context) error {
 		}
 	}
 
+	if err := d.ensureLibraryID(ctx); err != nil {
+		return err
+	}
+
 	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')`)
+	return nil
+}
+
+func (d *DB) ensureLibraryID(ctx context.Context) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	var id string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'library_id'`).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read library_id: %w", err)
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = d.NewID()
+		if _, err := d.sql.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('library_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, id); err != nil {
+			return fmt.Errorf("persist library_id: %w", err)
+		}
+	}
+	d.libMu.Lock()
+	d.libID = id
+	d.libMu.Unlock()
+	return nil
+}
+
+func (d *DB) LibraryID(ctx context.Context) (string, error) {
+	d.libMu.RLock()
+	cached := d.libID
+	d.libMu.RUnlock()
+	if cached != "" {
+		return cached, nil
+	}
+	var id string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'library_id'`).Scan(&id)
+	if err != nil {
+		return "", err
+	}
+	id = strings.TrimSpace(id)
+	if id != "" {
+		d.libMu.Lock()
+		d.libID = id
+		d.libMu.Unlock()
+	}
+	return id, nil
+}
+
+func (d *DB) SetLibraryID(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrInvalidInput
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	if _, err := d.sql.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('library_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, id); err != nil {
+		return fmt.Errorf("set library_id: %w", err)
+	}
+	d.libMu.Lock()
+	d.libID = id
+	d.libMu.Unlock()
 	return nil
 }
 

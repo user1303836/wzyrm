@@ -147,6 +147,7 @@ func main() {
 	apiSrv.SetToolsManager(toolsMgr)
 	apiSrv.SetXDownloader(xdlWorker)
 	apiSrv.SetAutoTagger(autoTagger)
+	apiSrv.StartStorageMonitor(ctx)
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,

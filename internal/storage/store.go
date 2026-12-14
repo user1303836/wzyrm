@@ -40,9 +40,25 @@ type BlobStore interface {
 	LocalPath(hash string) (string, bool)
 }
 
+type VolumeSnapshot struct {
+	VolumeID      string
+	VolumeLabel   string
+	Available     bool
+	OfflineReason string
+	SpooledCount  int64
+	SpooledBytes  int64
+	FreeBytes     int64
+}
+
 type Manager struct {
 	Store             BlobStore
 	Local             *LocalStore
+	Spool             *LocalStore
+	Spooler           *SpoolingStore
+	Volume            *VolumeGuard
+	External          bool
+	DataDir           string
+	BlobDir           string
 	ViewsDir          string
 	DerivedDir        string
 	TempDir           string
@@ -51,7 +67,13 @@ type Manager struct {
 }
 
 func NewManager(cfg *config.Config) (*Manager, error) {
-	for _, dir := range []string{cfg.DataDir, cfg.Storage.BlobDir, cfg.DerivedDir(), cfg.TempDir()} {
+	isExternal := cfg.IsExternalBlobDir() || strings.TrimSpace(cfg.Storage.VolumeID) != ""
+
+	localDirs := []string{cfg.DataDir, cfg.DerivedDir(), cfg.TempDir(), cfg.SpoolDir()}
+	if !isExternal {
+		localDirs = append(localDirs, cfg.Storage.BlobDir)
+	}
+	for _, dir := range localDirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("mkdir %s: %w", dir, err)
 		}
@@ -62,29 +84,106 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 		}
 	}
 
-	localStore, err := NewLocalStore(cfg.Storage.BlobDir, cfg.TempDir())
+	guard := NewVolumeGuard(cfg.Storage.BlobDir, isExternal, cfg.Storage.VolumeID, cfg.Storage.VolumeLabel)
+	localStore, err := NewLocalStoreGuarded(cfg.Storage.BlobDir, cfg.TempDir(), guard)
+	if err != nil {
+		return nil, err
+	}
+	spoolStore, err := NewLocalStore(cfg.SpoolDir(), cfg.TempDir())
 	if err != nil {
 		return nil, err
 	}
 
 	var store BlobStore = localStore
+	var spooler *SpoolingStore
 	if strings.EqualFold(cfg.Storage.Backend, "s3") {
 		s3Store, err := NewS3Store(cfg.Storage.S3, localStore)
 		if err != nil {
 			return nil, fmt.Errorf("init s3 blob store: %w", err)
 		}
 		store = s3Store
+	} else if isExternal {
+		spooler = NewSpoolingStore(localStore, spoolStore, guard, cfg.TempDir())
+		store = spooler
 	}
 
 	return &Manager{
 		Store:             store,
 		Local:             localStore,
+		Spool:             spoolStore,
+		Spooler:           spooler,
+		Volume:            guard,
+		External:          isExternal,
+		DataDir:           cfg.DataDir,
+		BlobDir:           cfg.Storage.BlobDir,
 		ViewsDir:          cfg.ViewsDir(),
 		DerivedDir:        cfg.DerivedDir(),
 		TempDir:           cfg.TempDir(),
 		EnableViewsMirror: cfg.Storage.EnableViewsMirror,
 		EnableCoWClone:    cfg.Storage.EnableCoWClone,
 	}, nil
+}
+
+func (m *Manager) IsExternal() bool {
+	return m != nil && m.External
+}
+
+// CommitTempFile finalizes a staged upload file into the active BlobStore, honoring offline spooling.
+func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, int64, error) {
+	if m.Spooler != nil {
+		return m.Spooler.CommitTempFile(ctx, tempPath)
+	}
+	if m.Store.BackendName() == "local" {
+		return m.Local.CommitTempFile(tempPath)
+	}
+	hash, size, _, err := m.Store.PutFromFile(ctx, tempPath, false)
+	_ = os.Remove(tempPath)
+	return hash, size, err
+}
+
+func (m *Manager) VolumeStatus(refresh bool) VolumeSnapshot {
+	snap := VolumeSnapshot{Available: true}
+	if m == nil {
+		return snap
+	}
+	if m.Volume != nil {
+		snap.VolumeID, snap.VolumeLabel, snap.Available, snap.OfflineReason = m.Volume.Status(refresh)
+	}
+	if m.Spool != nil {
+		snap.SpooledCount, snap.SpooledBytes, _ = m.Spool.CachedStats(refresh)
+	}
+	if snap.Available {
+		target := m.BlobDir
+		if m.Store != nil && m.Store.BackendName() == "s3" {
+			target = m.DataDir
+		}
+		if free, ok := DiskFreeBytes(target); ok {
+			snap.FreeBytes = free
+		}
+	}
+	return snap
+}
+
+func (m *Manager) Reconnect(ctx context.Context) ReconnectResult {
+	if m == nil {
+		return ReconnectResult{Available: true}
+	}
+	if m.Spooler != nil {
+		return m.Spooler.FlushSpool(ctx)
+	}
+	vid, label, avail, reason := m.Volume.Status(true)
+	var sc, sb int64
+	if m.Spool != nil {
+		sc, sb, _ = m.Spool.CachedStats(true)
+	}
+	return ReconnectResult{
+		Available:     avail,
+		VolumeID:      vid,
+		VolumeLabel:   label,
+		OfflineReason: reason,
+		SpooledCount:  sc,
+		SpooledBytes:  sb,
+	}
 }
 
 // OpenAttachment opens either a linked local path or a content-addressed blob from the configured store.

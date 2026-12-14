@@ -547,10 +547,6 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 			} else {
 				res.ServeConfigured = true
 				ts = tailscale.ProbeCLI(ctx, cfg.Tailscale.Mode, cfg.Server.Listen)
-				if !ts.ServeActive && ts.DNSName != "" {
-					ts.ServeActive = true
-					ts.ServeURL = "https://" + ts.DNSName
-				}
 			}
 		} else {
 			res.ServeConfigured = true

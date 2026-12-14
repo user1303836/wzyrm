@@ -45,6 +45,8 @@ type TailscaleConfig struct {
 type StorageConfig struct {
 	Backend           string   `toml:"backend"` // "local" or "s3"
 	BlobDir           string   `toml:"blob_dir"`
+	VolumeID          string   `toml:"volume_id"`
+	VolumeLabel       string   `toml:"volume_label"`
 	EnableViewsMirror bool     `toml:"enable_views_mirror"`
 	EnableCoWClone    bool     `toml:"enable_cow_clone"`
 	S3                S3Config `toml:"s3"`
@@ -167,6 +169,12 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("WZYRM_BLOB_DIR"); v != "" {
 		cfg.Storage.BlobDir = v
 	}
+	if v := os.Getenv("WZYRM_STORAGE_VOLUME_ID"); v != "" {
+		cfg.Storage.VolumeID = v
+	}
+	if v := os.Getenv("WZYRM_STORAGE_VOLUME_LABEL"); v != "" {
+		cfg.Storage.VolumeLabel = v
+	}
 	if v := os.Getenv("WZYRM_S3_ENDPOINT"); v != "" {
 		cfg.Storage.S3.Endpoint = v
 	}
@@ -267,9 +275,19 @@ func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "wzyrm.d
 func (c *Config) DerivedDir() string  { return filepath.Join(c.DataDir, "derived") }
 func (c *Config) ViewsDir() string    { return filepath.Join(c.DataDir, "views") }
 func (c *Config) TempDir() string     { return filepath.Join(c.DataDir, "tmp") }
+func (c *Config) SpoolDir() string    { return filepath.Join(c.DataDir, "spool") }
 func (c *Config) PluginsDir() string  { return filepath.Join(c.DataDir, "plugins") }
 func (c *Config) ThemesDir() string   { return filepath.Join(c.DataDir, "themes") }
 func (c *Config) BinDir() string      { return filepath.Join(c.DataDir, "bin") }
+
+func (c *Config) IsExternalBlobDir() bool {
+	if strings.TrimSpace(c.Storage.BlobDir) == "" {
+		return false
+	}
+	defaultBlobDir := filepath.Clean(filepath.Join(expandHome(c.DataDir), "blobs"))
+	actualBlobDir := filepath.Clean(expandHome(c.Storage.BlobDir))
+	return actualBlobDir != defaultBlobDir
+}
 
 // ExpandHome expands a leading "~" or "~/" into the current user's home directory.
 func ExpandHome(p string) string {

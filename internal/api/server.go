@@ -199,6 +199,13 @@ func (s *Server) probeTailscale(ctx context.Context, refresh bool) model.Tailsca
 	} else {
 		st = tailscale.ProbeCLI(ctx, s.cfg.Tailscale.Mode, s.cfg.Server.Listen)
 	}
+	if !st.ServeActive || strings.TrimSpace(st.ServeURL) == "" {
+		st.ServeActive = false
+		st.ServeVerified = false
+		st.ServeURL = ""
+	} else {
+		st.ServeVerified = true
+	}
 
 	s.tsMu.Lock()
 	s.tsCached = st
@@ -212,9 +219,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// Health, Status, Prefs & Bootstrap
+	// Health, Status, Storage Reconnect, Prefs & Bootstrap
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/status", s.handleStatus)
+	s.mux.HandleFunc("POST /api/v1/storage/reconnect", s.handleStorageReconnect)
 	s.mux.HandleFunc("GET /api/v1/prefs", s.handleGetPrefs)
 	s.mux.HandleFunc("PUT /api/v1/prefs", s.handleUpdatePrefs)
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)

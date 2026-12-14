@@ -20,6 +20,7 @@ import (
 type LocalStore struct {
 	Root    string
 	TempDir string
+	guard   *VolumeGuard
 
 	statsMu      sync.Mutex
 	statsDirty   atomic.Bool
@@ -35,6 +36,19 @@ func NewLocalStore(root, tempDir string) (*LocalStore, error) {
 		return nil, err
 	}
 	return &LocalStore{Root: root, TempDir: tempDir}, nil
+}
+
+// NewLocalStoreGuarded creates a LocalStore backed by a VolumeGuard without creating root if external.
+func NewLocalStoreGuarded(root, tempDir string, guard *VolumeGuard) (*LocalStore, error) {
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return nil, err
+	}
+	if guard == nil || !guard.IsExternal() {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return &LocalStore{Root: root, TempDir: tempDir, guard: guard}, nil
 }
 
 func (l *LocalStore) BackendName() string { return "local" }
@@ -53,6 +67,11 @@ func (l *LocalStore) BlobPath(hash string) (string, error) {
 }
 
 func (l *LocalStore) LocalPath(hash string) (string, bool) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return "", false
+		}
+	}
 	p, err := l.BlobPath(hash)
 	if err != nil {
 		return "", false
@@ -64,6 +83,11 @@ func (l *LocalStore) LocalPath(hash string) (string, bool) {
 }
 
 func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return "", 0, ErrVolumeOffline
+		}
+	}
 	tmp, err := os.CreateTemp(l.TempDir, "blob-*")
 	if err != nil {
 		return "", 0, err
@@ -87,32 +111,20 @@ func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error
 	}
 
 	hashHex := hex.EncodeToString(h.Sum(nil))
-	dst, err := l.BlobPath(hashHex)
-	if err != nil {
+	if err := l.commitPreparedTemp(tmpPath, hashHex); err != nil {
 		return "", 0, err
 	}
-	if _, err := os.Stat(dst); err == nil {
-		// Already deduplicated on disk
-		return hashHex, n, nil
-	}
-
-	defer l.statsDirty.Store(true)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", 0, err
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		// Cross-device rename fallback
-		if err := copyFileAtomic(tmpPath, dst); err != nil {
-			return "", 0, err
-		}
-	} else {
-		cleanup = false
-	}
+	cleanup = false
 	return hashHex, n, nil
 }
 
 // PutFromFile ingests an existing local file, preferring zero-copy OS CoW clone when allowCoW is true.
 func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW bool) (string, int64, string, error) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return "", 0, "", ErrVolumeOffline
+		}
+	}
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return "", 0, "", err
@@ -130,6 +142,11 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 		return "", 0, "", err
 	}
 
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return "", 0, "", ErrVolumeOffline
+		}
+	}
 	if _, err := os.Stat(dst); err == nil {
 		// Already stored & deduped
 		mode := "managed"
@@ -158,6 +175,11 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 
 // CommitTempFile moves a completed upload session temp file into the blob store using its already-known or computed SHA-256.
 func (l *LocalStore) CommitTempFile(tempPath string) (string, int64, error) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return "", 0, ErrVolumeOffline
+		}
+	}
 	f, err := os.Open(tempPath)
 	if err != nil {
 		return "", 0, err
@@ -169,28 +191,18 @@ func (l *LocalStore) CommitTempFile(tempPath string) (string, int64, error) {
 		return "", 0, err
 	}
 	hashHex := hex.EncodeToString(h.Sum(nil))
-	dst, err := l.BlobPath(hashHex)
-	if err != nil {
+	if err := l.commitPreparedTemp(tempPath, hashHex); err != nil {
 		return "", 0, err
-	}
-	if _, err := os.Stat(dst); err == nil {
-		_ = os.Remove(tempPath)
-		return hashHex, size, nil
-	}
-	defer l.statsDirty.Store(true)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", 0, err
-	}
-	if err := os.Rename(tempPath, dst); err != nil {
-		if err := copyFileAtomic(tempPath, dst); err != nil {
-			return "", 0, err
-		}
-		_ = os.Remove(tempPath)
 	}
 	return hashHex, size, nil
 }
 
 func (l *LocalStore) Open(ctx context.Context, hash string) (ReadSeekCloser, int64, error) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return nil, 0, ErrVolumeOffline
+		}
+	}
 	p, err := l.BlobPath(hash)
 	if err != nil {
 		return nil, 0, ErrBlobNotFound
@@ -211,6 +223,11 @@ func (l *LocalStore) Open(ctx context.Context, hash string) (ReadSeekCloser, int
 }
 
 func (l *LocalStore) Stat(ctx context.Context, hash string) (int64, error) {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return 0, ErrVolumeOffline
+		}
+	}
 	p, err := l.BlobPath(hash)
 	if err != nil {
 		return 0, ErrBlobNotFound
@@ -226,6 +243,11 @@ func (l *LocalStore) Stat(ctx context.Context, hash string) (int64, error) {
 }
 
 func (l *LocalStore) Delete(ctx context.Context, hash string) error {
+	if l.guard != nil {
+		if ok, _ := l.guard.Check(); !ok {
+			return ErrVolumeOffline
+		}
+	}
 	p, err := l.BlobPath(hash)
 	if err != nil {
 		return nil

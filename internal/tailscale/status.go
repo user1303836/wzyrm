@@ -100,9 +100,14 @@ func ProbeCLI(ctx context.Context, mode, listenAddr string) model.TailscaleStatu
 	}
 
 	serveActive, serveURL, err := ParseServeStatusJSON(serveOut, listenAddr)
-	if err == nil {
-		st.ServeActive = serveActive
+	if err == nil && serveActive && serveURL != "" {
+		st.ServeActive = true
+		st.ServeVerified = true
 		st.ServeURL = serveURL
+	} else {
+		st.ServeActive = false
+		st.ServeVerified = false
+		st.ServeURL = ""
 	}
 	return st
 }

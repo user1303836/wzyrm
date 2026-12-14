@@ -136,12 +136,13 @@ func listenTSNet(ctx context.Context, cfg *config.Config) (*Transport, error) {
 			st.TailnetName = strings.TrimSpace(tsSt.MagicDNSSuffix)
 		}
 		if st.Connected {
-			st.ServeActive = true
 			host := st.DNSName
 			if host == "" {
 				host = cfg.Tailscale.Hostname
 			}
 			if host != "" {
+				st.ServeActive = true
+				st.ServeVerified = true
 				st.ServeURL = fmt.Sprintf("%s://%s", scheme, host)
 			}
 		}
