@@ -349,3 +349,23 @@ test('Saved around this time tracks edits and cannot jump to a deleted anchor', 
   await drawer.waitFor({ state: 'detached' });
   assert.equal(await input.inputValue(), 'aroundpivot');
 });
+
+test('arrivals keep the composer and expanded or collapsed Shelf usable at both widths', async t => {
+  const page = await openPage(t);
+  const part = name => page.locator(`[data-wzyrm-part="${name}"]`);
+  const arrival = part('incoming');
+  await save(page, 'Transfer for the Shelf', { source_device: 'Phone' });
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await part('shelf').waitFor();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 780 });
+    for (const name of ['Collapse shelf', 'Expand shelf']) {
+      const button = part('shelf').getByRole('button', { name });
+      await button.waitFor();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const [toast, shelf, composer] = await Promise.all([arrival, part('shelf'), part('composer')].map(node => node.boundingBox()));
+      assert.ok(toast.y + toast.height <= Math.min(shelf.y, composer.y), `${name} is covered at width ${width}`);
+      await button.click();
+    }
+  }
+});

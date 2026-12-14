@@ -290,6 +290,8 @@
   let device = $state.raw<DeviceIdentity>({ name: detectDefaultDevice() });
   let acceptHandoffs = $state(acceptsHandoffs());
   let incoming = $state<IncomingDeviceToast>();
+  let composeHeight = $state(0);
+  let toastHeight = $state(0);
   let connectionRevision = $state(0);
   let recentRevision = $state(0);
   let pairedDevice = $state.raw<PairedDevice | null>(null);
@@ -4324,6 +4326,7 @@
 
         {/if}
 
+        <div class="flex flex-col shrink-0" bind:clientHeight={composeHeight}>
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
             onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
@@ -4344,6 +4347,7 @@
           onSubmit={handleSendDrop}
         />
         {/if}
+        </div>
 
         {#if windowDragOver}
           <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
@@ -4357,7 +4361,9 @@
 
         {#if toast}
           <div
-            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
+            bind:clientHeight={toastHeight}
+            style:bottom={`calc(${composeHeight + 38}px + env(safe-area-inset-bottom))`}
+            class="fixed right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
             <span>{toast.msg}</span>
@@ -4495,7 +4501,8 @@
     </div>
 
     {#key connectionRevision}
-      <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
+      <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs}
+        bottomSpace={composeHeight + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
 
     <StatusStrip
