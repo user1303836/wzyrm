@@ -42,15 +42,18 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
+            let cfg = hub::load_hub_config(app.handle());
+
             // Build `main` from tauri.conf.json here so external link navigation & target=_blank handlers attach.
             if let Some(main_cfg) = app.config().app.windows.first().cloned() {
                 let builder = WebviewWindowBuilder::from_config(app.handle(), &main_cfg)?;
-                links::attach_external_link_handlers(builder).build()?;
+                let main_win = links::attach_external_link_handlers(builder).build()?;
+                if (cfg.ui_zoom - hub::DEFAULT_UI_ZOOM).abs() > f64::EPSILON {
+                    let _ = main_win.set_zoom(cfg.ui_zoom);
+                }
             }
 
             tray::setup_tray(app)?;
-
-            let cfg = hub::load_hub_config(app.handle());
 
             if !cfg.quick_capture_shortcut.is_empty() {
                 if let Err(err) =
@@ -92,12 +95,15 @@ pub fn run() {
             drag::prepare_drag_files,
             drag::start_native_drag,
             drag::reveal_in_finder,
+            drag::reveal_in_file_manager,
             drag::save_attachment_to_downloads,
             hub::get_hub_config,
             hub::set_hub_config,
             hub::check_local_hub,
             hub::start_local_hub,
             hub::stop_local_hub,
+            hub::get_ui_zoom,
+            hub::set_ui_zoom,
             windows::show_quick_capture,
             windows::hide_quick_capture,
             windows::get_quick_capture_shortcut,

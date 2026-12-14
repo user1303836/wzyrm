@@ -545,11 +545,32 @@ pub async fn start_native_drag(
     }
 }
 
-/// Reveal a local file or directory in macOS Finder, Windows Explorer, or
-/// Linux file manager.
-#[tauri::command]
-pub fn reveal_in_finder(path: String) -> Result<(), String> {
-    let target = PathBuf::from(path.trim());
+pub fn revealed_attachment_path(
+    cache_base: &Path,
+    attachment_id: &str,
+    filename: &str,
+) -> PathBuf {
+    let safe_id = sanitize_id(attachment_id);
+    let short_id = truncate_utf8_bytes(&safe_id, 48);
+    let safe_name = sanitize_filename(filename);
+    let combined = sanitize_filename(&format!("{short_id}_{safe_name}"));
+    cache_base.join("revealed").join(combined)
+}
+
+pub fn resolve_existing_local_path(local_path: Option<&str>) -> Option<PathBuf> {
+    let trimmed = local_path?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    if path.is_absolute() && path.exists() {
+        Some(normalize_os_path(path))
+    } else {
+        None
+    }
+}
+
+fn reveal_path_in_os_file_manager(target: &Path) -> Result<String, String> {
     if !target.exists() {
         return Err(format!("path does not exist: {}", target.display()));
     }
@@ -558,34 +579,116 @@ pub fn reveal_in_finder(path: String) -> Result<(), String> {
     {
         Command::new("open")
             .arg("-R")
-            .arg(&target)
+            .arg(target)
             .spawn()
             .map_err(|e| format!("failed to launch Finder: {e}"))?;
     }
 
     #[cfg(target_os = "windows")]
     {
-        let normalized = normalize_os_path(target);
+        let normalized = normalize_os_path(target.to_path_buf());
         Command::new("explorer")
-            .arg(format!("/select,{}", normalized.display()))
+            .arg("/select,")
+            .arg(&normalized)
             .spawn()
             .map_err(|e| format!("failed to launch Explorer: {e}"))?;
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let dir = if target.is_dir() {
-            target.as_path()
-        } else {
-            target.parent().unwrap_or(Path::new("/"))
-        };
-        Command::new("xdg-open")
-            .arg(dir)
-            .spawn()
-            .map_err(|e| format!("failed to open file manager: {e}"))?;
+        let dbus_ok = Url::from_file_path(target)
+            .ok()
+            .and_then(|uri| {
+                // Escape commas so dbus-send array:string does not split filenames containing ','.
+                let escaped = uri.as_str().replace(',', "%2C");
+                Command::new("dbus-send")
+                    .args([
+                        "--session",
+                        "--print-reply",
+                        "--reply-timeout=1500",
+                        "--dest=org.freedesktop.FileManager1",
+                        "--type=method_call",
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowItems",
+                    ])
+                    .arg(format!("array:string:{escaped}"))
+                    .arg("string:")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .ok()
+            })
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !dbus_ok {
+            let dir = if target.is_dir() {
+                target
+            } else {
+                target.parent().unwrap_or(Path::new("/"))
+            };
+            Command::new("xdg-open")
+                .arg(dir)
+                .spawn()
+                .map_err(|e| format!("failed to open file manager: {e}"))?;
+        }
     }
 
-    Ok(())
+    Ok(normalize_os_path(target.to_path_buf())
+        .to_string_lossy()
+        .into_owned())
+}
+
+#[tauri::command]
+pub fn reveal_in_finder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    reveal_path_in_os_file_manager(&target).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn reveal_in_file_manager(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    attachment_id: String,
+    filename: String,
+    download_url: Option<String>,
+    local_path: Option<String>,
+) -> Result<String, String> {
+    let target = if let Some(existing) = resolve_existing_local_path(local_path.as_deref()) {
+        existing
+    } else {
+        let cache_base = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| format!("failed to locate app cache dir: {e}"))?;
+        let dest = revealed_attachment_path(&cache_base, &attachment_id, &filename);
+
+        let cached_ok = tokio::fs::metadata(&dest)
+            .await
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false);
+
+        if !cached_ok {
+            let raw_url = download_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "attachment is not available locally and no downloadUrl was provided".to_string()
+                })?;
+            let hub_cfg = crate::hub::load_hub_config(&app);
+            let full_url = resolve_attachment_url(&hub_cfg.url, raw_url)?;
+            let scoped_token =
+                auth_token_for_url(&hub_cfg.url, &full_url, hub_cfg.token.as_deref());
+            download_to_path(&state.http_client, &full_url, scoped_token, &dest).await?;
+        }
+
+        normalize_os_path(dest)
+    };
+
+    tokio::task::spawn_blocking(move || reveal_path_in_os_file_manager(&target))
+        .await
+        .map_err(|e| format!("failed to reveal file: {e}"))?
 }
 
 /// Save an attachment directly to the user's Downloads folder, preserving its
@@ -871,5 +974,65 @@ mod tests {
         assert_eq!(auth_token_for_url(hub, &off_port, Some("secret")), None);
 
         assert!(resolve_attachment_url(hub, "file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn revealed_attachment_path_sanitizes_and_enforces_byte_budget() {
+        let base = PathBuf::from("/tmp/wzyrm-cache");
+        let normal = revealed_attachment_path(&base, "att_01JABC", "acid_loop_128bpm.wav");
+        assert_eq!(normal, base.join("revealed").join("att_01JABC_acid_loop_128bpm.wav"));
+
+        let traversal = revealed_attachment_path(&base, "../../bad/id", "../../etc/passwd");
+        assert_eq!(traversal.parent(), Some(base.join("revealed").as_path()));
+        assert_eq!(traversal.file_name().unwrap(), "bad_id_passwd");
+
+        let long_id = "a".repeat(120);
+        let long_name = format!("{}.wav", "🎵".repeat(65));
+        let bounded = revealed_attachment_path(&base, &long_id, &long_name);
+        let fname = bounded.file_name().unwrap().to_str().unwrap();
+        assert_eq!(bounded.parent(), Some(base.join("revealed").as_path()));
+        assert!(fname.len() <= MAX_FILENAME_BYTES, "len={}", fname.len());
+        assert!(fname.ends_with(".wav"));
+    }
+
+    #[test]
+    fn resolve_existing_local_path_handles_files_symlinks_and_rejects_relative() {
+        let dir = std::env::temp_dir().join(format!(
+            "wzyrm_reveal_local_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let file = dir.join("clip.wav");
+        std::fs::write(&file, b"wav").unwrap();
+
+        assert_eq!(
+            resolve_existing_local_path(Some(file.to_str().unwrap())),
+            Some(file.clone())
+        );
+        assert_eq!(resolve_existing_local_path(None), None);
+        assert_eq!(resolve_existing_local_path(Some("   ")), None);
+        assert_eq!(resolve_existing_local_path(Some(".")), None);
+        assert_eq!(
+            resolve_existing_local_path(Some(dir.join("missing.wav").to_str().unwrap())),
+            None
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("view_clip.wav");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            // Must preserve the symlink path itself rather than dereferencing to the blob target.
+            assert_eq!(
+                resolve_existing_local_path(Some(link.to_str().unwrap())),
+                Some(link.clone())
+            );
+            let broken = dir.join("broken.wav");
+            std::os::unix::fs::symlink(dir.join("nonexistent.wav"), &broken).unwrap();
+            assert_eq!(resolve_existing_local_path(Some(broken.to_str().unwrap())), None);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

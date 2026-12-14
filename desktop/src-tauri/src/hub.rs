@@ -12,6 +12,9 @@ use crate::AppState;
 
 pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7433";
 pub const DEFAULT_QUICK_CAPTURE_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+pub const DEFAULT_UI_ZOOM: f64 = 1.0;
+pub const MIN_UI_ZOOM: f64 = 0.70;
+pub const MAX_UI_ZOOM: f64 = 1.50;
 
 fn default_autostart() -> bool {
     true
@@ -21,7 +24,19 @@ fn default_quick_capture_shortcut() -> String {
     DEFAULT_QUICK_CAPTURE_SHORTCUT.to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+fn default_ui_zoom() -> f64 {
+    DEFAULT_UI_ZOOM
+}
+
+pub fn clamp_ui_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return DEFAULT_UI_ZOOM;
+    }
+    let clamped = zoom.clamp(MIN_UI_ZOOM, MAX_UI_ZOOM);
+    (clamped * 100.0).round() / 100.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HubConfig {
     pub url: String,
     pub token: Option<String>,
@@ -31,6 +46,8 @@ pub struct HubConfig {
     pub quick_capture_shortcut: String,
     #[serde(default, alias = "doubleCopyEnabled")]
     pub double_copy_enabled: bool,
+    #[serde(default = "default_ui_zoom", alias = "uiZoom")]
+    pub ui_zoom: f64,
 }
 
 impl Default for HubConfig {
@@ -41,6 +58,7 @@ impl Default for HubConfig {
             autostart_local: true,
             quick_capture_shortcut: default_quick_capture_shortcut(),
             double_copy_enabled: false,
+            ui_zoom: DEFAULT_UI_ZOOM,
         }
     }
 }
@@ -216,6 +234,7 @@ pub fn load_hub_config_from_path(path: &Path) -> HubConfig {
                 .token
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
+            cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
             cfg
         }
         Err(_) => HubConfig::default(),
@@ -251,6 +270,7 @@ where
         .token
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
     save_hub_config_to_path(&path, &cfg)?;
     Ok(cfg)
 }
@@ -619,6 +639,31 @@ pub fn stop_local_hub(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn get_ui_zoom(app: AppHandle) -> f64 {
+    let zoom = clamp_ui_zoom(load_hub_config(&app).ui_zoom);
+    if (zoom - DEFAULT_UI_ZOOM).abs() > f64::EPSILON {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.set_zoom(zoom);
+        }
+    }
+    zoom
+}
+
+#[tauri::command]
+pub fn set_ui_zoom(app: AppHandle, zoom: f64) -> Result<f64, String> {
+    let clamped = clamp_ui_zoom(zoom);
+    if let Some(main_win) = app.get_webview_window("main") {
+        main_win
+            .set_zoom(clamped)
+            .map_err(|e| format!("failed to set window zoom: {e}"))?;
+    }
+    update_hub_config(&app, |cfg| {
+        cfg.ui_zoom = clamped;
+    })?;
+    Ok(clamped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,11 +729,12 @@ mod tests {
             autostart_local: false,
             quick_capture_shortcut: "CommandOrControl+Alt+Space".to_string(),
             double_copy_enabled: true,
+            ui_zoom: 1.2,
         };
         save_hub_config_to_path(&path, &custom).unwrap();
         assert_eq!(load_hub_config_from_path(&path), custom);
 
-        // Legacy hub.json without Wave 2 fields must deserialize cleanly with defaults.
+        // Legacy hub.json without newer fields must deserialize cleanly with defaults.
         std::fs::write(
             &path,
             r#"{"url":"http://127.0.0.1:7433","token":null,"autostart_local":true}"#,
@@ -697,8 +743,30 @@ mod tests {
         let legacy = load_hub_config_from_path(&path);
         assert_eq!(legacy.quick_capture_shortcut, DEFAULT_QUICK_CAPTURE_SHORTCUT);
         assert!(!legacy.double_copy_enabled);
+        assert_eq!(legacy.ui_zoom, DEFAULT_UI_ZOOM);
+
+        // Alias + out-of-range zoom values clamp cleanly on load.
+        std::fs::write(
+            &path,
+            r#"{"url":"http://127.0.0.1:7433","uiZoom":2.5}"#,
+        )
+        .unwrap();
+        assert_eq!(load_hub_config_from_path(&path).ui_zoom, MAX_UI_ZOOM);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clamp_ui_zoom_bounds_rounds_and_handles_non_finite() {
+        assert_eq!(clamp_ui_zoom(0.1), MIN_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(0.70), 0.70);
+        assert_eq!(clamp_ui_zoom(1.0), 1.0);
+        assert_eq!(clamp_ui_zoom(1.1 + 0.1), 1.2);
+        assert_eq!(clamp_ui_zoom(1.156), 1.16);
+        assert_eq!(clamp_ui_zoom(2.5), MAX_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(f64::NAN), DEFAULT_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(f64::INFINITY), DEFAULT_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(f64::NEG_INFINITY), DEFAULT_UI_ZOOM);
     }
 
     #[tokio::test]
