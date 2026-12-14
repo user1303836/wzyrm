@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "wzyrm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Optional companion clipper for wzyrm — save pages, harvest image sets, and snap page regions into your self-hosted hub.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -21,7 +21,9 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["background.js"],
+    "scripts": [
+      "background.js"
+    ],
     "type": "module"
   },
   "permissions": [

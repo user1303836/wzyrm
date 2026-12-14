@@ -27,7 +27,7 @@ pub struct AppState {
 impl AppState {
     fn new() -> Self {
         let http_client = reqwest::Client::builder()
-            .user_agent("wzyrm-desktop/0.1.0")
+            .user_agent(concat!("wzyrm-desktop/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(5))
             .build()
             .expect("failed to construct HTTP client");

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+Major multi-device, NAS storage, and studio craft release — zero-CLI device pairing, verifiable storage migration & automatic backups, 24/7 Docker NAS handoff, native OS file icons & metadata inspector, and 33 end-to-end performance optimizations.
+
+### Highlights
+
+- **Device Pairing, Local Wi-Fi & In-App Tailscale:** One-click **Add a device** QR pairing with local zero-dependency SVG QR codes, 6-digit verification codes, revocable per-device Cookie/Bearer sessions (**Settings -> Devices**), pure-Go local Wi-Fi mDNS discovery (`_wzyrm._tcp`) with native Android `NsdManager` 1-tap pairing, dual-listener embedded `tsnet` + in-app Tailscale Serve controls (zero CLI commands required), and desktop **Keep running in background** + cross-platform **Launch at login**.
+- **NAS Storage, Resumable Migration, Backups & Server Handoff:** `.wzyrm-volume-id` unmounted-drive safety guard preventing phantom writes with transparent local spooling and SHA-256-verified auto-flush, Storage Picker with native OS folder chooser (`pick_folder`), 7-step SHA-256-verified resumable background migration with explicit post-verification local cleanup, automatic incremental `VACUUM INTO` backups + 1-click live Restore, per-attachment/item/channel **Keep available offline** pins with graceful NAS-unavailable cards, official multi-arch NAS Docker distribution (`ghcr.io/user1303836/wzyrm`, `docker-compose.yml`), and 2-server **Move wzyrm to another computer or NAS** handoff with in-place blob reuse and `409 library_relocated` single-writer protection.
+- **Library Trust & Capture Defaults:** Permanent ULID `library_id` across `/health`, `/status`, `/bootstrap`, desktop, and Android; library-scoped IndexedDB caches and lossless Outbox (preserving `4xx`/auth failures with explicit **Retry** / **Discard** controls instead of silently dropping captures); permanent `#general` default landing and share target (`#_` clearly marked `14d` Scratchpad); and a calm empty-hub Welcome flow with **Bring local items along** and **Restore from backup**.
+- **Studio UX, Media & Performance:** Multi-window Tab Dump scanning + Grid mode + `Dumps` filter; deduplicated X/YouTube embeds with inline full post text (`fxtwitter` + `yt-dlp` info-json); hardened YouTube `yt-dlp` `--js-runtimes` + separate non-blocking subtitle pass; aspect-preserving v2 video hover-scrub sprites; studio right-click `ContextMenu` (`Reveal in Finder` / `Keep available offline`); persisted desktop `Cmd/Ctrl` + `+`/`-`/`0` zoom; `InspectorDrawer` metadata panel with dominant color swatches, `ext:` search, and native OS file-type icons; chronological Grid day groups with floating scroll-date pill and `DateFilterPopover`; native Retina single-image & tilted multi-item clump drag previews, pointer-event `⋮⋮` move grip, and outbound self-drop guard; plus a 33-commit performance optimization pass across Go hub, SQLite queries, desktop, and Svelte rendering.
+
 ## [0.1.0] - 2026-12-13
 
 First public preview release of `wzyrm` — a personal, self-hosted channel inbox and media locker.
@@ -19,5 +30,6 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/user1303836/wzyrm/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/user1303836/wzyrm/releases/tag/v0.1.0

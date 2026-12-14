@@ -808,6 +808,7 @@ pub fn render_clump_drag_preview_rgba(items: &[PreviewItemInput]) -> RgbaImage {
     canvas
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &b in bytes {

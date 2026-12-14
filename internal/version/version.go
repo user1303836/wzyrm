@@ -3,7 +3,7 @@ package version
 import "strings"
 
 var (
-	Version = "0.1.0"
+	Version = "0.2.0"
 	Commit  = ""
 	Date    = ""
 )
@@ -11,7 +11,7 @@ var (
 func Normalized() string {
 	v := strings.TrimPrefix(strings.TrimSpace(Version), "v")
 	if v == "" {
-		return "0.1.0"
+		return "0.2.0"
 	}
 	return v
 }

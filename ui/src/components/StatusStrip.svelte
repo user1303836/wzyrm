@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { version as APP_VERSION } from '../../package.json';
   import type { QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
   import { formatBytes, formatRelativeDate } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
@@ -199,7 +200,7 @@
   });
 
   const versionLabel = $derived.by(() => {
-    const v = status?.hub?.version || serverInfo?.version || '0.1.0';
+    const v = status?.hub?.version || serverInfo?.version || APP_VERSION;
     return v.startsWith('v') ? v : `v${v}`;
   });
 </script>
