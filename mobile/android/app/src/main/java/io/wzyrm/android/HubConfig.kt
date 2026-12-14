@@ -1,11 +1,41 @@
 package io.wzyrm.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-class HubConfig(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class HubConfig internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    )
+
+    var quickSaveOnShare: Boolean
+        get() = prefs.getBoolean(KEY_QUICK_SAVE, false)
+        set(enabled) = prefs.edit().putBoolean(KEY_QUICK_SAVE, enabled).apply()
+
+    fun recentChannels(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_CHANNELS, null) ?: return emptyList()
+        return try {
+            val names = JSONArray(raw)
+            (0 until names.length()).map { names.optString(it).trim() }
+                .filter { it.isNotEmpty() }.distinct().take(RECENT_LIMIT)
+        } catch (_: org.json.JSONException) {
+            emptyList()
+        }
+    }
+
+    fun rememberChannel(slug: String) {
+        val name = slug.trim()
+        if (name.isEmpty()) return
+        val recent = (listOf(name) + recentChannels()).distinct().take(RECENT_LIMIT)
+        prefs.edit().putString(KEY_RECENT_CHANNELS, JSONArray(recent).toString()).apply()
+    }
+
+    fun shareDestination(channels: List<ChannelSummary>): String {
+        val last = recentChannels().firstOrNull()
+        return channels.firstOrNull { it.slug == last }?.slug ?: pickDefaultChannelSlug(channels)
+    }
 
     fun getHubUrl(): String {
         return HubUrl.normalize(prefs.getString(KEY_HUB_URL, "").orEmpty())
@@ -25,12 +55,19 @@ class HubConfig(context: Context) {
 
     fun save(hubUrl: String, authToken: String?, libraryId: String? = null) {
         val previousUrl = getHubUrl()
+        val previousLibraryId = getLibraryId()
         val normalized = HubUrl.normalize(hubUrl)
         val cleanedToken = authToken?.trim().orEmpty()
         val cleanedLibraryId = libraryId?.trim().orEmpty()
         prefs.edit()
             .putString(KEY_HUB_URL, normalized)
             .apply {
+                val sameLibrary = cleanedLibraryId.isNotEmpty() && cleanedLibraryId == previousLibraryId
+                if (!sameLibrary && (normalized != previousUrl ||
+                        (previousLibraryId != null && cleanedLibraryId.isNotEmpty()))) {
+                    remove(KEY_CACHED_CHANNELS)
+                    remove(KEY_RECENT_CHANNELS)
+                }
                 if (cleanedToken.isEmpty()) remove(KEY_AUTH_TOKEN) else putString(KEY_AUTH_TOKEN, cleanedToken)
                 when {
                     cleanedLibraryId.isNotEmpty() -> putString(KEY_LIBRARY_ID, cleanedLibraryId)
@@ -42,7 +79,12 @@ class HubConfig(context: Context) {
 
     fun setLibraryId(libraryId: String?) {
         val cleaned = libraryId?.trim().orEmpty()
+        val previous = getLibraryId()
         prefs.edit().apply {
+            if (previous != null && previous != cleaned) {
+                remove(KEY_CACHED_CHANNELS)
+                remove(KEY_RECENT_CHANNELS)
+            }
             if (cleaned.isEmpty()) remove(KEY_LIBRARY_ID) else putString(KEY_LIBRARY_ID, cleaned)
         }.apply()
     }
@@ -92,6 +134,9 @@ class HubConfig(context: Context) {
         private const val KEY_HUB_URL = "hub_url"
         private const val KEY_AUTH_TOKEN = "auth_token"
         private const val KEY_LIBRARY_ID = "library_id"
+        private const val RECENT_LIMIT = 4
+        private const val KEY_RECENT_CHANNELS = "recent_share_channels"
+        private const val KEY_QUICK_SAVE = "quick_save_on_share"
         private const val KEY_CACHED_CHANNELS = "cached_channels"
 
         fun defaultChannels(): List<ChannelSummary> = listOf(
@@ -105,11 +150,20 @@ class HubConfig(context: Context) {
             return channels.firstOrNull()?.slug ?: DEFAULT_CHANNEL_SLUG
         }
 
-        fun orderChannelsForShare(channels: List<ChannelSummary>): List<ChannelSummary> {
-            val general = channels.filter { it.slug == DEFAULT_CHANNEL_SLUG }
-            val permanent = channels.filter { it.slug != DEFAULT_CHANNEL_SLUG && !isScratchpad(it) }
-            val scratch = channels.filter { it.slug != DEFAULT_CHANNEL_SLUG && isScratchpad(it) }
-            return general + permanent + scratch
+        fun orderChannelsForShare(
+            channels: List<ChannelSummary>,
+            recent: List<String> = emptyList()
+        ): List<ChannelSummary> {
+            val bySlug = channels.associateBy { it.slug }
+            val first = recent.distinct().mapNotNull(bySlug::get).take(RECENT_LIMIT)
+            val remaining = bySlug.values.filter { it !in first }
+            return first + remaining.sortedBy {
+                when {
+                    it.slug == DEFAULT_CHANNEL_SLUG -> 0
+                    isScratchpad(it) -> 2
+                    else -> 1
+                }
+            }
         }
 
         private fun isScratchpad(channel: ChannelSummary): Boolean {

@@ -153,6 +153,8 @@ type APIToken struct {
 }
 
 type Event struct {
+	ClientID  string    `json:"client_id,omitempty"`
+	Replayed  bool      `json:"replayed,omitempty"`
 	Seq       int64     `json:"seq"`
 	Type      string    `json:"type"`
 	ChannelID string    `json:"channel_id,omitempty"`

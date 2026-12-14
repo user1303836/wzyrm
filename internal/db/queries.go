@@ -917,16 +917,18 @@ func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item
 }
 
 type ListItemsFilter struct {
-	ChannelID string
-	ThreadID  *string
-	TopLevel  bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
-	Lens      string // "", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
-	Type      string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
-	Ext       string // optional attachment extension filter (e.g. "xrns", "wav")
-	After     *time.Time
-	Before    *time.Time
-	BeforeID  string
-	Limit     int
+	ChannelID  string
+	ThreadID   *string
+	TopLevel   bool   // when ChannelID != "" and ThreadID == nil, only return thread_id IS NULL
+	DeviceName string // current device for the recent lens
+	DeviceID   string
+	Lens       string // "", "recent", "everything", "media", "image", "video", "audio", "link", "file", "pinned", "tab_dump"
+	Type       string // optional type filter ("image", "video", "audio", "link", "file", "text", "tab_dump", ...)
+	Ext        string // optional attachment extension filter (e.g. "xrns", "wav")
+	After      *time.Time
+	Before     *time.Time
+	BeforeID   string
+	Limit      int
 }
 
 const tabDumpCondition = `CASE WHEN json_valid(i.metadata_json) THEN json_extract(i.metadata_json, '$.kind') END = 'tab_dump'`
@@ -976,6 +978,14 @@ func (d *DB) ListItems(ctx context.Context, f ListItemsFilter) ([]model.Item, er
 		}
 	}
 
+	if f.Lens == "recent" {
+		where = append(where, "trim(i.source_device) <> ''", "lower(trim(i.source_device)) <> lower(?)")
+		args = append(args, f.DeviceName)
+		if f.DeviceID != "" {
+			where = append(where, "i.actor_id <> ?")
+			args = append(args, "device:"+f.DeviceID)
+		}
+	}
 	appendItemTypeFilter(f.Lens, &where)
 	if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
 		appendItemTypeFilter(f.Type, &where)

@@ -262,7 +262,7 @@
 {/if}
 
 {#if sharing}
-  <ShareDialog targets={sharing} {status} onClose={() => sharing = null} onCopied={() => onNotify('24h link copied')} />
+  <ShareDialog targets={sharing} {status} onClose={() => sharing = null} onSent={() => onNotify('Sent to your devices')} onCopied={() => onNotify('24h link copied')} />
 {/if}
 
 {#if form}

@@ -134,11 +134,17 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 * `POST /api/v1/shares` takes `item_ids` for whole posts and `attachment_ids` for exact files. Explicit files take precedence over their parent unless `include_post` is true. The public page and byte route check the same grants. Existing whole-post links retain their scope.
 * `GET /api/v1/attachments/{id}/video-slice?start_ms=…&end_ms=…` returns an MP4. The audio route remains `/slice`. Both require ffmpeg and ffprobe. Desktop commands `copy_png_bytes_to_clipboard` and `prepare_png_drag` take raw PNG bytes. Drag preparation accepts a URL-encoded filename in `X-Wzyrm-Filename` and returns a staged path for `start_native_drag`.
 
+### Cross-device arrivals
+
+* Bootstrap returns `device_id` and `device_name` for a paired session. The hub stamps its registered name on new posts. `GET /api/v1/items?lens=recent&device=…` excludes the current device before limiting results. A paired identity takes precedence over the supplied label. Live events echo the sending tab’s `X-Wzyrm-Client` as `client_id`. Replayed events carry `replayed: true`.
+* Creating a post with `metadata.send_to_clipboard: true` publishes `item.created`, then a live-only `clipboard.handoff` with `item_id`, `attachment_id`, optional `attachment_ids`, `source_device`, `kind`, `preview` and `trusted`. Only paired devices and direct local owners can request an automatic clipboard write. `POST /api/v1/items/{id}/clipboard` resends an existing post or its selected files using `source_device` and optional `attachment_id` or `attachment_ids`. It creates no new item.
+* Desktop IPC `set_device_preferences` persists `deviceName` and `acceptClipboardHandoffs` locally. The main window writes accepted requests with `copy_text_to_clipboard` or `copy_attachment_to_clipboard`. Auxiliary windows refresh results without writing the clipboard.
+
 ## 5. UI/UX Design ("Zero-Guilt Capture, Instant Discovery")
 
 * **Aesthetic Direction:** Modern, minimal, high-craft dark workspace—high information density, refined hairline borders, crisp monospace metadata badges, smooth micro-interactions, and zero multiplayer chat clutter (no Server Boosts, Events, Member Lists, Voice Docks, GIF/Sticker/Nitro buttons).
 * **Left Rail:**
-  * Global Lenses: **`Everything`**, **`Media`** (visual grid across all channels), **`Audio`**, **`Links`**, **`Files`**, plus **`Cmd/Ctrl+K`** Search Palette.
+  * Global Lenses: **`Everything`**, **`Recent`** (from other devices), **`Media`** (visual grid across all channels), **`Audio`**, **`Links`**, **`Files`**, plus **`Cmd/Ctrl+K`** Search Palette.
   * Pinned scratchpad (`#_`) at top with TTL indicator.
   * Channels, nested sub-threads (`Cron:*`), and collapsible categories (`projects >`).
 * **Main Canvas:**

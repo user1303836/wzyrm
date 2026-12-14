@@ -1,17 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchItem } from '../lib/api';
+  import { fetchItem, sendToClipboard } from '../lib/api';
   import { createDayShare } from '../lib/assetActions';
   import { shareGrants, type ShelfTarget } from '../lib/shelf';
   import type { Item, StatusResponse } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { targets, status, onClose, onCopied }: {
+  let { targets, status, onClose, onCopied, onSent }: {
     targets: ShelfTarget[];
     status?: StatusResponse | null;
     onClose: () => void;
     onCopied: () => void;
+    onSent: () => void;
   } = $props();
 
   let dialog: HTMLDialogElement;
@@ -49,6 +50,22 @@
     });
     return () => { controller.abort(); dialog.close(); };
   });
+
+  async function send() {
+    if (pending || include || preview.length !== 1) return;
+    pending = true;
+    error = '';
+    try {
+      const files = grants.attachment_ids;
+      await sendToClipboard(preview[0].item.id, files.length ? files : undefined);
+      onClose();
+      onSent();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not send to your devices.';
+    } finally {
+      pending = false;
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -102,6 +119,11 @@
         <button type="submit" class="primary" disabled={pending || !shareable}>{pending ? 'Creating…' : 'Create link'}</button>
       {/if}
     </footer>
+    {#if !url && !include && preview.length === 1 && shareable}
+      <button class="handoff" type="button" disabled={pending} onclick={send}>
+        <Icon name="monitor" size={16} />Send to other devices' clipboard
+      </button>
+    {/if}
   </form>
 </dialog>
 
@@ -124,6 +146,11 @@
   .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
   .primary:hover { background: var(--action-primary-hover); }
   button:disabled { cursor: default; opacity: .6; }
+  .handoff { display: none; }
+  @media (max-width: 767px), (pointer: coarse) {
+    .handoff { display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--bg-subtle); }
+    button { min-height: 44px; }
+  }
   @media (max-height: 285px) {
     form { gap: 6px; padding: 9px 14px; }
     .preview { max-height: 26dvh; }

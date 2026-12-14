@@ -14,6 +14,7 @@
     NearbyHub,
     OfflinePin,
     OfflinePinTargetKind,
+    PairedDevice,
     PairingRequestedEvent,
     PluginAction,
     QueuedDrop,
@@ -30,6 +31,7 @@
     addOfflinePin,
     approvePairingSession,
     batchItems,
+    clientId,
     connectEventSocket,
     createCategory,
     createChannel,
@@ -64,7 +66,9 @@
     postItem,
     reconnectStorage,
     removeOfflinePin,
+    renameDevice,
     retryItemMedia,
+    sendToClipboard,
     searchItems,
     setAuthToken,
     setHubBaseUrl,
@@ -122,6 +126,7 @@
     downloadAttachments,
     fileManagerRevealLabel,
     getHubConfig,
+    setDevicePreferences,
     getUiZoom,
     isTauri,
     isTauriMacOS,
@@ -156,6 +161,9 @@
   import Composer from './components/Composer.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
+  import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
+  import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
+  import RecentDevices from './components/RecentDevices.svelte';
   import ShareDialog from './components/ShareDialog.svelte';
   import ShelfBar from './components/ShelfBar.svelte';
   import ShelfWindowView from './components/ShelfWindowView.svelte';
@@ -279,6 +287,13 @@
   let quickFindInitialQuery = $state('');
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
+  let device = $state.raw<DeviceIdentity>({ name: detectDefaultDevice() });
+  let acceptHandoffs = $state(acceptsHandoffs());
+  let incoming = $state<IncomingDeviceToast>();
+  let connectionRevision = $state(0);
+  let recentRevision = $state(0);
+  let pairedDevice = $state.raw<PairedDevice | null>(null);
+  let firstDrop = $state.raw<Item | null>(null);
   let addDeviceOpen = $state(false);
   let pendingPairingRequest = $state<PairingRequestedEvent | null>(null);
   let globalPairingBusy = $state(false);
@@ -462,6 +477,7 @@
       offlineDrops.length === 0
   );
 
+  const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
   const filteredItems = $derived.by(() => {
     if (typeFilter === 'all') return items;
     return items.filter((it) => {
@@ -483,7 +499,7 @@
 
   const lightboxList = $derived.by(() => {
     const list: { att: Attachment; item: Item }[] = [];
-    const src = viewMode === 'grid' ? filteredItems : streamItems;
+    const src = viewMode === 'grid' || recentView ? filteredItems : streamItems;
     for (const it of src) {
       for (const att of it.attachments ?? []) {
         if (att.kind === 'image' || att.kind === 'video') {
@@ -507,6 +523,7 @@
     if (activeNav.kind === 'view') return activeNav.view.name;
     const labels: Record<GlobalLens, string> = {
       everything: 'Everything',
+      recent: 'Recent',
       media: 'Media',
       audio: 'Audio',
       link: 'Links',
@@ -524,6 +541,7 @@
     if (nav.kind === 'channel') return `ch:${nav.slug}:${nav.threadId ?? ''}${suffix}`;
     if (nav.kind === 'tag') return `tag:${nav.tag}${suffix}`;
     if (nav.kind === 'view') return `view:${nav.view.id}${suffix}`;
+    if (nav.lens === 'recent') return `lens:recent:${device.id || device.name}${suffix}`;
     return `lens:${nav.lens}${suffix}`;
   }
 
@@ -1023,11 +1041,24 @@
     }
   }
 
+  async function sendClipboard(item: Item, att?: Attachment) {
+    try {
+      const selected = item.attachments?.filter((file) => selectedIds.has(file.id)).map((file) => file.id);
+      await sendToClipboard(item.id, att?.id ?? (selected?.length ? selected : undefined));
+      showToast('Sent to your devices');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not send to your devices');
+    }
+  }
+
   function addItemActions(entries: ContextMenuEntry[], item: Item, att?: Attachment) {
     if (item._queued) return;
     entries.push({
       kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
       onSelect: () => keepOnShelf(item, att)
+    }, {
+      kind: 'action', id: 'clipboard-handoff', label: "Send to other devices' clipboard", icon: 'monitor',
+      onSelect: () => sendClipboard(item, att)
     }, {
       kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
       onSelect: () => { aroundAnchor = item; }
@@ -1475,10 +1506,12 @@
     const prev = activeLibraryId;
     if (prev !== clean) {
       if (prev) {
+        connectionRevision++;
         clearSelection();
         sharing = null;
         quickFindOpen = false;
         aroundAnchor = null;
+        pairedDevice = firstDrop = null;
         toast = null;
       }
       activeLibraryId = clean;
@@ -1734,10 +1767,33 @@
     } catch {}
   }
 
+  async function saveDeviceLabel(name: string) {
+    if (device.id) name = (await renameDevice(device.id, name)).name;
+    await setDevicePreferences(name);
+    localStorage.setItem('wzyrm_device', name);
+    device = { ...device, name };
+    recentRevision++;
+    if (recentView) await loadFeed(activeNav, { silent: true });
+  }
+
+  async function setHandoffs(enabled: boolean) {
+    const previous = acceptHandoffs;
+    acceptHandoffs = enabled;
+    try {
+      await setDevicePreferences(undefined, enabled);
+      localStorage.setItem(handoffSetting, String(enabled));
+    } catch {
+      acceptHandoffs = previous;
+      showToast('Could not change clipboard preferences');
+    }
+  }
+
   async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
     try {
       const boot = await fetchBootstrap(signal);
       if (signal?.aborted) return null;
+      const name = boot.device_name || detectDefaultDevice();
+      if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
@@ -2209,6 +2265,12 @@
     }
   }
 
+  function showIncoming(item: Item) {
+    addDeviceOpen = onboardingOpen = settingsOpen = quickFindOpen = false;
+    mobileSidebarOpen = false;
+    void jumpToResult(item);
+  }
+
   function jumpToResult(item: Item) {
     aroundAnchor = null;
     inspectedTarget = null;
@@ -2351,6 +2413,8 @@
   }
 
   function reconcileSource(id: string, source?: Item) {
+    incoming?.reconcile(id, source);
+    if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
     if (selectedAttachments.some(missing)) selectedAttachments = selectedAttachments.filter((file) => !missing(file));
     if (lightboxEntry && missing(lightboxEntry.att)) lightboxEntry = null;
@@ -2376,6 +2440,7 @@
     reconcileSource(it.id, it);
     invalidateFeeds(it);
     const matchesCurrent =
+      (recentView && fromOtherDevice(it.source_device, it.actor_id, device)) ||
       (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
       (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
       (activeNav.kind === 'channel' &&
@@ -2509,6 +2574,16 @@
   async function handleWSEvent(ev: WSEvent) {
     if (ev.seq > latestSeq) latestSeq = ev.seq;
 
+    if (ev.type === 'clipboard.handoff') {
+      if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
+      return;
+    }
+    if (ev.type === 'item.created' && liveArrival(ev, device, clientId) && ev.item_id === ev.payload.id) {
+      const item = ev.payload as Item;
+      incoming?.arrive(item);
+      if (pairedDevice && !firstDrop && ev.actor_id === 'device:' + pairedDevice.id) firstDrop = item;
+    }
+
     if (ev.type === 'status.updated' || ev.type === 'storage.updated') {
       refreshStatus(false);
       if (ev.type === 'storage.updated') {
@@ -2583,10 +2658,16 @@
     if (ev.type === 'device.paired' || ev.type === 'device.revoked') {
       devicesRefreshNonce += 1;
       if (ev.type === 'device.paired') {
+        if (!ev.replayed && ev.payload?.device) {
+          pairedDevice = ev.payload.device;
+          firstDrop = null;
+        }
         const pairingId = (ev.payload as { pairing_id?: string } | undefined)?.pairing_id;
         if (pairingId && pendingPairingRequest?.id === pairingId) {
           pendingPairingRequest = null;
         }
+      } else if (pairedDevice && pairedDevice.id === ev.payload?.id) {
+        pairedDevice = firstDrop = null;
       }
       return;
     }
@@ -2716,6 +2797,7 @@
       return;
     }
 
+    if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) recentRevision++;
     if (ev.type === 'item.deleted' && ev.item_id) {
       handleItemRemoved(ev.item_id);
       refreshLive(null);
@@ -3140,6 +3222,11 @@
   }
 
   async function handleHubReconnected() {
+    disconnectWS?.();
+    disconnectWS = null;
+    wsConnected = false;
+    connectionRevision++;
+    pairedDevice = firstDrop = null;
     cancelLiveRefresh();
     feedRequestSeq++;
     pendingFeedChanges = null;
@@ -3362,6 +3449,13 @@
           })
           .catch(() => {});
         const cfg = await getHubConfig();
+        if (cfg?.device_name) {
+          const name = localStorage.getItem('wzyrm_device') || cfg.device_name;
+          localStorage.setItem('wzyrm_device', name);
+          device = { name };
+          if (name !== cfg.device_name) await setDevicePreferences(name).catch(() => {});
+        }
+        acceptHandoffs = cfg?.accept_clipboard_handoffs ?? acceptsHandoffs();
         if (cfg?.url) {
           setHubBaseUrl(cfg.url);
           setAuthToken(cfg.token ?? null);
@@ -3423,6 +3517,15 @@
     const onOffline = () => {
       isOffline = true;
     };
+    function syncDeviceSettings(event: StorageEvent) {
+      if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
+      if (event.key === 'wzyrm_device' && !device.id) {
+        device = { name: detectDefaultDevice() };
+        recentRevision++;
+        if (recentView) void loadFeed(activeNav, { silent: true });
+      }
+    }
+    window.addEventListener('storage', syncDeviceSettings);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
@@ -3450,6 +3553,7 @@
       cancelLiveRefresh();
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
+      window.removeEventListener('storage', syncDeviceSettings);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
@@ -3578,9 +3682,9 @@
               <Icon name="sidebar" size={15} />
             </button>
 
-            <div class="flex items-center gap-1.5 min-w-0 ml-0.5">
+            <div class="flex items-center gap-1.5 min-w-0 sm:ml-0.5">
               {#if activeNav.kind === 'channel'}
-                <Icon name="hash" size={14} class="text-[var(--ink-muted)]" />
+                <Icon name="hash" size={14} class="hidden sm:block text-[var(--ink-muted)]" />
               {:else if activeNav.kind === 'view'}
                 <Icon name="bookmark" size={14} class="text-[var(--ink-muted)]" />
               {/if}
@@ -3603,17 +3707,17 @@
               <button
                 type="button"
                 onclick={() => (showNewThread = !showNewThread)}
-                class="ml-1 text-[11.5px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
+                class="sm:ml-1 text-[11.5px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
                 title="Create standalone sub-thread"
                 aria-label="Create sub-thread"
               >
                 <Icon name="plus" size={12} />
-                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'inline'}>Thread</span>
+                <span class={rightDrawerOpen ? 'hidden 2xl:inline' : 'hidden sm:inline'}>Thread</span>
               </button>
             {/if}
           </div>
 
-          <div class="flex items-center gap-1.5 shrink-0">
+          <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <div
               class={`items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)] ${
                 rightDrawerOpen ? 'hidden 2xl:flex' : 'hidden xl:flex'
@@ -3634,6 +3738,12 @@
               {/each}
             </div>
 
+            {#if !recentView}
+              <button type="button" class="md:hidden inline-flex items-center gap-1 min-h-10 text-xs text-[var(--ink-secondary)] px-1"
+                onclick={() => selectNav({ kind: 'lens', lens: 'recent' })} aria-label="Recent from other devices">
+                <Icon name="smartphone" size={15} /><span class="hidden min-[360px]:inline">Recent</span>
+              </button>
+            {/if}
             <DateFilterPopover
               value={dateFilter}
               compact={rightDrawerOpen}
@@ -3706,7 +3816,7 @@
                 onclick={() => (viewMode = 'stream')}
                 class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
                   viewMode === 'stream'
-                    ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    ? 'max-sm:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
                 title="Chronological Stream"
@@ -3719,7 +3829,7 @@
                 onclick={() => (viewMode = 'grid')}
                 class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
                   viewMode === 'grid'
-                    ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+                    ? 'max-sm:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
                 title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
@@ -3982,6 +4092,14 @@
                   Drop any file, paste a screenshot or link below, or share straight from your phone.
                 </p>
               </div>
+            {:else if recentView && viewMode === 'stream' && (filteredItems.length || (!resolvedDateFilter && typeFilter === 'all'))}
+              <RecentDevices items={filteredItems} onShow={showIncoming} onShare={sharePost}
+                onOpen={(item, att) => {
+                  if (att.kind === 'image' || att.kind === 'video') lightboxEntry = { item, att };
+                  else openInspector(item, att.id);
+                }}
+                onDownload={handleDownloadSingleAttachment} onSend={sendClipboard} onToast={showToast}
+                onConnect={() => { refreshStatus(true); addDeviceOpen = true; }} />
             {:else if filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
@@ -4307,6 +4425,10 @@
       {/if}
     </div>
 
+    {#key connectionRevision}
+      <IncomingDeviceToast bind:this={incoming} {shelf} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
+    {/key}
+
     <StatusStrip
       {wsConnected}
       {isOffline}
@@ -4348,6 +4470,8 @@
       {shelf}
       status={statusInfo}
       recentItems={items}
+      {recentRevision}
+      deviceName={device.name}
       onClose={() => {
         quickFindOpen = false;
         quickFindInitialQuery = '';
@@ -4411,6 +4535,10 @@
       {ytdlpInstallError}
       {reconnectingStorage}
       {devicesRefreshNonce}
+      deviceLabel={device.name}
+      {acceptHandoffs}
+      onSaveDevice={saveDeviceLabel}
+      onSetHandoffs={setHandoffs}
       {uiZoom}
       migration={storageMigration}
       {liveBackupStatus}
@@ -4455,6 +4583,7 @@
       open={addDeviceOpen}
       status={statusInfo}
       pendingRequest={pendingPairingRequest}
+      {pairedDevice} {firstDrop} onShow={showIncoming}
       onClose={() => (addDeviceOpen = false)}
       onRefreshStatus={refreshStatus}
       onPaired={() => {
@@ -4468,6 +4597,7 @@
 
     <panels.OnboardingModal
       open={onboardingOpen}
+      {pairedDevice} {firstDrop} onShow={showIncoming}
       initialMode={onboardingInitialMode}
       initialNearbyHub={onboardingInitialNearbyHub}
       localItemCount={totalLibraryItems}
@@ -4614,7 +4744,7 @@
   <DragPreview />
   {#if sharing}
     <ShareDialog targets={sharing} status={statusInfo} onClose={() => sharing = null}
-      onCopied={() => showToast('24h read-only link copied')} />
+      onSent={() => showToast('Sent to your devices')} onCopied={() => showToast('24h read-only link copied')} />
   {/if}
   <ContextMenu />
 {/if}

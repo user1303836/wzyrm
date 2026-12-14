@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { ShelfStore } from '../lib/shelf';
   import { getStoredLibraryId } from '../lib/offline';
@@ -10,6 +10,7 @@
   import QuickFind from './QuickFind.svelte';
 
   let visible = $state(false);
+  let recentRevision = $state(0);
   let channels = $state.raw<Channel[]>([]);
   let libraryId = $state<string | null>(null);
   let status = $state.raw<StatusResponse | null>(null);
@@ -18,12 +19,14 @@
 
   onMount(() => {
     let request: AbortController | undefined;
+    let disconnect: (() => void) | undefined;
     function hide() {
       request?.abort();
+      disconnect?.();
       visible = false;
     }
     async function show() {
-      request?.abort();
+      hide();
       request = new AbortController();
       const { signal } = request;
       const cfg = await getHubConfig();
@@ -39,6 +42,15 @@
       visible = true;
       const boot = await fetchBootstrap(signal).catch(() => null);
       if (!boot || signal.aborted) return;
+      let seq = boot.latest_seq;
+      disconnect = connectEventSocket({
+        getSinceSeq: () => seq,
+        onEvent: (ev) => {
+          seq = Math.max(seq, ev.seq || 0);
+          if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) recentRevision++;
+        },
+        onStatusChange: (connected) => { if (connected) recentRevision++; }
+      });
       channels = boot.channels;
       status = boot.status ?? null;
       libraryId = boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? libraryId;
@@ -58,7 +70,7 @@
 
 {#if visible}
   <QuickFind
-    floating {libraryId} {shelf} {channels} {status}
+    floating {recentRevision} {libraryId} {shelf} {channels} {status}
     onClose={hideQuickFind}
     onSelectChannel={(slug) => openQuickFindResult({ kind: 'channel', slug })}
     onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id })}

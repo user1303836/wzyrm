@@ -373,13 +373,17 @@ class WzyrmApiClient(
         channelSlug: String,
         body: String,
         tags: List<String> = emptyList(),
-        uploadIds: List<String> = emptyList()
+        uploadIds: List<String> = emptyList(),
+        sendToClipboard: Boolean = false
     ): CreatedItem = withContext(Dispatchers.IO) {
         val base = HubUrl.normalize(hubUrl)
         val encodedSlug = encodePathSegment(channelSlug)
         val payload = JSONObject()
             .put("body", body)
             .put("source_device", DEVICE_NAME)
+        if (sendToClipboard) {
+            payload.put("metadata", JSONObject().put("send_to_clipboard", true))
+        }
         if (tags.isNotEmpty()) {
             payload.put("tags", JSONArray(tags))
         }

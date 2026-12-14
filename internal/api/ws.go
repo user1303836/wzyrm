@@ -86,6 +86,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			missed, err := s.db.ListEventsSince(ctx, sinceSeq, chFilter, 500)
 			if err == nil {
 				for _, ev := range missed {
+					ev.Replayed = true
 					if err := wsjson.Write(ctx, conn, ev); err != nil {
 						return
 					}

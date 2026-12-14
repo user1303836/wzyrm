@@ -50,7 +50,9 @@ pub async fn copy_attachment_to_clipboard(
         }
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    crate::clipboard::record_app_write();
+    Ok(())
 }
 
 #[tauri::command]
@@ -59,6 +61,12 @@ pub async fn copy_png_bytes_to_clipboard(
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
     let png = crate::drag::png_bytes(&request)?;
+    write_platform_png(&_window, png)?;
+    crate::clipboard::record_app_write();
+    Ok(())
+}
+
+fn write_platform_png(_window: &WebviewWindow, png: &[u8]) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         objc2::rc::autoreleasepool(|_| {
@@ -76,6 +84,44 @@ pub async fn copy_png_bytes_to_clipboard(
     {
         write_desktop_bytes("image/png", png)
     }
+}
+
+#[tauri::command]
+pub async fn copy_text_to_clipboard(_window: WebviewWindow, text: String) -> Result<(), String> {
+    if text.is_empty() || text.contains('\0') {
+        return Err("Cannot copy empty or binary text".into());
+    }
+    #[cfg(target_os = "macos")]
+    objc2::rc::autoreleasepool(|_| {
+        write_text(&objc2_app_kit::NSPasteboard::generalPasteboard(), &text)
+    })?;
+    #[cfg(target_os = "windows")]
+    {
+        let owner = _window.hwnd().map_err(|e| e.to_string())?;
+        write_windows_clipboard(owner.0, 13, &unicode_text(&text))?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    write_desktop_bytes("text/plain;charset=utf-8", text.as_bytes())?;
+    crate::clipboard::record_app_write();
+    Ok(())
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn unicode_text(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn write_text(board: &objc2_app_kit::NSPasteboard, text: &str) -> Result<(), String> {
+    let value = objc2_foundation::NSString::from_str(text);
+    board.clearContents();
+    board
+        .setString_forType(&value, unsafe { objc2_app_kit::NSPasteboardTypeString })
+        .then_some(())
+        .ok_or_else(|| "Could not copy text".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -272,6 +318,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_text_is_utf16_with_a_terminator() {
+        assert_eq!(unicode_text("é水"), vec![0xe9, 0, 0x34, 0x6c, 0, 0]);
+    }
+
+    #[test]
     fn file_drop_preserves_unicode_and_file_boundaries() {
         let bytes = file_drop(&["C:\\Sample beat.wav".into(), "C:\\café.pdf".into()]);
         assert_eq!(bytes[0], 20);
@@ -306,6 +357,11 @@ mod tests {
             NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
         };
         let board = NSPasteboard::pasteboardWithUniqueName();
+        write_text(&board, "Cross-device café").unwrap();
+        let text = board
+            .stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString })
+            .unwrap();
+        assert_eq!(text.to_string(), "Cross-device café");
         let bytes = include_bytes!("../icons/32x32.png");
         write_png(&board, bytes).unwrap();
         let png = board.dataForType(unsafe { NSPasteboardTypePNG }).unwrap();

@@ -94,13 +94,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        mainRoot = findViewById(R.id.mainRoot)
-        swipeRefresh = findViewById(R.id.swipeRefresh)
-        webView = findViewById(R.id.webView)
-        loadingBar = findViewById(R.id.loadingBar)
-        offlineContainer = findViewById(R.id.offlineContainer)
-        offlineUrlText = findViewById(R.id.offlineUrlText)
-        offlineErrorDetail = findViewById(R.id.offlineErrorDetail)
+        mainRoot = requireViewById(R.id.mainRoot)
+        swipeRefresh = requireViewById(R.id.swipeRefresh)
+        webView = requireViewById(R.id.webView)
+        loadingBar = requireViewById(R.id.loadingBar)
+        offlineContainer = requireViewById(R.id.offlineContainer)
+        offlineUrlText = requireViewById(R.id.offlineUrlText)
+        offlineErrorDetail = requireViewById(R.id.offlineErrorDetail)
 
         applySystemBarAppearance(isSystemDarkMode())
 
@@ -114,10 +114,10 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        findViewById<View>(R.id.retryButton).setOnClickListener {
+        requireViewById<View>(R.id.retryButton).setOnClickListener {
             loadHub(force = true)
         }
-        findViewById<View>(R.id.changeHubButton).setOnClickListener {
+        requireViewById<View>(R.id.changeHubButton).setOnClickListener {
             openSetup()
         }
 
@@ -178,7 +178,6 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowContentAccess = true
             allowFileAccess = false

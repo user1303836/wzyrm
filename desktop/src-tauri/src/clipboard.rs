@@ -1,4 +1,5 @@
 use std::hash::{DefaultHasher, Hasher};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,14 @@ const DOUBLE_COPY_WINDOW_MS: u64 = 450;
 const STASH_COOLDOWN_MS: u64 = 1500;
 #[cfg(target_os = "macos")]
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
+static LAST_APP_WRITE: AtomicI64 = AtomicI64::new(-1);
+
+pub(crate) fn record_app_write() {
+    if let Some(count) = read_clipboard_change_count() {
+        LAST_APP_WRITE.store(count, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardPayload {
@@ -231,6 +240,10 @@ fn spawn_watcher_loop(
                     if !detector.has_changed(count) {
                         continue;
                     }
+                    if count == LAST_APP_WRITE.load(Ordering::Relaxed) {
+                        detector.seed(count);
+                        continue;
+                    }
                     let payload = read_clipboard_payload();
                     let fp = payload.as_ref().map(ClipboardPayload::fingerprint);
                     if detector.observe(count, fp, now_ms()) {
@@ -251,6 +264,7 @@ async fn post_clipboard_to_hub(
     client: &reqwest::Client,
     hub_url: &str,
     token: Option<&str>,
+    device: &str,
     payload: ClipboardPayload,
 ) -> Result<StashEventPayload, String> {
     let base = normalize_hub_url(hub_url);
@@ -260,10 +274,9 @@ async fn post_clipboard_to_hub(
         ClipboardPayload::Text(body) => {
             let mut req = client
                 .post(&url)
-                .header("X-Device-Name", "double-copy")
                 .json(&serde_json::json!({
                     "body": body,
-                    "source_device": "double-copy",
+                    "source_device": device,
                 }));
             if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
                 req = req.bearer_auth(tok);
@@ -277,11 +290,10 @@ async fn post_clipboard_to_hub(
                 .mime_str("image/png")
                 .map_err(|e| format!("invalid image mime: {e}"))?;
             let form = Form::new()
-                .text("source_device", "double-copy")
+                .text("source_device", device.to_owned())
                 .part("files", part);
             let mut req = client
                 .post(&url)
-                .header("X-Device-Name", "double-copy")
                 .multipart(form);
             if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
                 req = req.bearer_auth(tok);
@@ -318,6 +330,7 @@ async fn stash_clipboard_payload(
         &state.http_client,
         &cfg.url,
         cfg.token.as_deref(),
+        &cfg.device_name,
         payload,
     )
     .await?;
@@ -488,6 +501,16 @@ mod tests {
     }
 
     #[test]
+    fn app_writes_reset_the_double_copy_sequence() {
+        let mut detector = DoubleCopyDetector::default();
+        let fingerprint = Some(ClipboardPayload::Text("snippet".into()).fingerprint());
+        assert!(!detector.observe(10, fingerprint, 1000));
+        detector.seed(11);
+        assert!(!detector.observe(12, fingerprint, 1200));
+        assert!(detector.observe(13, fingerprint, 1300));
+    }
+
+    #[test]
     fn detector_triggers_only_on_rapid_identical_double_copy_with_cooldown() {
         let mut d = DoubleCopyDetector::default();
         d.seed(10);
@@ -533,7 +556,7 @@ mod tests {
             let n = sock.read(&mut buf).await.unwrap();
             let req = String::from_utf8_lossy(&buf[..n]);
             assert!(req.contains("POST /api/v1/channels/_/items"));
-            assert!(req.contains("\"source_device\":\"double-copy\""));
+            assert!(req.contains("\"source_device\":\"Studio\""));
             assert!(req.contains("https://example.com/clip"));
 
             let body = r#"{"id":"item_clip_1"}"#;
@@ -550,6 +573,7 @@ mod tests {
             &client,
             &format!("http://{addr}"),
             None,
+            "Studio",
             ClipboardPayload::Text("https://example.com/clip".into()),
         )
         .await

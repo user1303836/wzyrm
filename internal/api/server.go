@@ -44,6 +44,8 @@ type AuthInfo struct {
 	TokenID    string
 	IsDevice   bool
 	DeviceID   string
+	DeviceName string
+	LocalOwner bool
 	FromCookie bool
 }
 
@@ -337,6 +339,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/items/{id}", s.handleDeleteItem)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/tags", s.handleModifyItemTags)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/attachments", s.handleAddAttachment)
+	s.mux.HandleFunc("POST /api/v1/items/{id}/clipboard", s.handleSendClipboard)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/retry-media", s.handleRetryItemMedia)
 
 	// Managed tools (yt-dlp SHA-256 verified install/update)
@@ -424,7 +427,7 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			if s.isTrustedOrigin(origin, r) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 			} else if isAPI && (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 				writeError(w, http.StatusForbidden, "origin not allowed")
@@ -639,10 +642,11 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 				return AuthInfo{}, "invalid_device_session", false
 			}
 			return AuthInfo{
-				ActorID:  "device:" + dev.ID,
-				Scopes:   []string{"*"},
-				IsDevice: true,
-				DeviceID: dev.ID,
+				ActorID:    "device:" + dev.ID,
+				Scopes:     []string{"*"},
+				IsDevice:   true,
+				DeviceID:   dev.ID,
+				DeviceName: dev.Name,
 			}, "", true
 		}
 		tok, err := s.db.AuthenticateToken(r.Context(), rawTok)
@@ -668,6 +672,7 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 			Scopes:     []string{"*"},
 			IsDevice:   true,
 			DeviceID:   dev.ID,
+			DeviceName: dev.Name,
 			FromCookie: true,
 		}, "", true
 	}
@@ -679,7 +684,10 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 
 	// 3. Genuine local loopback (desktop app / localhost browser / CLI) is instant local owner.
 	if isLoopback && !hasTailscaleProxyHeader {
-		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, "", true
+		direct := r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" &&
+			r.Header.Get("X-Forwarded-Host") == "" && r.Header.Get("X-Forwarded-Proto") == "" &&
+			r.Header.Get("Tailscale-User-Login") == "" && r.Header.Get("Tailscale-User-Name") == ""
+		return AuthInfo{ActorID: "local-owner", LocalOwner: direct, Scopes: []string{"*"}}, "", true
 	}
 
 	// 4. Remote requests without a paired device session or API token when pairing is required.

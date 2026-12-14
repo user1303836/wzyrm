@@ -329,6 +329,8 @@ export interface UserPrefs {
 }
 
 export interface BootstrapResponse {
+  device_id?: string;
+  device_name?: string;
   latest_seq: number;
   categories: Category[];
   channels: Channel[];
@@ -356,6 +358,8 @@ export interface APIToken {
 }
 
 export interface WSEvent {
+  client_id?: string;
+  replayed?: boolean;
   seq: number;
   type: string;
   channel_id?: string;
@@ -366,7 +370,7 @@ export interface WSEvent {
   payload?: any;
 }
 
-export type GlobalLens = 'everything' | 'media' | 'audio' | 'link' | 'file' | 'pinned';
+export type GlobalLens = 'everything' | 'recent' | 'media' | 'audio' | 'link' | 'file' | 'pinned';
 
 export type NavTarget =
   | { kind: 'lens'; lens: GlobalLens }

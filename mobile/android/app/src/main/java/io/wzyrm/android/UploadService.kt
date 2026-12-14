@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.CancellationException
@@ -22,12 +23,14 @@ import java.util.concurrent.ConcurrentLinkedQueue
 
 class UploadService : Service() {
     private data class UploadTask(
-        val startId: Int,
+        val hubUrl: String,
+        val token: String?,
         val channelSlug: String,
         val body: String,
         val tags: List<String>,
         val uris: List<Uri>,
-        val fallbackMime: String?
+        val fallbackMime: String?,
+        val sendToClipboard: Boolean
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -86,7 +89,11 @@ class UploadService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
 
-                queue.add(UploadTask(startId, channelSlug, body, tags, uris, fallbackMime))
+                val config = (application as WzyrmApp).hubConfig
+                queue.add(UploadTask(
+                    config.getHubUrl(), config.getAuthToken(), channelSlug, body, tags, uris, fallbackMime,
+                    sendToClipboard = intent.getBooleanExtra(EXTRA_SEND_TO_CLIPBOARD, false)
+                ))
                 drainQueue()
             }
 
@@ -99,6 +106,7 @@ class UploadService : Service() {
         return START_NOT_STICKY
     }
 
+    @RequiresApi(35)
     override fun onTimeout(startId: Int, fgsType: Int) {
         queue.clear()
         activeJob?.cancel()
@@ -137,8 +145,8 @@ class UploadService : Service() {
 
     private suspend fun runTask(task: UploadTask) {
         val app = application as WzyrmApp
-        val hubUrl = app.hubConfig.getHubUrl()
-        val token = app.hubConfig.getAuthToken()
+        val hubUrl = task.hubUrl
+        val token = task.token
         if (!HubUrl.isValid(hubUrl)) {
             UploadNotifications.postFailed(this, "Hub URL is not configured.")
             return
@@ -191,7 +199,8 @@ class UploadService : Service() {
                 channelSlug = task.channelSlug,
                 body = task.body,
                 tags = task.tags,
-                uploadIds = uploadIds
+                uploadIds = uploadIds,
+                sendToClipboard = task.sendToClipboard
             )
 
             val summary = when {
@@ -221,6 +230,7 @@ class UploadService : Service() {
         const val EXTRA_BODY = "body"
         const val EXTRA_TAGS = "tags"
         const val EXTRA_URIS = "uris"
+        const val EXTRA_SEND_TO_CLIPBOARD = "send_to_clipboard"
         const val EXTRA_FALLBACK_MIME = "fallback_mime"
 
         private const val NOTIF_UPDATE_INTERVAL_MS = 350L

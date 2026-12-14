@@ -114,6 +114,8 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `status-strip` | Persistent bottom status footer (`StatusStrip.svelte`) |
 | `pinned-drawer` | Channel Pinned right drawer (`PinnedDrawer.svelte`) |
 | `thread-drawer` | Inline reply Thread right drawer (`ThreadDrawer.svelte`) |
+| `incoming` | Live cross-device arrival above the status strip |
+| `recent` | Newest saves from other devices, with one action row per file |
 | `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
 | `shelf` | Persistent strip or collapsed pill above the composer and in the detached window |
 | `shelf-window` | Always-on-top Shelf window and its drop target |
@@ -307,7 +309,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
   * `Mod+Shift+K` — Desktop global shortcut, independent of Quick Capture. The tray opens the same window. Escape, copy and native drag dismiss it without showing the workspace.
   * `Mod+K` — Global Quick Find across everything.
   * `Mod+F` — Scoped immediately to the active channel (displays a removable `in:#channel` chip inside the input bar; Backspace on empty query clears scope to global).
-* **Empty search** loads the latest 40 saves across channels. Surface other devices first and keep a short, library-scoped, local history of used item and attachment IDs.
+* **Empty search** loads the latest 40 saves and up to four captures from other devices across channels. Update both Quick Find windows on arrival and keep a short, library-scoped history of used item and attachment IDs.
 * **Preview** follows the highlighted row or grid tile. Match filenames, extensions, types and extracted text. The preview filmstrip can override the file for clipboard, download, and drag actions.
 * **Instant feel:** Filter cached channels + recent items synchronously on keystroke `0ms`, merge FTS5 server results on `90ms` debounce.
 * **Rich scannable rows (`48px`–`56px`):**
@@ -324,7 +326,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 
 ### 4.9 Hotkeys, Settings & Radical-Ease Onboarding
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:
-  * **General:** Theme (`Light` / `Dark` / `System`), Device Name (`mac-mini`, `mbp`, `s25`).
+  * **General** includes theme, device label and a per-device switch for receiving explicit clipboard handoffs.
   * **Connection:** Current Hub URL, Tailscale reachability badge, 1-click Copy Phone/Remote URL, "Open Setup Guide" button.
   * **Hotkeys:** Clean two-column list of actions + clickable keycap recorder (`Mod+K`, `Mod+F`, `Mod+Shift+G`, `Mod+Shift+P`, `Mod+\`, `/`, `Mod+,`, `Escape`), live conflict detection, and `Reset defaults`, persisted via `/api/v1/prefs`.
   * **Tokens & Agents:** Scoped API tokens + hub diagnostics (neatly tucked away so non-experts never trip over them).
@@ -333,7 +335,8 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
   * Plain-English two-option picker:
     1. **Use This Computer** — starts or connects to the local `wzyrmd` hub automatically with one click (`127.0.0.1:7433`).
     2. **Connect to Another Computer** — paste your Tailscale address (`https://mac-mini.your-tailnet.ts.net`) and optional access token, test connection live, done.
-  * When connected locally and Tailscale is detected, display a calm, copyable "Open on your phone or laptop" URL card—zero networking jargon.
+  * When connected locally and Tailscale is detected, offer a copyable URL. After pairing, highlight the first save from that device.
+* **Incoming saves** appear in one compact, draggable overlay above the status strip. Pause the 12-second timer during hover, keyboard focus or drag. Keep the active file stable during bursts. On compact screens **Recent** gives each file a thumb-sized Copy, Open and Share or Download action.
 
 ---
 

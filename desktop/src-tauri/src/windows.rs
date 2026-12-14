@@ -581,10 +581,7 @@ pub async fn post_files_multipart(
     }
 
     let url = build_channel_items_url(hub_url, channel_slug)?;
-    let mut req = client
-        .post(&url)
-        .header("X-Device-Name", source_device)
-        .multipart(form);
+    let mut req = client.post(&url).multipart(form);
     if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.bearer_auth(tok);
     }
@@ -619,15 +616,16 @@ pub async fn upload_files_to_hub(
     let cfg = load_hub_config(app);
     let channel = normalize_channel_slug(channel_slug.as_deref());
     let state = app.state::<AppState>();
-    let payload = post_files_multipart(
+    let mut payload = post_files_multipart(
         &state.http_client,
         &cfg.url,
         cfg.token.as_deref(),
         &channel,
         &paths,
-        source,
+        &cfg.device_name,
     )
     .await?;
+    payload.source = source.to_owned();
 
     let _ = app.emit("wzyrm://stashed", &payload);
     flash_tray_tooltip(
@@ -740,6 +738,7 @@ mod tests {
             );
             assert!(req_text.contains("filename=\"synth_riff.wav\""));
             assert!(req_text.contains("FAKE_AUDIO_BYTES"));
+            assert!(req_text.contains("name=\"source_device\"\r\n\r\nMix room"));
 
             let body = r#"{"id":"item_drop_1"}"#;
             let resp = format!(
@@ -763,7 +762,7 @@ mod tests {
             Some("drop-tok"),
             "_",
             &[sample],
-            "desktop-drop",
+            "Mix room",
         )
         .await
         .unwrap();
@@ -772,7 +771,7 @@ mod tests {
         assert_eq!(res.channel, "_");
         assert_eq!(res.count, 1);
         assert_eq!(res.item_id.as_deref(), Some("item_drop_1"));
-        assert_eq!(res.source, "desktop-drop");
+        assert_eq!(res.source, "Mix room");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

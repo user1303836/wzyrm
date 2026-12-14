@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PairingReady from './PairingReady.svelte';
+  import type { Item, PairedDevice } from '../lib/types';
   import { onDestroy } from 'svelte';
   import type { NearbyHub, StatusResponse } from '../lib/types';
   import {
@@ -28,6 +30,9 @@
 
   let {
     open,
+    pairedDevice,
+    firstDrop,
+    onShow,
     initialMode = null,
     initialNearbyHub = null,
     localItemCount = 0,
@@ -44,6 +49,9 @@
     onConnected
   }: {
     open: boolean;
+    pairedDevice: PairedDevice | null;
+    firstDrop: Item | null;
+    onShow: (item: Item) => void;
     initialMode?: 'local' | 'remote' | null;
     initialNearbyHub?: NearbyHub | null;
     localItemCount?: number;
@@ -697,12 +705,14 @@
         <div class="pt-3 border-t border-[var(--border-hairline)] space-y-2">
           <div class="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
             <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
-            <span>Access from Phone &amp; Other Computers</span>
+            <span>Connect your phone</span>
           </div>
 
-          {#if status?.tailscale?.serve_active && shareUrl}
+          {#if pairedDevice}
+            <PairingReady name={pairedDevice.name} {firstDrop} {onShow} />
+          {:else if status?.tailscale?.serve_active && shareUrl}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Your hub is privately reachable across your Tailscale devices. Open this link on your phone and tap <strong>Add to Home Screen</strong>.
+              Scan a code to pair, or open this address on your phone. Share a photo or link to see it arrive here.
             </p>
             <div class="flex items-center gap-2">
               <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11px] text-[var(--ink-primary)] truncate select-all">
@@ -717,6 +727,12 @@
                 <span>{copiedKey === 'share' ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
+            {#if onOpenAddDevice}
+              <button type="button" onclick={() => { onClose(); onOpenAddDevice(); }}
+                class="h-8 px-3 rounded-md text-xs font-medium bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] inline-flex items-center gap-1.5 cursor-pointer">
+                <Icon name="qr-code" size={14} />Pair a phone
+              </button>
+            {/if}
           {:else if status?.tailscale?.connected}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
               Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}. Turn on private HTTPS access in one click so your phone or laptop can pair with a QR code.

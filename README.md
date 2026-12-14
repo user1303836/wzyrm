@@ -123,6 +123,7 @@ make test-extensions # Browser extension MV3 manifest + script tests
 ### Instant Recall
 - **Global Quick Find (Desktop)** opens over your current app with `Cmd/Ctrl+Shift+K` or the tray’s **Quick Find** command. Browse recents across channels, preview the exact file, then drag it out or copy it to paste in the previous app. Change either global shortcut in **Settings → Hotkeys**.
 - **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `ext:xrns`, `after:7d`, `date:2026-10`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), Save (`Cmd/Ctrl+D`), and Actions (`Cmd/Ctrl+J`).
+- **Recent** shows the latest saves from your other devices. Drag, copy, add to the Shelf or jump to a new arrival from any channel. On Android, choose **Copy to computer clipboard** when sharing to paste directly on your computer. Turn off automatic receipt in **Settings → General**.
 - **Shelf** gathers files and posts from different channels and searches. Drag the group into another app, detach the shelf to collect files, or save an ordered reference post without copying the originals. The shelf stays on this device for the current library.
 - **Saved around this time** opens a timeline across every channel from an item’s menu, Inspector, or Quick Find Actions. Start with the hour on either side of a save, then narrow to 15 minutes or widen to a day or week.
 - **Studio Metadata Inspector, Date Grid & Saved Views:** Inspect any asset (`i` or right-click **Inspect / Info**) for type-aware audio/video/image metadata, clickable dominant color swatches, native OS file-type icons, and 1-click `.ext` filters; browse Media Grid grouped chronologically by day with a calendar date filter; pin searches as sidebar **Views** or step through audio with `↑`/`↓` auto-audition.
@@ -137,13 +138,13 @@ make test-extensions # Browser extension MV3 manifest + script tests
 
 ### Themes & Ricing
 - **5 built-in WCAG-AA themes:** `Light` (default), `Paper`, `Mono`, `Dark`, and `Charcoal`, plus OS `System` follow.
-- **Shareable custom `.css` themes:** Drop or import plain `.css` files (`~/.wzyrm/themes/*.css`, zero JS) targeting 13 stable `data-wzyrm-part` layout hooks, hot-reloaded across every device on your tailnet. Grab a ready-to-edit starter template inside **Settings -> General**.
+- **Shareable custom `.css` themes:** Drop or import plain `.css` files (`~/.wzyrm/themes/*.css`, zero JS) targeting stable `data-wzyrm-part` layout hooks, hot-reloaded across every device on your tailnet. Grab a ready-to-edit starter template inside **Settings -> General**.
 
 ### Optional Extensions & Plugins
 `wzyrm` works completely standalone—every add-on below is 100% optional:
 
 - **[Browser Extension](./extensions/browser/):** Zero-build MV3 clipper for Chrome, Arc, Brave, Edge, and Firefox—Save Page, Page Image Harvester (multi-select high-res images into one drop), Element Region Snap, **Tab Dump**, and right-click context menu.
-- **[Android App](./mobile/android/):** Sideloadable native Kotlin client (Android 10–16 / Galaxy S25) with edge-to-edge WebView, adaptive Mana Wyrm icon, and background 4 MiB resumable chunked Share Sheet uploads for multi-GB videos and photos.
+- **[Android App](./mobile/android/):** Sideloadable native Kotlin client (API 29–35 / Galaxy S25) with edge-to-edge WebView, adaptive Mana Wyrm icon, and background 4 MiB resumable chunked Share Sheet uploads for multi-GB videos and photos.
 - **[Apple Vision OCR Plugin](./plugins/apple-vision-ocr/):** 0 MB on-device macOS screenshot text extraction via native `Vision`—makes captionless screenshots immediately searchable in `Cmd/Ctrl+K`.
 - **[Raycast Extension](./extensions/raycast/):** Native `Search wzyrm`, `Browse Media` grid, and `Quick Capture` commands.
 

@@ -58,7 +58,7 @@ func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourceDevice := strings.TrimSpace(req.SourceDevice)
+	sourceDevice := auth.sourceName(req.SourceDevice)
 	if sourceDevice == "" {
 		sourceDevice = strings.TrimSpace(r.Header.Get("X-Device-Name"))
 	}
@@ -82,6 +82,7 @@ func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	res.ParentEvent.ClientID = r.Header.Get("X-Wzyrm-Client")
 	s.bus.Publish(res.ParentEvent)
 	s.bus.Publish(res.ThreadEvent)
 

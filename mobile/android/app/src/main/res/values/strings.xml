@@ -32,6 +32,12 @@
     <string name="offline_retry">Retry</string>
     <string name="offline_change_hub">Hub Settings</string>
 
+    <string name="setup_quick_save">Quick Save on Share</string>
+    <string name="setup_quick_save_hint">Skip the share sheet and save to your last channel, or #general. Turn this off to add notes or copy to a computer.</string>
+    <string name="share_general">#general</string>
+    <string name="share_quick_save">Quick Save to #%1$s</string>
+    <string name="share_copy_computer">Copy to computer clipboard</string>
+    <string name="share_queue_failed">Could not start the upload. Try again.</string>
     <string name="share_title">Drop to wzyrm</string>
     <string name="share_channel_label">Channel</string>
     <string name="share_note_hint">Add a note (optional)</string>

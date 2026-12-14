@@ -7,6 +7,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -120,10 +121,32 @@ class WzyrmApiClientTest {
         val body = JSONObject(req.body.readUtf8())
         assertEquals("https://example.com/demo", body.getString("body"))
         assertEquals("android", body.getString("source_device"))
+        assertFalse(body.has("metadata"))
         assertEquals("inspo", body.getJSONArray("tags").getString(0))
         assertEquals("upl_2", body.getJSONArray("upload_ids").getString(1))
         assertEquals("itm_9", created.id)
         assertEquals("_", created.channelSlug)
+    }
+
+    @Test
+    fun clipboardHandoffIsAnExplicitBooleanForTextLinksAndUploads() = runTest {
+        for ((text, uploads) in listOf(
+            "a short note" to emptyList(),
+            "https://example.org/article" to emptyList(),
+            "" to listOf("upl_a", "upl_b")
+        )) {
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"new"}"""))
+            client.createItem(
+                server.url("/").toString(), "paired", "general", text,
+                uploadIds = uploads, sendToClipboard = true
+            )
+            val request = server.takeRequest()
+            assertEquals("Bearer paired", request.getHeader("Authorization"))
+            val payload = JSONObject(request.body.readUtf8())
+            assertEquals(text, payload.getString("body"))
+            assertEquals(true, payload.getJSONObject("metadata").get("send_to_clipboard"))
+            assertEquals(uploads.size, payload.optJSONArray("upload_ids")?.length() ?: 0)
+        }
     }
 
     @Test

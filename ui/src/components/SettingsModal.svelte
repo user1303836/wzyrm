@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type {
     APIToken,
     BackupStatus,
@@ -63,7 +63,7 @@
     setHostSettings,
     type HostSettings
   } from '../lib/native';
-  import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
+  import { formatBytes, formatRelativeDate } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StorageBackupsPanel from './StorageBackupsPanel.svelte';
@@ -111,6 +111,10 @@
     ytdlpInstallError = null,
     reconnectingStorage = false,
     devicesRefreshNonce = 0,
+    deviceLabel,
+    acceptHandoffs,
+    onSaveDevice,
+    onSetHandoffs,
     uiZoom = 1,
     migration = null,
     liveBackupStatus = null,
@@ -158,6 +162,10 @@
     ytdlpInstallError?: string | null;
     reconnectingStorage?: boolean;
     devicesRefreshNonce?: number;
+    deviceLabel: string;
+    acceptHandoffs: boolean;
+    onSaveDevice: (name: string) => Promise<void>;
+    onSetHandoffs: (enabled: boolean) => Promise<void>;
     uiZoom?: number;
     migration?: StorageMigrationState | null;
     liveBackupStatus?: BackupStatus | null;
@@ -194,7 +202,14 @@
   const inTauri = isTauri();
 
   let activeTab = $state<SettingsTab>('general');
-  let deviceName = $state(detectDefaultDevice());
+  let deviceName = $state('');
+  let savingHandoffs = $state(false);
+  let savedTimer: ReturnType<typeof setTimeout>;
+  onDestroy(() => clearTimeout(savedTimer));
+
+  $effect(() => {
+    if (open) deviceName = deviceLabel;
+  });
   let tokens = $state<APIToken[]>([]);
   let shares = $state<ShareLink[]>([]);
   let rules = $state<RoutingRule[]>([]);
@@ -321,7 +336,6 @@
   $effect(() => {
     if (open) {
       activeTab = initialTab === 'connection' ? 'devices' : initialTab;
-      deviceName = detectDefaultDevice();
       revealedToken = null;
       recordingAction = null;
       pendingConflict = null;
@@ -481,10 +495,17 @@
     }
   }
 
-  function saveDevice() {
-    localStorage.setItem('wzyrm_device', deviceName.trim() || 'web');
-    savedMsg = true;
-    setTimeout(() => (savedMsg = false), 1400);
+  async function saveDevice() {
+    const name = deviceName.trim();
+    if (!name) return;
+    try {
+      await onSaveDevice(name);
+      savedMsg = true;
+      clearTimeout(savedTimer);
+      savedTimer = setTimeout(() => (savedMsg = false), 1400);
+    } catch {
+      onToast?.('Could not update the device label');
+    }
   }
 
   async function copyText(text: string, key: string) {
@@ -1140,6 +1161,27 @@
             </div>
           {/if}
 
+          <div class="pt-4 border-t border-[var(--border-hairline)] flex items-start gap-4 justify-between">
+            <div>
+              <div id="accept-handoffs" class="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                Accept clipboard handoffs from my paired devices
+              </div>
+              <p class="text-xs text-[var(--ink-secondary)] mt-1">
+                Replace this clipboard only when you choose to send something from another device.
+              </p>
+            </div>
+            <button type="button" role="switch" aria-checked={acceptHandoffs} disabled={savingHandoffs}
+              aria-labelledby="accept-handoffs" class="py-1 cursor-pointer shrink-0"
+              onclick={async () => {
+                savingHandoffs = true;
+                try { await onSetHandoffs(!acceptHandoffs); } finally { savingHandoffs = false; }
+              }}>
+              <span class={`flex items-center w-9 h-5 p-0.5 rounded-full ${acceptHandoffs ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]'}`}>
+                <span class={`w-4 h-4 rounded-full transition-transform duration-100 ${acceptHandoffs ? 'translate-x-4 bg-[var(--accent-fg)]' : 'bg-[var(--bg-canvas)]'}`}></span>
+              </span>
+            </button>
+          </div>
+
           <!-- Device Label -->
           <div class="pt-4 border-t border-[var(--border-hairline)] space-y-2">
             <div>
@@ -1159,6 +1201,7 @@
               />
               <button
                 type="button"
+                disabled={!deviceName.trim()}
                 onclick={saveDevice}
                 class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
               >

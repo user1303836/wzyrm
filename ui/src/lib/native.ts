@@ -33,6 +33,8 @@ export interface HubConfig {
   quick_capture_shortcut?: string;
   quick_find_shortcut?: string;
   double_copy_enabled?: boolean;
+  device_name?: string;
+  accept_clipboard_handoffs?: boolean;
   ui_zoom?: number;
 }
 
@@ -298,6 +300,14 @@ export function clearDragCache(): void {
   preparedPathCache.clear();
   preparedGroupCache.clear();
   inflightPrepares.clear();
+}
+
+export function copyNativeText(text: string): Promise<void> {
+  return invokeTauri('copy_text_to_clipboard', { text });
+}
+
+export async function setDevicePreferences(deviceName?: string, acceptClipboardHandoffs?: boolean): Promise<void> {
+  if (isTauri()) await invokeTauri('set_device_preferences', { deviceName, acceptClipboardHandoffs });
 }
 
 export async function copyNativePng(png: Blob): Promise<void> {

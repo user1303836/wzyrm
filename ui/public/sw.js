@@ -1,5 +1,5 @@
 const assets = self.shellAssets || [];
-const CACHE_NAME = 'wzyrm-shell-' + (assets.find((path) => path.endsWith('.js')) || 'v1');
+const CACHE_NAME = 'wzyrm-shell-' + (assets.find((path) => path.startsWith('/assets/index-') && path.endsWith('.js')) || 'v1');
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg', ...assets];
 
 self.addEventListener('install', (event) => {

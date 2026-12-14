@@ -274,6 +274,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	status := s.buildSystemStatus(ctx, false)
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"device_id":      auth.DeviceID,
+		"device_name":    auth.DeviceName,
 		"latest_seq":     latestSeq,
 		"categories":     categories,
 		"channels":       channels,
@@ -586,15 +588,22 @@ func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
 }
 
 func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireScope(w, r, "channels:read"); !ok {
+	auth, ok := requireScope(w, r, "channels:read")
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
+	name := q.Get("device")
+	if name == "" {
+		name = r.Header.Get("X-Device-Name")
+	}
 	filter := db.ListItemsFilter{
-		Lens:  strings.ToLower(strings.TrimSpace(q.Get("lens"))),
-		Type:  strings.ToLower(strings.TrimSpace(q.Get("type"))),
-		Limit: limit,
+		DeviceName: auth.sourceName(name),
+		DeviceID:   auth.DeviceID,
+		Lens:       strings.ToLower(strings.TrimSpace(q.Get("lens"))),
+		Type:       strings.ToLower(strings.TrimSpace(q.Get("type"))),
+		Limit:      limit,
 	}
 	applyListItemQueryParams(q, &filter)
 	items, err := s.db.ListItems(r.Context(), filter)
@@ -787,6 +796,12 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.Body = r.FormValue("body")
+		if raw := r.PostFormValue("metadata"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &in.Metadata); err != nil {
+				writeError(w, http.StatusBadRequest, "metadata must be a JSON object")
+				return
+			}
+		}
 		if tid := strings.TrimSpace(r.FormValue("thread_id")); tid != "" {
 			in.ThreadID = &tid
 		}
@@ -931,6 +946,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	in.SourceDevice = auth.sourceName(in.SourceDevice)
 	if strings.TrimSpace(in.Body) == "" && len(in.Attachments) == 0 && len(in.RefItemIDs) == 0 {
 		writeError(w, http.StatusBadRequest, "item must have body, attachments, or refs")
 		return
@@ -953,7 +969,11 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		s.xdl.Enqueue(item.ID)
 	}
 
+	ev.ClientID = r.Header.Get("X-Wzyrm-Client")
 	s.bus.Publish(ev)
+	if item.Metadata["send_to_clipboard"] == true {
+		s.publishClipboard(r, auth, item, item.SourceDevice, nil)
+	}
 	if len(item.Attachments) > 0 {
 		s.notifyStorageIfSpooled(r.Context(), auth.ActorID)
 	}
@@ -1325,7 +1345,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	in := db.CreateItemInput{
 		ChannelID:    ch.ID,
 		ActorID:      auth.ActorID,
-		SourceDevice: "mobile-share",
+		SourceDevice: auth.sourceName("mobile-share"),
 		Body:         strings.Join(parts, "\n"),
 	}
 

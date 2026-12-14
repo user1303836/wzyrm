@@ -17,6 +17,35 @@ pub const DEFAULT_UI_ZOOM: f64 = 1.0;
 pub const MIN_UI_ZOOM: f64 = 0.70;
 pub const MAX_UI_ZOOM: f64 = 1.50;
 
+fn default_device_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(unix)]
+        let name = Command::new("/bin/hostname")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok());
+        #[cfg(not(unix))]
+        let name = std::env::var("COMPUTERNAME").ok();
+        let name = name
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches(".local");
+        if name.is_empty() {
+            std::env::consts::OS.to_owned()
+        } else {
+            name.to_owned()
+        }
+    })
+    .clone()
+}
+
+fn default_accept_handoffs() -> bool {
+    true
+}
+
 fn default_autostart() -> bool {
     true
 }
@@ -53,6 +82,10 @@ pub struct HubConfig {
     pub quick_find_shortcut: String,
     #[serde(default, alias = "doubleCopyEnabled")]
     pub double_copy_enabled: bool,
+    #[serde(default = "default_device_name", alias = "deviceName")]
+    pub device_name: String,
+    #[serde(default = "default_accept_handoffs", alias = "acceptClipboardHandoffs")]
+    pub accept_clipboard_handoffs: bool,
     #[serde(default = "default_ui_zoom", alias = "uiZoom")]
     pub ui_zoom: f64,
     #[serde(default, alias = "libraryId")]
@@ -80,6 +113,8 @@ impl Default for HubConfig {
             quick_capture_shortcut: default_quick_capture_shortcut(),
             quick_find_shortcut: default_quick_find_shortcut(),
             double_copy_enabled: false,
+            device_name: default_device_name(),
+            accept_clipboard_handoffs: true,
             ui_zoom: DEFAULT_UI_ZOOM,
             library_id: None,
             library_name: None,
@@ -254,6 +289,16 @@ fn clean_opt_str(val: Option<String>) -> Option<String> {
 }
 
 fn normalize_hub_config(cfg: &mut HubConfig) {
+    cfg.device_name = cfg
+        .device_name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    if cfg.device_name.is_empty() {
+        cfg.device_name = default_device_name();
+    }
     cfg.url = normalize_hub_url(&cfg.url);
     cfg.token = clean_opt_str(cfg.token.take());
     cfg.ui_zoom = clamp_ui_zoom(cfg.ui_zoom);
@@ -476,6 +521,23 @@ async fn probe_hub_health(
 #[tauri::command]
 pub fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
     Ok(load_hub_config(&app))
+}
+
+#[tauri::command]
+pub fn set_device_preferences(
+    app: AppHandle,
+    device_name: Option<String>,
+    accept_clipboard_handoffs: Option<bool>,
+) -> Result<(), String> {
+    update_hub_config(&app, |cfg| {
+        if let Some(name) = device_name {
+            cfg.device_name = name;
+        }
+        if let Some(accept) = accept_clipboard_handoffs {
+            cfg.accept_clipboard_handoffs = accept;
+        }
+    })?;
+    Ok(())
 }
 
 pub fn apply_hub_config_update(
@@ -814,6 +876,8 @@ mod tests {
             quick_capture_shortcut: "CommandOrControl+Alt+Space".to_string(),
             quick_find_shortcut: "CommandOrControl+Alt+K".to_string(),
             double_copy_enabled: true,
+            device_name: "Mix room".to_owned(),
+            accept_clipboard_handoffs: false,
             ui_zoom: 1.2,
             library_id: Some("01JXYZLIBRARYID".to_string()),
             library_name: Some("Home Studio".to_string()),
@@ -833,6 +897,8 @@ mod tests {
         assert_eq!(legacy.quick_capture_shortcut, DEFAULT_QUICK_CAPTURE_SHORTCUT);
         assert_eq!(legacy.quick_find_shortcut, DEFAULT_QUICK_FIND_SHORTCUT);
         assert!(!legacy.double_copy_enabled);
+        assert!(legacy.accept_clipboard_handoffs);
+        assert!(!legacy.device_name.is_empty());
         assert_eq!(legacy.ui_zoom, DEFAULT_UI_ZOOM);
         assert_eq!(legacy.library_id, None);
         assert_eq!(legacy.library_name, None);

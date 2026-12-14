@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
-  import { fetchChannelItems, fetchGlobalItems, fetchItem, searchItems } from '../lib/api';
+  import { fetchChannelItems, fetchGlobalItems, fetchItem, searchItems, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import { isMacPlatform } from '../lib/hotkeys';
@@ -20,13 +20,15 @@
 
   let {
     floating = false, scopeChannelSlug = null, initialQuery = '', channels, recentItems = [],
-    libraryId, shelf, status, onClose, onSelectChannel, onSelectItem, onPinView
+    recentRevision = 0, deviceName = detectDefaultDevice(), libraryId, shelf, status, onClose, onSelectChannel, onSelectItem, onPinView
   }: {
     floating?: boolean;
     scopeChannelSlug?: string | null;
     initialQuery?: string;
     channels: Channel[];
     recentItems?: Item[];
+    recentRevision?: number;
+    deviceName?: string;
     libraryId: string | null;
     shelf: ShelfStore;
     status?: StatusResponse | null;
@@ -41,7 +43,7 @@
 
   const native = isTauri();
   const mod = isMacPlatform ? '⌘' : 'Ctrl+';
-  const device = detectDefaultDevice();
+  let remote = $state.raw<Item[] | null>(null);
   const chips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'type:tab_dump', 'date:today', 'after:7d', 'pinned:true'];
   let query = $state(untrack(() => initialQuery));
   let scope = $state(untrack(() => scopeChannelSlug));
@@ -72,6 +74,7 @@
   let dragging = false;
 
   const term = $derived(query.trim());
+  const hasTerm = $derived(!!term);
   const search = $derived(scope && term && !/(^|\s)(in|channel):/i.test(term) ? `in:${scope} ${term}` : term);
   const highlight = $derived.by(() => {
     const terms = searchTerms(term).filter((word) => word.length >= 2).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -79,17 +82,25 @@
   });
 
   $effect(() => {
+    void scope;
+    void libraryId;
+    recents = remote = null;
+    used = [];
+  });
+
+  $effect(() => {
     const slug = scope;
     const library = libraryId;
+    if (!slug && !hasTerm) void recentRevision;
     const controller = new AbortController();
     const signal = controller.signal;
-    recents = null;
-    used = [];
     recentError = false;
     const request = slug ? fetchChannelItems(slug, { limit: 40, signal }) : fetchGlobalItems('everything', undefined, 40, { signal });
-    void request.then(async (items) => {
+    const other = slug ? null : fetchGlobalItems('recent', undefined, 4, { signal }).catch(() => null);
+    void Promise.all([request, other]).then(async ([items, arrivals]) => {
       if (signal.aborted) return;
       recents = items;
+      remote = arrivals;
       if (slug) return;
       const byId = new Map(items.map((item) => [item.id, item]));
       const history = await Promise.all(usedTargets(library).map(async ({ id, attachmentId }) => {
@@ -165,10 +176,11 @@
     } else if (scope) {
       add(`Recent in #${scope}`, local);
     } else {
-      const { other, recent } = splitByDevice(local, device);
+      const other = remote ?? splitByDevice(local, deviceName).other;
+      const shown = new Set(other.map((item) => item.id));
       add('From other devices', other);
       add('Recently used', [], used);
-      add('Recent items', recent);
+      add('Recent items', local.filter((item) => !shown.has(item.id)));
     }
     return groups;
   });
@@ -277,6 +289,13 @@
       if (await openExternalUrl(url)) remember(hit);
     } });
     options.push({ label: 'Add to Shelf', icon: 'layers', run: () => addToShelf(hit, selectedFile) });
+    if (!item._queued && (selectedFile || (!file && (item.body || url)))) {
+      options.push({ label: "Send to other devices' clipboard", icon: 'monitor', run: async () => {
+        await sendToClipboard(item.id, selectedFile?.id);
+        remember(hit, selectedFile);
+        notify('Sent to your devices');
+      } });
+    }
     options.push({ label: 'Saved around this time', icon: 'clock', run: () => { aroundAnchor = item; } });
     options.push({ label: floating ? 'Open in Main Window' : 'Jump to Item', icon: 'app-window', shortcut: 'Enter', run: () => jump(hit) });
     options.push({ label: selectedFile ? 'Share 24h Link to File' : 'Share 24h Link to Item', icon: 'share', run: () => {
@@ -623,7 +642,7 @@
 
 {#if sharing}
   <ShareDialog targets={sharing} {status} onClose={() => { sharing = null; input.focus(); }}
-    onCopied={() => floating ? onClose() : notify('24h link copied')} />
+    onSent={() => notify('Sent to your devices')} onCopied={() => floating ? onClose() : notify('24h link copied')} />
 {/if}
 
 <style>

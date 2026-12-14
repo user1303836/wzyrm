@@ -1,11 +1,13 @@
 # wzyrm for Android
 
-Lean, native Kotlin Android client targeting Android 10–16 (API 29–35, including Samsung Galaxy S25). Sideloadable directly as an APK with no Play Store account or keystore setup required.
+Native Kotlin client targeting API 29–35, including Samsung Galaxy S25. Sideloadable directly as an APK with no Play Store account or keystore setup required.
 
 ## What's Included
 
 - **Edge-to-edge WebView hub client (`MainActivity`):** Connects to your Tailscale Serve (`https://<host>.ts.net`) or LAN `wzyrmd` hub with live light/dark status-bar sync, pull-to-refresh, `<input type="file">` picker, external off-hub links opening in Chrome/default browser, and native `DownloadManager` downloads.
 - **Native Android Share Sheet (`ShareActivity` + `UploadService` + `ChunkedUploader`):** Accepts `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (links, text, images, 4K videos, audio, files) from Gallery, X, YouTube, SoundCloud, and Chrome. Streams files in resumable **4 MiB chunks** (`POST /api/v1/uploads` -> `PATCH /api/v1/uploads/{id}` -> `POST /api/v1/uploads/{id}/complete` -> `POST /api/v1/channels/{slug}/items` with `X-Device-Name: android`) inside a foreground `dataSync` service with a live progress notification—even with the screen off.
+- **Recent channels and Quick Save.** The last four destinations come first, with `#general` always accessible. Tap **Quick Save** for one share, or enable **Quick Save on Share** in Hub Settings to skip the sheet and queue future shares in the last channel.
+- **Copy to computer clipboard** applies to one share, including text, links and file uploads. Pair the phone and keep the receiver connected. The service sends `metadata.send_to_clipboard: true` only when selected. In **Recent**, tap Copy, Open, Share or Download to use items from your computer.
 - **First-run Hub Setup (`SetupActivity`):** Paste your Tailscale/LAN URL + optional API token once, test live against `GET /api/v1/status`, and launch (re-accessible anytime via long-pressing the launcher icon -> **Hub Settings**, or from the offline screen).
 - **Adaptive Mana Wyrm Icon:** Crisp vector adaptive + Android 13+/One UI themed monochrome icon matching `docs/assets/logo.svg`.
 

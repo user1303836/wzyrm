@@ -1,10 +1,11 @@
 import { createShare, fileLink, fetchAttachmentLocation, getDownloadUrl, getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
-import { copyNativeAttachments, copyNativePng, isTauri, revealAttachmentInFileManager } from './native';
+import { copyNativeAttachments, copyNativePng, copyNativeText, isTauri, revealAttachmentInFileManager } from './native';
 import type { Attachment, StatusResponse } from './types';
 
 export async function copyTextWithFallback(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text);
+    if (isTauri()) await copyNativeText(text);
+    else await navigator.clipboard.writeText(text);
     return true;
   } catch {}
   const previous = document.activeElement;
@@ -54,7 +55,7 @@ export async function copyPng(png: Promise<Blob>) {
   }
 }
 
-export async function copyAttachments(attachments: Attachment[]): Promise<string> {
+export async function copyAttachments(attachments: Attachment[], exact = false): Promise<string> {
   if (!attachments.length || attachments.some((att) => att.source_offline)) {
     throw new Error('The source drive is offline.');
   }
@@ -70,6 +71,7 @@ export async function copyAttachments(attachments: Attachment[]): Promise<string
       return 'Image copied';
     } catch {}
   }
+  if (exact) throw new Error('Use the desktop app to receive files on your clipboard.');
   if (!await copyTextWithFallback(attachments.map(fileLink).join('\n'))) throw new Error('Copy failed');
   return attachments.length === 1 ? 'File link copied' : 'File links copied';
 }

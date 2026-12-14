@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -57,7 +58,7 @@ class SetupActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !isNight
         }
 
-        val root = findViewById<View>(R.id.setupRoot)
+        val root = requireViewById<View>(R.id.setupRoot)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
@@ -68,20 +69,24 @@ class SetupActivity : AppCompatActivity() {
             insets
         }
 
-        hubUrlInput = findViewById(R.id.hubUrlInput)
-        tokenInput = findViewById(R.id.tokenInput)
-        statusText = findViewById(R.id.statusText)
-        nearbySection = findViewById(R.id.nearbySection)
-        nearbyListContainer = findViewById(R.id.nearbyListContainer)
-        pairingCard = findViewById(R.id.pairingCard)
-        pairingTitle = findViewById(R.id.pairingTitle)
-        pairingCodeText = findViewById(R.id.pairingCodeText)
-        pairingSubtitle = findViewById(R.id.pairingSubtitle)
-        cancelPairingButton = findViewById(R.id.cancelPairingButton)
-        testButton = findViewById(R.id.testButton)
-        saveButton = findViewById(R.id.saveButton)
+        hubUrlInput = requireViewById(R.id.hubUrlInput)
+        tokenInput = requireViewById(R.id.tokenInput)
+        statusText = requireViewById(R.id.statusText)
+        nearbySection = requireViewById(R.id.nearbySection)
+        nearbyListContainer = requireViewById(R.id.nearbyListContainer)
+        pairingCard = requireViewById(R.id.pairingCard)
+        pairingTitle = requireViewById(R.id.pairingTitle)
+        pairingCodeText = requireViewById(R.id.pairingCodeText)
+        pairingSubtitle = requireViewById(R.id.pairingSubtitle)
+        cancelPairingButton = requireViewById(R.id.cancelPairingButton)
+        testButton = requireViewById(R.id.testButton)
+        saveButton = requireViewById(R.id.saveButton)
 
         val config = (application as WzyrmApp).hubConfig
+        requireViewById<SwitchCompat>(R.id.quickSaveOnShare).apply {
+            isChecked = config.quickSaveOnShare
+            setOnCheckedChangeListener { _, enabled -> config.quickSaveOnShare = enabled }
+        }
         hubUrlInput.setText(config.getHubUrl())
         tokenInput.setText(config.getAuthToken().orEmpty())
 

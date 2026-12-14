@@ -1,0 +1,82 @@
+package io.wzyrm.android
+
+import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.lang.reflect.Proxy
+
+class HubConfigTest {
+    private val values = mutableMapOf<String, Any?>()
+    private val editor = proxy<SharedPreferences.Editor> { self, method, args ->
+        when (method) {
+            "putString", "putBoolean" -> self.also { values[args[0] as String] = args[1] }
+            "remove" -> self.also { values.remove(args[0] as String) }
+            "apply" -> null
+            else -> error(method)
+        }
+    }
+    private val prefs = proxy<SharedPreferences> { _, method, args ->
+        when (method) {
+            "edit" -> editor
+            "getBoolean", "getString" -> values[args[0] as String] ?: args[1]
+            else -> error(method)
+        }
+    }
+    private val config = HubConfig(prefs)
+    private val channels = listOf("_", "music", "general", "inbox", "ideas", "clips", "photos").map {
+        ChannelSummary(it, it, it, if (it == "_") "scratchpad" else "stream")
+    }
+
+    @Test
+    fun latestFourDistinctChannelsComeFirstAndGeneralStaysAccessible() {
+        assertEquals("general", config.shareDestination(channels))
+        listOf("inbox", "photos", "ideas", "music", "clips", " music ", "").forEach(config::rememberChannel)
+        val reopened = HubConfig(prefs)
+        assertEquals(listOf("music", "clips", "ideas", "photos"), reopened.recentChannels())
+        assertEquals("music", reopened.shareDestination(channels))
+        assertEquals(
+            listOf("music", "clips", "ideas", "photos", "general", "inbox", "_"),
+            HubConfig.orderChannelsForShare(channels, reopened.recentChannels()).map { it.slug }
+        )
+    }
+
+    @Test
+    fun missingDestinationFallsBackToGeneralWithoutRestoringRemovedChips() {
+        config.rememberChannel("general")
+        config.rememberChannel("removed")
+        assertEquals("general", config.shareDestination(channels))
+        val ordered = HubConfig.orderChannelsForShare(channels, config.recentChannels())
+        assertEquals(1, ordered.count { it.slug == "general" })
+        assertFalse(ordered.any { it.slug == "removed" })
+        assertEquals("_", ordered.last().slug)
+    }
+
+    @Test
+    fun quickSaveIsOptInAndSurvivesReopening() {
+        assertFalse(config.quickSaveOnShare)
+        config.quickSaveOnShare = true
+        assertTrue(HubConfig(prefs).quickSaveOnShare)
+        HubConfig(prefs).quickSaveOnShare = false
+        assertFalse(config.quickSaveOnShare)
+    }
+
+    @Test
+    fun channelStateFollowsTheLibraryAcrossHubMoves() {
+        config.save("https://desk.example", null, "library-a")
+        config.saveCachedChannels(channels)
+        config.rememberChannel("music")
+        config.save("https://studio.example", null, "library-a")
+        assertEquals("music", config.shareDestination(config.getCachedChannels()))
+        config.save("https://studio.example", null, "library-b")
+        assertEquals(HubConfig.defaultChannels(), config.getCachedChannels())
+        assertTrue(config.recentChannels().isEmpty())
+        assertEquals("general", config.shareDestination(config.getCachedChannels()))
+    }
+
+    private inline fun <reified T> proxy(crossinline call: (Any, String, Array<out Any?>) -> Any?): T =
+        Proxy.newProxyInstance(javaClass.classLoader, arrayOf(T::class.java)) { self, method, args ->
+            call(self, method.name, args ?: emptyArray())
+        } as T
+}

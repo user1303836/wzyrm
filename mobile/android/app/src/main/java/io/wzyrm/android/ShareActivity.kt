@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
@@ -35,6 +36,9 @@ class ShareActivity : AppCompatActivity() {
     private lateinit var previewTitle: TextView
     private lateinit var previewMeta: TextView
     private lateinit var channelChipContainer: LinearLayout
+    private lateinit var generalChip: TextView
+    private lateinit var quickSave: TextView
+    private lateinit var copyToComputer: SwitchCompat
     private lateinit var noteInput: EditText
     private lateinit var tagsInput: EditText
     private lateinit var dropButton: View
@@ -45,6 +49,7 @@ class ShareActivity : AppCompatActivity() {
     private var channels: List<ChannelSummary> = HubConfig.defaultChannels()
     private var selectedSlug: String = HubConfig.DEFAULT_CHANNEL_SLUG
     private var userSelectedChannel: Boolean = false
+    private var submitting = false
 
     private val setupLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -57,17 +62,20 @@ class ShareActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_share)
 
-        val scrim = findViewById<View>(R.id.shareScrim)
-        shareSheet = findViewById(R.id.shareSheet)
-        setupNeededGroup = findViewById(R.id.setupNeededGroup)
-        shareContentGroup = findViewById(R.id.shareContentGroup)
-        previewIcon = findViewById(R.id.previewIcon)
-        previewTitle = findViewById(R.id.previewTitle)
-        previewMeta = findViewById(R.id.previewMeta)
-        channelChipContainer = findViewById(R.id.channelChipContainer)
-        noteInput = findViewById(R.id.noteInput)
-        tagsInput = findViewById(R.id.tagsInput)
-        dropButton = findViewById(R.id.dropButton)
+        val scrim = requireViewById<View>(R.id.shareScrim)
+        shareSheet = requireViewById(R.id.shareSheet)
+        setupNeededGroup = requireViewById(R.id.setupNeededGroup)
+        shareContentGroup = requireViewById(R.id.shareContentGroup)
+        previewIcon = requireViewById(R.id.previewIcon)
+        previewTitle = requireViewById(R.id.previewTitle)
+        previewMeta = requireViewById(R.id.previewMeta)
+        channelChipContainer = requireViewById(R.id.channelChipContainer)
+        generalChip = requireViewById(R.id.generalChip)
+        quickSave = requireViewById(R.id.quickSave)
+        copyToComputer = requireViewById(R.id.copyToComputer)
+        noteInput = requireViewById(R.id.noteInput)
+        tagsInput = requireViewById(R.id.tagsInput)
+        dropButton = requireViewById(R.id.dropButton)
 
         val baseBottomPad = shareSheet.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(shareSheet) { v, insets ->
@@ -79,10 +87,12 @@ class ShareActivity : AppCompatActivity() {
         }
 
         scrim.setOnClickListener { finish() }
-        findViewById<ImageButton>(R.id.closeButton).setOnClickListener { finish() }
-        findViewById<View>(R.id.openSetupButton).setOnClickListener {
+        requireViewById<ImageButton>(R.id.closeButton).setOnClickListener { finish() }
+        requireViewById<View>(R.id.openSetupButton).setOnClickListener {
             setupLauncher.launch(Intent(this, SetupActivity::class.java))
         }
+        generalChip.setOnClickListener { selectChannel(HubConfig.DEFAULT_CHANNEL_SLUG) }
+        quickSave.setOnClickListener { submitShare() }
         dropButton.setOnClickListener { submitShare() }
         tagsInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
@@ -94,16 +104,20 @@ class ShareActivity : AppCompatActivity() {
         }
 
         parseIncomingIntent(intent)
-        refreshConfigurationState()
-        animateSheetIn()
+        refreshConfigurationState(allowQuickSave = savedInstanceState == null)
+        if (!isFinishing) animateSheetIn()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         userSelectedChannel = false
+        submitting = false
+        noteInput.text.clear()
+        tagsInput.text.clear()
+        copyToComputer.isChecked = false
         parseIncomingIntent(intent)
-        refreshConfigurationState()
+        refreshConfigurationState(allowQuickSave = true)
     }
 
     private fun animateSheetIn() {
@@ -119,7 +133,7 @@ class ShareActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshConfigurationState() {
+    private fun refreshConfigurationState(allowQuickSave: Boolean = false) {
         val app = application as WzyrmApp
         if (!app.hubConfig.isConfigured()) {
             setupNeededGroup.visibility = View.VISIBLE
@@ -132,7 +146,12 @@ class ShareActivity : AppCompatActivity() {
 
         channels = app.hubConfig.getCachedChannels()
         if (!userSelectedChannel || channels.none { it.slug == selectedSlug }) {
-            selectedSlug = HubConfig.pickDefaultChannelSlug(channels)
+            selectedSlug = app.hubConfig.shareDestination(channels)
+        }
+        if (allowQuickSave && app.hubConfig.quickSaveOnShare &&
+            (sharedUris.isNotEmpty() || sharedText.isNotBlank())) {
+            submitShare()
+            if (submitting) return
         }
         renderChannelChips()
         loadLiveChannels()
@@ -222,11 +241,11 @@ class ShareActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val live = app.apiClient.listChannels(hubUrl, token)
-                if (live.isNotEmpty()) {
+                if (live.isNotEmpty() && app.hubConfig.getHubUrl() == hubUrl && !submitting) {
                     app.hubConfig.saveCachedChannels(live)
                     channels = live
                     if (!userSelectedChannel || channels.none { it.slug == selectedSlug }) {
-                        selectedSlug = HubConfig.pickDefaultChannelSlug(channels)
+                        selectedSlug = app.hubConfig.shareDestination(channels)
                     }
                     renderChannelChips()
                 }
@@ -237,12 +256,14 @@ class ShareActivity : AppCompatActivity() {
 
     private fun renderChannelChips() {
         channelChipContainer.removeAllViews()
-        val ordered = HubConfig.orderChannelsForShare(channels)
+        val config = (application as WzyrmApp).hubConfig
+        val ordered = HubConfig.orderChannelsForShare(channels, config.recentChannels())
+        generalChip.visibility = if (ordered.any { it.slug == HubConfig.DEFAULT_CHANNEL_SLUG }) View.VISIBLE else View.GONE
         val marginEnd = dp(6)
         val padH = dp(11)
-        val chipHeight = dp(32)
+        val chipHeight = dp(44)
 
-        ordered.forEach { channel ->
+        ordered.filterNot { it.slug == HubConfig.DEFAULT_CHANNEL_SLUG }.forEach { channel ->
             val chip = TextView(this).apply {
                 text = "#${channel.slug}"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -257,18 +278,23 @@ class ShareActivity : AppCompatActivity() {
                 ).apply {
                     setMargins(0, 0, marginEnd, 0)
                 }
-                setOnClickListener {
-                    selectedSlug = channel.slug
-                    userSelectedChannel = true
-                    updateChipSelection()
-                }
+                setOnClickListener { selectChannel(channel.slug) }
                 tag = channel.slug
             }
             channelChipContainer.addView(chip)
         }
+        updateChipSelection()
+    }
+
+    private fun selectChannel(slug: String) {
+        selectedSlug = slug
+        userSelectedChannel = true
+        updateChipSelection()
     }
 
     private fun updateChipSelection() {
+        generalChip.isSelected = selectedSlug == HubConfig.DEFAULT_CHANNEL_SLUG
+        quickSave.text = getString(R.string.share_quick_save, selectedSlug)
         for (i in 0 until channelChipContainer.childCount) {
             val child = channelChipContainer.getChildAt(i)
             child.isSelected = child.tag == selectedSlug
@@ -276,6 +302,7 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun submitShare() {
+        if (submitting || isFinishing) return
         val app = application as WzyrmApp
         if (!app.hubConfig.isConfigured()) {
             setupLauncher.launch(Intent(this, SetupActivity::class.java))
@@ -298,6 +325,7 @@ class ShareActivity : AppCompatActivity() {
         val serviceIntent = Intent(this, UploadService::class.java).apply {
             action = UploadService.ACTION_ENQUEUE
             putExtra(UploadService.EXTRA_CHANNEL_SLUG, selectedSlug)
+            putExtra(UploadService.EXTRA_SEND_TO_CLIPBOARD, copyToComputer.isChecked)
             putExtra(UploadService.EXTRA_BODY, combinedBody)
             putStringArrayListExtra(UploadService.EXTRA_TAGS, ArrayList(tags))
             putExtra(UploadService.EXTRA_FALLBACK_MIME, fallbackMime)
@@ -305,7 +333,7 @@ class ShareActivity : AppCompatActivity() {
                 putParcelableArrayListExtra(UploadService.EXTRA_URIS, ArrayList(sharedUris))
                 // Forwarding URIs in ClipData with FLAG_GRANT_READ_URI_PERMISSION keeps content://
                 // read access alive in UploadService after ShareActivity finishes.
-                val clip = ClipData.newUri(contentResolver, "wzyrm_share", sharedUris.first())
+                val clip = ClipData.newRawUri("wzyrm_share", sharedUris.first())
                 for (i in 1 until sharedUris.size) {
                     clip.addItem(ClipData.Item(sharedUris[i]))
                 }
@@ -314,7 +342,15 @@ class ShareActivity : AppCompatActivity() {
             }
         }
 
-        ContextCompat.startForegroundService(this, serviceIntent)
+        submitting = true
+        try {
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } catch (_: RuntimeException) {
+            submitting = false
+            Toast.makeText(this, R.string.share_queue_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        app.hubConfig.rememberChannel(selectedSlug)
         val toastRes = if (sharedUris.isNotEmpty()) R.string.share_enqueued else R.string.share_dropped_text
         Toast.makeText(this, getString(toastRes, selectedSlug), Toast.LENGTH_SHORT).show()
         finish()

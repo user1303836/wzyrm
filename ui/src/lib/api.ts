@@ -237,11 +237,15 @@ export function getDownloadUrl(contentUrl: string): string {
   return `${resolved}${sep}download=1`;
 }
 
+export const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join('-');
+
 function baseHeaders(extra: Record<string, string> = {}, overrideToken?: string | null): Record<string, string> {
   const h: Record<string, string> = {
+    'X-Wzyrm-Client': clientId,
     'X-Device-Name': detectDefaultDevice(),
     ...extra
   };
+  if (/[^\x20-\x7e]/.test(h['X-Device-Name'])) delete h['X-Device-Name'];
   const tok = overrideToken !== undefined ? overrideToken : getAuthToken();
   if (tok) h['Authorization'] = `Bearer ${tok}`;
   return h;
@@ -305,6 +309,15 @@ export async function testHubConnection(
 
 export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
   return reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal });
+}
+
+export function sendToClipboard(itemId: string, files?: string | string[]): Promise<{ ok: boolean }> {
+  const selection = Array.isArray(files) ? { attachment_ids: files } : { attachment_id: files };
+  return reqJSON('/api/v1/items/' + encodeURIComponent(itemId) + '/clipboard', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source_device: detectDefaultDevice(), ...selection })
+  });
 }
 
 export async function fetchStatus(refresh = false): Promise<StatusResponse> {
@@ -671,6 +684,7 @@ export async function fetchGlobalItems(
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(limit) });
   if (lens && lens !== 'everything') p.set('lens', lens);
+  if (lens === 'recent') p.set('device', detectDefaultDevice());
   if (opts?.type) p.set('type', opts.type);
   if (opts?.ext) p.set('ext', opts.ext);
   if (opts?.after) p.set('after', opts.after);
@@ -1218,11 +1232,13 @@ export function connectEventSocket(opts: {
     }
 
     ws.onopen = () => {
+      if (closed) return;
       retryMs = 800;
       opts.onStatusChange(true);
     };
 
     ws.onmessage = (msg) => {
+      if (closed) return;
       try {
         const ev = JSON.parse(msg.data) as WSEvent;
         opts.onEvent(ev);
@@ -1230,11 +1246,10 @@ export function connectEventSocket(opts: {
     };
 
     ws.onclose = () => {
+      if (closed) return;
       opts.onStatusChange(false);
-      if (!closed) {
-        timer = setTimeout(connect, retryMs);
-        retryMs = Math.min(retryMs * 1.8, 12000);
-      }
+      timer = setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 1.8, 12000);
     };
 
     ws.onerror = () => {

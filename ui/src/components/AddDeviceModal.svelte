@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PairingReady from './PairingReady.svelte';
+  import type { Item, PairedDevice } from '../lib/types';
   import { onDestroy } from 'svelte';
   import type {
     PairingRequestedEvent,
@@ -27,6 +29,9 @@
 
   let {
     open,
+    pairedDevice,
+    firstDrop,
+    onShow,
     status,
     pendingRequest = null,
     onClose,
@@ -36,6 +41,9 @@
     onToast
   }: {
     open: boolean;
+    pairedDevice: PairedDevice | null;
+    firstDrop: Item | null;
+    onShow: (item: Item) => void;
     status: StatusResponse | null;
     pendingRequest?: PairingRequestedEvent | null;
     onClose: () => void;
@@ -66,6 +74,7 @@
 
   let activeRequest = $state<PairingRequestedEvent | null>(null);
   let approvalBusy = $state(false);
+  let previousPair = $state<string | undefined>();
   let pairedDeviceName = $state<string | null>(null);
   let copiedLink = $state(false);
   let remainingSec = $state(300);
@@ -250,11 +259,11 @@
     try {
       const res = await approvePairingSession(req.id);
       const name = res?.device?.name || req.device_name || 'Device';
+      stopTimers();
       pairedDeviceName = name;
       activeRequest = null;
       onDismissPendingRequest?.(req.id);
       onPaired?.(name);
-      onToast?.(`${name} connected`);
       if (inTauri) {
         hostSettings = await getHostSettings();
       }
@@ -354,6 +363,7 @@
   $effect(() => {
     if (open && !wasOpen) {
       wasOpen = true;
+      previousPair = pairedDevice?.id;
       session = null;
       qrData = null;
       sessionError = null;
@@ -372,6 +382,14 @@
       wasOpen = false;
       stopTimers();
     }
+  });
+
+  $effect(() => {
+    if (!open || !pairedDevice || pairedDevice.id === previousPair) return;
+    previousPair = pairedDevice.id;
+    pairedDeviceName = pairedDevice.name;
+    activeRequest = null;
+    stopTimers();
   });
 
   // Automatically create a QR pairing session as soon as private access is ready (or local pairing chosen).
@@ -431,20 +449,8 @@
 
       <div class="px-5 pb-5 overflow-y-auto space-y-4">
         {#if pairedDeviceName}
-          <div
-            data-pairing-success="true"
-            class="rounded-xl border border-[var(--status-ok)]/30 bg-[var(--status-ok-soft)] p-5 text-center space-y-2"
-          >
-            <div class="mx-auto w-9 h-9 rounded-full bg-[var(--bg-canvas)] text-[var(--status-ok)] flex items-center justify-center">
-              <Icon name="check-circle" size={18} />
-            </div>
-            <div class="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-              {pairedDeviceName} connected
-            </div>
-            <p class="text-xs text-[var(--ink-secondary)]">
-              You can manage or revoke access anytime in Settings → Devices.
-            </p>
-          </div>
+          <PairingReady name={pairedDeviceName} firstDrop={pairedDevice?.name === pairedDeviceName ? firstDrop : null}
+            {onShow} onError={onToast} />
 
           {#if inTauri && !hostSettings.keep_running_in_background && !backgroundPromptDismissed}
             <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 p-3.5 space-y-2.5">

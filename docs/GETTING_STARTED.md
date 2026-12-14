@@ -51,6 +51,14 @@ Every paired device gets its own revocable session token verified with a short-l
 
 ---
 
+### Send something between devices
+
+After pairing, share a photo or link to wzyrm. The pairing window shows the first save from that phone. Later, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. **Recent** and an empty global Quick Find keep saves from other devices within reach.
+
+- **Paste on your computer.** In Android’s share sheet, turn on **Copy to computer clipboard** for this share. For an existing file or note, choose **Send to other devices' clipboard** from its menu. Paste after the receiving computer confirms the copy. Ordinary saves leave the clipboard alone.
+- **Receiving** is on by default for paired devices and the hub computer. Change **Accept clipboard handoffs from my paired devices** in **Settings → General** on each receiver. Keep the receiving app connected. Reopening it won’t replace the clipboard with an old request. Browsers may require a tap on **Copy**.
+- **Quick Save on Share** in Android Hub Settings skips the share sheet and queues new shares in your last channel, initially #general. Leave it off to pick a channel, add notes or request a clipboard copy.
+
 ## 3. Check Health with `wzyrm setup` and `wzyrm doctor`
 
 Run `./bin/wzyrm doctor` anytime (add `--json` for scripts) to check `data_dir`, `storage`, `hub`, `ffmpeg`, `ytdlp`, `tailscale`, and `tailscale_serve` with plain-English pass/warn/fail fix hints.
@@ -75,7 +83,7 @@ From any desktop app, press **Cmd/Ctrl+Shift+K** or choose **Quick Find** in the
 2. Select a thumbnail under the preview or use **Alt/Option+Left/Right** to choose a particular file. A matching filename or extension selects that file automatically.
 3. Drag it into another app, press **Cmd/Ctrl+C** to copy, **Cmd/Ctrl+D** to save, or **Cmd/Ctrl+J** for more actions. **Enter** jumps to the post. **Esc** dismisses the window.
 
-Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` or `xclip`. Browsers copy images when allowed and otherwise copy a link that requires hub access. A 24-hour share link includes the whole post.
+Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` or `xclip`. Browsers copy images when allowed and otherwise copy a link that requires hub access. Sharing a selected file keeps its siblings and the post note private by default.
 - **`Cmd/Ctrl+K` (Global) / `Cmd/Ctrl+F` (Current Channel):** Search words, filenames, archived article bodies, YouTube transcripts, OCR text, and filters (`type:image`, `type:audio`, `in:#inspo`, `tag:dsp`, `ext:xrns`, `after:7d`, `before:2026-12-01`, `date:2026-10`, `domain:stripe.press`). Act in one keystroke: `Enter` jumps, `Cmd/Ctrl+C` copies, `Cmd/Ctrl+D` saves, or grab a media row's drag handle directly.
 - **Saved around this time** is available on a post or file’s right-click menu, in Inspector, and in Quick Find under **Cmd/Ctrl+J**. The timeline starts one hour before and after that save across all channels. Choose **±15m**, **±1h**, **±1d**, or **±1w** to adjust the window. Use the arrow keys to browse, **Space** to preview, or **Enter** to jump. Drag files out or add a post to your shelf. From Quick Find, **Esc** returns to your results.
 - **Chronological Grid & Date Filter:** The **Media** grid groups items by calendar day with a quiet floating scroll-date pill, and the top bar's **Date** button filters both Stream and Grid views across presets (`Today`, `Last 7d`, `Last 30d`, `This month`) or exact/range dates.
@@ -86,9 +94,10 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 
 ### Dragging Files, Audio Slices & Floating References (Desktop App)
 - **Gather on the shelf.** Right-click a post or file and choose **Add to Shelf**, use **Shelf** in Quick Find, or select several files and choose **Keep on Shelf**. It stays with this library on this device. Click a tile or press Space to preview. Drag within the strip to reorder, or press Alt/Option with Left or Right. **Restore shelf** is available after clearing, including from the composer after the toast disappears.
-- **Use the shelf.** In the desktop app, drag a tile out or grab the count to drag everything. Notes travel as text files. **Detach shelf** keeps it above other apps. Files dropped there are saved to the channel shown at the bottom and added to the shelf. **Save as Reference** posts the chosen files and items in order, with an optional note, to a channel without automatic expiry. References depend on the originals. **Share** gives access to the full original posts for 24 hours.
+- **Use the shelf.** In the desktop app, drag a tile out or grab the count to drag everything. Notes travel as text files. **Detach shelf** keeps it above other apps. Files dropped there are saved to the channel shown at the bottom and added to the shelf. **Save as Reference** posts the chosen files and items in order, with an optional note, to a channel without automatic expiry. References depend on the originals. **Share** previews exactly what the recipient will see for 24 hours.
 - **Single or multi-file drag-out:** Grab any image, audio card, video, or project file directly—or select multiple items with hover checkboxes / `Cmd/Ctrl+Click` / `Shift+Click` and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames. Use the **`⋮⋮`** move grip on any card to move items between channels cleanly.
 - **Waveform slice drag-out:** Hold `Shift` and drag across any audio waveform (or click the **Trim** icon) to select a region, loop-audition it, and drag the **Drag slice** handle straight onto a DAW track (requires `ffmpeg` on the hub; downloads the trimmed clip in browsers).
+- **Keep a selection.** Choose **Save Loop** on an audio range. For a video, press `I` and `O` to mark a range and choose **Save Clip**. Both depend on the original file. **Save Frame** and **Save Crop** create full-resolution PNGs. Select **From** to return to the source and restore the selection.
 - **Video hover-scrub:** Hover left-to-right over video tiles in the **Media** grid to scrub smoothly across generated preview frames.
 - **Always-on-top Float window:** Select 1–8 images in the desktop app and click **Float** on the selection bar to pin a borderless reference moodboard (with opacity slider and layout toggle) above Figma, Blender, or your editor.
 
@@ -122,7 +131,7 @@ interval_seconds = 5
 ```
 
 ### Expiring 24h Read-Only Share Links
-Hover any item and click **Share** (or select multiple items and click **Share** on the selection bar) to create a clean 24-hour read-only web page at `/s/<token>` showing **only** the shared item(s) and their attachments—never exposing the rest of your hub. Manage or revoke active links anytime under **Settings -> Tokens & Shares**.
+Choose **Share** on a post, selected files or the Shelf. Review the preview before creating a link. To share the rest of a selected file’s post, turn on **Include original post note & sibling files**. Manage or revoke links in **Settings → Tokens & Shares**.
 
 > **Sharing outside your Tailnet:** By default, `/s/<token>` links work for devices on your Tailscale network (or LAN). If you want to send a 24-hour share link to someone outside your tailnet, expose only your hub's `/s/` path via Tailscale Funnel (e.g. `tailscale funnel --bg --set-path /s http://127.0.0.1:7433/s`) or a reverse proxy restricted strictly to `/s/*`.
 

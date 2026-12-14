@@ -90,6 +90,7 @@
 
   const lenses: { id: GlobalLens; label: string; icon: IconName }[] = [
     { id: 'everything', label: 'Everything', icon: 'layers' },
+    { id: 'recent', label: 'Recent', icon: 'smartphone' },
     { id: 'media', label: 'Media', icon: 'image' },
     { id: 'audio', label: 'Audio', icon: 'music' },
     { id: 'link', label: 'Links', icon: 'link' },
