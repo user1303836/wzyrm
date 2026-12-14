@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -317,195 +319,163 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 	}
 }
 
+var errYtdlpRequired = errors.New("yt-dlp is required to download this video")
+
+func (w *Worker) publishDownload(item *model.Item, eventType string, payload any) {
+	if w.bus == nil {
+		return
+	}
+	w.bus.Publish(&model.Event{
+		Type:      eventType,
+		ChannelID: item.ChannelID,
+		ThreadID:  item.ThreadID,
+		ItemID:    item.ID,
+		ActorID:   "system:xdl",
+		Timestamp: time.Now().UTC(),
+		Payload:   payload,
+	})
+}
+
 func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
 	spec := platformByID[link.Platform]
 	platformLabel := spec.Label
 	if platformLabel == "" {
 		platformLabel = link.Platform
 	}
+	missingTool := func() {
+		log.Printf("xdl: yt-dlp not found for %s (%s)", link.Platform, link.CanonicalURL)
+		w.publishDownload(item, "xdl.missing_tool", map[string]string{
+			"tool":           "yt-dlp",
+			"platform":       link.Platform,
+			"platform_label": platformLabel,
+			"item_id":        item.ID,
+			"url":            link.CanonicalURL,
+		})
+	}
 
 	ytdlpBin := w.resolveYtdlpPath()
 	if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
-		log.Printf("xdl: skipping %s (%s): yt-dlp not found (install via Settings or 'wzyrm setup --install-ytdlp')", link.Platform, link.CanonicalURL)
-		if w.bus != nil {
-			w.bus.Publish(&model.Event{
-				Seq:       0,
-				Type:      "xdl.missing_tool",
-				ChannelID: item.ChannelID,
-				ThreadID:  item.ThreadID,
-				ItemID:    item.ID,
-				ActorID:   "system:xdl",
-				Timestamp: time.Now().UTC(),
-				Payload: map[string]string{
-					"tool":           "yt-dlp",
-					"platform":       spec.ID,
-					"platform_label": platformLabel,
-					"item_id":        item.ID,
-				},
-			})
-		}
+		missingTool()
 		return
 	}
 
-	if w.bus != nil {
-		w.bus.Publish(&model.Event{
-			Seq:       0,
-			Type:      "xdl.started",
-			ChannelID: item.ChannelID,
-			ThreadID:  item.ThreadID,
-			ItemID:    item.ID,
-			ActorID:   "system:xdl",
-			Timestamp: time.Now().UTC(),
-			Payload: map[string]any{
-				"item_id":        item.ID,
-				"platform":       link.Platform,
-				"platform_label": platformLabel,
-				"url":            link.CanonicalURL,
-			},
-		})
+	payload := map[string]any{
+		"item_id":        item.ID,
+		"platform":       link.Platform,
+		"platform_label": platformLabel,
+		"url":            link.CanonicalURL,
 	}
-
-	attached := 0
-	var lastErr error
-	defer func() {
-		if w.bus == nil {
-			return
+	w.publishDownload(item, "xdl.started", maps.Clone(payload))
+	before := len(existingHashes)
+	err := w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	switch {
+	case err != nil:
+		if errors.Is(err, errYtdlpRequired) {
+			missingTool()
 		}
-		status := "skipped"
-		errMsg := ""
-		if attached > 0 {
-			status = "ok"
-		} else if lastErr != nil {
-			status = "failed"
-			errMsg = trimErrMsg(lastErr.Error(), 240)
-		}
-		payload := map[string]any{
-			"item_id":        item.ID,
-			"platform":       link.Platform,
-			"platform_label": platformLabel,
-			"status":         status,
-		}
-		if errMsg != "" {
-			payload["error"] = errMsg
-		}
-		w.bus.Publish(&model.Event{
-			Seq:       0,
-			Type:      "xdl.finished",
-			ChannelID: item.ChannelID,
-			ThreadID:  item.ThreadID,
-			ItemID:    item.ID,
-			ActorID:   "system:xdl",
-			Timestamp: time.Now().UTC(),
-			Payload:   payload,
-		})
-	}()
-
-	ytdlpAttached := 0
-	if ytdlpBin != "" {
-		n, err := w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
-		ytdlpAttached = n
-		attached += n
-		if err != nil {
-			lastErr = err
-		}
+		payload["status"] = "failed"
+		payload["error"] = trimErrMsg(err.Error(), 240)
+	case len(existingHashes) > before:
+		payload["status"] = "ok"
+	default:
+		payload["status"] = "skipped"
 	}
+	w.publishDownload(item, "xdl.finished", payload)
+}
 
+func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {
+	prefix, user := link.Platform, link.User
+	var files []fxMediaItem
+	var lookupErr error
+	probeWithYtdlp := false
 	switch link.Platform {
 	case "x":
-		tw := TweetRef{
-			User:         link.User,
-			TweetID:      link.ItemID,
-			OriginalURL:  link.OriginalURL,
-			CanonicalURL: link.CanonicalURL,
-		}
-		fxTweet, err := w.fetchFxTwitter(ctx, tw)
-		if err != nil || fxTweet == nil {
-			if err != nil && attached == 0 {
-				lastErr = err
-			}
-			return
-		}
-		w.enrichLinkEmbed(ctx, item, tw, fxTweet)
-		mediaItems := collectFxMedia(fxTweet, ytdlpAttached > 0)
-		screenName := tw.User
-		if fxTweet.Author != nil && strings.TrimSpace(fxTweet.Author.ScreenName) != "" {
-			screenName = strings.TrimSpace(fxTweet.Author.ScreenName)
-		}
-		for idx, m := range mediaItems {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := w.downloadAndAttachMedia(ctx, item, "x", screenName, tw.TweetID, idx+1, m, existingHashes, maxBytes); err != nil {
-				log.Printf("xdl: x media download %s: %v", tw.TweetID, err)
-				lastErr = err
-			} else {
-				attached++
+		ref := TweetRef{User: link.User, TweetID: link.ItemID, OriginalURL: link.OriginalURL, CanonicalURL: link.CanonicalURL}
+		var tweet *fxTweet
+		tweet, lookupErr = w.fetchFxTwitter(ctx, ref)
+		if lookupErr == nil {
+			w.enrichLinkEmbed(ctx, item, ref, tweet)
+			files = collectFxMedia(tweet)
+			if tweet.Author != nil && strings.TrimSpace(tweet.Author.ScreenName) != "" {
+				user = strings.TrimSpace(tweet.Author.ScreenName)
 			}
 		}
-
 	case "bluesky":
-		if ytdlpAttached > 0 {
-			return
-		}
-		imgs := w.fetchBlueskyPhotos(ctx, link)
-		for idx, m := range imgs {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := w.downloadAndAttachMedia(ctx, item, "bsky", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
-				log.Printf("xdl: bluesky image download %s: %v", link.ItemID, err)
-				lastErr = err
-			} else {
-				attached++
-			}
-		}
-
+		prefix = "bsky"
+		files, lookupErr = w.fetchBlueskyMedia(ctx, link)
 	case "reddit":
-		if ytdlpAttached > 0 {
-			return
-		}
-		imgs := w.fetchRedditPhotos(ctx, link)
-		for idx, m := range imgs {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := w.downloadAndAttachMedia(ctx, item, "reddit", link.User, link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
-				log.Printf("xdl: reddit image download %s: %v", link.ItemID, err)
-				lastErr = err
-			} else {
-				attached++
-			}
-		}
+		files, lookupErr = w.fetchRedditMedia(ctx, link)
+	default:
+		probeWithYtdlp = true
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !probeWithYtdlp && lookupErr == nil && len(files) == 0 {
+		return nil
+	}
 
-	case "pinterest":
-		if ytdlpAttached > 0 {
-			return
-		}
-		imgs := w.fetchPinterestPhotos(ctx, link)
-		for idx, m := range imgs {
-			if ctx.Err() != nil {
-				return
+	// Only the X extractor uses a different service from the metadata lookup.
+	httpErr, _ := lookupErr.(*postHTTPError)
+	if httpErr != nil && httpErr.status == http.StatusTooManyRequests && link.Platform != "x" {
+		return lookupErr
+	}
+	var downloaded int
+	var ytErr error
+	if ytdlpBin != "" && (probeWithYtdlp || lookupErr != nil || slices.ContainsFunc(files, fxMediaItem.isVideo)) {
+		downloaded, ytErr = w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	}
+	if downloaded > 0 {
+		files = slices.DeleteFunc(files, fxMediaItem.isVideo)
+	} else {
+		switch link.Platform {
+		case "pinterest":
+			prefix, user = "pin", "pin"
+			files = w.fetchPinterestPhotos(ctx, link)
+		case "instagram":
+			prefix, user = "ig", "ig"
+			if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
+				files = []fxMediaItem{{Type: "photo", URL: imgURL}}
 			}
-			if err := w.downloadAndAttachMedia(ctx, item, "pin", "pin", link.ItemID, idx+1, m, existingHashes, maxBytes); err != nil {
-				log.Printf("xdl: pinterest image download %s: %v", link.ItemID, err)
-				lastErr = err
-			} else {
-				attached++
+		case "reddit":
+			if httpErr != nil && httpErr.status == http.StatusForbidden {
+				if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
+					files = []fxMediaItem{{Type: "photo", URL: imgURL}}
+				}
 			}
 		}
+		if len(files) == 0 {
+			if lookupErr != nil {
+				return lookupErr
+			}
+			return ytErr
+		}
+	}
 
-	case "instagram":
-		if ytdlpAttached > 0 {
-			return
+	var downloadErr error
+	for i, file := range files {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if imgURL := w.fetchOGImage(ctx, link.CanonicalURL); imgURL != "" {
-			if err := w.downloadAndAttachMedia(ctx, item, "ig", "ig", link.ItemID, 1, fxMediaItem{Type: "photo", URL: imgURL}, existingHashes, maxBytes); err != nil {
-				lastErr = err
-			} else {
-				attached++
+		if file.requiresYtdlp() {
+			switch {
+			case ytdlpBin == "":
+				downloadErr = errYtdlpRequired
+			case ytErr != nil:
+				downloadErr = ytErr
+			default:
+				downloadErr = errors.New("yt-dlp returned no video")
+			}
+			continue
+		}
+		if err := w.downloadAndAttachMedia(ctx, item, prefix, user, link.ItemID, i+1, file, existingHashes, maxBytes); err != nil {
+			log.Printf("xdl: %s media download %s: %v", link.Platform, link.ItemID, err)
+			if downloadErr == nil {
+				downloadErr = err
 			}
 		}
 	}
+	return downloadErr
 }
 
 func trimErrMsg(s string, max int) string {
@@ -559,7 +529,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 
 	extractedTranscript := readSubtitlesFromDir(tmpDir)
 
-	attached := 0
+	attached, duplicates := 0, 0
 	firstAttID := ""
 	for _, name := range names {
 		if isIgnoredYtdlpFile(name) {
@@ -580,6 +550,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		}
 		if existingHashes[hash] {
 			finish()
+			duplicates++
 			continue
 		}
 
@@ -631,7 +602,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			}
 		}
 	}
-	return attached, nil
+	return attached + duplicates, nil
 }
 
 func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) []string {
@@ -826,14 +797,15 @@ type fxAPIResponse struct {
 }
 
 type fxTweet struct {
-	URL     string     `json:"url"`
-	ID      string     `json:"id"`
-	Text    string     `json:"text"`
-	RawText *fxRawText `json:"raw_text"`
-	Author  *fxAuthor  `json:"author"`
-	Quote   *fxTweet   `json:"quote"`
-	Article *fxArticle `json:"article"`
-	Media   *fxMedia   `json:"media"`
+	URL       string     `json:"url"`
+	ID        string     `json:"id"`
+	Text      string     `json:"text"`
+	RawText   *fxRawText `json:"raw_text"`
+	Author    *fxAuthor  `json:"author"`
+	Quote     *fxTweet   `json:"quote"`
+	Article   *fxArticle `json:"article"`
+	Media     *fxMedia   `json:"media"`
+	EmbedCard string     `json:"embed_card"`
 }
 
 type fxRawText struct {
@@ -841,13 +813,44 @@ type fxRawText struct {
 }
 
 type fxArticle struct {
-	Title       string `json:"title"`
-	PreviewText string `json:"preview_text"`
-	Content     *struct {
+	Title         string           `json:"title"`
+	PreviewText   string           `json:"preview_text"`
+	CoverMedia    *fxArticleMedia  `json:"cover_media"`
+	MediaEntities []fxArticleMedia `json:"media_entities"`
+	Content       *struct {
 		Blocks []struct {
 			Text string `json:"text"`
 		} `json:"blocks"`
 	} `json:"content"`
+}
+
+type fxArticleMedia struct {
+	Info struct {
+		ImageURL string `json:"original_img_url"`
+		Width    int    `json:"original_img_width"`
+		Height   int    `json:"original_img_height"`
+		Video    *struct {
+			Variants []struct {
+				Bitrate     int    `json:"bitrate"`
+				ContentType string `json:"content_type"`
+				URL         string `json:"url"`
+			} `json:"variants"`
+		} `json:"video_info"`
+	} `json:"media_info"`
+}
+
+func (m fxArticleMedia) file() fxMediaItem {
+	if m.Info.Video == nil {
+		return fxMediaItem{Type: "photo", URL: m.Info.ImageURL, Width: m.Info.Width, Height: m.Info.Height}
+	}
+	file := fxMediaItem{Type: "video"}
+	best := -1
+	for _, v := range m.Info.Video.Variants {
+		if v.ContentType == "video/mp4" && v.URL != "" && v.Bitrate > best {
+			file.URL, best = v.URL, v.Bitrate
+		}
+	}
+	return file
 }
 
 type fxAuthor struct {
@@ -857,9 +860,10 @@ type fxAuthor struct {
 }
 
 type fxMedia struct {
-	All    []fxMediaItem `json:"all"`
-	Photos []fxMediaItem `json:"photos"`
-	Videos []fxMediaItem `json:"videos"`
+	All      []fxMediaItem `json:"all"`
+	Photos   []fxMediaItem `json:"photos"`
+	Videos   []fxMediaItem `json:"videos"`
+	External *fxMediaItem  `json:"external"`
 }
 
 type fxMediaItem struct {
@@ -871,192 +875,222 @@ type fxMediaItem struct {
 	Format       string `json:"format"`
 }
 
-func (w *Worker) fetchFxTwitter(ctx context.Context, tw TweetRef) (*fxTweet, error) {
+type postHTTPError struct {
+	platform string
+	status   int
+}
+
+func (e *postHTTPError) Error() string {
+	return fmt.Sprintf("%s HTTP %d", e.platform, e.status)
+}
+
+func (w *Worker) fetchPostJSON(ctx context.Context, endpoint, platform string, dst any) error {
 	apiCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
 	defer cancel()
 
-	endpoint := fmt.Sprintf("%s/%s/status/%s", strings.TrimRight(w.fxAPIBase, "/"), url.PathEscape(tw.User), url.PathEscape(tw.TweetID))
 	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("User-Agent", "wzyrm/0.1 (+https://github.com/user1303836/wzyrm)")
 	req.Header.Set("Accept", "application/json")
-
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fxtwitter HTTP %d", resp.StatusCode)
+		return &postHTTPError{platform, resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var parsed fxAPIResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
-	}
-	if parsed.Tweet == nil {
-		return nil, errors.New("empty fxtwitter tweet payload")
-	}
-	return parsed.Tweet, nil
+	return json.Unmarshal(raw, dst)
 }
 
-func collectFxMedia(t *fxTweet, photosOnly bool) []fxMediaItem {
-	if t == nil || t.Media == nil {
-		return nil
+func (w *Worker) fetchFxTwitter(ctx context.Context, tw TweetRef) (*fxTweet, error) {
+	endpoint := fmt.Sprintf("%s/%s/status/%s", strings.TrimRight(w.fxAPIBase, "/"), url.PathEscape(tw.User), url.PathEscape(tw.TweetID))
+	var parsed fxAPIResponse
+	if err := w.fetchPostJSON(ctx, endpoint, "fxtwitter", &parsed); err != nil {
+		return nil, err
 	}
+	if parsed.Code != 0 && parsed.Code != http.StatusOK {
+		return nil, fmt.Errorf("fxtwitter %d: %s", parsed.Code, parsed.Message)
+	}
+	t := parsed.Tweet
+	if t == nil || (t.ID == "" && fxPrimaryText(t) == "" && t.Media == nil && t.Article == nil && t.Quote == nil) {
+		return nil, errors.New("empty fxtwitter tweet payload")
+	}
+	if t.ID != "" && t.ID != tw.TweetID {
+		return nil, errors.New("unexpected fxtwitter tweet ID")
+	}
+	return t, nil
+}
 
-	seen := make(map[string]struct{})
+func (m fxMediaItem) isVideo() bool {
+	return !strings.EqualFold(m.Type, "photo") && !strings.EqualFold(m.Type, "image")
+}
+
+func (m fxMediaItem) requiresYtdlp() bool {
+	if !m.isVideo() {
+		return false
+	}
+	if m.URL == "" {
+		return true
+	}
+	// Playlists are inputs to the extractor, never playable attachments.
+	u, err := url.Parse(m.URL)
+	if err != nil {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(u.Path))
+	return ext == ".m3u8" || ext == ".mpd" || m.Format == "m3u8"
+}
+
+func collectFxMedia(t *fxTweet) []fxMediaItem {
+	seen := make(map[string]bool)
 	var out []fxMediaItem
 	add := func(m fxMediaItem, defaultType string) {
-		u := strings.TrimSpace(m.URL)
-		if u == "" {
+		m.URL = strings.TrimSpace(m.URL)
+		if m.URL != "" && seen[m.URL] {
 			return
 		}
+		seen[m.URL] = true
 		if m.Type == "" {
 			m.Type = defaultType
 		}
-		typ := strings.ToLower(m.Type)
-		if photosOnly && typ != "photo" && typ != "image" {
-			return
-		}
-		if _, dup := seen[u]; dup {
-			return
-		}
-		seen[u] = struct{}{}
 		out = append(out, m)
 	}
 
-	if len(t.Media.All) > 0 {
-		for _, m := range t.Media.All {
-			add(m, "")
-		}
-	} else {
-		for _, m := range t.Media.Photos {
-			add(m, "photo")
-		}
-		if !photosOnly {
-			for _, m := range t.Media.Videos {
+	player := false
+	for ; t != nil; t = t.Quote {
+		player = player || t.EmbedCard == "player"
+		if media := t.Media; media != nil {
+			for _, m := range media.All {
+				add(m, "")
+			}
+			for _, m := range media.Photos {
+				add(m, "photo")
+			}
+			for _, m := range media.Videos {
 				add(m, "video")
 			}
+			if media.External != nil {
+				add(fxMediaItem{Type: "video"}, "")
+			}
 		}
+		if a := t.Article; a != nil {
+			if cover := a.CoverMedia; cover != nil && (cover.Info.ImageURL != "" || cover.Info.Video != nil) {
+				add(cover.file(), "")
+			}
+			for _, m := range a.MediaEntities {
+				add(m.file(), "")
+			}
+		}
+	}
+	if player && !slices.ContainsFunc(out, fxMediaItem.isVideo) {
+		add(fxMediaItem{Type: "video"}, "")
 	}
 	return out
 }
 
-func (w *Worker) fetchBlueskyPhotos(ctx context.Context, link MediaLink) []fxMediaItem {
-	apiCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
-	defer cancel()
+func isLinkPreview(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	if _, supported := ParseMediaURL(raw); supported {
+		return false
+	}
+	kind, _ := storage.ClassifyAttachment(u.Path, "")
+	ext := strings.ToLower(path.Ext(u.Path))
+	return (kind == "file" || kind == "document") && ext != ".m3u8" && ext != ".mpd"
+}
 
+type bskyEmbed struct {
+	Type   string `json:"$type"`
+	Images []struct {
+		Fullsize    string `json:"fullsize"`
+		AspectRatio struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"aspectRatio"`
+	} `json:"images"`
+	Playlist string `json:"playlist"`
+	External *struct {
+		URI string `json:"uri"`
+	} `json:"external"`
+	Media  *bskyEmbed  `json:"media"`
+	Record *bskyEmbed  `json:"record"`
+	Embeds []bskyEmbed `json:"embeds"`
+}
+
+func (e *bskyEmbed) files() []fxMediaItem {
+	if e == nil {
+		return nil
+	}
+	var out []fxMediaItem
+	for _, img := range e.Images {
+		out = append(out, fxMediaItem{Type: "photo", URL: img.Fullsize, Width: img.AspectRatio.Width, Height: img.AspectRatio.Height})
+	}
+	if e.Playlist != "" || strings.HasPrefix(e.Type, "app.bsky.embed.video") || (e.External != nil && !isLinkPreview(e.External.URI)) {
+		out = append(out, fxMediaItem{Type: "video"})
+	}
+	out = append(out, e.Media.files()...)
+	out = append(out, e.Record.files()...)
+	for _, embed := range e.Embeds {
+		out = append(out, embed.files()...)
+	}
+	return out
+}
+
+func (w *Worker) fetchBlueskyMedia(ctx context.Context, link MediaLink) ([]fxMediaItem, error) {
 	atURI := fmt.Sprintf("at://%s/app.bsky.feed.post/%s", link.User, link.ItemID)
 	endpoint := fmt.Sprintf("%s/xrpc/app.bsky.feed.getPostThread?uri=%s&depth=0",
 		strings.TrimRight(w.bskyAPIBase, "/"), url.QueryEscape(atURI))
-	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil
-	}
-
 	var parsed struct {
 		Thread struct {
-			Post struct {
-				Embed struct {
-					Images []struct {
-						Fullsize    string `json:"fullsize"`
-						AspectRatio *struct {
-							Width  int `json:"width"`
-							Height int `json:"height"`
-						} `json:"aspectRatio"`
-					} `json:"images"`
-					Media *struct {
-						Images []struct {
-							Fullsize    string `json:"fullsize"`
-							AspectRatio *struct {
-								Width  int `json:"width"`
-								Height int `json:"height"`
-							} `json:"aspectRatio"`
-						} `json:"images"`
-					} `json:"media"`
-				} `json:"embed"`
+			Post *struct {
+				URI    string `json:"uri"`
+				Record struct {
+					Text  string    `json:"text"`
+					Embed *struct{} `json:"embed"`
+				} `json:"record"`
+				Embed *bskyEmbed `json:"embed"`
 			} `json:"post"`
 		} `json:"thread"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&parsed); err != nil {
-		return nil
+	if err := w.fetchPostJSON(ctx, endpoint, "Bluesky", &parsed); err != nil {
+		return nil, err
 	}
-
-	var out []fxMediaItem
-	for _, img := range parsed.Thread.Post.Embed.Images {
-		if img.Fullsize == "" {
-			continue
-		}
-		item := fxMediaItem{Type: "photo", URL: img.Fullsize}
-		if img.AspectRatio != nil {
-			item.Width = img.AspectRatio.Width
-			item.Height = img.AspectRatio.Height
-		}
-		out = append(out, item)
+	post := parsed.Thread.Post
+	if post == nil || (post.URI == "" && post.Record.Text == "" && post.Embed == nil) {
+		return nil, errors.New("empty Bluesky post")
 	}
-	if len(out) == 0 && parsed.Thread.Post.Embed.Media != nil {
-		for _, img := range parsed.Thread.Post.Embed.Media.Images {
-			if img.Fullsize == "" {
-				continue
-			}
-			item := fxMediaItem{Type: "photo", URL: img.Fullsize}
-			if img.AspectRatio != nil {
-				item.Width = img.AspectRatio.Width
-				item.Height = img.AspectRatio.Height
-			}
-			out = append(out, item)
-		}
+	if post.Embed == nil && post.Record.Embed != nil {
+		return nil, errors.New("missing Bluesky embed")
 	}
-	return out
+	return post.Embed.files(), nil
 }
 
-func (w *Worker) fetchRedditPhotos(ctx context.Context, link MediaLink) []fxMediaItem {
-	apiCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
-	defer cancel()
-
-	jsonURL := strings.TrimRight(link.CanonicalURL, "/") + ".json?raw_json=1"
-	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, jsonURL, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("User-Agent", "wzyrm/0.1 (personal archiver)")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if img := w.fetchOGImage(ctx, link.CanonicalURL); img != "" {
-			return []fxMediaItem{{Type: "photo", URL: img}}
-		}
-		return nil
+func (w *Worker) fetchRedditMedia(ctx context.Context, link MediaLink) ([]fxMediaItem, error) {
+	if u, err := url.Parse(link.CanonicalURL); err == nil && strings.EqualFold(u.Hostname(), "v.redd.it") {
+		return []fxMediaItem{{Type: "video"}}, nil
 	}
 
 	var listings []struct {
 		Data struct {
 			Children []struct {
 				Data struct {
-					URL         string `json:"url"`
-					PostHint    string `json:"post_hint"`
-					IsGallery   bool   `json:"is_gallery"`
+					URL         string                     `json:"url"`
+					PostHint    string                     `json:"post_hint"`
+					IsSelf      bool                       `json:"is_self"`
+					IsVideo     bool                       `json:"is_video"`
+					Media       map[string]json.RawMessage `json:"media"`
+					SecureMedia map[string]json.RawMessage `json:"secure_media"`
+					IsGallery   bool                       `json:"is_gallery"`
 					GalleryData *struct {
 						Items []struct {
 							MediaID string `json:"media_id"`
@@ -1073,30 +1107,45 @@ func (w *Worker) fetchRedditPhotos(ctx context.Context, link MediaLink) []fxMedi
 			} `json:"children"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&listings); err != nil || len(listings) == 0 || len(listings[0].Data.Children) == 0 {
-		return nil
+	endpoint := strings.TrimRight(link.CanonicalURL, "/") + ".json?raw_json=1&limit=1"
+	if err := w.fetchPostJSON(ctx, endpoint, "Reddit", &listings); err != nil {
+		return nil, err
 	}
-
+	if len(listings) == 0 || len(listings[0].Data.Children) == 0 {
+		return nil, errors.New("empty Reddit listing")
+	}
 	post := listings[0].Data.Children[0].Data
 	var out []fxMediaItem
 	if post.IsGallery && post.GalleryData != nil {
 		for _, gi := range post.GalleryData.Items {
-			meta, ok := post.MediaMetadata[gi.MediaID]
-			if !ok || meta.S.U == "" {
-				continue
-			}
-			out = append(out, fxMediaItem{Type: "photo", URL: meta.S.U, Width: meta.S.X, Height: meta.S.Y})
+			m := post.MediaMetadata[gi.MediaID].S
+			out = append(out, fxMediaItem{Type: "photo", URL: m.U, Width: m.X, Height: m.Y})
 		}
 		if len(out) > 0 {
-			return out
+			return out, nil
 		}
 	}
 	if post.PostHint == "image" || strings.Contains(strings.ToLower(post.URL), "i.redd.it/") {
-		if post.URL != "" {
-			return []fxMediaItem{{Type: "photo", URL: post.URL}}
-		}
+		return []fxMediaItem{{Type: "photo", URL: post.URL}}, nil
 	}
-	return nil
+	if post.IsVideo || post.IsGallery || len(post.Media) > 0 || len(post.SecureMedia) > 0 || strings.Contains(post.PostHint, "video") {
+		return []fxMediaItem{{Type: "video"}}, nil
+	}
+	if post.IsSelf || post.PostHint == "self" || (post.PostHint == "link" && isLinkPreview(post.URL)) {
+		for _, id := range slices.Sorted(maps.Keys(post.MediaMetadata)) {
+			m := post.MediaMetadata[id].S
+			if m.U == "" {
+				out = append(out, fxMediaItem{Type: "video"})
+			} else {
+				out = append(out, fxMediaItem{Type: "photo", URL: m.U, Width: m.X, Height: m.Y})
+			}
+		}
+		return out, nil
+	}
+	if post.URL == "" {
+		return nil, errors.New("empty Reddit post")
+	}
+	return []fxMediaItem{{Type: "video"}}, nil
 }
 
 var pinimgSizeRe = regexp.MustCompile(`/(236x|474x|564x|736x)/`)

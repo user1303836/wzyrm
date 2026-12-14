@@ -97,6 +97,7 @@
     updateOfflineDrop
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider } from './lib/format';
+  import { updateDownloads, type DownloadState } from './lib/downloads';
   import { resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
@@ -309,9 +310,10 @@
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let installingYtdlp = $state(false);
   let ytdlpInstallError = $state<string | null>(null);
-  let activeDownloads = $state<
-    Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>
-  >({});
+  const downloads = $state<Record<string, DownloadState[]>>({});
+  const activeDownloads = $derived(
+    Object.fromEntries(Object.entries(downloads).map(([id, states]) => [id, states[0]] as const))
+  );
 
   let activeTabDumpId = $state<string | null>(null);
   let tabDumpRefreshNonce = $state(0);
@@ -589,27 +591,14 @@
     clearSelection();
   }
 
-  function clearActiveDownload(itemId: string) {
-    if (!activeDownloads[itemId]) return;
-    const next = { ...activeDownloads };
-    delete next[itemId];
-    activeDownloads = next;
-  }
-
   async function handleRetryItemMedia(target: Item) {
     const prevLabel = activeDownloads[target.id]?.platformLabel || 'media';
-    activeDownloads = {
-      ...activeDownloads,
-      [target.id]: { platformLabel: prevLabel, status: 'downloading' }
-    };
+    downloads[target.id] = [{ platformLabel: prevLabel, status: 'downloading' }];
     try {
       await retryItemMedia(target.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Retry failed';
-      activeDownloads = {
-        ...activeDownloads,
-        [target.id]: { platformLabel: prevLabel, status: 'failed', error: msg }
-      };
+      downloads[target.id] = [{ platformLabel: prevLabel, status: 'failed', error: msg }];
       showToast(msg);
     }
   }
@@ -2490,7 +2479,7 @@
     items = applyFeedChange(items, itemId, null);
     threadReplies = threadReplies.filter((x) => x.id !== itemId);
     pinnedItems = pinnedItems.filter((x) => x.id !== itemId);
-    clearActiveDownload(itemId);
+    delete downloads[itemId];
     if (activeTabDumpId === itemId) {
       activeTabDumpId = null;
     } else if (activeTabDumpId) {
@@ -2672,52 +2661,13 @@
       return;
     }
 
-    if (ev.type === 'xdl.started') {
-      const p = (ev.payload ?? {}) as {
-        item_id?: string;
-        platform?: string;
-        platform_label?: string;
-      };
-      const id = p.item_id || ev.item_id;
-      if (id) {
-        activeDownloads = {
-          ...activeDownloads,
-          [id]: {
-            platformLabel: p.platform_label || p.platform || 'media',
-            status: 'downloading'
-          }
-        };
-      }
-      return;
-    }
-
-    if (ev.type === 'xdl.finished') {
-      const p = (ev.payload ?? {}) as {
-        item_id?: string;
-        platform?: string;
-        platform_label?: string;
-        status?: string;
-        error?: string;
-      };
-      const id = p.item_id || ev.item_id;
-      if (id) {
-        if (p.status === 'failed') {
-          activeDownloads = {
-            ...activeDownloads,
-            [id]: {
-              platformLabel: p.platform_label || p.platform || 'media',
-              status: 'failed',
-              error: p.error
-            }
-          };
-        } else {
-          clearActiveDownload(id);
-        }
-      }
+    if (ev.type === 'xdl.started' || ev.type === 'xdl.finished') {
+      updateDownloads(downloads, ev);
       return;
     }
 
     if (ev.type === 'xdl.missing_tool') {
+      updateDownloads(downloads, ev);
       const p = (ev.payload ?? {}) as {
         tool?: string;
         platform?: string;
@@ -2813,9 +2763,6 @@
         ev.type === 'attachment.added' ||
         ev.type === 'link.ready')
     ) {
-      if (ev.type === 'attachment.added') {
-        clearActiveDownload(ev.item_id);
-      }
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }

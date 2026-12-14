@@ -165,9 +165,9 @@ func TestWorkerFxTwitterPhotoFallbackAndLinkEnrich(t *testing.T) {
 	ctx := context.Background()
 	w, database, _, _ := newTestWorkerEnv(t)
 
-	// Simulate yt-dlp returning "no video found" for a photo-only tweet
 	w.ytdlpPath = "/mock/yt-dlp"
 	w.runYtdlp = func(ctx context.Context, ytdlpPath, tweetURL, outDir string) error {
+		t.Error("photo-only tweets should bypass yt-dlp")
 		return errors.New("ERROR: No video could be found in this tweet")
 	}
 
@@ -248,6 +248,42 @@ func TestWorkerFxTwitterPhotoFallbackAndLinkEnrich(t *testing.T) {
 	afterDup, _ := database.GetItem(ctx, item.ID)
 	if len(afterDup.Attachments) != 4 {
 		t.Fatalf("expected 4 attachments after dedup rerun, got %d", len(afterDup.Attachments))
+	}
+}
+
+func TestCollectFxMediaIncludesQuotedArticlesAndDeduplicates(t *testing.T) {
+	var tweet fxTweet
+	err := json.Unmarshal([]byte(`{
+		"media": {
+			"all": [{"type":"photo","url":"https://cdn.test/photo.jpg"}],
+			"photos": [{"url":"https://cdn.test/photo.jpg"}]
+		},
+		"quote": {
+			"media": {"videos":[{"type":"gif","url":"https://cdn.test/loop.mp4"}]},
+			"article": {
+				"cover_media":{"media_info":{"original_img_url":"https://cdn.test/photo.jpg"}},
+				"media_entities":[
+					{"media_info":{"original_img_url":"https://cdn.test/inline.png","original_img_width":640,"original_img_height":480}},
+					{"media_info":{"video_info":{"variants":[
+						{"content_type":"application/x-mpegURL","url":"https://cdn.test/playlist.m3u8"},
+						{"content_type":"video/mp4","bitrate":1500,"url":"https://cdn.test/high.mp4"},
+						{"content_type":"video/mp4","bitrate":500,"url":"https://cdn.test/low.mp4"}
+					]}}}
+				]
+			}
+		}
+	}`), &tweet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []fxMediaItem{
+		{Type: "photo", URL: "https://cdn.test/photo.jpg"},
+		{Type: "gif", URL: "https://cdn.test/loop.mp4"},
+		{Type: "photo", URL: "https://cdn.test/inline.png", Width: 640, Height: 480},
+		{Type: "video", URL: "https://cdn.test/high.mp4"},
+	}
+	if got := collectFxMedia(&tweet); !slices.Equal(got, want) {
+		t.Fatalf("collectFxMedia() = %+v, want %+v", got, want)
 	}
 }
 
