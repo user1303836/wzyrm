@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_channel_created ON items(channel_id, thread_id, deleted_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, id) WHERE thread_id IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_items_seq ON items(seq);
 CREATE INDEX IF NOT EXISTS idx_items_expires ON items(expires_at) WHERE expires_at IS NOT NULL AND pinned = 0 AND deleted_at IS NULL;
 
