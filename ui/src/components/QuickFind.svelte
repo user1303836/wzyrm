@@ -69,7 +69,7 @@
   let busy = $state(false);
   let notice = $state('');
   let selected = $state<string | null>(null);
-  let overrides = $state<Record<string, Attachment>>({});
+  let overrides = $state<Record<string, string>>({});
   let dialog: HTMLDivElement;
   let input: HTMLInputElement;
   let list: HTMLDivElement;
@@ -79,7 +79,6 @@
   let dragging = false;
 
   const term = $derived(query.trim());
-  const hasTerm = $derived(!!term);
   const search = $derived(scope && term && !/(^|\s)(in|channel):/i.test(term) ? `in:${scope} ${term}` : term);
   const highlight = $derived.by(() => {
     const terms = searchTerms(term).filter((word) => word.length >= 2).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -102,7 +101,7 @@
   $effect(() => {
     const slug = scopeId;
     const library = libraryId;
-    if (!slug && !hasTerm) void recentRevision;
+    void recentRevision;
     const controller = new AbortController();
     const signal = controller.signal;
     recentError = false;
@@ -129,14 +128,19 @@
   });
 
   $effect(() => {
-    const q = search;
+    void search;
     results = [];
     selected = null;
     overrides = {};
     menu = false;
+    if (list) list.scrollTop = 0;
+  });
+
+  $effect(() => {
+    const q = search;
+    void recentRevision;
     searchError = false;
     loading = Boolean(q);
-    if (list) list.scrollTop = 0;
     if (!q) { pinning = false; return; }
     const controller = new AbortController();
     const { signal } = controller;
@@ -203,7 +207,11 @@
   const keys = $derived([...channelHits.map((c) => `channel:${c.id}`), ...hits.map((hit) => hit.key)]);
   const index = $derived(Math.max(0, selected ? keys.indexOf(selected) : 0));
   const active = $derived(hits[index - channelHits.length] as Hit | undefined);
-  const target = $derived(active && (overrides[active.key] ?? active.attachment));
+  function fileFor(hit: Hit) {
+    const id = overrides[hit.key];
+    return id ? hit.item.attachments?.find((file) => file.id === id) ?? hit.attachment : hit.attachment;
+  }
+  const target = $derived(active && fileFor(active));
   const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
   const waiting = $derived(term ? loading : recents === null && !recentError);
@@ -235,7 +243,7 @@
   async function jump(hit?: Hit, channel?: Channel) {
     if (dragging) return;
     if (hit) {
-      remember(hit, overrides[hit.key] ?? hit.attachment);
+      remember(hit, fileFor(hit));
       await onSelectItem(hit.item);
     } else if (channel) {
       await onSelectChannel(channel.slug);
@@ -318,6 +326,11 @@
     return options;
   });
   const primaryCopy = $derived(actions.find((action) => action.shortcut === `${mod}C`));
+  const actionTarget = $derived([active?.item.id, exportFile?.id, ...actions.map(action => action.label)].join(':'));
+  let openedFor = '';
+  $effect(() => {
+    if (menu && openedFor !== actionTarget) menu = false;
+  });
 
   function pick(index: number, scroll = false) {
     if (!keys.length || menu) return;
@@ -373,7 +386,7 @@
         return;
       }
     }
-    overrides[active.key] = file;
+    overrides[active.key] = file.id;
     input.focus();
   }
 
@@ -384,14 +397,17 @@
     overrides = {};
     const next = hits.find((hit) => hit.item.id === id && hit.attachment?.id === file?.id)
       ?? hits.find((hit) => hit.item.id === id);
-    if (next && file) overrides[next.key] = file;
+    if (next && file) overrides[next.key] = file.id;
     selected = next?.key ?? null;
     input.focus();
     void tick().then(() => { if (!disposed) pick(index, true); });
   }
 
   function toggleActions() {
-    if (!menu && active) selected = active.key;
+    if (!menu && active) {
+      selected = active.key;
+      openedFor = actionTarget;
+    }
     menu = !menu && Boolean(active);
     actionIndex = 0;
     input.focus();
@@ -548,7 +564,7 @@
           <div class:tiles={grid && !group.strip} class:strip={group.strip}>
             {#each group.hits as hit, n (hit.key)}
               {@const item = hit.item}
-              {@const file = overrides[hit.key] ?? hit.attachment}
+              {@const file = fileFor(hit)}
               {@const title = itemTitle(item, file)}
               {@const i = group.start + n}
               {@const parts = highlight ? title.split(highlight) : [title]}
@@ -642,7 +658,7 @@
 </div>
 
 {#if aroundAnchor}
-  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating} {currentChannels}
+  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating} {currentChannels} {recentRevision}
     onClose={() => {
       aroundAnchor = null;
       void tick().then(() => { if (!disposed) input.focus(); });

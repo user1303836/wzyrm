@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTestDB(t *testing.T) *DB {
@@ -154,5 +155,275 @@ func TestEventLogReplayPopulatesPayloads(t *testing.T) {
 		if !seen[typ] {
 			t.Errorf("expected event %s in replay log", typ)
 		}
+	}
+}
+
+func TestMoveFromScratchpadToPermanentChannelSurvivesSweep(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	scratch, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	general, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: scratch.ID, Body: "keep this"})
+	if err != nil || item.ExpiresAt == nil {
+		t.Fatal(item, err)
+	}
+	same, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &scratch.ID}, "me")
+	if err != nil || same.ExpiresAt == nil || !same.ExpiresAt.Equal(*item.ExpiresAt) {
+		t.Fatal("editing in place changed expiry", same, err)
+	}
+	moved, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &general.ID}, "me")
+	if err != nil || moved.ExpiresAt != nil {
+		t.Fatal("permanent save still expires", moved, err)
+	}
+	past := time.Now().Add(-time.Hour)
+	due, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: scratch.ID, Body: "last minute move", ExpiresAt: &past})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.UpdateItem(ctx, due.ID, UpdateItemInput{ChannelID: &general.ID}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := d.SweepExpired(ctx); err != nil || len(events) != 0 {
+		t.Fatal("swept a permanent save", events, err)
+	}
+	if got, err := d.GetItem(ctx, due.ID); err != nil || got.ChannelID != general.ID {
+		t.Fatal(got, err)
+	}
+}
+
+func TestDeletionRemovesOnlyAffectedOfflinePins(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Drops", Slug: "drops"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, _, err := d.CreateThread(ctx, ch.ID, nil, "Mix", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := func(kind, id string) {
+		t.Helper()
+		if _, err := d.AddOfflinePin(ctx, kind, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(channel string, threadID *string) string {
+		t.Helper()
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: channel, ThreadID: threadID,
+			Attachments: []CreateAttachmentInput{{Kind: "file", Filename: "take.txt"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin("item", item.ID)
+		pin("attachment", item.Attachments[0].ID)
+		return item.ID
+	}
+	general, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := save(general.ID, nil)
+	pin("channel", ch.ID)
+	single := save(ch.ID, nil)
+	save(ch.ID, nil)
+	save(ch.ID, &thread.ID)
+	check := func(want int) {
+		t.Helper()
+		pins, err := d.ListOfflinePins(ctx)
+		if err != nil || len(pins) != want {
+			t.Fatalf("got %d pins, want %d: %v", len(pins), want, err)
+		}
+		for _, pin := range pins {
+			switch pin.TargetKind {
+			case "item":
+				_, err = d.GetItem(ctx, pin.TargetID)
+			case "attachment":
+				_, err = d.GetAttachment(ctx, pin.TargetID)
+			case "channel":
+				_, err = d.GetChannel(ctx, pin.TargetID)
+			}
+			if err != nil {
+				t.Fatalf("orphaned pin %+v: %v", pin, err)
+			}
+		}
+	}
+	check(9)
+	if _, err := d.SoftDeleteItem(ctx, single, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(7)
+	if _, err := d.DeleteThread(ctx, thread.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(5)
+	if _, err := d.DeleteChannel(ctx, ch.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := d.SoftDeleteItem(ctx, keep, "me"); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+}
+
+func TestMovingConversationKeepsRepliesReachable(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	from, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, Body: "keep this discussion"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := root
+	var replies, threads []string
+	for _, body := range []string{"child", "grandchild"} {
+		th, _, err := d.CreateThread(ctx, from.ID, &parent.ID, body, "", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent, _, err = d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, ThreadID: &th.ID, Body: body})
+		if err != nil || parent.ExpiresAt == nil {
+			t.Fatal(parent, err)
+		}
+		threads = append(threads, th.ID)
+		replies = append(replies, parent.ID)
+	}
+	if _, _, err := d.UpdateItem(ctx, root.ID, UpdateItemInput{ThreadID: &threads[1]}, "me"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("moved a parent inside its own discussion", err)
+	}
+	_, events, err := d.UpdateItem(ctx, root.ID, UpdateItemInput{ChannelID: &to.ID, ClearThread: true}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[0].ItemID != root.ID || events[1].ItemID != replies[0] || events[2].ItemID != replies[1] {
+		t.Fatal("missing move events", events)
+	}
+	for i, id := range replies {
+		th, err := d.GetThread(ctx, threads[i])
+		if err != nil || th.ChannelID != to.ID {
+			t.Fatalf("thread left behind: %+v %v", th, err)
+		}
+		rows, err := d.ListItems(ctx, ListItemsFilter{ChannelID: to.ID, ThreadID: &th.ID})
+		if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].ExpiresAt != nil {
+			t.Fatalf("reply missing or still expiring: %+v %v", rows, err)
+		}
+	}
+	if _, err := d.DeleteChannel(ctx, from.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range replies {
+		if _, err := d.GetItem(ctx, id); err != nil {
+			t.Fatal("old channel deletion lost a reply", err)
+		}
+	}
+}
+
+func TestThreadMembershipFollowsChannel(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	from, err := d.GetChannel(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, _, err := d.CreateThread(ctx, from.ID, nil, "Inbox", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, ThreadID: &th.ID, Body: "single move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &to.ID}, "me")
+	if err != nil || moved.ThreadID != nil {
+		t.Fatalf("invisible cross-channel post: %+v %v", moved, err)
+	}
+	if _, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: to.ID, ThreadID: &th.ID, Body: "wrong channel"}); err == nil {
+		t.Error("created a post in another channel's thread")
+	}
+	if _, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ThreadID: &th.ID}, "me"); err == nil {
+		t.Error("moved a post into another channel's thread")
+	}
+	if _, _, err := d.CreateThread(ctx, from.ID, &item.ID, "Reply", "", "me"); err == nil {
+		t.Error("created a thread on a parent in another channel")
+	}
+}
+
+func TestBodyEditRefreshesInlineTagsAndLinks(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "Before #past #manual #dismissed https://gone.invalid/story https://stay.invalid/reading", Tags: []string{"manual"}})
+	if err != nil || len(item.Links) != 2 {
+		t.Fatal(item, err)
+	}
+	if _, _, err := d.ModifyItemTags(ctx, item.ID, nil, []string{"dismissed"}, "manual", "me"); err != nil {
+		t.Fatal(err)
+	}
+	var retained string
+	for _, link := range item.Links {
+		word := "removedarticle"
+		if link.Domain == "stay.invalid" {
+			retained = link.ID
+			word = "retainedarticle"
+		}
+		if _, err := d.UpdateLinkEmbedWithArticle(ctx, link.ID, "", "", "Title", "", "", "", word, word, "ready"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := "After #future #dismissed https://stay.invalid/reading https://new.invalid/story"
+	updated, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{Body: &body}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Links) != 2 {
+		t.Fatalf("wrong links: %+v", updated.Links)
+	}
+	for _, link := range updated.Links {
+		switch link.Domain {
+		case "stay.invalid":
+			if link.ID != retained || link.ArticleMarkdown != "retainedarticle" {
+				t.Error("lost Reader content", link)
+			}
+		case "new.invalid":
+			if link.Status != "pending" {
+				t.Error("new URL not scheduled", link)
+			}
+		default:
+			t.Error("stale link", link)
+		}
+	}
+	for query, want := range map[string]int{"tag:past": 0, "tag:future": 1, "tag:manual": 1, "tag:dismissed": 0, "domain:gone.invalid": 0, "domain:new.invalid": 1, "removedarticle": 0, "retainedarticle": 1} {
+		if hits, err := d.Search(ctx, ParseSearchQuery(query)); err != nil || len(hits) != want {
+			t.Errorf("%s: got %d, want %d, %v", query, len(hits), want, err)
+		}
+	}
+	quote, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "A quote", RefRelation: "derived", Metadata: map[string]any{"derived_kind": "article_quote"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = d.UpdateItem(ctx, quote.ID, UpdateItemInput{Body: &body}, "me")
+	if err != nil || len(updated.Links) != 0 {
+		t.Fatal("editing a quote created a URL preview", updated, err)
 	}
 }

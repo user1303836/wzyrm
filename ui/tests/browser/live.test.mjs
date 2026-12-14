@@ -1,0 +1,565 @@
+// Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+let browser, daemon, home, baseURL;
+
+before(async () => {
+  const binary = resolve(process.env.WZYRM_TEST_DAEMON);
+  const socket = createServer().listen(0, '127.0.0.1');
+  await once(socket, 'listening');
+  const listen = '127.0.0.1:' + socket.address().port;
+  await new Promise(done => socket.close(done));
+  baseURL = 'http://' + listen;
+  home = await mkdtemp(join(tmpdir(), 'wzyrm-bughunt-'));
+  daemon = spawn(binary, ['--data-dir', home, '--listen', listen, '--ts-mode', 'none'], {
+    env: { HOME: home, WZYRM_DATA_DIR: home, WZYRM_LAN_DISCOVERY: 'false', WZYRM_AUTO_DOWNLOAD_MEDIA: 'false' },
+    stdio: 'inherit'
+  });
+  await once(daemon, 'spawn');
+  for (let i = 0; i < 100; ++i) {
+    if (daemon.exitCode !== null) throw new Error('Test hub exited');
+    if (await fetch(baseURL).then(r => r.ok).catch(() => false)) break;
+    await delay(50);
+  }
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+});
+
+after(async () => {
+  await browser?.close();
+  if (daemon?.pid && daemon.exitCode === null) {
+    const exited = once(daemon, 'exit');
+    daemon.kill();
+    await exited;
+  }
+  if (home) await rm(home, { recursive: true, force: true });
+});
+
+async function openPage(t, sharedContext) {
+  const context = sharedContext ?? await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  if (!sharedContext) t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.goto('/');
+  await page.getByTitle('Hub connection & Tailscale setup').filter({ hasText: /Local|Connected|Tailscale/ }).waitFor();
+  await page.locator('main textarea').waitFor();
+  return page;
+}
+
+test('a rejected save keeps the draft and staged file until a successful retry', async t => {
+  const page = await openPage(t);
+  const composer = page.locator('main textarea');
+  const draft = 'Keep my unsent work';
+  await composer.fill(draft);
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('work')
+  });
+  const preview = page.getByRole('button', { name: 'Remove keep.txt' });
+  await preview.waitFor();
+  const path = '/api/v1/channels/general/items';
+  await page.route(path, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
+  await composer.press('Enter');
+  await page.getByText('storage_offline', { exact: true }).waitFor();
+  assert.equal(await composer.inputValue(), draft);
+  assert.equal(await preview.count(), 1);
+  await composer.press('Enter');
+  await page.locator('article').getByText(draft, { exact: true }).waitFor();
+  assert.equal(await composer.inputValue(), '');
+  assert.equal(await preview.count(), 0);
+  await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
+});
+
+test('rejected replies preserve both the original draft and text typed while sending', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });
+  const parent = page.locator(`article[data-item-id="${(await post.json()).id}"]`);
+  await parent.hover();
+  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  const reply = page.getByPlaceholder('Reply in thread...');
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route('/api/v1/channels/general/items', route => resolve(route), { times: 1 });
+  await reply.fill('First draft');
+  await reply.press('Enter');
+  const request = await promise;
+  await reply.fill('Next thought');
+  await request.fulfill({ status: 503, json: { error: 'storage_offline' } });
+  await page.getByText(/Failed to send reply/).waitFor();
+  assert.equal(await reply.inputValue(), 'First draft\nNext thought');
+});
+
+async function abortOutboxTransaction(page, operation) {
+  await page.evaluate(operation => {
+    const original = IDBObjectStore.prototype[operation];
+    IDBObjectStore.prototype[operation] = function (...args) {
+      const request = original.apply(this, args);
+      if (this.name === 'outbox') {
+        IDBObjectStore.prototype[operation] = original;
+        request.addEventListener('success', () => this.transaction.abort());
+      }
+      return request;
+    };
+  }, operation);
+}
+
+test('a rolled back Outbox write does not claim a save or lose the draft', async t => {
+  const page = await openPage(t);
+  await abortOutboxTransaction(page, 'put');
+  const composer = page.locator('main textarea');
+  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await composer.fill('Local only');
+  await composer.press('Enter');
+  await page.getByText(/transaction aborted|Saved to offline queue/).first().waitFor();
+  assert.equal(await composer.inputValue(), 'Local only');
+  assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
+});
+
+test('an aborted discard keeps the Outbox item available for retry', async t => {
+  const page = await openPage(t);
+  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  const composer = page.locator('main textarea');
+  await composer.fill('Discard after sync');
+  await composer.press('Enter');
+  await page.locator('[data-outbox-trigger]').click();
+  await abortOutboxTransaction(page, 'delete');
+  const discard = page.locator('[data-outbox-discard]');
+  await discard.click();
+  await page.getByText(/discard.*queued item/i).first().waitFor();
+  assert.equal(await page.getByText('Discarded queued item').count(), 0);
+  await discard.click();
+  await page.getByText('Discarded queued item').waitFor();
+  assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
+});
+
+test('retrying after local cleanup failed does not post the same save twice', async t => {
+  const page = await openPage(t);
+  const path = '/api/v1/channels/general/items';
+  const composer = page.locator('main textarea');
+  await page.route(path, route => route.abort(), { times: 1 });
+  await composer.fill('Once only');
+  await composer.press('Enter');
+  await page.locator('[data-outbox-trigger]').click();
+  const retry = page.locator('[data-outbox-retry]');
+  await abortOutboxTransaction(page, 'delete');
+  await retry.click();
+  await page.locator('article:not([data-item-id^="queued-"])').getByText('Once only', { exact: true }).waitFor();
+  await retry.click();
+  await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+  const rows = await (await page.request.get(path)).json();
+  assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
+});
+
+test('two tabs reconnecting together flush each pending save once', async t => {
+  const first = await openPage(t);
+  const second = await openPage(t, first.context());
+  const path = '/api/v1/channels/general/items';
+  await first.route(path, route => route.abort(), { times: 1 });
+  const composer = first.locator('main textarea');
+  await composer.fill('Two windows');
+  await composer.press('Enter');
+  await first.locator('[data-outbox-trigger]').waitFor();
+  await first.context().route(path, async route => {
+    if (route.request().method() === 'POST') await delay(150);
+    await route.continue();
+  });
+  await Promise.all([first, second].map(page => page.evaluate(() => dispatchEvent(new Event('online')))));
+  for (const page of [first, second]) {
+    await page.locator('article:not([data-item-id^="queued-"])').getByText('Two windows').first().waitFor();
+    await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
+  }
+  const saves = await (await first.request.get(path)).json();
+  assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
+});
+
+async function save(page, body, extra = {}) {
+  const response = await page.request.post('/api/v1/channels/general/items', { data: { body, ...extra } });
+  assert.equal(response.status(), 201);
+  return response.json();
+}
+
+test('a move from another client removes a pinned post from both source views', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Pinned move', { pinned: true });
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.waitFor();
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const pinned = page.locator('[data-wzyrm-part="pinned-drawer"]').getByText(post.body, { exact: true });
+  await pinned.waitFor();
+  const response = await page.request.patch('/api/v1/items/' + post.id, { data: { channel_slug: 'notes' } });
+  assert.equal(response.status(), 200);
+  await Promise.all([card, pinned].map(row => row.waitFor({ state: 'detached' })));
+  await page.getByRole('button', { name: 'Close pinned drawer' }).click();
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await card.waitFor();
+});
+
+test('file lens gains new files and drops a post when its last file is removed', async t => {
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  await page.waitForURL('**/#lens/file');
+  const response = await page.request.post('/api/v1/channels/general/items', {
+    multipart: { body: 'Has accompanying text', files: { name: 'design.txt', mimeType: 'text/plain', buffer: Buffer.from('file') } }
+  });
+  assert.equal(response.status(), 201);
+  const post = await response.json();
+  const row = page.locator(`article[data-item-id="${post.id}"]`);
+  await row.waitFor();
+  assert.equal((await page.request.delete('/api/v1/attachments/' + post.attachments[0].id)).status(), 200);
+  await row.waitFor({ state: 'detached' });
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await row.getByText(post.body, { exact: true }).waitFor();
+});
+
+test('tag results drop a post when another client removes the tag', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Tagged #trackme');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
+  await card.getByRole('button', { name: '#trackme', exact: true }).last().click();
+  await loaded;
+  await card.waitFor();
+  const response = await page.request.post('/api/v1/items/' + post.id + '/tags', { data: { remove: ['trackme'] } });
+  assert.equal(response.status(), 200);
+  await card.waitFor({ state: 'detached' });
+});
+
+test('out-of-order item reads keep the stream in channel order', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route('**/api/v1/items/*', route => resolve(route), { times: 1 });
+  const first = await save(page, 'First in burst');
+  const delayed = await promise;
+  const second = await save(page, 'Second in burst');
+  await page.locator(`[data-item-id="${second.id}"]`).waitFor();
+  await delayed.continue();
+  await page.locator(`[data-item-id="${first.id}"]`).waitFor();
+  const order = await page.locator('main article').evaluateAll(cards => cards.map(card => card.dataset.itemId));
+  assert.ok(order.indexOf(first.id) < order.indexOf(second.id));
+});
+
+test('a live reply arriving before its POST response renders once', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Slow response parent');
+  const parent = page.locator(`main article[data-item-id="${post.id}"]`);
+  await parent.hover();
+  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const reply = thread.getByText('Early reply', { exact: true });
+  await page.route('/api/v1/channels/general/items', async route => {
+    const response = await route.fetch();
+    await reply.waitFor();
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await thread.locator('textarea').fill('Early reply');
+  const posted = page.waitForResponse(r => r.url().endsWith('/general/items') && r.request().method() === 'POST');
+  await thread.locator('textarea').press('Enter');
+  await (await posted).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await reply.count(), 1);
+  assert.equal(await thread.getByText('Sending...').count(), 0);
+});
+
+test('the first remote reply and its deletion update the open thread and parent count', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Remote parent');
+  const parent = page.locator(`main article[data-item-id="${post.id}"]`);
+  await parent.hover();
+  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(/No replies yet/).waitFor();
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
+  assert.equal(response.status(), 201);
+  const reply = await save(page, 'Remote reply', { thread_id: (await response.json()).id });
+  const row = drawer.getByText(reply.body, { exact: true });
+  await row.waitFor();
+  await parent.getByText('1 reply').waitFor();
+  assert.equal((await page.request.delete('/api/v1/items/' + reply.id)).status(), 200);
+  await row.waitFor({ state: 'detached' });
+  await parent.getByText('1 reply').waitFor({ state: 'detached' });
+});
+
+async function find(page, query) {
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const input = page.getByRole('combobox', { name: 'Quick Find' });
+  const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
+  await input.fill(query);
+  await loaded;
+  await page.locator('#qf-results[aria-busy="false"]').waitFor();
+  return input;
+}
+
+test('Quick Find stops offering edited and deleted hits while the query stays open', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'canaryfind original');
+  const input = await find(page, 'canaryfind');
+  const results = page.locator('#qf-results');
+  await results.getByRole('option', { name: post.body }).waitFor();
+  const path = '/api/v1/items/' + post.id;
+  assert.equal((await page.request.patch(path, { data: { body: 'canaryfind updated' } })).status(), 200);
+  await results.getByRole('option', { name: 'canaryfind updated' }).waitFor();
+  assert.equal((await page.request.delete(path)).status(), 200);
+  await results.getByText(/No matches/).waitFor();
+  assert.equal(await results.getByRole('option').count(), 0);
+  assert.equal(await input.inputValue(), 'canaryfind');
+});
+
+test('a deleted filmstrip selection cannot remain the active Quick Find file', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'filmstripcheck');
+  for (const name of ['retained.txt', 'removed.txt']) form.append('files', new Blob([name], { type: 'text/plain' }), name);
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const input = await find(page, 'filmstripcheck');
+  const [first, second] = post.attachments;
+  await input.press('Alt+ArrowRight');
+  const selected = id => page.locator(`#qf-results [aria-selected="true"][data-attachment-id="${id}"]`);
+  await selected(second.id).waitFor();
+  assert.equal((await page.request.delete('/api/v1/attachments/' + second.id)).status(), 200);
+  await selected(first.id).waitFor();
+});
+
+test('Saved around this time tracks edits and cannot jump to a deleted anchor', async t => {
+  const page = await openPage(t);
+  const anchor = await save(page, 'aroundpivot');
+  const other = await save(page, 'Nearby note');
+  const input = await find(page, 'aroundpivot');
+  await input.press('Control+j');
+  await page.getByRole('menuitem', { name: 'Saved around this time' }).click();
+  const drawer = page.locator('[data-wzyrm-part="around-time"]');
+  await drawer.locator(`[data-around-id="${other.id}"]`).waitFor();
+  const updated = await page.request.patch('/api/v1/items/' + other.id, { data: { body: 'Updated nearby' } });
+  assert.equal(updated.status(), 200);
+  await drawer.getByText('Updated nearby').waitFor();
+  assert.equal((await page.request.delete('/api/v1/items/' + anchor.id)).status(), 200);
+  await drawer.getByText(/no longer available/).waitFor();
+  assert.equal(await drawer.locator('[data-anchor="true"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'detached' });
+  assert.equal(await input.inputValue(), 'aroundpivot');
+});
+
+test('arrivals keep the composer and expanded or collapsed Shelf usable at both widths', async t => {
+  const page = await openPage(t);
+  const part = name => page.locator(`[data-wzyrm-part="${name}"]`);
+  const arrival = part('incoming');
+  await save(page, 'Transfer for the Shelf', { source_device: 'Phone' });
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await part('shelf').waitFor();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 780 });
+    for (const name of ['Collapse shelf', 'Expand shelf']) {
+      const button = part('shelf').getByRole('button', { name });
+      await button.waitFor();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const [toast, shelf, composer] = await Promise.all([arrival, part('shelf'), part('composer')].map(node => node.boundingBox()));
+      assert.ok(toast.y + toast.height <= Math.min(shelf.y, composer.y), `${name} is covered at width ${width}`);
+      await button.click();
+    }
+  }
+});
+
+test('remote channel deletion clears the open inspector, Shelf, search and destination', async t => {
+  const page = await openPage(t);
+  const channel = '/api/v1/channels/travel';
+  const created = await page.request.post('/api/v1/channels', { data: { name: 'Travel', slug: 'travel' } });
+  assert.equal(created.status(), 201);
+  await page.locator('[data-channel-drop-slug="travel"]').click();
+  const result = await page.request.post(channel + '/items', { data: { body: 'travelcanary', source_device: 'Phone' } });
+  assert.equal(result.status(), 201);
+  const post = await result.json();
+  const part = name => page.locator(`[data-wzyrm-part="${name}"]`);
+  const arrival = part('incoming');
+  await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+  await part('shelf').waitFor();
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.hover();
+  await card.getByRole('button', { name: 'Inspect item' }).click();
+  await part('inspector-drawer').waitFor();
+  await find(page, post.body);
+  await page.locator('#qf-results').getByRole('option', { name: post.body }).waitFor();
+  assert.equal((await page.request.delete(channel)).status(), 200);
+  await page.locator('[data-channel-drop-slug="travel"]').waitFor({ state: 'detached' });
+  await page.locator('#qf-results').getByText(/No matches/).waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForURL('**/#channel/general');
+  for (const row of [card, arrival, part('shelf'), part('inspector-drawer')]) await row.waitFor({ state: 'detached' });
+  await page.locator('main textarea').fill('Back to general');
+  await page.locator('main textarea').press('Enter');
+  await page.locator('main article').getByText('Back to general', { exact: true }).waitFor();
+});
+
+test('deleting the open reply thread removes its rows and resets the parent', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Delete replies parent');
+  const created = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
+  const thread = await created.json();
+  const reply = await save(page, 'Remove all replies', { thread_id: thread.id });
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.getByText('1 reply').waitFor();
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(reply.body, { exact: true }).waitFor();
+  assert.equal((await page.request.delete('/api/v1/threads/' + thread.id)).status(), 200);
+  await drawer.waitFor({ state: 'detached' });
+  await card.getByText('1 reply').waitFor({ state: 'detached' });
+  await card.hover();
+  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await drawer.getByText(/No replies yet/).waitFor();
+});
+
+test('Quick Find closes the action menu if its selected file vanishes', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'targetlost');
+  form.append('files', new Blob(['document']), 'lost.txt');
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const input = await find(page, post.body);
+  await input.press('Control+j');
+  const menu = page.getByRole('menu', { name: 'Item actions' });
+  await menu.getByText('Share 24h Link to File').waitFor();
+  await input.press('End');
+  assert.equal((await page.request.delete('/api/v1/attachments/' + post.attachments[0].id)).status(), 200);
+  await page.locator('#qf-results [aria-selected="true"][data-attachment-id]').waitFor({ state: 'detached' });
+  if (await menu.isVisible()) await input.press('Enter');
+  await menu.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await input.press('Control+j');
+  await menu.getByText('Share 24h Link to Item').waitFor();
+});
+
+test('category creation, collapse, rename and deletion sync across open sidebars', async t => {
+  const page = await openPage(t);
+  const other = await openPage(t);
+  const category = win => win.getByRole('button', { name: 'Boardwalk', exact: true });
+  const notes = page.locator('[data-channel-drop-slug="notes"]');
+  await other.getByRole('button', { name: 'New category', exact: true }).click();
+  const input = other.getByPlaceholder(/Category name/);
+  await input.fill('Boardwalk');
+  await input.press('Enter');
+  await category(other).waitFor();
+  await category(page).waitFor();
+  const categories = await (await page.request.get('/api/v1/categories')).json();
+  const { id } = categories.find(c => c.name === 'Boardwalk');
+  const url = '/api/v1/categories/' + id;
+  assert.equal((await other.request.patch('/api/v1/channels/notes', { data: { category_id: id } })).status(), 200);
+  await category(other).locator('..').locator('[data-channel-drop-slug="notes"]').waitFor();
+  await category(other).click();
+  await notes.waitFor({ state: 'hidden' });
+  assert.equal((await other.request.patch(url, { data: { name: 'Marina' } })).status(), 200);
+  const renamed = page.getByRole('button', { name: 'Marina', exact: true });
+  await renamed.waitFor();
+  assert.equal((await other.request.delete(url)).status(), 200);
+  await renamed.waitFor({ state: 'detached' });
+  await notes.waitFor();
+});
+
+test('a library relocation during a chunk shows the handoff and retains the staged file', async t => {
+  const page = await openPage(t);
+  await page.route('**/api/v1/uploads/*', route => route.fulfill({
+    status: 409, json: { error: 'library_relocated', relocated_to: baseURL + '/new-library' }
+  }), { times: 1 });
+  const composer = page.locator('main textarea');
+  await composer.fill('Move with my file');
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'recording.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8 * 1024 * 1024)
+  });
+  await composer.press('Enter');
+  await page.locator('[data-relocation-banner]').getByText(baseURL + '/new-library').waitFor();
+  assert.equal(await composer.inputValue(), 'Move with my file');
+  await page.getByRole('button', { name: 'Remove recording.bin' }).waitFor();
+  assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
+});
+
+test('a new window prunes Shelf saves deleted while the app was closed', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await openPage(t, context);
+  const note = await save(page, 'Removed while away', { source_device: 'Phone' });
+  const incoming = page.locator('[data-wzyrm-part="incoming"]');
+  await incoming.getByRole('button', { name: 'Add to Shelf' }).click();
+  const shelf = '[data-wzyrm-part="shelf"]';
+  await page.locator(shelf).waitFor();
+  const key = await page.evaluate(() => 'wzyrm_shelf:' + localStorage.wzyrm_library_id);
+  await page.close();
+  assert.equal((await context.request.delete('/api/v1/items/' + note.id)).status(), 200);
+  const next = await openPage(t, context);
+  await next.waitForFunction(key => !JSON.parse(localStorage.getItem(key)).entries.length, key);
+  assert.equal(await next.locator(shelf).count(), 0);
+});
+
+test('switching libraries retires the previous inspector and ignores late status responses', { timeout: 15000 }, async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'From the previous library');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.hover();
+  await card.getByRole('button', { name: 'Inspect item' }).click();
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await drawer.waitFor();
+  const composer = page.locator('main textarea');
+  const path = '/api/v1/channels/general/items';
+  await page.route(path, route => route.fulfill({
+    status: 409, json: { error: 'library_relocated', relocated_to: baseURL }
+  }), { times: 1 });
+  const delayed = Promise.withResolvers();
+  await page.route('/api/v1/status?refresh=1', route => delayed.resolve(route), { times: 1 });
+  await composer.fill('Check connection');
+  await composer.press('Enter');
+  await page.locator('[data-relocation-switch-btn]').waitFor();
+  const previous = await delayed.promise;
+  const previousStatus = await previous.fetch();
+  const boot = await (await page.request.get('/api/v1/bootstrap')).json();
+  const status = await (await page.request.get('/api/v1/status')).json();
+  boot.server_info.library_id = status.hub.library_id = 'second-library';
+  boot.status = status;
+  await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
+  await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
+  await page.route('**/api/v1/channels/general/items*', route => route.fulfill({ json: [] }));
+  await page.locator('[data-relocation-switch-btn]').click();
+  await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
+  await card.waitFor({ state: 'detached' });
+  await drawer.waitFor({ state: 'detached' });
+  const oldResponse = page.waitForResponse(response => response.request() === previous.request());
+  await previous.fulfill({ response: previousStatus });
+  await (await oldResponse).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => localStorage.wzyrm_library_id), 'second-library');
+});
+
+test('browser Shelf drag reorders the saved references even after pointer cancellation', async t => {
+  const page = await openPage(t);
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  const arrival = page.locator('[data-wzyrm-part="incoming"]');
+  const entries = [];
+  for (const name of ['First drag', 'Second drag', 'Third drag']) {
+    const post = await save(page, name, { source_device: 'Office Phone' });
+    entries.push(post.id);
+    await arrival.getByText(new RegExp(name)).waitFor();
+    await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
+    await shelf.locator(`[data-key="item:${post.id}"]`).waitFor();
+    await arrival.getByRole('button', { name: 'Dismiss arrival' }).click();
+    await arrival.waitFor({ state: 'detached' });
+  }
+  const tiles = shelf.locator('button.tile');
+  await tiles.first().dragTo(tiles.last());
+  await page.waitForFunction(id =>
+    document.querySelector('[data-wzyrm-part="shelf"] [data-key]')?.dataset.key === 'item:' + id, entries[1]);
+  await shelf.getByRole('button', { name: 'Save as Reference' }).click();
+  const form = page.getByRole('dialog', { name: 'Save as Reference' });
+  const posted = page.waitForResponse(r => r.url().endsWith('/api/v1/items') && r.request().method() === 'POST');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  const result = await (await posted).json();
+  assert.deepEqual(result.metadata.shelf_entries.map(e => e.item_id), [entries[1], entries[2], entries[0]]);
+});

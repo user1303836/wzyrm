@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { postShelfReference } from '../lib/api';
+  import { tick, untrack } from 'svelte';
+  import { fetchItem, HttpError, postShelfReference } from '../lib/api';
   import { channelIndex } from '../lib/channels';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
@@ -15,10 +15,11 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { shelf, channels, status, detached = false, onNotify, onPosted }: {
+  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted }: {
     shelf: ShelfStore;
     channels: Channel[];
     status?: StatusResponse | null;
+    connected?: boolean;
     detached?: boolean;
     onNotify: (message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
@@ -45,6 +46,28 @@
   let over = $state('');
   let suppressClick = false;
   let origin: { key: string; x: number; y: number; pointer: number } | null = null;
+
+  $effect(() => {
+    const store = shelf;
+    if (!connected || !store.libraryId) return;
+    const ids = untrack(() => new Set([...$shelf.entries, ...$shelf.lastClearedShelf].map(entry => entry.item.id)));
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function refresh() {
+      for (const id of ids) {
+        if (signal.aborted) return;
+        let item: Item | undefined;
+        try {
+          item = await fetchItem(id, signal);
+        } catch (err) {
+          if (!(err instanceof HttpError && err.status === 404)) continue;
+        }
+        if (!signal.aborted) await store.reconcile(id, item);
+      }
+    }
+    void refresh().catch(report);
+    return () => controller.abort();
+  });
 
   function report(err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -195,7 +218,8 @@
   }
 </script>
 
-<svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={resetDrag} onblur={resetDrag} />
+<svelte:window onpointermove={pointerMove} onpointerup={pointerUp}
+  onpointercancel={(e) => { if (origin?.pointer === e.pointerId) resetDrag(); }} onblur={resetDrag} />
 
 {#if entries.length}
   <div class="shelf" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">

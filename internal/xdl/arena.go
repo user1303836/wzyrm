@@ -490,11 +490,13 @@ func (w *Worker) archiveArena(ctx context.Context, item *model.Item, link MediaL
 		if err != nil || att == nil {
 			return err
 		}
-		_, ev, err := w.db.UpdateItem(ctx, item.ID, db.UpdateItemInput{
+		_, events, err := w.db.UpdateItem(ctx, item.ID, db.UpdateItemInput{
 			MetadataPatch: map[string]any{"arena_block_files": map[string]string{link.ItemID: att.BlobHash}},
 		}, "system:arena")
 		if err == nil && w.bus != nil {
-			w.bus.Publish(ev)
+			for _, ev := range events {
+				w.bus.Publish(ev)
+			}
 		}
 		return err
 	}

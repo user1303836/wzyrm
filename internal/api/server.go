@@ -95,6 +95,8 @@ type Server struct {
 	handoffLastEmit   time.Time
 	uploadMu          sync.Mutex
 	uploadLocks       map[string]*uploadLockEntry
+	streamMu          sync.Mutex
+	streams           map[*eventStream]struct{}
 }
 
 type uploadLockEntry struct {

@@ -49,7 +49,9 @@
         onEvent: (ev) => {
           seq = Math.max(seq, ev.seq || 0);
           if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
-          if (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.'))) recentRevision++;
+          if (ev.type === 'channel.deleted') channels = channels.filter(ch => ch.id !== ev.channel_id);
+          if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted' ||
+            (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.')))) recentRevision++;
         },
         onStatusChange: (connected) => { if (connected) recentRevision++; }
       });

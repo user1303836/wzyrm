@@ -484,3 +484,135 @@ func TestAudioSliceValidationAndErrors(t *testing.T) {
 		t.Fatalf("corrupt wav slice: code=%d, want 422 (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRevokeClosesExistingEventStreams(t *testing.T) {
+	srv, d := newTestServer(t)
+	h := srv.Handler()
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pair, session, err := d.CreatePairingSession(ctx, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.RequestPairing(ctx, pair, "Phone", "android", "Android"); err != nil {
+		t.Fatal(err)
+	}
+	_, dev, secret, err := d.ApprovePairingSession(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ClaimPairingSession(ctx, session.ID, pair); err != nil {
+		t.Fatal(err)
+	}
+	token, meta, err := d.CreateAPIToken(ctx, "watch", []string{"channels:read"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := selectionFixture(t, h, "before revocation")
+	connect := func(header http.Header) *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events?since_seq=0", &websocket.DialOptions{HTTPHeader: header})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		if _, data, err := conn.Read(ctx); err != nil || !bytes.Contains(data, []byte(first.ID)) {
+			t.Fatalf("missing initial event %s: %v", data, err)
+		}
+		return conn
+	}
+	phone := connect(http.Header{"Cookie": {"wzyrm_session=" + secret}})
+	watch := connect(http.Header{"Authorization": {"Bearer " + token}})
+	owner := connect(nil)
+	for _, path := range []string{"devices/" + dev.ID, "tokens/" + meta.ID} {
+		if rec := doReq(h, "DELETE", "/api/v1/"+path, nil, nil); rec.Code != 200 {
+			t.Fatal(path, rec.Code, rec.Body.String())
+		}
+	}
+	after := selectionFixture(t, h, "after revocation")
+	for name, conn := range map[string]*websocket.Conn{"phone": phone, "watch": watch, "owner": owner} {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				if name == "owner" || ctx.Err() != nil {
+					t.Errorf("%s unexpected read failure: %v", name, err)
+				}
+				break
+			}
+			if bytes.Contains(data, []byte(after.ID)) {
+				if name != "owner" {
+					t.Errorf("revoked %s received a later save", name)
+				}
+				break
+			}
+		}
+	}
+}
+
+func TestCategoryRenameRefusesBlankSidebarLabels(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	cat, err := d.CreateCategory(t.Context(), "Production", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(h, "PATCH", "/api/v1/categories/"+cat.ID, strings.NewReader(`{"name":"   "}`), nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank category name accepted: %d", rec.Code)
+	}
+	cats, err := d.ListCategories(t.Context())
+	if err != nil || len(cats) != 1 || cats[0].Name != "Production" {
+		t.Fatal(cats, err)
+	}
+}
+
+func TestUploadSizeChecksKeepSessionResumable(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	create := func(size int) string {
+		t.Helper()
+		req := fmt.Sprintf(`{"filename":"mix.wav","total_size":%d}`, size)
+		rec := doReq(h, "POST", "/api/v1/uploads", strings.NewReader(req), nil)
+		var session model.UploadSession
+		if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &session) != nil {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return session.ID
+	}
+	chunk := func(id, data string, offset int, expected int) {
+		t.Helper()
+		rec := doReq(h, "PATCH", "/api/v1/uploads/"+id, strings.NewReader(data), map[string]string{"X-Upload-Offset": fmt.Sprint(offset)})
+		if rec.Code != expected {
+			t.Errorf("chunk %q: status %d, want %d", data, rec.Code, expected)
+		}
+	}
+	finish := func(id string, want int) {
+		t.Helper()
+		rec := doReq(h, "POST", "/api/v1/uploads/"+id+"/complete", nil, nil)
+		if rec.Code != want {
+			t.Errorf("complete: status %d, want %d", rec.Code, want)
+		}
+	}
+	short := create(6)
+	chunk(short, "abc", 0, 200)
+	finish(short, 409)
+	chunk(short, "def", 3, 200)
+	finish(short, 200)
+	long := create(6)
+	chunk(long, "abc", 0, 200)
+	chunk(long, "defg", 3, 413)
+	sess, err := d.GetUploadSession(t.Context(), long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(sess.TempPath); err != nil || string(b) != "abc" || sess.ReceivedBytes != 3 {
+		t.Fatalf("wrong resumption point: %q %d %v", b, sess.ReceivedBytes, err)
+	}
+	chunk(long, "def", 3, 200)
+	finish(long, 200)
+	unknown := create(0)
+	chunk(unknown, "unknown byte count", 0, 200)
+	finish(unknown, 200)
+}

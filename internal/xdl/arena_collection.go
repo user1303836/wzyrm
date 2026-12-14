@@ -128,9 +128,11 @@ func (a *arenaArchive) publish(ctx context.Context) error {
 	if !a.primary {
 		patch = map[string]any{"arena_collections": map[string]any{c.Slug: c}}
 	}
-	_, ev, err := a.worker.db.UpdateItem(ctx, a.parent.ID, db.UpdateItemInput{MetadataPatch: patch}, "system:arena")
+	_, events, err := a.worker.db.UpdateItem(ctx, a.parent.ID, db.UpdateItemInput{MetadataPatch: patch}, "system:arena")
 	if err == nil && a.worker.bus != nil {
-		a.worker.bus.Publish(ev)
+		for _, ev := range events {
+			a.worker.bus.Publish(ev)
+		}
 	}
 	a.lastUpdate = time.Now()
 	return err

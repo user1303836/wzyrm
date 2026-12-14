@@ -351,6 +351,7 @@ func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusCreated, cat)
 }
 
@@ -368,10 +369,15 @@ func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
+		writeError(w, http.StatusBadRequest, "invalid category name")
+		return
+	}
 	if err := s.db.UpdateCategory(r.Context(), id, body.Name, body.Position, body.Collapsed); err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -383,6 +389,7 @@ func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.bus.Publish(&model.Event{Type: "categories.updated", Timestamp: time.Now().UTC()})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -505,11 +512,16 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var views []db.ViewAttachmentInfo
+	if s.store.EnableViewsMirror {
+		views, _ = s.db.ListChannelViews(r.Context(), r.PathValue("id"))
+	}
 	ev, err := s.db.DeleteChannel(r.Context(), r.PathValue("id"), auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.reconcileViews(r.Context(), views)
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -567,11 +579,16 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var views []db.ViewAttachmentInfo
+	if s.store.EnableViewsMirror {
+		views, _ = s.db.ListThreadViews(r.Context(), r.PathValue("id"))
+	}
 	ev, err := s.db.DeleteThread(r.Context(), r.PathValue("id"), auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	s.reconcileViews(r.Context(), views)
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -1046,7 +1063,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		targetChannelID = &targetCh.ID
 	}
 
-	updated, ev, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
+	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
 		Body:        req.Body,
 		Pinned:      req.Pinned,
 		ChannelID:   targetChannelID,
@@ -1060,7 +1077,10 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	s.publishItemChanges(r.Context(), existing.ChannelSlug, events...)
+	if req.Body != nil && len(updated.Links) > 0 {
+		s.unfurl.Trigger()
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -1080,7 +1100,7 @@ func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	s.publishItemChanges(r.Context(), "", ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1280,6 +1300,7 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.revokeEventStreams("", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

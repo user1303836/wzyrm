@@ -484,6 +484,9 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM channels WHERE id = ?`, ch.ID); err != nil {
 		return nil, err
 	}
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
+		return nil, err
+	}
 
 	ev := &model.Event{
 		Type:      "channel.deleted",
@@ -579,6 +582,13 @@ func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *s
 
 	// If parentItemID is provided and a reply thread already exists for it, return existing
 	if parentItemID != nil && *parentItemID != "" {
+		var sameChannel bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND channel_id = ? AND deleted_at IS NULL)`, *parentItemID, channelID).Scan(&sameChannel); err != nil {
+			return nil, nil, err
+		}
+		if !sameChannel {
+			return nil, nil, fmt.Errorf("%w: reply parent must belong to this channel", ErrInvalidInput)
+		}
 		var existingID string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM threads WHERE parent_item_id = ?`, *parentItemID).Scan(&existingID)
 		if err == nil {
@@ -646,6 +656,9 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, th.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
 		return nil, err
 	}
 	ev := &model.Event{
@@ -742,6 +755,11 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 
+	if in.ThreadID != nil {
+		if err := validateItemThread(ctx, tx, targetChannelID, *in.ThreadID, ""); err != nil {
+			return nil, nil, err
+		}
+	}
 	extractedURLs := ExtractURLs(in.Body)
 	if in.ArchivedLink != nil || (in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote") {
 		extractedURLs = nil
@@ -859,15 +877,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		}
 	}
 	for _, rawURL := range extractedURLs {
-		domain := ""
-		if u, err := url.Parse(rawURL); err == nil {
-			domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO link_embeds (id, item_id, url, domain, status, created_at)
-			VALUES (?, ?, ?, ?, 'pending', ?)
-		`, d.NewID(), itemID, rawURL, domain, now.Format(time.RFC3339Nano))
-		if err != nil {
+		if err := d.insertBodyLinkTx(ctx, tx, itemID, rawURL, now); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -895,6 +905,11 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	}
 
 	// Insert cross-channel item references
+	if in.Metadata["kind"] == "shelf_collection" {
+		if err := validateShelfTargets(ctx, tx, in.RefItemIDs, metaBytes); err != nil {
+			return nil, nil, err
+		}
+	}
 	rel := in.RefRelation
 	if rel == "" {
 		rel = "embed"
@@ -940,6 +955,103 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 	return item, ev, nil
+}
+
+func validateShelfTargets(ctx context.Context, tx *sql.Tx, ids []string, metadata []byte) error {
+	var shelf struct {
+		Entries []struct {
+			ItemID string `json:"item_id"`
+			FileID string `json:"attachment_id"`
+		} `json:"shelf_entries"`
+	}
+	if err := json.Unmarshal(metadata, &shelf); err != nil || len(ids) == 0 || (shelf.Entries != nil && len(shelf.Entries) == 0) {
+		return fmt.Errorf("%w: empty or invalid shelf", ErrInvalidInput)
+	}
+	refs := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		var available bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE id=? AND deleted_at IS NULL)`, id).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("%w: a shelf item is no longer available", ErrInvalidInput)
+		}
+		refs[id] = true
+	}
+	for _, entry := range shelf.Entries {
+		if !refs[entry.ItemID] {
+			return fmt.Errorf("%w: missing shelf reference", ErrInvalidInput)
+		}
+		if entry.FileID == "" {
+			continue
+		}
+		var available bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attachments WHERE id=? AND item_id=?)`,
+			entry.FileID, entry.ItemID).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return fmt.Errorf("%w: a shelf file is no longer available", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func (d *DB) insertBodyLinkTx(ctx context.Context, tx *sql.Tx, id, rawURL string, now time.Time) error {
+	domain := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO link_embeds (id, item_id, url, domain, status, created_at)
+		VALUES (?, ?, ?, ?, 'pending', ?)
+	`, d.NewID(), id, rawURL, domain, now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (d *DB) editBodyTx(ctx context.Context, tx *sql.Tx, id, body string, now time.Time) error {
+	var previous string
+	var quote bool
+	if err := tx.QueryRowContext(ctx, `SELECT body, COALESCE(json_extract(metadata_json, '$.derived_kind') = 'article_quote', 0)
+		FROM items WHERE id = ?`, id).Scan(&previous, &quote); err != nil {
+		return err
+	}
+	// Apply only the delta so dismissed tags and retained Reader archives stay intact.
+	oldTags, tags := ParseInlineTags(previous), ParseInlineTags(body)
+	for _, tag := range oldTags {
+		if !slices.Contains(tags, tag) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM item_tags WHERE item_id = ? AND source = 'inline'
+				AND tag_id = (SELECT id FROM tags WHERE name = ?)`, id, tag); err != nil {
+				return err
+			}
+		}
+	}
+	for _, tag := range tags {
+		if !slices.Contains(oldTags, tag) {
+			if err := d.attachTagTx(ctx, tx, id, tag, "inline", now); err != nil {
+				return err
+			}
+		}
+	}
+	if quote {
+		return nil
+	}
+	oldLinks, links := ExtractURLs(previous), ExtractURLs(body)
+	for _, link := range oldLinks {
+		if !slices.Contains(links, link) {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM link_embeds WHERE item_id = ? AND url = ?", id, link); err != nil {
+				return err
+			}
+		}
+	}
+	for _, link := range links {
+		if !slices.Contains(oldLinks, link) {
+			if err := d.insertBodyLinkTx(ctx, tx, id, link, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (d *DB) attachTagTx(ctx context.Context, tx *sql.Tx, itemID, tagName, source string, now time.Time) error {
@@ -1428,7 +1540,27 @@ type UpdateItemInput struct {
 	RefRelation   string
 }
 
-func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
+func validateItemThread(ctx context.Context, tx *sql.Tx, channelID, threadID, itemID string) error {
+	var valid bool
+	err := tx.QueryRowContext(ctx, `
+		WITH RECURSIVE ancestors(id) AS (
+			SELECT parent_item_id FROM threads WHERE id = ?
+			UNION
+			SELECT t.parent_item_id FROM ancestors a JOIN items i ON i.id = a.id JOIN threads t ON t.id = i.thread_id
+		)
+		SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND channel_id = ?)
+			AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id = ?)
+	`, threadID, threadID, channelID, itemID).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return fmt.Errorf("%w: choose a thread in the same channel outside this item's replies", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, []*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -1438,17 +1570,17 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	}
 	defer tx.Rollback()
 
-	updated, ev, err := d.updateItemTx(ctx, tx, id, in, actorID)
+	item, events, err := d.updateItemTx(ctx, tx, id, in, actorID)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
-	return updated, ev, nil
+	return item, events, nil
 }
 
-func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
+func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateItemInput, actorID string) (*model.Item, []*model.Event, error) {
 	var curChannelID string
 	var curThreadID, curPinnedAt sql.NullString
 	var curPinned int
@@ -1458,11 +1590,6 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	}
 	if err != nil {
 		return nil, nil, err
-	}
-	if in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID {
-		if err := d.changeArenaContentsTx(ctx, tx, id, curChannelID, *in.ChannelID, actorID); err != nil {
-			return nil, nil, err
-		}
 	}
 
 	now := time.Now().UTC()
@@ -1477,6 +1604,9 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	args = append(args, seq, now.Format(time.RFC3339Nano))
 
 	if in.Body != nil {
+		if err := d.editBodyTx(ctx, tx, id, *in.Body, now); err != nil {
+			return nil, nil, err
+		}
 		sets = append(sets, "body = ?")
 		args = append(args, *in.Body)
 	}
@@ -1491,15 +1621,28 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 			sets = append(sets, "pinned = 0", "pinned_at = NULL", "pinned_by = ''")
 		}
 	}
-	if in.ChannelID != nil && *in.ChannelID != "" {
+	sourceChannel := curChannelID
+	moving := in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID
+	if moving {
+		if in.Pinned == nil || !*in.Pinned {
+			// A scratchpad deadline must not follow a save into a permanent channel.
+			sets = append(sets, `expires_at = CASE WHEN
+				EXISTS (SELECT 1 FROM channels WHERE id = items.channel_id AND (kind = 'scratchpad' OR default_ttl_sec > 0))
+				AND NOT EXISTS (SELECT 1 FROM channels WHERE id = ? AND default_ttl_sec > 0)
+				THEN NULL ELSE expires_at END`)
+			args = append(args, *in.ChannelID)
+		}
 		curChannelID = *in.ChannelID
 		sets = append(sets, "channel_id = ?")
 		args = append(args, curChannelID)
 	}
-	if in.ClearThread {
+	if in.ClearThread || (moving && in.ThreadID == nil) {
 		sets = append(sets, "thread_id = NULL")
 		curThreadID = sql.NullString{}
 	} else if in.ThreadID != nil {
+		if err := validateItemThread(ctx, tx, curChannelID, *in.ThreadID, id); err != nil {
+			return nil, nil, err
+		}
 		sets = append(sets, "thread_id = ?")
 		args = append(args, *in.ThreadID)
 		curThreadID = sql.NullString{String: *in.ThreadID, Valid: true}
@@ -1570,7 +1713,47 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
 	}
-	return updated, ev, nil
+	events := []*model.Event{ev}
+	if moving && updated.ReplyThreadID != nil {
+		// Keep the entire discussion reachable, including nested replies, in the same transaction.
+		thread := *updated.ReplyThreadID
+		result, err := tx.ExecContext(ctx, `UPDATE threads SET channel_id = ? WHERE id = ? AND channel_id = ?`, curChannelID, thread, sourceChannel)
+		if err != nil {
+			return nil, nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return nil, nil, ErrConflict
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, channel_id FROM items WHERE thread_id = ? AND deleted_at IS NULL ORDER BY id`, thread)
+		if err != nil {
+			return nil, nil, err
+		}
+		var ids []string
+		for rows.Next() {
+			var child, channel string
+			if err := rows.Scan(&child, &channel); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			if channel != sourceChannel {
+				rows.Close()
+				return nil, nil, ErrConflict
+			}
+			ids = append(ids, child)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+		for _, child := range ids {
+			_, changes, err := d.updateItemTx(ctx, tx, child, UpdateItemInput{ChannelID: &curChannelID, ThreadID: &thread}, actorID)
+			if err != nil {
+				return nil, nil, err
+			}
+			events = append(events, changes...)
+		}
+	}
+	return updated, events, nil
 }
 
 func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*model.Event, error) {
@@ -1618,6 +1801,11 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 	if err := d.deleteItemFTSTx(ctx, tx, id); err != nil {
 		return nil, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM offline_pins
+		WHERE (target_kind = 'item' AND target_id = ?)
+		   OR (target_kind = 'attachment' AND target_id IN (SELECT id FROM attachments WHERE item_id = ?))`, id, id); err != nil {
+		return nil, err
+	}
 
 	var tidPtr *string
 	if threadID.Valid {
@@ -1642,8 +1830,16 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 
 // SweepExpired soft-deletes unpinned items past expires_at and returns emitted events.
 func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
+	// A move or pin must not invalidate the selection between the scan and deletion.
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	rows, err := d.sql.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM items
 		WHERE expires_at IS NOT NULL AND expires_at <= ? AND pinned = 0 AND deleted_at IS NULL
 		LIMIT 200
@@ -1654,17 +1850,27 @@ func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
 	var ids []string
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		ids = append(ids, id)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	var events []*model.Event
 	for _, id := range ids {
-		if ev, err := d.SoftDeleteItem(ctx, id, "system:ttl"); err == nil && ev != nil {
-			events = append(events, ev)
+		ev, err := d.softDeleteItemTx(ctx, tx, id, "system:ttl")
+		if err != nil {
+			return nil, err
 		}
+		events = append(events, ev)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return events, nil
 }

@@ -832,14 +832,11 @@ export async function uploadFileChunked(
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK_SIZE_BYTES, file.size);
     const slice = file.slice(offset, end);
-    const resp = await fetch(resolveApiUrl(`/api/v1/uploads/${encodeURIComponent(sess.id)}`), {
+    await reqJSON(`/api/v1/uploads/${encodeURIComponent(sess.id)}`, {
       method: 'PATCH',
-      headers: baseHeaders({ 'X-Upload-Offset': String(offset) }),
+      headers: { 'X-Upload-Offset': String(offset) },
       body: slice
     });
-    if (!resp.ok) {
-      throw new HttpError(resp.status, `Chunk upload failed (${resp.status})`);
-    }
     offset = end;
     onProgress?.({ filename, loaded: offset, total: file.size });
   }

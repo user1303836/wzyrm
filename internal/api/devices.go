@@ -372,6 +372,7 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	s.revokeEventStreams(dev.ID, "")
 	// If the caller's own cookie belonged to this revoked device, clear it so a local hub browser isn't stuck sending a dead cookie.
 	if auth.FromCookie && auth.DeviceID == dev.ID {
 		isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")

@@ -107,7 +107,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
 
 ## 4. Core Domain & Data Model
 
-* **`categories`**: `id`, `name`, `position`, `collapsed`
+* **`categories`**: `id`, `name`, `position`, `collapsed`. A live `categories.updated` event signals clients to refresh their sidebar after a category changes.
 * **`channels`**: `id`, `slug`, `name`, `icon`, `category_id`, `position`, `kind` (`stream` | `scratchpad`), `default_view` (`stream` | `grid`), `default_ttl_sec`, `settings_json`
 * **`threads`**: `id`, `channel_id`, `parent_item_id` *(nullable: `NULL` = standalone named sub-thread like `Cron: DSP`; non-null = inline reply thread off a specific item)*, `title`, `archived`, `created_at`, `last_activity_at`
 * **`items`**:
@@ -115,6 +115,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * `author_kind` (`user` | `agent` | `plugin` | `webhook`), `author_name`, `actor_id` *(stamps `Tailscale-User-Login` / token subject for future fine-grained multi-user sharing while keeping v1 UI strictly single-user)*
   * `source_device` (e.g. `s25`, `mac-mini`, `mbp`, `win-pc`)
   * `body` (Markdown), `pinned`, `expires_at`, `metadata_json`, `created_at`, `updated_at`, `deleted_at`
+  * Moving an item to another channel carries its replies with it and emits an `item.updated` event for each moved item. The moved item becomes a top-level post unless the caller supplies a valid destination thread. Moving from a temporary channel into a permanent one clears the expiration deadline.
 * **`attachments`**: `id`, `item_id`, `kind` (`image` | `video` | `audio` | `document` | `file`), `storage_mode` (`managed` | `linked`), `storage_backend` (`local` | `s3`), `blob_hash`, `linked_path`, `filename`, `mime_type`, `size_bytes`, `width`, `height`, `duration_ms`, `thumb_path`, `waveform_json`, `extracted_text`, `created_at`
 * **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `article_markdown`, `article_text`, `status`
 * **`tags` + `item_tags`**: `(item_id, tag_id, source ['manual' | 'auto' | 'plugin'])`
@@ -122,8 +123,10 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * Derived posts use `ref_relation: "derived"` and `metadata.derived_kind`. Media saves record `source_item_id`, `source_attachment_id` and `source_filename`. A PNG carries `image_crop` with natural-pixel `crop` coordinates or `video_frame` with `timestamp_ms`. An `audio_loop` or `video_clip` stores only `start_ms` and `end_ms`. A saved `article_quote` records the URL, title, text and offset. A `tab_collection` references the selected `tab_ids` and records the dump ID as its source.
   * Shelf posts use `POST /api/v1/items` with `channel_slug`, optional `body`, and unique `ref_item_ids`. This JSON route uses the same destination write scope and creation logic as the channel route. The ordered `metadata.shelf_entries` array pairs `item_id` with an optional `attachment_id` for `kind: "shelf_collection"`. It can select several files from one reference. `GET /api/v1/items/{id}/text` exports notes as plain text with `channels:read` for native mixed-file drags.
   * The temporary shelf, last cleared contents, and current drop destination live in a per-library local storage record. Storage events and `wzyrm://shelf-changed` notify sibling windows. The desktop commands `open_shelf_window` and `close_shelf_window` control the single floating window independently of its contents.
+  * Reconnecting refreshes stored Shelf entries. If a source post or selected attachment has disappeared, the hub rejects the entire reference save with HTTP 400 so it cannot silently create an incomplete collection.
 * **`api_tokens`**: `id`, `name`, `token_hash`, `scopes_json`, `actor_id`, `created_at`, `last_used_at`, `revoked_at`
 * **`upload_sessions`**: `id`, `filename`, `mime_type`, `total_size`, `received_bytes`, `temp_path`, `sha256`, `status`, `attached`, `created_at`
+  * A positive `total_size` is the expected byte count. Oversized chunks return 413 and incomplete finalization returns 409 with the current offset. Both leave the session open for retry. Streams of unknown length can send zero.
 * **`items_fts` (SQLite FTS5)**: Indexes body, attachment filenames, extracted text, link titles/descriptions/domains, and tag names, with structured filter tokens (`type:`, `in:`, `tag:`, `domain:`, `from:`, `has:`, `pinned:`, `before:`, `after:`).
 
 ---

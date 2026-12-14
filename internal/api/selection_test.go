@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 )
@@ -291,5 +293,132 @@ func TestDerivedSearchAndTextExport(t *testing.T) {
 	quote := create("> passage\n\n— Example\nhttps://example.org", "derived", map[string]any{"derived_kind": "article_quote", "quote": "passage", "source_item_id": item.ID, "source_url": "https://example.org"})
 	if len(quote.Links) > 0 {
 		t.Fatal("a quote should not trigger new link downloads")
+	}
+}
+
+func TestMirrorFollowsMovesAndDeletes(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	post := selectionFixture(t, h, "move", "one.txt", "shared.txt")
+	twin := selectionFixture(t, h, "stay", "shared.txt")
+	path := func(slug string, item model.Item, filename string) string {
+		for _, a := range item.Attachments {
+			if a.Filename == filename {
+				return s.store.ViewSymlinkPath(slug, a.BlobHash, a.LinkedPath, filename, item.CreatedAt)
+			}
+		}
+		t.Fatal("missing attachment", filename)
+		return ""
+	}
+	if _, err := os.Readlink(path("general", post, "one.txt")); err != nil {
+		if os.PathSeparator == '\\' {
+			t.Skip("symlinks unavailable")
+		}
+		t.Fatal(err)
+	}
+	check := func(slug, filename string, present bool) {
+		t.Helper()
+		p := path(slug, post, filename)
+		if present {
+			if b, err := os.ReadFile(p); err != nil || string(b) != filename {
+				t.Errorf("missing %s: %v", p, err)
+			}
+		} else if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("orphan mirror: %s", p)
+		}
+	}
+	call := func(method, route, data string) {
+		t.Helper()
+		res := doReq(h, method, "/api/v1/"+route, strings.NewReader(data), nil)
+		if res.Code != http.StatusOK {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+	call("PATCH", "items/"+post.ID, `{"channel_slug":"notes"}`)
+	check("general", "one.txt", false)
+	check("general", "shared.txt", true)
+	check("notes", "one.txt", true)
+	check("notes", "shared.txt", true)
+	call("DELETE", "items/"+twin.ID, "")
+	check("general", "shared.txt", false)
+	call("POST", "items/batch", `{"action":"move","item_ids":["`+post.ID+`"],"channel_slug":"general"}`)
+	check("notes", "one.txt", false)
+	check("general", "one.txt", true)
+	call("POST", "items/batch", `{"action":"delete","item_ids":["`+post.ID+`"]}`)
+	check("general", "one.txt", false)
+	check("general", "shared.txt", false)
+}
+
+func TestMirrorCleanedOnContainerDelete(t *testing.T) {
+	for _, kind := range []string{"channel", "thread"} {
+		t.Run(kind, func(t *testing.T) {
+			s, d := newTestServer(t)
+			h := s.Handler()
+			post := selectionFixture(t, h, "delete", "gone.txt")
+			a := post.Attachments[0]
+			link := s.store.ViewSymlinkPath("general", a.BlobHash, "", a.Filename, post.CreatedAt)
+			if _, err := os.Readlink(link); err != nil {
+				if os.PathSeparator == '\\' {
+					t.Skip("symlinks unavailable")
+				}
+				t.Fatal(err)
+			}
+			route := "/api/v1/channels/general"
+			if kind == "thread" {
+				th, _, err := d.CreateThread(t.Context(), post.ChannelID, nil, "Delete me", "", "me")
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := doReq(h, "PATCH", "/api/v1/items/"+post.ID, strings.NewReader(`{"thread_id":"`+th.ID+`"}`), nil)
+				if rec.Code != 200 {
+					t.Fatal(rec.Code, rec.Body.String())
+				}
+				route = "/api/v1/threads/" + th.ID
+			}
+			rec := doReq(h, "DELETE", route, nil, nil)
+			if rec.Code != 200 {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			if _, err := os.Lstat(link); !os.IsNotExist(err) {
+				t.Error("orphaned link", link)
+			}
+		})
+	}
+}
+
+func TestMirrorRemovedWhenLinkedItemExpires(t *testing.T) {
+	s, d := newTestServer(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(t.TempDir(), "original.txt")
+	if err := os.WriteFile(original, []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	item, _, err := d.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, ExpiresAt: &past, Attachments: []db.CreateAttachmentInput{{
+		Kind: "file", Filename: "original.txt", StorageMode: "linked", LinkedPath: original,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.rebuildAllViewSymlinks(ctx)
+	link := s.store.ViewSymlinkPath("_", "", original, "original.txt", item.CreatedAt)
+	if _, err := os.Readlink(link); err != nil {
+		if os.PathSeparator == '\\' {
+			t.Skip("symlinks unavailable")
+		}
+		t.Fatal(err)
+	}
+	if err := s.SweepExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatal("expired link survived", err)
+	}
+	if content, err := os.ReadFile(original); err != nil || string(content) != "source" {
+		t.Fatal("linked original changed", err)
 	}
 }

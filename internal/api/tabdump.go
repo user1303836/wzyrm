@@ -291,7 +291,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 	movedIDs := make([]string, 0, len(plans))
 	for _, pl := range plans {
 		targetID := pl.targetCh.ID
-		_, ev, err := s.db.UpdateItem(r.Context(), pl.tab.ID, db.UpdateItemInput{
+		_, events, err := s.db.UpdateItem(r.Context(), pl.tab.ID, db.UpdateItemInput{
 			ChannelID:   &targetID,
 			ClearThread: true,
 		}, auth.ActorID)
@@ -299,7 +299,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 			mapDBError(w, err)
 			return
 		}
-		s.bus.Publish(ev)
+		s.publishItemChanges(r.Context(), pl.tab.ChannelSlug, events...)
 
 		if len(pl.addTags) > 0 {
 			if _, tagEv, err := s.db.ModifyItemTags(r.Context(), pl.tab.ID, pl.addTags, nil, "rule", auth.ActorID); err == nil && tagEv != nil {
@@ -410,7 +410,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		switch action {
 		case "move":
 			targetID := targetCh.ID
-			_, ev, err := s.db.UpdateItem(r.Context(), it.ID, db.UpdateItemInput{
+			_, events, err := s.db.UpdateItem(r.Context(), it.ID, db.UpdateItemInput{
 				ChannelID:   &targetID,
 				ClearThread: req.ClearThread,
 			}, auth.ActorID)
@@ -418,7 +418,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 				mapDBError(w, err)
 				return
 			}
-			s.bus.Publish(ev)
+			s.publishItemChanges(r.Context(), it.ChannelSlug, events...)
 			affected++
 		case "tag":
 			_, ev, err := s.db.ModifyItemTags(r.Context(), it.ID, req.AddTags, req.RemoveTags, "manual", auth.ActorID)
@@ -434,7 +434,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 				mapDBError(w, err)
 				return
 			}
-			s.bus.Publish(ev)
+			s.publishItemChanges(r.Context(), "", ev)
 			affected++
 		}
 	}

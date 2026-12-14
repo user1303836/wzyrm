@@ -22,7 +22,7 @@
     stagedFiles?: File[];
     onRestoreShelf?: () => void;
     onOpenShelf?: () => void;
-    onSubmit: (body: string, files: File[]) => Promise<void>;
+    onSubmit: (body: string, files: File[]) => Promise<boolean>;
   } = $props();
 
   interface PreviewMeta {
@@ -206,14 +206,21 @@
 
   async function handleSubmit() {
     if (sending) return;
-    const text = body.trim();
+    const draft = body;
+    const text = draft.trim();
     const files = [...stagedFiles];
     if (!text && files.length === 0) return;
 
     body = '';
     stagedFiles = [];
     if (textareaEl) textareaEl.style.height = 'auto';
-    await onSubmit(text, files);
+    if (!await onSubmit(text, files)) {
+      // Keep any new input entered while the request was in flight.
+      body = draft && body ? draft + '\n' + body : draft || body;
+      stagedFiles = [...files, ...stagedFiles];
+      await tick();
+      autoResize();
+    }
   }
 
   function handleKeydown(e: KeyboardEvent) {

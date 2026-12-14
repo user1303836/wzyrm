@@ -162,3 +162,29 @@ func TestRenameChannelViewsCaseAndUnsafePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestViewsMirrorPreservesRegularFiles(t *testing.T) {
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	cfg.Storage.EnableViewsMirror = true
+	mgr, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := mgr.Store.Put(t.Context(), strings.NewReader("original"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	path := mgr.ViewSymlinkPath("general", hash, "", "draft.txt", now)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("my local changes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_ = mgr.EnsureViewSymlink("general", "managed", hash, "", "draft.txt", now)
+	if content, err := os.ReadFile(path); err != nil || string(content) != "my local changes" {
+		t.Fatalf("mirror rebuild overwrote local changes: %q %v", content, err)
+	}
+}

@@ -34,6 +34,22 @@ func (s *Server) handleEventsLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, evs)
 }
 
+type eventStream struct {
+	deviceID string
+	tokenID  string
+	cancel   context.CancelFunc
+}
+
+func (s *Server) revokeEventStreams(deviceID, tokenID string) {
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	for stream := range s.streams {
+		if stream.deviceID == deviceID && stream.tokenID == tokenID {
+			stream.cancel()
+		}
+	}
+}
+
 func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	auth, ok := requireScope(w, r, "channels:read")
 	if !ok {
@@ -55,6 +71,24 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if auth.IsDevice || auth.IsToken {
+		stream := &eventStream{deviceID: auth.DeviceID, tokenID: auth.TokenID, cancel: cancel}
+		s.streamMu.Lock()
+		if s.streams == nil {
+			s.streams = make(map[*eventStream]struct{})
+		}
+		s.streams[stream] = struct{}{}
+		s.streamMu.Unlock()
+		defer func() {
+			s.streamMu.Lock()
+			delete(s.streams, stream)
+			s.streamMu.Unlock()
+		}()
+		// Revocation may have finished between HTTP authentication and registration.
+		if _, _, ok := s.authenticate(r); !ok {
+			return
+		}
+	}
 
 	// Optional channel filter (accepts IDs or slugs)
 	var filterIDs []string
@@ -117,7 +151,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(data, &incoming); err != nil {
 				continue
 			}
-			if incoming.Type == "agent.status" {
+			if incoming.Type == "agent.status" && ctx.Err() == nil {
 				s.bus.Publish(&model.Event{
 					Seq:       0, // ephemeral transient frame
 					Type:      "agent.status",
@@ -150,7 +184,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case ev, open := <-sub.C:
-			if !open {
+			if !open || ctx.Err() != nil {
 				return
 			}
 			if ev.Seq > 0 && ev.Seq <= lastSentSeq {

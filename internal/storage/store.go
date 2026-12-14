@@ -322,7 +322,9 @@ func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, 
 		return local.CommitTempFile(tempPath)
 	}
 	hash, size, _, err := active.PutFromFile(ctx, tempPath, false)
-	_ = os.Remove(tempPath)
+	if err == nil {
+		_ = os.Remove(tempPath)
+	}
 	return hash, size, err
 }
 
@@ -511,7 +513,14 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 	if err != nil {
 		relTarget = target
 	}
-	_ = os.Remove(linkPath)
+	if previous, err := os.Readlink(linkPath); err == nil {
+		if previous == relTarget {
+			return nil
+		}
+		_ = os.Remove(linkPath)
+	} else if _, statErr := os.Lstat(linkPath); statErr == nil {
+		return nil
+	}
 	return os.Symlink(relTarget, linkPath)
 }
 

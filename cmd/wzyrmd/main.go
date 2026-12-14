@@ -115,28 +115,6 @@ func main() {
 	}
 	pluginMgr.Start(ctx)
 
-	// Background TTL sweep for scratchpad / ephemeral items
-	go func() {
-		interval := time.Duration(cfg.TTL.SweepIntervalSeconds) * time.Second
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				evs, err := database.SweepExpired(ctx)
-				if err != nil {
-					log.Printf("ttl sweep error: %v", err)
-					continue
-				}
-				for _, ev := range evs {
-					bus.Publish(ev)
-				}
-			}
-		}
-	}()
-
 	ln, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
 		log.Fatalf("listen %s: %v", cfg.Server.Listen, err)
@@ -154,6 +132,23 @@ func main() {
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
 	apiSrv.StartBackupScheduler(ctx)
+
+	// Background TTL sweep for scratchpad / ephemeral items
+	go func() {
+		interval := time.Duration(cfg.TTL.SweepIntervalSeconds) * time.Second
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := apiSrv.SweepExpired(ctx); err != nil {
+					log.Printf("ttl sweep error: %v", err)
+				}
+			}
+		}
+	}()
 
 	lanDiscEnabled := cfg.LANDiscoveryDefault()
 	if raw, ok, err := database.GetMeta(ctx, "discovery.lan_enabled"); err == nil && ok {

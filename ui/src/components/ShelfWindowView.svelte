@@ -120,7 +120,7 @@
     <button aria-label="Close shelf window" title="Close shelf window" onclick={close}><Icon name="x" size={15} /></button>
   </header>
   {#if $shelf.entries.length}
-    <ShelfBar {shelf} {channels} {status} detached onNotify={notify} />
+    <ShelfBar {shelf} {channels} {status} connected={!!channels.length} detached onNotify={notify} />
   {:else}
     <div class="empty" data-wzyrm-part="shelf">
       <Icon name="upload" size={18} />

@@ -245,6 +245,7 @@ export class ShelfStore {
         return entries.flatMap((entry) => {
           if (entry.item.id !== id) return [entry];
           if (!source) return [];
+          if (entry.item.seq > source.seq) return [entry];
           const file = source.attachments?.find((att) => att.id === entry.attachment?.id);
           return entry.attachment && !file ? [] : [shelfEntry(source, file)];
         });

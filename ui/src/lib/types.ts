@@ -382,6 +382,7 @@ export type QueuedDropState = 'queued' | 'auth_required' | 'needs_attention';
 
 export interface QueuedDrop {
   id: string;
+  sentItemId?: string;
   libraryId?: string;
   channelSlug: string;
   channelId: string;

@@ -297,6 +297,8 @@
   let device = $state.raw<DeviceIdentity>({ name: detectDefaultDevice() });
   let acceptHandoffs = $state(acceptsHandoffs());
   let incoming = $state<IncomingDeviceToast>();
+  let composeHeight = $state(0);
+  let toastHeight = $state(0);
   let connectionRevision = $state(0);
   let recentRevision = $state(0);
   let pairedDevice = $state.raw<PairedDevice | null>(null);
@@ -1607,6 +1609,21 @@
       if (prev) {
         connectionRevision++;
         activeArena = null;
+        cancelLiveRefresh();
+        feedRequestSeq++;
+        pinnedRequestSeq++;
+        repliesRequestSeq++;
+        pendingFeedChanges = null;
+        recentFeeds.clear();
+        items = pinnedItems = threadReplies = [];
+        inspectedTarget = activeReplyParent = null;
+        activeReplyThreadId = activeTabDumpId = focusedItemId = null;
+        pinnedDrawerOpen = false;
+        readerLink = lightboxEntry = restoreLoop = null;
+        for (const key of Object.keys(downloads)) delete downloads[key];
+        offlineDrops = [];
+        offlinePins = [];
+        offlineCachedBytes = offlineCachedBlobs = 0;
         clearSelection();
         sharing = null;
         quickFindOpen = false;
@@ -1620,17 +1637,21 @@
     }
   }
 
-  async function readOutbox() {
-    return (await listOfflineDrops(activeLibraryId)).map(currentChannels.drop);
+  async function readOutbox(library = activeLibraryId) {
+    return (await listOfflineDrops(library)).map(currentChannels.drop);
   }
 
   async function refreshOfflineDrops() {
-    offlineDrops = await readOutbox();
+    const library = activeLibraryId;
+    const drops = await readOutbox(library);
+    if (library === activeLibraryId) offlineDrops = drops;
   }
 
   async function refreshOfflinePins() {
+    const revision = connectionRevision;
     try {
       const res = await listOfflinePins();
+      if (revision !== connectionRevision) return;
       offlinePins = res.pins ?? [];
       offlineCachedBlobs = res.cached_blobs ?? 0;
       offlineCachedBytes = res.cached_bytes ?? 0;
@@ -1847,8 +1868,11 @@
   }
 
   async function refreshStatus(forceRefresh = false) {
+    const revision = connectionRevision;
     try {
-      statusInfo = await fetchStatus(forceRefresh);
+      const status = await fetchStatus(forceRefresh);
+      if (revision !== connectionRevision) return;
+      statusInfo = status;
       adoptLibraryIdentity(statusInfo.hub?.library_id);
       const effEnabled =
         statusInfo.media?.enabled ??
@@ -1893,10 +1917,11 @@
   }
 
   async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
-    const revision = channelRevision;
+    const chRev = channelRevision;
+    const connRev = connectionRevision;
     try {
       const boot = await fetchBootstrap(signal);
-      if (signal?.aborted || revision !== channelRevision) return null;
+      if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
       const name = boot.device_name || detectDefaultDevice();
       if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
       categories = boot.categories;
@@ -1916,7 +1941,7 @@
       serverInfo = boot.server_info;
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
-        if (signal?.aborted || revision !== channelRevision) return null;
+        if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
@@ -1958,7 +1983,7 @@
       void saveCachedBootstrap(boot, boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? activeLibraryId);
       return boot;
     } catch {
-      if (!signal?.aborted) isOffline = true;
+      if (!signal?.aborted && connRev === connectionRevision) isOffline = true;
       return null;
     }
   }
@@ -2056,7 +2081,14 @@
 
   function applyFeedChange(rows: Item[], id: string, item: Item | null) {
     const index = rows.findIndex((row) => row.id === id);
-    if (index < 0) return item ? [item, ...rows] : rows;
+    if (index < 0) {
+      if (!item) return rows;
+      if (activeNav.kind === 'lens' && activeNav.lens === 'pinned') {
+        return [item, ...rows].sort((a, b) =>
+          (b.pinned_at ?? '').localeCompare(a.pinned_at ?? '') || b.id.localeCompare(a.id));
+      }
+      return includeJumpTarget(rows, item);
+    }
     const next = rows.slice();
     if (item) next[index] = item;
     else next.splice(index, 1);
@@ -2217,7 +2249,9 @@
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
-    const queued = await readOutbox();
+    const library = activeLibraryId;
+    const queued = await readOutbox(library);
+    if (library !== activeLibraryId) return serverItems;
     offlineDrops = queued;
     const matching = queued
       .filter((q) => {
@@ -2258,12 +2292,25 @@
   }
 
   async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
-    if (flushingQueue) return;
+    const library = activeLibraryId;
+    if (flushingQueue || !library) return;
+    const revision = connectionRevision;
     flushingQueue = true;
     retryingOutbox = Boolean(opts?.includeFailed || opts?.targetId);
     try {
-      const queued = await readOutbox();
+      // Tabs share the same IndexedDB queue and can reconnect simultaneously.
+      if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, flush);
+      else await flush();
+    } finally {
+      flushingQueue = false;
+      retryingOutbox = false;
+    }
+
+    async function flush() {
+      const queued = await readOutbox(library);
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = queued;
+      syncOptimisticQueuedItems(queued);
       if (queued.length === 0) return;
 
       const candidates = opts?.targetId
@@ -2274,16 +2321,27 @@
 
       let sentAny = false;
       for (const drop of candidates) {
+        if (revision !== connectionRevision || library !== activeLibraryId) return;
+        let sentItemId = drop.sentItemId;
         try {
-          await postItem(drop.channelId || drop.channelSlug, {
-            body: drop.body,
-            threadId: drop.threadId,
-            files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
-          });
+          if (!sentItemId) {
+            const saved = await postItem(drop.channelId || drop.channelSlug, {
+              body: drop.body,
+              threadId: drop.threadId,
+              files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
+            });
+            sentItemId = saved.id;
+          }
           await removeOfflineDrop(drop.id);
           sentAny = true;
         } catch (err) {
           const attempts = (drop.attempts ?? 0) + 1;
+          if (sentItemId) {
+            const lastError = 'Saved to hub. Retry to remove the local copy.';
+            await updateOfflineDrop({ ...drop, sentItemId, state: 'needs_attention', lastError, attempts })
+              .catch(() => showToast('Saved to hub. Could not update the Outbox.'));
+            continue;
+          }
           if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
             await updateOfflineDrop({
               ...drop,
@@ -2313,21 +2371,24 @@
           break;
         }
       }
-      const remaining = await readOutbox();
+      const remaining = await readOutbox(library);
+      if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = remaining;
       syncOptimisticQueuedItems(remaining);
       if (sentAny) {
         showToast('Synced offline queue');
         await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
       }
-    } finally {
-      flushingQueue = false;
-      retryingOutbox = false;
     }
   }
 
   async function handleDiscardOfflineDrop(dropId: string) {
-    await removeOfflineDrop(dropId);
+    try {
+      await removeOfflineDrop(dropId);
+    } catch {
+      showToast('Could not discard queued item');
+      return;
+    }
     const remaining = await readOutbox();
     offlineDrops = remaining;
     syncOptimisticQueuedItems(remaining);
@@ -2475,7 +2536,8 @@
     highlightTimer = setTimeout(() => highlightedItemId = null, 1700);
   }
 
-  async function handleSendDrop(body: string, files: File[]) {
+  async function handleSendDrop(body: string, files: File[]): Promise<boolean> {
+    const revision = connectionRevision;
     const slug = composeChannelSlug;
     const targetCh = channels.find((c) => c.slug === slug);
     const threadId = activeNav.kind === 'channel' ? (activeNav.threadId ?? null) : null;
@@ -2489,17 +2551,20 @@
         files: files.map((f) => ({ file: f, name: f.name, type: f.type })),
         onProgress: (p) => (uploadProgress = p)
       });
+      if (revision !== connectionRevision) return true;
       upsertLocalItem(created);
       refreshBootstrap();
     } catch (err) {
+      if (revision !== connectionRevision) return false;
       const isAuthErr = err instanceof HttpError && (err.status === 401 || err.status === 403);
       if (err instanceof HttpError && !isAuthErr) {
         showToast(err.message || `Request failed (HTTP ${err.status})`);
-        return;
+        return false;
       }
       const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
       if (totalBytes > MAX_OFFLINE_QUEUE_BYTES) {
         showToast('Offline: files over 25 MB require an active hub connection');
+        return false;
       } else {
         const dropId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
         const drop: QueuedDrop = {
@@ -2523,9 +2588,10 @@
             storeErr instanceof Error ? storeErr.message : 'Could not save capture to browser storage',
             { durationMs: 5000 }
           );
-          return;
+          return false;
         }
-        offlineDrops = await readOutbox();
+        await refreshOfflineDrops();
+        if (revision !== connectionRevision) return true;
         const belongsHere =
           (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
           (activeNav.kind === 'channel' &&
@@ -2545,6 +2611,7 @@
       sending = false;
       uploadProgress = null;
     }
+    return true;
   }
 
   function reconcileSource(id: string, source?: Item) {
@@ -2571,6 +2638,31 @@
     pinnedItems = refreshRefs(pinnedItems);
   }
 
+  function matchesFeed(it: Item, nav: NavTarget): boolean {
+    if (typeFilter === 'tab_dump' && it.metadata?.kind !== 'tab_dump') return false;
+    if (resolvedDateFilter) {
+      const { after, before } = resolvedDateFilter;
+      const saved = Date.parse(it.created_at);
+      if ((after && saved < Date.parse(after)) || (before && saved > Date.parse(before))) return false;
+    }
+    if (nav.kind === 'channel') {
+      return (it.channel_slug === nav.slug || it.channel_id === activeChannel?.id) &&
+        (it.thread_id ?? null) === (nav.threadId ?? null);
+    }
+    if (nav.kind === 'tag') return !!it.tags?.some((tag) => tag.name.toLowerCase() === nav.tag.toLowerCase());
+    if (nav.kind === 'view') return items.some((row) => row.id === it.id);
+    const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
+    switch (nav.lens) {
+      case 'everything': return !archivedBlock;
+      case 'recent': return !archivedBlock && fromOtherDevice(it.source_device, it.actor_id, device);
+      case 'pinned': return it.pinned;
+      case 'media': return !!it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video');
+      case 'audio': return !!it.attachments?.some((a) => a.kind === 'audio');
+      case 'file': return !!it.attachments?.some((a) => a.kind === 'file' || a.kind === 'document');
+      case 'link': return !!it.links?.length;
+    }
+  }
+
   function upsertLocalItem(it: Item) {
     it = currentChannels.item(it);
     reconcileSource(it.id, it);
@@ -2579,25 +2671,12 @@
       const current = arenaCollections(it).find((c) => c.slug === activeArena?.collection.slug);
       if (current) activeArena = { ...activeArena, parent: it, collection: current };
     }
-    const archivedBlock = it.thread_id && it.actor_id === 'system:arena';
-    const matchesCurrent =
-      (!archivedBlock && recentView && fromOtherDevice(it.source_device, it.actor_id, device)) ||
-      (!archivedBlock && activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
-      (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
-      (activeNav.kind === 'channel' &&
-        (it.channel_slug === activeNav.slug || it.channel_id === activeChannel?.id) &&
-        (it.thread_id ?? null) === (activeNav.threadId ?? null));
-
-    if (matchesCurrent) {
-      feedError = null;
-      pendingFeedChanges?.set(it.id, it);
-      items = applyFeedChange(items, it.id, it);
-    } else if (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && !it.pinned) {
-      pendingFeedChanges?.set(it.id, null);
-      items = applyFeedChange(items, it.id, null);
-    } else if (activeNav.kind !== 'channel' && items.some((row) => row.id === it.id)) {
-      pendingFeedChanges?.set(it.id, it);
-      items = applyFeedChange(items, it.id, it);
+    const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
+    const change = matchesFeed(it, activeNav) ? it : null;
+    if (change) feedError = null;
+    if (change || activeNav.kind !== 'view') {
+      pendingFeedChanges?.set(it.id, change);
+      items = applyFeedChange(items, it.id, change);
     }
 
     if (!archivedBlock && activeReplyThreadId && it.thread_id === activeReplyThreadId) {
@@ -2605,12 +2684,14 @@
       if (ridx >= 0) {
         threadReplies = threadReplies.map((x) => (x.id === it.id ? it : x));
       } else {
-        threadReplies = [...threadReplies, it];
+        threadReplies = [...threadReplies, it].sort((a, b) => a.id.localeCompare(b.id));
       }
+    } else if (activeReplyThreadId) {
+      threadReplies = threadReplies.filter((row) => row.id !== it.id);
     }
 
-    if (pinnedDrawerOpen && activeChannel && (it.channel_id === activeChannel.id || it.channel_slug === activeChannel.slug)) {
-      if (it.pinned) {
+    if (pinnedDrawerOpen && activeChannel) {
+      if (it.pinned && it.channel_id === activeChannel.id) {
         const pidx = pinnedItems.findIndex((x) => x.id === it.id);
         pinnedItems = pidx >= 0 ? pinnedItems.map((x) => (x.id === it.id ? it : x)) : [it, ...pinnedItems];
       } else {
@@ -2625,6 +2706,7 @@
 
   function handleItemRemoved(itemId: string) {
     reconcileSource(itemId);
+    if (readerLink?.item_id === itemId) readerLink = null;
     cancelLiveRead(itemId);
     invalidateFeeds();
     pendingFeedChanges?.set(itemId, null);
@@ -2652,6 +2734,43 @@
     }
     if (focusedItemId === itemId) {
       focusedItemId = null;
+    }
+  }
+
+  function handleContainerRemoved(ev: WSEvent) {
+    const channel = ev.type === 'channel.deleted';
+    const removed = (row: Item) => channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
+    const visible = [
+      ...items, ...pinnedItems, ...threadReplies, activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
+      ...$shelf.entries.map(entry => entry.item), ...$shelf.lastClearedShelf.map(entry => entry.item)
+    ];
+    const ids = new Set<string>();
+    for (const row of visible) {
+      if (!row) continue;
+      if (removed(row)) ids.add(row.id);
+      for (const ref of row.refs ?? []) {
+        if (ref.target && removed(ref.target)) ids.add(ref.target.id);
+      }
+      if (!channel && ev.thread_id && row.reply_thread_id === ev.thread_id) refreshLive(row.id);
+    }
+    incoming?.removeWhere(removed);
+    for (const id of ids) handleItemRemoved(id);
+    if (!channel && ev.thread_id === activeReplyThreadId) {
+      repliesRequestSeq++;
+      activeReplyParent = null;
+      activeReplyThreadId = null;
+      threadReplies = [];
+    }
+    recentRevision++;
+    if (activeNav.kind !== 'channel') return;
+    if (channel && (activeNav.slug === ev.payload?.slug || activeChannel?.id === ev.channel_id)) {
+      pinnedDrawerOpen = false;
+      pinnedRequestSeq++;
+      const remaining = channels.filter(c => c.id !== ev.channel_id);
+      const next = remaining.find(c => c.slug === 'general') ?? remaining.find(c => c.kind !== 'scratchpad') ?? remaining[0];
+      void selectNav(next ? { kind: 'channel', slug: next.slug } : { kind: 'lens', lens: 'everything' });
+    } else if (!channel && activeNav.threadId === ev.thread_id) {
+      void selectNav({ kind: 'channel', slug: activeNav.slug });
     }
   }
 
@@ -2904,6 +3023,28 @@
       return;
     }
 
+    if (ev.type === 'categories.updated') {
+      refreshLive(null);
+      return;
+    }
+
+    if (ev.thread_id && ev.type === 'thread.created' && ev.payload?.parent_item_id) {
+      const parentId = ev.payload.parent_item_id;
+      const parent = activeReplyParent?.id === parentId ? activeReplyParent : items.find((row) => row.id === parentId);
+      if (parent) {
+        const updated = { ...parent, reply_thread_id: ev.thread_id };
+        if (activeReplyParent?.id === parentId) {
+          activeReplyThreadId = ev.thread_id;
+          activeReplyParent = updated;
+        }
+        upsertLocalItem(updated);
+      }
+    }
+    if (ev.thread_id && (ev.type === 'item.created' || ev.type === 'item.deleted')) {
+      const parent = activeReplyThreadId === ev.thread_id && activeReplyParent
+        ? activeReplyParent : items.find((row) => row.reply_thread_id === ev.thread_id);
+      if (parent) refreshLive(parent.id);
+    }
     if (
       ev.type === 'channel.created' ||
       ev.type === 'channel.updated' ||
@@ -2912,6 +3053,7 @@
       ev.type === 'thread.deleted'
     ) {
       invalidateFeeds();
+      if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted') handleContainerRemoved(ev);
       await refreshBootstrap();
       return;
     }
@@ -2987,8 +3129,10 @@
     }
   }
 
-  async function handleSendReply(body: string, files: File[]) {
-    if (!activeReplyParent) return;
+  async function handleSendReply(body: string, files: File[]): Promise<boolean> {
+    if (!activeReplyParent) return false;
+    const parentId = activeReplyParent.id;
+    const revision = connectionRevision;
     sendingReply = true;
     try {
       const channel = activeReplyParent.channel_id || activeReplyParent.channel_slug || activeChannel?.id || '_';
@@ -2996,25 +3140,26 @@
       if (!tid) {
         const th = await createThread(channel, {
           title: (activeReplyParent.body || 'Reply thread').slice(0, 48),
-          parent_item_id: activeReplyParent.id
+          parent_item_id: parentId
         });
+        if (revision !== connectionRevision) return false;
         tid = th.id;
-        activeReplyThreadId = tid;
+        if (activeReplyParent?.id === parentId) activeReplyThreadId = tid;
       }
       const created = await postItem(channel, {
         body,
         threadId: tid,
         files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
       });
-      threadReplies = [...threadReplies, currentChannels.item(created)];
-      activeReplyParent = {
-        ...activeReplyParent,
-        reply_thread_id: tid,
-        reply_count: (activeReplyParent.reply_count ?? 0) + 1
-      };
-      upsertLocalItem(activeReplyParent);
+      if (revision === connectionRevision) {
+        // The socket can deliver the same reply before the POST finishes.
+        upsertLocalItem(created);
+        refreshLive(parentId);
+      }
+      return true;
     } catch {
       showToast('Failed to send reply (hub unreachable)');
+      return false;
     } finally {
       sendingReply = false;
     }
@@ -4418,8 +4563,9 @@
 
         {/if}
 
+        <div class="flex flex-col shrink-0" bind:clientHeight={composeHeight}>
         {#key activeLibraryId}
-          <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
+          <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
         {/key}
         {#if (!activeTabDumpId && !activeArena) || !panels}
@@ -4438,6 +4584,7 @@
           onSubmit={handleSendDrop}
         />
         {/if}
+        </div>
 
         {#if windowDragOver}
           <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
@@ -4451,7 +4598,9 @@
 
         {#if toast}
           <div
-            class="fixed bottom-10 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
+            bind:clientHeight={toastHeight}
+            style:bottom={`calc(${composeHeight + 38}px + env(safe-area-inset-bottom))`}
+            class="fixed right-4 z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
             <span>{toast.msg}</span>
@@ -4590,7 +4739,8 @@
     </div>
 
     {#key connectionRevision}
-      <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs} raised={!!toast} onShow={showIncoming} />
+      <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
+        bottomSpace={composeHeight + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
 
     <StatusStrip
@@ -4622,7 +4772,7 @@
   </div>
 
   {#if aroundAnchor}
-    <AroundTimeDrawer anchor={aroundAnchor} {shelf} {currentChannels} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
+    <AroundTimeDrawer anchor={aroundAnchor} {shelf} {currentChannels} {recentRevision} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
   {/if}
 
   {#if quickFindOpen}
