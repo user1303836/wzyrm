@@ -193,6 +193,11 @@ CREATE TABLE IF NOT EXISTS saved_views (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS saved_view_states (
+    view_id TEXT PRIMARY KEY REFERENCES saved_views(id) ON DELETE CASCADE,
+    view_state_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS routing_rules (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

@@ -36,6 +36,8 @@ import type {
   PairingSessionCreated,
   RoutingRule,
   SavedView,
+  SavedViewState,
+  SearchSort,
   ShareLink,
   StatusResponse,
   StorageInspectResponse,
@@ -737,11 +739,43 @@ export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signa
   return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
-export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: 'newest'): Promise<Item[]> {
-  const p = new URLSearchParams({ q: query, limit: String(limit) });
-  if (sort) p.set('sort', sort);
-  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`, { signal });
-  return res.results ?? [];
+export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: SearchSort): Promise<Item[]> {
+  const maxPage = 200;
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxPage) limit = 60;
+  const read = async (offset: number, count: number) => {
+    const p = new URLSearchParams({ q: query, limit: String(count) });
+    if (offset) p.set('offset', String(offset));
+    if (sort) p.set('sort', sort === 'oldest' ? 'newest' : sort);
+    const res = await reqJSON<{ results: Item[] }>(`/api/v1/search?${p}`, { signal });
+    return res.results ?? [];
+  };
+  if (sort !== 'oldest') return read(0, limit);
+
+  // Hubs page newest-first without a total. Locate the final page with single-row probes.
+  const first = await read(0, limit);
+  if (first.length < limit) return first.reverse();
+  const hasPage = async (page: number) => {
+    const [hit] = await read(page * limit, 1);
+    return hit && hit.id !== first[0].id;
+  };
+  let last = 0, end = 1;
+  while (await hasPage(end)) {
+    last = end;
+    end *= 2;
+  }
+  while (end - last > 1) {
+    const mid = Math.floor((last + end) / 2);
+    if (await hasPage(mid)) last = mid;
+    else end = mid;
+  }
+  if (!last) return first.reverse();
+  if (last > 1 && 2 * limit <= maxPage) {
+    return (await read((last - 1) * limit, 2 * limit)).slice(-limit).reverse();
+  }
+  const tail = await read(last * limit, limit);
+  if (tail.length === limit) return tail.reverse();
+  const previous = last === 1 ? first : await read((last - 1) * limit, limit);
+  return previous.concat(tail).slice(-limit).reverse();
 }
 
 export async function createCategory(name: string): Promise<Category> {
@@ -990,6 +1024,7 @@ export async function listSavedViews(): Promise<SavedView[]> {
 export async function createSavedView(payload: {
   name: string;
   query: string;
+  view_state?: SavedViewState;
   icon?: string;
 }): Promise<SavedView> {
   return reqJSON<SavedView>('/api/v1/views', {
@@ -999,7 +1034,7 @@ export async function createSavedView(payload: {
   });
 }
 
-export function updateSavedView(id: string, patch: Pick<SavedView, 'name' | 'query'>): Promise<SavedView> {
+export function updateSavedView(id: string, patch: Partial<Pick<SavedView, 'name' | 'query' | 'view_state'>>): Promise<SavedView> {
   return reqJSON<SavedView>(`/api/v1/views/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },

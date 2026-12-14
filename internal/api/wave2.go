@@ -37,20 +37,22 @@ func (s *Server) handleCreateView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name     string `json:"name"`
-		Icon     string `json:"icon"`
-		Query    string `json:"query"`
-		Position *int   `json:"position"`
+		Name      string                `json:"name"`
+		Icon      string                `json:"icon"`
+		Query     string                `json:"query"`
+		ViewState *model.SavedViewState `json:"view_state"`
+		Position  *int                  `json:"position"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	v, ev, err := s.db.CreateSavedView(r.Context(), db.CreateSavedViewInput{
-		Name:     req.Name,
-		Icon:     req.Icon,
-		Query:    req.Query,
-		Position: req.Position,
+		Name:      req.Name,
+		Icon:      req.Icon,
+		Query:     req.Query,
+		ViewState: req.ViewState,
+		Position:  req.Position,
 	}, auth.ActorID)
 	if err != nil {
 		if strings.Contains(err.Error(), "required") {
@@ -70,20 +72,22 @@ func (s *Server) handleUpdateView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name     *string `json:"name"`
-		Icon     *string `json:"icon"`
-		Query    *string `json:"query"`
-		Position *int    `json:"position"`
+		Name      *string               `json:"name"`
+		Icon      *string               `json:"icon"`
+		Query     *string               `json:"query"`
+		ViewState *model.SavedViewState `json:"view_state"`
+		Position  *int                  `json:"position"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	v, ev, err := s.db.UpdateSavedView(r.Context(), r.PathValue("id"), db.UpdateSavedViewInput{
-		Name:     req.Name,
-		Icon:     req.Icon,
-		Query:    req.Query,
-		Position: req.Position,
+		Name:      req.Name,
+		Icon:      req.Icon,
+		Query:     req.Query,
+		ViewState: req.ViewState,
+		Position:  req.Position,
 	}, auth.ActorID)
 	if err != nil {
 		if strings.Contains(err.Error(), "cannot be empty") {

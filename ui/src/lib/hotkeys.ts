@@ -1,4 +1,6 @@
 export type HotkeyActionId =
+  | 'history_back'
+  | 'history_forward'
   | 'quick_find'
   | 'channel_find'
   | 'toggle_view'
@@ -19,7 +21,29 @@ export interface HotkeyActionDef {
   allowInInput?: boolean;
 }
 
+export const isMacPlatform =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
+const backCombo = isMacPlatform ? 'Mod+[' : 'Alt+ArrowLeft';
+const forwardCombo = isMacPlatform ? 'Mod+]' : 'Alt+ArrowRight';
+
 export const HOTKEY_DEFS: HotkeyActionDef[] = [
+  {
+    id: 'history_back',
+    label: 'Back',
+    description: 'Return to the previous view or search',
+    category: 'Navigation',
+    defaultCombo: backCombo,
+    allowInInput: true
+  },
+  {
+    id: 'history_forward',
+    label: 'Forward',
+    description: 'Reopen the next view or search',
+    category: 'Navigation',
+    defaultCombo: forwardCombo,
+    allowInInput: true
+  },
   {
     id: 'quick_find',
     label: 'Quick Find (All Channels)',
@@ -105,9 +129,6 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
 export type HotkeyMap = Record<HotkeyActionId, string>;
 
 const STORAGE_KEY = 'wzyrm_hotkeys_v1';
-
-export const isMacPlatform =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 
 export function defaultHotkeyMap(): HotkeyMap {
   const out = {} as HotkeyMap;
@@ -243,6 +264,16 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
       || wantKey.startsWith('Arrow')) return false;
   }
   return true;
+}
+
+export function historyDirection(e: KeyboardEvent, keys: HotkeyMap): -1 | 1 | null {
+  if (e.defaultPrevented || e.isComposing) return null;
+  const combo = comboFromKeyboardEvent(e);
+  if (keys.history_back === backCombo && (combo === 'Alt+ArrowLeft' || combo === 'Mod+[')) return -1;
+  if (keys.history_forward === forwardCombo && (combo === 'Alt+ArrowRight' || combo === 'Mod+]')) return 1;
+  if (matchesHotkey(e, keys.history_back, true)) return -1;
+  if (matchesHotkey(e, keys.history_forward, true)) return 1;
+  return null;
 }
 
 export function formatComboDisplay(combo: string): string {

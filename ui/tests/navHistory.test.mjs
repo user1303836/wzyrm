@@ -1,0 +1,248 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createNavHistory, navFromHash, navHash, sameWorkspace, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
+import { defaultHotkeyMap, historyDirection, mergeHotkeys } from '../src/lib/hotkeys.ts';
+import { buildPresetDateFilter } from '../src/lib/dateFilter.ts';
+
+const channel = (slug, threadId = null) => ({ kind: 'channel', slug, threadId });
+const workspace = (nav, changes = {}) => ({
+  activeNav: nav, ...workspaceState(nav), scrollTop: 0, focusedItemId: null, ...changes
+});
+
+function harness(browser, limit) {
+  let state = workspace(channel('general'));
+  let controls;
+  const capture = () => structuredClone(state);
+  const history = createNavHistory(capture, (entry) => state = structuredClone(entry), (value) => controls = value, limit);
+  history.reset(browser);
+  return {
+    history, get state() { return state; }, get controls() { return controls; },
+    visit(next) {
+      const before = capture();
+      state = next;
+      history.push(before);
+    }
+  };
+}
+
+test('captures at departure, including scroll changes and the final Quick Find selection, in both directions', () => {
+  const app = harness();
+  assert.deepEqual(app.controls, { canBack: false, canForward: false });
+  const grid = workspace({ kind: 'lens', lens: 'media' }, {
+    typeFilter: 'image', dateFilter: { mode: 'range', from: '2026-01-01', to: '2026-01-04' },
+    gridDensity: 'large', focusedItemId: 'kept', scrollTop: 236.5
+  });
+  app.visit(grid);
+  app.visit({ ...grid, quickFind: { open: true, query: '', scope: 'photos', highlightedId: null } });
+  Object.assign(app.state.quickFind, { query: 'night lights', highlightedId: 'b', attachmentId: 'second', grid: true });
+  const search = structuredClone(app.state);
+  const jumped = workspace(channel('other', 'thread'), { focusedItemId: 'b' });
+  app.visit(jumped);
+  app.state.scrollTop = 712;
+  app.visit({ ...jumped, overlayItemId: 'b', readerLinkId: 'article' });
+  assert.equal(app.history.go(1), false);
+  assert.ok(app.history.go(-1));
+  assert.deepEqual(app.state, jumped);
+  assert.equal(app.state.scrollTop, 712);
+  app.history.go(-1);
+  assert.deepEqual(app.state, search);
+  app.history.go(-1);
+  assert.deepEqual(app.state, grid);
+  app.state.scrollTop = 0;
+  app.history.go(1);
+  assert.deepEqual(app.state, search);
+  app.history.go(1);
+  assert.deepEqual(app.state, jumped);
+  app.history.go(1);
+  assert.equal(app.state.readerLinkId, 'article');
+  for (let i = 0; i < 3; i++) app.history.go(-1);
+  assert.equal(app.state.scrollTop, 0);
+});
+
+test('nested collections and lightbox replace the current preview while paging', () => {
+  const app = harness();
+  const origin = { ...app.state, scrollTop: 128 };
+  app.state.scrollTop = 128;
+  const arena = { ...origin, activeArenaItemId: 'post', arenaSlug: 'studio', arenaFocusId: 'block' };
+  app.visit(arena);
+  app.visit({ ...arena, lightboxAttachmentId: 'a', overlayItemId: 'block' });
+  app.state.lightboxAttachmentId = 'b';
+  app.history.go(-1);
+  assert.deepEqual(app.state, arena);
+  app.history.go(1);
+  assert.equal(app.state.lightboxAttachmentId, 'b');
+  app.history.go(-1);
+  app.history.go(-1);
+  assert.deepEqual(app.state, origin);
+  app.visit({ ...origin, activeTabDumpId: 'tabs', selectedTabIds: ['a', 'b'] });
+  assert.equal(app.controls.canForward, false);
+  app.history.go(-1);
+  app.history.go(1);
+  assert.deepEqual(app.state.selectedTabIds, ['a', 'b']);
+});
+
+test('interrupting an asynchronous preview restore preserves its target and the latest scroll', async () => {
+  const origin = workspace(channel('notes'));
+  let rendered = origin;
+  const requested = [];
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const history = createNavHistory(() => rendered, next => {
+    requested.push(next);
+    if (!next.lightboxAttachmentId) {
+      rendered = next;
+      return;
+    }
+    rendered = { ...origin, scrollTop: 98, following: false };
+    return pending;
+  }, () => {});
+  history.reset();
+  rendered = { ...origin, lightboxAttachmentId: 'coast', overlayItemId: 'post' };
+  history.push(origin);
+  history.go(-1);
+  history.go(1);
+  history.go(-1);
+  finish();
+  await pending;
+  history.go(1);
+  assert.equal(requested.at(-1).lightboxAttachmentId, 'coast');
+  assert.equal(requested.at(-1).overlayItemId, 'post');
+  assert.equal(requested.at(-1).scrollTop, 98);
+});
+
+test('deduplicates identical destinations, preserves forward on no-op, and drops it on a new branch', () => {
+  const app = harness();
+  app.visit(workspace({ kind: 'channel', slug: 'general' }, { scrollTop: 137 }));
+  assert.equal(app.history.go(-1), false);
+  app.visit({ ...app.state, typeFilter: 'image' });
+  app.visit({ ...app.state, viewMode: 'grid' });
+  app.visit({ ...app.state, dateFilter: { mode: 'exact', from: '2026-01-01' } });
+  app.history.go(-1);
+  app.visit({ ...app.state });
+  assert.equal(app.controls.canForward, true);
+  app.visit({ ...app.state, focusedItemId: 'jump' });
+  assert.equal(app.history.go(1), false);
+  app.history.go(-1);
+  assert.equal(app.state.viewMode, 'grid');
+  assert.equal(app.state.dateFilter, null);
+  app.history.go(-1);
+  assert.equal(app.state.viewMode, 'stream');
+  app.history.go(-1);
+  assert.equal(app.state.typeFilter, 'all');
+  assert.equal(app.state.scrollTop, 137);
+});
+
+test('bounded history evicts only the oldest and a library reset discards back and forward', () => {
+  const app = harness();
+  for (let i = 0; i < 75; i++) app.visit(workspace(channel('item' + i)));
+  let count = 0;
+  while (app.history.go(-1)) count++;
+  assert.equal(count, 49);
+  assert.equal(app.state.activeNav.slug, 'item25');
+  assert.equal(app.history.go(1), true);
+  app.history.reset();
+  assert.deepEqual(app.controls, { canBack: false, canForward: false });
+});
+
+test('browser traversal uses opaque markers and snapshots on popstate, even for a multi-entry traversal', () => {
+  const states = [];
+  const moves = [];
+  const browser = {
+    state: { unrelated: true },
+    replaceState(state, _, url) { this.state = state; states[0] = { state, url }; },
+    pushState(state, _, url) { this.state = state; states.push({ state, url }); },
+    go(delta) { moves.push(delta); }
+  };
+  const app = harness(browser);
+  app.visit({ ...app.state, quickFind: { open: true, query: 'private phrase', scope: null, highlightedId: 'secret-id' } });
+  app.visit(workspace(channel('other')));
+  assert.equal(states.length, 3);
+  assert.ok(states.every(({ state }) => state.unrelated));
+  assert.doesNotMatch(JSON.stringify(states), /private|secret-id/);
+  app.history.go(-1);
+  assert.deepEqual(moves, [-1]);
+  assert.equal(app.state.activeNav.slug, 'other');
+  app.state.scrollTop = 303;
+  app.history.pop(states[1].state);
+  assert.equal(app.state.quickFind.query, 'private phrase');
+  app.history.pop(null);
+  app.history.pop({ wzyrmNav: { session: 'another-window', id: 1 } });
+  assert.ok(app.state.quickFind);
+  app.history.pop(states[0].state);
+  app.history.pop(states[2].state);
+  assert.equal(app.state.scrollTop, 303);
+  assert.equal(states.length, 3);
+  app.history.reset();
+  app.history.pop(states[1].state);
+  assert.equal(app.state.activeNav.slug, 'other');
+});
+
+test('history still works when a webview denies pushState or traversal', () => {
+  for (const denied of ['replaceState', 'pushState', 'go']) {
+    const browser = { replaceState() {}, pushState() {}, go() {}, [denied]() { throw Error('Unavailable'); } };
+    const app = harness(browser);
+    app.visit(workspace({ kind: 'tag', tag: 'thing' }));
+    assert.ok(app.history.go(-1));
+    assert.equal(app.state.activeNav.slug, 'general');
+    assert.ok(app.history.go(1));
+    assert.equal(app.state.activeNav.tag, 'thing');
+  }
+});
+
+test('channel remaps apply to previous and forward entries', () => {
+  const app = harness();
+  app.visit(workspace(channel('one')));
+  app.visit(workspace(channel('two')));
+  app.history.go(-1);
+  app.history.rewrite((entry) => ({ ...entry, activeNav: channel(entry.activeNav.slug + '-new') }));
+  app.history.go(-1);
+  assert.equal(app.state.activeNav.slug, 'general-new');
+  app.history.go(1);
+  app.history.go(1);
+  assert.equal(app.state.activeNav.slug, 'two-new');
+});
+
+test('navigation hashes round trip supported targets and tolerate missing views or malformed hashes', () => {
+  const view = { id: 'test/id', name: 'Saved', query: 'hello' };
+  for (const nav of [channel('day dreams', 'hello/world'), { kind: 'lens', lens: 'file' }, { kind: 'tag', tag: 'a/b & c' }, { kind: 'view', view }]) {
+    assert.deepEqual(navFromHash(navHash(nav), [view]), nav);
+  }
+  for (const hash of ['#channel/%zz', '#channel/', '#lens/unknown', '#view/gone', '#anything']) assert.equal(navFromHash(hash), null);
+});
+
+test('legacy views retain chronological defaults, saved presets are relative on reopening', () => {
+  const nav = { kind: 'view', view: { id: 'v', query: 'in:#music' } };
+  assert.deepEqual(workspaceState(nav), {
+    viewMode: 'stream', typeFilter: 'all', sort: 'newest', dateFilter: null, gridDensity: 'standard'
+  });
+  const before = workspace(nav);
+  nav.view.view_state = {
+    view_mode: 'grid', sort: 'oldest', grid_density: 'compact', type_filter: 'audio',
+    date_filter: { mode: 'range', preset: '7d', from: '2024-03-02', to: '2024-03-08' }
+  };
+  const next = workspace(nav);
+  assert.deepEqual(next.dateFilter, buildPresetDateFilter('7d'));
+  assert.equal(next.typeFilter, 'audio');
+  assert.equal(next.sort, 'oldest');
+  assert.equal(next.gridDensity, 'compact');
+  assert.equal(sameWorkspace(before, next), false);
+  assert.equal(sameWorkspace(next, { ...next, scrollTop: 8, focusedItemId: 'x' }), true);
+  assert.equal(workspaceQuery(nav), 'in:#music');
+  assert.equal(workspaceQuery(channel('music')), 'in:#music');
+  assert.equal(workspaceQuery({ kind: 'lens', lens: 'file' }), 'type:file,document');
+  assert.equal(workspaceQuery({ kind: 'tag', tag: 'mix' }), 'tag:mix');
+});
+
+test('history key bindings respect custom keys, composition and modifiers', () => {
+  const event = (key, extra) => ({ key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...extra });
+  const keys = defaultHotkeyMap();
+  for (const [key, mod, delta] of [['[', 'metaKey', -1], [']', 'metaKey', 1], ['ArrowLeft', 'altKey', -1], ['ArrowRight', 'altKey', 1]]) {
+    assert.equal(historyDirection(event(key, { [mod]: true }), keys), delta);
+    assert.equal(historyDirection(event(key), keys), null);
+    assert.equal(historyDirection(event(key, { [mod]: true, isComposing: true }), keys), null);
+    assert.equal(historyDirection(event(key, { [mod]: true, defaultPrevented: true }), keys), null);
+  }
+  const custom = mergeHotkeys({ history_back: 'Mod+B' });
+  assert.equal(historyDirection(event('ArrowLeft', { altKey: true }), custom), null);
+  assert.equal(historyDirection(event('b', { ctrlKey: true }), custom), -1);
+});
