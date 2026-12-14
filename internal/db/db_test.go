@@ -604,3 +604,25 @@ func TestListTagsCountsOnlyLiveItems(t *testing.T) {
 		t.Fatalf("unexpected live tag counts: %+v", tags)
 	}
 }
+
+func TestResolveChannel(t *testing.T) {
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{ch.ID, ch.Slug, "  #general "} {
+		id, slug, err := d.ResolveChannel(ctx, ref)
+		if err != nil || id != ch.ID || slug != ch.Slug {
+			t.Fatalf("resolve %q: got %q, %q, %v", ref, id, slug, err)
+		}
+	}
+	if _, _, err := d.ResolveChannel(ctx, "#missing"); err != ErrNotFound {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

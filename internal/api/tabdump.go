@@ -22,12 +22,12 @@ type tabDumpStats struct {
 }
 
 func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
-	ch, err := s.db.GetChannel(r.Context(), r.PathValue("id"))
+	channelID, slug, err := s.db.ResolveChannel(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	auth, ok := requireScope(w, r, "items:write:"+slug)
 	if !ok {
 		return
 	}
@@ -70,7 +70,7 @@ func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := s.db.CreateTabDump(r.Context(), db.CreateTabDumpInput{
-		ChannelID:    ch.ID,
+		ChannelID:    channelID,
 		Title:        req.Title,
 		ActorID:      auth.ActorID,
 		SourceDevice: sourceDevice,

@@ -195,6 +195,16 @@ type sqlQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// ResolveChannel looks up routing and scope identifiers without computing feed counts.
+func (d *DB) ResolveChannel(ctx context.Context, idOrSlug string) (id, slug string, err error) {
+	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
+	err = d.sql.QueryRowContext(ctx, "SELECT id, slug FROM channels WHERE id = ? OR slug = ?", idOrSlug, idOrSlug).Scan(&id, &slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
 func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, error) {
 	return d.getChannelQ(ctx, d.sql, idOrSlug)
 }
