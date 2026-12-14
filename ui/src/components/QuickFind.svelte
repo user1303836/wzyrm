@@ -58,7 +58,7 @@
   const inTauri = isTauri();
   const modLabel = isMacPlatform ? '⌘' : 'Ctrl+';
 
-  const quickChips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'pinned:true'];
+  const quickChips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'type:tab_dump', 'pinned:true'];
 
   // Reset / focus on open
   $effect(() => {
@@ -495,15 +495,17 @@
                 {:else}
                   <div class="w-9 h-9 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
                     <Icon
-                      name={audioAtt
-                        ? 'music'
-                        : firstAtt?.kind === 'video'
-                          ? 'video'
-                          : firstAtt
-                            ? 'file-text'
-                            : firstLink
-                              ? 'link'
-                              : 'layers'}
+                      name={it.metadata?.kind === 'tab_dump'
+                        ? 'app-window'
+                        : audioAtt
+                          ? 'music'
+                          : firstAtt?.kind === 'video'
+                            ? 'video'
+                            : firstAtt
+                              ? 'file-text'
+                              : firstLink
+                                ? 'link'
+                                : 'layers'}
                       size={15}
                     />
                   </div>
@@ -524,7 +526,10 @@
                       <span class="text-[var(--ink-secondary)]">#{it.channel_slug}</span>
                     {/if}
                     <span>· {formatRelativeDate(it.created_at)}</span>
-                    {#if audioAtt}
+                    {#if it.metadata?.kind === 'tab_dump'}
+                      {@const tabTotal = typeof it.metadata.total_tabs === 'number' ? it.metadata.total_tabs : 0}
+                      <span class="truncate">· Tab Dump{tabTotal > 0 ? ` (${tabTotal} tabs)` : ''}</span>
+                    {:else if audioAtt}
                       <span class="truncate">
                         · {audioAtt.filename}{audioAtt.duration_ms ? ` (${formatDuration(audioAtt.duration_ms)})` : ''}
                       </span>

@@ -73,6 +73,9 @@
   let addingTag = $state(false);
   let tagDraft = $state('');
   let copied = $state(false);
+  let expandedEmbedIds = $state<Set<string>>(new Set());
+  let copiedEmbedId = $state<string | null>(null);
+  let brokenEmbedImgs = $state<Set<string>>(new Set());
   let suppressClickAfterDrag = false;
 
   const inTauri = isTauri();
@@ -84,16 +87,88 @@
   const videos = $derived(allAttachments.filter((a) => a.kind === 'video'));
   const audios = $derived(allAttachments.filter((a) => a.kind === 'audio'));
   const files = $derived(allAttachments.filter((a) => a.kind === 'document' || a.kind === 'file'));
+  const hasVisualAttachments = $derived(images.length > 0 || videos.length > 0);
 
-  // Discord-inspired balanced image grid classes (4 images -> dedicated 2x2 mosaic!)
   const imageGridClass = $derived.by(() => {
     const n = images.length;
     if (n === 1) return 'grid-cols-1 max-w-[440px]';
-    if (n === 2) return 'grid-cols-2 max-w-[500px]';
-    if (n === 3) return 'grid-cols-2 max-w-[500px]';
-    if (n === 4) return 'grid-cols-2 max-w-[480px]';
-    return 'grid-cols-3 max-w-[540px]';
+    if (n === 2) return 'grid-cols-2 max-w-[540px]';
+    if (n === 3) return 'grid-cols-2 grid-rows-2 h-[280px] sm:h-[310px] max-w-[540px]';
+    if (n === 4) return 'grid-cols-2 max-w-[520px]';
+    return 'grid-cols-3 max-w-[560px]';
   });
+
+  function embedFullText(lk: LinkEmbed): string {
+    return lk.article_text?.trim() || lk.article_markdown?.trim() || lk.description?.trim() || '';
+  }
+
+  function embedPreviewText(lk: LinkEmbed): string {
+    return lk.description?.trim() || lk.article_text?.trim() || lk.article_markdown?.trim() || '';
+  }
+
+  function isSocialDomain(domain: string): boolean {
+    const d = (domain || '').toLowerCase().replace(/^www\./, '');
+    return (
+      d === 'x.com' ||
+      d === 'twitter.com' ||
+      d === 'fxtwitter.com' ||
+      d === 'vxtwitter.com' ||
+      d === 'bsky.app' ||
+      d === 'instagram.com' ||
+      d === 'tiktok.com' ||
+      d === 'threads.net' ||
+      d === 'youtube.com' ||
+      d === 'youtu.be' ||
+      d === 'soundcloud.com'
+    );
+  }
+
+  function embedIsExpandable(lk: LinkEmbed): boolean {
+    const full = embedFullText(lk);
+    if (!full) return false;
+    const desc = lk.description?.trim() || '';
+    if (full.length > desc.length + 12) return true;
+    if (full.length > 150) return true;
+    if (full.includes('\n')) return true;
+    return false;
+  }
+
+  function embedShowReaderButton(lk: LinkEmbed): boolean {
+    if (!lk.article_markdown?.trim() || !onOpenReader) return false;
+    if (!isSocialDomain(lk.domain)) return true;
+    return lk.article_markdown.trim().length > 900;
+  }
+
+  function toggleEmbedExpanded(lk: LinkEmbed) {
+    if (!embedFullText(lk)) return;
+    const next = new Set(expandedEmbedIds);
+    if (next.has(lk.id)) next.delete(lk.id);
+    else next.add(lk.id);
+    expandedEmbedIds = next;
+  }
+
+  function handleEmbedCardClick(e: MouseEvent, lk: LinkEmbed) {
+    if (!embedFullText(lk)) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest('a, button')) return;
+    const sel = window.getSelection?.()?.toString();
+    if (sel && sel.trim().length > 0) return;
+    e.stopPropagation();
+    toggleEmbedExpanded(lk);
+  }
+
+  async function copyEmbedText(e: MouseEvent, lk: LinkEmbed) {
+    e.stopPropagation();
+    const text = embedFullText(lk);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedEmbedId = lk.id;
+      setTimeout(() => {
+        if (copiedEmbedId === lk.id) copiedEmbedId = null;
+      }, 1400);
+    } catch {}
+  }
 
   function handleMoveItemDragStart(e: DragEvent) {
     if (item._queued) return;
@@ -353,59 +428,164 @@
   {#if item.links && item.links.length > 0}
     <div class="mt-2 space-y-2">
       {#each item.links as lk (lk.id)}
-        {#if lk.title || lk.description || lk.image_url || lk.article_markdown}
-          <div class="flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition max-w-2xl">
-            <a
-              href={lk.canonical_url || lk.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="p-3 flex-1 min-w-0 flex flex-col justify-center gap-1"
-            >
+        {@const fullText = embedFullText(lk)}
+        {@const previewText = embedPreviewText(lk)}
+        {@const showThumb = !hasVisualAttachments && Boolean(lk.image_url) && !brokenEmbedImgs.has(lk.id)}
+        {@const expanded = expandedEmbedIds.has(lk.id)}
+        {@const expandable = embedIsExpandable(lk)}
+        {@const showReader = embedShowReaderButton(lk)}
+        {@const hasTextBody = fullText.length > 0}
+        {#if lk.title || previewText || showThumb || lk.article_markdown}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div
+            data-link-embed={lk.id}
+            data-embed-expanded={expanded ? 'true' : 'false'}
+            role={hasTextBody ? 'button' : undefined}
+            tabindex={hasTextBody ? 0 : undefined}
+            onclick={(e) => handleEmbedCardClick(e, lk)}
+            onkeydown={(e) => {
+              if (!hasTextBody) return;
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleEmbedExpanded(lk);
+              }
+            }}
+            class={`flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition ${
+              hasVisualAttachments ? 'max-w-[580px]' : 'max-w-[620px]'
+            } ${hasTextBody ? 'cursor-pointer' : ''}`}
+          >
+            <div class="px-3 py-2.5 flex-1 min-w-0 flex flex-col justify-center gap-1">
               <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
                 <span class="flex items-center gap-1.5 min-w-0">
                   {#if lk.favicon_url}
-                    <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain" />
+                    <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
                   {:else}
                     <Icon name="globe" size={12} />
                   {/if}
-                  <span class="truncate">{lk.domain}</span>
+                  <span class="truncate">{lk.site_name || lk.domain}</span>
                 </span>
+                <a
+                  href={lk.canonical_url || lk.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onclick={(e) => e.stopPropagation()}
+                  class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
+                  title={`Open ${lk.domain}`}
+                  aria-label={`Open ${lk.domain} in browser`}
+                >
+                  <Icon name="external-link" size={11} />
+                </a>
               </div>
+
               {#if lk.title}
-                <div class="text-[13px] font-medium text-[var(--ink-primary)] line-clamp-2">{lk.title}</div>
+                <div class="text-[13px] font-medium text-[var(--ink-primary)] leading-snug line-clamp-2">
+                  {#if !hasTextBody}
+                    <a
+                      href={lk.canonical_url || lk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="hover:underline underline-offset-2"
+                    >
+                      {lk.title}
+                    </a>
+                  {:else}
+                    {lk.title}
+                  {/if}
+                </div>
               {/if}
-              {#if lk.description}
-                <div class="text-xs text-[var(--ink-secondary)] line-clamp-2">{lk.description}</div>
-              {/if}
-              {#if lk.article_markdown && onOpenReader}
-                <div class="pt-1">
+
+              {#if expanded && fullText}
+                <div class="mt-0.5 text-[12.5px] leading-[1.6] text-[var(--ink-primary)] whitespace-pre-wrap break-words select-text">
+                  {fullText}
+                </div>
+                <div class="pt-1.5 flex items-center flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onclick={(e) => copyEmbedText(e, lk)}
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                  >
+                    <Icon name={copiedEmbedId === lk.id ? 'check' : 'copy'} size={11} />
+                    <span>{copiedEmbedId === lk.id ? 'Copied' : 'Copy text'}</span>
+                  </button>
+                  {#if showReader && onOpenReader}
+                    <button
+                      type="button"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        onOpenReader(lk);
+                      }}
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                    >
+                      <Icon name="book-open" size={11} />
+                      <span>Reader</span>
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     onclick={(e) => {
-                      e.preventDefault();
                       e.stopPropagation();
-                      onOpenReader(lk);
+                      toggleEmbedExpanded(lk);
                     }}
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                    class="ml-auto inline-flex items-center gap-0.5 text-[11px] font-mono-meta text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
                   >
-                    <Icon name="book-open" size={11} />
-                    <span>Read</span>
+                    <span>Collapse</span>
+                    <Icon name="chevron-up" size={11} />
                   </button>
                 </div>
+              {:else}
+                {#if previewText}
+                  <div class="text-[12px] leading-[1.5] text-[var(--ink-secondary)] line-clamp-3 break-words">
+                    {previewText}
+                  </div>
+                {/if}
+                {#if expandable || showReader}
+                  <div class="pt-1 flex items-center gap-2">
+                    {#if expandable}
+                      <span class="inline-flex items-center gap-0.5 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+                        <span>{isSocialDomain(lk.domain) ? 'Show full post' : 'Expand'}</span>
+                        <Icon name="chevron-down" size={11} />
+                      </span>
+                    {/if}
+                    {#if showReader && onOpenReader}
+                      <button
+                        type="button"
+                        onclick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenReader(lk);
+                        }}
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                      >
+                        <Icon name="book-open" size={11} />
+                        <span>Read</span>
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
               {/if}
-            </a>
-            {#if lk.image_url}
+            </div>
+
+            {#if showThumb && lk.image_url}
               <a
                 href={lk.canonical_url || lk.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="sm:w-40 h-32 sm:h-auto shrink-0 bg-[var(--bg-subtle)] overflow-hidden block"
+                onclick={(e) => e.stopPropagation()}
+                class={`sm:w-[196px] shrink-0 bg-[var(--bg-subtle)] overflow-hidden block border-t sm:border-t-0 sm:border-l border-[var(--border-hairline)] ${
+                  expanded
+                    ? 'aspect-[16/10] sm:aspect-auto sm:h-[112px] sm:self-start sm:border-b'
+                    : 'aspect-[16/10] sm:aspect-auto sm:max-h-[132px]'
+                }`}
               >
                 <img
                   src={resolveAssetUrl(lk.image_url)}
                   alt={lk.title || lk.domain}
                   loading="lazy"
-                  class="w-full h-full object-cover"
+                  onerror={() => {
+                    brokenEmbedImgs = new Set([...brokenEmbedImgs, lk.id]);
+                  }}
+                  class="w-full h-full object-cover object-center block"
                 />
               </a>
             {/if}
@@ -442,21 +622,28 @@
     </div>
   {/if}
 
-  <!-- Images (Discord-inspired compact 2x2 / 3-up / single mosaic + multi-select + native drag-out) -->
   {#if images.length > 0}
     <div class={`mt-2 grid gap-1 ${imageGridClass}`}>
       {#each images as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
         {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
+        {@const tileBoxClass =
+          images.length === 1
+            ? ''
+            : images.length === 3
+              ? spanThreeFirst
+                ? 'row-span-2 h-full min-h-0'
+                : 'h-full min-h-0'
+              : images.length === 2 || images.length === 4
+                ? 'aspect-[4/3]'
+                : 'aspect-square'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img])}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, img)}
-          class={`group/img relative rounded-lg overflow-hidden border bg-[var(--bg-subtle)] transition select-none ${
-            spanThreeFirst ? 'row-span-2 h-full' : ''
-          } ${
+          class={`group/img relative rounded-lg overflow-hidden border bg-[var(--bg-subtle)] transition select-none ${tileBoxClass} ${
             isSel
               ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
               : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
@@ -473,17 +660,7 @@
               loading="lazy"
               draggable="false"
               class={`w-full object-cover block ${
-                images.length === 1
-                  ? 'max-h-[380px]'
-                  : spanThreeFirst
-                    ? 'h-full min-h-[244px]'
-                    : images.length === 2
-                      ? 'aspect-[4/3]'
-                      : images.length === 4
-                        ? 'aspect-[4/3]'
-                        : images.length === 3
-                          ? 'h-[120px]'
-                          : 'aspect-square'
+                images.length === 1 ? 'max-h-[380px]' : 'h-full'
               }`}
             />
           </button>

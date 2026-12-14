@@ -69,11 +69,13 @@ export interface LinkEmbed {
   url: string;
   canonical_url?: string;
   domain: string;
+  site_name?: string;
   title?: string;
   description?: string;
   image_url?: string;
   favicon_url?: string;
   article_markdown?: string;
+  article_text?: string;
   status: 'pending' | 'ready' | 'failed';
   created_at: string;
 }

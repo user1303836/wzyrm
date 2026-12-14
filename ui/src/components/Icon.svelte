@@ -17,6 +17,7 @@
     | 'hash'
     | 'chevron-right'
     | 'chevron-down'
+    | 'chevron-up'
     | 'chevron-left'
     | 'x'
     | 'check'
@@ -151,6 +152,8 @@
     <path d="m9 18 6-6-6-6" />
   {:else if name === 'chevron-down'}
     <path d="m6 9 6 6 6-6" />
+  {:else if name === 'chevron-up'}
+    <path d="m18 15-6-6-6 6" />
   {:else if name === 'chevron-left'}
     <path d="m15 18-6-6 6-6" />
   {:else if name === 'x'}

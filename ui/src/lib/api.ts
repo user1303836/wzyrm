@@ -265,20 +265,27 @@ export async function updatePrefs(patch: UserPrefs): Promise<UserPrefs> {
   });
 }
 
-export async function fetchGlobalItems(lens: string, before?: string, limit = 80): Promise<Item[]> {
+export async function fetchGlobalItems(
+  lens: string,
+  before?: string,
+  limit = 80,
+  type?: string
+): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(limit) });
   if (lens && lens !== 'everything') p.set('lens', lens);
+  if (type) p.set('type', type);
   if (before) p.set('before', before);
   return reqJSON<Item[]>(`/api/v1/items?${p.toString()}`);
 }
 
 export async function fetchChannelItems(
   slug: string,
-  opts: { threadId?: string | null; lens?: string; before?: string; limit?: number } = {}
+  opts: { threadId?: string | null; lens?: string; type?: string; before?: string; limit?: number } = {}
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(opts.limit ?? 80) });
   if (opts.threadId) p.set('thread_id', opts.threadId);
   if (opts.lens) p.set('lens', opts.lens);
+  if (opts.type) p.set('type', opts.type);
   if (opts.before) p.set('before', opts.before);
   return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`);
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
+  import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, updateItem } from '../lib/api';
+  import { formatDuration } from '../lib/format';
   import { setTransparentDragImage, startDragPreview } from '../lib/dragPreview';
   import { openUrlsInNewBrowserWindow } from '../lib/native';
   import Icon from './Icon.svelte';
@@ -38,6 +39,7 @@
     onBack,
     onToggleSidebar,
     onOpenMobileSidebar,
+    onOpenLightbox,
     onOpenReader,
     onMutated,
     onToast
@@ -50,6 +52,7 @@
     onBack: () => void;
     onToggleSidebar: () => void;
     onOpenMobileSidebar: () => void;
+    onOpenLightbox?: (att: Attachment, item: Item) => void;
     onOpenReader: (link: LinkEmbed) => void;
     onMutated: () => void;
     onToast: (msg: string) => void;
@@ -59,6 +62,7 @@
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let groupBy = $state<GroupMode>('chronological');
+  let dumpViewMode = $state<'list' | 'grid'>('list');
   let filterText = $state('');
   let selectedIds = $state<Set<string>>(new Set());
   let lastCheckedId = $state<string | null>(null);
@@ -73,6 +77,8 @@
   let addingTagItemId = $state<string | null>(null);
   let inlineTagDraft = $state('');
   let brokenFavicons = $state<Set<string>>(new Set());
+  let brokenPreviews = $state<Set<string>>(new Set());
+  let expandedGridIds = $state<Set<string>>(new Set());
 
   const tabs = $derived(detail?.tabs ?? []);
   const stats = $derived(
@@ -132,6 +138,23 @@
 
   function isAppTab(it: Item): boolean {
     return it.metadata?.tab_kind === 'app';
+  }
+
+  function tabSnippet(it: Item): string {
+    const lk = it.links?.[0];
+    return lk?.description?.trim() || lk?.article_text?.trim() || lk?.article_markdown?.trim() || '';
+  }
+
+  function tabFullText(it: Item): string {
+    const lk = it.links?.[0];
+    return lk?.article_text?.trim() || lk?.article_markdown?.trim() || lk?.description?.trim() || '';
+  }
+
+  function toggleGridExpanded(id: string) {
+    const next = new Set(expandedGridIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    expandedGridIds = next;
   }
 
   function tabTypeBucket(it: Item): 'Articles' | 'Media' | 'Links' | 'App Tabs' {
@@ -664,12 +687,41 @@
           {allFilteredSelected ? 'Deselect all' : 'Select all'}
         </button>
       {/if}
+
+      <div class="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)] shrink-0">
+        <button
+          type="button"
+          onclick={() => (dumpViewMode = 'list')}
+          class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+            dumpViewMode === 'list'
+              ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          }`}
+          title="Compact list view"
+        >
+          <Icon name="list" size={12} />
+          <span class="hidden sm:inline">List</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => (dumpViewMode = 'grid')}
+          class={`h-6 px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
+            dumpViewMode === 'grid'
+              ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          }`}
+          title="Visual grid view"
+        >
+          <Icon name="grid" size={12} />
+          <span class="hidden sm:inline">Grid</span>
+        </button>
+      </div>
     </div>
   </div>
 
   <!-- Main scrollable tab triage workspace -->
   <div class="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
-    <div class="max-w-4xl mx-auto pb-16 space-y-5">
+    <div class={`${dumpViewMode === 'grid' ? 'max-w-5xl' : 'max-w-4xl'} mx-auto pb-16 space-y-5`}>
       {#if loading && !detail}
         <div class="py-16 flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
           <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -767,6 +819,313 @@
               </div>
             {/if}
 
+            {#if dumpViewMode === 'grid'}
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5" data-tab-dump-grid>
+                {#each grp.items as tab (tab.id)}
+                  {@const isSel = selectedIds.has(tab.id)}
+                  {@const appTab = isAppTab(tab)}
+                  {@const url = tabUrl(tab)}
+                  {@const title = tabTitle(tab)}
+                  {@const fav = tabFavicon(tab)}
+                  {@const lk = tab.links?.[0]}
+                  {@const visualAtt = tab.attachments?.find((a) => a.kind === 'image' || a.kind === 'video') ?? null}
+                  {@const hasOgThumb = !visualAtt && !appTab && Boolean(lk?.image_url) && !brokenPreviews.has(tab.id)}
+                  {@const snippet = tabSnippet(tab)}
+                  {@const fullSaved = tabFullText(tab)}
+                  {@const isExpanded = expandedGridIds.has(tab.id)}
+                  {@const pinnedTab = tab.metadata?.pinned === true}
+                  {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
+                  <div
+                    data-tab-grid-card={tab.id}
+                    class={`group relative rounded-lg border overflow-hidden flex flex-col transition ${
+                      isSel
+                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/30'
+                        : appTab
+                          ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 hover:border-[var(--border-strong)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {#if visualAtt}
+                      <div class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] shrink-0">
+                        <button
+                          type="button"
+                          onclick={() => onOpenLightbox?.(visualAtt, tab)}
+                          class="w-full h-full block cursor-zoom-in relative"
+                          aria-label={`Preview ${visualAtt.filename}`}
+                        >
+                          {#if visualAtt.kind === 'image'}
+                            <img
+                              src={resolveAssetUrl(visualAtt.thumb_url || visualAtt.content_url)}
+                              alt={visualAtt.filename}
+                              loading="lazy"
+                              draggable="false"
+                              class="w-full h-full object-cover"
+                            />
+                          {:else if visualAtt.thumb_url}
+                            <img
+                              src={resolveAssetUrl(visualAtt.thumb_url)}
+                              alt={visualAtt.filename}
+                              loading="lazy"
+                              draggable="false"
+                              class="w-full h-full object-cover"
+                            />
+                          {:else}
+                            <div class="w-full h-full flex items-center justify-center text-[var(--ink-muted)]">
+                              <Icon name="video" size={22} />
+                            </div>
+                          {/if}
+                          {#if visualAtt.kind === 'video'}
+                            <span class="pointer-events-none absolute bottom-1.5 right-1.5 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white inline-flex items-center gap-1">
+                              <Icon name="play" size={9} />
+                              {#if visualAtt.duration_ms}<span>{formatDuration(visualAtt.duration_ms)}</span>{/if}
+                            </span>
+                          {/if}
+                        </button>
+                      </div>
+                    {:else if hasOgThumb && lk?.image_url}
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] block shrink-0"
+                      >
+                        <img
+                          src={resolveAssetUrl(lk.image_url)}
+                          alt={title}
+                          loading="lazy"
+                          draggable="false"
+                          onerror={() => {
+                            brokenPreviews = new Set([...brokenPreviews, tab.id]);
+                          }}
+                          class="w-full h-full object-cover object-center"
+                        />
+                      </a>
+                    {/if}
+
+                    <div class="p-3 flex-1 flex flex-col gap-2 min-w-0">
+                      <div class="flex items-center justify-between gap-2 min-w-0">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <button
+                            type="button"
+                            onclick={(e) => toggleRow(tab.id, e.shiftKey)}
+                            class={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                              isSel
+                                ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent hover:border-[var(--ink-secondary)]'
+                            }`}
+                            aria-label={isSel ? `Deselect ${title}` : `Select ${title}`}
+                          >
+                            <Icon name="check" size={10} strokeWidth={2.4} />
+                          </button>
+
+                          <div
+                            role="button"
+                            tabindex="0"
+                            draggable="true"
+                            ondragstart={(e) => handleTabDragStart(e, tab)}
+                            class="p-0.5 rounded-sm text-[var(--ink-faint)] group-hover:text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing shrink-0"
+                            title="Drag onto a sidebar channel to extract"
+                            aria-label={`Drag ${title} to a channel`}
+                          >
+                            <Icon name="grip" size={12} />
+                          </div>
+
+                          <div class="w-4 h-4 flex items-center justify-center shrink-0">
+                            {#if fav}
+                              <img
+                                src={fav}
+                                alt=""
+                                onerror={() => {
+                                  brokenFavicons = new Set([...brokenFavicons, tab.id]);
+                                }}
+                                class="w-4 h-4 rounded-[3px] object-contain"
+                              />
+                            {:else}
+                              <Icon name="globe" size={12} class="text-[var(--ink-muted)]" />
+                            {/if}
+                          </div>
+
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="font-mono-meta text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] truncate"
+                          >
+                            {tabDomain(tab)}
+                          </a>
+                        </div>
+
+                        <div class="flex items-center gap-1 shrink-0">
+                          {#if appTab}
+                            <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)]">
+                              App tab
+                            </span>
+                          {/if}
+                          {#if pinnedTab}
+                            <Icon name="pin" size={11} class="text-[var(--ink-muted)]" />
+                          {/if}
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition"
+                            title="Open in browser"
+                            aria-label={`Open ${title} in browser`}
+                          >
+                            <Icon name="external-link" size={11} />
+                          </a>
+                        </div>
+                      </div>
+
+                      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                      <div
+                        onclick={(e) => {
+                          if ((e.target as Element | null)?.closest('a, button')) return;
+                          if (lk?.article_markdown) {
+                            onOpenReader(lk);
+                          } else if (fullSaved) {
+                            toggleGridExpanded(tab.id);
+                          }
+                        }}
+                        class={`min-w-0 space-y-1 flex-1 ${
+                          lk?.article_markdown || fullSaved ? 'cursor-pointer' : ''
+                        }`}
+                      >
+                        <div
+                          class={`text-[13px] leading-snug line-clamp-2 ${
+                            appTab
+                              ? 'text-[var(--ink-secondary)] font-normal'
+                              : 'text-[var(--ink-primary)] font-medium'
+                          }`}
+                        >
+                          {#if !lk?.article_markdown && !fullSaved}
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="hover:underline underline-offset-2"
+                            >
+                              {title}
+                            </a>
+                          {:else}
+                            {title}
+                          {/if}
+                        </div>
+
+                        {#if !appTab && snippet}
+                          <div
+                            class={`text-[11.5px] leading-[1.5] text-[var(--ink-secondary)] break-words ${
+                              isExpanded ? 'whitespace-pre-wrap' : 'line-clamp-3'
+                            }`}
+                          >
+                            {isExpanded ? fullSaved : snippet}
+                          </div>
+                        {:else}
+                          <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+                            {tabPathDisplay(tab)}
+                          </div>
+                        {/if}
+                      </div>
+
+                      {#if tabGroupName || (tab.tags && tab.tags.length > 0) || addingTagItemId === tab.id}
+                        <div class="flex items-center flex-wrap gap-1">
+                          {#if tabGroupName}
+                            <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
+                              {tabGroupName}
+                            </span>
+                          {/if}
+                          {#each tab.tags ?? [] as tg (tg.id)}
+                            {@const isAuto = tg.source === 'auto'}
+                            <span
+                              class={`inline-flex items-center gap-1 font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm ${
+                                isAuto
+                                  ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                              }`}
+                            >
+                              <span>#{tg.name}</span>
+                              <button
+                                type="button"
+                                onclick={() => handleRemoveSingleTag(tab, tg.name)}
+                                class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                                aria-label={`Remove tag ${tg.name}`}
+                              >
+                                <Icon name="x" size={9} />
+                              </button>
+                            </span>
+                          {/each}
+                          {#if addingTagItemId === tab.id}
+                            <form onsubmit={(e) => handleAddSingleTag(e, tab)} class="inline-flex">
+                              <input
+                                bind:value={inlineTagDraft}
+                                placeholder="tag…"
+                                onblur={() => (addingTagItemId = null)}
+                                class="font-mono-meta text-[10.5px] w-20 px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-[var(--ink-primary)] outline-none"
+                              />
+                            </form>
+                          {/if}
+                        </div>
+                      {/if}
+
+                      <div class="pt-2 mt-auto border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
+                        <div class="flex items-center gap-1">
+                          {#if lk?.article_markdown}
+                            <button
+                              type="button"
+                              onclick={() => onOpenReader(lk)}
+                              class="h-6 px-2 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Icon name="book-open" size={11} />
+                              <span>Read</span>
+                            </button>
+                          {:else if lk?.status === 'pending'}
+                            <span class="font-mono-meta text-[10px] text-[var(--ink-faint)]">archiving…</span>
+                          {/if}
+                        </div>
+
+                        <div class="flex items-center gap-0.5">
+                          <select
+                            aria-label={`Move ${title} to channel`}
+                            onchange={(e) => {
+                              const slug = e.currentTarget.value;
+                              e.currentTarget.value = '';
+                              if (slug) handleMoveSingle(tab, slug);
+                            }}
+                            class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[10.5px] text-[var(--ink-secondary)] outline-none cursor-pointer max-w-[96px]"
+                          >
+                            <option value="">Move →</option>
+                            {#each channels as ch (ch.id)}
+                              <option value={ch.slug}>#{ch.slug}</option>
+                            {/each}
+                          </select>
+                          <button
+                            type="button"
+                            onclick={() => {
+                              addingTagItemId = addingTagItemId === tab.id ? null : tab.id;
+                              inlineTagDraft = '';
+                            }}
+                            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                            title="Add tag"
+                            aria-label="Add tag"
+                          >
+                            <Icon name="tag" size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onclick={() => handleDeleteSingle(tab)}
+                            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                            title="Delete tab"
+                            aria-label={`Delete ${title}`}
+                          >
+                            <Icon name="trash" size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {:else}
             <div class="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
               {#each grp.items as tab (tab.id)}
                 {@const isSel = selectedIds.has(tab.id)}
@@ -959,6 +1318,7 @@
                 </div>
               {/each}
             </div>
+            {/if}
           </section>
         {/each}
       {/if}

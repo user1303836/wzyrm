@@ -152,7 +152,17 @@
 
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: '_', threadId: null });
   let viewMode = $state<'stream' | 'grid'>('stream');
-  let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file'>('all');
+  let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump'>('all');
+
+  const typeFilterOptions: { id: typeof typeFilter; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'image', label: 'Image' },
+    { id: 'video', label: 'Video' },
+    { id: 'audio', label: 'Audio' },
+    { id: 'link', label: 'Link' },
+    { id: 'file', label: 'File' },
+    { id: 'tab_dump', label: 'Dumps' }
+  ];
 
   let items = $state<Item[]>([]);
   let loadingFeed = $state(true);
@@ -257,6 +267,7 @@
   const filteredItems = $derived.by(() => {
     if (typeFilter === 'all') return items;
     return items.filter((it) => {
+      if (typeFilter === 'tab_dump') return it.metadata?.kind === 'tab_dump';
       if (typeFilter === 'link') return (it.links?.length ?? 0) > 0;
       if (typeFilter === 'file') {
         return (it.attachments ?? []).some((a) => a.kind === 'file' || a.kind === 'document');
@@ -306,11 +317,12 @@
     return labels[activeNav.lens];
   });
 
-  function feedCacheKey(nav: NavTarget): string {
-    if (nav.kind === 'channel') return `ch:${nav.slug}:${nav.threadId ?? ''}`;
-    if (nav.kind === 'tag') return `tag:${nav.tag}`;
-    if (nav.kind === 'view') return `view:${nav.view.id}`;
-    return `lens:${nav.lens}`;
+  function feedCacheKey(nav: NavTarget, filterType?: string): string {
+    const suffix = filterType ? `:type=${filterType}` : '';
+    if (nav.kind === 'channel') return `ch:${nav.slug}:${nav.threadId ?? ''}${suffix}`;
+    if (nav.kind === 'tag') return `tag:${nav.tag}${suffix}`;
+    if (nav.kind === 'view') return `view:${nav.view.id}${suffix}`;
+    return `lens:${nav.lens}${suffix}`;
   }
 
   function showToast(msg: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) {
@@ -820,9 +832,10 @@
     await loadPinnedForActiveChannel();
   }
 
-  async function loadFeed(nav: NavTarget, opts?: { silent?: boolean }) {
+  async function loadFeed(nav: NavTarget, opts?: { silent?: boolean; type?: string }) {
     const reqSeq = ++feedRequestSeq;
-    const key = feedCacheKey(nav);
+    const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
+    const key = feedCacheKey(nav, serverType);
     if (!opts?.silent) {
       loadingFeed = true;
       feedError = null;
@@ -835,7 +848,7 @@
     if (reqSeq !== feedRequestSeq) return;
 
     if (cached && cached.length > 0 && !opts?.silent) {
-      const mergedCached = await mergeQueuedItems(nav, cached);
+      const mergedCached = serverType ? cached : await mergeQueuedItems(nav, cached);
       if (reqSeq !== feedRequestSeq) return;
       items = mergedCached;
     }
@@ -843,18 +856,22 @@
     try {
       let fresh: Item[] = [];
       if (nav.kind === 'channel') {
-        fresh = await fetchChannelItems(nav.slug, { threadId: nav.threadId ?? undefined, limit: 100 });
+        fresh = await fetchChannelItems(nav.slug, {
+          threadId: nav.threadId ?? undefined,
+          type: serverType,
+          limit: 100
+        });
       } else if (nav.kind === 'lens') {
-        fresh = await fetchGlobalItems(nav.lens, undefined, 120);
+        fresh = await fetchGlobalItems(nav.lens, undefined, 120, serverType);
       } else if (nav.kind === 'tag') {
-        fresh = await searchItems(`tag:${nav.tag}`, 100);
+        fresh = await searchItems(serverType ? `tag:${nav.tag} type:${serverType}` : `tag:${nav.tag}`, 100);
       } else if (nav.kind === 'view') {
-        fresh = await searchItems(nav.view.query, 100);
+        fresh = await searchItems(serverType ? `${nav.view.query} type:${serverType}` : nav.view.query, 100);
       }
       if (reqSeq !== feedRequestSeq) return;
       await saveCachedFeed(key, fresh);
       if (reqSeq !== feedRequestSeq) return;
-      const mergedFresh = await mergeQueuedItems(nav, fresh);
+      const mergedFresh = serverType ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       items = mergedFresh;
       isOffline = false;
@@ -863,7 +880,7 @@
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
       if (!cached || cached.length === 0) {
-        const mergedQueued = await mergeQueuedItems(nav, []);
+        const mergedQueued = serverType ? [] : await mergeQueuedItems(nav, []);
         if (reqSeq !== feedRequestSeq) return;
         items = mergedQueued;
         if (!opts?.silent || items.length === 0) {
@@ -874,6 +891,18 @@
       if (reqSeq === feedRequestSeq) {
         loadingFeed = false;
       }
+    }
+  }
+
+  function handleSelectTypeFilter(next: typeof typeFilter) {
+    const prev = typeFilter;
+    if (prev === next) return;
+    typeFilter = next;
+    if (prev === 'tab_dump' || next === 'tab_dump') {
+      loadingFeed = true;
+      feedError = null;
+      items = [];
+      loadFeed(activeNav, { type: next === 'tab_dump' ? 'tab_dump' : '' });
     }
   }
 
@@ -1933,6 +1962,7 @@
             }}
             onToggleSidebar={toggleSidebar}
             onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
+            onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
             onOpenReader={(lk) => (readerLink = lk)}
             onMutated={() => {
               refreshBootstrap();
@@ -2009,17 +2039,17 @@
                 rightDrawerOpen ? 'hidden 2xl:flex' : 'hidden xl:flex'
               }`}
             >
-              {#each ['all', 'image', 'video', 'audio', 'link', 'file'] as tf}
+              {#each typeFilterOptions as tf (tf.id)}
                 <button
                   type="button"
-                  onclick={() => (typeFilter = tf as typeof typeFilter)}
-                  class={`px-2 py-0.5 rounded-sm text-[11.5px] capitalize transition cursor-pointer ${
-                    typeFilter === tf
+                  onclick={() => handleSelectTypeFilter(tf.id)}
+                  class={`px-2 py-0.5 rounded-sm text-[11.5px] transition cursor-pointer ${
+                    typeFilter === tf.id
                       ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium shadow-2xs'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {tf}
+                  {tf.label}
                 </button>
               {/each}
             </div>
@@ -2198,7 +2228,7 @@
                   </button>
                 </div>
               </div>
-            {:else if !loadingFeed && !feedError && items.length === 0}
+            {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all'}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
                   <Icon name="inbox" size={19} />
@@ -2213,11 +2243,11 @@
             {:else if filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  No {typeFilter} items in {headerTitle}
+                  No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {headerTitle}
                 </div>
                 <button
                   type="button"
-                  onclick={() => (typeFilter = 'all')}
+                  onclick={() => handleSelectTypeFilter('all')}
                   class="mt-2.5 h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
                 >
                   Show all
@@ -2230,6 +2260,7 @@
                   {selectedIds}
                   {selectedAttachments}
                   onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
+                  onOpenTabDump={(target) => openTabDump(target.id)}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                   onToggleSelectAttachment={toggleSelectAttachment}
                   onRangeSelectAttachment={rangeSelectAttachment}

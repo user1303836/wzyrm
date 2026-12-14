@@ -15,6 +15,7 @@
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     onOpenLightbox,
+    onOpenTabDump,
     onJumpChannel,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
@@ -25,6 +26,7 @@
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     onOpenLightbox: (att: Attachment, item: Item) => void;
+    onOpenTabDump?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
@@ -33,6 +35,7 @@
   } = $props();
 
   type GridTile =
+    | { kind: 'tab_dump'; key: string; item: Item }
     | { kind: 'attachment'; key: string; att: Attachment; item: Item }
     | { kind: 'link'; key: string; item: Item; title: string; domain: string; url: string; imageUrl?: string }
     | { kind: 'note'; key: string; item: Item };
@@ -42,10 +45,31 @@
   let suppressClickAfterDrag = false;
   let scrubState = $state<{ attId: string; ratio: number } | null>(null);
 
+  function tabDumpMeta(item: Item) {
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+    const totalTabs = typeof meta.total_tabs === 'number' ? meta.total_tabs : 0;
+    const unfiledTabs =
+      typeof item.reply_count === 'number'
+        ? item.reply_count
+        : item.reply_thread_id
+          ? 0
+          : totalTabs;
+    const domainsCount = typeof meta.domains_count === 'number' ? meta.domains_count : 0;
+    const browser = typeof meta.browser === 'string' ? meta.browser : '';
+    const title = item.body?.trim() || `${String(meta.created_label || '')} Tab Dump`.trim();
+    const tabLabel =
+      totalTabs > 0 && unfiledTabs !== totalTabs
+        ? `${unfiledTabs}/${totalTabs} tabs`
+        : `${unfiledTabs || totalTabs} ${(unfiledTabs || totalTabs) === 1 ? 'tab' : 'tabs'}`;
+    return { title, tabLabel, domainsCount, browser };
+  }
+
   const tiles = $derived.by(() => {
     const out: GridTile[] = [];
     for (const item of items) {
-      if (item.attachments && item.attachments.length > 0) {
+      if (item.metadata?.kind === 'tab_dump') {
+        out.push({ kind: 'tab_dump', key: `dump-${item.id}`, item });
+      } else if (item.attachments && item.attachments.length > 0) {
         for (const att of item.attachments) {
           out.push({ kind: 'attachment', key: `${item.id}-${att.id}`, att, item });
         }
@@ -110,7 +134,52 @@
 
 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
   {#each tiles as tile (tile.key)}
-    {#if tile.kind === 'attachment'}
+    {#if tile.kind === 'tab_dump'}
+      {@const td = tabDumpMeta(tile.item)}
+      <div class="group aspect-square flex flex-col">
+        <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition shrink-0"></div>
+        <button
+          type="button"
+          data-tab-dump-tile={tile.item.id}
+          onclick={() => {
+            if (onOpenTabDump) onOpenTabDump(tile.item);
+            else if (tile.item.channel_slug) onJumpChannel(tile.item.channel_slug);
+          }}
+          class="flex-1 min-h-0 w-full rounded-lg border border-[var(--border-subtle)] border-t-2 border-t-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-t-[var(--accent)] p-3 flex flex-col justify-between text-left transition cursor-pointer overflow-hidden"
+        >
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] font-medium tracking-[0.05em] uppercase text-[var(--accent)]">
+              <Icon name="app-window" size={12} />
+              <span>Tab Dump</span>
+            </span>
+            {#if td.browser}
+              <span class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate max-w-[92px]">
+                {td.browser}
+              </span>
+            {/if}
+          </div>
+
+          <div class="my-auto py-1 space-y-1.5 min-w-0">
+            <div class="text-[13px] font-semibold tracking-[-0.01em] leading-snug text-[var(--ink-primary)] line-clamp-2">
+              {td.title}
+            </div>
+            <div class="font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
+              {td.tabLabel}{#if td.domainsCount > 0} · {td.domainsCount} {td.domainsCount === 1 ? 'domain' : 'domains'}{/if}
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
+            <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+              {#if tile.item.channel_slug}#{tile.item.channel_slug}{/if}
+            </span>
+            <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
+              <span>Open</span>
+              <Icon name="arrow-right" size={11} />
+            </span>
+          </div>
+        </button>
+      </div>
+    {:else if tile.kind === 'attachment'}
       {@const isSel = selectedIds.has(tile.att.id)}
       {#if tile.att.kind === 'image' || tile.att.kind === 'video'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
