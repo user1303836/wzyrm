@@ -52,6 +52,7 @@ async function openPage(t) {
   page.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
   await page.goto('/');
+  await page.getByTitle('Hub connection & Tailscale setup').filter({ hasText: /Local|Connected|Tailscale/ }).waitFor();
   await page.locator('main textarea').waitFor();
   return page;
 }
@@ -95,4 +96,65 @@ test('rejected replies preserve both the original draft and text typed while sen
   await request.fulfill({ status: 503, json: { error: 'storage_offline' } });
   await page.getByText(/Failed to send reply/).waitFor();
   assert.equal(await reply.inputValue(), 'First draft\nNext thought');
+});
+
+async function abortOutboxTransaction(page, operation) {
+  await page.evaluate(operation => {
+    const original = IDBObjectStore.prototype[operation];
+    IDBObjectStore.prototype[operation] = function (...args) {
+      const request = original.apply(this, args);
+      if (this.name === 'outbox') {
+        IDBObjectStore.prototype[operation] = original;
+        request.addEventListener('success', () => this.transaction.abort());
+      }
+      return request;
+    };
+  }, operation);
+}
+
+test('a rolled back Outbox write does not claim a save or lose the draft', async t => {
+  const page = await openPage(t);
+  await abortOutboxTransaction(page, 'put');
+  const composer = page.locator('main textarea');
+  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  await composer.fill('Local only');
+  await composer.press('Enter');
+  await page.getByText(/transaction aborted|Saved to offline queue/).first().waitFor();
+  assert.equal(await composer.inputValue(), 'Local only');
+  assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
+});
+
+test('an aborted discard keeps the Outbox item available for retry', async t => {
+  const page = await openPage(t);
+  await page.route('/api/v1/channels/general/items', route => route.abort(), { times: 1 });
+  const composer = page.locator('main textarea');
+  await composer.fill('Discard after sync');
+  await composer.press('Enter');
+  await page.locator('[data-outbox-trigger]').click();
+  await abortOutboxTransaction(page, 'delete');
+  const discard = page.locator('[data-outbox-discard]');
+  await discard.click();
+  await page.getByText(/discard.*queued item/i).first().waitFor();
+  assert.equal(await page.getByText('Discarded queued item').count(), 0);
+  await discard.click();
+  await page.getByText('Discarded queued item').waitFor();
+  assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
+});
+
+test('retrying after local cleanup failed does not post the same save twice', async t => {
+  const page = await openPage(t);
+  const path = '/api/v1/channels/general/items';
+  const composer = page.locator('main textarea');
+  await page.route(path, route => route.abort(), { times: 1 });
+  await composer.fill('Once only');
+  await composer.press('Enter');
+  await page.locator('[data-outbox-trigger]').click();
+  const retry = page.locator('[data-outbox-retry]');
+  await abortOutboxTransaction(page, 'delete');
+  await retry.click();
+  await page.locator('article:not([data-item-id^="queued-"])').getByText('Once only', { exact: true }).waitFor();
+  await retry.click();
+  await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+  const rows = await (await page.request.get(path)).json();
+  assert.equal(rows.filter(item => item.body === 'Once only').length, 1);
 });

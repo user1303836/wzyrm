@@ -2161,16 +2161,26 @@
 
       let sentAny = false;
       for (const drop of candidates) {
+        let sentItemId = drop.sentItemId;
         try {
-          await postItem(drop.channelSlug, {
-            body: drop.body,
-            threadId: drop.threadId,
-            files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
-          });
+          if (!sentItemId) {
+            const saved = await postItem(drop.channelSlug, {
+              body: drop.body,
+              threadId: drop.threadId,
+              files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
+            });
+            sentItemId = saved.id;
+          }
           await removeOfflineDrop(drop.id);
           sentAny = true;
         } catch (err) {
           const attempts = (drop.attempts ?? 0) + 1;
+          if (sentItemId) {
+            const lastError = 'Saved to hub. Retry to remove the local copy.';
+            await updateOfflineDrop({ ...drop, sentItemId, state: 'needs_attention', lastError, attempts })
+              .catch(() => showToast('Saved to hub. Could not update the Outbox.'));
+            continue;
+          }
           if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
             await updateOfflineDrop({
               ...drop,
@@ -2214,7 +2224,12 @@
   }
 
   async function handleDiscardOfflineDrop(dropId: string) {
-    await removeOfflineDrop(dropId);
+    try {
+      await removeOfflineDrop(dropId);
+    } catch {
+      showToast('Could not discard queued item');
+      return;
+    }
     const remaining = await listOfflineDrops(activeLibraryId);
     offlineDrops = remaining;
     syncOptimisticQueuedItems(remaining);

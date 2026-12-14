@@ -116,7 +116,7 @@ async function idbPutStrict(store: string, key: string | null, value: unknown): 
     const tx = db.transaction(store, 'readwrite');
     const os = tx.objectStore(store);
     const req = key !== null ? os.put(value, key) : os.put(value);
-    req.onsuccess = () => resolve();
+    tx.oncomplete = () => resolve();
     req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
@@ -131,15 +131,13 @@ async function idbPutSoft(store: string, key: string | null, value: unknown): Pr
 }
 
 async function idbDelete(store: string, key: string): Promise<void> {
-  try {
-    const db = await openIDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite');
-      const req = tx.objectStore(store).delete(key);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch {}
+  const db = await openIDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+  });
 }
 
 export async function loadCachedBootstrap(libraryId?: string | null): Promise<BootstrapResponse | null> {
@@ -256,12 +254,12 @@ function getOrCreateDropUrls(drop: QueuedDrop): string[] {
 }
 
 export async function removeOfflineDrop(id: string): Promise<void> {
+  await idbDelete(STORE_OUTBOX, id);
   const urls = dropObjectUrls.get(id);
   if (urls) {
     for (const u of urls) URL.revokeObjectURL(u);
     dropObjectUrls.delete(id);
   }
-  return idbDelete(STORE_OUTBOX, id);
 }
 
 export function queuedDropToOptimisticItem(drop: QueuedDrop): Item {
