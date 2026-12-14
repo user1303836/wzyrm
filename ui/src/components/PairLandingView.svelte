@@ -225,14 +225,14 @@
       <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 text-center space-y-1.5">
         <div class="text-[13.5px] font-medium text-[var(--status-danger)]">Pairing denied</div>
         <p class="text-xs text-[var(--ink-secondary)]">
-          This request was declined on the hub. Scan a new QR code if you meant to connect.
+          Scan a new code to try again.
         </p>
       </div>
     {:else if phase === 'expired'}
       <div class="rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] p-4 text-center space-y-1.5">
         <div class="text-[13.5px] font-medium text-[var(--status-warn)]">Pairing link expired</div>
         <p class="text-xs text-[var(--ink-secondary)]">
-          Pairing codes expire after 5 minutes. Open Add a device on your hub to generate a fresh QR code.
+          Open Add a device on your hub for a new code.
         </p>
       </div>
     {:else}
@@ -250,10 +250,5 @@
       </div>
     {/if}
 
-    {#if sessionId && phase === 'waiting'}
-      <div class="text-center font-mono-meta text-[10.5px] text-[var(--ink-faint)]">
-        Private session · revocable anytime
-      </div>
-    {/if}
   </div>
 </main>

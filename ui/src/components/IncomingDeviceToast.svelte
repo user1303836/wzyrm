@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
   import type { Item } from '../lib/types';
@@ -196,7 +197,7 @@
           <strong>From {entry.source}</strong><span>· Just now</span>
         {/if}
       </div>
-      <div class="detail">#{entry.item.channel_slug} · {entry.label}</div>
+      <div class="detail">{channelLabel(entry.item.channel_slug)} · {entry.label}</div>
       <div class="actions">
         <button type="button" class="drag" draggable={!native} onpointerdown={pointer}
           ondragstart={browserDrag} title="Drag to another app">

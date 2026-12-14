@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
-  import { channelIndex } from '../lib/channels';
+  import { channelLabel, channelIndex } from '../lib/channels';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
@@ -106,7 +106,7 @@
 
   const moveOptions = $derived.by(() => {
     const options = document.createDocumentFragment();
-    for (const channel of channels) options.append(new Option(`#${channel.slug}`, channel.slug));
+    for (const channel of channels) options.append(new Option(`${channelLabel(channel.slug)}`, channel.slug));
     return options;
   });
 
@@ -431,7 +431,7 @@
             channel_slug: targetSlug,
             clear_thread: true
           });
-          onToast(`Moved ${droppedIds.length} ${droppedIds.length === 1 ? 'tab' : 'tabs'} to #${targetSlug}`);
+          onToast(`Moved ${droppedIds.length} ${droppedIds.length === 1 ? 'tab' : 'tabs'} to ${channelLabel(targetSlug)}`);
           await loadDump(true);
           onMutated();
         }
@@ -496,7 +496,7 @@
       selectedIds = nextSel;
       await loadDump(true);
       onMutated();
-      onToast(`Extracted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'} to #${targetSlug}`);
+      onToast(`Extracted ${res.affected} ${res.affected === 1 ? 'tab' : 'tabs'} to ${channelLabel(targetSlug)}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Extract failed');
     } finally {
@@ -511,7 +511,7 @@
     try {
       const post = await savePiece(bulkMoveSlug, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
       clearSelection();
-      onToast(`Reference collection saved in #${post.channel_slug}`);
+      onToast(`Reference collection saved in ${channelLabel(post.channel_slug)}`);
       onMutated();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not save collection.');
@@ -567,7 +567,7 @@
       selectedIds = next;
       await loadDump(true);
       onMutated();
-      onToast(`Moved to #${targetSlug}`);
+      onToast(`Moved to ${channelLabel(targetSlug)}`);
     } catch {
       onToast('Move failed');
     }
@@ -649,10 +649,10 @@
         type="button"
         onclick={onBack}
         class="h-7 px-2 rounded-md text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
-        title={`Back to #${sourceSlug}`}
+        title={`Back to ${channelLabel(sourceSlug)}`}
       >
         <Icon name="arrow-left" size={13} />
-        <span class="font-mono-meta hidden sm:inline">#{sourceSlug}</span>
+        <span class="font-mono-meta hidden sm:inline">{channelLabel(sourceSlug)}</span>
       </button>
 
       <span class="text-[var(--border-strong)] shrink-0">/</span>
@@ -682,7 +682,7 @@
         disabled={autoExtracting || tabs.length === 0}
         onclick={handleAutoExtract}
         class="h-7 px-2.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
-        title="Run routing rules and channel-tag matching to auto-file tabs"
+        title="Apply filing rules"
       >
         <Icon name="sliders" size={12} />
         <span class="hidden sm:inline">{autoExtracting ? 'Extracting…' : 'Auto-Extract (Rules)'}</span>
@@ -837,14 +837,13 @@
             <Icon name="check-circle" size={18} />
           </div>
           <div class="text-[14px] font-semibold text-[var(--ink-primary)]">All tabs triaged</div>
-          <p class="text-xs text-[var(--ink-muted)]">Every tab in this dump has been extracted or removed.</p>
           <div class="pt-2">
             <button
               type="button"
               onclick={onBack}
               class="h-7 px-3 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer"
             >
-              Back to #{sourceSlug}
+              Back to {channelLabel(sourceSlug)}
             </button>
           </div>
         </div>
@@ -898,7 +897,7 @@
                   >
                     <option value="">Extract group →</option>
                     {#each channels as ch (ch.id)}
-                      <option value={ch.slug}>#{ch.slug}</option>
+                      <option value={ch.slug}>{channelLabel(ch.slug)}</option>
                     {/each}
                   </select>
                 </div>
@@ -1413,7 +1412,7 @@
           class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
         >
           {#each channels as ch (ch.id)}
-            <option value={ch.id}>#{ch.slug}</option>
+            <option value={ch.id}>{channelLabel(ch.slug)}</option>
           {/each}
         </select>
         <button
@@ -1427,7 +1426,7 @@
       </div>
 
       <button type="button" disabled={busyBatch || !bulkMoveSlug} onclick={saveCollection}
-        title={`Save as Reference Collection in #${bulkMoveSlug}`} aria-label="Save as Reference Collection"
+        title={`Save as Reference Collection in ${channelLabel(bulkMoveSlug)}`} aria-label="Save as Reference Collection"
         class="h-6 px-2 rounded-md hover:bg-current/10 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
         <Icon name="layers" size={13} />
         <span>Save as Reference Collection</span>

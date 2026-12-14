@@ -59,7 +59,7 @@ Grab the latest self-contained installer from **[GitHub Releases](https://github
 | **Docker / NAS** (`linux/amd64`, `linux/arm64`) | `ghcr.io/user1303836/wzyrm:latest` ([docker-compose.yml](./docker-compose.yml)) |
 
 1. Open **wzyrm** and click **Use This Computer** — `wzyrm` starts your local hub automatically in the background and stores everything privately in `~/.wzyrm`.
-2. Paste screenshots, links, raw `.wav` bounces, or notes straight into `#general` (or `#_` for temporary 14-day drops).
+2. Paste screenshots, links, raw `.wav` bounces, or notes straight into `#general` or use **Scratchpad** (`#_`) for temporary 14-day drops.
 
 > **macOS unsigned preview note:** Until Developer ID notarization is enabled, clear Gatekeeper once after dragging `wzyrm.app` to `/Applications`: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`.
 
@@ -115,11 +115,11 @@ make test-extensions # Browser extension MV3 manifest + script tests
 ### Capture Without Friction
 - **Zero-ceremony drop bar:** Paste anywhere (`Cmd/Ctrl+V`), drag files in with live image/video previews, add inline `#tags`, organize with reply threads or standalone sub-threads, and dump temporary notes into the auto-expiring `#_` scratchpad.
 - **Global Quick-Capture & Double-`Cmd+C` (Desktop):** Hit `Cmd/Ctrl+Shift+Space` from any app to open a borderless floating capture bar with fuzzy keyboard channel switching (`Cmd/Ctrl+J`), drop files onto the Dock/tray icon, or enable opt-in **Double-`Cmd+C` Silent Stash** to copy twice quickly and save directly to `#_`.
-- **Tab Dump:** Capture an entire browser window into one collapsed Tab Dump card (via the Browser Extension's `Tabs` mode or the macOS desktop **Dump Tabs** button, closing tabs only after confirmed save while keeping pinned tabs open). Triage in a full-canvas workspace grouped by Site, Tag, or Type, auto-extract via rules, or reopen tabs in a fresh browser window.
+- **Tab Dump:** Capture an entire browser window into one collapsed Tab Dump card (via the Browser Extension's `Tabs` mode or the macOS **Dump browser tabs** action, closing tabs only after confirmed save while keeping pinned tabs open). Triage in a full-canvas workspace grouped by Site, Tag, or Type, auto-extract via rules, or reopen tabs in a fresh browser window.
 - **Readable article archiving:** Web links automatically archive clean Markdown article text so you can read distraction-free (`Read`) and search full article bodies offline in `Cmd/Ctrl+K`.
 - **Are.na archiving** saves a block’s original file, readable text, or link preview. A channel becomes one collection with up to 200 searchable blocks. Open it in Grid or List to preview, drag, copy, add to Shelf, or move a selection into a channel. [Setup and private channels](docs/GETTING_STARTED.md#automatic-media-downloads--readable-articles)
 - **Multi-platform media archiving:** Dropping links from X/Twitter, YouTube (including auto-captions indexed for search), Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Reddit, Bluesky, Vimeo, or Twitch automatically downloads media as native attachments with live progress (1-click SHA-256-verified `yt-dlp` install in **Settings -> General**, on-paste prompt, or `wzyrm setup --install-ytdlp`, with clean fallbacks and per-platform toggles).
-- **Local auto-tagging, routing rules & watched folders:** Zero-model local auto-tagging (capped at 2 tags, 1-click dismissible), deterministic auto-routing rules (**Settings -> Rules**), and `[[watch]]` local folders with zero-copy CoW clones.
+- **Local auto-tagging, routing rules & watched folders:** Zero-model local auto-tagging (capped at 2 tags, dismissible in **Edit tags**), deterministic auto-routing rules (**Settings -> Rules**), and `[[watch]]` local folders with zero-copy CoW clones.
 
 ### Instant Recall
 - **Global Quick Find (Desktop)** opens over your current app with `Cmd/Ctrl+Shift+K` or the tray’s **Quick Find** command. Browse recents across channels, preview the exact file, then drag it out or copy it to paste in the previous app. Change either global shortcut in **Settings → Hotkeys**.
@@ -127,7 +127,8 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Recent** shows the latest saves from your other devices. Drag, copy, add to the Shelf or jump to a new arrival from any channel. On Android, choose **Copy to computer clipboard** when sharing to paste directly on your computer. Turn off automatic receipt in **Settings → General**.
 - **Shelf** gathers files and posts from different channels and searches. Drag the group into another app, detach the shelf to collect files, or save an ordered reference post without copying the originals. The shelf stays on this device for the current library.
 - **Saved around this time** opens a timeline across every channel from an item’s menu, Inspector, or Quick Find Actions. Start with the hour on either side of a save, then narrow to 15 minutes or widen to a day or week.
-- **Studio Metadata Inspector, Date Grid & Saved Views:** Inspect any asset (`i` or right-click **Inspect / Info**) for type-aware audio/video/image metadata, clickable dominant color swatches, native OS file-type icons, and 1-click `.ext` filters; browse Media Grid grouped chronologically by day with a calendar date filter; pin searches as sidebar **Views** or step through audio with `↑`/`↓` auto-audition.
+- **Workspace tools.** Filter the Stream or Grid by type and date, save filtered views, and favorite channels and views in the resizable sidebar. Hover over the right rail for shortcuts or open **More** in narrow windows.
+- **Inspector** (`I`) shows media metadata, file locations, native file icons, color swatches and extension filters. Use **More** on a post to edit tags, reply, share or archive it in `#archive`.
 
 ### Creative Drag-Out & Sharing
 - **Direct OS multi-file drag-out (Desktop):** Select one or multiple images, `.wav`/`.flac` loops, videos, or project files (hover checkboxes, `Cmd/Ctrl+Click`, or `Shift+Click`) and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames.

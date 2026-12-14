@@ -33,7 +33,7 @@
   use:escape={onClose}
   onsubmit={(e) => { e.preventDefault(); submit(true); }}
   onfocusout={(e) => {
-    if (!batch && !draft.trim() && !e.currentTarget.contains(e.relatedTarget as Node | null)) onClose();
+    if (variant !== 'card' && !batch && !draft.trim() && !e.currentTarget.contains(e.relatedTarget as Node | null)) onClose();
   }}
 >
   <input
@@ -41,7 +41,7 @@
     bind:value={draft}
     use:autofocus
     aria-label={variant === 'selection' ? 'Tags for selected items' : batch ? 'Tags for selected tabs' : 'Tag name'}
-    placeholder={batch ? 'tag1, tag2' : variant === 'card' ? 'add tag...' : 'tag…'}
+    placeholder={batch ? 'tag1, tag2' : variant === 'card' ? 'Add tag…' : 'tag…'}
     autocomplete="off"
     onkeydown={(e) => {
       if (!isTagDelimiter(e)) return;

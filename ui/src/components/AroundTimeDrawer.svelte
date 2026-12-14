@@ -1,30 +1,33 @@
 <script lang="ts">
-  import { showDialog } from '../lib/focus';
+  import { focusPanel, showDialog } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
   import { fetchItemsAround, HttpError } from '../lib/api';
   import { localDate, localTime, timelineRows, timeWindows, waveformPeaks } from '../lib/aroundTime';
-  import { formatDuration } from '../lib/format';
+  import { channelLabel, type ChannelIndex } from '../lib/channels';
+  import { formatDuration, formatTimeExact } from '../lib/format';
   import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { itemTitle, rememberUse } from '../lib/quickFind';
   import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import type { Item, ItemsAround } from '../lib/types';
-  import type { ChannelIndex } from '../lib/channels';
+  import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import AssetQuickLook from './AssetQuickLook.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
-  let { anchor, shelf, currentChannels, floating = false, recentRevision, onClose, onJump }: {
+  let { anchor, shelf, currentChannels, device, floating = false, inline = false, recentRevision, onClose, onJump }: {
     anchor: Item;
+    device?: DeviceIdentity;
     currentChannels: ChannelIndex;
     recentRevision: number;
     shelf: ShelfStore;
     floating?: boolean;
+    inline?: boolean;
     onClose: () => void;
     onJump: (item: Item) => void | Promise<void>;
   } = $props();
 
   const native = isTauri();
-  let dialog: HTMLDialogElement;
+  let dialog = $state<HTMLElement>();
   let pivot = $state.raw(untrack(() => anchor));
   let windowSec = $state(3600);
   let limit = $state(80);
@@ -67,7 +70,7 @@
       if (preview) preview = result.items.find((row) => row.id === preview?.id) ?? null;
       if (refresh) return;
       await tick();
-      if (signal.aborted) return;
+      if (signal.aborted || !dialog) return;
       const row = dialog.querySelector<HTMLElement>('[data-anchor="true"]') ?? dialog.querySelector<HTMLElement>('.row');
       row?.scrollIntoView({ block: 'center', behavior: 'instant' });
       row?.querySelector<HTMLButtonElement>('.jump')?.focus({ preventScroll: true });
@@ -121,7 +124,7 @@
     else if (e.key === 'End') next = rows.length - 1;
     else return;
     e.preventDefault();
-    const button = dialog.querySelectorAll<HTMLButtonElement>('.jump')[next];
+    const button = dialog?.querySelectorAll<HTMLButtonElement>('.jump')[next];
     button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: 'nearest' });
   }
@@ -150,29 +153,45 @@
   }
 </script>
 
-<dialog bind:this={dialog} use:showDialog class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
-  oncancel={(e) => { e.preventDefault(); onClose(); }}
-  onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
+{#if inline}
+  <aside bind:this={dialog} tabindex="-1" use:focusPanel={'drawer'}
+    class="workspace-drawer w-[410px]" data-wzyrm-part="around-time" aria-label="Saved around this time">
+    {@render timeline()}
+  </aside>
+{:else}
+  <dialog bind:this={dialog} use:showDialog class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
+    oncancel={(e) => { e.preventDefault(); onClose(); }}
+    onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
+    {@render timeline()}
+  </dialog>
+{/if}
+
+{#snippet ranges()}
+  <div class="ranges" role="group" aria-label="Time window">
+    {#each timeWindows as option (option.seconds)}
+      <button type="button" aria-pressed={option.seconds === windowSec} onclick={() => setWindow(option.seconds)}>
+        {option.label}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet timeline()}
   <div class="timeline" class:compact={page && rows.length < 6} style:--rows={rows.length}>
-    <header data-tauri-drag-region>
+    <header class:workspace-header={inline} data-tauri-drag-region>
       {#if pivot.id !== anchor.id}
         <button title="Return to original anchor" aria-label="Return to original anchor" onclick={() => pivot = anchor}><Icon name="arrow-left" /></button>
       {/if}
       <div class="heading" data-tauri-drag-region>
-        <h2 id="around-title" data-tauri-drag-region>Saved around this time</h2>
-        <time datetime={current.created_at} data-tauri-drag-region>{localDate(current.created_at)} · {localTime(current.created_at)}</time>
+        <h2 id={inline ? undefined : "around-title"} data-tauri-drag-region>Saved around this time</h2>
+        <time datetime={current.created_at} title={formatTimeExact(current.created_at)} data-tauri-drag-region>{localDate(current.created_at)} · {localTime(current.created_at)}</time>
       </div>
-      <div class="ranges" role="group" aria-label="Time window">
-        {#each timeWindows as option (option.seconds)}
-          <button type="button" aria-pressed={option.seconds === windowSec} onclick={() => setWindow(option.seconds)}>
-            {option.label}
-          </button>
-        {/each}
-      </div>
+      {#if !inline}{@render ranges()}{/if}
       <button class="close" title={floating ? 'Back to Quick Find' : 'Close timeline'} aria-label="Close timeline" onclick={onClose}>
         <Icon name="x" size={16} />
       </button>
     </header>
+    {#if inline}{@render ranges()}{/if}
 
     <div class="viewport" aria-busy={!page && !error}>
       {#if error}
@@ -189,7 +208,7 @@
             <li>
               {#if row.divider}<h3>{row.divider}</h3>{/if}
               <div class="row" class:anchor={isAnchor} data-anchor={isAnchor} data-around-id={item.id}>
-                <time datetime={item.created_at} title={new Date(item.created_at).toLocaleString()}>{row.time}</time>
+                <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{row.time}</time>
                 <button type="button" class="media" aria-label={`Preview ${title}`} title="Quick preview (Space)"
                   draggable={!native}
                   onpointerenter={() => native && first && prewarmDragAttachments(item.attachments!, { eager: true })}
@@ -201,14 +220,14 @@
                     <AssetThumbnail {item} attachment={first} size={40} />
                   {/if}
                 </button>
-                <button type="button" class="jump" aria-label={`Jump to ${title} in #${item.channel_slug}`}
-                  title={`Jump to item in #${item.channel_slug}`} onclick={(e) => jump(item, e)}
+                <button type="button" class="jump" aria-label={`Jump to ${title} in ${channelLabel(item.channel_slug)}`}
+                  title={`Jump to item in ${channelLabel(item.channel_slug)}`} onclick={(e) => jump(item, e)}
                   onkeydown={(e) => navigate(e, index)} draggable={!native}
                   onpointerdown={(e) => drag(e, item)} ondragstart={(e) => browserDrag(e, item)}>
                   <span class="title">{title}</span>
                   <span class="meta">
                     {#if isAnchor}<span class="anchor-label">Anchor item</span>{/if}
-                    <span class="channel">#{item.channel_slug}</span>
+                    <span class="channel">{channelLabel(item.channel_slug)}</span>
                     {#if first && (item.attachments?.length ?? 0) > 1}
                       <span>{item.attachments!.length} files</span>
                     {:else if first?.duration_ms}
@@ -218,7 +237,7 @@
                     {:else if item.links?.[0]}
                       <span>{item.links[0].domain}</span>
                     {/if}
-                    {#if item.source_device}
+                    {#if item.source_device && (!device || fromOtherDevice(item.source_device, item.actor_id, device))}
                       <span class="device" title={item.source_device}><Icon name="monitor" size={14} /><span>{item.source_device}</span></span>
                     {/if}
                   </span>
@@ -259,7 +278,7 @@
       <span class="keys"><kbd>Space</kbd> Preview <kbd>Enter</kbd> Jump</span>
     </footer>
   </div>
-</dialog>
+{/snippet}
 
 {#if preview}
   <AssetQuickLook item={preview} {currentChannels} onClose={() => preview = null} />
@@ -334,7 +353,16 @@
   .keys { gap: 5px; margin-left: auto; white-space: nowrap; }
   kbd { border: 1px solid var(--border-subtle); padding: 1px 4px; border-radius: 4px; font-size: 10.5px; }
   kbd + kbd { margin-left: 7px; }
-  @media (max-width: 610px) {
+  .timeline { container-type: inline-size; }
+  aside { font-size: 13px; user-select: none; }
+  aside .timeline { flex: 1; min-height: 0; height: auto; }
+  aside .timeline header { flex-wrap: nowrap; padding: 0 14px; }
+  aside h2 { font-size: 13.5px; line-height: 1.25; }
+  aside .heading time { display: block; font-size: 10.5px; }
+  aside .timeline > .ranges { order: 0; margin: 8px 12px 4px; flex: none; }
+  aside .ranges button { flex: 1; justify-content: center; padding-inline: 3px; }
+  aside ol { margin: 0; }
+  @container (max-width: 610px) {
     header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
     .ranges { order: 2; flex: 0 0 100%; }
     .ranges button { flex: 1; justify-content: center; }

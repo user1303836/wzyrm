@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { onDestroy, onMount } from 'svelte';
   import type { Attachment } from '../lib/types';
   import {
@@ -128,7 +129,7 @@
     start_ms: sliceRangeMs.startMs, end_ms: sliceRangeMs.endMs
   }));
 
-  const channelLabel = $derived(formatAudioChannels(attachment.audio_channels));
+  const audioChannelLabel = $derived(formatAudioChannels(attachment.audio_channels));
 
   onMount(() => {
     const onThemeChanged = () => {
@@ -455,8 +456,8 @@
           {#if !compact && attachment.bit_depth}
             <span>· {attachment.bit_depth}-bit</span>
           {/if}
-          {#if !compact && channelLabel}
-            <span class="hidden sm:inline">· {channelLabel}</span>
+          {#if !compact && audioChannelLabel}
+            <span class="hidden sm:inline">· {audioChannelLabel}</span>
           {/if}
           <span>· {formatBytes(attachment.size_bytes)}</span>
         </div>
@@ -472,7 +473,7 @@
           if (!draggingRegion) hoverRatio = null;
         }}
         class={`w-full h-8 block touch-none ${trimMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
-        title={trimMode ? 'Drag on waveform to select a slice' : 'Click to seek · Shift+drag to select a slice'}
+        title={trimMode ? 'Select a slice' : 'Select a slice (Shift+drag)'}
       ></canvas>
     </div>
 
@@ -493,7 +494,7 @@
               ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
               : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
-          title="Slice audio region (or Shift+drag waveform)"
+          title="Slice audio (Shift+drag)"
           aria-label="Toggle slice selection"
         >
           <Icon name="scissors" size={13} />
@@ -531,7 +532,7 @@
   <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] pl-[66px] pr-1">
     <span>{formatDuration(currentTime * 1000)}</span>
     {#if trimMode && !sliceRangeMs}
-      <span class="text-[var(--accent)]">Drag waveform to select region</span>
+      <span class="text-[var(--accent)]">Select a region</span>
     {/if}
     <span>{formatDuration(duration * 1000)}</span>
   </div>
@@ -570,13 +571,13 @@
           onpointerdown={handleSliceDragPointerDown}
           ondragstart={(e) => !inTauri && sliceAttachment && setBrowserAttachmentDragData(e, sliceAttachment)}
           class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium cursor-grab active:cursor-grabbing transition"
-          title="Drag trimmed audio slice straight into Ableton Live, REAPER, or Finder"
+          title="Drag audio slice"
         >
           <Icon name="grip" size={11} />
           <span>{preparingDrag ? 'Trimming...' : 'Drag Slice'}</span>
         </div>
 
-        <button type="button" title={`Save loop in #${channel}`} disabled={savingLoop || alreadySaved}
+        <button type="button" title={`Save loop in ${channelLabel(channel)}`} disabled={savingLoop || alreadySaved}
           class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--ink-primary)] hover:bg-[var(--bg-selected)] cursor-pointer"
           onclick={(e) => { e.stopPropagation(); void saveLoop(); }}>
           <Icon name={alreadySaved ? 'check' : 'bookmark'} size={12} />

@@ -3,7 +3,7 @@
   import { autofocus } from '../lib/focus';
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
-  import { mergeChannel } from '../lib/channels';
+  import { channelLabel, mergeChannel } from '../lib/channels';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     formatComboDisplay,
@@ -92,7 +92,7 @@
     return availableChannels
       .map((ch) => ({
         ch,
-        score: Math.max(fuzzyScore(ch.slug, q), fuzzyScore(ch.name, q))
+        score: Math.max(fuzzyScore(ch.slug, q), fuzzyScore(channelLabel(ch.slug, false), q), fuzzyScore(ch.name, q))
       }))
       .filter((x) => x.score >= 0)
       .sort((a, b) => b.score - a.score)
@@ -447,7 +447,7 @@
             : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-hairline)] text-[var(--ink-primary)]'
         }`}
       >
-        <span class="truncate max-w-[180px]">#{selectedSlug}</span>
+        <span class="truncate max-w-[180px]">{channelLabel(selectedSlug)}</span>
         <Icon name="chevron-down" size={11} class="text-[var(--ink-muted)]" />
       </button>
 
@@ -497,10 +497,10 @@
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <span class="font-mono-meta truncate">#{ch.slug}</span>
+                  <span class="font-mono-meta truncate">{channelLabel(ch.slug)}</span>
                   {#if current}
                     <Icon name="check" size={12} class="text-[var(--accent)]" />
-                  {:else if ch.name && ch.name.toLowerCase() !== ch.slug.toLowerCase()}
+                  {:else if ch.slug !== '_' && ch.name && ch.name.toLowerCase() !== ch.slug.toLowerCase()}
                     <span class="text-[10.5px] text-[var(--ink-muted)] truncate">{ch.name}</span>
                   {/if}
                 </button>
@@ -572,7 +572,7 @@
       bind:value={body}
       onkeydown={handleTextareaKeydown}
       onpaste={handlePaste}
-      placeholder={`Drop into #${selectedSlug}... (paste screenshot, link, or type a note)`}
+      placeholder={`Drop into ${channelLabel(selectedSlug)}…`}
       class="flex-1 w-full bg-transparent resize-none outline-none text-[13.5px] leading-[1.55] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
     ></textarea>
   </div>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
-  import { mergeChannel } from '../lib/channels';
+  import { displayChannels, mergeChannel } from '../lib/channels';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { ShelfStore } from '../lib/shelf';
   import { getStoredLibraryId } from '../lib/offline';
@@ -74,7 +74,7 @@
 
 {#if visible}
   <QuickFind
-    floating {recentRevision} {libraryId} {shelf} {channels} {status}
+    floating {recentRevision} {libraryId} {shelf} channels={displayChannels(channels)} {status}
     onClose={hideQuickFind}
     onSelectChannel={(slug) => openQuickFindResult({ kind: 'channel', slug })}
     onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id })}

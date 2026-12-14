@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatDateDivider, formatDuration } from '../lib/format';
   import { localYMDFromISO } from '../lib/dateFilter';
@@ -379,7 +380,7 @@
 
           <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
             <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-              {#if tile.item.channel_slug}#{tile.item.channel_slug}{/if}
+              {#if tile.item.channel_slug}{channelLabel(tile.item.channel_slug)}{/if}
             </span>
             <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
               <span>Open</span>
@@ -532,9 +533,10 @@
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                   : selectionMode
-                    ? 'bg-black/45 border-white/80 text-transparent opacity-100'
-                    : 'bg-black/45 border-white/80 text-transparent opacity-0 group-hover:opacity-100 focus:opacity-100'
+                    ? 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-100'
+                    : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover:opacity-100 focus:opacity-100'
               }`}
+              aria-pressed={isSel}
               aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
               title="Select (⌘/Ctrl+Click, Shift+Click range)"
             >
@@ -560,7 +562,7 @@
                 }}
                 class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/55 text-white/90 hover:text-white cursor-pointer"
               >
-                #{tile.item.channel_slug}
+                {channelLabel(tile.item.channel_slug)}
               </button>
             {/if}
             <span class="font-mono-meta text-[10px] text-white/85">{formatBytes(tile.att.size_bytes)}</span>
@@ -612,9 +614,10 @@
                     isSel
                       ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                       : selectionMode
-                        ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
-                        : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        ? 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-100'
+                        : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-0 group-hover:opacity-100 focus:opacity-100'
                   }`}
+                  aria-pressed={isSel}
                   aria-label={isSel ? `Deselect ${tile.att.filename}` : `Select ${tile.att.filename}`}
                 >
                   {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}
@@ -622,7 +625,7 @@
               {/if}
               <span>{fileExtension(tile.att.filename)}</span>
             </div>
-            {#if tile.item.channel_slug}<span>#{tile.item.channel_slug}</span>{/if}
+            {#if tile.item.channel_slug}<span>{channelLabel(tile.item.channel_slug)}</span>{/if}
           </div>
 
           <div class="my-auto flex flex-col items-center text-center px-1">
@@ -690,7 +693,7 @@
           <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-3">{tile.title}</div>
           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between gap-1">
             <span class="truncate">{tile.domain}</span>
-            {#if tile.item.channel_slug}<span>#{tile.item.channel_slug}</span>{/if}
+            {#if tile.item.channel_slug}<span>{channelLabel(tile.item.channel_slug)}</span>{/if}
           </div>
         </div>
       </a>
@@ -702,7 +705,7 @@
         class="aspect-square rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between transition cursor-pointer"
       >
         <div class="text-xs text-[var(--ink-primary)] line-clamp-6 whitespace-pre-wrap break-words">{tile.item.body}</div>
-        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">#{tile.item.channel_slug}</div>
+        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{channelLabel(tile.item.channel_slug)}</div>
       </button>
     {/if}
           {/each}

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
-  import { channelIndex, mergeChannel } from '../lib/channels';
+  import { channelLabel, channelIndex, mergeChannel } from '../lib/channels';
   import {
     checkNativeOutboundDragActive, closeShelfWindow, getHubConfig, isTauri, shelfEvents,
     shouldIgnoreFileDrop, subscribeNativeOutboundDragEvents
@@ -103,7 +103,7 @@
       const saved = await postItem(channelId, { files });
       const item = channelIndex(channels).item(saved);
       await store.add((item.attachments ?? []).map((att) => shelfEntry(item, att)));
-      notify(`Saved to #${item.channel_slug} and added to shelf`);
+      notify(`Saved to ${channelLabel(item.channel_slug)}`);
     } catch (err) { notify(err instanceof Error ? err.message : 'Could not save files'); }
     finally { pending--; }
   }
@@ -131,10 +131,10 @@
     </div>
   {/if}
   <footer role="status">
-    <span>{pending ? 'Saving files…' : notice || `Drops save to #${channel}`}</span>
+    <span>{pending ? 'Saving files…' : notice || channelLabel(channel)}</span>
     {#if action}<button onclick={() => { action?.run(); action = null; notice = ''; }}>{action.label}</button>{/if}
   </footer>
-  {#if dragOver}<div class="drop">Add to shelf and save in #{channel}</div>{/if}
+  {#if dragOver}<div class="drop">Save in {channelLabel(channel)}</div>{/if}
 </div>
 <DragPreview />
 

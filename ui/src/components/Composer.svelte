@@ -8,7 +8,7 @@
   import Icon from './Icon.svelte';
 
   let {
-    placeholder = 'Drop files, paste screenshots/URLs, or type a note... (#tags supported)',
+    placeholder = 'Drop a file or write a note…',
     hint,
     sending = false,
     progress = null,

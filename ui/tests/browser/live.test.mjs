@@ -60,6 +60,124 @@ async function openPage(t, sharedContext) {
   return page;
 }
 
+async function cardAction(page, card, name) {
+  await card.hover();
+  await card.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+test('a fresh hub opens persistent general and keeps Scratchpad distinct', async t => {
+  const page = await openPage(t);
+  const { channels } = await (await page.request.get('/api/v1/bootstrap')).json();
+  assert.ok(!channels.find(ch => ch.slug === 'general').default_ttl_sec);
+  assert.ok(channels.find(ch => ch.slug === '_').default_ttl_sec > 0);
+  const header = page.locator('[data-wzyrm-part="header"]');
+  assert.equal(await header.locator('h1').textContent(), 'general');
+  assert.doesNotMatch(await header.innerText(), /\b0\b/);
+  assert.equal(await page.getByRole('region', { name: 'Favorites' }).count(), 0);
+  const scratch = page.locator('[data-channel-drop-slug="_"]');
+  assert.match(await scratch.innerText(), /Scratchpad/);
+  const composer = page.locator('main textarea');
+  await composer.fill('First note with a #_ mention');
+  await composer.press('Enter');
+  const card = page.locator('main article').filter({ hasText: 'First note' });
+  await card.waitFor();
+  const [saved] = await (await page.request.get(generalItems)).json();
+  assert.equal(saved.body, 'First note with a #_ mention');
+  assert.ok(!saved.expires_at);
+  await card.getByRole('button', { name: '#_', exact: true }).click();
+  await page.waitForURL('**/#channel/_');
+  assert.equal(await header.locator('h1').textContent(), 'Scratchpad');
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const find = page.getByRole('combobox', { name: 'Quick Find' });
+  for (const query of ['Scratchpad', '#_']) {
+    await find.fill(query);
+    await page.locator('#qf-results').getByRole('option', { name: 'Scratchpad', exact: true }).waitFor();
+  }
+});
+
+test('desktop rail tooltips and the narrow More menu expose the same tools', async t => {
+  const page = await openPage(t);
+  const rail = page.locator('[data-wzyrm-part="utility-rail"]');
+  const actions = await rail.locator('button').all();
+  assert.equal(actions.length, 5);
+  const labels = [];
+  for (const action of actions) {
+    const label = await action.getAttribute('aria-label');
+    labels.push(label);
+    await action.hover();
+    const tip = rail.getByRole('tooltip');
+    await tip.waitFor({ timeout: 250 });
+    assert.ok((await tip.innerText()).includes(label));
+    const box = await tip.boundingBox();
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= (await rail.boundingBox()).x);
+  }
+  assert.equal(await rail.getByRole('tooltip').locator('kbd').textContent(), 'I');
+  await rail.locator('[data-utility=date]').click();
+  const calendar = page.locator('[data-date-filter-popover]');
+  const popover = await calendar.boundingBox();
+  assert.ok(popover.x + popover.width <= (await rail.boundingBox()).x);
+  await calendar.getByRole('button', { name: '7d', exact: true }).click();
+  const row = page.locator('[data-wzyrm-part="active-filters"]');
+  await row.getByRole('button', { name: 'Save view' }).waitFor();
+  await page.setViewportSize({ width: 760, height: 720 });
+  await rail.waitFor({ state: 'hidden' });
+  const header = page.locator('[data-wzyrm-part="header"]');
+  await header.getByRole('button', { name: 'Quick Find' }).waitFor();
+  await header.getByRole('button', { name: 'More' }).click();
+  for (const name of labels) await page.getByRole('menuitem', { name, exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await header.getByRole('button', { name: 'Filter' }).click();
+  assert.equal(await page.getByRole('menuitemradio').count(), 7);
+  await page.getByRole('menuitemradio', { name: 'Image' }).click();
+  await row.getByText('Images').waitFor();
+  await row.getByRole('button', { name: 'Clear', exact: true }).click();
+  await row.waitFor({ state: 'detached' });
+});
+
+test('lens preferences and favorites survive a cached startup followed by a fresh view list', async t => {
+  const page = await openPage(t);
+  const side = page.locator('[data-wzyrm-part="rail"]');
+  const favorites = side.getByRole('region', { name: 'Favorites' });
+  const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+  const favorite = () => page.getByRole('menuitem', { name: 'Add to Favorites' }).click();
+  await button('Configure lenses').click();
+  await button('Move Recent up').click();
+  await page.getByRole('checkbox', { name: 'Links' }).uncheck();
+  await page.keyboard.press('Escape');
+  await side.locator('[data-channel-drop-slug="notes"]').click({ button: 'right' });
+  await favorite();
+  await favorites.waitFor();
+  await button('Filter').click();
+  await page.getByRole('menuitemradio', { name: 'Image' }).click();
+  await button('Save view').click();
+  const dialog = page.getByRole('dialog', { name: 'Save view' });
+  assert.equal(await dialog.getByLabel('Query').inputValue(), 'in:#general type:image');
+  await dialog.getByLabel('Name').fill('Image proofs');
+  await button('Save', dialog).click();
+  await button('Image proofs', side).hover();
+  await button('Actions for Image proofs').click();
+  await favorite();
+  await button('Image proofs', favorites).waitFor();
+  const handle = side.getByRole('slider', { name: 'Sidebar width' });
+  await handle.press('End');
+  assert.equal((await side.boundingBox()).width, 360);
+  const pending = Promise.withResolvers();
+  await page.route('/api/v1/bootstrap', route => pending.resolve(route), { times: 1 });
+  await page.reload();
+  const snapshot = await pending.promise;
+  await favorites.locator('[data-channel-drop-slug="notes"]').waitFor();
+  await snapshot.continue();
+  await button('Image proofs', favorites).waitFor();
+  const lenses = await side.getByRole('navigation', { name: 'Views' }).innerText();
+  assert.match(lenses, /^Recent\s+Everything/);
+  assert.doesNotMatch(lenses, /Links/);
+  assert.equal((await side.boundingBox()).width, 360);
+  await handle.dblclick();
+  assert.equal((await side.boundingBox()).width, 240);
+});
+
 test('a rejected save keeps the draft and staged file until a successful retry', async t => {
   const page = await openPage(t);
   const composer = page.locator('main textarea');
@@ -86,8 +204,7 @@ test('rejected replies preserve both the original draft and text typed while sen
   const page = await openPage(t);
   const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });
   const parent = page.locator(`article[data-item-id="${(await post.json()).id}"]`);
-  await parent.hover();
-  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, parent, 'Reply');
   const reply = page.getByPlaceholder('Reply in thread...');
   const { promise, resolve } = Promise.withResolvers();
   await page.route(generalItems, route => resolve(route), { times: 1 });
@@ -226,9 +343,11 @@ test('tag results drop a post when another client removes the tag', async t => {
   const post = await save(page, 'Tagged #trackme');
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
   const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
-  await card.getByRole('button', { name: '#trackme', exact: true }).last().click();
+  await card.getByRole('button', { name: '#trackme', exact: true }).click();
   await loaded;
   await card.waitFor();
+  await page.getByRole('button', { name: 'Remove #trackme filter' }).waitFor();
+  assert.equal(await page.locator('main h1').textContent(), 'Everything');
   const response = await page.request.post('/api/v1/items/' + post.id + '/tags', { data: { remove: ['trackme'] } });
   assert.equal(response.status(), 200);
   await card.waitFor({ state: 'detached' });
@@ -252,8 +371,7 @@ test('a live reply arriving before its POST response renders once', async t => {
   const page = await openPage(t);
   const post = await save(page, 'Slow response parent');
   const parent = page.locator(`main article[data-item-id="${post.id}"]`);
-  await parent.hover();
-  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, parent, 'Reply');
   const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
   const reply = thread.getByText('Early reply', { exact: true });
   await page.route(generalItems, async route => {
@@ -274,8 +392,7 @@ test('the first remote reply and its deletion update the open thread and parent 
   const page = await openPage(t);
   const post = await save(page, 'Remote parent');
   const parent = page.locator(`main article[data-item-id="${post.id}"]`);
-  await parent.hover();
-  await parent.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, parent, 'Reply');
   const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
   await drawer.getByText(/No replies yet/).waitFor();
   const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
@@ -383,8 +500,7 @@ test('remote channel deletion clears the open inspector, Shelf, search and desti
   await arrival.getByRole('button', { name: 'Add to Shelf' }).click();
   await part('shelf').waitFor();
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
-  await card.hover();
-  await card.getByRole('button', { name: 'Inspect item' }).click();
+  await cardAction(page, card, 'Inspect');
   await part('inspector-drawer').waitFor();
   await find(page, post.body);
   await page.locator('#qf-results').getByRole('option', { name: post.body }).waitFor();
@@ -407,15 +523,13 @@ test('deleting the open reply thread removes its rows and resets the parent', as
   const reply = await save(page, 'Remove all replies', { thread_id: thread.id });
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
   await card.getByText('1 reply').waitFor();
-  await card.hover();
-  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, card, 'Reply');
   const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
   await drawer.getByText(reply.body, { exact: true }).waitFor();
   assert.equal((await page.request.delete('/api/v1/threads/' + thread.id)).status(), 200);
   await drawer.waitFor({ state: 'detached' });
   await card.getByText('1 reply').waitFor({ state: 'detached' });
-  await card.hover();
-  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, card, 'Reply');
   await drawer.getByText(/No replies yet/).waitFor();
 });
 
@@ -503,8 +617,7 @@ test('switching libraries retires the previous inspector and ignores late status
   const page = await openPage(t);
   const post = await save(page, 'From the previous library');
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
-  await card.hover();
-  await card.getByRole('button', { name: 'Inspect item' }).click();
+  await cardAction(page, card, 'Inspect');
   const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
   await drawer.waitFor();
   const composer = page.locator('main textarea');
@@ -632,9 +745,10 @@ test('streams follow delayed media and live drops until the reader scrolls away 
   await page.getByRole('button', { name: 'Close pinned drawer' }).click();
 
   await feed.evaluate(el => el.scrollTop = el.scrollHeight);
-  await page.getByTitle(/Visual Media Grid/).click();
+  const switcher = page.getByRole('group', { name: 'View mode' });
+  await switcher.getByRole('button', { name: 'Grid' }).click();
   assert.equal((await scrollState(feed)).top, 0);
-  await page.getByTitle('Chronological Stream').click();
+  await switcher.getByRole('button', { name: 'Stream' }).click();
   await assertLatest(feed, 'After jump');
   await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Recent' }).click();
   await feed.locator('[data-wzyrm-part="recent"]').waitFor();
@@ -707,8 +821,7 @@ test('a long thread opens at its latest reply and follows sends but respects rea
   for (let i = 1; i <= 30; i++) await save(context, 'Long reply ' + i, { thread_id });
   const page = await openPage(t, context);
   const card = page.locator('main article[data-item-id="' + parent.id + '"]');
-  await card.hover();
-  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, card, 'Reply');
   const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
   const replies = drawer.locator('.overflow-y-auto');
   await assertLatest(replies, 'Long reply 30');
@@ -723,8 +836,7 @@ test('a long thread opens at its latest reply and follows sends but respects rea
   await drawer.getByRole('button', { name: 'Close thread' }).click();
   const held = Promise.withResolvers();
   await page.route(generalItems + '?*thread_id=' + thread_id + '*', route => held.resolve(route), { times: 1 });
-  await card.hover();
-  await card.getByRole('button', { name: 'Open reply thread' }).click();
+  await cardAction(page, card, 'Reply');
   const request = await held.promise;
   const snapshot = await request.fetch();
   await drawer.locator('textarea').fill('Sent while loading');
@@ -816,4 +928,59 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('o');
   assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
+});
+
+test('grouped captures retain exact times, keyboard tag editing and a reversible Archive', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.addInitScript(() => localStorage.setItem('wzyrm_device', 'Studio'));
+  await save(context, 'Boundary', { pinned: true, source_device: 'Studio' });
+  const first = await save(context, 'First proof', { source_device: 'Studio' });
+  const next = await save(context, 'Next proof', { source_device: 'Studio', tags: ['prints'] });
+  const other = await save(context, 'Another device', { source_device: 'Phone' });
+  const page = await openPage(t, context);
+  const card = item => page.locator(`main article[data-item-id="${item.id}"]`);
+  await card(next).waitFor();
+  assert.doesNotMatch(await card(first).locator('[data-capture-meta]').innerText(), /studio/i);
+  assert.match(await card(other).locator('[data-capture-meta]').innerText(), /phone/i);
+  const grouped = card(next);
+  assert.equal(await grouped.locator('[data-capture-meta]').count(), 0);
+  await grouped.hover();
+  assert.equal(await grouped.locator('.card-actions button').count(), 4);
+  assert.ok(await grouped.locator('time').getAttribute('title'));
+  const remove = grouped.getByRole('button', { name: 'Remove tag prints' });
+  assert.equal(await remove.count(), 0);
+  await cardAction(page, grouped, 'Edit tags');
+  await grouped.getByRole('textbox', { name: 'Tag name' }).press('Shift+Tab');
+  assert.ok(await remove.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Enter');
+  await remove.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await cardAction(page, grouped, 'Archive');
+  await grouped.waitFor({ state: 'detached' });
+  const archived = await (await page.request.get('/api/v1/items/' + next.id)).json();
+  assert.equal(archived.channel_slug, 'archive');
+  assert.ok(!archived.expires_at);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await grouped.waitFor();
+});
+
+test('type filters find captures older than the current channel page', { timeout: 12000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const result = await context.request.post('/api/v1/channels/general/items', {
+    multipart: { body: 'Older proof', files: { name: 'proof.txt', mimeType: 'text/plain', buffer: Buffer.from('spec') } }
+  });
+  assert.equal(result.status(), 201);
+  const proof = await result.json();
+  for (let i = 1; i <= 101; ++i) await save(context, 'Later note ' + i);
+  const page = await openPage(t, context);
+  await page.locator('article').getByText('Later note 101', { exact: true }).waitFor();
+  const card = page.locator(`article[data-item-id="${proof.id}"]`);
+  assert.equal(await card.count(), 0);
+  await page.locator('[data-filter-trigger]').click();
+  await page.getByRole('menuitemradio', { name: 'File' }).click();
+  await card.waitFor();
+  await page.getByRole('button', { name: 'Clear type filter' }).click();
+  await page.locator('article').getByText('Later note 101', { exact: true }).waitFor();
 });

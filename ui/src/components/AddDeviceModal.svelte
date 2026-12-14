@@ -437,9 +437,6 @@
           <h2 class="text-[16.5px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
             Add a device
           </h2>
-          <p class="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-            Pair a phone, tablet, or laptop with a short-lived code. Revoke anytime.
-          </p>
         </div>
         <button
           type="button"
@@ -463,7 +460,7 @@
                   Keep wzyrm available in the background?
                 </div>
                 <p class="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-                  Closing the window will keep your hub running quietly in the menu bar and start automatically at login.
+                  Keep the hub running after closing the window and start it at login.
                 </p>
               </div>
               <div class="flex items-center gap-2">
@@ -635,9 +632,9 @@
                   </div>
                   <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
                     {#if lanDiscoveryEnabled}
-                      Open wzyrm on your {targetKind === 'phone' ? 'phone' : 'other computer'} on the same Wi-Fi to pair in one tap — no Tailscale required.
+                      Open wzyrm on your {targetKind === 'phone' ? 'phone' : 'other computer'} on the same Wi-Fi.
                     {:else}
-                      Turn on so nearby devices on your Wi-Fi can discover this hub.
+                      Allow devices on your Wi-Fi to find this hub.
                     {/if}
                   </div>
                 </div>
@@ -667,7 +664,7 @@
                     Turn on private access for your devices
                   </div>
                   <p class="text-[11.5px] text-[var(--ink-muted)] mt-1 leading-relaxed">
-                    Tailscale is connected on this hub. Enable private HTTPS so your {targetKind === 'phone' ? 'phone' : 'other computer'} can reach your library from anywhere.
+                    Tailscale is connected. Private HTTPS is off.
                   </p>
                 </div>
 
@@ -700,7 +697,7 @@
                     Connect securely across your devices
                   </div>
                   <p class="text-[11.5px] text-[var(--ink-muted)] mt-1 leading-relaxed">
-                    Start wzyrm's built-in private Tailscale link so your {targetKind === 'phone' ? 'phone' : 'laptop'} can pair without opening router ports or touching a terminal.
+                    Tailscale connects devices on different networks.
                   </p>
                 </div>
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { resolveAssetUrl } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
@@ -118,7 +119,7 @@
     </div>
   {/if}
   <div class="meta source">
-    {#if item.channel_slug}<span>#{item.channel_slug}</span>{/if}
+    {#if item.channel_slug}<span>{channelLabel(item.channel_slug)}</span>{/if}
     {#if item.source_device}<span>{item.source_device}</span>{/if}
     <time datetime={item.created_at}>{new Date(item.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</time>
   </div>

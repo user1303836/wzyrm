@@ -7,6 +7,7 @@ export interface ContextMenuAction {
   label: string;
   icon?: IconName;
   shortcut?: string;
+  checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
   onSelect: () => void | Promise<void>;
@@ -31,6 +32,8 @@ export type ContextMenuEntry = ContextMenuAction | ContextMenuDivider | ContextM
 export interface ContextMenuState {
   open: boolean;
   anchor?: Element;
+  placement?: 'below' | 'left';
+  label?: string;
   x: number;
   y: number;
   entries: ContextMenuEntry[];
@@ -88,6 +91,10 @@ export function subscribeContextMenu(fn: Listener): () => void {
 
 export function openContextMenu(e: MouseEvent, rawEntries: ContextMenuEntry[]): boolean {
   if (shouldAllowNativeContextMenu(e)) return false;
+  if (e.type === 'click' && e.currentTarget instanceof HTMLButtonElement) {
+    e.stopPropagation();
+    return openButtonMenu(e.currentTarget, rawEntries);
+  }
   const entries = cleanEntries(rawEntries);
   if (!entries.some((en) => en.kind !== 'divider')) return false;
   e.preventDefault();
@@ -98,6 +105,27 @@ export function openContextMenu(e: MouseEvent, rawEntries: ContextMenuEntry[]): 
     x: e.clientX,
     y: e.clientY,
     entries
+  };
+  emit();
+  return true;
+}
+
+export function openButtonMenu(
+  anchor: HTMLButtonElement, rawEntries: ContextMenuEntry[], placement: 'below' | 'left' = 'below'
+): boolean {
+  if (state.open && state.anchor === anchor && state.placement) {
+    closeContextMenu();
+    return false;
+  }
+  const entries = cleanEntries(rawEntries);
+  if (!entries.length) return false;
+  const rect = anchor.getBoundingClientRect();
+  const header = anchor.closest('[data-wzyrm-part="header"]');
+  state = {
+    open: true, anchor, entries, placement,
+    label: anchor.getAttribute('aria-label') || undefined,
+    x: placement === 'left' ? rect.left - 10 : rect.right,
+    y: placement === 'left' ? rect.top : (header?.getBoundingClientRect().bottom ?? rect.bottom) + 4
   };
   emit();
   return true;

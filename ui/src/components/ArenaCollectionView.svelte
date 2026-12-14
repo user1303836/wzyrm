@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { onMount, tick } from 'svelte';
   import type { Attachment, Channel, Item, LinkEmbed } from '../lib/types';
   import { arenaFilters, arenaURL, blockMatches, blockTitle, blockURL, type ArenaCollection, type ArenaFilter } from '../lib/arena';
@@ -255,7 +256,7 @@
     <button class="mobile" type="button" onclick={onOpenMobileSidebar} aria-label="Open channels"><Icon name="menu" /></button>
     <button class="desktop" type="button" onclick={onToggleSidebar} aria-label="Toggle sidebar"><Icon name="sidebar" /></button>
     <button type="button" class="back" onclick={onBack} aria-label="Back from collection">
-      <Icon name="arrow-left" size={14} /><span class="truncate">#{parent.channel_slug}</span>
+      <Icon name="arrow-left" size={14} /><span class="truncate">{channelLabel(parent.channel_slug)}</span>
     </button>
     <span class="divider"></span>
     <Icon name="arena" size={20} />
@@ -397,7 +398,7 @@
         onchange={(e) => { const slug = e.currentTarget.value; e.currentTarget.value = ''; void move(slug); }}>
         <option value="">Move to…</option>
         {#each channels as channel (channel.id)}
-          <option value={channel.slug}>#{channel.slug}</option>
+          <option value={channel.slug}>{channelLabel(channel.slug)}</option>
         {/each}
       </select>
       <button type="button" onclick={clearSelection} aria-label="Clear selection" title="Clear selection (Esc)"><Icon name="x" size={14} /></button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { autofocus, escape, focusPanel, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { parseTags } from '../lib/tags';
@@ -65,7 +66,7 @@
     setHostSettings,
     type HostSettings
   } from '../lib/native';
-  import { formatBytes, formatRelativeDate } from '../lib/format';
+  import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StorageBackupsPanel from './StorageBackupsPanel.svelte';
@@ -631,13 +632,13 @@
 
   function ruleSummary(r: RoutingRule): string {
     const conds: string[] = [];
-    if (r.match_channel) conds.push(`in:#${r.match_channel}`);
+    if (r.match_channel) conds.push(`in ${channelLabel(r.match_channel)}`);
     if (r.match_kind) conds.push(`type:${r.match_kind}`);
     if (r.match_domain) conds.push(`domain:${r.match_domain}`);
     if (r.match_ext) conds.push(`ext:${r.match_ext}`);
     if (r.match_contains) conds.push(`"${r.match_contains}"`);
     const acts: string[] = [];
-    if (r.action_channel_slug) acts.push(`#${r.action_channel_slug}`);
+    if (r.action_channel_slug) acts.push(channelLabel(r.action_channel_slug));
     if (r.action_add_tags?.length) acts.push(r.action_add_tags.map((t) => `#${t}`).join(' '));
     return `${conds.length ? conds.join(' · ') : 'any drop'} → ${acts.join(' + ')}`;
   }
@@ -771,9 +772,6 @@
             <div class="flex items-center justify-between gap-2">
               <div>
                 <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Appearance</div>
-                <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                  Five curated themes plus shareable custom CSS. Synced across devices.
-                </p>
               </div>
               <button
                 type="button"
@@ -1012,7 +1010,7 @@
                   <div class="text-[11px] text-[var(--status-danger)]">{ytdlpInstallError}</div>
                 {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                  Save media and YouTube captions when you paste a link. Are.na channels open as collections of up to 200 blocks.
+                  Includes YouTube captions and up to 200 blocks per Are.na collection.
                 </p>
               </div>
 
@@ -1076,9 +1074,6 @@
                     {status?.hub?.auto_tag_provider || 'local'}
                   </span>
                 </div>
-                <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                  Runs locally with zero models. Future connected models will take priority automatically.
-                </p>
               </div>
 
               <button
@@ -1143,7 +1138,7 @@
                 <div class="space-y-0.5">
                   <div class="text-[12px] font-medium text-[var(--ink-primary)]">Double-⌘C Silent Stash</div>
                   <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                    Tap <span class="font-mono-meta">⌘C</span> twice quickly in any app to silently save text, URLs, or screenshots into <span class="font-mono-meta">#_</span>. No Accessibility permission required.
+                    Press <span class="font-mono-meta">⌘C</span> twice to save text or images to Scratchpad.
                   </p>
                 </div>
                 <button
@@ -1195,15 +1190,12 @@
               <label for="device-name" class="block text-[12.5px] font-medium text-[var(--ink-primary)]">
                 Device Label
               </label>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Quiet label stamped on items dropped from this device (e.g. mac-mini, mbp, s25).
-              </p>
             </div>
             <form class="flex gap-2 max-w-sm" onsubmit={(e) => { e.preventDefault(); void saveDevice(); }}>
               <input
                 id="device-name"
                 bind:value={deviceName}
-                placeholder="e.g. mac-mini, s25, win-pc"
+                placeholder="Device name"
                 class="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               />
               <button
@@ -1219,9 +1211,6 @@
           <div class="space-y-4">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Auto-Routing Rules</div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Deterministically move incoming drops to a channel or attach tags—zero AI, zero delay.
-              </p>
             </div>
 
             {#if rules.length > 0}
@@ -1265,7 +1254,7 @@
               </div>
             {:else}
               <div class="p-3 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-muted)]">
-                No rules yet. Example: route any <span class="font-mono-meta">audio</span> dropped into <span class="font-mono-meta">#_</span> straight to <span class="font-mono-meta">#audio</span>.
+                No rules yet.
               </div>
             {/if}
 
@@ -1289,7 +1278,7 @@
                 >
                   <option value="">Any source channel</option>
                   {#each channels as ch}
-                    <option value={ch.slug}>From #{ch.slug}</option>
+                    <option value={ch.slug}>From {channelLabel(ch.slug)}</option>
                   {/each}
                 </select>
 
@@ -1333,7 +1322,7 @@
                 >
                   <option value="">Keep original channel</option>
                   {#each channels as ch}
-                    <option value={ch.slug}>Move to #{ch.slug}</option>
+                    <option value={ch.slug}>Move to {channelLabel(ch.slug)}</option>
                   {/each}
                 </select>
 
@@ -1370,9 +1359,6 @@
                     {activeDevices.length}
                   </span>
                 </div>
-                <p class="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  Paired phones, tablets, and laptops with revocable access to this library.
-                </p>
               </div>
               {#if onOpenAddDevice}
                 <button
@@ -1394,7 +1380,7 @@
               <div class="py-3 text-[11.5px] text-[var(--ink-muted)]">Loading devices…</div>
             {:else if activeDevices.length === 0}
               <div class="rounded-md bg-[var(--bg-subtle)]/55 border border-[var(--border-hairline)] px-3 py-3 text-[11.5px] text-[var(--ink-muted)]">
-                No other devices paired yet. Click <span class="font-medium text-[var(--ink-primary)]">Add a device</span> to pair a phone or laptop with a QR code.
+                No other devices paired.
               </div>
             {:else}
               <div class="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
@@ -1437,7 +1423,7 @@
                           </button>
                         {/if}
                         <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-                          {dev.platform || dev.kind} · active {formatRelativeDate(dev.last_seen_at || dev.created_at)}
+                          {dev.platform || dev.kind} · active <time datetime={dev.last_seen_at || dev.created_at} title={formatTimeExact(dev.last_seen_at || dev.created_at)}>{formatRelativeDate(dev.last_seen_at || dev.created_at)}</time>
                         </div>
                       </div>
                     </div>
@@ -1482,7 +1468,7 @@
 
             {#if remoteShareUrl}
               <p class="text-[11.5px] text-[var(--ink-muted)]">
-                Privately reachable across your Tailscale devices. Pair new devices with a QR code from Add a device.
+                Available on your Tailscale network.
               </p>
               <div class="flex items-center gap-2">
                 <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] truncate select-all">
@@ -1507,7 +1493,7 @@
               </div>
             {:else if status?.tailscale?.connected}
               <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}. Enable private HTTPS access in one click so your phone can connect.
+                Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}.
               </p>
               <div class="flex flex-wrap items-center gap-2">
                 <button
@@ -1532,7 +1518,7 @@
               </div>
             {:else}
               <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                Turn on wzyrm's built-in private Tailscale link to reach your library from your phone or laptop without opening ports.
+                Tailscale connects devices on different networks.
               </p>
               <div class="flex flex-wrap items-center gap-2">
                 <button
@@ -1719,9 +1705,6 @@
                   </div>
                 {/if}
 
-                <div class="pt-2 border-t border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
-                  Self-hosted Headscale tailnets and custom reverse proxies work automatically via Connect Existing Hub.
-                </div>
               </div>
             {/if}
           </div>
@@ -1746,7 +1729,7 @@
         {:else if activeTab === 'hotkeys'}
           {#if inTauri}
             <div class="pb-3 border-b border-[var(--border-hairline)]">
-              <p class="text-[11.5px] text-[var(--ink-muted)] mb-1">Available from any app on this computer</p>
+              <p class="text-[11.5px] text-[var(--ink-muted)] mb-1">System shortcuts</p>
               <GlobalShortcutEditor kind="find" {hotkeys} />
               <GlobalShortcutEditor kind="capture" {hotkeys} />
             </div>
@@ -1754,9 +1737,6 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Keyboard Shortcuts</div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Click any shortcut to rebind it. Changes sync automatically.
-              </p>
             </div>
             <button
               type="button"
@@ -1823,10 +1803,10 @@
                           ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                           : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)]'
                       }`}
-                      title="Click then press a new key combination"
+                      title="Change shortcut"
                     >
                       {#if isRecording}
-                        Press keys...
+                        Press keys…
                       {:else if combo}
                         {formatComboDisplay(combo)}
                       {:else}
@@ -1856,14 +1836,11 @@
           <div class="space-y-2">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Active Read-Only Share Links</div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Expiring links expose only the selected items at <span class="font-mono-meta">/s/&lt;token&gt;</span>.
-              </p>
             </div>
 
             {#if shares.length === 0}
               <div class="p-2.5 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-muted)]">
-                No active share links. Use the share button on any item or selection.
+                No active share links.
               </div>
             {:else}
               <div class="space-y-1.5">
@@ -1875,7 +1852,7 @@
                         {s.title || (s.attachment_ids?.length && !s.include_post ? `${s.attachment_ids.length} shared ${s.attachment_ids.length === 1 ? 'file' : 'files'}${s.item_ids.length ? ' and posts' : ''}` : `${s.item_ids.length} shared ${s.item_ids.length === 1 ? 'item' : 'items'}`)}
                       </div>
                       <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-                        /s/{s.token.slice(0, 10)}… · created {formatRelativeDate(s.created_at)}
+                        /s/{s.token.slice(0, 10)}… · created <time datetime={s.created_at} title={formatTimeExact(s.created_at)}>{formatRelativeDate(s.created_at)}</time>
                       </div>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
@@ -1904,9 +1881,6 @@
           <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Scoped API Tokens</div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                Mint least-privilege tokens for the CLI, browser extension, Raycast, Hermes, or MCP.
-              </p>
             </div>
 
             <form onsubmit={handleCreateToken} class="space-y-2">

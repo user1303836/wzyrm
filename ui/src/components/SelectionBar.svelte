@@ -64,7 +64,7 @@
 
 {#if selected.length > 0}
   <div
-    class="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
+    class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     bind:clientHeight={actionsHeight}
     role="region"
@@ -76,15 +76,13 @@
         tabindex="0"
         onpointerdown={handlePointerDown}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
-        title="Grab and drag directly into Figma, Ableton Live, REAPER, or Finder"
+        title="Drag selected files"
       >
         <Icon name="grip" size={13} />
         <span class="tabular-nums">
           {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
         </span>
-        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">
-          · {preparing ? 'Preparing...' : 'Drag anywhere to export'}
-        </span>
+        {#if preparing}<span role="status">Preparing…</span>{/if}
       </div>
     {:else if selected.length === 1}
       <div
@@ -93,20 +91,18 @@
         draggable="true"
         ondragstart={handleBrowserDragStart}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
-        title="Drag file to desktop or another app"
+        title="Drag file"
       >
         <Icon name="grip" size={13} />
         <span class="tabular-nums">1 file selected</span>
-        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">· Drag to export</span>
       </div>
     {:else}
       <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">
         <span class="tabular-nums">{selected.length} files selected</span>
-        <span class="hidden @[840px]/feed:inline opacity-65 font-normal">· Desktop app for multi-drag</span>
       </div>
     {/if}
 
-    <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
+    <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
     <button
       type="button" onclick={onKeepOnShelf} title="Keep on Shelf" aria-label="Keep on Shelf"
@@ -119,7 +115,7 @@
         type="button"
         onclick={() => onFloatImages(selectedImages)}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-        title="Float selected images in an always-on-top reference window"
+        title="Float selected images"
         aria-label="Float selected images"
       >
         <Icon name="pip" size={13} />
@@ -132,7 +128,7 @@
     {:else}
       <button type="button" onclick={() => tagging = true} title="Tag selected items" aria-label="Tag selected items"
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
-        <Icon name="tag" size={14} /><span class="hidden sm:inline">Tag</span>
+        <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
     {/if}
     <button type="button" onclick={onCopySelected} aria-label="Copy selected files" title="Copy selected files"
@@ -144,7 +140,7 @@
         type="button"
         onclick={onShareSelected}
         class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
-        title="Create 24h read-only share link for selected files" aria-label="Share selected files"
+        title="Share a read-only link for 24 hours" aria-label="Share selected files"
       >
         <Icon name="share" size={13} />
         <span class="hidden @[680px]/feed:inline">Share</span>
@@ -173,3 +169,11 @@
     </button>
   </div>
 {/if}
+
+<style>
+  @container feed (width < 410px) {
+    .selection > div:first-child { width: 100%; justify-content: center; }
+    .divider { display: none; }
+    .selection > button { min-height: 28px; }
+  }
+</style>

@@ -29,7 +29,7 @@
     startStorageMigration,
     updateBackupConfig
   } from '../lib/api';
-  import { formatBytes, formatRelativeDate } from '../lib/format';
+  import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isTauri, pickFolder } from '../lib/native';
   import Icon, { type IconName } from './Icon.svelte';
 
@@ -935,7 +935,7 @@
             </div>
 
             <div class="text-[11px] text-[var(--ink-muted)] leading-relaxed">
-              You can keep using wzyrm while moving. Every file is verified before removing anything from this computer.
+              Files are verified before local copies are removed.
             </div>
 
             {#if inspectResult.warning}
@@ -994,7 +994,7 @@
       <div>
         <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Automatic backups</div>
         <p class="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-          Keeps consistent daily snapshots and verified copies of your files on a second drive or folder.
+          Daily snapshots and verified file backups.
         </p>
       </div>
       <label class="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)] cursor-pointer shrink-0">
@@ -1071,7 +1071,7 @@
 
     {#if backupStatus?.last_run_at}
       <div class="font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
-        Last successful backup {formatRelativeDate(backupStatus.last_run_at)} · {formatBytes(backupStatus.protected_bytes)} protected ({backupStatus.protected_blobs} {backupStatus.protected_blobs === 1 ? 'file' : 'files'}, {backupStatus.snapshots_count} {backupStatus.snapshots_count === 1 ? 'snapshot' : 'snapshots'})
+        Last successful backup <time datetime={backupStatus.last_run_at} title={formatTimeExact(backupStatus.last_run_at)}>{formatRelativeDate(backupStatus.last_run_at)}</time> · {formatBytes(backupStatus.protected_bytes)} protected ({backupStatus.protected_blobs} {backupStatus.protected_blobs === 1 ? 'file' : 'files'}, {backupStatus.snapshots_count} {backupStatus.snapshots_count === 1 ? 'snapshot' : 'snapshots'})
       </div>
     {:else if backupStatus?.destination}
       <div class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
@@ -1245,7 +1245,7 @@
           <span>Move wzyrm to another computer or NAS</span>
         </div>
         <p class="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-          Keep your library available 24/7 even when this computer is asleep. Existing files on that drive are reused in place without re-copying.
+          The new hub reuses files already on its drive.
         </p>
       </div>
       {#if !handoffActive}
@@ -1417,7 +1417,7 @@
               </div>
             {:else if !scanningNearby}
               <div class="text-[11px] text-[var(--ink-muted)]">
-                No nearby hubs detected automatically — enter your NAS or server address below.
+                No nearby hubs found.
               </div>
             {/if}
           </div>
@@ -1518,7 +1518,7 @@
             </div>
 
             <div class="text-[11px] text-[var(--ink-muted)] leading-relaxed">
-              Channels, tags, pins, preferences, and paired devices move automatically. Every transferred file is SHA-256 verified before switching.
+              Settings and paired devices move with your library. Files are verified before switching.
             </div>
 
             {#if handoffInspect.warning}
