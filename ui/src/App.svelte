@@ -2465,27 +2465,38 @@
     pinnedItems = refreshRefs(pinnedItems);
   }
 
+  function matchesFeed(it: Item, nav: NavTarget): boolean {
+    if (typeFilter === 'tab_dump' && it.metadata?.kind !== 'tab_dump') return false;
+    if (resolvedDateFilter) {
+      const { after, before } = resolvedDateFilter;
+      const saved = Date.parse(it.created_at);
+      if ((after && saved < Date.parse(after)) || (before && saved > Date.parse(before))) return false;
+    }
+    if (nav.kind === 'channel') {
+      return (it.channel_slug === nav.slug || it.channel_id === activeChannel?.id) &&
+        (it.thread_id ?? null) === (nav.threadId ?? null);
+    }
+    if (nav.kind === 'tag') return !!it.tags?.some((tag) => tag.name.toLowerCase() === nav.tag.toLowerCase());
+    if (nav.kind === 'view') return items.some((row) => row.id === it.id);
+    switch (nav.lens) {
+      case 'everything': return true;
+      case 'recent': return fromOtherDevice(it.source_device, it.actor_id, device);
+      case 'pinned': return it.pinned;
+      case 'media': return !!it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video');
+      case 'audio': return !!it.attachments?.some((a) => a.kind === 'audio');
+      case 'file': return !!it.attachments?.some((a) => a.kind === 'file' || a.kind === 'document');
+      case 'link': return !!it.links?.length;
+    }
+  }
+
   function upsertLocalItem(it: Item) {
     reconcileSource(it.id, it);
     invalidateFeeds(it);
-    const matchesCurrent =
-      (recentView && fromOtherDevice(it.source_device, it.actor_id, device)) ||
-      (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
-      (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && it.pinned) ||
-      (activeNav.kind === 'channel' &&
-        (it.channel_slug === activeNav.slug || it.channel_id === activeChannel?.id) &&
-        (it.thread_id ?? null) === (activeNav.threadId ?? null));
-
-    if (matchesCurrent) {
-      feedError = null;
-      pendingFeedChanges?.set(it.id, it);
-      items = applyFeedChange(items, it.id, it);
-    } else if (activeNav.kind === 'lens' && activeNav.lens === 'pinned' && !it.pinned) {
-      pendingFeedChanges?.set(it.id, null);
-      items = applyFeedChange(items, it.id, null);
-    } else if (activeNav.kind !== 'channel' && items.some((row) => row.id === it.id)) {
-      pendingFeedChanges?.set(it.id, it);
-      items = applyFeedChange(items, it.id, it);
+    const change = matchesFeed(it, activeNav) ? it : null;
+    if (change) feedError = null;
+    if (change || activeNav.kind !== 'view') {
+      pendingFeedChanges?.set(it.id, change);
+      items = applyFeedChange(items, it.id, change);
     }
 
     if (activeReplyThreadId && it.thread_id === activeReplyThreadId) {
@@ -2495,10 +2506,12 @@
       } else {
         threadReplies = [...threadReplies, it];
       }
+    } else if (activeReplyThreadId) {
+      threadReplies = threadReplies.filter((row) => row.id !== it.id);
     }
 
-    if (pinnedDrawerOpen && activeChannel && (it.channel_id === activeChannel.id || it.channel_slug === activeChannel.slug)) {
-      if (it.pinned) {
+    if (pinnedDrawerOpen && activeChannel) {
+      if (it.pinned && it.channel_id === activeChannel.id) {
         const pidx = pinnedItems.findIndex((x) => x.id === it.id);
         pinnedItems = pidx >= 0 ? pinnedItems.map((x) => (x.id === it.id ? it : x)) : [it, ...pinnedItems];
       } else {

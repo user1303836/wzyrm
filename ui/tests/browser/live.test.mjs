@@ -182,3 +182,55 @@ test('two tabs reconnecting together flush each pending save once', async t => {
   const saves = await (await first.request.get(path)).json();
   assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
+
+async function save(page, body, extra = {}) {
+  const response = await page.request.post('/api/v1/channels/general/items', { data: { body, ...extra } });
+  assert.equal(response.status(), 201);
+  return response.json();
+}
+
+test('a move from another client removes a pinned post from both source views', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Pinned move', { pinned: true });
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  await card.waitFor();
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const pinned = page.locator('[data-wzyrm-part="pinned-drawer"]').getByText(post.body, { exact: true });
+  await pinned.waitFor();
+  const response = await page.request.patch('/api/v1/items/' + post.id, { data: { channel_slug: 'notes' } });
+  assert.equal(response.status(), 200);
+  await Promise.all([card, pinned].map(row => row.waitFor({ state: 'detached' })));
+  await page.getByRole('button', { name: 'Close pinned drawer' }).click();
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await card.waitFor();
+});
+
+test('file lens gains new files and drops a post when its last file is removed', async t => {
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  await page.waitForURL('**/#lens/file');
+  const response = await page.request.post('/api/v1/channels/general/items', {
+    multipart: { body: 'Has accompanying text', files: { name: 'design.txt', mimeType: 'text/plain', buffer: Buffer.from('file') } }
+  });
+  assert.equal(response.status(), 201);
+  const post = await response.json();
+  const row = page.locator(`article[data-item-id="${post.id}"]`);
+  await row.waitFor();
+  assert.equal((await page.request.delete('/api/v1/attachments/' + post.attachments[0].id)).status(), 200);
+  await row.waitFor({ state: 'detached' });
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  await row.getByText(post.body, { exact: true }).waitFor();
+});
+
+test('tag results drop a post when another client removes the tag', async t => {
+  const page = await openPage(t);
+  const post = await save(page, 'Tagged #trackme');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
+  await card.getByRole('button', { name: '#trackme', exact: true }).last().click();
+  await loaded;
+  await card.waitFor();
+  const response = await page.request.post('/api/v1/items/' + post.id + '/tags', { data: { remove: ['trackme'] } });
+  assert.equal(response.status(), 200);
+  await card.waitFor({ state: 'detached' });
+});
