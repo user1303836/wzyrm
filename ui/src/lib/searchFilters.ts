@@ -124,6 +124,7 @@ function describe(kind: string, value: string): string | null {
 }
 
 function parseToken(token: string, now: Date): SearchFilter[] {
+  if (token === '#_') return []; // Keep the Scratchpad alias available to channel search.
   const match = /^(?:#|([a-z]+):)(.+)$/i.exec(token);
   if (!match) return [];
   const key = match[1]?.toLowerCase() ?? 'tag';

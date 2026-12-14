@@ -13,6 +13,7 @@ export const lenses: Record<GlobalLens, { label: string; icon: IconName }> = {
 
 const defaultOrder = Object.keys(lenses) as GlobalLens[];
 export const sidebarWidth = { min: 196, max: 360, default: 240 };
+export const sidebarStorageKey = (libraryId: string | null) => `wzyrm_sidebar_v1:${libraryId ?? 'local'}`;
 
 export interface SidebarPrefs {
   order: GlobalLens[];

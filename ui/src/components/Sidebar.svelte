@@ -4,17 +4,19 @@
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
   import {
-    clampSidebarWidth, isUnusedStarter, lenses, moveLens, sidebarPrefs, sidebarWidth, toggleEntry, type SidebarPrefs
+    clampSidebarWidth, isUnusedStarter, lenses, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
   } from '../lib/sidebar';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
+  import { shouldIgnoreFileDrop } from '../lib/native';
   import { subscribeChannelMoveDrag, type ChannelMoveDragState } from '../lib/dragPreview';
   import Icon from './Icon.svelte';
 
   let {
     categories,
     channels,
+    draggingFiles,
     libraryId,
     tags,
     savedViews = [],
@@ -37,12 +39,14 @@
     onDeleteView,
     onDropItemOnChannel,
     onDropItemsOnChannel,
+    onDropFilesOnChannel,
     onRenameChannel,
     channelActions,
     onCloseMobile
   }: {
     categories: Category[];
     channels: Channel[];
+    draggingFiles: boolean;
     libraryId: string | null;
     tags: Tag[];
     savedViews?: SavedView[];
@@ -65,6 +69,7 @@
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
+    onDropFilesOnChannel: (files: File[], channelSlug: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
     channelActions: (channel: Channel, startRename: () => void) => ContextMenuEntry[];
     onCloseMobile: () => void;
@@ -150,7 +155,7 @@
   let configuring = $state(false);
   let configureButton: HTMLButtonElement;
   let resizing = $state<{ id: number; x: number; width: number } | null>(null);
-  const storageKey = $derived(`wzyrm_sidebar_v1:${libraryId ?? 'local'}`);
+  const storageKey = $derived(sidebarStorageKey(libraryId));
 
   $effect(() => {
     const key = storageKey;
@@ -243,6 +248,7 @@
   const general = $derived(channels.find((ch) => ch.slug === 'general'));
   const uncategorized = $derived(regular.filter((ch) => ch.kind !== 'scratchpad' && !ch.category_id));
   const starters = $derived(uncategorized.filter((ch) => isUnusedStarter(ch, general) && !isChannelActive(ch.slug)));
+  const dragging = $derived(draggingFiles || pointerDrag.active);
   const channelsByCategory = $derived(categories.map((cat) => ({
     cat, channels: regular.filter((ch) => ch.category_id === cat.id && ch.kind !== 'scratchpad')
   })));
@@ -295,15 +301,27 @@
   function handleChannelDragOver(e: DragEvent, slug: string) {
     if (
       e.dataTransfer?.types.includes('application/x-wzyrm-item') ||
-      e.dataTransfer?.types.includes('application/x-wzyrm-items')
+      e.dataTransfer?.types.includes('application/x-wzyrm-items') ||
+      (e.dataTransfer?.types.includes('Files') && !shouldIgnoreFileDrop(e))
     ) {
       e.preventDefault();
       dragOverSlug = slug;
     }
   }
 
+  function leaveChannel(e: DragEvent) {
+    if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-channel-drop-slug]'))) {
+      dragOverSlug = null;
+    }
+  }
+
   async function handleChannelDrop(e: DragEvent, slug: string) {
     dragOverSlug = null;
+    if (e.dataTransfer?.files.length && !shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      onDropFilesOnChannel(Array.from(e.dataTransfer.files), slug);
+      return;
+    }
     const rawMulti = e.dataTransfer?.getData('application/x-wzyrm-items');
     if (rawMulti) {
       e.preventDefault();
@@ -350,8 +368,9 @@
         title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : undefined}
         oncontextmenu={(event) => channelMenu(event, ch)}
         onclick={() => { onSelect({ kind: 'channel', slug: ch.slug }); onCloseMobile(); }}
+        ondragenter={(e) => handleChannelDragOver(e, ch.slug)}
         ondragover={(e) => handleChannelDragOver(e, ch.slug)}
-        ondragleave={() => dragOverSlug = null}
+        ondragleave={leaveChannel}
         ondrop={(e) => handleChannelDrop(e, ch.slug)}>
         <Icon name={scratch ? 'inbox' : 'hash'} class="text-[var(--ink-muted)]" />
         <span class="truncate">{name}</span>
@@ -429,6 +448,7 @@
   inert={mobile && !mobileOpen}
   tabindex="-1"
   data-wzyrm-part="rail"
+  class:dragging
   style:--sidebar-width={`${prefs.width}px`}
   class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 w-[240px] md:w-[var(--sidebar-width)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
     mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
@@ -668,12 +688,12 @@
 
       <div class="space-y-0.5">
         {#each uncategorized as ch (ch.id)}
-          {#if prefs.showAll || pointerDrag.active || !starters.includes(ch)}
+          {#if prefs.showAll || !starters.includes(ch)}
             {@render channelRow(ch)}
           {/if}
         {/each}
         {#if starters.length}
-          <button type="button" class="more-channels" aria-expanded={prefs.showAll}
+          <button type="button" class="more-channels" class:invisible={dragging && !prefs.showAll} aria-expanded={prefs.showAll}
             onclick={() => save({ showAll: !prefs.showAll })}>
             <Icon name={prefs.showAll ? 'chevron-up' : 'chevron-down'} size={14} />
             {prefs.showAll ? 'Show fewer' : 'More channels'}
@@ -712,6 +732,13 @@
     {#if scratchpad}
       <div class="pt-2 border-t border-[var(--border-hairline)]">
         {@render channelRow(scratchpad)}
+      </div>
+    {/if}
+
+    {#if dragging && !prefs.showAll && starters.length}
+      <!-- Keep visible drop targets stationary when revealing folded channels. -->
+      <div class="space-y-0.5">
+        {#each starters as ch (ch.id)}{@render channelRow(ch)}{/each}
       </div>
     {/if}
 
@@ -820,7 +847,7 @@
     color: var(--ink-primary);
     font-weight: 500;
   }
-  .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent); }
+  .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent-border); }
   .destination, .more-channels {
     display: flex;
     align-items: center;
@@ -863,9 +890,9 @@
     opacity: 0;
     pointer-events: none;
   }
-  .nav-row:is(:hover, :focus-within) .row-menu { opacity: 1; pointer-events: auto; }
-  .nav-row:is(:hover, :focus-within) .destination { padding-right: 28px; }
-  .nav-row:is(:hover, :focus-within) .nav-count { display: none; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .row-menu { opacity: 1; pointer-events: auto; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .destination { padding-right: 28px; }
+  aside:not(.dragging) .nav-row:is(:hover, :focus-within) .nav-count { display: none; }
   .row-menu:hover { background: var(--bg-canvas); color: var(--ink-primary); }
   @media (hover: none) {
     .row-menu { opacity: 1; pointer-events: auto; }

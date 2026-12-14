@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createDrafts, draftLimit, draftTextLimit } from '../src/lib/drafts.ts';
+import { filterChannels, paletteChannels, palettePosition, rememberChannel } from '../src/lib/destinations.ts';
+import { clipboardFiles, insertFile, keyboardMove, nameClipboardImages, planPosts } from '../src/lib/stagedFiles.ts';
+
+function storage(t) {
+  const values = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key)
+    }
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  return values;
+}
+
+const image = (data, name = 'image.png') => new File([data], name, { type: 'image/png', lastModified: 100 });
+const value = (body, files = [], split = false) => ({ body, files, split });
+
+test('drafts isolate channels, threads, replies and libraries, and only text survives a reload', t => {
+  const values = storage(t);
+  const open = createDrafts();
+  const file = image('local', 'private.png');
+  const channel = open('A', 'channel:1');
+  const close = channel.subscribe(() => {});
+  channel.set(value('  note\n#ideas  ', [file]));
+  close();
+  for (const [lib, key] of [['A', 'channel:2'], ['A', 'thread:1'], ['A', 'reply:1'], ['B', 'channel:1']]) {
+    const other = open(lib, key);
+    assert.deepEqual(other.value, value(''));
+    other.set(value(lib + key));
+    other.flush();
+  }
+  assert.equal(open('A', 'channel:1').value.files[0], file);
+  assert.ok(!JSON.stringify([...values]).includes('private.png'));
+  const reload = createDrafts();
+  assert.deepEqual(reload('A', 'channel:1').value, value('  note\n#ideas  '));
+  assert.equal(reload('A', 'thread:1').value.body, 'Athread:1');
+  assert.equal(reload('A', 'reply:1').value.body, 'Areply:1');
+  assert.equal(reload('B', 'channel:1').value.body, 'Bchannel:1');
+});
+
+test('typing is debounced and successful submit clears storage before a pending timer can recreate it', async t => {
+  const values = storage(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const draft = createDrafts()('A', 'channel:id');
+  draft.set(value('old'));
+  draft.set(value('new'));
+  assert.equal(values.size, 0);
+  t.mock.timers.tick(250);
+  assert.equal(createDrafts()('A', 'channel:id').value.body, 'new');
+  draft.set(value('  ready ', [image('a'), image('b')], true));
+  assert.equal(await draft.submit(async posts => {
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].body, 'ready');
+    assert.equal(createDrafts()('A', 'channel:id').value.body, '  ready ');
+    return 2;
+  }), true);
+  assert.deepEqual(draft.value, value(''));
+  assert.equal(values.size, 0);
+  t.mock.timers.tick(500);
+  assert.equal(values.size, 0);
+  assert.equal(await draft.submit(() => assert.fail('empty submit')), false);
+});
+
+test('storage keeps recently edited drafts and bounds count, individual length and total per library', t => {
+  const values = storage(t);
+  const open = createDrafts();
+  const save = (key, body) => {
+    const draft = open('lib', key);
+    draft.set(value(body));
+    draft.flush();
+  };
+  for (let i = 0; i < draftLimit; i++) save('channel:' + i, 'body');
+  save('channel:0', 'updated');
+  save('new', 'newest');
+  assert.equal(createDrafts()('lib', 'channel:0').value.body, 'updated');
+  assert.equal(createDrafts()('lib', 'channel:1').value.body, '');
+  assert.equal(JSON.parse([...values.values()][0]).length, draftLimit);
+  const long = 'a'.repeat(draftTextLimit + 1);
+  for (let i = 0; i < 8; i++) save('large:' + i, long);
+  assert.equal(open('lib', 'large:7').value.body, long);
+  assert.equal(createDrafts()('lib', 'large:7').value.body.length, draftTextLimit);
+  assert.ok([...values.values()][0].length < 270000);
+});
+
+test('corrupt, unavailable and unscoped storage do not break capture', async t => {
+  const values = storage(t);
+  const unknown = createDrafts()(null, 'channel:1');
+  unknown.set(value('unscoped'));
+  unknown.flush();
+  assert.equal(values.size, 0);
+  values.set('wzyrm_drafts_v1:lib', '{');
+  const draft = createDrafts()('lib', 'channel:1');
+  assert.deepEqual(draft.value, value(''));
+  localStorage.setItem = () => { throw new Error('quota'); };
+  draft.set(value('edited'));
+  draft.flush();
+  assert.equal(draft.value.body, 'edited');
+  assert.equal(await draft.submit(async () => 1), true);
+  assert.equal(draft.hasContent, false);
+});
+
+test('redirecting a capture carries files and text without mixing in a pre-existing destination draft', async t => {
+  storage(t);
+  const open = createDrafts();
+  const start = open('A', 'channel:start');
+  const middle = open('A', 'channel:middle');
+  const end = open('A', 'channel:end');
+  const files = [image('first'), image('second')];
+  start.set(value('for later', files, true));
+  end.set(value('unrelated'));
+  end.flush();
+  const redirected = start.redirect(middle);
+  assert.equal(redirected, middle);
+  assert.equal(start.hasContent, false);
+  assert.equal(createDrafts()('A', 'channel:middle').value.body, 'for later');
+  assert.equal(middle.redirect(open('B', 'channel:end')), middle);
+  assert.equal(middle.redirect(end), middle);
+  await middle.submit(async posts => {
+    assert.equal(posts[0].body, 'for later');
+    assert.equal(posts[1].files[0], files[1]);
+    return posts.length;
+  });
+  assert.deepEqual(end.value, value('unrelated'));
+  assert.equal(createDrafts()('A', 'channel:end').value.body, 'unrelated');
+  assert.equal(middle.redirect(end), end);
+});
+
+test('late success keeps newer edits, late failure restores the right draft, and concurrent submission is ignored', async t => {
+  storage(t);
+  const open = createDrafts();
+  const draft = open('A', 'channel:notes');
+  const other = open('A', 'channel:inspo');
+  const first = image('first');
+  const second = image('second');
+  draft.set(value('first', [first]));
+  const hold = Promise.withResolvers();
+  const saving = draft.submit(() => hold.promise);
+  draft.set(value('second', [second]));
+  other.set(value('other channel'));
+  other.flush();
+  assert.equal(await draft.submit(() => assert.fail('double submit')), false);
+  hold.resolve(0);
+  assert.equal(await saving, false);
+  assert.deepEqual(draft.value, value('first\nsecond', [first, second]));
+  assert.deepEqual(other.value, value('other channel'));
+  const success = draft.submit(async () => 1);
+  draft.set(value('third'));
+  assert.equal(await success, true);
+  assert.deepEqual(createDrafts()('A', 'channel:notes').value, value('third'));
+});
+
+test('bootstrap and thread creation preserve work begun before the final destination ID was known', async t => {
+  storage(t);
+  const open = createDrafts();
+  const early = open(null, 'pending:notes');
+  const file = image('details');
+  early.set(value('before bootstrap', [file]));
+  const notes = open('A', 'channel:notes-id', 'pending:notes');
+  assert.equal(notes.value.files[0], file);
+  assert.equal(createDrafts()('A', 'channel:notes-id').value.body, 'before bootstrap');
+  const reply = open('A', 'reply:parent');
+  reply.set(value('first reply'));
+  const hold = Promise.withResolvers();
+  const saving = reply.submit(() => hold.promise);
+  const identified = open('A', 'thread:id', 'reply:parent');
+  assert.equal(identified, reply);
+  identified.set(value('while waiting'));
+  hold.resolve(0);
+  await saving;
+  assert.equal(identified.value.body, 'first reply\nwhile waiting');
+  assert.equal(createDrafts()('A', 'thread:id').value.body, identified.value.body);
+  assert.equal(createDrafts()('A', 'reply:parent').value.body, '');
+  await identified.submit(async () => 1);
+  assert.equal(createDrafts()('A', 'thread:id').value.body, '');
+});
+
+test('restoring a saved destination leaves the subscribed startup draft alone and preserves early input once', t => {
+  storage(t);
+  const saved = createDrafts()('lib', 'channel:id');
+  saved.set(value('prior note'));
+  saved.flush();
+  const open = createDrafts();
+  const early = open('lib', 'pending:notes');
+  const seen = [];
+  const close = early.subscribe(draft => seen.push(draft.body));
+  const file = image('waiting');
+  early.set(value('new note', [file]));
+  early.flush();
+  const ready = open('lib', 'channel:id', 'pending:notes');
+  close();
+  assert.deepEqual(seen, ['', 'new note']);
+  assert.deepEqual(ready.value, value('prior note\nnew note', [file]));
+  const reload = createDrafts();
+  assert.equal(reload('lib', 'pending:notes').value.body, '');
+  assert.deepEqual(reload('lib', 'channel:id', 'pending:notes').value, value('prior note\nnew note'));
+});
+
+test('retrying a partial split neither duplicates successful posts nor repeats the first note', async t => {
+  storage(t);
+  const draft = createDrafts()('A', 'thread:1');
+  const files = ['first', 'second', 'third'].map(data => image(data));
+  draft.set(value('Note #study', files, true));
+  assert.equal(await draft.submit(async () => 1), false);
+  assert.deepEqual(draft.value, value('#study', files.slice(1), true));
+  assert.equal(await draft.submit(async () => 1), false);
+  assert.deepEqual(draft.value, value('#study', [files[2]]));
+  await draft.submit(async () => 1);
+  assert.deepEqual(draft.value, value(''));
+});
+
+test('clipboard file items take precedence over duplicate files, with a files-only fallback', () => {
+  const file = image('one');
+  const items = [{ kind: 'string' }, { kind: 'file', getAsFile: () => file }];
+  assert.deepEqual(clipboardFiles({ items, files: [file] }), [file]);
+  assert.deepEqual(clipboardFiles({ items: [{ kind: 'file', getAsFile: () => null }], files: [file] }), [file]);
+  assert.deepEqual(clipboardFiles({ files: [file] }), [file]);
+  assert.deepEqual(clipboardFiles({ items: [{ kind: 'string' }] }), []);
+});
+
+test('three image.png pastes retain distinct data, timestamps and names in the order received', async () => {
+  let files = [];
+  for (const data of ['one', 'two', 'three']) files.push(...nameClipboardImages(files, [image(data)]));
+  assert.deepEqual(files.map(f => f.name), ['image.png', 'image-2.png', 'image-3.png']);
+  assert.deepEqual(await Promise.all(files.map(f => f.text())), ['one', 'two', 'three']);
+  assert.ok(files.every(f => f.lastModified === 100 && f.type === 'image/png'));
+  const note = new File(['data'], 'note.txt', { type: 'text/plain' });
+  const more = nameClipboardImages([files[0], files[2], note], [image('a'), image('b'), image('c', 'IMAGE.PNG'), note]);
+  assert.deepEqual(more.map(f => f.name), ['image-2.png', 'image-4.png', 'IMAGE-5.PNG', 'note.txt']);
+  assert.equal(more[3], note);
+  const [unknownType] = nameClipboardImages(files, [new File(['other'], 'image.png')]);
+  assert.equal(unknownType.name, 'image-4.png');
+  assert.equal(await unknownType.text(), 'other');
+});
+
+test('insertion slots and keyboard moves preserve identity and leave boundaries and adjacent slots alone', () => {
+  const files = [image('a'), image('b'), image('c'), image('d')];
+  const [a, b, c, d] = files;
+  assert.deepEqual(insertFile(files, 0, 4), [b, c, d, a]);
+  assert.deepEqual(insertFile(files, 0, 3), [b, c, a, d]);
+  assert.deepEqual(insertFile(files, 3, 1), [a, d, b, c]);
+  assert.deepEqual(insertFile(files, 2, 0), [c, a, b, d]);
+  assert.equal(insertFile(files, 2, 2), files);
+  assert.equal(insertFile(files, 2, 3), files);
+  assert.equal(insertFile(files, -1, 2), files);
+  assert.equal(insertFile(files, 2, 6), files);
+  assert.equal(keyboardMove(files, 0, 'ArrowLeft'), files);
+  assert.equal(keyboardMove(files, 3, 'ArrowRight'), files);
+  assert.equal(keyboardMove(files, 1, 'Enter'), files);
+  assert.equal(keyboardMove(files, 2, 'ArrowLeft')[1], c);
+  assert.equal(keyboardMove(files, 0, 'ArrowRight')[1], a);
+  assert.deepEqual(files, [a, b, c, d]);
+});
+
+test('post plans group by default and only copy hub-recognized tags after the first split file', () => {
+  const files = [image('c'), image('a'), image('b')];
+  const body = 'Study #Paper, #mood-board (#PAPER) #palette_2 #abc #abcdef #abcdabcd\n' +
+    'https://example.org/#anchor #hi\n# Heading #bad\n## Subtitle #skip\n```\n#code\n```\n#z #99';
+  assert.deepEqual(planPosts('  ', [], false), []);
+  assert.deepEqual(planPosts('  note ', [], true), [{ body: 'note', files: [] }]);
+  assert.deepEqual(planPosts(body, files, false), [{ body, files }]);
+  assert.deepEqual(planPosts('  only note', files, true).map(p => p.body), ['only note', '', '']);
+  const posts = planPosts(body, files, true);
+  assert.deepEqual(posts.map(p => p.body), [body, '#paper #mood-board #palette_2 #hi', '#paper #mood-board #palette_2 #hi']);
+  assert.deepEqual(posts.map(p => p.files.length), [1, 1, 1]);
+  posts.forEach((p, i) => assert.equal(p.files[0], files[i]));
+});
+
+const channels = Array.from({ length: 11 }, (_, i) => ({
+  id: 'id' + i, name: 'Channel ' + i, slug: i === 0 ? '_' : 'ch-' + i, kind: i === 0 ? 'scratchpad' : 'stream',
+  position: i, item_count: i === 5 ? 42 : 1
+}));
+
+test('picker matches names and slugs, ignores # and finds the Scratchpad by its label', () => {
+  assert.equal(filterChannels(channels, ''), channels);
+  assert.deepEqual(filterChannels(channels, ' #CH-1 '), [channels[1], channels[10]]);
+  assert.deepEqual(filterChannels(channels, 'channel 9'), [channels[9]]);
+  assert.deepEqual(filterChannels(channels, 'scratch'), [channels[0]]);
+  assert.deepEqual(filterChannels(channels, 'missing'), []);
+  const choices = ['dev-inspo', 'inspo-2', 'inspo'].map(slug => ({ slug, name: slug }));
+  assert.deepEqual(filterChannels(choices, '#inspo').map(ch => ch.slug), ['inspo', 'inspo-2', 'dev-inspo']);
+});
+
+test('palette ranks live favorite channels then library recents then popular channels with room for Scratchpad', t => {
+  const values = storage(t);
+  values.set('wzyrm_sidebar_v1:A', JSON.stringify({ favorites: [
+    'view:id6', 'channel:id8', 'channel:id9', 'channel:deleted', 'channel:id8', 'channel:id0', 2
+  ] }));
+  for (const id of ['id7', 'id10', 'id8', 'id7']) rememberChannel('A', id);
+  rememberChannel('B', 'id4');
+  const ids = lib => paletteChannels(channels, lib).map(ch => ch.id);
+  assert.deepEqual(ids('A'), ['id8', 'id9', 'id7', 'id10', 'id5', 'id1', 'id2', 'id0']);
+  assert.deepEqual(ids('B'), ['id4', 'id5', 'id1', 'id2', 'id3', 'id6', 'id7', 'id0']);
+  assert.equal(ids(null)[0], 'id5');
+  assert.deepEqual(paletteChannels([], 'A'), []);
+  assert.equal(paletteChannels(channels.slice(1), 'A').length, 8);
+  for (const key of values.keys()) values.set(key, '{');
+  assert.equal(ids('A')[0], 'id5');
+  assert.deepEqual(channels.map(ch => ch.position), Array.from({ length: 11 }, (_, i) => i));
+});
+
+test('palette fits at every edge and opens left of the cursor when there is no room to the right', () => {
+  const size = { width: 232, height: 334 };
+  const viewport = { width: 1024, height: 768 };
+  for (const x of [0, 8, 320, 510, 900, 1024]) {
+    for (const y of [0, 8, 230, 480, 768]) {
+      const pos = palettePosition({ x, y }, size, viewport);
+      assert.ok(pos.left >= 8 && pos.left + size.width <= viewport.width - 8);
+      assert.ok(pos.top >= 8 && pos.top + size.height <= viewport.height - 8);
+      assert.ok(pos.left > x || pos.left + size.width < x);
+    }
+  }
+  assert.deepEqual(palettePosition({ x: 512, y: 350 }, size, viewport), { left: 524, top: 183 });
+  assert.deepEqual(palettePosition({ x: 1018, y: 752 }, size, viewport), { left: 774, top: 426 });
+  assert.deepEqual(palettePosition({ x: 1, y: 1 }, size, { width: 248, height: 350 }), { left: 8, top: 8 });
+});

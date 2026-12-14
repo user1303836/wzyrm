@@ -1,0 +1,151 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { channelLabel } from '../lib/channels';
+  import { filterChannels } from '../lib/destinations';
+  import { autofocus, escape } from '../lib/focus';
+  import type { Channel } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  let { channels, channel, onPick }: {
+    channels: Channel[];
+    channel?: Channel;
+    onPick: (channel: Channel) => void;
+  } = $props();
+
+  const listId = $props.id();
+  let root: HTMLDivElement;
+  let trigger: HTMLButtonElement;
+  let open = $state(false);
+  let query = $state('');
+  let index = $state(0);
+  const matches = $derived(filterChannels(channels, query));
+  const label = $derived(channel ? channelLabel(channel.slug) : 'Choose channel');
+
+  $effect(() => {
+    if (!open) return;
+    function outside(e: Event) {
+      if (e.target instanceof Node && !root.contains(e.target)) open = false;
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside);
+    };
+  });
+
+  async function highlight(next: number) {
+    index = matches.length ? (next + matches.length) % matches.length : 0;
+    await tick();
+    root?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function toggle() {
+    open = !open;
+    query = '';
+    if (open) void highlight(Math.max(0, channels.findIndex(ch => ch.id === channel?.id)));
+  }
+
+  function close() {
+    open = false;
+    trigger.focus({ preventScroll: true });
+  }
+
+  function choose(ch: Channel) {
+    open = false;
+    onPick(ch);
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (e.isComposing || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === 'Enter') {
+      if (matches[index]) choose(matches[index]);
+    } else void highlight(index + (e.key === 'ArrowDown' ? 1 : -1));
+  }
+</script>
+
+<div bind:this={root} class="destination">
+  <button type="button" class="pill" bind:this={trigger} onclick={toggle} aria-expanded={open}
+    aria-haspopup="listbox" aria-controls={open ? listId : undefined}
+    aria-label={`Destination ${label}`} title={`Change destination (${label})`}>
+    <span class="truncate">{label}</span>
+    <Icon name="chevron-down" size={12} />
+  </button>
+  {#if open}
+    <div class="picker" data-wzyrm-part="channel-picker" use:escape={close}>
+      <div class="filter">
+        <Icon name="search" size={14} />
+        <input use:autofocus aria-label="Find a channel" placeholder="Find a channel..." role="combobox"
+          aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
+          aria-activedescendant={matches[index] ? `${listId}-${index}` : undefined}
+          bind:value={query} oninput={() => highlight(0)} onkeydown={keydown} />
+      </div>
+      <div id={listId} class="options" role="listbox" aria-label="Channels">
+        {#each matches as ch, i (ch.id)}
+          <button type="button" id={`${listId}-${i}`} role="option" aria-selected={i === index}
+            tabindex="-1" onpointermove={() => index = i} onclick={() => choose(ch)}>
+            <Icon name={ch.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
+            <span class="truncate">{channelLabel(ch.slug, false)}</span>
+            {#if ch.id === channel?.id}<Icon name="check" size={14} class="ml-auto" />{/if}
+          </button>
+        {:else}
+          <p>No matching channels</p>
+        {/each}
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .destination { position: relative; min-width: 0; max-width: min(32%, 168px); flex: none; }
+  .pill {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    margin-block: 2px;
+    max-width: 100%;
+    padding: 0 8px;
+    border-radius: var(--radius-card);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 100ms;
+  }
+  .pill:hover, .pill[aria-expanded="true"] { color: var(--ink-primary); background: var(--bg-hover); }
+  .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (max-width: 767px) {
+    .pill { height: 32px; margin-block: 4px; }
+  }
+  .picker {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    z-index: 45;
+    width: min(252px, 100vw - 108px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-overlay);
+    box-shadow: var(--shadow-popover);
+    overflow: hidden;
+    font-size: 13px;
+  }
+  .filter, .options button { display: flex; align-items: center; gap: 8px; }
+  .filter { padding: 0 12px; height: 38px; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); }
+  input { flex: 1; min-width: 0; color: var(--ink-primary); outline: none; }
+  input::placeholder, p { color: var(--ink-secondary); }
+  p { padding: 8px; }
+  .options { max-height: min(244px, 46vh, 100dvh - 142px); overflow-y: auto; padding: 5px; }
+  .options button {
+    height: 32px;
+    width: 100%;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    color: var(--ink-secondary);
+    cursor: pointer;
+  }
+  .options button[aria-selected="true"] { background: var(--bg-selected); color: var(--ink-primary); }
+</style>

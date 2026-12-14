@@ -93,12 +93,10 @@
   } from './lib/api';
   import {
     claimLegacyDropsForLibrary,
-    enqueueOfflineDrop,
     getStoredLibraryId,
     listOfflineDrops,
     loadCachedBootstrap,
     loadCachedFeed,
-    MAX_OFFLINE_QUEUE_BYTES,
     queuedDropToOptimisticItem,
     removeOfflineDrop,
     renameCachedChannels,
@@ -111,6 +109,10 @@
   import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
   import { channelIndex, channelLabel, displayChannels, mergeChannel, type ChannelUpdate } from './lib/channels';
+  import { channelCapture } from './lib/capture';
+  import { createDrafts } from './lib/drafts';
+  import { rememberChannel } from './lib/destinations';
+  import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
@@ -156,7 +158,6 @@
     saveAttachmentToDownloads,
     setHubConfig,
     setUiZoom,
-    shouldIgnoreFileDrop,
     subscribeNativeOutboundDragEvents,
     listenQuickFindResults,
     type StashEventPayload
@@ -180,6 +181,7 @@
   import ContextMenu from './components/ContextMenu.svelte';
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
+  import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
@@ -262,9 +264,10 @@
   let feedLibraryId: string | null = initialLibraryId;
   let savedAfterReconnect: Set<string> | undefined;
   let pendingFeedChanges: Map<string, Item | null> | null = null;
-  let sending = $state(false);
+  let saving = $state(0);
+  let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
-  let stagedFiles = $state<File[]>([]);
+  const draftFor = createDrafts();
 
   let wsConnected = $state(false);
   let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
@@ -328,7 +331,6 @@
   let onboardingOpen = $state(false);
   let onboardingInitialMode = $state<'local' | 'remote' | null>(null);
   let autoOpenedOnboarding = $state(false);
-  let windowDragOver = $state(false);
   let showNewThread = $state(false);
   let newThreadTitle = $state('');
 
@@ -375,12 +377,8 @@
   let streamEl: HTMLDivElement | undefined = $state();
   let feedScroll = $state.raw(createFeedScroll());
   let resumeFollowing = false;
-  let composerRef:
-    | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
-    | undefined = $state();
-  let threadDrawerRef:
-    | { focus: () => void; pasteFiles: (files: File[]) => void; pasteText: (text: string) => void }
-    | undefined = $state();
+  let composerRef = $state<ReturnType<typeof Composer>>();
+  let threadDrawerRef = $state<ReturnType<typeof ThreadDrawer>>();
 
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let selectedAttachments = $state<Attachment[]>([]);
@@ -498,6 +496,31 @@
           channels[0]?.slug ??
           'general'
   );
+
+  const homeChannelId = $derived(channels.find(ch => ch.slug === composeChannelSlug)?.id);
+  const defaultCapture = $derived.by(() => {
+    const threadId = activeNav.kind === 'channel' ? activeNav.threadId ?? null : null;
+    const provisional = `pending:${composeChannelSlug}`;
+    const draft = threadId ? draftFor(activeLibraryId, `thread:${threadId}`)
+      : homeChannelId ? draftFor(activeLibraryId, `channel:${homeChannelId}`, provisional)
+      : draftFor(activeLibraryId, provisional);
+    return { channelId: homeChannelId, threadId, draft };
+  });
+  const replyDraft = $derived.by(() => {
+    if (!activeReplyParent) return null;
+    const provisional = `reply:${activeReplyParent.id}`;
+    return activeReplyThreadId ? draftFor(activeLibraryId, `thread:${activeReplyThreadId}`, provisional)
+      : draftFor(activeLibraryId, provisional);
+  });
+  let capture = $derived(defaultCapture);
+  const destination = $derived(channels.find(ch => ch.id === capture.channelId));
+
+  function pickDestination(channel: Channel) {
+    const target = channel.id === homeChannelId ? defaultCapture : {
+      channelId: channel.id, threadId: null, draft: draftFor(activeLibraryId, `channel:${channel.id}`)
+    };
+    capture = { ...target, draft: capture.draft.redirect(target.draft) };
+  }
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
   $effect(() => {
@@ -2478,21 +2501,17 @@
     navigation.push(before);
   }
 
+  function queuedInFeed(drop: QueuedDrop, nav: NavTarget) {
+    return (nav.kind === 'lens' && nav.lens === 'everything') ||
+      (nav.kind === 'channel' && nav.slug === drop.channelSlug && (nav.threadId ?? null) === (drop.threadId ?? null));
+  }
+
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
     const library = activeLibraryId;
     const queued = await readOutbox(library);
     if (library !== activeLibraryId) return serverItems;
     offlineDrops = queued;
-    const matching = queued
-      .filter((q) => {
-        if (nav.kind === 'lens' && nav.lens === 'everything') return true;
-        if (nav.kind === 'channel') {
-          return q.channelSlug === nav.slug && (q.threadId ?? null) === (nav.threadId ?? null);
-        }
-        return false;
-      })
-      .map(queuedDropToOptimisticItem)
-      .reverse();
+    const matching = queued.filter(q => queuedInFeed(q, nav)).map(queuedDropToOptimisticItem).reverse();
     return matching.length ? [...matching, ...serverItems] : serverItems;
   }
 
@@ -2744,6 +2763,7 @@
       loadingPinned = true;
     }
 
+    if (channel) rememberChannel(activeLibraryId, channel.id);
     const loading = loadFeed(nav, { jump, restore });
     if (before) navigation.push(before);
     await loading;
@@ -2868,84 +2888,71 @@
     await tick();
   }
 
-  async function handleSendDrop(body: string, files: File[]): Promise<boolean> {
+  async function handleSendDrop(posts: CapturePost[]) {
+    const target = capture;
+    const saved = await saveToChannel(posts, destination, target.threadId);
+    if (saved === posts.length && capture === target && !target.draft.hasContent) capture = defaultCapture;
+    return saved;
+  }
+
+  function dropOnChannel(files: File[], slug: string) {
+    void saveToChannel([{ body: '', files }], channels.find(ch => ch.slug === slug), null, true);
+  }
+
+  async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null, direct = false) {
+    if (!channel) {
+      showToast('Choose an available channel');
+      return 0;
+    }
     const revision = connectionRevision;
     const scroll = feedScroll;
-    const slug = composeChannelSlug;
-    const targetCh = channels.find((c) => c.slug === slug);
-    const threadId = activeNav.kind === 'channel' ? (activeNav.threadId ?? null) : null;
-
-    sending = true;
-    uploadProgress = null;
+    const isCurrent = () => revision === connectionRevision;
+    const save = channelCapture({
+      libraryId: activeLibraryId, channel, threadId, isCurrent,
+      onProgress: p => { if (isCurrent()) uploadProgress = p; }
+    });
+    let saved = 0;
+    let queued: QueuedDrop | undefined;
+    saving++;
     try {
-      const created = await postItem(targetCh?.id ?? slug, {
-        body,
-        threadId,
-        files: files.map((f) => ({ file: f, name: f.name, type: f.type })),
-        onProgress: (p) => (uploadProgress = p)
-      });
-      if (revision !== connectionRevision) return true;
-      upsertLocalItem(created);
-      refreshBootstrap();
+      for (const post of posts) {
+        const result = await save(post);
+        saved++;
+        if (!isCurrent()) return saved;
+        if ('channelSlug' in result) {
+          queued = result;
+          if (queuedInFeed(queued, activeNav)) items = [queuedDropToOptimisticItem(queued), ...items];
+          if (queued.state === 'queued') isOffline = true;
+        } else upsertLocalItem(result);
+      }
+      rememberChannel(activeLibraryId, channel.id);
+      const sameChannel = activeNav.kind === 'channel' && activeChannel?.id === channel.id &&
+        (activeNav.threadId ?? null) === threadId;
+      if (scroll === feedScroll && (sameChannel || (!direct && activeNav.kind !== 'channel'))) scroll.pin();
+      const jump = sameChannel ? undefined : {
+        actionLabel: 'Jump',
+        onAction: () => selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId })
+      };
+      if (queued) {
+        showToast(queued.state === 'auth_required'
+          ? 'Saved to Outbox — sign in to sync'
+          : 'Saved to offline queue — will sync automatically', jump);
+      } else if (direct || channel.id !== homeChannelId) {
+        const count = posts[0].files.length;
+        const what = direct ? ` ${count} ${count === 1 ? 'file' : 'files'}` : '';
+        showToast(`Saved${what} to ${channelLabel(channel.slug)}`, jump);
+      }
     } catch (err) {
-      if (revision !== connectionRevision) return false;
-      const isAuthErr = err instanceof HttpError && (err.status === 401 || err.status === 403);
-      if (err instanceof HttpError && !isAuthErr) {
-        showToast(err.message || `Request failed (HTTP ${err.status})`);
-        return false;
-      }
-      const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
-      if (totalBytes > MAX_OFFLINE_QUEUE_BYTES) {
-        showToast('Offline: files over 25 MB require an active hub connection');
-        return false;
-      } else {
-        const dropId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-        const drop: QueuedDrop = {
-          id: dropId,
-          libraryId: activeLibraryId ?? undefined,
-          channelSlug: slug,
-          channelId: targetCh?.id ?? slug,
-          threadId,
-          body,
-          files: files.map((f) => ({ name: f.name, type: f.type, size: f.size, blob: f })),
-          createdAt: new Date().toISOString(),
-          sourceDevice: detectDefaultDevice(),
-          state: isAuthErr ? 'auth_required' : 'queued',
-          lastError: isAuthErr ? (err instanceof Error ? err.message : 'Sign in required') : undefined,
-          attempts: isAuthErr ? 1 : 0
-        };
-        try {
-          await enqueueOfflineDrop(drop);
-        } catch (storeErr) {
-          showToast(
-            storeErr instanceof Error ? storeErr.message : 'Could not save capture to browser storage',
-            { durationMs: 5000 }
-          );
-          return false;
-        }
-        await refreshOfflineDrops();
-        if (revision !== connectionRevision) return true;
-        const belongsHere =
-          (activeNav.kind === 'lens' && activeNav.lens === 'everything') ||
-          (activeNav.kind === 'channel' &&
-            activeNav.slug === slug &&
-            (activeNav.threadId ?? null) === threadId);
-        if (belongsHere) {
-          items = [queuedDropToOptimisticItem(drop), ...items];
-        }
-        if (!isAuthErr) isOffline = true;
-        showToast(
-          isAuthErr
-            ? 'Saved to Outbox — sign in to sync'
-            : 'Saved to offline queue — will sync automatically'
-        );
-      }
+      if (isCurrent()) showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
     } finally {
-      sending = false;
-      uploadProgress = null;
+      if (isCurrent() && saved) {
+        if (queued) await refreshOfflineDrops();
+        refreshLive(null);
+      }
+      saving--;
+      if (!saving) uploadProgress = null;
     }
-    if (scroll === feedScroll) scroll.pin();
-    return true;
+    return saved;
   }
 
   function reconcileSource(id: string, source?: Item) {
@@ -3166,6 +3173,7 @@
     controller: AbortController;
     timer: ReturnType<typeof setTimeout>;
     dirty: boolean;
+    replyThreadId?: string;
   }>();
 
   function cancelLiveRead(id: string | null) {
@@ -3409,6 +3417,12 @@
 
     if (ev.thread_id && ev.type === 'thread.created' && ev.payload?.parent_item_id) {
       const parentId = ev.payload.parent_item_id;
+      // A first reply can arrive before its parent is in the feed.
+      const pending = liveReads.get(parentId);
+      if (pending) {
+        pending.replyThreadId = ev.thread_id;
+        pending.dirty = true;
+      }
       const parent = activeReplyParent?.id === parentId ? activeReplyParent : items.find((row) => row.id === parentId);
       if (parent) {
         const updated = { ...parent, reply_thread_id: ev.thread_id };
@@ -3423,6 +3437,11 @@
       const parent = activeReplyThreadId === ev.thread_id && activeReplyParent
         ? activeReplyParent : items.find((row) => row.reply_thread_id === ev.thread_id);
       if (parent) refreshLive(parent.id);
+      else {
+        for (const read of liveReads.values()) {
+          if (read.replyThreadId === ev.thread_id) read.dirty = true;
+        }
+      }
     }
     if (
       ev.type === 'channel.created' ||
@@ -3512,11 +3531,12 @@
     }
   }
 
-  async function handleSendReply(body: string, files: File[]): Promise<boolean> {
+  async function handleSendReply(posts: CapturePost[]) {
     const parent = activeReplyParent;
-    if (!parent) return false;
+    if (!parent) return 0;
     const parentId = parent.id;
     const revision = connectionRevision;
+    let saved = 0;
     sendingReply = true;
     try {
       const channel = parent.channel_id || parent.channel_slug || activeChannel?.id || '_';
@@ -3526,27 +3546,27 @@
           title: (parent.body || 'Reply thread').slice(0, 48),
           parent_item_id: parentId
         });
-        if (revision !== connectionRevision) return false;
+        if (revision !== connectionRevision) return 0;
         tid = th.id;
         if (activeReplyParent?.id === parentId) activeReplyThreadId = tid;
       }
-      const created = await postItem(channel, {
-        body,
-        threadId: tid,
-        files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
-      });
-      if (revision === connectionRevision) {
-        // The socket can deliver the same reply before the POST finishes.
+      for (const { body, files } of posts) {
+        const created = await postItem(channel, {
+          body,
+          threadId: tid,
+          files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
+        });
+        saved++;
+        if (revision !== connectionRevision) break;
         upsertLocalItem(created);
         refreshLive(parentId);
       }
-      return true;
     } catch {
       showToast('Failed to send reply (hub unreachable)');
-      return false;
     } finally {
       sendingReply = false;
     }
+    return saved;
   }
 
   async function handleCreateStandaloneThread(e: SubmitEvent) {
@@ -3622,6 +3642,8 @@
   }
 
   function handleHistoryKey(e: KeyboardEvent) {
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
+        e.target.closest('[data-staged-file]')) return;
     if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
     const direction = historyDirection(e, hotkeys);
     if (direction && navigation.go(direction)) {
@@ -3972,23 +3994,12 @@
     ) {
       return;
     }
-    if (e.defaultPrevented || isEditing(e)) return;
-
     const dt = e.clipboardData;
-    if (!dt) return;
-
-    const files: File[] = [];
-    if (dt.items) {
-      for (const item of dt.items) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile();
-          if (f) files.push(f);
-        }
-      }
-    }
-    if (files.length === 0 && dt.files?.length) {
-      files.push(...Array.from(dt.files));
-    }
+    if (e.defaultPrevented || !dt) return;
+    const files = clipboardFiles(dt);
+    const windowFiles = files.length && (e.target === window || e.target === document) &&
+      document.activeElement?.matches('[data-wzyrm-part="composer"] textarea');
+    if (isEditing(e) && !windowFiles) return;
 
     const inThreadDrawer =
       activeReplyParent !== null &&
@@ -3999,9 +4010,9 @@
     if (files.length > 0) {
       e.preventDefault();
       if (inThreadDrawer && threadDrawerRef) {
-        threadDrawerRef.pasteFiles(files);
+        threadDrawerRef.pasteFiles(files, true);
       } else {
-        composerRef?.appendFiles(files);
+        composerRef?.appendFiles(files, true);
       }
       return;
     }
@@ -4017,61 +4028,12 @@
     }
   }
 
-  let dragDepth = 0;
-  function onWinDragEnter(e: DragEvent) {
-    if (windowMode) return;
-    if (shouldIgnoreFileDrop(e)) {
-      dragDepth = 0;
-      windowDragOver = false;
-      return;
-    }
-    if (e.dataTransfer?.types.includes('Files')) {
-      dragDepth++;
-      windowDragOver = true;
-    }
-  }
-  function onWinDragLeave(e: DragEvent) {
-    if (windowMode) return;
-    if (shouldIgnoreFileDrop(e)) {
-      dragDepth = 0;
-      windowDragOver = false;
-      return;
-    }
-    if (e.dataTransfer?.types.includes('Files')) {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) windowDragOver = false;
-    }
-  }
-  function onWinDragOver(e: DragEvent) {
-    if (windowMode) return;
-    if (shouldIgnoreFileDrop(e)) {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
-      dragDepth = 0;
-      windowDragOver = false;
-      return;
-    }
-    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
-  }
-  function onWinDrop(e: DragEvent) {
-    if (windowMode) return;
-    dragDepth = 0;
-    windowDragOver = false;
-    if (shouldIgnoreFileDrop(e)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-      e.preventDefault();
-      const files = Array.from(e.dataTransfer.files);
-      if (e.target instanceof Element && e.target.closest('[data-wzyrm-part="thread-drawer"]')) {
-        threadDrawerRef?.pasteFiles(files);
-      } else if (composerRef) {
-        composerRef.appendFiles(files);
-      } else {
-        stagedFiles = [...stagedFiles, ...files];
-      }
+  function stageDrop(files: File[], reply: boolean) {
+    if (reply) threadDrawerRef?.pasteFiles(files);
+    else if (composerRef) composerRef.appendFiles(files);
+    else {
+      const draft = capture.draft;
+      draft.set({ ...draft.value, files: [...draft.value.files, ...files] });
     }
   }
 
@@ -4300,10 +4262,6 @@
 <svelte:window
   onkeydown={handleWindowKeydown}
   onpaste={handleWindowPaste}
-  ondragenter={onWinDragEnter}
-  ondragleave={onWinDragLeave}
-  ondragover={onWinDragOver}
-  ondrop={onWinDrop}
 />
 
 {#if isPairRoute}
@@ -4331,6 +4289,7 @@
       <Sidebar
         {categories}
         {channels}
+        {draggingFiles}
         {tags}
         libraryId={activeLibraryId}
         {savedViews}
@@ -4373,6 +4332,7 @@
         onDeleteView={handleDeleteView}
         onDropItemOnChannel={moveItemIdToChannel}
         onDropItemsOnChannel={moveItemIdsToChannel}
+        onDropFilesOnChannel={dropOnChannel}
         onRenameChannel={handleRenameChannel}
         {channelActions}
         onCloseMobile={() => (mobileSidebarOpen = false)}
@@ -4919,24 +4879,21 @@
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
           onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
             ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
-          placeholder={`Drop into ${activeThread?.title ?? channelLabel(composeChannelSlug)}…`}
-          {sending}
+          {channels}
+          channel={destination}
+          onPick={pickDestination}
+          draft={capture.draft}
+          sending={saving > 0}
           progress={uploadProgress}
           offline={isOffline}
-          bind:stagedFiles
           onSubmit={handleSendDrop}
         />
         {/if}
         </div>
 
-        {#if windowDragOver}
-          <div class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/92 flex flex-col items-center justify-center">
-            <div class="w-10 h-10 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mb-2.5">
-              <Icon name="upload" size={20} />
-            </div>
-            <div class="text-sm font-semibold text-[var(--ink-primary)]">Drop into {channelLabel(composeChannelSlug)}</div>
-          </div>
-        {/if}
+        <PointerDropPalette {channels} bind:draggingFiles libraryId={activeLibraryId}
+          destination={channelLabel(destination?.slug ?? composeChannelSlug)}
+          onStage={stageDrop} onSave={dropOnChannel} />
 
         {#if toast}
           <div
@@ -4996,6 +4953,7 @@
         {device}
         onProvenance={restoreSource}
         parentItem={activeReplyParent}
+        draft={replyDraft}
         onOpenArena={openArena}
         replies={threadReplies}
         loading={loadingReplies}

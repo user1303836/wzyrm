@@ -311,7 +311,10 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
     * **Videos (`video/*`):** `88×64px` first-frame thumbnail (extracted once onto an offscreen canvas via `<video>` `loadeddata` event, or clean fallback video-icon tile if codec unsupported) with centered subtle play glyph + mono size badge + remove `×`.
     * **Audio (`audio/*`) & Generic Files:** `h-16 max-w-[200px]` compact tile in `--bg-subtle` with thin-stroke `music`/`file` SVG icon, truncated filename, mono byte size, and remove `×`.
   * **Memory safety:** Revoke every `ObjectURL` immediately when a file is removed, when submitted, or on component destroy.
-* **Controls:** Left `+` icon button (`16px` stroke), auto-growing borderless textarea (`13.5px`), right-aligned solid dark neutral circular/compact Send button (`--action-primary-bg`, arrow-up icon or crisp `Send` label).
+  * Show an insertion line on drag and support `Alt+ArrowLeft` and `Alt+ArrowRight` on a focused tile. With multiple files, offer **One post** by default and **Split (N posts)** for individual saves in staged order. Keep the note on the first post and tags on every post.
+* **Controls** keep the `+` and Shelf actions on the left of an auto-growing, borderless `Drop anything...` field. Keep a searchable destination pill visible beside **Save** while typing. Picking a channel targets one capture without navigating. Reply drawers use `Write a reply...` and **Reply** with no destination switcher.
+* **Drafts** belong to a library and channel or thread ID. Keep staged files in memory and debounce text to local storage. Persist up to 32 drafts per library, 65,536 characters per draft and 262,144 total. Clear saved work immediately and retain any unsaved files or newer edits.
+* **External files** can go straight to a sidebar channel or a row in the pointer palette. Only show the `Alt` / `Option` hint during a drag. Anchor the palette once so users can reach a row. Rank favorites, recent destinations and popular channels, reserving a row for Scratchpad. Offer **Jump** after a save to another channel.
 
 ### 4.8 Ultra-Fast Quick Find (`QuickFind.svelte`)
 Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:

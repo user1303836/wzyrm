@@ -22,6 +22,16 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine (or click **Connect to your existing library** / **Restore from backup** on a second machine). The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
 3. Drop anything into **`#general`** (your permanent default channel): paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops that expire automatically unless pinned.
 
+### Save without leaving your place
+
+Use the channel name beside **Save** to send one capture elsewhere. Type to filter the list, use the arrow keys to choose a channel, and press `Enter`. Press `Esc` to cancel. In a reply thread, **Reply** keeps your message in that thread.
+
+Each channel and thread keeps its own text draft on this device. Staged files stay with the draft while you switch views, until you reload or close the window.
+
+Paste screenshots one after another. Drag the previews into order or focus a preview and press `Alt/Option` with the left or right arrow. **One post** keeps them together. **Split** saves each file separately in order, with your note on the first post and your `#tags` on every post.
+
+To skip the composer, drop files directly onto a sidebar channel. Or hold `Option` on Mac or `Alt` on Windows and Linux while dragging files over the window. Drop on a channel in the palette and use **Jump** to see the result.
+
 ### Global Quick-Capture, Dock Drop & Double-`Cmd+C` (Desktop)
 
 - **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.

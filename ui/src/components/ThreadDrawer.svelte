@@ -3,6 +3,8 @@
   import { channelLabel } from '../lib/channels';
   import { focusPanel } from '../lib/focus';
   import { createFeedScroll } from '../lib/feedScroll';
+  import type { Draft } from '../lib/drafts';
+  import type { SavePosts } from '../lib/stagedFiles';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
   import type { OpenArena } from '../lib/arena';
@@ -12,6 +14,7 @@
 
   let {
     parentItem,
+    draft,
     replies,
     loading = false,
     error = null,
@@ -48,6 +51,7 @@
     onDragError
   }: {
     parentItem: Item | null;
+    draft: Draft | null;
     replies: Item[];
     loading?: boolean;
     error?: string | null;
@@ -62,7 +66,7 @@
     onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onRetry?: () => void;
-    onSendReply: (body: string, files: File[]) => Promise<boolean>;
+    onSendReply: SavePosts;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenArena?: OpenArena;
@@ -84,9 +88,7 @@
     onDragError?: (msg: string) => void;
   } = $props();
 
-  let composerRef:
-    | { focus: () => void; appendText: (text: string) => Promise<void>; appendFiles: (files: File[]) => void }
-    | undefined = $state();
+  let composerRef = $state<ReturnType<typeof Composer>>();
 
   const replyScroll = createFeedScroll();
   const parentId = $derived(parentItem?.id);
@@ -97,19 +99,19 @@
     if (parentId && viewportEl && repliesEl) return replyScroll.attach(viewportEl, repliesEl);
   });
 
-  async function sendReply(body: string, files: File[]) {
+  const sendReply: SavePosts = async (posts) => {
     const id = parentId;
-    const sent = await onSendReply(body, files);
+    const sent = await onSendReply(posts);
     if (sent && id === parentId) replyScroll.pin();
     return sent;
-  }
+  };
 
   export function focus() {
     composerRef?.focus();
   }
 
-  export function pasteFiles(files: File[]) {
-    composerRef?.appendFiles(files);
+  export function pasteFiles(files: File[], clipboard = false) {
+    composerRef?.appendFiles(files, clipboard);
   }
 
   export function pasteText(text: string) {
@@ -117,7 +119,7 @@
   }
 </script>
 
-{#if parentItem}
+{#if parentItem && draft}
   <aside
     tabindex="-1"
     use:focusPanel={'drawer'}
@@ -242,7 +244,8 @@
 
     <Composer
       bind:this={composerRef}
-      placeholder="Reply in thread..."
+      {draft}
+      reply
       {sending}
       {offline}
       onSubmit={sendReply}

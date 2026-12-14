@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -82,7 +82,7 @@ test('a fresh hub opens persistent general and keeps Scratchpad distinct', async
   await composer.press('Enter');
   const card = page.locator('main article').filter({ hasText: 'First note' });
   await card.waitFor();
-  const [saved] = await (await page.request.get(generalItems)).json();
+  const [saved] = await (await page.request.get('/api/v1/channels/general/items')).json();
   assert.equal(saved.body, 'First note with a #_ mention');
   assert.ok(!saved.expires_at);
   await card.getByRole('button', { name: '#_', exact: true }).click();
@@ -205,7 +205,7 @@ test('rejected replies preserve both the original draft and text typed while sen
   const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });
   const parent = page.locator(`article[data-item-id="${(await post.json()).id}"]`);
   await cardAction(page, parent, 'Reply');
-  const reply = page.getByPlaceholder('Reply in thread...');
+  const reply = page.getByPlaceholder('Write a reply...');
   const { promise, resolve } = Promise.withResolvers();
   await page.route(generalItems, route => resolve(route), { times: 1 });
   await reply.fill('First draft');
@@ -385,7 +385,7 @@ test('a live reply arriving before its POST response renders once', async t => {
   await (await posted).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await reply.count(), 1);
-  assert.equal(await thread.getByText('Sending...').count(), 0);
+  assert.equal(await thread.getByText('Replying...').count(), 0);
 });
 
 test('the first remote reply and its deletion update the open thread and parent count', async t => {
@@ -515,12 +515,19 @@ test('remote channel deletion clears the open inspector, Shelf, search and desti
   await page.locator('main article').getByText('Back to general', { exact: true }).waitFor();
 });
 
-test('deleting the open reply thread removes its rows and resets the parent', async t => {
+test('a first reply overtaking its parent read appears once and deleting the thread resets the parent', { timeout: 12000 }, async t => {
   const page = await openPage(t);
+  const held = Promise.withResolvers();
+  await page.route('**/api/v1/items/*', route => held.resolve(route), { times: 1 });
   const post = await save(page, 'Delete replies parent');
+  const pending = await held.promise;
+  const snapshot = await pending.fetch();
   const created = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: post.id } });
   const thread = await created.json();
+  const arrival = page.waitForRequest(r => r.url().includes('/api/v1/items/') && !r.url().endsWith(post.id));
   const reply = await save(page, 'Remove all replies', { thread_id: thread.id });
+  await arrival;
+  await pending.fulfill({ response: snapshot });
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
   await card.getByText('1 reply').waitFor();
   await cardAction(page, card, 'Reply');
@@ -783,7 +790,7 @@ test('cached jumps and prepended history respect a reader who has moved on', { t
   await page.waitForURL('**/#channel/notes');
 
   const held = Promise.withResolvers();
-  await page.route(generalItems + '?*', route => held.resolve(route), { times: 1 });
+  await page.route(url => generalItems.test(url.pathname) && !!url.search, route => held.resolve(route), { times: 1 });
   await (await find(page, 'jumpmarker')).press('Enter');
   const request = await held.promise;
   const target = feed.locator('.item-jump-highlight').getByText('jumpmarker');
@@ -835,7 +842,8 @@ test('a long thread opens at its latest reply and follows sends but respects rea
 
   await drawer.getByRole('button', { name: 'Close thread' }).click();
   const held = Promise.withResolvers();
-  await page.route(generalItems + '?*thread_id=' + thread_id + '*', route => held.resolve(route), { times: 1 });
+  await page.route(url => generalItems.test(url.pathname) && url.searchParams.get('thread_id') === thread_id,
+    route => held.resolve(route), { times: 1 });
   await cardAction(page, card, 'Reply');
   const request = await held.promise;
   const snapshot = await request.fetch();
@@ -983,4 +991,298 @@ test('type filters find captures older than the current channel page', { timeout
   await card.waitFor();
   await page.getByRole('button', { name: 'Clear type filter' }).click();
   await page.locator('article').getByText('Later note 101', { exact: true }).waitFor();
+});
+
+test('composer restores each draft and redirects one capture without switching views', async t => {
+  const page = await openPage(t);
+  const composer = page.locator('main [data-wzyrm-part="composer"]');
+  const text = composer.getByPlaceholder('Drop anything...');
+  const pill = name => composer.getByRole('button', { name: 'Destination ' + name, exact: true });
+  const select = slug => page.locator(`[data-channel-drop-slug="${slug}"]`).click();
+  const file = composer.getByRole('button', { name: 'Remove draft.txt' });
+  await text.fill('Saved for general');
+  await pill('#general').waitFor();
+  await composer.locator('input[type=file]').setInputFiles({
+    name: 'draft.txt', mimeType: 'text/plain', buffer: Buffer.from('document')
+  });
+  await select('notes');
+  assert.equal(await text.inputValue(), '');
+  assert.equal(await file.count(), 0);
+  await text.fill('Notes draft');
+  await select('general');
+  await file.waitFor();
+  assert.equal(await text.inputValue(), 'Saved for general');
+  await page.reload();
+  await pill('#general').waitFor();
+  assert.equal(await text.inputValue(), 'Saved for general');
+  assert.equal(await file.count(), 0);
+  await select('notes');
+  assert.equal(await text.inputValue(), 'Notes draft');
+  await pill('#notes').click();
+  const search = composer.getByRole('combobox');
+  await search.press('Escape');
+  assert.ok(await pill('#notes').evaluate(el => el === document.activeElement));
+  await pill('#notes').click();
+  await search.fill('inspo');
+  await search.press('ArrowDown');
+  await search.press('ArrowUp');
+  await search.fill('#general');
+  await search.press('Enter');
+  await pill('#general').waitFor();
+  assert.equal(await text.inputValue(), 'Notes draft');
+  assert.ok(await text.evaluate(el => el === document.activeElement));
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await composer.getByRole('button', { name: 'Save', exact: true }).click();
+  const item = await (await saved).json();
+  assert.equal(item.body, 'Notes draft');
+  await pill('#notes').waitFor();
+  assert.ok(page.url().endsWith('#channel/notes'));
+  assert.equal(await text.inputValue(), '');
+  await select('general');
+  assert.equal(await text.inputValue(), 'Saved for general');
+  const parent = page.locator(`article[data-item-id="${item.id}"]`);
+  await cardAction(page, parent, 'Reply');
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const reply = drawer.getByPlaceholder('Write a reply...');
+  assert.equal(await drawer.getByRole('button', { name: /Destination/ }).count(), 0);
+  await reply.fill('Pending reply');
+  await drawer.getByRole('button', { name: 'Close thread' }).click();
+  await cardAction(page, parent, 'Reply');
+  assert.equal(await reply.inputValue(), 'Pending reply');
+  await drawer.getByRole('button', { name: 'Reply', exact: true }).click();
+  await drawer.getByText('Pending reply', { exact: true }).waitFor();
+  assert.equal(await text.inputValue(), 'Saved for general');
+  await reply.fill('Follow up later');
+  await drawer.locator('input[type=file]').setInputFiles({
+    name: 'thread.txt', mimeType: 'text/plain', buffer: Buffer.from('thread')
+  });
+  await drawer.getByRole('button', { name: 'Close thread' }).click();
+  await cardAction(page, parent, 'Reply');
+  await drawer.getByRole('button', { name: 'Remove thread.txt' }).waitFor();
+  await page.reload();
+  await cardAction(page, parent, 'Reply');
+  assert.equal(await reply.inputValue(), 'Follow up later');
+  assert.equal(await drawer.locator('[data-staged-file]').count(), 0);
+  assert.equal(await text.inputValue(), 'Saved for general');
+});
+
+test('a lens can save to Scratchpad and keep its place', async t => {
+  const page = await openPage(t);
+  const composer = page.locator('main [data-wzyrm-part="composer"]');
+  await page.getByRole('button', { name: 'Everything', exact: true }).click();
+  await page.waitForURL('**/#lens/everything');
+  await composer.getByPlaceholder('Drop anything...').fill('One temporary note');
+  await composer.getByRole('button', { name: 'Destination #general' }).click();
+  const search = composer.getByRole('combobox', { name: 'Find a channel' });
+  await search.fill('scratch');
+  await search.press('Enter');
+  await composer.getByRole('button', { name: 'Destination Scratchpad' }).waitFor();
+  await composer.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Saved to Scratchpad', { exact: true }).waitFor();
+  await composer.getByRole('button', { name: 'Destination #general' }).waitFor();
+  assert.ok(page.url().endsWith('#lens/everything'));
+  const [post] = await (await page.request.get('/api/v1/channels/_/items')).json();
+  assert.equal(post.body, 'One temporary note');
+  assert.ok(post.expires_at);
+});
+
+test('composer appends global and local clipboard images, reorders them and splits in order', async t => {
+  const page = await openPage(t);
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.locator('[data-channel-drop-slug="general"]').click();
+  const composer = page.locator('main [data-wzyrm-part="composer"]');
+  const text = composer.locator('textarea');
+  const files = composer.locator('[data-staged-file]');
+  const names = () => files.evaluateAll(tiles => tiles.map(el => el.dataset.stagedFile));
+  const paste = async global => page.evaluate(async global => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2 + document.querySelectorAll('[data-staged-file]').length;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([blob], 'image.png', { type: 'image/png' }));
+    const target = global ? window : document.querySelector('main textarea');
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, global);
+  await text.fill('Three studies #series');
+  await paste(false);
+  await text.blur();
+  await paste(true);
+  await paste(false);
+  assert.deepEqual(await names(), ['image.png', 'image-2.png', 'image-3.png']);
+  await files.first().press('Alt+ArrowRight');
+  assert.deepEqual(await names(), ['image-2.png', 'image.png', 'image-3.png']);
+  await files.last().hover();
+  await page.mouse.down();
+  await files.first().hover({ position: { x: 5, y: 32 }, steps: 8 });
+  const first = await files.first().boundingBox();
+  await page.mouse.move(first.x + 4, first.y + 32);
+  assert.equal(await files.first().evaluate(el => getComputedStyle(el, '::before').width), '2px');
+  assert.equal(await page.locator('[data-wzyrm-part="file-drop"]').count(), 0);
+  await page.mouse.up();
+  const order = ['image-3.png', 'image-2.png', 'image.png'];
+  assert.deepEqual(await names(), order);
+  await composer.getByRole('button', { name: 'Split (3 posts)' }).click();
+  const responses = [];
+  page.on('response', r => {
+    if (generalItems.test(r.url()) && r.request().method() === 'POST') responses.push(r);
+  });
+  await text.press('Enter');
+  await page.waitForFunction(() => document.querySelector('main [aria-label="Save"]')?.getAttribute('aria-busy') === 'false');
+  const posts = await Promise.all(responses.map(r => r.json()));
+  assert.deepEqual(posts.map(p => p.attachments.map(f => f.filename)), order.map(name => [name]));
+  assert.deepEqual(posts.map(p => p.body), ['Three studies #series', '#series', '#series']);
+  assert.ok(posts.every(p => p.tags.some(tag => tag.name === 'series')));
+  assert.equal(await files.count(), 0);
+  assert.equal(await text.inputValue(), '');
+  await paste(true);
+  await paste(true);
+  assert.deepEqual(await names(), ['image.png', 'image-2.png']);
+  assert.equal(await composer.getByRole('button', { name: 'One post' }).getAttribute('aria-pressed'), 'true');
+  await files.last().press('Alt+ArrowLeft');
+  const grouped = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await text.press('Enter');
+  const item = await (await grouped).json();
+  assert.deepEqual(item.attachments.map(file => file.filename), ['image-2.png', 'image.png']);
+});
+
+test('external files drop directly on a sidebar channel or an anchored Alt palette row', async t => {
+  const page = await openPage(t);
+  const session = await page.context().newCDPSession(page);
+  const files = ['sketch.txt', 'take.txt'].map(name => join(home, name));
+  for (const path of files) await writeFile(path, 'sample');
+  const drag = (type, point, alt = false) => session.send('Input.dispatchDragEvent', {
+    type, ...point, modifiers: alt ? 1 : 0, data: { items: [], files, dragOperationsMask: 1 }
+  });
+  const center = async row => {
+    const box = await row.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const checkSaved = async slug => {
+    await page.getByText('Saved 2 files to #' + slug, { exact: true }).waitFor();
+    const [last] = await (await page.request.get('/api/v1/channels/' + slug + '/items')).json();
+    assert.deepEqual(last.attachments.map(file => file.filename), ['sketch.txt', 'take.txt']);
+    assert.equal(await page.locator('main textarea').inputValue(), 'Still writing');
+    assert.equal(await page.locator('[data-staged-file]').count(), 0);
+  };
+
+  const overlay = page.locator('[data-wzyrm-part="file-drop"]');
+  const palette = page.locator('[data-wzyrm-part="drop-palette"]');
+  const notes = page.locator('[data-channel-drop-slug="notes"]');
+  const pointer = { x: 745, y: 320 };
+  await page.locator('[data-channel-drop-slug="inspo"]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Add to Favorites' }).click();
+  await page.getByRole('region', { name: 'Favorites' }).waitFor();
+  await page.locator('main textarea').fill('Still writing');
+  await drag('dragEnter', pointer);
+  await drag('dragOver', pointer);
+  await overlay.getByText(/Hold .+ to choose channel/).waitFor();
+  const sidebar = await center(notes);
+  await drag('dragOver', sidebar);
+  assert.equal(await notes.getAttribute('data-channel-drop-active'), 'true');
+  assert.equal(await overlay.count(), 0);
+  await drag('drop', sidebar);
+  await checkSaved('notes');
+
+  await drag('dragEnter', pointer);
+  await drag('dragOver', pointer, true);
+  await palette.getByText('Drop 2 files into...').waitFor();
+  assert.equal(await palette.locator('[data-palette-channel]').first().getAttribute('data-palette-channel'), 'inspo');
+  assert.equal(await overlay.count(), 0);
+  const start = await palette.boundingBox();
+  assert.ok(start.x > pointer.x && start.x - pointer.x < 30);
+  await drag('dragOver', pointer);
+  await palette.waitFor({ state: 'hidden' });
+  await overlay.waitFor();
+  await drag('dragOver', pointer, true);
+  const row = palette.locator('[data-palette-channel="audio"]');
+  const target = await center(row);
+  await drag('dragOver', target, true);
+  assert.deepEqual(await palette.boundingBox(), start);
+  await drag('drop', target, true);
+  await palette.waitFor({ state: 'hidden' });
+  await checkSaved('audio');
+  await page.getByRole('button', { name: 'Jump', exact: true }).click();
+  await page.waitForURL('**/#channel/audio');
+  assert.equal(await page.locator('main textarea').inputValue(), '');
+  await drag('dragEnter', pointer, true);
+  await palette.waitFor();
+  await drag('dragOver', pointer);
+  await drag('drop', pointer);
+  assert.equal(await palette.count(), 0);
+  assert.equal(await page.locator('[data-staged-file]').count(), 2);
+});
+
+test('internal item moves and outgoing files never start external captures', async t => {
+  const page = await openPage(t);
+  const item = await (await page.request.post('/api/v1/channels/general/items', { data: { body: 'Refile once' } })).json();
+  const article = page.locator(`article[data-item-id="${item.id}"]`);
+  const notes = page.locator('[data-channel-drop-slug="notes"]');
+  const uploads = [];
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().endsWith('/items')) uploads.push(r.url());
+  });
+  await article.hover();
+  await article.locator('[data-move-item-grip]').dragTo(notes);
+  await page.getByText('Moved to #notes', { exact: true }).waitFor();
+  await article.waitFor({ state: 'detached' });
+  const outgoing = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.setData('application/x-wzyrm-attachment', 'internal');
+    data.items.add(new File(['outgoing'], 'internal.txt'));
+    return data;
+  });
+  await notes.dispatchEvent('dragover', { dataTransfer: outgoing, altKey: true });
+  assert.equal(await page.locator('[data-wzyrm-part="file-drop"], [data-wzyrm-part="drop-palette"]').count(), 0);
+  await notes.dispatchEvent('drop', { dataTransfer: outgoing, altKey: true });
+  await outgoing.dispose();
+  const rows = await (await page.request.get('/api/v1/channels/notes/items')).json();
+  assert.ok(rows.some(row => row.id === item.id));
+  assert.deepEqual(uploads, []);
+  assert.equal(await page.locator('[data-staged-file]').count(), 0);
+});
+
+async function stageSplit(page, body, names) {
+  const composer = page.locator('main [data-wzyrm-part="composer"]');
+  await composer.locator('textarea').fill(body);
+  await composer.locator('input[type=file]').setInputFiles(names.map(name => ({
+    name, mimeType: 'text/plain', buffer: Buffer.from(name)
+  })));
+  await composer.getByRole('button', { name: `Split (${names.length} posts)` }).click();
+  await composer.getByRole('button', { name: 'Save', exact: true }).click();
+}
+
+test('composer retries a partially rejected split without resending the first file', async t => {
+  const page = await openPage(t);
+  const names = ['partial-a.txt', 'partial-b.txt', 'partial-c.txt'];
+  let count = 0;
+  await page.route(generalItems, route => ++count === 2
+    ? route.fulfill({ status: 503, json: { error: 'storage_offline' } }) : route.continue());
+  await stageSplit(page, 'First only #partial', names);
+  await page.getByText('storage_offline').waitFor();
+  assert.equal(await page.locator('main textarea').inputValue(), '#partial');
+  const files = page.locator('[data-staged-file]');
+  assert.deepEqual(await files.evaluateAll(tiles => tiles.map(tile => tile.dataset.stagedFile)), names.slice(1));
+  assert.equal(await page.getByRole('button', { name: 'Split (2 posts)' }).getAttribute('aria-pressed'), 'true');
+  await page.locator('main textarea').press('Enter');
+  await page.locator('article').getByText(names[2], { exact: true }).waitFor();
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
+  const posts = rows.filter(item => names.includes(item.attachments?.[0]?.filename)).reverse();
+  assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
+  assert.deepEqual(posts.map(item => item.body), ['First only #partial', '#partial', '#partial']);
+});
+
+test('composer queues the rest of a split in order if the connection drops', async t => {
+  const page = await openPage(t);
+  const names = ['queued-a.txt', 'queued-b.txt', 'queued-c.txt'];
+  await page.route(generalItems, route => route.abort(), { times: 1 });
+  await stageSplit(page, 'First queued #offline', names);
+  await page.getByText(/Saved to offline queue/).waitFor();
+  await page.locator('[data-outbox-trigger]').waitFor();
+  assert.equal(await page.locator('[data-item-id^="queued-"]').count(), names.length);
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
+  const posts = rows.filter(item => names.includes(item.attachments?.[0]?.filename)).reverse();
+  assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
+  assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
 });

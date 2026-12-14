@@ -113,7 +113,8 @@ make test-extensions # Browser extension MV3 manifest + script tests
 ## Features
 
 ### Capture Without Friction
-- **Zero-ceremony drop bar:** Paste anywhere (`Cmd/Ctrl+V`), drag files in with live image/video previews, add inline `#tags`, organize with reply threads or standalone sub-threads, and dump temporary notes into the auto-expiring `#_` scratchpad.
+- **Capture in place.** Paste screenshots, links or text, add `#tags`, and use the channel beside **Save** to pick a destination without leaving your view. Channels and threads keep their own drafts. Drag attachments into order and save them together or as separate posts.
+- **Drop directly into a channel.** Drag files onto its sidebar name, or hold `Option` on Mac or `Alt` on Windows and Linux to pick a channel beside the pointer. The palette includes the auto-expiring `#_` Scratchpad.
 - **Global Quick-Capture & Double-`Cmd+C` (Desktop):** Hit `Cmd/Ctrl+Shift+Space` from any app to open a borderless floating capture bar with fuzzy keyboard channel switching (`Cmd/Ctrl+J`), drop files onto the Dock/tray icon, or enable opt-in **Double-`Cmd+C` Silent Stash** to copy twice quickly and save directly to `#_`.
 - **Tab Dump:** Capture an entire browser window into one collapsed Tab Dump card (via the Browser Extension's `Tabs` mode or the macOS **Dump browser tabs** action, closing tabs only after confirmed save while keeping pinned tabs open). Triage in a full-canvas workspace grouped by Site, Tag, or Type, auto-extract via rules, or reopen tabs in a fresh browser window.
 - **Readable article archiving:** Web links automatically archive clean Markdown article text so you can read distraction-free (`Read`) and search full article bodies offline in `Cmd/Ctrl+K`.

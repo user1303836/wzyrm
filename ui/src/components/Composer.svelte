@@ -3,30 +3,39 @@
   import { MediaQuery } from 'svelte/reactivity';
   import type { UploadProgress } from '../lib/api';
   import { escape } from '../lib/focus';
+  import type { Draft } from '../lib/drafts';
+  import type { Channel } from '../lib/types';
+  import { clipboardFiles, isStagedImage, nameClipboardImages, type SavePosts } from '../lib/stagedFiles';
   import { fileExtension, formatBytes, formatDuration } from '../lib/format';
   import { shouldIgnoreFileDrop } from '../lib/native';
+  import ChannelDestPicker from './ChannelDestPicker.svelte';
+  import StagedAttachments from './StagedAttachments.svelte';
   import Icon from './Icon.svelte';
 
   let {
-    placeholder = 'Drop a file or write a note…',
-    hint,
+    draft,
+    reply = false,
+    channels = [],
+    channel,
+    onPick,
     sending = false,
     progress = null,
     offline = false,
-    stagedFiles = $bindable<File[]>([]),
     onRestoreShelf,
     onOpenShelf,
     onSubmit
   }: {
-    placeholder?: string;
-    hint?: string;
+    draft: Draft;
+    reply?: boolean;
+    channels?: Channel[];
+    channel?: Channel;
+    onPick?: (channel: Channel) => void;
     sending?: boolean;
     progress?: UploadProgress | null;
     offline?: boolean;
-    stagedFiles?: File[];
     onRestoreShelf?: () => void;
     onOpenShelf?: () => void;
-    onSubmit: (body: string, files: File[]) => Promise<boolean>;
+    onSubmit: SavePosts;
   } = $props();
 
   interface PreviewMeta {
@@ -34,9 +43,13 @@
     objectUrl?: string;
     videoThumb?: string;
     durationMs?: number;
+    cancel?: () => void;
   }
 
-  let body = $state('');
+  const body = $derived($draft.body);
+  const stagedFiles = $derived($draft.files);
+  const placeholder = $derived(reply ? 'Write a reply...' : 'Drop anything...');
+  const action = $derived(reply ? 'Reply' : 'Save');
   let fileInput: HTMLInputElement | undefined = $state();
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let textareaWidth = $state(0);
@@ -132,10 +145,10 @@
     };
   });
 
-  let destination: string;
+  let memoDraft: Draft;
   $effect(() => {
-    if (!recording) destination = placeholder;
-    else if (destination !== placeholder) recorder?.cancel();
+    if (!recording) memoDraft = draft;
+    else if (memoDraft !== draft) recorder?.cancel();
   });
 
   function finishMemo(file?: File) {
@@ -155,25 +168,22 @@
     }
   }
 
-  export function appendFiles(files: File[]) {
-    addFiles(files);
+  export function appendFiles(files: File[], clipboard = false) {
+    addFiles(clipboard ? nameClipboardImages(stagedFiles, files) : files);
     focus();
   }
 
   export async function appendText(text: string) {
     if (!text) return;
-    body = body && !/\s$/.test(body) ? `${body} ${text}` : `${body}${text}`;
+    $draft.body = body && !/\s$/.test(body) ? `${body} ${text}` : `${body}${text}`;
     await tick();
-    autoResize();
     focus();
   }
 
   function classifyFile(f: File): 'image' | 'video' | 'audio' | 'file' {
     const t = (f.type || '').toLowerCase();
     const ext = fileExtension(f.name).toLowerCase();
-    if (t.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'].includes(ext)) {
-      return 'image';
-    }
+    if (isStagedImage(f)) return 'image';
     if (t.startsWith('audio/')) return 'audio';
     if (t.startsWith('video/') || ['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext)) {
       return 'video';
@@ -249,6 +259,7 @@
     };
     video.onerror = cleanup;
     video.src = tmpUrl;
+    return cleanup;
   }
 
   $effect(() => {
@@ -259,6 +270,7 @@
     for (const [file, meta] of next.entries()) {
       if (!currentSet.has(file)) {
         if (meta.objectUrl) URL.revokeObjectURL(meta.objectUrl);
+        meta.cancel?.();
         next.delete(file);
         changed = true;
       }
@@ -270,8 +282,7 @@
         if (kind === 'image') {
           next.set(file, { kind, objectUrl: URL.createObjectURL(file) });
         } else if (kind === 'video') {
-          next.set(file, { kind });
-          captureVideoFrame(file, (thumb, durationMs) => {
+          const cancel = captureVideoFrame(file, (thumb, durationMs) => {
             if (!stagedFiles.includes(file)) return;
             const updated = new Map(previewMap);
             const cur = updated.get(file);
@@ -280,6 +291,7 @@
               previewMap = updated;
             }
           });
+          next.set(file, { kind, cancel });
         } else {
           next.set(file, { kind });
         }
@@ -295,13 +307,14 @@
   onDestroy(() => {
     for (const meta of previewMap.values()) {
       if (meta.objectUrl) URL.revokeObjectURL(meta.objectUrl);
+      meta.cancel?.();
     }
   });
 
   function autoResize() {
     if (!textareaEl) return;
     textareaEl.style.height = 'auto';
-    if (textareaEl.value) textareaEl.style.height = textareaEl.scrollHeight + 'px';
+    if (body) textareaEl.style.height = textareaEl.scrollHeight + 'px';
   }
 
   $effect(() => {
@@ -311,33 +324,19 @@
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list);
     if (incoming.length > 0) {
-      stagedFiles = [...stagedFiles, ...incoming];
+      $draft.files = [...stagedFiles, ...incoming];
     }
   }
 
   function removeFile(idx: number) {
-    stagedFiles = stagedFiles.filter((_, i) => i !== idx);
+    $draft.files = stagedFiles.filter((_, i) => i !== idx);
     textareaEl?.focus();
   }
 
   async function handleSubmit() {
-    if (sending) return;
-    const draft = body;
-    const text = draft.trim();
-    const files = [...stagedFiles];
-    if (!text && files.length === 0) return;
-
-    body = '';
-    stagedFiles = [];
-    if (textareaEl) textareaEl.style.height = 'auto';
+    if (sending || (!reply && !channel)) return;
     textareaEl?.focus();
-    if (!await onSubmit(text, files)) {
-      // Keep any new input entered while the request was in flight.
-      body = draft && body ? draft + '\n' + body : draft || body;
-      stagedFiles = [...files, ...stagedFiles];
-      await tick();
-      autoResize();
-    }
+    await draft.submit(onSubmit);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -350,21 +349,10 @@
   function handlePaste(e: ClipboardEvent) {
     const dt = e.clipboardData;
     if (!dt) return;
-    const files: File[] = [];
-    if (dt.items) {
-      for (const item of dt.items) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile();
-          if (f) files.push(f);
-        }
-      }
-    }
-    if (files.length === 0 && dt.files?.length) {
-      files.push(...Array.from(dt.files));
-    }
+    const files = clipboardFiles(dt);
     if (files.length > 0) {
       e.preventDefault();
-      addFiles(files);
+      addFiles(nameClipboardImages(stagedFiles, files));
     }
   }
   function handleComposerDragOver(e: DragEvent) {
@@ -382,6 +370,8 @@
     }
   }
 </script>
+
+<svelte:window onpagehide={() => draft.flush()} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -415,15 +405,15 @@
     }`}
   >
     {#if stagedFiles.length > 0}
-      <div class="px-3 pt-2.5 pb-1.5 flex flex-wrap items-center gap-2 max-h-40 overflow-y-auto border-b border-[var(--border-hairline)]">
-        {#each stagedFiles as f, idx (`${f.name}-${f.size}-${f.lastModified}-${idx}`)}
+      <StagedAttachments bind:files={$draft.files} bind:split={$draft.split}>
+        {#snippet children(f, idx)}
           {@const meta = previewMap.get(f)}
           {#if meta?.kind === 'image' && meta.objectUrl}
             <div
               class="group/prev relative w-16 h-16 rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0"
               title={`${f.name} (${formatBytes(f.size)})`}
             >
-              <img src={meta.objectUrl} alt={f.name} class="w-full h-full object-cover" />
+              <img src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover" />
               <div class="absolute inset-x-0 bottom-0 px-1 py-0.5 bg-black/65 text-[9px] font-mono-meta text-white/95 truncate opacity-0 group-hover/prev:opacity-100 transition">
                 {f.name}
               </div>
@@ -442,7 +432,7 @@
               title={`${f.name} (${formatBytes(f.size)})`}
             >
               {#if meta.videoThumb}
-                <img src={meta.videoThumb} alt={f.name} class="w-full h-full object-cover" />
+                <img src={meta.videoThumb} alt={f.name} draggable="false" class="w-full h-full object-cover" />
               {:else}
                 <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] px-1.5">
                   <Icon name="video" size={16} />
@@ -490,8 +480,8 @@
               </button>
             </div>
           {/if}
-        {/each}
-      </div>
+        {/snippet}
+      </StagedAttachments>
     {/if}
 
     <div class="composer-row">
@@ -552,23 +542,22 @@
         <textarea
           bind:this={textareaEl}
           bind:clientWidth={textareaWidth}
-          bind:value={body}
+          bind:value={$draft.body}
           rows="1"
-          placeholder={hint && textareaWidth >= 360 ? `${placeholder} ${hint}` : placeholder}
-          oninput={autoResize}
+          {placeholder}
+          aria-label={reply ? 'Write a reply' : 'Drop anything'}
           onkeydown={handleKeydown}
           onpaste={handlePaste}
           class="flex-1 min-w-0 bg-transparent resize-none outline-none text-[13.5px] leading-6 text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] placeholder-shown:whitespace-nowrap placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis max-h-44 py-1"
         ></textarea>
 
+        {#if onPick && !reply}
+          <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
+        {/if}
         {#if !mobile.current || hasDraft || sending}
-          <button type="button" class="send" disabled={sending || !hasDraft} onclick={handleSubmit}
-            aria-label={sending ? 'Sending...' : offline ? 'Queue' : 'Send'}>
-            {#if mobile.current}
-              <Icon name={sending || offline ? 'clock' : 'arrow-up'} size={19} />
-            {:else}
-              {sending ? 'Sending...' : offline ? 'Queue' : 'Send'}
-            {/if}
+          <button type="button" class="send" disabled={sending || !hasDraft || (!reply && !channel)} onclick={handleSubmit}
+            title={offline && !reply ? 'Save to Outbox' : `${action} (Enter)`} aria-label={action} aria-busy={sending}>
+            {sending ? (reply ? 'Replying...' : 'Saving...') : action}
           </button>
         {/if}
       </div>
@@ -628,17 +617,21 @@
   .attach-menu button:is(:hover, :focus-visible):enabled { background: var(--bg-hover); outline: none; }
   .send {
     padding-inline: 12px;
-    border-radius: var(--radius-card);
     background: var(--action-primary-bg);
     color: var(--action-primary-ink);
     font-size: 12px;
     font-weight: 500;
   }
   .send:hover:enabled { background: var(--action-primary-hover); }
+  .composer-row .send:disabled { opacity: 1; color: var(--ink-secondary); background: var(--bg-subtle); }
   @media (max-width: 767px) {
     .composer-row { padding: 5px; gap: 6px; }
     .composer-row textarea { margin-bottom: 4px; font-size: 16px; }
-    .composer-row .send, .composer-row .attach { width: 40px; height: 40px; border-radius: 50%; padding: 0; }
-    .send { animation: fadeSlideUp 120ms ease-out; }
+    .composer-row .attach { width: 40px; height: 40px; border-radius: 50%; padding: 0; }
+    .composer-row .send { height: 40px; animation: fadeSlideUp 120ms ease-out; }
+  }
+  @media (max-width: 359px) {
+    .composer-row { gap: 4px; }
+    .composer-row textarea::placeholder { font-size: 13px; }
   }
 </style>
