@@ -119,7 +119,7 @@ func (d *DB) HubCounts(ctx context.Context) (itemCount, channelCount, pinnedCoun
 		SELECT
 			(SELECT COUNT(*) FROM items WHERE deleted_at IS NULL),
 			(SELECT COUNT(*) FROM channels),
-			(SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND pinned = 1)
+			(SELECT COUNT(*) FROM items INDEXED BY idx_items_global_pinned WHERE deleted_at IS NULL AND pinned = 1)
 	`).Scan(&itemCount, &channelCount, &pinnedCount)
 	return itemCount, channelCount, pinnedCount, err
 }

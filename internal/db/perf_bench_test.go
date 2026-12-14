@@ -90,6 +90,12 @@ func BenchmarkInbox(b *testing.B) {
 		b.Fatal(err)
 	}
 	const parent = "00000000000000000000005900"
+	b.Run("HubCounts", func(b *testing.B) {
+		measureInbox(b, func() error { _, _, _, err := d.HubCounts(ctx); return err })
+	})
+	b.Run("ListTags", func(b *testing.B) {
+		measureInbox(b, func() error { _, err := d.ListTags(ctx); return err })
+	})
 	b.Run("ListChannels", func(b *testing.B) {
 		measureInbox(b, func() error {
 			_, err := d.ListChannels(ctx)

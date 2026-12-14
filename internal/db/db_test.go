@@ -572,3 +572,35 @@ func TestBatchHydrationKeepsOptionalFieldsSeparate(t *testing.T) {
 		t.Fatalf("media metadata carried over: %+v", two)
 	}
 }
+
+func TestListTagsCountsOnlyLiveItems(t *testing.T) {
+	d, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, body := range []string{"#music #keys", "#music #audio", "#keys #deleted"} {
+		item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if _, err := d.SoftDeleteItem(ctx, item.ID, "user"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tags, err := d.ListTags(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 3 || tags[0].Name != "music" || tags[0].Count != 2 ||
+		tags[1].Name != "audio" || tags[1].Count != 1 || tags[2].Name != "keys" || tags[2].Count != 1 {
+		t.Fatalf("unexpected live tag counts: %+v", tags)
+	}
+}

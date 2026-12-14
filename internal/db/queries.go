@@ -2019,13 +2019,18 @@ func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, d
 // --- Tags ---
 
 func (d *DB) ListTags(ctx context.Context) ([]model.Tag, error) {
+	// Scan assignments sequentially and probe live IDs without loading item bodies.
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT t.id, t.name, COUNT(it.item_id) AS cnt
-		FROM tags t
-		JOIN item_tags it ON it.tag_id = t.id
-		JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
-		GROUP BY t.id
-		ORDER BY cnt DESC, t.name ASC
+		SELECT t.id, t.name, counts.cnt
+		FROM (
+			SELECT it.tag_id, COUNT(*) AS cnt
+			FROM item_tags it NOT INDEXED
+			CROSS JOIN items i INDEXED BY idx_items_active_date
+			WHERE i.id = it.item_id AND i.deleted_at IS NULL
+			GROUP BY it.tag_id
+		) counts
+		JOIN tags t ON t.id = counts.tag_id
+		ORDER BY counts.cnt DESC, t.name ASC
 	`)
 	if err != nil {
 		return nil, err
