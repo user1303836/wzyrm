@@ -9,7 +9,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedPng, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { isEditableTarget } from '../lib/hotkeys';
+  import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
   import CropOverlay from './CropOverlay.svelte';
   import Icon from './Icon.svelte';
 
@@ -66,6 +66,7 @@
     if (retry) url = appendAssetQueryParam(url, 'retry', String(retry));
     return url;
   });
+  const hasCrop = $derived(att.kind === 'image' && cropping && !mediaFailed && !adjusting && Boolean(image && crop?.w && crop.h));
   const region = $derived(start !== null && end !== null && start < end ? { start_ms: start, end_ms: end } : null);
   const clip = $derived(region && regionAttachment(att, region));
   const text = $derived(att.extracted_text?.trim() ? att.extracted_text : '');
@@ -73,10 +74,12 @@
   onMount(() => {
     if (native && !att.source_offline) prewarmDragAttachments([att], { eager: true });
     window.addEventListener('keydown', keydown, true);
+    window.addEventListener('copy', onCopy, true);
     return () => {
       disposed = true;
       clearTimeout(timer);
       window.removeEventListener('keydown', keydown, true);
+      window.removeEventListener('copy', onCopy, true);
     };
   });
 
@@ -141,10 +144,32 @@
     dialog.focus({ preventScroll: true });
   }
 
+  function canCopyCrop(target: EventTarget | null): boolean {
+    if (!hasCrop || document.fullscreenElement || isEditableTarget(target)) return false;
+    if (window.getSelection()?.toString()) return false;
+    const active = document.activeElement;
+    return !active || active === document.body || dialog.contains(active);
+  }
+
+  function onCopy(e: ClipboardEvent) {
+    if (e.defaultPrevented || !canCopyCrop(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!busy) void perform('copy');
+  }
+
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || document.fullscreenElement ||
-        isEditableTarget(e.target) || !dialog.contains(document.activeElement)) return;
+    if (e.defaultPrevented || e.isComposing || document.fullscreenElement) return;
     const key = e.key.toLowerCase();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
+      if (canCopyCrop(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void perform('copy');
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target) || !dialog.contains(document.activeElement)) return;
     if (key === 'escape') {
       dismiss();
     } else if (att.kind === 'video' && (key === 'i' || key === 'o')) mark(key);
@@ -192,9 +217,10 @@
       let piece: MediaPiece;
       let png: Promise<Blob>;
       if (att.kind === 'image') {
-        if (!rendered) return;
-        piece = rendered.piece;
-        png = Promise.resolve(rendered.blob);
+        if (!image || !crop?.w || !crop.h) return;
+        const rect = { ...crop };
+        piece = rendered?.piece ?? { ...mediaSource(att), derived_kind: 'image_crop', crop: rect };
+        png = rendered ? Promise.resolve(rendered.blob) : capturePng(image, rect);
       } else {
         if (!video || !frameReady || video.seeking) return tell('Wait for this frame to load.');
         video.pause();
@@ -312,9 +338,11 @@
     <footer aria-label="Crop tools">
       <span class="meta">{crop?.w && crop.h ? `${crop.w} × ${crop.h}` : 'Drag to select a crop'}</span>
       <button type="button" disabled={!crop} onclick={() => crop = null}>Reset</button>
-      <button type="button" disabled={!rendered || busy} onclick={() => perform('copy')}><Icon name="copy" size={14} />Copy Crop</button>
+      <button type="button" disabled={!hasCrop || busy} title={isMacPlatform ? 'Copy Crop (⌘C)' : 'Copy Crop (Ctrl+C)'} onclick={() => perform('copy')}>
+        <Icon name="copy" size={14} />Copy Crop <kbd>{isMacPlatform ? '⌘C' : 'Ctrl+C'}</kbd>
+      </button>
       {@render drag(rendered?.file ?? null, 'Drag Crop')}
-      <button class="primary" type="button" disabled={!rendered || busy} onclick={() => perform('save')}>Save Crop</button>
+      <button class="primary" type="button" disabled={!hasCrop || busy} onclick={() => perform('save')}>Save Crop</button>
     </footer>
   {:else if att.kind === 'video' && !mediaFailed}
     <footer aria-label="Video tools">
