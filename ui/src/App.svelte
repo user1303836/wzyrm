@@ -7,9 +7,11 @@
     Category,
     Channel,
     GlobalLens,
+    HandoffState,
     Item,
     LinkEmbed,
     NavTarget,
+    NearbyHub,
     OfflinePin,
     OfflinePinTargetKind,
     PairingRequestedEvent,
@@ -38,6 +40,7 @@
     deleteItem,
     deleteSavedView,
     denyPairingSession,
+    discoverNearbyHubs,
     fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
@@ -49,6 +52,7 @@
     getAuthToken,
     getDownloadUrl,
     getEffectiveHubUrl,
+    getLibraryHandoffStatus,
     getStorageMigration,
     HttpError,
     installYtdlp,
@@ -58,6 +62,7 @@
     listOfflinePins,
     listSavedViews,
     modifyItemTags,
+    normalizeHubUrl,
     postItem,
     reconnectStorage,
     removeOfflinePin,
@@ -65,6 +70,8 @@
     searchItems,
     setAuthToken,
     setHubBaseUrl,
+    setLibraryRelocatedHandler,
+    unretireLibrary,
     updateCategory,
     updateChannel,
     updateItem,
@@ -128,6 +135,7 @@
     revealAttachmentInFileManager,
     revealInFinder,
     saveAttachmentToDownloads,
+    setHubConfig,
     setUiZoom,
     shouldIgnoreFileDrop,
     subscribeNativeOutboundDragEvents,
@@ -224,11 +232,23 @@
   let reconnectingStorage = $state(false);
   let storageMigration = $state<StorageMigrationState | null>(null);
   let liveBackupStatus = $state<BackupStatus | null>(null);
+  let liveHandoff = $state<HandoffState | null>(null);
+  let relocatedToOverride = $state<string | null>(null);
+  let switchingRelocatedHub = $state(false);
+  let unretiringHub = $state(false);
+  let confirmSwitchWithOutbox = $state(false);
+  let welcomeNearbyHubs = $state<NearbyHub[]>([]);
+  let welcomeNearbyScanned = false;
+  let onboardingInitialNearbyHub = $state<NearbyHub | null>(null);
   let offlinePins = $state<OfflinePin[]>([]);
   let offlineCachedBlobs = $state(0);
   let offlineCachedBytes = $state(0);
   let storageInitialAction = $state<'none' | 'restore'>('none');
   let flushingQueue = false;
+
+  const relocatedTargetUrl = $derived(
+    relocatedToOverride || statusInfo?.hub?.relocated_to?.trim() || null
+  );
 
   const storageAvailable = $derived(statusInfo?.storage?.available !== false);
   const storageVolumeLabel = $derived(statusInfo?.storage?.volume_label?.trim() || '');
@@ -1434,6 +1454,55 @@
     } catch {}
   }
 
+  async function refreshLibraryHandoff() {
+    try {
+      const res = await getLibraryHandoffStatus();
+      liveHandoff = res && res.phase && res.phase !== 'idle' ? res : null;
+    } catch {}
+  }
+
+  async function handleSwitchToHub(targetUrl: string, token?: string | null) {
+    const cleaned = normalizeHubUrl(targetUrl);
+    if (!cleaned || switchingRelocatedHub) return;
+    switchingRelocatedHub = true;
+    try {
+      const nextToken = token !== undefined ? token : getAuthToken();
+      setHubBaseUrl(cleaned);
+      if (token !== undefined) {
+        setAuthToken(token);
+      }
+      if (inTauri) {
+        await setHubConfig(cleaned, nextToken, false, null, null);
+      }
+      relocatedToOverride = null;
+      liveHandoff = null;
+      confirmSwitchWithOutbox = false;
+      settingsOpen = false;
+      storageInitialAction = 'none';
+      await handleHubReconnected();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not switch to new hub');
+    } finally {
+      switchingRelocatedHub = false;
+    }
+  }
+
+  async function handleUnretireLibrary() {
+    if (unretiringHub) return;
+    unretiringHub = true;
+    try {
+      await unretireLibrary();
+      relocatedToOverride = null;
+      confirmSwitchWithOutbox = false;
+      await refreshStatus(true);
+      showToast('Reactivated local library');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not reactivate local library');
+    } finally {
+      unretiringHub = false;
+    }
+  }
+
   function isAttachmentOfflinePinned(att: Attachment, item: Item): boolean {
     return (
       pinnedAttIds.has(att.id) ||
@@ -1678,9 +1747,21 @@
       boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
       boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList(),
       refreshOfflinePins(),
-      refreshStorageMigration()
+      refreshStorageMigration(),
+      refreshLibraryHandoff()
     ]);
   }
+
+  $effect(() => {
+    if (isFreshEmptyWelcome && !welcomeNearbyScanned && !isOffline) {
+      welcomeNearbyScanned = true;
+      discoverNearbyHubs()
+        .then((res) => {
+          welcomeNearbyHubs = res.hubs ?? [];
+        })
+        .catch(() => {});
+    }
+  });
 
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
     const targetSlug = activeChannel?.slug;
@@ -2339,6 +2420,29 @@
       if (ev.payload && typeof ev.payload === 'object') {
         liveBackupStatus = ev.payload as BackupStatus;
       }
+      return;
+    }
+
+    if (ev.type === 'library.handoff') {
+      const next = (ev.payload ?? null) as HandoffState | null;
+      const prevPhase = liveHandoff?.phase;
+      liveHandoff = next && next.phase !== 'idle' ? next : null;
+      if (next?.phase === 'completed' && prevPhase !== 'completed') {
+        void refreshStatus(true);
+        showToast('Library moved to destination hub');
+      } else if (next?.phase === 'failed' && prevPhase !== 'failed') {
+        showToast(next.error || 'Library move paused');
+      }
+      return;
+    }
+
+    if (ev.type === 'library.relocated') {
+      const p = (ev.payload ?? {}) as { target_url?: string; relocated_to?: string };
+      const target = p.target_url || p.relocated_to || '';
+      if (target) {
+        relocatedToOverride = target;
+      }
+      void refreshStatus(true);
       return;
     }
 
@@ -3096,6 +3200,10 @@
     if (initNav) activeNav = initNav;
 
     setOfflineStorageErrorHandler((msg) => showToast(msg, { durationMs: 5000 }));
+    setLibraryRelocatedHandler((targetUrl) => {
+      relocatedToOverride = targetUrl;
+      void refreshStatus(true);
+    });
     void refreshOfflineDrops();
 
     loadCachedBootstrap(activeLibraryId).then((cached) => {
@@ -3201,6 +3309,7 @@
 
     return () => {
       setOfflineStorageErrorHandler(null);
+      setLibraryRelocatedHandler(null);
       unwatchTheme();
       unlistenStash?.();
       unlistenOutboundDrag?.();
@@ -3518,6 +3627,71 @@
           </div>
         {/if}
 
+        {#if relocatedTargetUrl}
+          <div
+            data-relocation-banner="true"
+            class="px-4 py-2 border-b border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          >
+            <div class="flex items-center gap-2 min-w-0 text-[var(--ink-primary)]">
+              <Icon name="server" size={13} class="text-[var(--status-warn)] shrink-0" />
+              <span class="truncate">
+                This library has moved to <span class="font-mono-meta font-medium">{relocatedTargetUrl}</span>.
+              </span>
+            </div>
+
+            {#if confirmSwitchWithOutbox && offlineDrops.length > 0}
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="text-[11px] text-[var(--status-warn)]">
+                  {offlineDrops.length} unsent {offlineDrops.length === 1 ? 'item' : 'items'} in Outbox — switch anyway?
+                </span>
+                <button
+                  type="button"
+                  data-relocation-confirm-switch="true"
+                  disabled={switchingRelocatedHub}
+                  onclick={() => void handleSwitchToHub(relocatedTargetUrl)}
+                  class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                >
+                  {switchingRelocatedHub ? 'Switching…' : 'Switch anyway'}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (confirmSwitchWithOutbox = false)}
+                  class="h-6 px-2 rounded-md text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            {:else}
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-relocation-switch-btn="true"
+                  disabled={switchingRelocatedHub}
+                  onclick={() => {
+                    if (offlineDrops.length > 0) {
+                      confirmSwitchWithOutbox = true;
+                    } else {
+                      void handleSwitchToHub(relocatedTargetUrl);
+                    }
+                  }}
+                  class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                >
+                  {switchingRelocatedHub ? 'Switching…' : 'Switch to new hub'}
+                </button>
+                <button
+                  type="button"
+                  data-relocation-unretire-btn="true"
+                  disabled={unretiringHub}
+                  onclick={() => void handleUnretireLibrary()}
+                  class="h-6 px-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
+                >
+                  {unretiringHub ? 'Reactivating…' : 'Keep using locally'}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         {#if isAudioAuditionContext && streamItems.length > 0 && viewMode === 'stream'}
           <div class="px-4 py-1 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 text-[11px] font-mono-meta text-[var(--ink-muted)] flex items-center justify-between gap-2 shrink-0">
             <span class="inline-flex items-center gap-1.5">
@@ -3596,6 +3770,35 @@
                   </div>
 
                   <div class="pt-3.5 border-t border-[var(--border-hairline)] space-y-2">
+                    {#if welcomeNearbyHubs.length > 0}
+                      {@const near = welcomeNearbyHubs[0]}
+                      <div
+                        data-welcome-nearby-hub="true"
+                        class="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)]/45 px-3 py-2.5 text-left flex items-center justify-between gap-2.5"
+                      >
+                        <div class="min-w-0">
+                          <div class="text-xs font-medium text-[var(--ink-primary)] truncate">
+                            {near.name} is nearby
+                          </div>
+                          <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+                            {near.role === 'nas' ? 'NAS · Local Wi-Fi' : 'Local Wi-Fi'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-welcome-connect-nearby="true"
+                          onclick={() => {
+                            onboardingInitialNearbyHub = near;
+                            onboardingInitialMode = 'remote';
+                            autoOpenedOnboarding = false;
+                            onboardingOpen = true;
+                          }}
+                          class="h-7 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer shrink-0"
+                        >
+                          Connect
+                        </button>
+                      </div>
+                    {/if}
                     <div class="text-[11.5px] text-[var(--ink-muted)]">
                       Already using wzyrm on another device?
                     </div>
@@ -4046,6 +4249,7 @@
       {uiZoom}
       migration={storageMigration}
       {liveBackupStatus}
+      {liveHandoff}
       {offlineCachedBlobs}
       {offlineCachedBytes}
       {storageInitialAction}
@@ -4064,6 +4268,8 @@
       onReconnectStorage={handleReconnectStorage}
       onRefreshStatus={refreshStatus}
       onMigrationChange={(next) => (storageMigration = next)}
+      onHandoffChange={(next) => (liveHandoff = next)}
+      onSwitchToHub={handleSwitchToHub}
       onLibraryRestored={handleLibraryRestored}
       onOpenAddDevice={() => {
         refreshStatus(true);
@@ -4098,6 +4304,7 @@
     <panels.OnboardingModal
       open={onboardingOpen}
       initialMode={onboardingInitialMode}
+      initialNearbyHub={onboardingInitialNearbyHub}
       localItemCount={totalLibraryItems}
       currentLibraryId={activeLibraryId}
       status={statusInfo}
@@ -4114,6 +4321,7 @@
       onClose={() => {
         onboardingOpen = false;
         onboardingInitialMode = null;
+        onboardingInitialNearbyHub = null;
         autoOpenedOnboarding = false;
       }}
       onConnected={handleHubReconnected}

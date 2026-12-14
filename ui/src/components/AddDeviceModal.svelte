@@ -9,9 +9,11 @@
     approvePairingSession,
     createPairingSession,
     denyPairingSession,
+    discoverNearbyHubs,
     enableTailscaleServe,
     getPairingSession,
-    startEmbeddedTailscale
+    startEmbeddedTailscale,
+    updateDiscoveryConfig
   } from '../lib/api';
   import {
     getHostSettings,
@@ -44,14 +46,18 @@
   } = $props();
 
   type TargetKind = 'phone' | 'computer';
+  type PairTransport = 'tailscale' | 'wifi';
 
   const inTauri = isTauri();
   let targetKind = $state<TargetKind>('phone');
+  let pairTransport = $state<PairTransport>('tailscale');
+  let lanDiscoveryEnabled = $state(false);
+  let localLanUrl = $state<string | null>(null);
+  let togglingLanDiscovery = $state(false);
   let session = $state<PairingSessionCreated | null>(null);
   let qrData = $state<QrSvgData | null>(null);
   let loadingSession = $state(false);
   let sessionError = $state<string | null>(null);
-  let forceLocalPair = $state(false);
 
   let tailscaleBusy = $state(false);
   let tailscaleError = $state<string | null>(null);
@@ -78,10 +84,10 @@
   const tsStatus = $derived(status?.tailscale ?? null);
   const tailscaleReady = $derived(Boolean(tsStatus?.serve_active && tsStatus?.serve_url));
   const tailscaleConnectedServeOff = $derived(Boolean(tsStatus?.connected && !tsStatus?.serve_active));
-  const canShowQrMode = $derived(tailscaleReady || forceLocalPair);
+  const canShowQrMode = $derived(tailscaleReady || pairTransport === 'wifi');
 
   const effectiveRequest = $derived.by(() => {
-    if (pendingRequest && (!session || pendingRequest.id === session.id)) {
+    if (pendingRequest) {
       return pendingRequest;
     }
     return activeRequest;
@@ -310,6 +316,40 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
+  async function refreshDiscoveryState() {
+    try {
+      const res = await discoverNearbyHubs();
+      lanDiscoveryEnabled = Boolean(res.lan_discovery_enabled);
+      localLanUrl = res.local_lan_url?.trim() || null;
+    } catch {}
+  }
+
+  async function handleToggleLanDiscovery(nextEnabled: boolean) {
+    if (togglingLanDiscovery) return;
+    togglingLanDiscovery = true;
+    try {
+      const res = await updateDiscoveryConfig(nextEnabled);
+      lanDiscoveryEnabled = Boolean(res.lan_discovery_enabled);
+      if (res.local_lan_url) localLanUrl = res.local_lan_url;
+      onToast?.(
+        lanDiscoveryEnabled
+          ? 'Discoverable on local Wi-Fi'
+          : 'Hidden from local Wi-Fi discovery'
+      );
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Could not update local Wi-Fi discovery');
+    } finally {
+      togglingLanDiscovery = false;
+    }
+  }
+
+  async function selectWifiTransport() {
+    pairTransport = 'wifi';
+    if (!lanDiscoveryEnabled) {
+      await handleToggleLanDiscovery(true);
+    }
+  }
+
   let wasOpen = false;
   $effect(() => {
     if (open && !wasOpen) {
@@ -319,11 +359,12 @@
       sessionError = null;
       tailscaleError = null;
       pendingBrowserUrl = tsStatus?.auth_url ?? null;
-      forceLocalPair = false;
+      pairTransport = 'tailscale';
       activeRequest = null;
       pairedDeviceName = null;
       backgroundPromptDismissed = false;
       void onRefreshStatus(true);
+      void refreshDiscoveryState();
       if (inTauri) {
         getHostSettings().then((s) => (hostSettings = s));
       }
@@ -535,6 +576,79 @@
             </button>
           </div>
 
+          <div
+            data-pair-transport-tabs="true"
+            class="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs"
+          >
+            <button
+              type="button"
+              data-pair-mode-tailscale="true"
+              onclick={() => (pairTransport = 'tailscale')}
+              class={`h-7 rounded-md font-medium transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                pairTransport === 'tailscale'
+                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)]'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <Icon name="globe" size={12} />
+              <span>Anywhere (Tailscale)</span>
+            </button>
+            <button
+              type="button"
+              data-pair-mode-wifi="true"
+              onclick={() => void selectWifiTransport()}
+              class={`h-7 rounded-md font-medium transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                pairTransport === 'wifi'
+                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)]'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <Icon name="server" size={12} />
+              <span>Local Wi-Fi</span>
+            </button>
+          </div>
+
+          {#if pairTransport === 'wifi'}
+            <div
+              data-wifi-discovery-bar="true"
+              class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5 space-y-2"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-medium text-[var(--ink-primary)] flex items-center gap-1.5">
+                    <span
+                      class={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        lanDiscoveryEnabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--ink-muted)]'
+                      }`}
+                    ></span>
+                    <span>Discoverable on local Wi-Fi</span>
+                  </div>
+                  <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                    {#if lanDiscoveryEnabled}
+                      Open wzyrm on your {targetKind === 'phone' ? 'phone' : 'other computer'} on the same Wi-Fi to pair in one tap — no Tailscale required.
+                    {:else}
+                      Turn on so nearby devices on your Wi-Fi can discover this hub.
+                    {/if}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-lan-discovery-toggle="true"
+                  disabled={togglingLanDiscovery}
+                  checked={lanDiscoveryEnabled}
+                  onchange={() => void handleToggleLanDiscovery(!lanDiscoveryEnabled)}
+                  class="accent-[var(--accent)] cursor-pointer shrink-0"
+                  aria-label="Discoverable on local Wi-Fi"
+                />
+              </div>
+              {#if localLanUrl}
+                <div class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] truncate">
+                  Local address: {localLanUrl}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           {#if !canShowQrMode}
             <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-4 space-y-3">
               {#if tailscaleConnectedServeOff}
@@ -617,10 +731,10 @@
                   <button
                     type="button"
                     data-pair-local-fallback="true"
-                    onclick={() => (forceLocalPair = true)}
+                    onclick={() => void selectWifiTransport()}
                     class="hover:text-[var(--ink-primary)] hover:underline cursor-pointer"
                   >
-                    Pair on local network
+                    Pair on local Wi-Fi
                   </button>
                 </div>
               {/if}
@@ -630,10 +744,10 @@
                   <button
                     type="button"
                     data-pair-local-fallback="true"
-                    onclick={() => (forceLocalPair = true)}
+                    onclick={() => void selectWifiTransport()}
                     class="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline cursor-pointer"
                   >
-                    Pair on local network instead
+                    Pair on local Wi-Fi instead
                   </button>
                 </div>
               {/if}
@@ -706,6 +820,20 @@
                   >
                     <Icon name="refresh" size={12} />
                     <span>Refresh</span>
+                  </button>
+                </div>
+              {/if}
+
+              {#if pairTransport === 'wifi' && !tailscaleReady}
+                <div class="w-full pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-[11px]">
+                  <span class="text-[var(--ink-muted)]">Want access away from home?</span>
+                  <button
+                    type="button"
+                    data-upgrade-to-tailscale="true"
+                    onclick={() => (pairTransport = 'tailscale')}
+                    class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline font-medium cursor-pointer"
+                  >
+                    Enable access from anywhere
                   </button>
                 </div>
               {/if}

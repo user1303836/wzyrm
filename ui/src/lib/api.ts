@@ -14,8 +14,12 @@ import type {
   CreateTabDumpPayload,
   CreateTabDumpResponse,
   DevicesListResponse,
+  DiscoveryConfigResponse,
+  HandoffInspectResponse,
+  HandoffState,
   InstallYtdlpResponse,
   Item,
+  NearbyDiscoveryResponse,
   OfflinePin,
   OfflinePinsResponse,
   OfflinePinTargetKind,
@@ -60,11 +64,21 @@ function isTauriOrigin(): boolean {
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data?: Record<string, unknown>;
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
+    this.data = data;
   }
+}
+
+let libraryRelocatedHandler: ((targetUrl: string, libraryId?: string) => void) | null = null;
+
+export function setLibraryRelocatedHandler(
+  fn: ((targetUrl: string, libraryId?: string) => void) | null
+): void {
+  libraryRelocatedHandler = fn;
 }
 
 function isLocalHostSpec(hostPort: string): boolean {
@@ -230,11 +244,24 @@ async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
+    let data: Record<string, unknown> | undefined;
     try {
-      const err = await resp.json();
-      if (err?.error) msg = err.error;
+      const err = (await resp.json()) as Record<string, unknown>;
+      data = err;
+      if (typeof err?.error === 'string' && err.error) msg = err.error;
+      if (
+        resp.status === 409 &&
+        err?.error === 'library_relocated' &&
+        typeof err?.relocated_to === 'string' &&
+        err.relocated_to
+      ) {
+        libraryRelocatedHandler?.(
+          err.relocated_to,
+          typeof err.library_id === 'string' ? err.library_id : undefined
+        );
+      }
     } catch {}
-    throw new HttpError(resp.status, msg);
+    throw new HttpError(resp.status, msg, data);
   }
   if (resp.status === 204) return undefined as T;
   return (await resp.json()) as T;
@@ -493,6 +520,124 @@ export async function restoreBackup(payload: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
+  });
+}
+
+export async function discoverNearbyHubs(): Promise<NearbyDiscoveryResponse> {
+  return reqJSON<NearbyDiscoveryResponse>('/api/v1/discovery/nearby');
+}
+
+export async function updateDiscoveryConfig(
+  lanDiscoveryEnabled: boolean
+): Promise<DiscoveryConfigResponse> {
+  return reqJSON<DiscoveryConfigResponse>('/api/v1/discovery/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: lanDiscoveryEnabled })
+  });
+}
+
+export async function requestNearbyPairing(
+  targetBaseUrl: string,
+  payload: {
+    device_name: string;
+    device_kind: string;
+    device_platform: string;
+  }
+): Promise<PairingRequestResponse & { pair_token: string }> {
+  const base = normalizeHubUrl(targetBaseUrl);
+  const resp = await fetch(`${base}/api/v1/pairing/nearby-request`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Device-Name': payload.device_name
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      if (err?.error) msg = err.error;
+    } catch {}
+    throw new HttpError(resp.status, msg);
+  }
+  return (await resp.json()) as PairingRequestResponse & { pair_token: string };
+}
+
+export async function pollRemotePairingSession(
+  targetBaseUrl: string,
+  id: string,
+  pairToken: string
+): Promise<PairingPollResponse> {
+  const base = normalizeHubUrl(targetBaseUrl);
+  const p = new URLSearchParams({ id, pair_token: pairToken });
+  const resp = await fetch(`${base}/api/v1/pairing/poll?${p.toString()}`);
+  if (!resp.ok) {
+    throw new HttpError(resp.status, `HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as PairingPollResponse;
+}
+
+export async function claimRemotePairingSession(
+  targetBaseUrl: string,
+  id: string,
+  pairToken: string
+): Promise<PairingClaimResponse> {
+  const base = normalizeHubUrl(targetBaseUrl);
+  const resp = await fetch(`${base}/api/v1/pairing/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, pair_token: pairToken })
+  });
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      if (err?.error) msg = err.error;
+    } catch {}
+    throw new HttpError(resp.status, msg);
+  }
+  return (await resp.json()) as PairingClaimResponse;
+}
+
+export async function inspectLibraryHandoff(
+  targetUrl: string,
+  token?: string
+): Promise<HandoffInspectResponse> {
+  return reqJSON<HandoffInspectResponse>('/api/v1/handoff/inspect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target_url: targetUrl,
+      ...(token?.trim() ? { token: token.trim() } : {})
+    })
+  });
+}
+
+export async function startLibraryHandoff(payload: {
+  target_url: string;
+  token?: string;
+  retire_source?: boolean;
+}): Promise<HandoffState> {
+  return reqJSON<HandoffState>('/api/v1/handoff/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target_url: payload.target_url,
+      ...(payload.token?.trim() ? { token: payload.token.trim() } : {}),
+      retire_source: payload.retire_source ?? true
+    })
+  });
+}
+
+export async function getLibraryHandoffStatus(): Promise<HandoffState> {
+  return reqJSON<HandoffState>('/api/v1/handoff/status');
+}
+
+export async function unretireLibrary(): Promise<{ ok?: boolean }> {
+  return reqJSON<{ ok?: boolean }>('/api/v1/handoff/unretire', {
+    method: 'POST'
   });
 }
 

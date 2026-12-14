@@ -4,6 +4,7 @@
     APIToken,
     BackupStatus,
     Channel,
+    HandoffState,
     PairedDevice,
     RoutingRule,
     ServerInfo,
@@ -114,6 +115,7 @@
     uiZoom = 1,
     migration = null,
     liveBackupStatus = null,
+    liveHandoff = null,
     offlineCachedBlobs = 0,
     offlineCachedBytes = 0,
     storageInitialAction = 'none',
@@ -129,6 +131,8 @@
     onReconnectStorage,
     onRefreshStatus,
     onMigrationChange,
+    onHandoffChange,
+    onSwitchToHub,
     onLibraryRestored,
     onOpenAddDevice,
     onToast,
@@ -158,6 +162,7 @@
     uiZoom?: number;
     migration?: StorageMigrationState | null;
     liveBackupStatus?: BackupStatus | null;
+    liveHandoff?: HandoffState | null;
     offlineCachedBlobs?: number;
     offlineCachedBytes?: number;
     storageInitialAction?: 'none' | 'restore';
@@ -177,6 +182,8 @@
     onReconnectStorage?: () => Promise<void> | void;
     onRefreshStatus?: (force?: boolean) => Promise<void>;
     onMigrationChange?: (next: StorageMigrationState | null) => void;
+    onHandoffChange?: (next: HandoffState | null) => void;
+    onSwitchToHub?: (targetUrl: string, token?: string | null) => Promise<void> | void;
     onLibraryRestored?: () => Promise<void> | void;
     onOpenAddDevice?: () => void;
     onToast?: (msg: string) => void;
@@ -1715,6 +1722,7 @@
             {status}
             {migration}
             {liveBackupStatus}
+            {liveHandoff}
             {reconnectingStorage}
             {offlineCachedBlobs}
             {offlineCachedBytes}
@@ -1722,6 +1730,8 @@
             {onReconnectStorage}
             {onRefreshStatus}
             {onMigrationChange}
+            {onHandoffChange}
+            {onSwitchToHub}
             {onLibraryRestored}
             {onToast}
           />

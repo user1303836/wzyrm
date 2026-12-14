@@ -281,6 +281,9 @@ export interface HubRuntimeStatus {
   item_count: number;
   channel_count: number;
   pinned_count: number;
+  relocated_to?: string;
+  server_role?: 'desktop' | 'nas' | string;
+  lan_discovery_enabled?: boolean;
 }
 
 export interface InstallYtdlpResponse {
@@ -650,4 +653,71 @@ export interface BackupRestoreResponse {
   restored_blobs: number;
   snapshot?: string;
   error?: string;
+}
+
+export interface NearbyHub {
+  name: string;
+  host: string;
+  ip: string;
+  port: number;
+  url: string;
+  library_id: string;
+  role: 'desktop' | 'nas' | string;
+  pair_enabled: boolean;
+}
+
+export interface NearbyDiscoveryResponse {
+  hubs: NearbyHub[];
+  lan_discovery_enabled: boolean;
+  local_lan_url?: string;
+}
+
+export interface DiscoveryConfigResponse {
+  ok?: boolean;
+  lan_discovery_enabled: boolean;
+  local_lan_url?: string;
+}
+
+export interface HandoffInspectResponse {
+  ok: boolean;
+  target_url: string;
+  target_library_id?: string;
+  target_role?: string;
+  target_item_count?: number;
+  free_bytes: number;
+  total_blobs: number;
+  existing_blobs: number;
+  missing_blobs: number;
+  bytes_to_transfer: number;
+  warning?: string;
+  error?: string;
+}
+
+export type HandoffPhase =
+  | 'idle'
+  | 'inspecting'
+  | 'transferring_blobs'
+  | 'snapshotting'
+  | 'committing'
+  | 'retiring'
+  | 'completed'
+  | 'failed';
+
+export interface HandoffState {
+  phase: HandoffPhase | string;
+  target_url?: string;
+  target_library_id?: string;
+  target_role?: string;
+  total_blobs: number;
+  existing_blobs: number;
+  missing_blobs: number;
+  blobs_transferred: number;
+  bytes_transferred: number;
+  bytes_to_transfer: number;
+  percent: number;
+  retire_source?: boolean;
+  relocated_to?: string;
+  error?: string;
+  started_at?: string;
+  completed_at?: string;
 }
