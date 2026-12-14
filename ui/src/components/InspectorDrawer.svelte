@@ -31,6 +31,7 @@
     onAroundTime,
     onClickTag,
     onSearchExtension,
+    onSearchColor,
     onOpenLightbox,
     onOpenTabDump,
     onDownloadAttachment,
@@ -51,6 +52,7 @@
     onAroundTime: (item: Item) => void;
     onClickTag: (tag: string) => void;
     onSearchExtension: (ext: string) => void;
+    onSearchColor: (hex: string) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
     onDownloadAttachment: (att: Attachment) => void;
@@ -810,11 +812,16 @@
                     {#each dominantColors as hex (hex)}
                       <button
                         type="button"
-                        onclick={() => copyVal(hex, `color-${hex}`, `Copied ${hex}`)}
-                        title={`Copy ${hex}`}
-                        aria-label={`Copy color ${hex}`}
-                        class="w-5 h-5 rounded-sm border border-black/15 cursor-pointer transition hover:ring-1 hover:ring-[var(--ink-primary)]"
-                        style={`background: ${hex};`}
+                        onclick={() => onSearchColor(hex)}
+                        oncontextmenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void copyVal(hex, `color-${hex}`, `Copied ${hex}`);
+                        }}
+                        title={`Find images with ${hex}. Right-click to copy.`}
+                        aria-label={`Find images with ${hex}`}
+                        class="w-5 h-5 rounded-sm border border-[var(--border-strong)] cursor-pointer hover:ring-1 hover:ring-[var(--ink-primary)]"
+                        style:background-color={hex}
                       ></button>
                     {/each}
                   </div>

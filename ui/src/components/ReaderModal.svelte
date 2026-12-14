@@ -1,6 +1,7 @@
 <script lang="ts">
   import { autofocus, escape, focusPanel } from '../lib/focus';
-  import type { Item, LinkEmbed } from '../lib/types';
+  import type { Item, LinkEmbed, MatchContext } from '../lib/types';
+  import { highlightPassage } from '../lib/quickFind';
   import { resolveAssetUrl, savePiece } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { quoteRange } from '../lib/quoteRange';
@@ -8,10 +9,11 @@
   import Icon from './Icon.svelte';
 
   let {
-    link, quote, channel, onSaved, onClose
+    link, quote, highlightQuery, channel, onSaved, onClose
   }: {
     link: LinkEmbed | null;
     quote: Quote | null;
+    highlightQuery?: MatchContext;
     channel: string;
     onSaved: (item: Item) => void;
     onClose: () => void;
@@ -56,6 +58,7 @@
     document.addEventListener('selectionchange', trackSelection);
     window.addEventListener('resize', trackSelection);
     scroller.addEventListener('scroll', trackSelection);
+    const clearMatch = highlightQuery && !quote && highlightPassage(article, highlightQuery, scroller, 'search-match');
     if (quote) {
       const range = quoteRange(article, quote.quote, quote.quote_offset);
       if (range) {
@@ -73,6 +76,7 @@
     }
     return () => {
       clearTimeout(timer);
+      if (clearMatch) clearMatch();
       message = '';
       copied = false;
       selection = null;

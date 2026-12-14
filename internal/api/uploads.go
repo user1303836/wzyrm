@@ -608,13 +608,31 @@ func (s *Server) handleUpdateAttachmentText(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		ExtractedText string `json:"extracted_text"`
+		ExtractedText string                `json:"extracted_text"`
+		Cues          []model.TranscriptCue `json:"transcript_cues"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	ev, err := s.db.UpdateAttachmentExtractedText(r.Context(), r.PathValue("id"), req.ExtractedText, auth.ActorID)
+	if len(req.Cues) > 0 {
+		var lines []string
+		for i, cue := range req.Cues {
+			if cue.StartMs < 0 || strings.TrimSpace(cue.Text) == "" {
+				writeError(w, http.StatusBadRequest, "each transcript cue needs a nonnegative start_ms and text")
+				return
+			}
+			req.Cues[i].Text = strings.Join(strings.Fields(cue.Text), " ")
+			lines = append(lines, req.Cues[i].Text)
+		}
+		text := strings.Join(lines, " ")
+		if req.ExtractedText != "" && strings.Join(strings.Fields(req.ExtractedText), " ") != text {
+			writeError(w, http.StatusBadRequest, "transcript cues must match extracted_text")
+			return
+		}
+		req.ExtractedText = text
+	}
+	ev, err := s.db.UpdateAttachmentTranscript(r.Context(), r.PathValue("id"), req.ExtractedText, req.Cues, auth.ActorID)
 	if err != nil {
 		mapDBError(w, err)
 		return

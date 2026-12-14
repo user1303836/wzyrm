@@ -1,7 +1,8 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
-  import type { Attachment, Item } from '../lib/types';
+  import type { Attachment, Item, MatchContext } from '../lib/types';
+  import { highlightPassage } from '../lib/quickFind';
   import { formatBytes, formatDurationPrecise } from '../lib/format';
   import { appendAssetQueryParam, resolveAssetUrl, savePiece } from '../lib/api';
   import { copyPng, copyTextWithFallback } from '../lib/assetActions';
@@ -15,9 +16,13 @@
 
   let {
     entry, channel, hasPrev, hasNext, tauriMac, storageAvailable, storageVolumeLabel,
+    initialShowText = false, highlightQuery, initialTimestampMs,
     onReconnectStorage, onClose, onPrev, onNext, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: { att: Attachment; item: Item; piece?: MediaPiece };
+    initialShowText?: boolean;
+    highlightQuery?: MatchContext;
+    initialTimestampMs?: number;
     channel: string;
     hasPrev: boolean;
     hasNext: boolean;
@@ -50,7 +55,11 @@
   let height = $state(0);
   let displayWidth = $state(0);
   let displayHeight = $state(0);
-  let showText = $state(false);
+  let showText = $state(untrack(() => initialShowText));
+  let recognized = $state<HTMLElement>();
+  $effect(() => {
+    if (recognized && showText && highlightQuery) return highlightPassage(recognized, highlightQuery, recognized, 'search-match');
+  });
   let cropping = $state(initial?.derived_kind === 'image_crop');
   let adjusting = $state(false);
   let crop = $state<Crop | null>(initial?.derived_kind === 'image_crop' ? initial.crop : null);
@@ -200,6 +209,8 @@
     if (video && (initial?.derived_kind === 'video_clip' || initial?.derived_kind === 'video_frame')) {
       video.pause();
       video.currentTime = (initial.derived_kind === 'video_clip' ? initial.start_ms : initial.timestamp_ms) / 1000;
+    } else if (video && initialTimestampMs != null) {
+      video.currentTime = initialTimestampMs / 1000;
     }
   }
 
@@ -330,7 +341,7 @@
         <button type="button" onclick={async () => tell(await copyTextWithFallback(text) ? 'Text copied' : 'Copy failed')}>
           <Icon name="copy" size={14} />Copy recognized text
         </button>
-        <div class="recognized">{text}</div>
+        <div class="recognized" bind:this={recognized}>{text}</div>
       </aside>
     {/if}
   </div>

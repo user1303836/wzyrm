@@ -13,12 +13,12 @@ This document designs a lean, non-bloated path for **quick-finding images** in `
 
 | Existing Hook | Location | What It Already Does |
 | :--- | :--- | :--- |
-| `attachments.extracted_text` | `internal/db/schema.sql:86` | Stores extracted text per attachment (OCR, PDF text, optional caption). |
-| `items_fts` (SQLite FTS5) | `internal/db/schema.sql:174-182`, `internal/db/db.go:192,236` | Automatically indexes `extracted_text` alongside `body`, `filenames`, `link_text`, and `tags` with BM25 ranking and prefix matching. |
-| `PATCH /api/v1/attachments/{id}/text` | `internal/api/server.go:125`, `internal/api/uploads.go:215-234` | Authenticated endpoint that updates `extracted_text`, re-indexes `items_fts`, and publishes an event on the live bus. |
-| Derived `800px` JPEG thumbnails | `internal/media/processor.go:159-165` | Produces fast, uniform `derived/<att_id>.jpg` inputs—indexers never have to decode 40 MB RAW/PNG originals. |
+| `attachments.extracted_text` | `internal/db/schema.sql` | Stores recognized text, PDF text or captions. Optional `transcript_cues_json` preserves timings separately. |
+| `items_fts` (SQLite FTS5) | `internal/db/db.go`, `internal/db/match.go` | Indexes `extracted_text` alongside `body`, `filenames`, `link_text` and `tags`. Search returns the source and excerpt for the best matching passage. |
+| `PATCH /api/v1/attachments/{id}/text` | `internal/api/uploads.go` | Updates `extracted_text`, re-indexes `items_fts` and publishes an event on the live bus. |
+| Derived `800px` JPEG thumbnails | `internal/media/processor.go`, `internal/media/metadata.go` | Provides small local inputs for visual backfill and optional indexers. |
 | Out-of-process Plugin Manager | `internal/plugins/manager.go` | Watches `~/.wzyrm/plugins/*.toml`, fires event triggers (`attachment.ready`, `item.created`) with JSON on `stdin`, and exposes manual UI actions (e.g., backfill). |
-| Content-addressed `blob_hash` | `internal/db/schema.sql:75` | Deduplicates identical images so OCR/embeddings run **at most once per unique content hash**. |
+| Content-addressed `blob_hash` | `internal/db/visual.go` | Recognizes exact copies and reuses an indexed signature for identical bytes. |
 
 ---
 
@@ -45,15 +45,15 @@ flowchart LR
 
 ---
 
-### Tier 0 — Zero-AI Deterministic Visual Signals (Always On, Core Go, 0 MB)
+### Tier 0 — Built-in visual search
 
-Tiny pure-Go computations added directly inside `internal/media/processor.go` on the already-decoded thumbnail (~2 ms per image, zero external dependencies):
+The Go media processor computes a 64-bit difference hash and a palette of up to five colors while the image is already decoded. It stores `dhash` as 16 hexadecimal digits alongside `dominant_colors` in attachment metadata. A partial SQLite index tracks image hashes. A visual search starts a lazy backfill for older images, using a local thumbnail where available. Quick Find refreshes the results while the hub finishes scanning.
 
-1. **Dominant Color Buckets (`color:` filter):** Quantize the downsampled thumbnail (e.g., 32×32) into 1–3 perceptual HSV/OKLab buckets (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, `dark`, `light`, `mono`). Enables instant visual narrowing in Quick Find (`color:blue type:image`) or a compact color swatch filter in the `Media` grid.
-2. **Orientation & Screenshot Heuristics (`aspect:`, `is:screenshot`):** Already have `width`/`height`; expose structured filters (`aspect:portrait`, `aspect:landscape`, `aspect:square`) and simple screenshot detection (PNG + Retina dimensions or OS screenshot filename prefix) to separate UI captures from camera photos instantly.
-3. **64-bit Perceptual Hash (`dHash`):** 8-byte integer stored on `attachments`. Enables instant exact/near-duplicate detection (cropped or re-compressed copies of the same screenshot) with zero ML.
+* `color:blue` compares each palette color with reference colors in CIELAB. A hex filter such as `color:#255bbf` includes nearby colors within 18 units of CIE76 distance. Quick Find derives swatches from the visible matches. An Inspector swatch starts a color search, and a right-click copies its hex value.
+* `orient:portrait`, `orient:landscape` and `orient:square` compare known dimensions. `aspect:` is an alias. `is:screenshot` uses filename, metadata and common PNG screen proportions. These are hints and can include other screen-sized graphics.
+* **More like this** compares a saved image with the rest of the library. Dropping an image into Quick Find sends a temporary reference to the configured hub. SHA-256 identifies exact copies. Other candidates rank by the Hamming distance between hashes plus a weighted palette distance. Resizing and recompression often work well. Crops, rotations and unrelated images of the same subject can differ substantially.
 
-**Why Tier 0 first:** Zero footprint, works identically on Mac, Windows, Linux, and NAS boxes, and cuts noisy media grids by 70%+ in one filter chip.
+The [search API](ARCHITECTURE.md#7-agent-native--plugin-architecture) exposes both workflows. The optional OCR and semantic search designs below are independent of the built-in comparison.
 
 ---
 
@@ -159,14 +159,10 @@ timeout_ms = 120                        # hard latency cap; never slows down Qui
 
 ---
 
-## 5. Phased Implementation Plan
+## 5. Future plugin work
 
-1. **Phase A — Immediate Win (Zero ML Dependencies):**
-   * Add Tier 0 color buckets, orientation filters, and `dHash` to `internal/media/processor.go` + `internal/db/search.go`.
-   * Ship the ~70-line macOS Swift `wzyrm-ocr-macos` helper + `~/.wzyrm/plugins/ocr.toml` installer (`wzyrm plugin enable ocr`), writing to existing `PATCH /api/v1/attachments/{id}/text`.
-2. **Phase B — Quick Find Visual Ergonomics:**
-   * Surface matched `extracted_text` snippets cleanly in `QuickFind.svelte` (e.g. subtle `"Text in image: ..."` subtitle with highlighted term).
-   * Add `search.visual_provider` hook + `GET /api/v1/attachments/{id}/similar` endpoint in `wzyrmd`.
-3. **Phase C — Opt-In Local Semantic Sidecar (`wzyrm-vision`):**
+1. Package an optional macOS OCR helper that writes to `PATCH /api/v1/attachments/{id}/text`. Quick Find already shows highlighted excerpts for recognized text.
+2. Add the optional `search.visual_provider` hook for semantic results alongside the built-in comparison.
+3. **Opt-in local semantic sidecar (`wzyrm-vision`)**
    * Package optional `wzyrm-vision` sidecar (CoreML MobileCLIP-S2 / ONNX SigLIP 2 + `sqlite-vec` INT8 in `~/.wzyrm/derived/vectors.db`) installable on demand via `wzyrm plugin enable vision`.
    * Wire **"Find Similar"** in `Lightbox.svelte` and the horizontal **"Visual matches"** strip in `QuickFind.svelte`.

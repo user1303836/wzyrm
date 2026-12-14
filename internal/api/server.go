@@ -95,6 +95,7 @@ type Server struct {
 	handoffLastEmit   time.Time
 	uploadMu          sync.Mutex
 	uploadLocks       map[string]*uploadLockEntry
+	visualDecode      chan struct{}
 	streamMu          sync.Mutex
 	streams           map[*eventStream]struct{}
 }
@@ -154,6 +155,8 @@ func NewServer(
 		mux:        http.NewServeMux(),
 		startedAt:  time.Now(),
 		tsCacheTTL: 3 * time.Second,
+
+		visualDecode: make(chan struct{}, 1),
 	}
 	s.initMigrator()
 	s.registerRoutes()
@@ -395,6 +398,8 @@ func (s *Server) registerRoutes() {
 
 	// Search & Tags
 	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/similar", s.handleSearch)
+	s.mux.HandleFunc("POST /api/v1/search/similar", s.handleSearch)
 	s.mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
 
 	// Tokens

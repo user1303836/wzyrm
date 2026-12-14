@@ -28,6 +28,10 @@ export interface ContextMenuSubmenu {
 
 export type ContextMenuEntry = ContextMenuAction | ContextMenuDivider | ContextMenuSubmenu;
 
+export function moreLikeThisAction(onSelect: ContextMenuAction['onSelect']): ContextMenuAction {
+  return { kind: 'action', id: 'more-like-this', icon: 'image', label: 'More like this', onSelect };
+}
+
 export interface ContextMenuState {
   open: boolean;
   anchor?: Element;

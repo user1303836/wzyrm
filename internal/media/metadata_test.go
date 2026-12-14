@@ -106,6 +106,9 @@ func TestExtractDominantColorsAndImageMetadata(t *testing.T) {
 		MimeType:    "image/png",
 	}
 	meta, upd := proc.ExtractAttachmentMetadata(context.Background(), att)
+	if hash, ok := meta["dhash"].(string); !ok || len(hash) != 16 {
+		t.Errorf("missing 64-bit image hash: %v", meta)
+	}
 	if meta["format"] != "PNG" || meta["friendly_type"] != "PNG Image" || meta["extension"] != "png" {
 		t.Fatalf("unexpected image metadata: %+v", meta)
 	}
@@ -115,6 +118,27 @@ func TestExtractDominantColorsAndImageMetadata(t *testing.T) {
 	swatches, _ := meta["dominant_colors"].([]string)
 	if len(swatches) < 3 {
 		t.Fatalf("expected >=3 dominant_colors, got %+v", meta["dominant_colors"])
+	}
+}
+
+func TestDifferenceHashUsesAll64BitsAndResistsScaling(t *testing.T) {
+	for _, scale := range []int{1, 2, 16} {
+		img := image.NewGray(image.Rect(5, 9, 5+9*scale, 9+8*scale))
+		for y := 0; y < 8*scale; y++ {
+			for x := 0; x < 9*scale; x++ {
+				level := x / scale * 25
+				if y/scale%2 == 0 {
+					level = 255 - level
+				}
+				img.SetGray(x+5, y+9, color.Gray{Y: uint8(level)})
+			}
+		}
+		if got := differenceHash(img); got != 0xff00ff00ff00ff00 {
+			t.Fatalf("scale=%d, hash=%016x", scale, got)
+		}
+	}
+	if got := differenceHash(image.NewGray(image.Rect(0, 0, 1, 1))); got != 0 {
+		t.Fatalf("uniform dHash: %016x", got)
 	}
 }
 

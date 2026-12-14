@@ -22,6 +22,7 @@ import type {
   HandoffInspectResponse,
   HandoffState,
   InstallYtdlpResponse,
+  ImageSignature,
   Item,
   ItemsAround,
   NearbyDiscoveryResponse,
@@ -737,11 +738,29 @@ export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signa
   return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
-export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: 'newest'): Promise<Item[]> {
+type SearchPage = { query: string; results: Item[]; signature?: ImageSignature; indexing?: boolean };
+
+export function searchPage(query: string, limit = 60, signal?: AbortSignal, sort?: 'newest') {
   const p = new URLSearchParams({ q: query, limit: String(limit) });
   if (sort) p.set('sort', sort);
-  const res = await reqJSON<{ query: string; results: Item[] }>(`/api/v1/search?${p.toString()}`, { signal });
+  return reqJSON<SearchPage>(`/api/v1/search?${p}`, { signal });
+}
+
+export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: 'newest'): Promise<Item[]> {
+  const res = await searchPage(query, limit, signal, sort);
   return res.results ?? [];
+}
+
+export function searchSimilar(source: string | File | ImageSignature, query: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ q: query, limit: '40' });
+  if (typeof source === 'string') {
+    return reqJSON<SearchPage>(`/api/v1/attachments/${encodeURIComponent(source)}/similar?${params}`, { signal });
+  }
+  const upload = source instanceof File;
+  return reqJSON<SearchPage>(`/api/v1/search/similar?${params}`, {
+    method: 'POST', signal, headers: { 'Content-Type': upload ? source.type || 'application/octet-stream' : 'application/json' },
+    body: upload ? source : JSON.stringify(source)
+  });
 }
 
 export async function createCategory(name: string): Promise<Category> {

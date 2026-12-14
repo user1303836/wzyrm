@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/version"
@@ -1231,16 +1234,132 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if o, err := strconv.Atoi(q.Get("offset")); err == nil && o >= 0 {
 		sq.Offset = o
 	}
+	if id := r.PathValue("id"); id != "" {
+		att, err := s.db.GetAttachment(r.Context(), id)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		if att.Kind != "image" {
+			writeError(w, http.StatusBadRequest, "Choose an image to find similar files.")
+			return
+		}
+		sig := s.media.ImageSignature(r.Context(), att)
+		if sig.DHash == "" && sig.BlobHash == "" {
+			writeError(w, http.StatusUnprocessableEntity, "This image is unavailable.")
+			return
+		}
+		sq.SimilarTo, sq.ExcludeAttachmentID = &sig, id
+	} else if r.Method == http.MethodPost {
+		sq.SimilarTo = s.uploadSignature(w, r)
+		if sq.SimilarTo == nil {
+			return
+		}
+	}
+	indexing := false
+	if sq.SimilarTo != nil || sq.Color != "" || sq.Orientation != "" || sq.Screenshot {
+		indexing = s.media.BackfillVisuals(r.Context())
+	}
 	items, err := s.db.Search(r.Context(), sq)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
 	s.markLinkedStatus(items)
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"query":   raw,
 		"results": items,
-	})
+	}
+	if r.Method == http.MethodPost {
+		response["signature"] = sq.SimilarTo
+	}
+	if indexing {
+		response["indexing"] = true
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) uploadSignature(w http.ResponseWriter, r *http.Request) *model.ImageSignature {
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "application/json") {
+		// Refining a dropped image search doesn't require uploading the file again.
+		var sig model.ImageSignature
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&sig); err == nil &&
+			(len(sig.DHash) == 16 || sig.DHash == "") && len(sig.BlobHash) == 64 && len(sig.Colors) <= 5 {
+			if _, err := hex.DecodeString(sig.DHash + sig.BlobHash); err == nil {
+				return &sig
+			}
+		}
+		writeError(w, http.StatusBadRequest, "Invalid image signature.")
+		return nil
+	}
+	const maxUpload = 32 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+(1<<20))
+	var source io.Reader = r.Body
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		reader, err := r.MultipartReader()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid image upload.")
+			return nil
+		}
+		for {
+			part, err := reader.NextPart()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "Choose an image to search.")
+				return nil
+			}
+			if part.FileName() != "" || part.FormName() == "image" || strings.HasPrefix(part.Header.Get("Content-Type"), "image/") {
+				source = part
+				break
+			}
+		}
+	}
+	f, err := os.CreateTemp(s.store.TempDir, "search-image-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not prepare image search.")
+		return nil
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(source, maxUpload+1))
+	if n > maxUpload {
+		writeError(w, http.StatusRequestEntityTooLarge, "Choose an image up to 32 MB.")
+		return nil
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Could not read this image.")
+		return nil
+	}
+	hash := hex.EncodeToString(h.Sum(nil))
+	stored, err := s.db.StoredImageSignature(r.Context(), hash)
+	if err != nil {
+		mapDBError(w, err)
+		return nil
+	}
+	if stored != nil && stored.DHash != "" {
+		return stored
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not read this image.")
+		return nil
+	}
+	select {
+	case s.visualDecode <- struct{}{}:
+		defer func() { <-s.visualDecode }()
+	case <-r.Context().Done():
+		return nil
+	}
+	sig, err := media.DecodeSignature(f)
+	if err != nil {
+		if stored != nil {
+			return stored
+		}
+		writeError(w, http.StatusUnprocessableEntity, "Choose a PNG, JPEG, GIF or WebP image up to 40 megapixels.")
+		return nil
+	}
+	sig.BlobHash = hash
+	return &sig
 }
 
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {

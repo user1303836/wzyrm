@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -10,8 +11,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
-// ParseSearchQuery parses structured qualifiers (type:, has:, in:, tag:, domain:, from:, pinned:, after:, before:)
-// alongside free-text terms and quoted phrases.
+// ParseSearchQuery leaves unrecognized qualifiers and quoted phrases in the text.
 func ParseSearchQuery(raw string) model.SearchQuery {
 	q := model.SearchQuery{Limit: 60}
 	tokens := tokenizeSearch(raw)
@@ -58,6 +58,30 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 			case "from":
 				q.From = strings.ToLower(val)
 				continue
+			case "device":
+				q.Device = strings.ToLower(strings.TrimSpace(val))
+				continue
+			case "color", "colour":
+				color := strings.ToLower(val)
+				if _, ok := parseColor(color); ok {
+					q.Color = color
+					continue
+				}
+			case "orient", "orientation", "aspect":
+				switch orient := strings.ToLower(val); orient {
+				case "portrait", "landscape", "square":
+					q.Orientation = orient
+					continue
+				}
+			case "is":
+				if strings.EqualFold(val, "screenshot") {
+					q.Screenshot = true
+					continue
+				}
+			case "duration":
+				if parseDuration(&q, val) {
+					continue
+				}
 			case "pinned":
 				b := strings.ToLower(val) == "true" || val == "1" || strings.ToLower(val) == "yes"
 				q.PinnedOnly = &b
@@ -87,7 +111,54 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 	return q
 }
 
+var durationPattern = regexp.MustCompile(`^(>=?|<=?|=)?([0-9]+(?:\.[0-9]+)?)(ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?)?$`)
+
+func parseDuration(q *model.SearchQuery, raw string) bool {
+	parts := durationPattern.FindStringSubmatch(strings.ToLower(raw))
+	if parts == nil {
+		return false
+	}
+	unit := parts[3]
+	switch {
+	case unit == "ms":
+	case strings.HasPrefix(unit, "m"):
+		unit = "m"
+	case strings.HasPrefix(unit, "h"):
+		unit = "h"
+	default:
+		unit = "s"
+	}
+	t, err := time.ParseDuration(parts[2] + unit)
+	if err != nil {
+		return false
+	}
+	ms := t.Milliseconds()
+	switch parts[1] {
+	case ">", ">=":
+		if parts[1] == ">" {
+			ms++
+		}
+		q.MinDurationMs = &ms
+	case "<", "<=":
+		if parts[1] == "<" {
+			ms--
+		}
+		q.MaxDurationMs = &ms
+	default:
+		q.MinDurationMs, q.MaxDurationMs = &ms, &ms
+	}
+	return true
+}
+
 func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, error) {
+	items, err := d.search(ctx, q)
+	if err == nil && q.Text != "" {
+		err = d.attributeMatches(ctx, items, q.Text)
+	}
+	return items, err
+}
+
+func (d *DB) search(ctx context.Context, q model.SearchQuery) ([]model.Item, error) {
 	limit := q.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 60
@@ -116,15 +187,35 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		where = append(where, "c.slug IN ("+strings.Join(ph, ",")+")")
 	}
 
+	orderBy := "i.id DESC"
+	fileSearch := q.SimilarTo != nil || q.Color != "" || q.Orientation != "" || q.Screenshot || q.MinDurationMs != nil || q.MaxDurationMs != nil
+	if fileSearch {
+		files := "JOIN attachments a"
+		if q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
+			// Walk newest items first so the first page doesn't require sorting every image.
+			files += " INDEXED BY idx_attachments_item"
+			orderBy = "a.item_id DESC"
+		}
+		joins = append(joins, files+" ON a.item_id = i.id")
+		where = append(where, fileConditions(q, &args)...)
+	}
 	if len(q.Types) > 0 {
 		var typeConds []string
 		for _, t := range q.Types {
 			switch t {
 			case "image", "video", "audio", "document", "file":
-				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = ?)`)
+				if fileSearch {
+					typeConds = append(typeConds, "a.kind = ?")
+				} else {
+					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind = ?)`)
+				}
 				args = append(args, t)
 			case "media":
-				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+				if fileSearch {
+					typeConds = append(typeConds, "a.kind IN ('image','video')")
+				} else {
+					typeConds = append(typeConds, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.kind IN ('image','video'))`)
+				}
 			case "link":
 				typeConds = append(typeConds, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id)`)
 			case "note":
@@ -138,7 +229,6 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		}
 	}
 
-	orderBy := "i.id DESC"
 	tags := q.Tags
 	if ftsExpr == "" && len(tags) > 0 {
 		joins = append(joins, "JOIN item_tags first_tag ON first_tag.item_id = i.id")
@@ -164,8 +254,19 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		where = append(where, `EXISTS (SELECT 1 FROM link_embeds l WHERE l.item_id = i.id AND (`+strings.Join(dConds, " OR ")+`))`)
 	}
 
-	if len(q.Extensions) > 0 {
+	if len(q.Extensions) > 0 && !fileSearch {
 		where = append(where, extensionFilter(q.Extensions, &args))
+	}
+
+	if q.Device != "" {
+		condition := `LOWER(i.source_device) LIKE ? ESCAPE '\'`
+		args = append(args, "%"+escapeLike(q.Device)+"%")
+		if q.Device == "phone" {
+			condition += ` OR LOWER(i.source_device) LIKE '%android%' OR LOWER(i.source_device) LIKE '%pixel%'
+				OR LOWER(i.source_device) LIKE '%galaxy%' OR LOWER(i.source_device) GLOB 's[0-9][0-9]*'
+				OR i.actor_id IN (SELECT 'device:' || id FROM devices WHERE kind IN ('android','ios'))`
+		}
+		where = append(where, "("+condition+")")
 	}
 
 	if q.From != "" {
@@ -191,7 +292,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 	}
 
 	if ftsExpr != "" && !q.NewestFirst {
-		if len(where) == baseConditions && q.Offset == 0 {
+		if !fileSearch && len(where) == baseConditions && q.Offset == 0 {
 			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
 				return hits, err
 			}
@@ -199,16 +300,16 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 		orderBy = "bm25(items_fts), i.id DESC"
 	}
 
-	args = append(args, limit, q.Offset)
-	sqlQuery := `
-		SELECT ` + itemSelectColumns + `
+	from := `
 		FROM items i
 		JOIN channels c ON c.id = i.channel_id
 		` + strings.Join(joins, " ") + `
-		WHERE ` + strings.Join(where, " AND ") + `
-		ORDER BY ` + orderBy + `
-		LIMIT ? OFFSET ?
-	`
+		WHERE ` + strings.Join(where, " AND ")
+	if fileSearch {
+		return d.searchFiles(ctx, q, from, orderBy, args, limit)
+	}
+	args = append(args, limit, q.Offset)
+	sqlQuery := "SELECT " + itemSelectColumns + from + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
 	return d.queryAndHydrateItems(ctx, sqlQuery, args, limit)
 }
 
@@ -332,12 +433,16 @@ func normalizeTypeAlias(s string) string {
 }
 
 func extensionFilter(extensions []string, args *[]any) string {
+	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND ` + extensionCondition(extensions, args) + `)`
+}
+
+func extensionCondition(extensions []string, args *[]any) string {
 	conditions := make([]string, len(extensions))
 	for i, ext := range extensions {
 		conditions[i] = `LOWER(a.filename) LIKE ? ESCAPE '\'`
 		*args = append(*args, "%."+escapeLike(ext))
 	}
-	return `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND (` + strings.Join(conditions, " OR ") + `))`
+	return `(` + strings.Join(conditions, " OR ") + `)`
 }
 
 func normalizeExtension(raw string) string {

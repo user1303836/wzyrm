@@ -1,0 +1,39 @@
+[
+  {
+    "phrase": "images yesterday",
+    "structured": "type:image after:2026-01-04 before:2026-01-04",
+    "labels": ["Images", "Yesterday"],
+    "filename": "station.png"
+  },
+  {
+    "phrase": "wav last week",
+    "structured": "ext:wav after:2025-12-30 before:2026-01-05",
+    "labels": [".wav", "Last 7 days"],
+    "filename": "loop.wav"
+  },
+  {
+    "phrase": "youtube synth",
+    "structured": "domain:youtube.com,youtu.be synth",
+    "labels": ["YouTube"],
+    "text": "synth",
+    "filename": "modular.mp4"
+  },
+  {
+    "phrase": "screenshots from phone",
+    "structured": "is:screenshot device:phone",
+    "labels": ["Screenshot", "From phone"],
+    "filename": "Screenshot-01.png"
+  },
+  {
+    "phrase": "videos over 10 minutes",
+    "structured": "type:video duration:>=10m",
+    "labels": ["Videos", "10 min or more"],
+    "filename": "set.webm"
+  },
+  {
+    "phrase": "blue portrait",
+    "structured": "color:blue orient:portrait",
+    "labels": ["Blue", "Portrait"],
+    "filename": "cover.jpg"
+  }
+]
