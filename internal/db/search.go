@@ -128,7 +128,7 @@ func (d *DB) Search(ctx context.Context, q model.SearchQuery) ([]model.Item, err
 			case "note":
 				typeConds = append(typeConds, `(i.body != '' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id))`)
 			case "tab_dump":
-				typeConds = append(typeConds, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
+				typeConds = append(typeConds, tabDumpCondition)
 			}
 		}
 		if len(typeConds) > 0 {

@@ -143,9 +143,11 @@ func (d *DB) migrate(ctx context.Context) error {
 	if _, err := d.sql.ExecContext(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_items_pinned
 		ON items(channel_id, pinned, pinned_at DESC, id DESC)
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL;
+		CREATE INDEX IF NOT EXISTS idx_items_global_pinned
+		ON items(pinned_at DESC, id DESC) WHERE pinned = 1 AND deleted_at IS NULL
 	`); err != nil {
-		return fmt.Errorf("create idx_items_pinned: %w", err)
+		return fmt.Errorf("create pinned indexes: %w", err)
 	}
 
 	attCols, err := d.tableColumns(ctx, "attachments")

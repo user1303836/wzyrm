@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS items (
 
 CREATE INDEX IF NOT EXISTS idx_items_channel_created ON items(channel_id, thread_id, deleted_at, id DESC);
 CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, id) WHERE thread_id IS NOT NULL AND deleted_at IS NULL;
+-- Keep ID first so broad date filters can stop at LIMIT without sorting.
+CREATE INDEX IF NOT EXISTS idx_items_active_date ON items(id DESC, julianday(created_at)) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_items_tab_dump ON items(id DESC)
+    WHERE deleted_at IS NULL AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.kind') END = 'tab_dump';
 CREATE INDEX IF NOT EXISTS idx_items_seq ON items(seq);
 CREATE INDEX IF NOT EXISTS idx_items_expires ON items(expires_at) WHERE expires_at IS NOT NULL AND pinned = 0 AND deleted_at IS NULL;
 

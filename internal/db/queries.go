@@ -911,6 +911,8 @@ type ListItemsFilter struct {
 	Limit     int
 }
 
+const tabDumpCondition = `CASE WHEN json_valid(i.metadata_json) THEN json_extract(i.metadata_json, '$.kind') END = 'tab_dump'`
+
 func appendItemTypeFilter(kind string, where *[]string) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "", "everything", "all":
@@ -931,7 +933,7 @@ func appendItemTypeFilter(kind string, where *[]string) {
 	case "pinned":
 		*where = append(*where, `i.pinned = 1`)
 	case "tab_dump", "tabdump", "tab-dump", "dump", "dumps", "tab_dumps":
-		*where = append(*where, `json_extract(i.metadata_json, '$.kind') = 'tab_dump'`)
+		*where = append(*where, tabDumpCondition)
 	}
 }
 

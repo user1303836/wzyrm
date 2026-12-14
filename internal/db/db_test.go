@@ -354,6 +354,7 @@ func TestLegacyDBMigrationPreservesData(t *testing.T) {
 		INSERT INTO items (id, seq, channel_id, body, pinned, created_at, updated_at)
 			VALUES ('it1', 1, 'ch1', 'legacy pinned note', 1, '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z'),
 			       ('it2', 2, 'ch1', 'legacy normal note', 0, '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z');
+		UPDATE items SET metadata_json = '' WHERE id = 'it2';
 	`)
 	if err != nil {
 		rawConn.Close()
@@ -385,6 +386,10 @@ func TestLegacyDBMigrationPreservesData(t *testing.T) {
 	ch, err := d.GetChannel(ctx, "general")
 	if err != nil || ch.PinnedCount != 1 {
 		t.Fatalf("expected migrated channel pinned_count=1, got ch=%+v err=%v", ch, err)
+	}
+
+	if dumps, err := d.Search(ctx, ParseSearchQuery("type:tab_dump")); err != nil || len(dumps) != 0 {
+		t.Fatalf("legacy empty metadata should not match tab dumps: %v, %v", dumps, err)
 	}
 
 	// Verify user_prefs works on migrated DB
