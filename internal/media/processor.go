@@ -421,7 +421,7 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 
 	wfCtx, cancel2 := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel2()
-	waveform := p.computeAudioWaveform(wfCtx, inputPath, 120)
+	waveform := p.computeAudioWaveform(wfCtx, inputPath, 120, meta.DurationMs)
 
 	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
 		DurationMs:    meta.DurationMs,
@@ -708,10 +708,7 @@ func detectBitDepth(bitsPerSample int, bitsPerRawSample, codecName, sampleFmt st
 	}
 }
 
-func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, bins int) []float32 {
-	if bins <= 0 {
-		bins = 120
-	}
+func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, bins int, durationMs *int64) []float32 {
 	// Limit PCM read to first 15 minutes at 8kHz mono s16le (~14.4 MB max) to stay fast & bounded
 	cmd := exec.CommandContext(ctx, p.ffmpegPath,
 		"-v", "error", "-i", inputPath,
@@ -719,12 +716,22 @@ func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, 
 		"-ac", "1", "-ar", "8000", "-f", "s16le", "-",
 	)
 	var stdout bytes.Buffer
+	if durationMs != nil && *durationMs > 0 {
+		// Mono s16le at 8 kHz uses 16 bytes/ms. Allow for decoder padding and the final read.
+		stdout.Grow(int(min(*durationMs, 900_000))*16 + 32*1024)
+	}
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
 		return nil
 	}
 
-	raw := stdout.Bytes()
+	return waveformFromPCM(stdout.Bytes(), bins)
+}
+
+func waveformFromPCM(raw []byte, bins int) []float32 {
+	if bins <= 0 {
+		bins = 120
+	}
 	numSamples := len(raw) / 2
 	if numSamples < bins {
 		return nil
@@ -743,13 +750,13 @@ func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, 
 		if end <= start {
 			continue
 		}
-		var sumSq float64
-		for i := start; i < end; i++ {
-			sample := int16(binary.LittleEndian.Uint16(raw[i*2 : i*2+2]))
-			norm := float64(sample) / 32768.0
-			sumSq += norm * norm
+		// Even the full 15 minutes of squared int16 samples fit exactly in 53 bits.
+		var sumSq int64
+		for samples := raw[start*2 : end*2]; len(samples) >= 2; samples = samples[2:] {
+			v := int64(int16(binary.LittleEndian.Uint16(samples)))
+			sumSq += v * v
 		}
-		rms := math.Sqrt(sumSq / float64(end-start))
+		rms := math.Sqrt(float64(sumSq)/float64(end-start)) / 32768
 		if rms > maxVal {
 			maxVal = rms
 		}

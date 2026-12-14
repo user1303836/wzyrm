@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,5 +131,19 @@ func TestGenerateVideoSpritePreservesAspectRatioAndUpgradesLegacy(t *testing.T) 
 	reloaded, err := database.GetAttachment(ctx, att.ID)
 	if err != nil || reloaded.SpritePath != newPath || !strings.HasSuffix(reloaded.SpriteURL, "?v=2") {
 		t.Fatalf("expected DB updated to v2 sprite, got %+v err=%v", reloaded, err)
+	}
+}
+
+func TestWaveformFromPCM(t *testing.T) {
+	// Pairs of -1, +/-0.5, silence, then half-amplitude and silence.
+	raw := []byte{0, 128, 0, 128, 0, 64, 0, 192, 0, 0, 0, 0, 0, 64, 0, 0, 123}
+	if got := waveformFromPCM(raw, 4); !slices.Equal(got, []float32{1, .5, .06, .354}) {
+		t.Fatalf("unexpected waveform: %v", got)
+	}
+	if got := waveformFromPCM(make([]byte, 480), 0); got != nil {
+		t.Fatalf("expected no waveform for silence, got %v", got)
+	}
+	if got := waveformFromPCM(raw, 9); got != nil {
+		t.Fatalf("expected no waveform for short PCM input, got %v", got)
 	}
 }
