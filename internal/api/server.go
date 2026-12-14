@@ -36,10 +36,13 @@ type ctxKey string
 const authCtxKey ctxKey = "wzyrm_auth"
 
 type AuthInfo struct {
-	ActorID string
-	Scopes  []string
-	IsToken bool
-	TokenID string
+	ActorID    string
+	Scopes     []string
+	IsToken    bool
+	TokenID    string
+	IsDevice   bool
+	DeviceID   string
+	FromCookie bool
 }
 
 // IdentityResolver optionally resolves Tailscale WhoIs identity (e.g. from tsnet).
@@ -67,9 +70,18 @@ type Server struct {
 	tsProbe    TailscaleStatusProbe
 	tsCacheTTL time.Duration
 	tsCachedAt  time.Time
-	tsCached    model.TailscaleStatus
-	uploadMu    sync.Mutex
-	uploadLocks map[string]*uploadLockEntry
+	tsCached          model.TailscaleStatus
+	remoteAccess      *tailscale.RemoteAccessManager
+	tsEnableServeFn   func(ctx context.Context, listenAddr string) (string, error)
+	tsDisableServeFn  func(ctx context.Context) (string, error)
+	tsStartEmbeddedFn func(ctx context.Context) error
+	tsStopEmbeddedFn  func() error
+	pairMu            sync.Mutex
+	pairSecrets       map[string]pendingClaimSecret
+	pairRateMu        sync.Mutex
+	pairRate          map[string][]time.Time
+	uploadMu          sync.Mutex
+	uploadLocks       map[string]*uploadLockEntry
 }
 
 type uploadLockEntry struct {
@@ -228,6 +240,24 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/v1/sync", s.handleSync)
 
+	// Device Pairing & Revocable Device Sessions
+	s.mux.HandleFunc("POST /api/v1/pairing", s.handleCreatePairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/request", s.handleRequestPairing)
+	s.mux.HandleFunc("GET /api/v1/pairing/poll", s.handlePollPairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/claim", s.handleClaimPairing)
+	s.mux.HandleFunc("GET /api/v1/pairing/{id}", s.handleGetPairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/{id}/approve", s.handleApprovePairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/{id}/deny", s.handleDenyPairing)
+	s.mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
+	s.mux.HandleFunc("PATCH /api/v1/devices/{id}", s.handleRenameDevice)
+	s.mux.HandleFunc("DELETE /api/v1/devices/{id}", s.handleRevokeDevice)
+
+	// In-App Tailscale Serve & Embedded tsnet Control
+	s.mux.HandleFunc("POST /api/v1/tailscale/enable-serve", s.handleTailscaleEnableServe)
+	s.mux.HandleFunc("POST /api/v1/tailscale/disable-serve", s.handleTailscaleDisableServe)
+	s.mux.HandleFunc("POST /api/v1/tailscale/tsnet/start", s.handleTailscaleStartTSNet)
+	s.mux.HandleFunc("POST /api/v1/tailscale/tsnet/stop", s.handleTailscaleStopTSNet)
+
 	// Real-time WebSocket & event replay
 	s.mux.HandleFunc("GET /api/v1/events", s.handleEventsWS)
 	s.mux.HandleFunc("GET /api/v1/events/log", s.handleEventsLog)
@@ -364,19 +394,35 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if cleanPath == "/api/v1/health" {
+		if isPublicAPIPath(r.Method, cleanPath) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		auth, ok := s.authenticate(r)
+		auth, errMsg, ok := s.authenticate(r)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+			if errMsg == "" {
+				errMsg = "unauthorized"
+			}
+			writeError(w, http.StatusUnauthorized, errMsg)
 			return
 		}
 		ctx := context.WithValue(r.Context(), authCtxKey, auth)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func isPublicAPIPath(method, cleanPath string) bool {
+	if cleanPath == "/api/v1/health" {
+		return true
+	}
+	switch cleanPath {
+	case "/api/v1/pairing/request", "/api/v1/pairing/claim":
+		return method == http.MethodPost
+	case "/api/v1/pairing/poll":
+		return method == http.MethodGet
+	}
+	return false
 }
 
 func (s *Server) isTrustedOrigin(origin string, r *http.Request) bool {
@@ -503,7 +549,7 @@ func (s *Server) wsOriginPatterns(r *http.Request) []string {
 	return patterns
 }
 
-func (s *Server) authenticate(r *http.Request) (AuthInfo, bool) {
+func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 	// 1. Explicit Bearer token or ?token= (for WS/media tags)
 	var rawTok string
 	if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
@@ -512,45 +558,83 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, bool) {
 		rawTok = qtok
 	}
 	if rawTok != "" {
+		if strings.HasPrefix(rawTok, db.DeviceTokenPrefix) {
+			dev, err := s.db.AuthenticateDeviceSession(r.Context(), rawTok)
+			if err != nil {
+				return AuthInfo{}, "invalid_device_session", false
+			}
+			return AuthInfo{
+				ActorID:  "device:" + dev.ID,
+				Scopes:   []string{"*"},
+				IsDevice: true,
+				DeviceID: dev.ID,
+			}, "", true
+		}
 		tok, err := s.db.AuthenticateToken(r.Context(), rawTok)
 		if err != nil {
-			return AuthInfo{}, false
+			return AuthInfo{}, "unauthorized", false
 		}
 		return AuthInfo{
 			ActorID: tok.ActorID,
 			Scopes:  tok.Scopes,
 			IsToken: true,
 			TokenID: tok.ID,
-		}, true
+		}, "", true
 	}
 
-	// 2. Embedded tsnet WhoIs resolver
+	// 2. Revocable device session cookie (never falls back to owner if invalid/revoked)
+	if c, err := r.Cookie("wzyrm_session"); err == nil && strings.TrimSpace(c.Value) != "" {
+		dev, err := s.db.AuthenticateDeviceSession(r.Context(), c.Value)
+		if err != nil {
+			return AuthInfo{}, "invalid_device_session", false
+		}
+		return AuthInfo{
+			ActorID:    "device:" + dev.ID,
+			Scopes:     []string{"*"},
+			IsDevice:   true,
+			DeviceID:   dev.ID,
+			FromCookie: true,
+		}, "", true
+	}
+
+	isLoopback := isLoopbackAddr(r.RemoteAddr)
+	hasTailscaleProxyHeader := isLoopback && s.cfg.Tailscale.TrustServeHeaders &&
+		(strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) != "" ||
+			strings.TrimSpace(r.Header.Get("Tailscale-User-Name")) != "")
+
+	// 3. Genuine local loopback (desktop app / localhost browser / CLI) is instant local owner.
+	if isLoopback && !hasTailscaleProxyHeader {
+		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, "", true
+	}
+
+	// 4. Remote requests without a paired device session or API token when pairing is required.
+	if s.db.RequireDevicePairing(r.Context()) {
+		return AuthInfo{}, "pairing_required", false
+	}
+
+	// 5. Embedded tsnet WhoIs resolver (when pairing enforcement is off)
 	if s.resolver != nil {
 		if actor, ok := s.resolver(r); ok {
-			return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, true
+			return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, "", true
 		}
 	}
 
-	// 3. Trusted Tailscale Serve headers on loopback
-	isLoopback := isLoopbackAddr(r.RemoteAddr)
-	if isLoopback && s.cfg.Tailscale.TrustServeHeaders {
+	// 6. Trusted Tailscale Serve headers on loopback
+	if hasTailscaleProxyHeader {
 		if tsUser := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); tsUser != "" {
-			return AuthInfo{ActorID: tsUser, Scopes: []string{"*"}}, true
+			return AuthInfo{ActorID: tsUser, Scopes: []string{"*"}}, "", true
 		}
 	}
 
-	// 4. Loopback or plain-LAN single-user default
-	if isLoopback || s.cfg.Tailscale.Mode == "none" {
-		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, true
+	// 7. Plain-LAN single-user default or tailnet peer when pairing not enforced
+	if s.cfg.Tailscale.Mode == "none" {
+		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, "", true
 	}
-
-	// In tailscale serve mode, non-loopback connections without a token are allowed only if
-	// user explicitly bound to a tailnet interface; default owner scope if reachable on tailnet.
 	if isTailscaleAddr(r.RemoteAddr) {
-		return AuthInfo{ActorID: "tailnet-owner", Scopes: []string{"*"}}, true
+		return AuthInfo{ActorID: "tailnet-owner", Scopes: []string{"*"}}, "", true
 	}
 
-	return AuthInfo{}, false
+	return AuthInfo{}, "unauthorized", false
 }
 
 func authFromCtx(ctx context.Context) AuthInfo {
@@ -635,6 +719,8 @@ func mapDBError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "already exists")
 	case errors.Is(err, db.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, db.ErrPairingExpired):
+		writeError(w, http.StatusGone, "pairing_expired")
 	case strings.Contains(err.Error(), "FOREIGN KEY constraint failed"):
 		writeError(w, http.StatusBadRequest, "referenced resource does not exist")
 	default:

@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -134,32 +136,50 @@ func main() {
 		}
 	}()
 
-	transport, err := tailscale.Listen(ctx, cfg)
+	ln, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
-		log.Fatalf("listen: %v", err)
+		log.Fatalf("listen %s: %v", cfg.Server.Listen, err)
 	}
-	defer transport.CloseFn()
+	defer ln.Close()
 
-	apiSrv := api.NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlWorker, pluginMgr, transport.Resolver)
-	if transport.StatusProbe != nil {
-		apiSrv.SetTailscaleProbe(transport.StatusProbe)
-	}
+	remoteMgr := tailscale.NewRemoteAccessManager(cfg)
+	defer func() { _ = remoteMgr.StopTSNet() }()
+
+	apiSrv := api.NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlWorker, pluginMgr, remoteMgr.Resolver())
+	apiSrv.SetRemoteAccessManager(remoteMgr)
+	apiSrv.SetTailscaleProbe(remoteMgr.Status)
 	apiSrv.SetToolsManager(toolsMgr)
 	apiSrv.SetXDownloader(xdlWorker)
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
+
+	handler := apiSrv.Handler()
+	remoteMgr.SetHandler(handler)
+
+	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || database.GetPrefBool(ctx, "tailscale.embedded_enabled") {
+		if err := remoteMgr.StartTSNet(ctx); err != nil {
+			log.Printf("tsnet: startup warning (local listener unaffected): %v", err)
+		}
+	}
+
 	httpSrv := &http.Server{
-		Handler:           apiSrv.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), transport.PublicHint)
+	publicHint := fmt.Sprintf("http://%s", cfg.Server.Listen)
+	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || remoteMgr.IsEmbeddedActive() {
+		publicHint += fmt.Sprintf(" + embedded tsnet (%s)", cfg.Tailscale.Hostname)
+	} else if !strings.EqualFold(cfg.Tailscale.Mode, "none") {
+		publicHint += fmt.Sprintf(" (pair with: tailscale serve --bg http://%s)", cfg.Server.Listen)
+	}
+	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), publicHint)
 	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
 		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.Serve(transport.Listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -171,6 +191,7 @@ func main() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)
+		_ = remoteMgr.StopTSNet()
 	case err := <-errCh:
 		if err != nil {
 			log.Fatalf("http serve error: %v", err)

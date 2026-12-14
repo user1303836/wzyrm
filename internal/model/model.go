@@ -259,15 +259,39 @@ type ServerInfo struct {
 	ActorID            string `json:"actor_id,omitempty"`
 }
 
+type Device struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Kind       string     `json:"kind"` // desktop | android | ios | web
+	Platform   string     `json:"platform,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+}
+
+type PairingSession struct {
+	ID             string    `json:"id"`
+	VerifyCode     string    `json:"verify_code"`
+	Status         string    `json:"status"` // waiting | requested | approved | denied | claimed | expired
+	DeviceName     string    `json:"device_name,omitempty"`
+	DeviceKind     string    `json:"device_kind,omitempty"`
+	DevicePlatform string    `json:"device_platform,omitempty"`
+	IssuedDeviceID string    `json:"issued_device_id,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 type TailscaleStatus struct {
-	Mode          string `json:"mode"`
-	Installed     bool   `json:"installed"`
-	Connected     bool   `json:"connected"`
-	DNSName       string `json:"dns_name"`
-	TailnetName   string `json:"tailnet_name"`
-	ServeActive   bool   `json:"serve_active"`
-	ServeVerified bool   `json:"serve_verified"`
-	ServeURL      string `json:"serve_url"`
+	Mode           string `json:"mode"`
+	Installed      bool   `json:"installed"`
+	Connected      bool   `json:"connected"`
+	DNSName        string `json:"dns_name"`
+	TailnetName    string `json:"tailnet_name"`
+	ServeActive    bool   `json:"serve_active"`
+	ServeVerified  bool   `json:"serve_verified"`
+	ServeURL       string `json:"serve_url"`
+	AuthURL        string `json:"auth_url,omitempty"`
+	EmbeddedActive bool   `json:"embedded_active,omitempty"`
 }
 
 type StorageStatus struct {

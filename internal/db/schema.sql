@@ -225,6 +225,34 @@ CREATE TABLE IF NOT EXISTS watched_files (
     ingested_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'web',
+    platform TEXT NOT NULL DEFAULT '',
+    session_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_devices_session_hash ON devices(session_hash);
+
+CREATE TABLE IF NOT EXISTS pairing_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    verify_code TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    device_name TEXT NOT NULL DEFAULT '',
+    device_kind TEXT NOT NULL DEFAULT '',
+    device_platform TEXT NOT NULL DEFAULT '',
+    issued_device_id TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash);
+
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY,
     type TEXT NOT NULL,

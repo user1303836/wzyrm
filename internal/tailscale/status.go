@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -124,6 +125,45 @@ func EnableServe(ctx context.Context, listenAddr string) (string, error) {
 	cmd := exec.CommandContext(cctx, cliPath, "serve", "--bg", target)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// DisableServe turns off Tailscale Serve HTTPS proxying cleanly.
+func DisableServe(ctx context.Context) (string, error) {
+	cliPath, ok := FindCLI()
+	if !ok {
+		return "", fmt.Errorf("tailscale CLI not found")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, cliPath, "serve", "--https=443", "off").CombinedOutput()
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
+	defer rcancel()
+	resetOut, resetErr := exec.CommandContext(rctx, cliPath, "serve", "reset").CombinedOutput()
+	if resetErr == nil {
+		return strings.TrimSpace(string(resetOut)), nil
+	}
+	combined := strings.TrimSpace(string(out))
+	if r := strings.TrimSpace(string(resetOut)); r != "" {
+		if combined != "" {
+			combined += "\n"
+		}
+		combined += r
+	}
+	return combined, resetErr
+}
+
+var tailscaleConsentURLRe = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"'<>)]+`)
+
+// ParseConsentURL extracts a Tailscale admin/consent URL from CLI output when HTTPS/Serve requires tailnet approval.
+func ParseConsentURL(output string) string {
+	m := tailscaleConsentURLRe.FindString(output)
+	if m == "" {
+		return ""
+	}
+	return strings.TrimRight(m, ".,;!")
 }
 
 // NormalizeServeTarget turns a listen address like "127.0.0.1:7433" or ":7433"
