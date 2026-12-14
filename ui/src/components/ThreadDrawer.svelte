@@ -57,7 +57,7 @@
     onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onRetry?: () => void;
-    onSendReply: (body: string, files: File[]) => Promise<void>;
+    onSendReply: (body: string, files: File[]) => Promise<boolean>;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;

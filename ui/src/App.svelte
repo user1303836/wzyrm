@@ -2340,7 +2340,7 @@
     highlightTimer = setTimeout(() => highlightedItemId = null, 1700);
   }
 
-  async function handleSendDrop(body: string, files: File[]) {
+  async function handleSendDrop(body: string, files: File[]): Promise<boolean> {
     const slug = composeChannelSlug;
     const targetCh = channels.find((c) => c.slug === slug);
     const threadId = activeNav.kind === 'channel' ? (activeNav.threadId ?? null) : null;
@@ -2360,11 +2360,12 @@
       const isAuthErr = err instanceof HttpError && (err.status === 401 || err.status === 403);
       if (err instanceof HttpError && !isAuthErr) {
         showToast(err.message || `Request failed (HTTP ${err.status})`);
-        return;
+        return false;
       }
       const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
       if (totalBytes > MAX_OFFLINE_QUEUE_BYTES) {
         showToast('Offline: files over 25 MB require an active hub connection');
+        return false;
       } else {
         const dropId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
         const drop: QueuedDrop = {
@@ -2388,7 +2389,7 @@
             storeErr instanceof Error ? storeErr.message : 'Could not save capture to browser storage',
             { durationMs: 5000 }
           );
-          return;
+          return false;
         }
         offlineDrops = await listOfflineDrops(activeLibraryId);
         const belongsHere =
@@ -2410,6 +2411,7 @@
       sending = false;
       uploadProgress = null;
     }
+    return true;
   }
 
   function reconcileSource(id: string, source?: Item) {
@@ -2856,8 +2858,8 @@
     }
   }
 
-  async function handleSendReply(body: string, files: File[]) {
-    if (!activeReplyParent) return;
+  async function handleSendReply(body: string, files: File[]): Promise<boolean> {
+    if (!activeReplyParent) return false;
     sendingReply = true;
     try {
       const slug = activeReplyParent.channel_slug || activeChannel?.slug || '_';
@@ -2882,8 +2884,10 @@
         reply_count: (activeReplyParent.reply_count ?? 0) + 1
       };
       upsertLocalItem(activeReplyParent);
+      return true;
     } catch {
       showToast('Failed to send reply (hub unreachable)');
+      return false;
     } finally {
       sendingReply = false;
     }
