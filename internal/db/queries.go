@@ -1391,7 +1391,15 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 			sets = append(sets, "pinned = 0", "pinned_at = NULL", "pinned_by = ''")
 		}
 	}
-	if in.ChannelID != nil && *in.ChannelID != "" {
+	if in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID {
+		if in.Pinned == nil || !*in.Pinned {
+			// A scratchpad deadline must not follow a save into a permanent channel.
+			sets = append(sets, `expires_at = CASE WHEN
+				EXISTS (SELECT 1 FROM channels WHERE id = items.channel_id AND (kind = 'scratchpad' OR default_ttl_sec > 0))
+				AND NOT EXISTS (SELECT 1 FROM channels WHERE id = ? AND default_ttl_sec > 0)
+				THEN NULL ELSE expires_at END`)
+			args = append(args, *in.ChannelID)
+		}
 		curChannelID = *in.ChannelID
 		sets = append(sets, "channel_id = ?")
 		args = append(args, curChannelID)
@@ -1535,8 +1543,16 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 
 // SweepExpired soft-deletes unpinned items past expires_at and returns emitted events.
 func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
+	// A move or pin must not invalidate the selection between the scan and deletion.
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	rows, err := d.sql.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM items
 		WHERE expires_at IS NOT NULL AND expires_at <= ? AND pinned = 0 AND deleted_at IS NULL
 		LIMIT 200
@@ -1547,17 +1563,27 @@ func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
 	var ids []string
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		ids = append(ids, id)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	var events []*model.Event
 	for _, id := range ids {
-		if ev, err := d.SoftDeleteItem(ctx, id, "system:ttl"); err == nil && ev != nil {
-			events = append(events, ev)
+		ev, err := d.softDeleteItemTx(ctx, tx, id, "system:ttl")
+		if err != nil {
+			return nil, err
 		}
+		events = append(events, ev)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return events, nil
 }

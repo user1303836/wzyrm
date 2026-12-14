@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTestDB(t *testing.T) *DB {
@@ -154,5 +155,44 @@ func TestEventLogReplayPopulatesPayloads(t *testing.T) {
 		if !seen[typ] {
 			t.Errorf("expected event %s in replay log", typ)
 		}
+	}
+}
+
+func TestMoveFromScratchpadToPermanentChannelSurvivesSweep(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	scratch, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	general, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: scratch.ID, Body: "keep this"})
+	if err != nil || item.ExpiresAt == nil {
+		t.Fatal(item, err)
+	}
+	same, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &scratch.ID}, "me")
+	if err != nil || same.ExpiresAt == nil || !same.ExpiresAt.Equal(*item.ExpiresAt) {
+		t.Fatal("editing in place changed expiry", same, err)
+	}
+	moved, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &general.ID}, "me")
+	if err != nil || moved.ExpiresAt != nil {
+		t.Fatal("permanent save still expires", moved, err)
+	}
+	past := time.Now().Add(-time.Hour)
+	due, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: scratch.ID, Body: "last minute move", ExpiresAt: &past})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.UpdateItem(ctx, due.ID, UpdateItemInput{ChannelID: &general.ID}, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := d.SweepExpired(ctx); err != nil || len(events) != 0 {
+		t.Fatal("swept a permanent save", events, err)
+	}
+	if got, err := d.GetItem(ctx, due.ID); err != nil || got.ChannelID != general.ID {
+		t.Fatal(got, err)
 	}
 }
