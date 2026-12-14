@@ -537,6 +537,13 @@ func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *s
 
 	// If parentItemID is provided and a reply thread already exists for it, return existing
 	if parentItemID != nil && *parentItemID != "" {
+		var sameChannel bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE id = ? AND channel_id = ? AND deleted_at IS NULL)`, *parentItemID, channelID).Scan(&sameChannel); err != nil {
+			return nil, nil, err
+		}
+		if !sameChannel {
+			return nil, nil, fmt.Errorf("%w: reply parent must belong to this channel", ErrInvalidInput)
+		}
 		var existingID string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM threads WHERE parent_item_id = ?`, *parentItemID).Scan(&existingID)
 		if err == nil {
@@ -689,6 +696,11 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 		return nil, nil, err
 	}
 
+	if in.ThreadID != nil {
+		if err := validateItemThread(ctx, tx, targetChannelID, *in.ThreadID, ""); err != nil {
+			return nil, nil, err
+		}
+	}
 	extractedURLs := ExtractURLs(in.Body)
 	if in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote" {
 		extractedURLs = nil
@@ -1350,7 +1362,27 @@ type UpdateItemInput struct {
 	RefRelation string
 }
 
-func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, *model.Event, error) {
+func validateItemThread(ctx context.Context, tx *sql.Tx, channelID, threadID, itemID string) error {
+	var valid bool
+	err := tx.QueryRowContext(ctx, `
+		WITH RECURSIVE ancestors(id) AS (
+			SELECT parent_item_id FROM threads WHERE id = ?
+			UNION
+			SELECT t.parent_item_id FROM ancestors a JOIN items i ON i.id = a.id JOIN threads t ON t.id = i.thread_id
+		)
+		SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND channel_id = ?)
+			AND NOT EXISTS(SELECT 1 FROM ancestors WHERE id = ?)
+	`, threadID, threadID, channelID, itemID).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return fmt.Errorf("%w: choose a thread in the same channel outside this item's replies", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, actorID string) (*model.Item, []*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -1360,10 +1392,21 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	}
 	defer tx.Rollback()
 
+	item, events, err := d.updateItemTx(ctx, tx, id, in, actorID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return item, events, nil
+}
+
+func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateItemInput, actorID string) (*model.Item, []*model.Event, error) {
 	var curChannelID string
 	var curThreadID, curPinnedAt sql.NullString
 	var curPinned int
-	err = tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, pinned, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID, &curPinned, &curPinnedAt)
+	err := tx.QueryRowContext(ctx, `SELECT channel_id, thread_id, pinned, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL`, id).Scan(&curChannelID, &curThreadID, &curPinned, &curPinnedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -1397,7 +1440,9 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 			sets = append(sets, "pinned = 0", "pinned_at = NULL", "pinned_by = ''")
 		}
 	}
-	if in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID {
+	sourceChannel := curChannelID
+	moving := in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID
+	if moving {
 		if in.Pinned == nil || !*in.Pinned {
 			// A scratchpad deadline must not follow a save into a permanent channel.
 			sets = append(sets, `expires_at = CASE WHEN
@@ -1410,10 +1455,13 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 		sets = append(sets, "channel_id = ?")
 		args = append(args, curChannelID)
 	}
-	if in.ClearThread {
+	if in.ClearThread || (moving && in.ThreadID == nil) {
 		sets = append(sets, "thread_id = NULL")
 		curThreadID = sql.NullString{}
 	} else if in.ThreadID != nil {
+		if err := validateItemThread(ctx, tx, curChannelID, *in.ThreadID, id); err != nil {
+			return nil, nil, err
+		}
 		sets = append(sets, "thread_id = ?")
 		args = append(args, *in.ThreadID)
 		curThreadID = sql.NullString{String: *in.ThreadID, Valid: true}
@@ -1477,10 +1525,47 @@ func (d *DB) UpdateItem(ctx context.Context, id string, in UpdateItemInput, acto
 	if err := d.appendEventTx(ctx, tx, ev); err != nil {
 		return nil, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
+	events := []*model.Event{ev}
+	if moving && updated.ReplyThreadID != nil {
+		// Keep the entire discussion reachable, including nested replies, in the same transaction.
+		thread := *updated.ReplyThreadID
+		result, err := tx.ExecContext(ctx, `UPDATE threads SET channel_id = ? WHERE id = ? AND channel_id = ?`, curChannelID, thread, sourceChannel)
+		if err != nil {
+			return nil, nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return nil, nil, ErrConflict
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, channel_id FROM items WHERE thread_id = ? AND deleted_at IS NULL ORDER BY id`, thread)
+		if err != nil {
+			return nil, nil, err
+		}
+		var ids []string
+		for rows.Next() {
+			var child, channel string
+			if err := rows.Scan(&child, &channel); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			if channel != sourceChannel {
+				rows.Close()
+				return nil, nil, ErrConflict
+			}
+			ids = append(ids, child)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+		for _, child := range ids {
+			_, changes, err := d.updateItemTx(ctx, tx, child, UpdateItemInput{ChannelID: &curChannelID, ThreadID: &thread}, actorID)
+			if err != nil {
+				return nil, nil, err
+			}
+			events = append(events, changes...)
+		}
 	}
-	return updated, ev, nil
+	return updated, events, nil
 }
 
 func (d *DB) SoftDeleteItem(ctx context.Context, id string, actorID string) (*model.Event, error) {

@@ -115,6 +115,7 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * `author_kind` (`user` | `agent` | `plugin` | `webhook`), `author_name`, `actor_id` *(stamps `Tailscale-User-Login` / token subject for future fine-grained multi-user sharing while keeping v1 UI strictly single-user)*
   * `source_device` (e.g. `s25`, `mac-mini`, `mbp`, `win-pc`)
   * `body` (Markdown), `pinned`, `expires_at`, `metadata_json`, `created_at`, `updated_at`, `deleted_at`
+  * Moving an item to another channel carries its replies with it and emits an `item.updated` event for each moved item. The moved item becomes a top-level post unless the caller supplies a valid destination thread. Moving from a temporary channel into a permanent one clears the expiration deadline.
 * **`attachments`**: `id`, `item_id`, `kind` (`image` | `video` | `audio` | `document` | `file`), `storage_mode` (`managed` | `linked`), `storage_backend` (`local` | `s3`), `blob_hash`, `linked_path`, `filename`, `mime_type`, `size_bytes`, `width`, `height`, `duration_ms`, `thumb_path`, `waveform_json`, `extracted_text`, `created_at`
 * **`link_embeds`**: `id`, `item_id`, `url`, `canonical_url`, `domain`, `title`, `description`, `image_blob_hash`, `favicon_hash`, `status`
 * **`tags` + `item_tags`**: `(item_id, tag_id, source ['manual' | 'auto' | 'plugin'])`

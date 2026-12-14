@@ -272,3 +272,96 @@ func TestDeletionRemovesOnlyAffectedOfflinePins(t *testing.T) {
 	}
 	check(0)
 }
+
+func TestMovingConversationKeepsRepliesReachable(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	from, err := d.GetChannel(ctx, "_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, Body: "keep this discussion"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := root
+	var replies, threads []string
+	for _, body := range []string{"child", "grandchild"} {
+		th, _, err := d.CreateThread(ctx, from.ID, &parent.ID, body, "", "me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent, _, err = d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, ThreadID: &th.ID, Body: body})
+		if err != nil || parent.ExpiresAt == nil {
+			t.Fatal(parent, err)
+		}
+		threads = append(threads, th.ID)
+		replies = append(replies, parent.ID)
+	}
+	if _, _, err := d.UpdateItem(ctx, root.ID, UpdateItemInput{ThreadID: &threads[1]}, "me"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("moved a parent inside its own discussion", err)
+	}
+	_, events, err := d.UpdateItem(ctx, root.ID, UpdateItemInput{ChannelID: &to.ID, ClearThread: true}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[0].ItemID != root.ID || events[1].ItemID != replies[0] || events[2].ItemID != replies[1] {
+		t.Fatal("missing move events", events)
+	}
+	for i, id := range replies {
+		th, err := d.GetThread(ctx, threads[i])
+		if err != nil || th.ChannelID != to.ID {
+			t.Fatalf("thread left behind: %+v %v", th, err)
+		}
+		rows, err := d.ListItems(ctx, ListItemsFilter{ChannelID: to.ID, ThreadID: &th.ID})
+		if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].ExpiresAt != nil {
+			t.Fatalf("reply missing or still expiring: %+v %v", rows, err)
+		}
+	}
+	if _, err := d.DeleteChannel(ctx, from.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range replies {
+		if _, err := d.GetItem(ctx, id); err != nil {
+			t.Fatal("old channel deletion lost a reply", err)
+		}
+	}
+}
+
+func TestThreadMembershipFollowsChannel(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	from, err := d.GetChannel(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, _, err := d.CreateThread(ctx, from.ID, nil, "Inbox", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: from.ID, ThreadID: &th.ID, Body: "single move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ChannelID: &to.ID}, "me")
+	if err != nil || moved.ThreadID != nil {
+		t.Fatalf("invisible cross-channel post: %+v %v", moved, err)
+	}
+	if _, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: to.ID, ThreadID: &th.ID, Body: "wrong channel"}); err == nil {
+		t.Error("created a post in another channel's thread")
+	}
+	if _, _, err := d.UpdateItem(ctx, item.ID, UpdateItemInput{ThreadID: &th.ID}, "me"); err == nil {
+		t.Error("moved a post into another channel's thread")
+	}
+	if _, _, err := d.CreateThread(ctx, from.ID, &item.ID, "Reply", "", "me"); err == nil {
+		t.Error("created a thread on a parent in another channel")
+	}
+}

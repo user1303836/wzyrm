@@ -1029,7 +1029,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		targetChannelID = &targetCh.ID
 	}
 
-	updated, ev, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
+	updated, events, err := s.db.UpdateItem(r.Context(), itemID, db.UpdateItemInput{
 		Body:        req.Body,
 		Pinned:      req.Pinned,
 		ChannelID:   targetChannelID,
@@ -1043,7 +1043,9 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	s.bus.Publish(ev)
+	for _, ev := range events {
+		s.bus.Publish(ev)
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 
