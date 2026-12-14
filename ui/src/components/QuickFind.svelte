@@ -11,6 +11,7 @@
     openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData
   } from '../lib/native';
   import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
+  import AroundTimeDrawer from './AroundTimeDrawer.svelte';
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon, { type IconName } from './Icon.svelte';
@@ -53,6 +54,7 @@
   let pinning = $state(false);
   let pinName = $state('');
   let menu = $state(false);
+  let aroundAnchor = $state.raw<Item | null>(null);
   let actionIndex = $state(0);
   let busy = $state(false);
   let notice = $state('');
@@ -269,6 +271,7 @@
       if (await openExternalUrl(url)) remember(hit);
     } });
     options.push({ label: 'Add to Shelf', icon: 'layers', run: () => addToShelf(hit, file) });
+    options.push({ label: 'Saved around this time', icon: 'clock', run: () => { aroundAnchor = item; } });
     options.push({ label: floating ? 'Open in Main Window' : 'Jump to Item', icon: 'app-window', shortcut: 'Enter', run: () => jump(hit) });
     options.push({ label: 'Share 24h Link to Item', icon: 'share', run: async () => {
       const share = await createDayShare([item.id], status, itemTitle(item, file).slice(0, 64));
@@ -364,7 +367,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.isComposing || e.defaultPrevented) return;
+    if (aroundAnchor || e.isComposing || e.defaultPrevented) return;
     dragging = false;
     const command = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
@@ -555,7 +558,7 @@
         {/if}
       </div>
       <div class="preview">
-        {#if active}
+        {#if active && !aroundAnchor}
           {#key active.key}
             <AssetPreview item={active.item} attachment={target} onSelect={selectAttachment} onError={notify}
               onDownload={(file) => perform(() => save(file))} />
@@ -601,6 +604,19 @@
     {/if}
   </div>
 </div>
+
+{#if aroundAnchor}
+  <AroundTimeDrawer anchor={aroundAnchor} {shelf} {floating}
+    onClose={() => {
+      aroundAnchor = null;
+      void tick().then(() => { if (!disposed) input.focus(); });
+    }}
+    onJump={async (item) => {
+      await onSelectItem(item);
+      if (!floating) onClose();
+    }}
+  />
+{/if}
 
 <style>
   .overlay {

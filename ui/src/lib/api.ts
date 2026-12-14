@@ -20,6 +20,7 @@ import type {
   HandoffState,
   InstallYtdlpResponse,
   Item,
+  ItemsAround,
   NearbyDiscoveryResponse,
   OfflinePin,
   OfflinePinsResponse,
@@ -700,6 +701,11 @@ export async function fetchChannelItems(
 
 export async function fetchItem(id: string, signal?: AbortSignal): Promise<Item> {
   return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, { signal });
+}
+
+export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signal?: AbortSignal): Promise<ItemsAround> {
+  const params = new URLSearchParams({ window_sec: String(windowSec), limit: String(limit) });
+  return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
 export async function searchItems(query: string, limit = 60, signal?: AbortSignal): Promise<Item[]> {

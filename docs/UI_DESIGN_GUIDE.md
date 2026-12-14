@@ -118,6 +118,7 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `shelf` | Persistent strip or collapsed pill above the composer and in the detached window |
 | `shelf-window` | Always-on-top Shelf window and its drop target |
 | `shelf-collection` | Ordered references in a saved Shelf post |
+| `around-time` | Cross-channel timeline with the original save marked by `[data-anchor="true"]` |
 | `asset-preview` | Live media, reader and file preview (`AssetPreview.svelte`) |
 | `quick-capture` | Floating `⌘⇧Space` capture shell (`QuickCaptureView.svelte`) |
 | `float-board` | Always-on-top moodboard window (`FloatBoardView.svelte`) |

@@ -144,6 +144,16 @@ export interface Item {
   _queueError?: string;
 }
 
+export interface ItemsAround {
+  anchor: Item;
+  items: Item[];
+  window_sec: number;
+  before_count: number;
+  after_count: number;
+  has_earlier: boolean;
+  has_later: boolean;
+}
+
 export interface PluginAction {
   plugin: string;
   id: string;

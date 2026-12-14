@@ -41,6 +41,8 @@
     onOpenMobileSidebar,
     onOpenLightbox,
     onOpenReader,
+    onItemContextMenu,
+    onAttachmentContextMenu,
     onMoveItemsToChannel,
     onMutated,
     onToast
@@ -55,6 +57,8 @@
     onOpenMobileSidebar: () => void;
     onOpenLightbox?: (att: Attachment, item: Item) => void;
     onOpenReader: (link: LinkEmbed) => void;
+    onItemContextMenu: (e: MouseEvent, item: Item) => void;
+    onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item) => void;
     onMoveItemsToChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onMutated: () => void;
     onToast: (msg: string) => void;
@@ -623,7 +627,7 @@
 
       <span class="text-[var(--border-strong)] shrink-0">/</span>
 
-      <h1 class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+      <h1 oncontextmenu={(e) => detail && onItemContextMenu(e, detail.item)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
         {dumpTitle}
       </h1>
 
@@ -876,7 +880,8 @@
                   {@const isExpanded = expandedGridIds.has(tab.id)}
                   {@const pinnedTab = tab.metadata?.pinned === true}
                   {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
-                  <div
+                  <article
+                    oncontextmenu={(e) => onItemContextMenu(e, tab)}
                     data-tab-grid-card={tab.id}
                     class={`group relative rounded-lg border overflow-hidden flex flex-col transition ${
                       isSel
@@ -890,6 +895,7 @@
                       <div class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] shrink-0">
                         <button
                           type="button"
+                          oncontextmenu={(e) => onAttachmentContextMenu(e, visualAtt, tab)}
                           onclick={() => onOpenLightbox?.(visualAtt, tab)}
                           class="w-full h-full block cursor-zoom-in relative"
                           aria-label={`Preview ${visualAtt.filename}`}
@@ -1160,7 +1166,7 @@
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </article>
                 {/each}
               </div>
             {:else}
@@ -1174,7 +1180,9 @@
                 {@const lk = tab.links?.[0]}
                 {@const pinnedTab = tab.metadata?.pinned === true}
                 {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
-                <div
+                <article
+                  oncontextmenu={(e) => onItemContextMenu(e, tab)}
+                  data-tab-list-row={tab.id}
                   class={`group flex items-start gap-2.5 px-3 py-2 transition ${
                     isSel
                       ? 'bg-[var(--accent-soft)]/50'
@@ -1350,7 +1358,7 @@
                       </button>
                     </div>
                   </div>
-                </div>
+                </article>
               {/each}
             </div>
             {/if}

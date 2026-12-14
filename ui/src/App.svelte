@@ -142,6 +142,7 @@
   } from './lib/native';
   import { copyAttachments, copyTextWithFallback, createDayShare, revealAttachment } from './lib/assetActions';
   import { rememberUse } from './lib/quickFind';
+  import { includeJumpTarget } from './lib/aroundTime';
   import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
 
   import Icon from './components/Icon.svelte';
@@ -155,6 +156,7 @@
   import { shelfEntry, ShelfStore } from './lib/shelf';
   import ShelfBar from './components/ShelfBar.svelte';
   import ShelfWindowView from './components/ShelfWindowView.svelte';
+  import AroundTimeDrawer from './components/AroundTimeDrawer.svelte';
   import QuickFind from './components/QuickFind.svelte';
   import QuickFindWindow from './components/QuickFindWindow.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
@@ -303,7 +305,9 @@
   let deletingChannel = $state(false);
   let uiZoom = $state<number>(1.0);
 
+  let aroundAnchor = $state.raw<Item | null>(null);
   let highlightedItemId = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
   let focusedItemId = $state<string | null>(null);
   let auditionNonce = $state(0);
   let auditionToggleNonce = $state(0);
@@ -993,6 +997,17 @@
     }
   }
 
+  function addItemActions(entries: ContextMenuEntry[], item: Item, att?: Attachment) {
+    if (item._queued) return;
+    entries.push({
+      kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
+      onSelect: () => keepOnShelf(item, att)
+    }, {
+      kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
+      onSelect: () => { aroundAnchor = item; }
+    });
+  }
+
   function openAttachmentContextMenu(
     e: MouseEvent,
     att: Attachment,
@@ -1022,10 +1037,7 @@
       shortcut: 'I',
       onSelect: () => openInspector(item, att.id)
     });
-    if (!item._queued) entries.push({
-      kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
-      onSelect: () => keepOnShelf(item, att)
-    });
+    addItemActions(entries, item, att);
     if (!att.source_offline) {
       entries.push({
         kind: 'action',
@@ -1240,10 +1252,7 @@
       shortcut: 'I',
       onSelect: () => openInspector(item)
     });
-    if (!item._queued) entries.push({
-      kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
-      onSelect: () => keepOnShelf(item)
-    });
+    addItemActions(entries, item);
     entries.push({
       kind: 'action',
       id: 'pin',
@@ -1436,6 +1445,7 @@
       if (prev) {
         clearSelection();
         quickFindOpen = false;
+        aroundAnchor = null;
         toast = null;
       }
       activeLibraryId = clean;
@@ -2165,6 +2175,15 @@
     }
   }
 
+  function jumpToResult(item: Item) {
+    aroundAnchor = null;
+    inspectedTarget = null;
+    activeReplyParent = null;
+    pinnedDrawerOpen = false;
+    activeTabDumpId = null;
+    return jumpToItem(item);
+  }
+
   async function jumpToItem(item: Item) {
     const targetSlug = item.channel_slug || channels.find((c) => c.id === item.channel_id)?.slug;
     if (targetSlug) {
@@ -2173,8 +2192,10 @@
         activeNav.slug === targetSlug &&
         (activeNav.threadId ?? null) === (item.thread_id ?? null);
 
-      if (!sameChannel) {
+      if (!sameChannel || dateFilter || typeFilter === 'tab_dump' || loadingFeed) {
         await selectNav({ kind: 'channel', slug: targetSlug, threadId: item.thread_id ?? null });
+        if (activeNav.kind !== 'channel' || activeNav.slug !== targetSlug ||
+            (activeNav.threadId ?? null) !== (item.thread_id ?? null)) return;
       }
     }
     typeFilter = 'all';
@@ -2184,20 +2205,15 @@
     if (viewMode !== 'stream') {
       viewMode = 'stream';
     }
-    if (!items.some((x) => x.id === item.id)) {
-      items = [item, ...items];
-    }
+    items = includeJumpTarget(items, item);
 
     focusedItemId = item.id;
     await tick();
     const el = feedViewportEl?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(item.id)}"]`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+    el?.scrollIntoView({ behavior: 'instant', block: 'center' });
+    clearTimeout(highlightTimer);
     highlightedItemId = item.id;
-    setTimeout(() => {
-      if (highlightedItemId === item.id) highlightedItemId = null;
-    }, 1700);
+    highlightTimer = setTimeout(() => highlightedItemId = null, 1700);
   }
 
   async function handleSendDrop(body: string, files: File[]) {
@@ -3233,13 +3249,14 @@
 
     const unlistenFind = listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', async (result) => {
       quickFindOpen = false;
+      aroundAnchor = null;
       activeTabDumpId = null;
       lightboxEntry = null;
       readerLink = null;
       settingsOpen = false;
       try {
         if (result.kind === 'channel') await selectNav({ kind: 'channel', slug: result.slug });
-        else await jumpToItem(await fetchItem(result.id));
+        else await jumpToResult(await fetchItem(result.id));
       } catch {
         showToast('That result is no longer available.');
       }
@@ -3335,6 +3352,7 @@
       setLibraryRelocatedHandler(null);
       unwatchTheme();
       void unlistenFind.then((remove) => remove());
+      clearTimeout(highlightTimer);
       if (toastTimer) clearTimeout(toastTimer);
       unlistenStash?.();
       unlistenOutboundDrag?.();
@@ -3434,6 +3452,8 @@
             onOpenMobileSidebar={() => (mobileSidebarOpen = true)}
             onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
             onOpenReader={(lk) => (readerLink = lk)}
+            onItemContextMenu={openItemContextMenu}
+            onAttachmentContextMenu={openAttachmentContextMenu}
             onMoveItemsToChannel={moveItemIdsToChannel}
             onMutated={() => {
               refreshBootstrap();
@@ -4025,10 +4045,13 @@
           />
         </div>
 
+        {/if}
+
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} onNotify={showToast}
             onPosted={(it, library) => { if (activeLibraryId === library) upsertLocalItem(it); }} />
         {/key}
+        {#if !activeTabDumpId || !panels}
         <Composer
           bind:this={composerRef}
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
@@ -4097,6 +4120,8 @@
         onClose={() => (pinnedDrawerOpen = false)}
         onRetry={() => loadPinnedForActiveChannel()}
         onJumpItem={jumpToItem}
+        onItemContextMenu={openItemContextMenu}
+        onAttachmentContextMenu={openAttachmentContextMenu}
         onUnpin={handleTogglePin}
         onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
         onToggleSelectAttachment={toggleSelectAttachment}
@@ -4160,6 +4185,7 @@
         <panels.InspectorDrawer
           item={inspectedItem}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          onAroundTime={(target) => { aroundAnchor = target; }}
           isOfflinePinned={isAttachmentOfflinePinned}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
@@ -4218,6 +4244,10 @@
     />
   </div>
 
+  {#if aroundAnchor}
+    <AroundTimeDrawer anchor={aroundAnchor} {shelf} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
+  {/if}
+
   {#if quickFindOpen}
     <QuickFind
       scopeChannelSlug={quickFindScope}
@@ -4232,7 +4262,7 @@
         quickFindInitialQuery = '';
       }}
       onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
-      onSelectItem={jumpToItem}
+      onSelectItem={jumpToResult}
       onPinView={handlePinView}
     />
   {/if}

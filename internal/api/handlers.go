@@ -658,6 +658,22 @@ func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleListItemsAround(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "channels:read"); !ok {
+		return
+	}
+	q := r.URL.Query()
+	windowSec, _ := strconv.ParseInt(q.Get("window_sec"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	page, err := s.db.ListItemsAround(r.Context(), r.PathValue("id"), windowSec, limit)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	s.markLinkedStatus(page.Items)
+	writeJSON(w, http.StatusOK, page)
+}
+
 func (s *Server) handleItemText(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return

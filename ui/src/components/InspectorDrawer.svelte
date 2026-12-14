@@ -24,6 +24,7 @@
     onAddTag,
     onRemoveTag,
     onJumpChannel,
+    onAroundTime,
     onClickTag,
     onSearchExtension,
     onOpenLightbox,
@@ -42,6 +43,7 @@
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
     onJumpChannel: (slug: string) => void;
+    onAroundTime: (item: Item) => void;
     onClickTag: (tag: string) => void;
     onSearchExtension: (ext: string) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
@@ -588,6 +590,13 @@
             class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-canvas)] text-[12.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none resize-y transition"
           ></textarea>
         </div>
+      {/if}
+
+      {#if !item._queued}
+        <button type="button" onclick={() => onAroundTime(item)}
+          class="flex items-center gap-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-md -ml-1.5 px-1.5 py-1 cursor-pointer">
+          <Icon name="clock" size={14} /> Saved around this time
+        </button>
       {/if}
 
       <!-- Channel, Extension Pill & Tags -->

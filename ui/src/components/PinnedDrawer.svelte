@@ -21,6 +21,8 @@
     onClose,
     onRetry,
     onJumpItem,
+    onItemContextMenu,
+    onAttachmentContextMenu,
     onUnpin,
     onOpenLightbox,
     onToggleSelectAttachment,
@@ -37,6 +39,8 @@
     onClose: () => void;
     onRetry?: () => void;
     onJumpItem: (item: Item) => void;
+    onItemContextMenu: (e: MouseEvent, item: Item) => void;
+    onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item) => void;
     onUnpin: (item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
@@ -139,7 +143,7 @@
       {:else}
         {#each sortedItems as it (it.id)}
           {@const primaryAtt = it.attachments?.[0] ?? null}
-          <div class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
+          <article oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
               <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
                 pinned {formatRelativeDate(it.pinned_at || it.created_at)}
@@ -211,6 +215,7 @@
                     draggable={!inTauri && !att.source_offline}
                     onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
                     onpointerdown={(e) => handleAttachmentPointerDown(e, att)}
+                    oncontextmenu={(e) => onAttachmentContextMenu(e, att, it)}
                     ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, att)}
                     class={`group/patt flex items-center gap-2 p-1.5 rounded-md border transition select-none cursor-grab ${
                       isSel
@@ -274,7 +279,7 @@
                 {/each}
               </div>
             {/if}
-          </div>
+          </article>
         {/each}
       {/if}
     </div>
