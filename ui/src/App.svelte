@@ -34,14 +34,12 @@
     createCategory,
     createChannel,
     createSavedView,
-    createShare,
     createThread,
     deleteChannel,
     deleteItem,
     deleteSavedView,
     denyPairingSession,
     discoverNearbyHubs,
-    fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
     fetchGlobalItems,
@@ -50,7 +48,6 @@
     fetchStatus,
     fetchTabDump,
     getAuthToken,
-    getDownloadUrl,
     getEffectiveHubUrl,
     getLibraryHandoffStatus,
     getStorageMigration,
@@ -132,15 +129,17 @@
     openFloatWindow,
     openUrlsInNewBrowserWindow,
     prewarmDragAttachments,
-    revealAttachmentInFileManager,
     revealInFinder,
     saveAttachmentToDownloads,
     setHubConfig,
     setUiZoom,
     shouldIgnoreFileDrop,
     subscribeNativeOutboundDragEvents,
+    type QuickFindResult,
     type StashEventPayload
   } from './lib/native';
+  import { copyAttachments, copyTextWithFallback, createDayShare, revealAttachment } from './lib/assetActions';
+  import { rememberUse } from './lib/quickFind';
   import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
 
   import Icon from './components/Icon.svelte';
@@ -152,6 +151,7 @@
   import MediaGrid from './components/MediaGrid.svelte';
   import Composer from './components/Composer.svelte';
   import QuickFind from './components/QuickFind.svelte';
+  import QuickFindWindow from './components/QuickFindWindow.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
   import DateFilterPopover from './components/DateFilterPopover.svelte';
@@ -520,7 +520,13 @@
     }, 180);
   }
 
+  $effect(() => {
+    if (lightboxEntry) rememberUse(activeLibraryId, lightboxEntry.item.id, lightboxEntry.att.id);
+    if (readerLink) rememberUse(activeLibraryId, readerLink.item_id);
+  });
+
   function openInspector(item: Item, attachmentId?: string | null) {
+    rememberUse(activeLibraryId, item.id, attachmentId ?? undefined);
     pinnedDrawerOpen = false;
     activeReplyParent = null;
     focusedItemId = item.id;
@@ -805,53 +811,16 @@
     }
   }
 
-  async function copyTextWithFallback(text: string): Promise<boolean> {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {}
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
-
   async function handleShareItemIds(itemIds: string[], title?: string) {
-    const unique = [...new Set(itemIds.filter(Boolean))];
-    if (unique.length === 0) return;
-    let created;
+    if (!itemIds.length) return;
     try {
-      created = await createShare({ item_ids: unique, ttl_sec: 86400, title });
+      const { url, copied } = await createDayShare(itemIds, statusInfo, title);
+      if (copied) showToast('24h read-only link copied');
+      else showToast('24h share created', {
+        actionLabel: 'Open', onAction: () => { void openExternalUrl(url); }, durationMs: 6000
+      });
     } catch {
       showToast('Failed to create share link');
-      return;
-    }
-    const base =
-      statusInfo?.tailscale?.serve_active && statusInfo?.tailscale?.serve_url
-        ? statusInfo.tailscale.serve_url
-        : getEffectiveHubUrl();
-    const path = created.url || `/s/${created.token}`;
-    const fullUrl = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
-    const copied = await copyTextWithFallback(fullUrl);
-    if (copied) {
-      showToast('24h read-only link copied');
-    } else {
-      showToast(`24h share created: ${path}`, {
-        actionLabel: 'Open',
-        onAction: () => {
-          openExternalUrl(fullUrl).catch(() => {});
-        },
-        durationMs: 6000
-      });
     }
   }
 
@@ -879,20 +848,6 @@
     }
   }
 
-  async function handleCopyItem(item: Item) {
-    const text =
-      item.body?.trim() ||
-      item.links?.[0]?.article_text?.trim() ||
-      item.links?.[0]?.article_markdown?.trim() ||
-      item.links?.[0]?.description?.trim() ||
-      item.links?.[0]?.url ||
-      item.attachments?.[0]?.filename ||
-      '';
-    if (!text) return;
-    const ok = await copyTextWithFallback(text);
-    showToast(ok ? 'Copied to clipboard' : 'Copy failed');
-  }
-
   async function applyUiZoom(next: number, showFeedback = true) {
     const clamped = Math.round(Math.max(0.7, Math.min(1.5, next)) * 100) / 100;
     try {
@@ -907,24 +862,9 @@
   }
 
   async function handleRevealAttachment(att: Attachment) {
-    if (att.source_offline) {
-      showToast('Linked source is offline');
-      return;
-    }
     try {
-      let localPath: string | null = null;
-      try {
-        const loc = await fetchAttachmentLocation(att.id);
-        if (loc.exists_on_hub && loc.local_path) {
-          localPath = loc.local_path;
-        }
-      } catch {}
-      await revealAttachmentInFileManager({
-        attachmentId: att.id,
-        filename: att.filename,
-        downloadUrl: getDownloadUrl(att.content_url),
-        localPath
-      });
+      await revealAttachment(att);
+      rememberUse(activeLibraryId, att.item_id, att.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to open file location');
     }
@@ -1043,6 +983,22 @@
       shortcut: 'I',
       onSelect: () => openInspector(item, att.id)
     });
+    if (!att.source_offline) {
+      entries.push({
+        kind: 'action',
+        id: 'copy-attachment',
+        label: att.kind === 'image' ? 'Copy Image' : tauriActive ? 'Copy File' : 'Copy File Link',
+        icon: 'copy',
+        onSelect: async () => {
+          try {
+            showToast(await copyAttachments([att]));
+            rememberUse(activeLibraryId, item.id, att.id);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err));
+          }
+        }
+      });
+    }
     if (tauriActive && att.kind === 'image' && !att.source_offline) {
       entries.push({
         kind: 'action',
@@ -1182,6 +1138,7 @@
           icon: 'link',
           onSelect: async () => {
             const ok = await copyTextWithFallback(linkUrl);
+            if (ok) rememberUse(activeLibraryId, item.id);
             showToast(ok ? 'URL copied' : 'Copy failed');
           }
         });
@@ -1205,6 +1162,7 @@
           icon: 'copy',
           onSelect: async () => {
             const ok = await copyTextWithFallback(copyableText);
+            if (ok) rememberUse(activeLibraryId, item.id);
             showToast(ok ? 'Text copied' : 'Copy failed');
           }
         });
@@ -2777,7 +2735,7 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (windowMode === 'quick-capture' || windowMode === 'float') return;
+    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float') return;
     if (e.defaultPrevented) return;
 
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -3048,7 +3006,7 @@
   }
 
   function handleWindowPaste(e: ClipboardEvent) {
-    if (windowMode === 'quick-capture' || windowMode === 'float') return;
+    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float') return;
     if (
       quickFindOpen ||
       settingsOpen ||
@@ -3186,7 +3144,7 @@
       document.addEventListener('click', onExternalLinkClick, true);
     }
 
-    if (windowMode === 'quick-capture' || windowMode === 'float' || isPairRoute) {
+    if (windowMode === 'quick-capture' || windowMode === 'quick-find' || windowMode === 'float' || isPairRoute) {
       if (isCustomThemeMode(themeMode)) {
         syncCustomThemeIfActive(themeMode, false);
       }
@@ -3221,6 +3179,19 @@
       }
     });
 
+    const unlistenFind = listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', async (result) => {
+      quickFindOpen = false;
+      activeTabDumpId = null;
+      lightboxEntry = null;
+      readerLink = null;
+      settingsOpen = false;
+      try {
+        if (result.kind === 'channel') await selectNav({ kind: 'channel', slug: result.slug });
+        else await jumpToItem(await fetchItem(result.id));
+      } catch {
+        showToast('That result is no longer available.');
+      }
+    });
     let warmPanels: number | undefined;
     let unlistenStash: (() => void) | null = null;
     let unlistenOutboundDrag: (() => void) | null = null;
@@ -3311,6 +3282,8 @@
       setOfflineStorageErrorHandler(null);
       setLibraryRelocatedHandler(null);
       unwatchTheme();
+      void unlistenFind.then((remove) => remove());
+      if (toastTimer) clearTimeout(toastTimer);
       unlistenStash?.();
       unlistenOutboundDrag?.();
       if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
@@ -3344,6 +3317,8 @@
   {/if}
 {:else if windowMode === 'quick-capture'}
   <QuickCaptureView />
+{:else if windowMode === 'quick-find'}
+  <QuickFindWindow />
 {:else if windowMode === 'float'}
   <FloatBoardView />
 {:else}
@@ -4181,23 +4156,23 @@
     />
   </div>
 
-  <QuickFind
-    open={quickFindOpen}
-    scopeChannelSlug={quickFindScope}
-    initialQuery={quickFindInitialQuery}
-    {channels}
-    recentItems={items}
-    onClose={() => {
-      quickFindOpen = false;
-      quickFindInitialQuery = '';
-    }}
-    onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
-    onSelectItem={jumpToItem}
-    onCopyItem={handleCopyItem}
-    onDownloadAttachment={handleDownloadSingleAttachment}
-    onPinView={handlePinView}
-    onDragError={(msg) => showToast(msg)}
-  />
+  {#if quickFindOpen}
+    <QuickFind
+      scopeChannelSlug={quickFindScope}
+      initialQuery={quickFindInitialQuery}
+      {channels}
+      libraryId={activeLibraryId}
+      status={statusInfo}
+      recentItems={items}
+      onClose={() => {
+        quickFindOpen = false;
+        quickFindInitialQuery = '';
+      }}
+      onSelectChannel={(slug) => selectNav({ kind: 'channel', slug })}
+      onSelectItem={jumpToItem}
+      onPinView={handlePinView}
+    />
+  {/if}
 
   <Lightbox
     entry={lightboxEntry}

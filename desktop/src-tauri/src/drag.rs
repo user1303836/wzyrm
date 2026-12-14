@@ -7,11 +7,11 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_util::future::try_join_all;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::io::{AsyncWriteExt, BufWriter};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use tokio::sync::oneshot;
 use tokio::sync::Semaphore;
 use url::Url;
@@ -999,7 +999,7 @@ pub async fn start_native_drag(
     // Native drag sessions MUST be initiated on the main UI thread (AppKit on
     // macOS, OLE DoDragDrop on Windows). Construct `DragItem` inside the UI
     // closure because its `Data` variant is `!Send` while `Vec<PathBuf>` is `Send`.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let filenames: Vec<String> = resolved_paths
             .iter()
@@ -1024,8 +1024,25 @@ pub async fn start_native_drag(
         let dispatch = window.run_on_main_thread(move || {
             let drag_item = drag::DragItem::Files(resolved_paths);
             let preview_icon = drag::Image::File(preview_icon_path);
+            #[cfg(target_os = "linux")]
+            let source = match win_for_ui.gtk_window() {
+                Ok(source) => source,
+                Err(err) => {
+                    let _ = tx.send(Err(err.to_string()));
+                    return;
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let source = win_for_ui.clone();
+
+            // OLE blocks until drop. AppKit and GTK need the source mapped until the session starts.
+            let is_find = win_for_ui.label() == crate::windows::QUICK_FIND_LABEL;
+            #[cfg(target_os = "windows")]
+            if is_find {
+                let _ = crate::windows::QuickWindow::Find.hide(win_for_ui.app_handle(), true);
+            }
             let result = drag::start_drag(
-                &win_for_ui,
+                &source,
                 drag_item,
                 preview_icon,
                 move |_result, _cursor_pos| {
@@ -1042,6 +1059,10 @@ pub async fn start_native_drag(
                 drag::Options::default(),
             )
             .map_err(|e| format!("native drag failed: {e}"));
+            #[cfg(not(target_os = "windows"))]
+            if is_find && result.is_ok() {
+                let _ = crate::windows::QuickWindow::Find.hide(win_for_ui.app_handle(), true);
+            }
             let _ = tx.send(result);
         });
 
@@ -1064,10 +1085,10 @@ pub async fn start_native_drag(
         final_res
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (&state, &window, &resolved_paths, &preview_icon_path);
-        Err("native OS file drag-out is currently supported on macOS and Windows".to_string())
+        Err("native OS file drag-out is currently supported on macOS, Windows and Linux".to_string())
     }
 }
 

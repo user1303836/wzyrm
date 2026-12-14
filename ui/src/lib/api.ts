@@ -657,7 +657,7 @@ export async function fetchGlobalItems(
   lens: string,
   before?: string,
   limit = 80,
-  opts?: { type?: string; ext?: string; after?: string; beforeDate?: string; date?: string }
+  opts?: { type?: string; ext?: string; after?: string; beforeDate?: string; date?: string; signal?: AbortSignal }
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(limit) });
   if (lens && lens !== 'everything') p.set('lens', lens);
@@ -667,7 +667,7 @@ export async function fetchGlobalItems(
   if (opts?.date) p.set('date', opts.date);
   if (opts?.beforeDate) p.set('before', opts.beforeDate);
   if (before) p.set(opts?.beforeDate ? 'before_id' : 'before', before);
-  return reqJSON<Item[]>(`/api/v1/items?${p.toString()}`);
+  return reqJSON<Item[]>(`/api/v1/items?${p.toString()}`, { signal: opts?.signal });
 }
 
 export async function fetchChannelItems(
@@ -682,6 +682,7 @@ export async function fetchChannelItems(
     date?: string;
     before?: string;
     limit?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<Item[]> {
   const p = new URLSearchParams({ limit: String(opts.limit ?? 80) });
@@ -693,7 +694,7 @@ export async function fetchChannelItems(
   if (opts.date) p.set('date', opts.date);
   if (opts.beforeDate) p.set('before', opts.beforeDate);
   if (opts.before) p.set(opts.beforeDate ? 'before_id' : 'before', opts.before);
-  return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`);
+  return reqJSON<Item[]>(`/api/v1/channels/${encodeURIComponent(slug)}/items?${p.toString()}`, { signal: opts.signal });
 }
 
 export async function fetchItem(id: string, signal?: AbortSignal): Promise<Item> {

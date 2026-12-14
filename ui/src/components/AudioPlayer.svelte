@@ -19,6 +19,7 @@
 
   let {
     attachment,
+    compact = false,
     selected = false,
     selectionMode = false,
     selectedGroup = [],
@@ -31,6 +32,7 @@
     onDragError
   }: {
     attachment: Attachment;
+    compact?: boolean;
     selected?: boolean;
     selectionMode?: boolean;
     selectedGroup?: Attachment[];
@@ -416,13 +418,13 @@
       <div class="flex items-center justify-between gap-2 mb-0.5">
         <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
         <div class="flex items-center gap-1.5 shrink-0 font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
-          {#if attachment.sample_rate}
+          {#if !compact && attachment.sample_rate}
             <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')}kHz</span>
           {/if}
-          {#if attachment.bit_depth}
+          {#if !compact && attachment.bit_depth}
             <span>· {attachment.bit_depth}-bit</span>
           {/if}
-          {#if channelLabel}
+          {#if !compact && channelLabel}
             <span class="hidden sm:inline">· {channelLabel}</span>
           {/if}
           <span>· {formatBytes(attachment.size_bytes)}</span>

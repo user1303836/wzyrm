@@ -1,0 +1,49 @@
+<script lang="ts">
+  import { resolveAssetUrl } from '../lib/api';
+  import type { Attachment, Item } from '../lib/types';
+  import FileTypeIcon from './FileTypeIcon.svelte';
+  import Icon from './Icon.svelte';
+
+  let { item, attachment, size = 36, fill = false }: {
+    item: Item;
+    attachment?: Attachment;
+    size?: number;
+    fill?: boolean;
+  } = $props();
+
+  const image = $derived(attachment
+    ? attachment.thumb_url || (attachment.kind === 'image' && !attachment.source_offline ? attachment.content_url : '')
+    : item.links?.[0]?.image_url || item.links?.[0]?.favicon_url);
+  let failed = $state('');
+</script>
+
+<span class="asset-thumbnail" class:fill style:--size={`${size}px`}>
+  {#if image && image !== failed}
+    <img src={resolveAssetUrl(image)} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
+  {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
+    <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
+  {:else}
+    <Icon
+      name={item.metadata?.kind === 'tab_dump' ? 'app-window' : attachment?.kind === 'audio' ? 'music' :
+        attachment?.kind === 'video' ? 'video' : attachment ? 'image' : item.links?.length ? 'link' : 'file-text'}
+      size={size > 40 ? 20 : 16}
+    />
+  {/if}
+</span>
+
+<style>
+  .asset-thumbnail {
+    flex: none;
+    width: var(--size);
+    height: var(--size);
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .fill { width: 100%; height: 100%; border-radius: var(--radius-card); }
+  img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+</style>

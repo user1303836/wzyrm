@@ -10,6 +10,9 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
+  import { rememberUse } from '../lib/quickFind';
+  import { getStoredLibraryId } from '../lib/offline';
+  import { copyAttachments } from '../lib/assetActions';
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -221,6 +224,7 @@
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      rememberUse(getStoredLibraryId(), item.id);
       copiedEmbedId = lk.id;
       setTimeout(() => {
         if (copiedEmbedId === lk.id) copiedEmbedId = null;
@@ -295,10 +299,13 @@
   }
 
   async function copyContent() {
-    const text = item.body || item.links?.[0]?.url || item.attachments?.[0]?.filename || '';
-    if (!text) return;
+    const text = item.body || item.links?.[0]?.url;
+    const file = item.attachments?.[0];
     try {
-      await navigator.clipboard.writeText(text);
+      if (text) await navigator.clipboard.writeText(text);
+      else if (file) await copyAttachments([file]);
+      else return;
+      rememberUse(getStoredLibraryId(), item.id, text ? undefined : file?.id);
       copied = true;
       setTimeout(() => (copied = false), 1200);
     } catch {}

@@ -67,7 +67,7 @@ flowchart LR
 | **Database & Search** | **SQLite (WAL) + FTS5** (`modernc.org/sqlite`, pure Go) | Zero-CGO single-file DB, native FTS5 full-text search, effortless backups. |
 | **Media Processing** | **`ffmpeg` / `ffprobe`** (optional graceful degradation) | Video poster frames, audio waveform peaks, and media metadata without heavy native bindings. |
 | **Shared UI** | **Svelte 5 + TypeScript + Vite + Tailwind CSS v4** | Compiled fine-grained reactivity (no VDOM overhead), tiny bundle, full CSS/Canvas/WebGL visual freedom, zero React memoization footguns; embedded inside `wzyrmd` for PWA *and* bundled in Tauri. |
-| **Desktop Shell** | **Tauri v2 (Rust)** (Phase 2) | Small footprint (~40–60 MB), fast startup, native tray/menu bar, global capture hotkey, native drag-out to Finder/Explorer/DAWs, OS clipboard integration. |
+| **Desktop Shell** | **Tauri v2 (Rust)** (Phase 2) | Small footprint (~40–60 MB), fast startup, native tray/menu bar, global capture and search hotkeys, native drag-out to Finder/Explorer/DAWs, OS clipboard integration. |
 | **Mobile (Galaxy S25)** | **Installable PWA** (Phase 1) | Served over `https://*.ts.net`, Android **Web Share Target API**, IndexedDB metadata cache + offline capture queue. |
 
 ---
@@ -166,6 +166,6 @@ The storage layer exposes a clean `BlobStore` interface (`Put`, `OpenRange`, `St
   * Svelte 5 Web/PWA UI (Discord-inspired single-player layout, Channels + Standalone & Reply Threads + Categories, Stream ↔ Global Media Grid, `Cmd/Ctrl+K` structured search, `#tags`, `item_refs`, inline waveform/video/image lightbox, Android Web Share Target, IndexedDB cache + offline capture queue).
   * `wzyrm` Go CLI (`--json`, piping, `watch`, `mcp` stdio server, `export`).
 * **Phase 2 — Tauri v2 Desktop App (macOS + Windows):**
-  * Native window, menu bar / system tray, global quick-capture shortcut, local cache, native clipboard hooks, native drag-out to Finder/Explorer/DAWs.
+  * Native window, menu bar / system tray, independent Quick Capture and Quick Find shortcuts, local cache, native clipboard hooks, native drag-out to Finder/Explorer/DAWs.
 * **Phase 3 — Ecosystem & Integrations:**
   * Reference plugins (`yt-dlp` channel pipe, Obsidian vault exporter, local OCR indexer) + reference Hermes Message Gateway adapter.

@@ -12,6 +12,7 @@ use crate::AppState;
 
 pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7433";
 pub const DEFAULT_QUICK_CAPTURE_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+pub const DEFAULT_QUICK_FIND_SHORTCUT: &str = "CommandOrControl+Shift+K";
 pub const DEFAULT_UI_ZOOM: f64 = 1.0;
 pub const MIN_UI_ZOOM: f64 = 0.70;
 pub const MAX_UI_ZOOM: f64 = 1.50;
@@ -22,6 +23,10 @@ fn default_autostart() -> bool {
 
 fn default_quick_capture_shortcut() -> String {
     DEFAULT_QUICK_CAPTURE_SHORTCUT.to_string()
+}
+
+fn default_quick_find_shortcut() -> String {
+    DEFAULT_QUICK_FIND_SHORTCUT.to_string()
 }
 
 fn default_ui_zoom() -> f64 {
@@ -44,6 +49,8 @@ pub struct HubConfig {
     pub autostart_local: bool,
     #[serde(default = "default_quick_capture_shortcut", alias = "quickCaptureShortcut")]
     pub quick_capture_shortcut: String,
+    #[serde(default = "default_quick_find_shortcut", alias = "quickFindShortcut")]
+    pub quick_find_shortcut: String,
     #[serde(default, alias = "doubleCopyEnabled")]
     pub double_copy_enabled: bool,
     #[serde(default = "default_ui_zoom", alias = "uiZoom")]
@@ -71,6 +78,7 @@ impl Default for HubConfig {
             token: None,
             autostart_local: true,
             quick_capture_shortcut: default_quick_capture_shortcut(),
+            quick_find_shortcut: default_quick_find_shortcut(),
             double_copy_enabled: false,
             ui_zoom: DEFAULT_UI_ZOOM,
             library_id: None,
@@ -804,6 +812,7 @@ mod tests {
             token: Some("wz_test_token".to_string()),
             autostart_local: false,
             quick_capture_shortcut: "CommandOrControl+Alt+Space".to_string(),
+            quick_find_shortcut: "CommandOrControl+Alt+K".to_string(),
             double_copy_enabled: true,
             ui_zoom: 1.2,
             library_id: Some("01JXYZLIBRARYID".to_string()),
@@ -822,6 +831,7 @@ mod tests {
         .unwrap();
         let legacy = load_hub_config_from_path(&path);
         assert_eq!(legacy.quick_capture_shortcut, DEFAULT_QUICK_CAPTURE_SHORTCUT);
+        assert_eq!(legacy.quick_find_shortcut, DEFAULT_QUICK_FIND_SHORTCUT);
         assert!(!legacy.double_copy_enabled);
         assert_eq!(legacy.ui_zoom, DEFAULT_UI_ZOOM);
         assert_eq!(legacy.library_id, None);

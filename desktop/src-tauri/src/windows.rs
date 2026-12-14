@@ -7,16 +7,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use url::Url;
 
 use crate::drag::{sanitize_filename, DragAttachment};
-use crate::hub::{load_hub_config, normalize_hub_url, update_hub_config};
+use crate::hub::{load_hub_config, normalize_hub_url, update_hub_config, HubConfig};
 use crate::links::attach_external_link_handlers;
 use crate::tray::flash_tray_tooltip;
 use crate::AppState;
 
-pub const QUICK_CAPTURE_LABEL: &str = "quick-capture";
+pub const QUICK_FIND_LABEL: &str = "quick-find";
 const MAX_FLOAT_ITEMS: usize = 8;
 const BLUR_GRACE_MS: u64 = 250;
 
@@ -43,7 +43,10 @@ struct CreatedItemResponse {
 }
 
 pub struct WindowManager {
-    last_qc_shown_ms: AtomicU64,
+    last_shown: [AtomicU64; 2],
+    shortcuts: Mutex<[Option<Shortcut>; 2]>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    previous_focus: AtomicU64,
     float_counter: AtomicU64,
     float_payloads: Mutex<HashMap<String, FloatPayload>>,
 }
@@ -57,19 +60,65 @@ impl Default for WindowManager {
 impl WindowManager {
     pub fn new() -> Self {
         Self {
-            last_qc_shown_ms: AtomicU64::new(0),
+            last_shown: Default::default(),
+            shortcuts: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            previous_focus: AtomicU64::new(0),
             float_counter: AtomicU64::new(1),
             float_payloads: Mutex::new(HashMap::new()),
         }
     }
 
-    fn mark_qc_shown(&self) {
-        self.last_qc_shown_ms.store(now_ms(), Ordering::SeqCst);
+    fn remember_focus(&self) {
+        #[cfg(target_os = "macos")]
+        let previous = objc2::rc::autoreleasepool(|_| {
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|app| app.processIdentifier())
+                .filter(|&pid| pid > 0 && pid as u32 != std::process::id())
+                .unwrap_or_default() as u64
+        });
+        #[cfg(target_os = "windows")]
+        let previous =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as u64 };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.previous_focus.store(previous, Ordering::SeqCst);
     }
 
-    fn qc_within_blur_grace(&self) -> bool {
-        let shown = self.last_qc_shown_ms.load(Ordering::SeqCst);
-        now_ms().saturating_sub(shown) < BLUR_GRACE_MS
+    fn return_focus(&self, _handle: &AppHandle) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let previous = self.previous_focus.swap(0, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        if previous != 0 {
+            use objc2_app_kit::{
+                NSApplication, NSApplicationActivationOptions, NSRunningApplication,
+            };
+            let _ = _handle.run_on_main_thread(move || {
+                let Some(target) =
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(previous as i32)
+                else {
+                    return;
+                };
+                let options = NSApplicationActivationOptions::empty();
+                if objc2::available!(macos = 14.0) {
+                    let current = NSRunningApplication::currentApplication();
+                    if current.isActive() {
+                        let mtm = objc2::MainThreadMarker::new().expect("Tauri main thread");
+                        NSApplication::sharedApplication(mtm).yieldActivationToApplication(&target);
+                        target.activateFromApplication_options(&current, options);
+                    }
+                } else {
+                    target.activateWithOptions(options);
+                }
+            });
+        }
+        #[cfg(target_os = "windows")]
+        if previous != 0 {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(previous as _);
+            }
+        }
+        // On Wayland and X11, unmapping the popup returns focus through the window manager.
     }
 }
 
@@ -78,10 +127,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub fn normalize_shortcut(raw: &str) -> String {
-    raw.trim().to_string()
 }
 
 pub fn normalize_channel_slug(raw: Option<&str>) -> String {
@@ -122,137 +167,247 @@ pub fn build_channel_items_url(hub_url: &str, channel_slug: &str) -> Result<Stri
     Ok(url.to_string())
 }
 
-fn ensure_quick_capture_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
-    if let Some(existing) = app.get_webview_window(QUICK_CAPTURE_LABEL) {
-        return Ok(existing);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QuickWindow {
+    Capture,
+    Find,
+}
+
+impl QuickWindow {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Capture => "quick-capture",
+            Self::Find => QUICK_FIND_LABEL,
+        }
     }
 
-    let win = attach_external_link_handlers(
-        WebviewWindowBuilder::new(
-            app,
-            QUICK_CAPTURE_LABEL,
-            WebviewUrl::App("index.html?mode=quick-capture".into()),
+    fn ensure(self, app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+        let label = self.label();
+        if let Some(existing) = app.get_webview_window(label) {
+            return Ok(existing);
+        }
+
+        let (title, width, height) = match self {
+            Self::Capture => ("wzyrm Quick Capture", 560.0, 210.0),
+            Self::Find => ("wzyrm Quick Find", 920.0, 580.0),
+        };
+        let url = WebviewUrl::App(format!("index.html?mode={label}").into());
+        let win = attach_external_link_handlers(
+            WebviewWindowBuilder::new(app, label, url)
+                .title(title)
+                .inner_size(width, height)
+                .resizable(false)
+                .decorations(false)
+                .always_on_top(true)
+                .center()
+                .skip_taskbar(true)
+                .visible_on_all_workspaces(self == Self::Find)
+                .disable_drag_drop_handler()
+                .focused(false)
+                .visible(false),
         )
-        .title("wzyrm Quick Capture")
-        .inner_size(560.0, 210.0)
-        .resizable(false)
-        .decorations(false)
-        .always_on_top(true)
-        .center()
-        .skip_taskbar(true)
-        .disable_drag_drop_handler()
-        .visible(false),
-    )
-    .build()
-    .map_err(|e| format!("failed to build quick-capture window: {e}"))?;
+        .build()
+        .map_err(|e| format!("Failed to open {title}: {e}"))?;
 
-    let app_handle = app.clone();
-    let win_clone = win.clone();
-    win.on_window_event(move |event| match event {
-        WindowEvent::Focused(false) => {
-            // Grace period prevents macOS activation focus bounce from hiding the popup immediately.
-            let state = app_handle.state::<AppState>();
-            if !state.windows.qc_within_blur_grace() {
-                let _ = win_clone.hide();
+        let handle = app.clone();
+        win.on_window_event(move |event| match event {
+            WindowEvent::Focused(false) => {
+                // macOS can briefly lose key status while the application activates.
+                let state = handle.state::<AppState>();
+                let shown = state.windows.last_shown[self as usize].load(Ordering::SeqCst);
+                if shown == 0 {
+                    return;
+                }
+                let delay = BLUR_GRACE_MS.saturating_sub(now_ms().saturating_sub(shown));
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    let current = &handle.state::<AppState>().windows.last_shown[self as usize];
+                    if current.load(Ordering::SeqCst) == shown
+                        && handle
+                            .get_webview_window(label)
+                            .is_some_and(|win| !win.is_focused().unwrap_or(true))
+                    {
+                        let _ = self.hide(&handle, false);
+                    }
+                });
             }
-        }
-        WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            let _ = win_clone.hide();
-        }
-        _ => {}
-    });
-
-    Ok(win)
-}
-
-pub fn show_quick_capture_window(app: &AppHandle) -> Result<(), String> {
-    let win = ensure_quick_capture_window(app)?;
-    app.state::<AppState>().windows.mark_qc_shown();
-    let _ = win.center();
-    win.show()
-        .map_err(|e| format!("failed to show quick-capture window: {e}"))?;
-    let _ = win.set_focus();
-    let _ = win.emit("wzyrm://quick-capture-shown", ());
-    Ok(())
-}
-
-pub fn hide_quick_capture_window(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(QUICK_CAPTURE_LABEL) {
-        win.hide()
-            .map_err(|e| format!("failed to hide quick-capture window: {e}"))?;
-    }
-    Ok(())
-}
-
-pub fn toggle_quick_capture_window(app: &AppHandle) {
-    // Spawn off the shortcut/tray handler thread so WebviewWindowBuilder::build never deadlocks WebView2 on Windows.
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Some(win) = handle.get_webview_window(QUICK_CAPTURE_LABEL) {
-            let visible = win.is_visible().unwrap_or(false);
-            let focused = win.is_focused().unwrap_or(false);
-            if visible && focused {
-                let _ = hide_quick_capture_window(&handle);
-                return;
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = self.hide(&handle, true);
             }
-        }
-        let _ = show_quick_capture_window(&handle);
-    });
-}
-
-pub fn register_quick_capture_shortcut(app: &AppHandle, raw_shortcut: &str) -> Result<String, String> {
-    let shortcut = normalize_shortcut(raw_shortcut);
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-
-    if shortcut.is_empty() {
-        return Ok(String::new());
+            _ => {}
+        });
+        Ok(win)
     }
 
-    gs.on_shortcut(shortcut.as_str(), |app_handle, _shortcut, event| {
-        if event.state == ShortcutState::Pressed {
-            toggle_quick_capture_window(app_handle);
+    fn show(self, app: &AppHandle) -> Result<(), String> {
+        let state = app.state::<AppState>();
+        if self == Self::Find {
+            state.windows.remember_focus();
         }
-    })
-    .map_err(|e| format!("failed to register shortcut '{shortcut}': {e}"))?;
+        let win = self.ensure(app)?;
+        state.windows.last_shown[self as usize].store(now_ms(), Ordering::SeqCst);
+        let _ = win.center();
+        win.show().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+        let _ = win.emit(&format!("wzyrm://{}-shown", self.label()), ());
+        Ok(())
+    }
 
-    Ok(shortcut)
+    pub fn hide(self, app: &AppHandle, restore: bool) -> Result<(), String> {
+        if let Some(win) = app.get_webview_window(self.label()) {
+            if win.is_visible().unwrap_or(false) {
+                let focused = restore && win.is_focused().unwrap_or(false);
+                app.state::<AppState>().windows.last_shown[self as usize]
+                    .store(0, Ordering::SeqCst);
+                win.hide().map_err(|e| e.to_string())?;
+                if self == Self::Find {
+                    let _ = win.emit("wzyrm://quick-find-hidden", ());
+                    if focused {
+                        app.state::<AppState>().windows.return_focus(app);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn toggle(self, app: &AppHandle) {
+        // Building on the shortcut/tray thread can deadlock WebView2.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let focused = app.get_webview_window(self.label()).is_some_and(|win| {
+                win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false)
+            });
+            if focused {
+                let _ = self.hide(&app, true);
+            } else if let Err(err) = self.show(&app) {
+                flash_tray_tooltip(&app, err);
+            }
+        });
+    }
+
+    fn bind(self, app: &AppHandle, raw: &str, persist: bool) -> Result<String, String> {
+        let raw = raw.trim();
+        let state = app.state::<AppState>();
+        let mut bindings = state
+            .windows
+            .shortcuts
+            .lock()
+            .map_err(|_| "Shortcut settings unavailable")?;
+        let index = self as usize;
+        let next = parse_shortcut(raw, bindings[1 - index])?;
+        let previous = bindings[index];
+        let gs = app.global_shortcut();
+
+        // Reserve the new binding before retiring the working one.
+        if let Some(key) = next.filter(|_| previous != next) {
+            gs.on_shortcut(key, move |handle, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    self.toggle(handle);
+                }
+            })
+            .map_err(|e| format!("Could not register {raw}: {e}"))?;
+        }
+        if persist {
+            if let Err(err) = update_hub_config(app, |cfg| match self {
+                Self::Capture => cfg.quick_capture_shortcut = raw.to_owned(),
+                Self::Find => cfg.quick_find_shortcut = raw.to_owned(),
+            }) {
+                if let Some(key) = next.filter(|_| previous != next) {
+                    let _ = gs.unregister(key);
+                }
+                return Err(err);
+            }
+        }
+        if let Some(key) = previous.filter(|_| previous != next) {
+            let _ = gs.unregister(key);
+        }
+        bindings[index] = next;
+        Ok(raw.to_owned())
+    }
+}
+
+fn parse_shortcut(raw: &str, other: Option<Shortcut>) -> Result<Option<Shortcut>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let key = raw.parse::<Shortcut>().map_err(|err| err.to_string())?;
+    if Some(key) == other {
+        return Err("Quick Find and Quick Capture need different shortcuts.".into());
+    }
+    Ok(Some(key))
+}
+
+pub fn register_shortcuts(app: &AppHandle, cfg: &HubConfig) {
+    for (window, value) in [
+        (QuickWindow::Capture, &cfg.quick_capture_shortcut),
+        (QuickWindow::Find, &cfg.quick_find_shortcut),
+    ] {
+        if let Err(err) = window.bind(app, value, false) {
+            eprintln!("wzyrm-desktop: {} shortcut: {err}", window.label());
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn show_quick_capture(app: AppHandle) -> Result<(), String> {
-    show_quick_capture_window(&app)
+    QuickWindow::Capture.show(&app)
 }
 
 #[tauri::command]
 pub fn hide_quick_capture(app: AppHandle) -> Result<(), String> {
-    hide_quick_capture_window(&app)
+    QuickWindow::Capture.hide(&app, false)
 }
 
 #[tauri::command]
-pub fn get_quick_capture_shortcut(app: AppHandle) -> Result<String, String> {
-    Ok(load_hub_config(&app).quick_capture_shortcut)
+pub fn get_quick_capture_shortcut(app: AppHandle) -> String {
+    load_hub_config(&app).quick_capture_shortcut
 }
 
 #[tauri::command]
 pub fn set_quick_capture_shortcut(app: AppHandle, shortcut: String) -> Result<String, String> {
-    let previous = load_hub_config(&app).quick_capture_shortcut;
-    let normalized = match register_quick_capture_shortcut(&app, &shortcut) {
-        Ok(s) => s,
-        Err(err) => {
-            if !previous.is_empty() {
-                let _ = register_quick_capture_shortcut(&app, &previous);
-            }
-            return Err(err);
-        }
-    };
+    QuickWindow::Capture.bind(&app, &shortcut, true)
+}
 
-    update_hub_config(&app, |cfg| {
-        cfg.quick_capture_shortcut = normalized.clone();
-    })?;
+#[tauri::command]
+pub async fn show_quick_find(app: AppHandle) -> Result<(), String> {
+    QuickWindow::Find.show(&app)
+}
 
-    Ok(normalized)
+#[tauri::command]
+pub fn hide_quick_find(app: AppHandle) -> Result<(), String> {
+    QuickWindow::Find.hide(&app, true)
+}
+
+#[tauri::command]
+pub fn get_quick_find_shortcut(app: AppHandle) -> String {
+    load_hub_config(&app).quick_find_shortcut
+}
+
+#[tauri::command]
+pub fn set_quick_find_shortcut(app: AppHandle, shortcut: String) -> Result<String, String> {
+    QuickWindow::Find.bind(&app, &shortcut, true)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuickFindResult {
+    Item { id: String },
+    Channel { slug: String },
+}
+
+#[tauri::command]
+pub fn open_quick_find_result(app: AppHandle, result: QuickFindResult) -> Result<(), String> {
+    let main = app
+        .get_webview_window("main")
+        .ok_or("Workspace is closed")?;
+    main.emit_to("main", "wzyrm://quick-find-result", result)
+        .map_err(|e| e.to_string())?;
+    QuickWindow::Find.hide(&app, false)?;
+    crate::tray::show_main_window(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -270,7 +425,9 @@ pub async fn open_float_window(
     let payload = FloatPayload {
         label: label.clone(),
         hub_url: normalize_hub_url(&hub_url),
-        token: token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        token: token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
         items: capped,
     };
 
@@ -404,7 +561,10 @@ pub async fn post_files_multipart(
         .await
         .map_err(|e| format!("failed to upload to hub '{url}': {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("hub returned HTTP {} while stashing files", resp.status()));
+        return Err(format!(
+            "hub returned HTTP {} while stashing files",
+            resp.status()
+        ));
     }
 
     let created = resp.json::<CreatedItemResponse>().await.ok();
@@ -461,6 +621,18 @@ pub async fn stash_files_to_hub(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_shortcuts_are_independent_and_compare_equivalent_bindings() {
+        let cfg = HubConfig::default();
+        let capture = parse_shortcut(&cfg.quick_capture_shortcut, None).unwrap();
+        let find = parse_shortcut(&cfg.quick_find_shortcut, capture).unwrap();
+        assert_ne!(capture, find);
+        assert!(parse_shortcut("Shift+CmdOrCtrl+Space", capture).is_err());
+        assert!(parse_shortcut("CmdOrCtrl+Shift+K", find).is_err());
+        assert!(parse_shortcut("Shift++", capture).is_err());
+        assert_eq!(parse_shortcut("", capture).unwrap(), None);
+    }
 
     #[test]
     fn normalize_channel_slug_defaults_and_strips_hash() {

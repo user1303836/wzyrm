@@ -68,6 +68,14 @@ Both `ffmpeg` and `yt-dlp` are optional—`wzyrm` detects them automatically onc
 ## 4. Finding Fast, Creative Drag-Out & Themes
 
 ### Quick Find, Date Filtering, Inspector & Pinned Drawer
+
+From any desktop app, press **Cmd/Ctrl+Shift+K** or choose **Quick Find** in the tray. Inside wzyrm, **Cmd/Ctrl+K** searches everywhere and **Cmd/Ctrl+F** starts in the current channel. Change the desktop shortcuts under **Settings → Hotkeys**.
+
+1. Browse recent saves from other devices, recently used items on this computer, or all channels. Type to filter, then use the arrow keys. The grid button switches to visual browsing.
+2. Select a thumbnail under the preview or use **Alt/Option+Left/Right** to choose a particular file. A matching filename or extension selects that file automatically.
+3. Drag it into another app, press **Cmd/Ctrl+C** to copy, **Cmd/Ctrl+D** to save, or **Cmd/Ctrl+J** for more actions. **Enter** jumps to the post. **Esc** dismisses the window.
+
+Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` or `xclip`. Browsers copy images when allowed and otherwise copy a link that requires hub access. A 24-hour share link includes the whole post.
 - **`Cmd/Ctrl+K` (Global) / `Cmd/Ctrl+F` (Current Channel):** Search words, filenames, archived article bodies, YouTube transcripts, OCR text, and filters (`type:image`, `type:audio`, `in:#inspo`, `tag:dsp`, `ext:xrns`, `after:7d`, `before:2026-12-01`, `date:2026-10`, `domain:stripe.press`). Act in one keystroke: `Enter` jumps, `Cmd/Ctrl+C` copies, `Cmd/Ctrl+D` saves, or grab a media row's drag handle directly.
 - **Chronological Grid & Date Filter:** The **Media** grid groups items by calendar day with a quiet floating scroll-date pill, and the top bar's **Date** button filters both Stream and Grid views across presets (`Today`, `Last 7d`, `Last 30d`, `This month`) or exact/range dates.
 - **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or right-click -> **Inspect / Info** to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.

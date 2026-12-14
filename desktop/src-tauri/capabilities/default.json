@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for main, quick-capture, and floating reference windows",
-  "windows": ["main", "quick-capture", "float-*"],
+  "description": "Default capability for the workspace, global shortcuts and floating references",
+  "windows": ["main", "quick-capture", "quick-find", "float-*"],
   "permissions": [
     "core:default",
     "core:window:default",

@@ -121,7 +121,8 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Local auto-tagging, routing rules & watched folders:** Zero-model local auto-tagging (capped at 2 tags, 1-click dismissible), deterministic auto-routing rules (**Settings -> Rules**), and `[[watch]]` local folders with zero-copy CoW clones.
 
 ### Instant Recall
-- **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `ext:xrns`, `after:7d`, `date:2026-10`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), and Save (`Cmd/Ctrl+D`).
+- **Global Quick Find (Desktop)** opens over your current app with `Cmd/Ctrl+Shift+K` or the tray’s **Quick Find** command. Browse recents across channels, preview the exact file, then drag it out or copy it to paste in the previous app. Change either global shortcut in **Settings → Hotkeys**.
+- **Quick Find (`Cmd/Ctrl+K` / `Cmd/Ctrl+F`):** Full-text SQLite FTS5 search across notes, filenames, article bodies, YouTube transcripts, OCR text, and structured filters (`type:image`, `in:#audio`, `tag:dsp`, `ext:xrns`, `after:7d`, `date:2026-10`, `domain:stripe.press`) with 1-keystroke Jump (`Enter`), Copy (`Cmd/Ctrl+C`), Save (`Cmd/Ctrl+D`), and Actions (`Cmd/Ctrl+J`).
 - **Studio Metadata Inspector, Date Grid & Saved Views:** Inspect any asset (`i` or right-click **Inspect / Info**) for type-aware audio/video/image metadata, clickable dominant color swatches, native OS file-type icons, and 1-click `.ext` filters; browse Media Grid grouped chronologically by day with a calendar date filter; pin searches as sidebar **Views** or step through audio with `↑`/`↓` auto-audition.
 
 ### Creative Drag-Out & Sharing

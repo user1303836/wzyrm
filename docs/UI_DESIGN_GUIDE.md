@@ -114,7 +114,8 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `status-strip` | Persistent bottom status footer (`StatusStrip.svelte`) |
 | `pinned-drawer` | Channel Pinned right drawer (`PinnedDrawer.svelte`) |
 | `thread-drawer` | Inline reply Thread right drawer (`ThreadDrawer.svelte`) |
-| `quick-find` | `Mod+K` / `Mod+F` Quick Find dialog (`QuickFind.svelte`) |
+| `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
+| `asset-preview` | Live media, reader and file preview (`AssetPreview.svelte`) |
 | `quick-capture` | Floating `⌘⇧Space` capture shell (`QuickCaptureView.svelte`) |
 | `float-board` | Always-on-top moodboard window (`FloatBoardView.svelte`) |
 | `reader` | Clean Markdown article reader modal (`ReaderModal.svelte`) |
@@ -297,18 +298,22 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
 
 ### 4.8 Ultra-Fast Quick Find (`QuickFind.svelte`)
 Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
-* **Two entry points:**
+* **Entry points:**
+  * `Mod+Shift+K` — Desktop global shortcut, independent of Quick Capture. The tray opens the same window. Escape, copy and native drag dismiss it without showing the workspace.
   * `Mod+K` — Global Quick Find across everything.
   * `Mod+F` — Scoped immediately to the active channel (displays a removable `in:#channel` chip inside the input bar; Backspace on empty query clears scope to global).
+* **Empty search** loads the latest 40 saves across channels. Surface other devices first and keep a short, library-scoped, local history of used item and attachment IDs.
+* **Preview** follows the highlighted row or grid tile. Match filenames, extensions, types and extracted text. The preview filmstrip can override the file for clipboard, download, and drag actions.
 * **Instant feel:** Filter cached channels + recent items synchronously on keystroke `0ms`, merge FTS5 server results on `90ms` debounce.
 * **Rich scannable rows (`48px`–`56px`):**
   * Left: `36×36px` rounded thumbnail for images/videos (or crisp `36×36` `--bg-subtle` tile with `16px` vector icon for audio/link/file/note).
   * Center: Single-line primary text with subtle `<mark>` term highlighting (`--accent-soft` fill, bold primary ink—never garish yellow neon), secondary mono line with `#channel`, relative time, link domain or attachment filename/size.
-  * Right (visible on active/hovered row): Compact action affordances + direct drag handle for media attachments so users can drag an asset straight out of Quick Find.
+  * The entire result row or grid tile supports dragging the shown attachment out. Keep actions accessible in the footer.
 * **Direct 1-keystroke actions on the highlighted result:**
   * `Enter` — Jump to item in channel (and highlight/scroll to it)
-  * `Mod+C` — Copy text, URL, or image/filename immediately (with brief subtle toast)
-  * `Mod+D` — Download / export primary attachment immediately
+  * `Mod+C` — Copy actual image pixels, a native file reference, a link or text. Browser fallback copies an image or a hub URL without adding a token.
+  * `Mod+J` — Show keyboard-navigable actions for the highlighted result
+  * `Mod+D` — Download / export the highlighted attachment immediately
   * `↑ / ↓` — Navigate smoothly with `scrollIntoView({ block: 'nearest' })`
 * **Footer bar:** Quiet single-line keycap legend (`↵ Jump · ⌘C Copy · ⌘D Save · Esc Close`).
 

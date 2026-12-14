@@ -1,4 +1,6 @@
 import type { Attachment } from './types';
+import { getStoredLibraryId } from './offline';
+import { rememberUse } from './quickFind';
 import { getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
 import {
   isInternalMoveDragActive,
@@ -28,6 +30,7 @@ export interface HubConfig {
   keep_running_in_background?: boolean;
   launch_at_login?: boolean;
   quick_capture_shortcut?: string;
+  quick_find_shortcut?: string;
   double_copy_enabled?: boolean;
   ui_zoom?: number;
 }
@@ -407,22 +410,26 @@ export async function startNativeDragForAttachments(
   const valid = attachments.filter((a) => !a.source_offline);
   if (valid.length === 0) return false;
 
+  const library = getStoredLibraryId();
   const dragItems = valid.map(toDragAttachment);
+  const start = async (paths: string[]) => {
+    await startNativeDrag(paths, null, dragItems);
+    for (const att of valid) rememberUse(library, att.item_id, att.id);
+    return true;
+  };
   const allCached =
     valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
     (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
   if (allCached) {
     const paths = valid.map((a) => preparedPathCache.get(dragCacheKey(a))!);
-    await startNativeDrag(paths, null, dragItems);
-    return true;
+    return await start(paths);
   }
 
   opts?.onPreparingChange?.(true);
   try {
     const paths = await prepareDragFiles(valid);
     if (paths.length === 0) return false;
-    await startNativeDrag(paths, null, dragItems);
-    return true;
+    return await start(paths);
   } finally {
     opts?.onPreparingChange?.(false);
   }
@@ -490,17 +497,20 @@ export function beginNativePointerDrag(
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', cleanup);
     window.removeEventListener('pointercancel', cleanup);
+    window.removeEventListener('blur', cleanup);
   };
 
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', cleanup);
   window.addEventListener('pointercancel', cleanup);
+  window.addEventListener('blur', cleanup);
 }
 
 export function setBrowserAttachmentDragData(e: DragEvent, att: Attachment): void {
   if (!e.dataTransfer || att.source_offline) return;
   e.stopPropagation();
   markBrowserInternalDragStart();
+  rememberUse(getStoredLibraryId(), att.item_id, att.id);
   const absUrl = new URL(resolveAssetUrl(att.content_url), window.location.origin).href;
   const mime = att.mime_type || 'application/octet-stream';
   const safeName = att.filename.replace(/:/g, '_');
@@ -649,8 +659,37 @@ export async function getQuickCaptureShortcut(): Promise<string> {
 
 export async function setQuickCaptureShortcut(shortcut: string): Promise<string> {
   if (!isTauri()) return shortcut;
-  await invokeTauri<void>('set_quick_capture_shortcut', { shortcut });
-  return shortcut;
+  return invokeTauri<string>('set_quick_capture_shortcut', { shortcut });
+}
+
+export async function showQuickFind(): Promise<void> {
+  if (isTauri()) await invokeTauri<void>('show_quick_find');
+}
+
+export async function hideQuickFind(): Promise<void> {
+  if (isTauri()) await invokeTauri<void>('hide_quick_find');
+}
+
+export async function getQuickFindShortcut(): Promise<string> {
+  return isTauri() ? invokeTauri<string>('get_quick_find_shortcut') : 'CommandOrControl+Shift+K';
+}
+
+export async function setQuickFindShortcut(shortcut: string): Promise<string> {
+  return isTauri() ? invokeTauri<string>('set_quick_find_shortcut', { shortcut }) : shortcut;
+}
+
+export type QuickFindResult = { kind: 'item'; id: string } | { kind: 'channel'; slug: string };
+
+export async function openQuickFindResult(result: QuickFindResult): Promise<void> {
+  await invokeTauri<void>('open_quick_find_result', { result });
+}
+
+export async function copyNativeAttachments(attachments: Attachment[]): Promise<void> {
+  await invokeTauri<void>('copy_attachment_to_clipboard', {
+    hubUrl: getEffectiveHubUrl(),
+    token: getAuthToken(),
+    items: attachments.map(toDragAttachment)
+  });
 }
 
 export async function getDoubleCopyEnabled(): Promise<boolean> {

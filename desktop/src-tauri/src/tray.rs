@@ -8,7 +8,7 @@ use tauri::{App, AppHandle, Manager, Wry};
 
 use crate::clipboard::apply_double_copy_setting;
 use crate::hub::load_hub_config;
-use crate::windows::toggle_quick_capture_window;
+use crate::windows::QuickWindow;
 use crate::AppState;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-icon.png");
@@ -83,17 +83,13 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let cfg = load_hub_config(app.handle());
 
     #[cfg(target_os = "macos")]
-    let qc_label = "Quick Capture (⌘⇧Space)";
-    #[cfg(not(target_os = "macos"))]
-    let qc_label = "Quick Capture (Ctrl+Shift+Space)";
-
-    #[cfg(target_os = "macos")]
     let dc_label = "Double-⌘C Stash";
     #[cfg(not(target_os = "macos"))]
     let dc_label = "Double-Ctrl+C Stash";
 
     let quick_capture_item =
-        MenuItem::with_id(app, "quick_capture", qc_label, true, None::<&str>)?;
+        MenuItem::with_id(app, "quick_capture", "Quick Capture", true, None::<&str>)?;
+    let quick_find_item = MenuItem::with_id(app, "quick_find", "Quick Find", true, None::<&str>)?;
     let show_item = MenuItem::with_id(app, "toggle", "Open wzyrm", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let double_copy_item = CheckMenuItem::with_id(
@@ -115,6 +111,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         app,
         &[
             &quick_capture_item,
+            &quick_find_item,
             &show_item,
             &sep1,
             &double_copy_item,
@@ -136,7 +133,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "quick_capture" => toggle_quick_capture_window(app),
+            "quick_capture" => QuickWindow::Capture.toggle(app),
+            "quick_find" => QuickWindow::Find.toggle(app),
             "toggle" => show_main_window(app),
             "double_copy" => {
                 let next = !app.state::<AppState>().clipboard.is_enabled();

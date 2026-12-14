@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod clipboard;
+mod clipboard_write;
 pub mod drag;
 pub mod drag_preview;
 pub mod files;
@@ -77,13 +78,7 @@ pub fn run() {
 
             tray::setup_tray(app)?;
 
-            if !cfg.quick_capture_shortcut.is_empty() {
-                if let Err(err) =
-                    windows::register_quick_capture_shortcut(app.handle(), &cfg.quick_capture_shortcut)
-                {
-                    eprintln!("wzyrm-desktop: global shortcut registration warning: {err}");
-                }
-            }
+            windows::register_shortcuts(app.handle(), &cfg);
 
             if cfg.double_copy_enabled {
                 app.state::<AppState>()
@@ -135,10 +130,16 @@ pub fn run() {
             windows::hide_quick_capture,
             windows::get_quick_capture_shortcut,
             windows::set_quick_capture_shortcut,
+            windows::show_quick_find,
+            windows::hide_quick_find,
+            windows::get_quick_find_shortcut,
+            windows::set_quick_find_shortcut,
+            windows::open_quick_find_result,
             windows::open_float_window,
             windows::get_float_payload,
             windows::close_float_window,
             windows::stash_files_to_hub,
+            clipboard_write::copy_attachment_to_clipboard,
             clipboard::get_double_copy_enabled,
             clipboard::set_double_copy_enabled,
             links::open_external_url,

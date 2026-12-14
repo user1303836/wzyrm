@@ -56,17 +56,16 @@
   import {
     getDoubleCopyEnabled,
     getHostSettings,
-    getQuickCaptureShortcut,
     isTauri,
     listenTauriEvent,
     openExternalUrl,
     setDoubleCopyEnabled,
     setHostSettings,
-    setQuickCaptureShortcut,
     type HostSettings
   } from '../lib/native';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
+  import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StorageBackupsPanel from './StorageBackupsPanel.svelte';
 
   export type SettingsTab =
@@ -225,9 +224,6 @@
   let importingTheme = $state(false);
 
   let doubleCopyEnabled = $state(false);
-  let quickCaptureShortcut = $state('CommandOrControl+Shift+Space');
-  let shortcutSaved = $state(false);
-  let shortcutError = $state<string | null>(null);
 
   // Add routing rule draft
   let ruleName = $state('');
@@ -331,7 +327,6 @@
       pendingConflict = null;
       themeError = null;
       ruleError = null;
-      shortcutError = null;
       tailscaleActionError = null;
       tailscaleAuthUrl = status?.tailscale?.auth_url ?? null;
       editingDeviceId = null;
@@ -352,7 +347,6 @@
 
       if (inTauri) {
         getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
-        getQuickCaptureShortcut().then((s) => (quickCaptureShortcut = s));
         getHostSettings().then((hs) => (hostSettings = hs));
       }
     }
@@ -549,18 +543,6 @@
       doubleCopyEnabled = await setDoubleCopyEnabled(next);
     } catch {
       doubleCopyEnabled = !next;
-    }
-  }
-
-  async function handleSaveQuickCaptureShortcut(e: SubmitEvent) {
-    e.preventDefault();
-    shortcutError = null;
-    try {
-      await setQuickCaptureShortcut(quickCaptureShortcut.trim());
-      shortcutSaved = true;
-      setTimeout(() => (shortcutSaved = false), 1400);
-    } catch (err) {
-      shortcutError = err instanceof Error ? err.message : 'Invalid shortcut';
     }
   }
 
@@ -1154,28 +1136,7 @@
                 </button>
               </div>
 
-              <form onsubmit={handleSaveQuickCaptureShortcut} class="space-y-1.5">
-                <label for="qc-shortcut" class="block text-[12px] font-medium text-[var(--ink-primary)]">
-                  Global Quick-Capture Shortcut
-                </label>
-                <div class="flex gap-2 max-w-md">
-                  <input
-                    id="qc-shortcut"
-                    bind:value={quickCaptureShortcut}
-                    placeholder="CommandOrControl+Shift+Space"
-                    class="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
-                  />
-                  <button
-                    type="submit"
-                    class="px-3 py-1.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] font-medium transition cursor-pointer"
-                  >
-                    {shortcutSaved ? 'Saved' : 'Apply'}
-                  </button>
-                </div>
-                {#if shortcutError}
-                  <div class="text-[11px] text-[var(--status-danger)]">{shortcutError}</div>
-                {/if}
-              </form>
+              <GlobalShortcutEditor kind="capture" {hotkeys} />
             </div>
           {/if}
 
@@ -1736,6 +1697,13 @@
             {onToast}
           />
         {:else if activeTab === 'hotkeys'}
+          {#if inTauri}
+            <div class="pb-3 border-b border-[var(--border-hairline)]">
+              <p class="text-[11.5px] text-[var(--ink-muted)] mb-1">Available from any app on this computer</p>
+              <GlobalShortcutEditor kind="find" {hotkeys} />
+              <GlobalShortcutEditor kind="capture" {hotkeys} />
+            </div>
+          {/if}
           <div class="flex items-center justify-between gap-2">
             <div>
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Keyboard Shortcuts</div>
