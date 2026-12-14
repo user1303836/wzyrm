@@ -2,11 +2,13 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -517,6 +519,60 @@ func buildVideoMetadata(ext, mimeType string, m probedMedia) map[string]any {
 	return meta
 }
 
+// Average small cells before comparing neighbors so resizing and JPEG noise change few bits.
+func differenceHash(img image.Image) uint64 {
+	b := img.Bounds()
+	var hash uint64
+	for row := range 8 {
+		var previous uint64
+		for col := range 9 {
+			var sum uint64
+			for dy := range 8 {
+				y := b.Min.Y + (16*row+2*dy+1)*b.Dy()/(16*8)
+				for dx := range 8 {
+					x := b.Min.X + (16*col+2*dx+1)*b.Dx()/(16*9)
+					r, g, bl, _ := img.At(x, y).RGBA()
+					sum += uint64(299*r + 587*g + 114*bl)
+				}
+			}
+			if col > 0 {
+				hash <<= 1
+				if previous > sum+64*257*1000 {
+					hash |= 1
+				}
+			}
+			previous = sum
+		}
+	}
+	return hash
+}
+
+func signature(img image.Image) model.ImageSignature {
+	return model.ImageSignature{DHash: fmt.Sprintf("%016x", differenceHash(img)), Colors: extractDominantColors(img)}
+}
+
+func decodeVisual(f io.ReadSeeker) (image.Image, string, error) {
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.Height <= 0 || cfg.Width <= 0 || cfg.Width > 40_000_000/cfg.Height {
+		return nil, "", fmt.Errorf("image exceeds 40 megapixels")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, "", err
+	}
+	return image.Decode(f)
+}
+
+func DecodeSignature(f io.ReadSeeker) (model.ImageSignature, error) {
+	img, _, err := decodeVisual(f)
+	if err != nil {
+		return model.ImageSignature{}, err
+	}
+	return signature(img), nil
+}
+
 func buildImageMetadata(ext, mimeType, format string, img image.Image) map[string]any {
 	meta := map[string]any{
 		"friendly_type": FriendlyFileType(ext, mimeType),
@@ -527,8 +583,12 @@ func buildImageMetadata(ext, mimeType, format string, img image.Image) map[strin
 	if f := friendlyImageFormat(format, ext, mimeType); f != "" {
 		meta["format"] = f
 	}
-	if colors := extractDominantColors(img); len(colors) > 0 {
-		meta["dominant_colors"] = colors
+	if img != nil {
+		sig := signature(img)
+		meta["dhash"] = sig.DHash
+		if len(sig.Colors) > 0 {
+			meta["dominant_colors"] = sig.Colors
+		}
 	}
 	return meta
 }
@@ -562,13 +622,13 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 				decodePath = att.ThumbPath
 			}
 		}
-		if p != nil {
+		if p != nil && (decodePath == "" || att.Width == nil || att.Height == nil) {
 			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
 				cleanup = cl
 				if f, err := os.Open(inPath); err == nil {
 					if cfg, fmtName, decErr := image.DecodeConfig(f); decErr == nil {
 						format = fmtName
-						if att.Width == nil && cfg.Width > 0 {
+						if (att.Width == nil || att.Height == nil) && cfg.Width > 0 {
 							wv, hv := cfg.Width, cfg.Height
 							wPtr, hPtr = &wv, &hv
 						}
@@ -585,7 +645,7 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 		}
 		if decodePath != "" && !strings.Contains(strings.ToLower(att.MimeType), "svg") {
 			if f, err := os.Open(decodePath); err == nil {
-				decoded, fmtName, decErr := image.Decode(f)
+				decoded, fmtName, decErr := decodeVisual(f)
 				f.Close()
 				if decErr == nil {
 					img = decoded
@@ -646,4 +706,73 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 		update = db.MediaMetaUpdate{Metadata: meta}
 		return meta, update
 	}
+}
+
+// BackfillVisuals indexes a small batch on demand and reports if more results may appear.
+func (p *Processor) BackfillVisuals(ctx context.Context) bool {
+	if p == nil {
+		return false
+	}
+	if !p.visualMu.TryLock() {
+		return true
+	}
+	defer p.visualMu.Unlock()
+	const batch = 6
+	ids, err := p.db.UnhashedImages(ctx, p.visualAfter, batch+1)
+	if err != nil {
+		return false
+	}
+	for _, id := range ids[:min(batch, len(ids))] {
+		att, err := p.db.GetAttachment(ctx, id)
+		if err == nil && (att.ThumbPath != "" || att.StorageMode == "linked" || att.StorageBackend == "local") {
+			p.ImageSignature(ctx, att)
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		p.visualAfter = id
+	}
+	if len(ids) > batch {
+		select {
+		case p.visualWork <- struct{}{}:
+		default:
+		}
+		return true
+	}
+	return false
+}
+
+func (p *Processor) visualWorker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.visualWork:
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+				p.BackfillVisuals(ctx)
+			}
+		}
+	}
+}
+
+func (p *Processor) ImageSignature(ctx context.Context, att *model.Attachment) model.ImageSignature {
+	meta := att.Metadata
+	if p != nil && meta["dhash"] == nil {
+		extracted, update := p.ExtractAttachmentMetadata(ctx, att)
+		if extracted["dhash"] != nil {
+			if colors := meta["dominant_colors"]; colors != nil {
+				extracted["dominant_colors"] = colors
+			}
+			_ = p.db.SaveAttachmentMetadata(ctx, att.ID, update)
+			meta = extracted
+		}
+	}
+	var sig model.ImageSignature
+	data, _ := json.Marshal(meta)
+	_ = json.Unmarshal(data, &sig)
+	sig.BlobHash = att.BlobHash
+	return sig
 }

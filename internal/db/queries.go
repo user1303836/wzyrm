@@ -701,6 +701,15 @@ type CreateAttachmentInput struct {
 	SpriteFrames   *int
 	Waveform       []float32
 	ExtractedText  string
+	TranscriptCues []model.TranscriptCue
+}
+
+func encodeCues(cues []model.TranscriptCue) string {
+	if len(cues) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(cues)
+	return string(b)
 }
 
 type CreateItemInput struct {
@@ -856,12 +865,12 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 			INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 			                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 			                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-			                         waveform_json, extracted_text, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                         waveform_json, extracted_text, transcript_cues_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 			att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
 			att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
-			wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+			wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), now.Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1925,12 +1934,12 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 		                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-		                         waveform_json, extracted_text, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                         waveform_json, extracted_text, transcript_cues_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 		att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
 		att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
-		wfJSON, att.ExtractedText, now.Format(time.RFC3339Nano))
+		wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2141,10 +2150,13 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		    sprite_path = CASE WHEN ? != '' THEN ? ELSE sprite_path END,
 		    sprite_frames = COALESCE(?, sprite_frames),
 		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END,
-		    metadata_json = CASE WHEN ? != '' THEN ? ELSE metadata_json END
+		    metadata_json = CASE
+		        WHEN ? = '' THEN metadata_json
+		        WHEN kind = 'image' AND json_valid(metadata_json) THEN json_patch(metadata_json, ?)
+		        ELSE ? END
 		WHERE id = ?
 	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
-		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, attID)
+		u.ThumbPath, u.ThumbPath, u.SpritePath, u.SpritePath, u.SpriteFrames, wfJSON, wfJSON, metaJSON, metaJSON, metaJSON, attID)
 	if err != nil {
 		return nil, err
 	}
@@ -2199,9 +2211,10 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 		    sample_rate = COALESCE(?, sample_rate),
 		    bit_depth = COALESCE(?, bit_depth),
 		    audio_channels = COALESCE(?, audio_channels),
-		    metadata_json = ?
+		    metadata_json = CASE WHEN kind = 'image' AND json_valid(metadata_json)
+		        THEN json_patch(metadata_json, ?) ELSE ? END
 		WHERE id = ?
-	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, attID)
+	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, metaJSON, attID)
 	if err != nil {
 		return err
 	}
@@ -2212,6 +2225,10 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 }
 
 func (d *DB) UpdateAttachmentExtractedText(ctx context.Context, attID, text, actorID string) (*model.Event, error) {
+	return d.UpdateAttachmentTranscript(ctx, attID, text, nil, actorID)
+}
+
+func (d *DB) UpdateAttachmentTranscript(ctx context.Context, attID, text string, cues []model.TranscriptCue, actorID string) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -2230,7 +2247,7 @@ func (d *DB) UpdateAttachmentExtractedText(ctx context.Context, attID, text, act
 		return nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE attachments SET extracted_text = ? WHERE id = ?`, text, attID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE attachments SET extracted_text = ?, transcript_cues_json = ? WHERE id = ?`, text, encodeCues(cues), attID); err != nil {
 		return nil, err
 	}
 	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {

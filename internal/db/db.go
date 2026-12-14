@@ -176,10 +176,16 @@ func (d *DB) migrate(ctx context.Context) error {
 		{"bit_depth", `ALTER TABLE attachments ADD COLUMN bit_depth INTEGER`},
 		{"audio_channels", `ALTER TABLE attachments ADD COLUMN audio_channels INTEGER`},
 		{"metadata_json", `ALTER TABLE attachments ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'`},
+		{"transcript_cues_json", `ALTER TABLE attachments ADD COLUMN transcript_cues_json TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := d.ensureColumn(ctx, "attachments", attCols, spec[0], spec[1]); err != nil {
 			return err
 		}
+	}
+
+	if _, err := d.sql.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_attachments_visual
+		ON attachments(`+imageHashExpr+`, id) WHERE kind = 'image'`); err != nil {
+		return err
 	}
 
 	linkCols, err := d.tableColumns(ctx, "link_embeds")

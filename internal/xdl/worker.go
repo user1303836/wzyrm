@@ -548,7 +548,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		return 0, runErr
 	}
 
-	extractedTranscript := readSubtitlesFromDir(tmpDir)
+	extractedTranscript, cues := readSubtitlesFromDir(tmpDir)
 
 	attached, duplicates := 0, 0
 	firstAttID := ""
@@ -580,8 +580,9 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		kind, normMime := storage.ClassifyAttachment(filename, "")
 
 		transcript := ""
+		var timed []model.TranscriptCue
 		if attached == 0 && extractedTranscript != "" {
-			transcript = extractedTranscript
+			transcript, timed = extractedTranscript, cues
 		}
 
 		att, ev, err := w.db.AddAttachmentToItem(ctx, item.ID, db.CreateAttachmentInput{
@@ -593,6 +594,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			MimeType:       normMime,
 			SizeBytes:      size,
 			ExtractedText:  transcript,
+			TranscriptCues: timed,
 		}, "system:xdl")
 		if err != nil {
 			finish()
@@ -617,8 +619,8 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 
 	// Best-effort separate subtitle pass on YouTube so timedtext HTTP 429s never abort or discard video downloads.
 	if link.Platform == "youtube" && firstAttID != "" && extractedTranscript == "" && w.runYtdlp == nil && ctx.Err() == nil {
-		if transcript := w.fetchYouTubeSubtitles(ctx, ytdlpBin, link); transcript != "" {
-			if ev, err := w.db.UpdateAttachmentExtractedText(ctx, firstAttID, transcript, "system:xdl"); err == nil && ev != nil && w.bus != nil {
+		if transcript, timed := w.fetchYouTubeSubtitles(ctx, ytdlpBin, link); transcript != "" {
+			if ev, err := w.db.UpdateAttachmentTranscript(ctx, firstAttID, transcript, timed, "system:xdl"); err == nil && ev != nil && w.bus != nil {
 				w.bus.Publish(ev)
 			}
 		}
@@ -689,10 +691,10 @@ func (w *Worker) buildYtdlpSubtitleArgs(link MediaLink, outDir string) []string 
 	return args
 }
 
-func (w *Worker) fetchYouTubeSubtitles(ctx context.Context, ytdlpPath string, link MediaLink) string {
+func (w *Worker) fetchYouTubeSubtitles(ctx context.Context, ytdlpPath string, link MediaLink) (string, []model.TranscriptCue) {
 	subDir, err := os.MkdirTemp(w.store.TempDir, "xdl-subs-*")
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	defer os.RemoveAll(subDir)
 
@@ -704,10 +706,10 @@ func (w *Worker) fetchYouTubeSubtitles(ctx context.Context, ytdlpPath string, li
 	return readSubtitlesFromDir(subDir)
 }
 
-func readSubtitlesFromDir(dir string) string {
+func readSubtitlesFromDir(dir string) (string, []model.TranscriptCue) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -717,17 +719,19 @@ func readSubtitlesFromDir(dir string) string {
 	}
 	sort.Strings(names)
 	var parts []string
+	var cues []model.TranscriptCue
 	for _, name := range names {
 		lower := strings.ToLower(name)
 		if strings.HasSuffix(lower, ".vtt") || strings.HasSuffix(lower, ".srt") {
 			if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-				if parsed := ParseSubtitleText(string(raw)); parsed != "" {
+				if parsed, timed := ParseSubtitles(string(raw)); parsed != "" {
 					parts = append(parts, parsed)
+					cues = append(cues, timed...)
 				}
 			}
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), cues
 }
 
 func findJSRuntimes() []string {

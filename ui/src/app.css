@@ -497,6 +497,11 @@ body,
   animation: itemHighlightPulse 1.6s ease-out;
 }
 
+::highlight(search-match), ::highlight(note-match) {
+  background: var(--accent-soft-hover);
+  color: var(--ink-primary);
+}
+
 mark.qf-mark {
   background: var(--accent-soft);
   color: var(--ink-primary);

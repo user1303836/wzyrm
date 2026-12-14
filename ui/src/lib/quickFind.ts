@@ -1,6 +1,8 @@
 import { arenaFileTitle } from './arena.ts';
 import { pieceLabel, provenance } from './pieces.ts';
-import type { Attachment, Item } from './types';
+import { parseSearchFilters } from './searchFilters.ts';
+import { quoteOffsets, quoteRange } from './quoteRange.ts';
+import type { Attachment, Item, MatchContext } from './types';
 
 export interface UsedTarget {
   id: string;
@@ -32,31 +34,29 @@ function words(value: string) {
   return value.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-const kindAliases: Record<string, string> = {
-  img: 'image', images: 'image', pic: 'image', photo: 'image', photos: 'image',
-  vid: 'video', videos: 'video', sound: 'audio', music: 'audio', wav: 'audio',
-  mp3: 'audio', doc: 'document', docs: 'document', pdf: 'document', files: 'file'
-};
-
-export function searchTerms(query: string) {
-  return (query.toLowerCase().match(/"[^"]+"|\S+/g) ?? [])
-    .filter((term) => !term.includes(':') && !term.startsWith('#'))
+function freeWords(text: string) {
+  return (text.toLowerCase().match(/"[^"]+"|\S+/g) ?? [])
     .map((term) => term.replace(/^"|"$/g, '').replace(/\*$/, ''))
     .filter(Boolean);
 }
 
+export function searchTerms(query: string) {
+  return freeWords(parseSearchFilters(query, undefined, true).text);
+}
+
 // The search API ranks whole items. Resolve the matching file before rendering any actions.
 export function matchingAttachments(item: Item, query: string): Attachment[] {
-  const attachments = item.attachments ?? [];
+  let attachments = item.attachments ?? [];
+  const ids = item.matched_attachment_ids;
+  if (ids) attachments = attachments.filter(a => ids.includes(a.id));
+  const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
+  const source = direct && attachments.find(a => a.id === direct);
+  if (source) return [source];
   if (!query.trim() || attachments.length <= 1) return attachments;
-  const kinds: string[] = [];
-  const extensions: string[] = [];
-  for (const match of query.toLowerCase().matchAll(/(?:^|\s)(type|has|ext|extension):([^\s]+)/g)) {
-    const parts = match[2].replace(/["']/g, '').split(',');
-    if (match[1].startsWith('ext')) extensions.push(...parts.map((part) => part.replace(/^\./, '')));
-    else kinds.push(...parts.map((part) => kindAliases[part] ?? part));
-  }
-  const terms = searchTerms(query);
+  const { filters, text } = parseSearchFilters(query, undefined, true);
+  const kinds = filters.filter(f => f.kind === 'type').map(f => f.value);
+  const extensions = filters.filter(f => f.kind === 'ext').map(f => f.value);
+  const terms = freeWords(text);
   const scored = attachments.map((attachment) => {
     const name = attachment.filename.toLowerCase();
     const text = terms.length ? attachment.extracted_text?.toLowerCase() : '';
@@ -80,9 +80,9 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
 export function itemTitle(item: Item, attachment?: Attachment): string {
   const piece = provenance(item);
   if (!attachment && piece) return pieceLabel(piece);
-  const link = item.links?.[0];
+  const link = item.links?.find(l => l.id === item.match_context?.link_id) ?? item.links?.[0];
   if (attachment) return arenaFileTitle(item, attachment) || attachment.filename;
-  return link?.title || item.body?.trim().replace(/\s+/g, ' ') ||
+  return link?.title || item.body?.trim().split('\n', 1)[0].trim().replace(/\s+/g, ' ') ||
     link?.url || (item.metadata?.kind === 'tab_dump' ? 'Tab dump' : 'Untitled item');
 }
 
@@ -96,4 +96,91 @@ export function splitByDevice(items: Item[], device: string) {
     else recent.push(item);
   }
   return { other, recent };
+}
+
+export function resultSwatches(files: Attachment[], limit = 10): string[] {
+  const counts = new Map<string, number>();
+  const seen = new Set<string>();
+  for (const file of files) {
+    const palette = file.metadata?.dominant_colors;
+    if (file.kind !== 'image' || seen.has(file.id) || !Array.isArray(palette)) continue;
+    seen.add(file.id);
+    palette.forEach((value, index) => {
+      if (typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) return;
+      const hex = value.toLowerCase();
+      counts.set(hex, (counts.get(hex) ?? 0) + 1 / (1 + index));
+    });
+  }
+  const top: string[] = [];
+  const channel = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+  for (const [hex] of [...counts].sort((a, b) => b[1] - a[1])) {
+    if (top.some(prev => [1, 3, 5].every(i => Math.abs(channel(prev, i) - channel(hex, i)) < 28))) continue;
+    top.push(hex);
+    if (top.length === limit) break;
+  }
+  return top;
+}
+
+export function matchParts(match: MatchContext) {
+  const chars = Array.from(match.snippet);
+  const parts: string[] = [];
+  let offset = 0;
+  for (const { start, end } of match.highlights) {
+    parts.push(chars.slice(offset, start).join(''), chars.slice(start, end).join(''));
+    offset = end;
+  }
+  parts.push(chars.slice(offset).join(''));
+  return parts;
+}
+
+export function youtubeAt(item: Item, match: MatchContext) {
+  if (match.timestamp_ms == null || match.source !== 'transcript') return;
+  const link = item.links?.find(l => l.id === match.link_id);
+  for (const raw of [link?.canonical_url, link?.url]) {
+    if (!raw || !URL.canParse(raw)) continue;
+    const url = new URL(raw);
+    if (!/^https?:$/.test(url.protocol) || !/^(?:youtu\.be|(?:[\w-]+\.)*youtube\.com)$/.test(url.hostname)) continue;
+    url.searchParams.set('t', String(Math.floor(match.timestamp_ms / 1000)));
+    return url.toString();
+  }
+}
+
+// Highlight the rendered text, including passages split across Markdown elements.
+export function highlightPassage(root: HTMLElement, match: MatchContext, scroller: HTMLElement | undefined, name: string) {
+  const parts = matchParts(match);
+  parts[0] = parts[0].replace(/^…/, '');
+  parts[parts.length - 1] = parts.at(-1)!.replace(/…$/, '');
+  const text = root.textContent ?? '';
+  const excerpt = quoteOffsets(text, parts.join('')) ?? quoteOffsets(text, parts.slice(1, -1).join(''));
+  const ranges: Range[] = [];
+  let offset = excerpt?.start ?? 0;
+  for (let i = 1; i < parts.length; i += 2) {
+    const word = parts[i];
+    const relative = quoteOffsets(text.slice(offset, excerpt?.end), word);
+    if (!relative) continue;
+    const range = quoteRange(root, word, offset + relative.start);
+    if (range) ranges.push(range);
+    offset += relative.end;
+  }
+  if (!ranges.length) return;
+  const range = ranges[0];
+  if (CSS.highlights && typeof Highlight !== 'undefined') {
+    CSS.highlights.set(name, new Highlight(...ranges));
+  } else {
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+  if (scroller) {
+    const bounds = range.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    if (bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
+      scroller.scrollTop += bounds.top - viewport.top - (viewport.height - bounds.height) / 2;
+    }
+  }
+  return () => {
+    CSS.highlights?.delete(name);
+    const selection = window.getSelection();
+    if (selection?.rangeCount && selection.getRangeAt(0) === range) selection.removeAllRanges();
+  };
 }

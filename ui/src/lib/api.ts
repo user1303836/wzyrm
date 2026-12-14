@@ -22,6 +22,7 @@ import type {
   HandoffInspectResponse,
   HandoffState,
   InstallYtdlpResponse,
+  ImageSignature,
   Item,
   ItemsAround,
   NearbyDiscoveryResponse,
@@ -739,14 +740,20 @@ export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signa
   return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
+type SearchPage = { query: string; results: Item[]; signature?: ImageSignature; indexing?: boolean };
+
+export function searchPage(query: string, limit = 60, signal?: AbortSignal, sort?: SearchSort, offset = 0) {
+  const p = new URLSearchParams({ q: query, limit: String(limit) });
+  if (offset) p.set('offset', String(offset));
+  if (sort) p.set('sort', sort === 'oldest' ? 'newest' : sort);
+  return reqJSON<SearchPage>(`/api/v1/search?${p}`, { signal });
+}
+
 export async function searchItems(query: string, limit = 60, signal?: AbortSignal, sort?: SearchSort): Promise<Item[]> {
   const maxPage = 200;
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPage) limit = 60;
   const read = async (offset: number, count: number) => {
-    const p = new URLSearchParams({ q: query, limit: String(count) });
-    if (offset) p.set('offset', String(offset));
-    if (sort) p.set('sort', sort === 'oldest' ? 'newest' : sort);
-    const res = await reqJSON<{ results: Item[] }>(`/api/v1/search?${p}`, { signal });
+    const res = await searchPage(query, count, signal, sort, offset);
     return res.results ?? [];
   };
   if (sort !== 'oldest') return read(0, limit);
@@ -776,6 +783,18 @@ export async function searchItems(query: string, limit = 60, signal?: AbortSigna
   if (tail.length === limit) return tail.reverse();
   const previous = last === 1 ? first : await read((last - 1) * limit, limit);
   return previous.concat(tail).slice(-limit).reverse();
+}
+
+export function searchSimilar(source: string | File | ImageSignature, query: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ q: query, limit: '40' });
+  if (typeof source === 'string') {
+    return reqJSON<SearchPage>(`/api/v1/attachments/${encodeURIComponent(source)}/similar?${params}`, { signal });
+  }
+  const upload = source instanceof File;
+  return reqJSON<SearchPage>(`/api/v1/search/similar?${params}`, {
+    method: 'POST', signal, headers: { 'Content-Type': upload ? source.type || 'application/octet-stream' : 'application/json' },
+    body: upload ? source : JSON.stringify(source)
+  });
 }
 
 export async function createCategory(name: string): Promise<Category> {

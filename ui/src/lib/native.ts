@@ -1,5 +1,5 @@
 import type { ShelfEvents } from './shelf';
-import type { Attachment } from './types';
+import type { Attachment, MatchContext } from './types';
 import { getStoredLibraryId } from './offline';
 import { rememberUse } from './quickFind';
 import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
@@ -719,8 +719,28 @@ export async function setQuickFindShortcut(shortcut: string): Promise<string> {
 
 export type QuickFindResult = { kind: 'item'; id: string } | { kind: 'channel'; slug: string };
 
-export async function openQuickFindResult(result: QuickFindResult): Promise<void> {
+type QuickFindMatch = { id: string; libraryId: string | null; match?: MatchContext };
+const matchEvent = 'wzyrm://quick-find-match';
+
+// The window command carries only the destination. Keep the passage transient and scoped to the main window.
+export async function openQuickFindResult(result: QuickFindResult, match?: MatchContext): Promise<void> {
+  if (result.kind === 'item') {
+    const w = window as Window & { __TAURI__?: { event?: { emitTo?: (target: string, event: string, data: QuickFindMatch) => Promise<void> } } };
+    await w.__TAURI__?.event?.emitTo?.('main', matchEvent, { id: result.id, libraryId: getStoredLibraryId(), match }).catch(() => {});
+  }
   await invokeTauri<void>('open_quick_find_result', { result });
+}
+
+export async function listenQuickFindResults(handler: (result: QuickFindResult, match?: MatchContext) => void) {
+  let pending: QuickFindMatch | undefined;
+  const offMatch = await listenTauriEvent<QuickFindMatch>(matchEvent, data => pending = data);
+  const offResult = await listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', result => {
+    const data = pending;
+    pending = undefined;
+    const same = result.kind === 'item' && data?.id === result.id && data.libraryId === getStoredLibraryId();
+    handler(result, same ? data?.match : undefined);
+  });
+  return () => { offMatch(); offResult(); };
 }
 
 export async function copyNativeAttachments(attachments: Attachment[]): Promise<void> {

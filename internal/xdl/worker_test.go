@@ -411,6 +411,26 @@ today we patch a resonant filter &amp; delay`
 	if strings.Contains(got, "WEBVTT") || strings.Contains(got, "-->") || strings.Contains(got, "<c>") {
 		t.Fatalf("expected cue metadata stripped, got %q", got)
 	}
+	text, cues := ParseSubtitles(vtt)
+	if text != got || len(cues) != 3 || cues[0].StartMs != 1000 || cues[1].StartMs != 3000 || cues[2].Text != "& delay" {
+		t.Fatalf("rolling VTT cues: %+v", cues)
+	}
+}
+
+func TestSubtitleCueTimestamps(t *testing.T) {
+	raw := "\ufeffWEBVTT\r\n\r\nNOTE ignore this\r\nand this\r\n\r\nid01\r\n00:00.000 --> 00:04.123 align:start\r\nOne\r\n123\r\n\r\n14:32.125 --> 14:33.500\r\n<b>Two</b> &amp; three"
+	text, cues := ParseSubtitles(raw)
+	if text != "One 123 Two & three" || len(cues) != 2 || cues[0].StartMs != 0 || cues[0].Text != "One 123" || cues[1].StartMs != 872125 || cues[1].Text != "Two & three" {
+		t.Fatalf("unexpected VTT: %s %+v", text, cues)
+	}
+	text, cues = ParseSubtitles("1\n01:02:03,456 --> 01:02:08,999\nFirst line\nSecond line\n\n2\n01:02:09,123 --> 01:02:10,200\nDone")
+	if text != "First line Second line Done" || len(cues) != 2 || cues[0].StartMs != 3723456 || cues[1].StartMs != 3729123 {
+		t.Fatalf("unexpected SRT: %s %+v", text, cues)
+	}
+	text, cues = ParseSubtitles("plain caption text")
+	if text != "plain caption text" || len(cues) != 0 {
+		t.Fatal("plain captions must stay untimed")
+	}
 }
 
 func TestWorkerYouTubeCaptionsIndexedInFTS(t *testing.T) {
@@ -445,6 +465,9 @@ func TestWorkerYouTubeCaptionsIndexedInFTS(t *testing.T) {
 	hits, err := database.Search(ctx, db.ParseSearchQuery("polyrhythmQuadrature"))
 	if err != nil || len(hits) != 1 || hits[0].ID != item.ID {
 		t.Fatalf("expected FTS5 search to find YouTube caption text, got hits=%d err=%v", len(hits), err)
+	}
+	if m := hits[0].MatchContext; m == nil || m.TimestampMs == nil || *m.TimestampMs != 1000 || m.Label != "YouTube · 0:01" || m.AttachmentID != updated.Attachments[0].ID {
+		t.Fatalf("missing timed match from download: %+v", m)
 	}
 }
 

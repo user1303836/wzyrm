@@ -12,10 +12,11 @@
   import Icon from './Icon.svelte';
 
   let {
-    att, initial, src, corsMode, trimming = $bindable(), stage, clipActions, onReady, onError, onNotice
+    att, initial, initialTimestampMs, src, corsMode, trimming = $bindable(), stage, clipActions, onReady, onError, onNotice
   }: {
     att: Attachment;
     initial?: MediaPiece;
+    initialTimestampMs?: number;
     src: string;
     corsMode?: 'anonymous';
     trimming: boolean;
@@ -89,6 +90,8 @@
     if (initial) {
       video.pause();
       seek(initial.derived_kind === 'video_frame' ? initial.timestamp_ms : range.start_ms);
+    } else if (initialTimestampMs != null) {
+      seek(initialTimestampMs);
     }
   }
 

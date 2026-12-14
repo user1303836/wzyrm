@@ -1,0 +1,293 @@
+package db
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/user1303836/wzyrm/internal/model"
+)
+
+func recallPost(t *testing.T, d *DB, input CreateItemInput) *model.Item {
+	t.Helper()
+	ch, err := d.GetChannel(t.Context(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ChannelID = ch.ID
+	item, _, err := d.CreateItem(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// The UI tests translate the same phrases with January 5, 2026 as the local date.
+func TestRecallPhraseQueries(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	for _, sample := range []struct {
+		kind, name, day, body string
+		duration              int64
+	}{
+		{"image", "station.png", "2026-01-04", "Morning", 0},
+		{"image", "Screenshot-01.png", "2026-01-05", "Pricing", 0},
+		{"image", "cover.jpg", "2026-01-05", "Album cover", 0},
+		{"audio", "loop.wav", "2025-12-30", "Bass synth", 10000},
+		{"audio", "old.wav", "2025-12-29", "Before last week", 900000},
+		{"video", "modular.mp4", "2026-01-05", "Synth https://youtu.be/demo", 590000},
+		{"video", "set.webm", "2026-01-05", "Live https://www.youtube.com/watch?v=set", 600000},
+	} {
+		item := recallPost(t, d, CreateItemInput{
+			Body: sample.body, SourceDevice: "Galaxy S25",
+			Attachments: []CreateAttachmentInput{{Kind: sample.kind, Filename: sample.name, DurationMs: &sample.duration}},
+		})
+		if _, err := d.sql.ExecContext(ctx, `UPDATE items SET created_at=? WHERE id=?`, sample.day+"T12:00:00Z", item.ID); err != nil {
+			t.Fatal(err)
+		}
+		if sample.name == "cover.jpg" {
+			w, h := 120, 170
+			if err := d.SaveAttachmentMetadata(ctx, item.Attachments[0].ID, MediaMetaUpdate{
+				Width: &w, Height: &h, Metadata: map[string]any{"dominant_colors": []string{"#255bbf"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	data, err := os.ReadFile("testdata/recall_phrases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Phrase, Structured, Filename string }
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Phrase, func(t *testing.T) {
+			hits, err := d.Search(ctx, ParseSearchQuery(tc.Structured))
+			if err != nil || len(hits) != 1 || len(hits[0].Attachments) != 1 || hits[0].Attachments[0].Filename != tc.Filename {
+				t.Fatalf("%q: expected only %s, got %+v, %v", tc.Structured, tc.Filename, hits, err)
+			}
+			if q := ParseSearchQuery(tc.Phrase); q.Text != tc.Phrase {
+				t.Errorf("literal search lost %q", tc.Phrase)
+			}
+		})
+	}
+}
+
+func TestRecallFiltersTargetOneAttachmentBeforePaging(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	for _, device := range []string{"iPhone mini", "s25", "work-mac"} {
+		post := recallPost(t, d, CreateItemInput{Body: "Pricing", SourceDevice: device, Tags: []string{"kit"}, Attachments: []CreateAttachmentInput{
+			{Kind: "image", Filename: "red.png"}, {Kind: "image", Filename: "Screenshot 2026.png"}, {Kind: "image", Filename: "tile.jpg"},
+		}})
+		for i, a := range post.Attachments {
+			width, height := []int{200, 100, 80}[i], []int{100, 200, 80}[i]
+			err := d.SaveAttachmentMetadata(ctx, a.ID, MediaMetaUpdate{Width: &width, Height: &height, Metadata: map[string]any{
+				"dominant_colors": []string{[]string{"#ff0011", "#3264eb", "#888888"}[i]},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		query, name string
+		count       int
+	}{
+		{"type:image color:Blue orient:portrait is:screenshot pricing", "Screenshot 2026.png", 3},
+		{"device:phone is:screenshot", "Screenshot 2026.png", 2},
+		{"device:S25 color:#3265ed ext:PNG in:#general tag:kit", "Screenshot 2026.png", 1},
+		{"device:\"phone mini\" aspect:portrait", "Screenshot 2026.png", 1},
+		{"orient:square color:gray", "tile.jpg", 3},
+		{"orient:landscape color:#f00", "red.png", 3},
+		{"color:red orient:portrait", "", 0},
+		{"is:screenshot ext:jpg", "", 0},
+		{"type:video color:blue", "", 0},
+	} {
+		hits, err := d.Search(ctx, ParseSearchQuery(tc.query))
+		if err != nil || len(hits) != tc.count {
+			t.Errorf("%q got %d, want %d, err=%v", tc.query, len(hits), tc.count, err)
+			continue
+		}
+		for _, hit := range hits {
+			if len(hit.MatchedAttachmentIDs) != 1 {
+				t.Fatal(hit.MatchedAttachmentIDs)
+			}
+			for _, a := range hit.Attachments {
+				if a.ID == hit.MatchedAttachmentIDs[0] && a.Filename != tc.name {
+					t.Errorf("%s matched %s", tc.query, a.Filename)
+				}
+			}
+		}
+	}
+	q := ParseSearchQuery("color:blue")
+	q.Limit, q.Offset = 1, 1
+	hits, err := d.Search(ctx, q)
+	if err != nil || len(hits) != 1 || hits[0].SourceDevice != "s25" {
+		t.Fatalf("offset: %+v %v", hits, err)
+	}
+}
+
+func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
+	d := openTestDB(t)
+	for _, ms := range []int64{5900, 600000, 600001} {
+		recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{{Kind: "video", Filename: "test.mp4", DurationMs: &ms}}})
+	}
+	for query, n := range map[string]int{"duration:>10m": 1, "type:video duration:>=10min": 2, "duration:<6s": 1, "duration:<=600": 2, "duration:10minutes": 1, "duration:>1s duration:<0.5m": 1} {
+		hits, err := d.Search(t.Context(), ParseSearchQuery(query))
+		if err != nil || len(hits) != n {
+			t.Errorf("%s got %d, %v", query, len(hits), err)
+		}
+	}
+	const literal = `"is:screenshot" color:noise orient:slanted is:custom duration:forever`
+	if q := ParseSearchQuery(literal); q.Text != literal {
+		t.Errorf("lost literal text %q", q.Text)
+	}
+}
+
+func TestRecallColorAndScreenHeuristics(t *testing.T) {
+	for name, hex := range map[string]string{
+		"red": "#e23332", "orange": "#ffa500", "yellow": "#ffdb01", "green": "#008000", "teal": "#008080", "blue": "#00f", "purple": "#8833cc", "pink": "#ff69b4", "brown": "#a52a2a", "black": "#000", "white": "#fff", "gray": "#8a8a8a",
+	} {
+		c, ok := parseColor(hex)
+		if !ok || !colorMatch(name, []lab{c}) {
+			t.Errorf("%s should match %s", name, hex)
+		}
+	}
+	if !isScreenshot("Screen Shot 01.jpg", "", 0, 0, false) || !isScreenshot("IMG.png", "", 1170, 2532, false) ||
+		!isScreenshot("IMG.jpg", "", 500, 250, true) || isScreenshot("sun.jpg", "", 1080, 2400, false) ||
+		isScreenshot("tiny.png", "", 48, 48, false) {
+		t.Error("screenshot classification")
+	}
+}
+
+func TestSearchMatchContextAndCueFallback(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	video := recallPost(t, d, CreateItemInput{
+		Body: "https://www.youtube.com/watch?v=abc", Tags: []string{"patchbay"},
+		Attachments: []CreateAttachmentInput{
+			{Kind: "video", Filename: "drums.mkv", ExtractedText: "Intro sidechain compression on the kick. Later sidechain.",
+				TranscriptCues: []model.TranscriptCue{
+					{StartMs: 0, Text: "Intro"}, {StartMs: 872123, Text: "sidechain"},
+					{StartMs: 874000, Text: "compression on the kick."}, {StartMs: 899000, Text: "Later sidechain."},
+				}},
+			{Kind: "image", Filename: "board-study.png", ExtractedText: "🌊 — Enable Résumé controls now"},
+			{Kind: "video", Filename: "second.mp4", ExtractedText: "Untimed captions"},
+		},
+	})
+	recallPost(t, d, CreateItemInput{Body: "Mixing notes\n" + strings.Repeat("further ", 30) + "🌟 Café noir with beans " + strings.Repeat("coda ", 44),
+		ArchivedLink: &model.LinkEmbed{URL: "https://groove.example/post", Domain: "groove.example", Title: "Designing dynamics", Description: "Analog techniques", ArticleText: "A preface. A compander for recording.", ArticleMarkdown: "A **compander** for recording."}})
+	if _, err := d.UpdateAttachmentMediaDetails(ctx, video.Attachments[0].ID, MediaMetaUpdate{Metadata: map[string]any{"video_codec": "H.264"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query, source, label, first string
+		timed                       int64
+	}{
+		{`"sidechain compression"`, "transcript", "YouTube · 14:32", "sidechain compression", 872123},
+		{"intro type:video", "transcript", "YouTube · 0:00", "Intro", 0},
+		{"untimed", "transcript", "Transcript", "Untimed", -1},
+		{"resume type:image", "ocr", "Text in image", "Résumé", -1},
+		{"compand", "article", "Article", "compander", -1},
+		{`"cafe noir"`, "body", "#general", "Café noir", -1},
+		{"board", "filename", "Filename", "board", -1},
+		{"patchbay", "tag", "Tag", "patchbay", -1},
+		{"dynamics", "title", "Title", "dynamics", -1},
+		{"groove", "link", "Link", "groove", -1},
+	} {
+		q := ParseSearchQuery(tc.query)
+		for _, q.NewestFirst = range []bool{false, true} {
+			hits, err := d.Search(ctx, q)
+			if err != nil || len(hits) != 1 || hits[0].MatchContext == nil {
+				t.Fatalf("%s missing context: %v %v", tc.query, hits, err)
+			}
+			m := hits[0].MatchContext
+			if m.Source != tc.source || m.Label != tc.label || len(m.Highlights) == 0 || len([]rune(m.Snippet)) > 114 {
+				t.Fatalf("%s: %+v", tc.query, m)
+			}
+			h := m.Highlights[0]
+			if text := string([]rune(m.Snippet)[h.Start:h.End]); text != tc.first {
+				t.Errorf("%s highlight %q, want %q", tc.query, text, tc.first)
+			}
+			if (tc.timed < 0) != (m.TimestampMs == nil) || (m.TimestampMs != nil && *m.TimestampMs != tc.timed) {
+				t.Errorf("unexpected timestamp %s %+v", tc.query, m)
+			}
+			if (m.Source == "article" || m.Source == "title" || m.Source == "link" || tc.timed >= 0) && m.LinkID == "" {
+				t.Errorf("missing link: %+v", m)
+			}
+			if (m.Source == "transcript" || m.Source == "ocr" || m.Source == "filename") && m.AttachmentID == "" {
+				t.Errorf("missing attachment: %+v", m)
+			}
+		}
+	}
+	if _, err := d.UpdateAttachmentExtractedText(ctx, video.Attachments[0].ID, "Replacement intro", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := d.Search(ctx, ParseSearchQuery("intro"))
+	if err != nil || len(hits) != 1 || hits[0].MatchContext.TimestampMs != nil {
+		t.Error("stale timestamp after transcript edit")
+	}
+	hits, err = d.Search(ctx, ParseSearchQuery("type:image"))
+	if err != nil || len(hits) != 1 || hits[0].MatchContext != nil {
+		t.Error("filter-only searches need no excerpt")
+	}
+	raw, _ := json.Marshal(hits[0])
+	if strings.Contains(string(raw), "transcript_cues") {
+		t.Fatal("timings leaked into normal item payload")
+	}
+}
+
+func TestSearchRecallMigrationPreservesOlderAttachments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{{Kind: "video", Filename: "legacy.mp4", ExtractedText: "legacy words"}}})
+	if _, err := d.sql.Exec(`DROP INDEX idx_attachments_visual; ALTER TABLE attachments DROP COLUMN transcript_cues_json`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	for range 2 {
+		d, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hits, err := d.Search(t.Context(), ParseSearchQuery("legacy words"))
+		if err != nil || len(hits) != 1 || hits[0].ID != item.ID || hits[0].MatchContext == nil || hits[0].MatchContext.TimestampMs != nil {
+			t.Fatalf("legacy search: %+v %v", hits, err)
+		}
+		d.Close()
+	}
+}
+
+func BenchmarkVisualSearch(b *testing.B) {
+	d := benchmarkInbox(b)
+	_, err := d.sql.Exec(`INSERT INTO attachments(id,item_id,kind,filename,mime_type,size_bytes,blob_hash,width,height,metadata_json,created_at)
+		SELECT 'study-'||seq||'-'||side,id,'image','study-'||seq||'.jpg','image/jpeg',12345,printf('%064x',100000+2*seq+side),
+		       800,1200,json_object('dhash',printf('%016x',seq*1234567891+side),'dominant_colors',json_array('#255bbf','#fcddb8','#172554')),created_at
+		FROM items CROSS JOIN (SELECT 0 side UNION ALL SELECT 1) WHERE seq<=5000`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, query := range []string{"color:blue orient:portrait", "color:red", "similar"} {
+		b.Run(query, func(b *testing.B) {
+			q := ParseSearchQuery(query)
+			if query == "similar" {
+				q = model.SearchQuery{SimilarTo: &model.ImageSignature{DHash: "00000000499602d3", Colors: []string{"#255bbf", "#fcddb8"}}}
+			}
+			measureInbox(b, func() error {
+				hits, err := d.Search(b.Context(), q)
+				if err == nil && (len(hits) == 0) != (query == "color:red") {
+					b.Fatalf("unexpected result count: %d", len(hits))
+				}
+				return err
+			})
+		})
+	}
+}

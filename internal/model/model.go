@@ -65,6 +65,43 @@ type Item struct {
 	Refs          []ItemRef      `json:"refs,omitempty"`
 	ReplyThreadID *string        `json:"reply_thread_id,omitempty"`
 	ReplyCount    int            `json:"reply_count,omitempty"`
+
+	MatchContext         *MatchContext `json:"match_context,omitempty"`
+	MatchedAttachmentIDs []string      `json:"matched_attachment_ids,omitempty"`
+	Similarity           *Similarity   `json:"similarity,omitempty"`
+}
+
+type TranscriptCue struct {
+	StartMs int64  `json:"start_ms"`
+	Text    string `json:"text"`
+}
+
+// Highlight offsets count Unicode code points in the snippet, end exclusive.
+type Highlight struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+type MatchContext struct {
+	Source       string      `json:"source"`
+	Label        string      `json:"label"`
+	Snippet      string      `json:"snippet"`
+	Highlights   []Highlight `json:"highlights"`
+	AttachmentID string      `json:"attachment_id,omitempty"`
+	LinkID       string      `json:"link_id,omitempty"`
+	TimestampMs  *int64      `json:"timestamp_ms,omitempty"`
+}
+
+type Similarity struct {
+	AttachmentID string  `json:"attachment_id"`
+	Exact        bool    `json:"exact"`
+	Distance     float64 `json:"distance"`
+}
+
+type ImageSignature struct {
+	BlobHash string   `json:"blob_hash"`
+	DHash    string   `json:"dhash"`
+	Colors   []string `json:"dominant_colors"`
 }
 
 type Attachment struct {
@@ -174,12 +211,22 @@ type SearchQuery struct {
 	Domains      []string
 	Extensions   []string
 	From         string // device or author
+	Device       string
 	PinnedOnly   *bool
 	After        *time.Time
 	Before       *time.Time
-	NewestFirst  bool
-	Limit        int
-	Offset       int
+
+	Color               string
+	Orientation         string
+	Screenshot          bool
+	MinDurationMs       *int64
+	MaxDurationMs       *int64
+	SimilarTo           *ImageSignature
+	ExcludeAttachmentID string
+
+	NewestFirst bool
+	Limit       int
+	Offset      int
 }
 
 type ViewDateFilter struct {

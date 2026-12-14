@@ -44,6 +44,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/svelte/')) return 'svelte';
+          if (id.endsWith('/components/QuickFind.svelte')) return 'quick-find';
         }
       }
     }

@@ -6,7 +6,9 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
@@ -176,7 +178,7 @@ func ExtractMediaURLs(body string) []MediaLink {
 var (
 	digitsOnlyRe = regexp.MustCompile(`^[0-9]+$`)
 	vttTagRe     = regexp.MustCompile(`<[^>]+>`)
-	vttTimeRe    = regexp.MustCompile(`^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->`)
+	vttTimeRe    = regexp.MustCompile(`^(?:(\d{1,6}):)?(\d{1,2}):([0-5]\d)[.,](\d{3})\s*-->`)
 )
 
 func ParseMediaURL(raw string) (MediaLink, bool) {
@@ -314,57 +316,79 @@ func splitPathSegs(p string) []string {
 	return out
 }
 
-// ParseSubtitleText strips WebVTT/SRT cue metadata and collapses rolling auto-caption duplicates.
 func ParseSubtitleText(raw string) string {
-	raw = strings.ReplaceAll(raw, "\r\n", "\n")
-	raw = strings.TrimPrefix(raw, "\xef\xbb\xbf")
+	text, _ := ParseSubtitles(raw)
+	return text
+}
 
-	var lines []string
+func ParseSubtitles(raw string) (string, []model.TranscriptCue) {
+	const maxCaptionBytes = 120 * 1024
+	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(raw, "\ufeff"), "\r\n", "\n"), "\n")
+	var text strings.Builder
+	var cues []model.TranscriptCue
 	var prev string
-	inHeaderNote := false
-
-	for _, line := range strings.Split(raw, "\n") {
+	var skip, timed bool
+	var start int64
+	for i, line := range lines {
 		t := strings.TrimSpace(line)
 		if t == "" {
-			inHeaderNote = false
+			skip, timed = false, false
 			continue
 		}
-		upper := strings.ToUpper(t)
-		if strings.HasPrefix(upper, "WEBVTT") || strings.HasPrefix(upper, "KIND:") ||
-			strings.HasPrefix(upper, "LANGUAGE:") || strings.HasPrefix(upper, "STYLE") ||
-			strings.HasPrefix(upper, "NOTE") {
-			inHeaderNote = strings.HasPrefix(upper, "STYLE") || strings.HasPrefix(upper, "NOTE")
+		if skip {
 			continue
 		}
-		if inHeaderNote {
+		if m := vttTimeRe.FindStringSubmatch(t); m != nil {
+			h, _ := strconv.ParseInt(m[1], 10, 64)
+			minute, _ := strconv.ParseInt(m[2], 10, 64)
+			sec, _ := strconv.ParseInt(m[3], 10, 64)
+			ms, _ := strconv.ParseInt(m[4], 10, 64)
+			start = ((h*60+minute)*60+sec)*1000 + ms
+			timed = true
 			continue
 		}
-		if digitsOnlyRe.MatchString(t) || vttTimeRe.MatchString(t) {
-			continue
+		if !timed {
+			upper := strings.ToUpper(t)
+			skip = upper == "STYLE" || upper == "REGION" || upper == "NOTE" || strings.HasPrefix(upper, "NOTE ")
+			if skip || strings.HasPrefix(upper, "WEBVTT") || strings.HasPrefix(upper, "KIND:") ||
+				strings.HasPrefix(upper, "LANGUAGE:") || (i+1 < len(lines) && vttTimeRe.MatchString(strings.TrimSpace(lines[i+1]))) {
+				continue
+			}
 		}
-		cleaned := vttTagRe.ReplaceAllString(t, "")
-		cleaned = html.UnescapeString(cleaned)
-		cleaned = strings.Join(strings.Fields(cleaned), " ")
+		cleaned := strings.Join(strings.Fields(html.UnescapeString(vttTagRe.ReplaceAllString(t, ""))), " ")
 		if cleaned == "" || cleaned == prev {
 			continue
 		}
-		// YouTube auto-captions often repeat the previous line as a prefix of the next cue line.
-		if prev != "" && strings.HasPrefix(cleaned, prev+" ") {
-			suffix := strings.TrimSpace(strings.TrimPrefix(cleaned, prev))
-			if suffix != "" {
-				lines = append(lines, suffix)
-			}
-			prev = cleaned
-			continue
-		}
-		lines = append(lines, cleaned)
+		// Keep rolling captions aligned with the first cue that introduced each word.
+		part := strings.TrimPrefix(cleaned, prev+" ")
 		prev = cleaned
+		space := maxCaptionBytes - text.Len()
+		if text.Len() > 0 {
+			space--
+		}
+		if space <= 0 {
+			break
+		}
+		if len(part) > space {
+			part = part[:space]
+			for len(part) > 0 && !utf8.ValidString(part) {
+				part = part[:len(part)-1]
+			}
+			if part == "" {
+				break
+			}
+		}
+		if text.Len() > 0 {
+			text.WriteByte(' ')
+		}
+		text.WriteString(part)
+		if timed {
+			if n := len(cues); n > 0 && cues[n-1].StartMs == start {
+				cues[n-1].Text += " " + part
+			} else {
+				cues = append(cues, model.TranscriptCue{StartMs: start, Text: part})
+			}
+		}
 	}
-
-	text := strings.Join(lines, " ")
-	const maxCaptionBytes = 120 * 1024
-	if len(text) > maxCaptionBytes {
-		text = text[:maxCaptionBytes]
-	}
-	return text
+	return text.String(), cues
 }

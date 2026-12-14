@@ -6,13 +6,14 @@
   import { ShelfStore } from '../lib/shelf';
   import { getStoredLibraryId } from '../lib/offline';
   import { applyTheme, loadSavedTheme } from '../lib/theme';
-  import type { Channel, StatusResponse } from '../lib/types';
+  import type { Channel, StatusResponse, Tag } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
   import QuickFind from './QuickFind.svelte';
 
   let visible = $state(false);
   let recentRevision = $state(0);
   let channels = $state.raw<Channel[]>([]);
+  let tags = $state.raw<Tag[]>([]);
   let libraryId = $state<string | null>(null);
   let status = $state.raw<StatusResponse | null>(null);
 
@@ -39,6 +40,7 @@
       applyTheme(loadSavedTheme());
       libraryId = cfg?.library_id || getStoredLibraryId();
       channels = [];
+      tags = [];
       status = null;
       visible = true;
       const boot = await fetchBootstrap(signal).catch(() => null);
@@ -56,6 +58,7 @@
         onStatusChange: (connected) => { if (connected) recentRevision++; }
       });
       channels = boot.channels;
+      tags = boot.tags;
       status = boot.status ?? null;
       libraryId = boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? libraryId;
     }
@@ -74,10 +77,10 @@
 
 {#if visible}
   <QuickFind
-    floating {recentRevision} {libraryId} {shelf} channels={displayChannels(channels)} {status}
+    floating {recentRevision} {libraryId} {shelf} channels={displayChannels(channels)} {tags} {status}
     onClose={hideQuickFind}
     onSelectChannel={(slug) => openQuickFindResult({ kind: 'channel', slug })}
-    onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id })}
+    onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id }, item.match_context)}
   />
 {/if}
 <DragPreview />

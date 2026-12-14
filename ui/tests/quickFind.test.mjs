@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchingAttachments, rememberUse, searchTerms, splitByDevice, usedTargets } from '../src/lib/quickFind.ts';
+import { itemTitle, matchParts, matchingAttachments, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
 
 const item = { attachments: [
   { id: 'a', kind: 'image', filename: 'cover.png' },
@@ -23,6 +23,38 @@ test('from other devices is case-insensitive, preserves recency and never duplic
   const { other, recent } = splitByDevice(items, ' mac ');
   assert.deepEqual(other.map((it) => it.id), [0, 3, 6, 7]);
   assert.deepEqual(recent.map((it) => it.id), [1, 2, 4, 5, 8]);
+});
+
+test('search evidence and matching file ids take precedence over filenames', () => {
+  const match = { source: 'ocr', attachment_id: 'c' };
+  const textHit = { ...item, match_context: match };
+  assert.equal(matchingAttachments(textHit, 'cover')[0].id, 'c');
+  assert.deepEqual(matchingAttachments({ ...textHit, matched_attachment_ids: ['a'] }, 'color:blue').map(f => f.id), ['a']);
+  assert.equal(matchingAttachments({ ...item, similarity: { attachment_id: 'c' } }, '')[0].id, 'c');
+  assert.deepEqual(searchTerms('device:"Studio Mac" orient:portrait color:#f00 "deep field"'), ['deep field']);
+  assert.equal(itemTitle({ ...item, links: [{ id: 'a', title: 'First' }, { id: 'b', title: 'Second' }], match_context: { link_id: 'b' } }), 'Second');
+  assert.equal(itemTitle({ body: 'Mixing notes\nA lengthy session diary' }), 'Mixing notes');
+});
+
+test('swatches rank frequent colors and ignore duplicates, invalid colors and non-images', () => {
+  const photo = (id, ...dominant_colors) => ({ id, kind: 'image', metadata: { dominant_colors } });
+  const a = photo('a', '#FF0000', '#f8040a', 'url(foo)');
+  assert.deepEqual(resultSwatches([a, a, photo('b', '#4444cc', '#ff0000'), photo('c', '#4444CC'),
+    { ...photo('d', '#eeeeee'), kind: 'video' }]), ['#4444cc', '#ff0000']);
+});
+
+test('Unicode highlight offsets produce plain text and exact marked terms', () => {
+  assert.deepEqual(matchParts({ snippet: '🎧 <mix> & bass', highlights: [{ start: 3, end: 6 }, { start: 10, end: 14 }] }),
+    ['🎧 <', 'mix', '> & ', 'bass', '']);
+});
+
+test('timed YouTube navigation preserves parameters, handles zero and rejects lookalike domains', () => {
+  const item = { links: [{ id: 'x', url: 'https://www.youtube.com/watch?v=id&t=5', canonical_url: 'https://youtube.com.fake/watch?v=id' }] };
+  const match = { source: 'transcript', link_id: 'x', timestamp_ms: 872999 };
+  assert.equal(youtubeAt(item, match), 'https://www.youtube.com/watch?v=id&t=872');
+  assert.equal(youtubeAt(item, { ...match, timestamp_ms: 0 }), 'https://www.youtube.com/watch?v=id&t=0');
+  assert.equal(youtubeAt(item, { ...match, timestamp_ms: undefined }), undefined);
+  assert.equal(youtubeAt({ links: [{ id: 'x', url: 'https://notyoutube.com/watch?v=id' }] }, match), undefined);
 });
 
 test('usage history stores only identifiers, is bounded, deduplicated, and scoped per library', () => {

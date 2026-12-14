@@ -114,6 +114,22 @@ export interface ItemRef {
   target?: Item;
 }
 
+export interface MatchContext {
+  source: 'transcript' | 'ocr' | 'article' | 'body' | 'filename' | 'tag' | 'link' | 'title';
+  label: string;
+  snippet: string;
+  highlights: { start: number; end: number }[];
+  attachment_id?: string;
+  link_id?: string;
+  timestamp_ms?: number;
+}
+
+export interface ImageSignature {
+  blob_hash: string;
+  dhash: string;
+  dominant_colors: string[] | null;
+}
+
 export interface Item {
   id: string;
   seq: number;
@@ -138,6 +154,9 @@ export interface Item {
   refs?: ItemRef[];
   reply_thread_id?: string | null;
   reply_count?: number;
+  match_context?: MatchContext;
+  matched_attachment_ids?: string[];
+  similarity?: { attachment_id: string; exact: boolean; distance: number };
   // Client-only state for offline capture queue
   _queued?: boolean;
   _queueId?: string;

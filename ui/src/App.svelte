@@ -18,6 +18,7 @@
     HandoffState,
     Item,
     LinkEmbed,
+    MatchContext,
     NavTarget,
     NearbyHub,
     OfflinePin,
@@ -157,13 +158,13 @@
     setUiZoom,
     shouldIgnoreFileDrop,
     subscribeNativeOutboundDragEvents,
-    type QuickFindResult,
+    listenQuickFindResults,
     type StashEventPayload
   } from './lib/native';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
-  import { rememberUse } from './lib/quickFind';
+  import { highlightPassage, rememberUse, youtubeAt } from './lib/quickFind';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
   import { lenses } from './lib/sidebar';
   import { filterQuery, matchesType, typeFilters, utilityActions, type TypeFilter, type UtilityId } from './lib/workspace';
@@ -306,6 +307,7 @@
   const narrowSidebar = new MediaQuery('(width < 48rem)');
   let mobileSidebarOpen = $state(false);
   let quickFind = $state.raw<QuickFindState>();
+  let quickFindImage = $state.raw<Attachment | null>(null);
   let QuickFind = $state.raw<typeof import('./components/QuickFind.svelte').default>();
   let quickFindRef = $state<{ snapshot: () => QuickFindState }>();
   let settingsOpen = $state(false);
@@ -406,9 +408,11 @@
     fallbackItem?: Item | null;
     edit?: { field: 'tag' | 'note' };
   } | null>(null);
-  let lightboxEntry = $state<{ att: Attachment; item: Item; piece?: MediaPiece } | null>(null);
+  let lightboxEntry = $state<{ att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext } | null>(null);
   let restoreLoop = $state.raw<Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null>(null);
   let readerQuote = $state.raw<Quote | null>(null);
+  let readerMatch = $state.raw<MatchContext>();
+  let noteMatch = $state.raw<{ id: string; match: MatchContext }>();
   let selectedTabIds = $state.raw<string[]>([]);
   let readerLink = $state<LinkEmbed | null>(null);
 
@@ -640,7 +644,24 @@
     else if (readerLink) rememberOpened(activeLibraryId, readerLink.item_id);
     else if (activeArena) rememberOpened(activeLibraryId, activeArena.parent.id);
     else if (activeTabDumpId) rememberOpened(activeLibraryId, activeTabDumpId);
-    if (!readerLink) readerQuote = null;
+    if (!readerLink) {
+      readerQuote = null;
+      readerMatch = undefined;
+    }
+    if (!quickFind) quickFindImage = null;
+  });
+
+  $effect(() => {
+    if (!noteMatch) return;
+    if (focusedItemId !== noteMatch.id || quickFind) {
+      noteMatch = undefined;
+      return;
+    }
+    const card = feedViewportEl?.querySelector<HTMLElement>(`article[data-item-id="${CSS.escape(noteMatch.id)}"]`);
+    if (!card || !feedViewportEl) return;
+    const scroller = feedScroll.reading ? undefined : feedViewportEl;
+    if (scroller) feedScroll.release();
+    return highlightPassage(card.querySelector<HTMLElement>('.whitespace-pre-wrap') ?? card, noteMatch.match, scroller, 'note-match');
   });
 
   function closeDrawers() {
@@ -668,15 +689,16 @@
     };
   }
 
-  function openLightbox(att: Attachment, item: Item, piece?: MediaPiece) {
+  function openLightbox(att: Attachment, item: Item, piece?: MediaPiece, match?: MatchContext) {
     const before = captureNavigation();
-    lightboxEntry = { att, item, piece };
+    lightboxEntry = { att, item, piece, match };
     navigation.push(before);
   }
 
-  function openReader(link: LinkEmbed, quote?: Quote) {
+  function openReader(link: LinkEmbed, quote?: Quote, match?: MatchContext) {
     const before = captureNavigation();
     readerQuote = quote ?? null;
+    readerMatch = match;
     readerLink = link;
     navigation.push(before);
   }
@@ -1331,6 +1353,9 @@
         }
       });
     }
+    if (att.kind === 'image' && !item._queued) {
+      entries.push(moreLikeThisAction(() => openQuickFind(null, '', att)));
+    }
     addItemActions(entries, item, triggerEditTags, att);
     entries.push({ kind: 'divider' });
     if (!att.source_offline) {
@@ -1703,6 +1728,9 @@
         clearSelection();
         sharing = null;
         quickFind = undefined;
+        quickFindImage = null;
+        readerMatch = undefined;
+        noteMatch = undefined;
         overlayRequest?.abort();
         activeNav = { kind: 'channel', slug: 'general' };
         applyWorkspace(workspaceState(activeNav));
@@ -2738,6 +2766,28 @@
     return jumpToItem(item);
   }
 
+  async function openSearchResult(item: Item, match = item.match_context) {
+    const att = item.attachments?.find(file => file.id === match?.attachment_id);
+    if (match?.source === 'transcript' && att?.kind !== 'video') {
+      const url = youtubeAt(item, match);
+      if (url && await openExternalUrl(url)) return;
+    }
+    const library = activeLibraryId;
+    await jumpToResult(item);
+    if (!match || focusedItemId !== item.id || activeLibraryId !== library) return;
+    if ((match.source === 'ocr' && att?.kind === 'image') ||
+        (match.source === 'transcript' && match.timestamp_ms != null && att?.kind === 'video')) {
+      openLightbox(att, item, undefined, match);
+    } else if (match.source === 'article') {
+      const link = item.links?.find(link => link.id === match.link_id);
+      if (link) {
+        openReader(link, undefined, match);
+      }
+    } else if (match.source === 'body') {
+      noteMatch = { id: item.id, match };
+    }
+  }
+
   async function restoreSource(piece: Piece) {
     const library = activeLibraryId;
     try {
@@ -3560,8 +3610,9 @@
     if (quickFind && !QuickFind) void loadQuickFind();
   });
 
-  function openQuickFind(scopeSlug: string | null = null, initialQuery = '') {
+  function openQuickFind(scopeSlug: string | null = null, initialQuery = '', image: Attachment | null = null) {
     const before = captureNavigation();
+    quickFindImage = image;
     quickFind = { open: true, scope: scopeSlug, query: initialQuery, highlightedId: null };
     navigation.push(before);
   }
@@ -3820,7 +3871,7 @@
           openQuickFind(null);
           return;
         case 'channel_find':
-          openQuickFind(activeChannel?.slug ?? null);
+          openQuickFind(activeNav.kind === 'channel' ? activeNav.slug : null);
           return;
         case 'toggle_view':
           if (activeArena) return arenaViewRef?.toggleView();
@@ -4097,12 +4148,14 @@
       }
     });
 
-    const unlistenFind = listenTauriEvent<QuickFindResult>('wzyrm://quick-find-result', async (result) => {
+    const unlistenFind = listenQuickFindResults(async (result, match) => {
+      quickFind = undefined;
+      quickFindImage = null;
       aroundAnchor = null;
       settingsOpen = false;
       try {
         if (result.kind === 'channel') await selectNav({ kind: 'channel', slug: result.slug });
-        else await jumpToResult(await fetchItem(result.id));
+        else await openSearchResult(await fetchItem(result.id), match);
       } catch {
         showToast('That result is no longer available.');
       }
@@ -5000,6 +5053,7 @@
           onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
           onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
           onSearchExtension={(ext) => openQuickFind(null, `ext:${ext}`)}
+          onSearchColor={(hex) => openQuickFind(null, `type:image color:${hex}`)}
           onOpenLightbox={openLightbox}
           onOpenTabDump={(target) => openTabDump(target.id)}
           onDownloadAttachment={handleDownloadSingleAttachment}
@@ -5058,8 +5112,10 @@
         scopeChannelSlug={quickFind.scope}
         initialQuery={quickFind.query}
         initialState={quickFind}
+        initialImage={quickFindImage}
         workspace={{ query: workspaceQuery(activeNav), title: headerTitle, viewMode, sort, gridDensity, typeFilter, dateFilter }}
         channels={displayChannels(channels)}
+        {tags}
         libraryId={activeLibraryId}
         {shelf}
         status={statusInfo}
@@ -5068,7 +5124,7 @@
         deviceName={device.name}
         onClose={goBack}
         onSelectChannel={(slug) => selectAndFocusComposer({ kind: 'channel', slug })}
-        onSelectItem={jumpToResult}
+        onSelectItem={openSearchResult}
         onPinView={handlePinView}
       />
     {/key}
@@ -5078,6 +5134,9 @@
     {#key lightboxEntry.att.id}
       <Lightbox
         entry={lightboxEntry}
+        initialShowText={lightboxEntry.match?.source === 'ocr'}
+        highlightQuery={lightboxEntry.match}
+        initialTimestampMs={lightboxEntry.match?.timestamp_ms}
         hasPrev={lightboxIdx > 0}
         hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
         {tauriMac}
@@ -5105,7 +5164,7 @@
   {/if}
 
   {#if panels}
-    <panels.ReaderModal link={readerLink} quote={readerQuote} channel={activeArena?.parent.channel_slug || composeChannelSlug}
+    <panels.ReaderModal link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_slug || composeChannelSlug}
       onSaved={upsertLocalItem} onClose={goBack} />
 
     <panels.SettingsModal

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { autofocus, focusPanel } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
-  import type { Attachment, Channel, GridDensity, Item, SavedViewState, SearchSort, StatusResponse } from '../lib/types';
+  import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
   import type { QuickFindState, WorkspaceState } from '../lib/navHistory';
   import {
     clearRecentSearches, recallItems, recentSearches, rememberOpened, rememberSearch, selectedResult, withoutChannelScope,
@@ -9,14 +9,16 @@
   } from '../lib/exploreMemory';
   import { resolveDateFilterParams } from '../lib/dateFilter';
   import { channelIndex } from '../lib/channels';
-  import { fetchChannelItems, fetchGlobalItems, fetchItem, searchItems, sendToClipboard } from '../lib/api';
+  import { fetchChannelItems, fetchGlobalItems, fetchItem, searchPage, searchSimilar, sendToClipboard } from '../lib/api';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import { isMacPlatform } from '../lib/hotkeys';
-  import { itemTitle, matchingAttachments, rememberUse, searchTerms, splitByDevice } from '../lib/quickFind';
+  import { itemTitle, matchingAttachments, matchParts, rememberUse, resultSwatches, searchTerms, splitByDevice } from '../lib/quickFind';
+  import { capitalize, editSearch, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
+  import SearchFilterMenu from './SearchFilterMenu.svelte';
   import {
     beginNativePointerDrag, fileManagerRevealLabel, isTauri, openExternalUrl,
-    openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData
+    openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData, shouldIgnoreFileDrop
   } from '../lib/native';
   import { itemDragFiles, shelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import { savedRegionFile } from '../lib/pieces';
@@ -27,15 +29,17 @@
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
-    floating = false, scopeChannelSlug = null, initialQuery = '', initialState, workspace, channels, recentItems = [],
+    floating = false, scopeChannelSlug = null, initialQuery = '', initialState, initialImage = null, workspace, channels, tags = [], recentItems = [],
     recentRevision = 0, deviceName = detectDefaultDevice(), libraryId, shelf, status, onClose, onSelectChannel, onSelectItem, onPinView
   }: {
     floating?: boolean;
     scopeChannelSlug?: string | null;
     initialQuery?: string;
     initialState?: QuickFindState;
+    initialImage?: Attachment | null;
     workspace?: WorkspaceState & { query: string; title: string };
     channels: Channel[];
+    tags?: Tag[];
     recentItems?: Item[];
     recentRevision?: number;
     deviceName?: string;
@@ -53,10 +57,20 @@
   const native = isTauri();
   const mod = isMacPlatform ? '⌘' : 'Ctrl+';
   let remote = $state.raw<Item[] | null>(null);
-  const chips = ['type:image', 'type:audio', 'type:video', 'type:link', 'type:file', 'type:tab_dump', 'date:today', 'after:7d', 'pinned:true'];
-  let query = $state(untrack(() => initialQuery));
+  const types = ['image', 'audio', 'video', 'link', 'file'] as const;
+  const attributes = ['When', 'Where', 'Device', 'Color', 'Format'] as const;
+  let query = $state(untrack(() => initialQuery && initialState?.highlightedId == null && !/\s$/.test(initialQuery) ? initialQuery + ' ' : initialQuery));
+  let literal = $state(false);
+  let visual = $state.raw<{ name: string; source: string | File | ImageSignature } | null>(
+    untrack(() => initialImage ? { name: initialImage.filename, source: initialImage.id } : null)
+  );
+  let dropActive = $state(false);
+  let picker: HTMLInputElement;
+  let panel = $state<{ title: FilterPanel; left: number; top: number; edit: number } | null>(null);
+  const parsed = $derived(parseSearchFilters(query, undefined, literal));
+  const chips = $derived(parsed.filters);
   let scopeCleared = $state(false);
-  const scope = $derived(scopeCleared ? null : scopeChannelSlug);
+  const scope = $derived(scopeCleared || chips.some(c => c.kind === 'in') ? null : scopeChannelSlug);
   const scopeId = $derived(scope && (channels.find((c) => c.slug === scope)?.id ?? scope));
   const currentChannels = $derived(channelIndex(channels));
   let previousChannels = untrack(() => channels);
@@ -66,10 +80,11 @@
   let memoryRevision = $state(0);
   let results = $state.raw<Item[]>([]);
   let loading = $state(false);
+  let indexing = $state(false);
   let recentError = $state(false);
-  let searchError = $state(false);
+  let searchError = $state('');
   let grid = $state(untrack(() => initialState?.grid ?? false));
-  let filters = $state(false);
+  let filters = $state(true);
   let pinning = $state(false);
   let pinName = $state('');
   let pinMode = $state<'stream' | 'grid'>('stream');
@@ -94,15 +109,32 @@
   let dragging = false;
   let firstSearch = true;
   let immediate = false;
+  let enterAfterSearch = false;
 
-  const term = $derived(query.trim());
+  const term = $derived(parsed.query);
+  const searching = $derived(Boolean(term || visual));
   const unscoped = $derived(withoutChannelScope(term));
-  const search = $derived(scope && term && unscoped === null ? `in:#${scope} ${term}` : term);
-  const pinQuery = $derived(search || workspace?.query);
+  const search = $derived(scope && searching && unscoped === null ? `in:#${scope} ${term}`.trim() : term);
+  const rememberedQuery = $derived(
+    visual ? '' : scope && query.trim() && !chips.some((chip) => chip.kind === 'in') ? `in:#${scope} ${query.trim()}` : query.trim()
+  );
+  const pinQuery = $derived(visual ? '' : search || workspace?.query || '');
   const workspaceFilters = $derived([
     workspace && workspace.typeFilter !== 'all' ? workspace.typeFilter : '',
     resolveDateFilterParams(workspace?.dateFilter ?? null)?.label
   ].filter(Boolean).join(' · '));
+  const devices = $derived.by(() => {
+    const names = ['phone', deviceName, ...(recents ?? recentItems).map(it => it.source_device || '')];
+    const unique = new Map<string, string>();
+    for (const name of names) {
+      const key = name.trim().toLowerCase();
+      if (key && !unique.has(key)) unique.set(key, name.trim());
+    }
+    return [...unique.values()];
+  });
+  const imageFilters = $derived(Boolean(visual || chips.some(c =>
+    (c.kind === 'type' && c.value === 'image') || ['color', 'orient', 'is'].includes(c.kind)
+  )));
   const highlight = $derived.by(() => {
     const terms = searchTerms(term).filter((word) => word.length >= 2).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
@@ -155,6 +187,8 @@
 
   $effect(() => {
     void search;
+    void visual;
+    enterAfterSearch = false;
     results = [];
     if (!firstSearch) selected = null;
     firstSearch = false;
@@ -166,28 +200,49 @@
   $effect(() => {
     const q = search;
     void recentRevision;
-    searchError = false;
-    loading = Boolean(q);
-    const delay = immediate ? 0 : 90;
+    const seed = visual;
+    searchError = '';
+    loading = Boolean(q || seed);
+    indexing = false;
+    const initialDelay = immediate ? 0 : 90;
     immediate = false;
-    if (!q) return;
+    if (seed) pinning = false;
+    if (!q && !seed) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const timer = setTimeout(async () => {
+    let delay = 400;
+    async function refresh() {
       try {
-        const hits = await searchItems(q, 40, signal);
-        if (!signal.aborted) results = hits;
-      } catch {
-        if (!signal.aborted) searchError = true;
+        const response = seed ? await searchSimilar(seed.source, q, signal) : await searchPage(q, 40, signal);
+        if (signal.aborted) return;
+        if (seed && response.signature) seed.source = response.signature;
+        results = response.results ?? [];
+        indexing = Boolean(response.indexing);
+        if (indexing) {
+          timer = setTimeout(refresh, delay);
+          delay = Math.min(4000, delay * 2);
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          indexing = false;
+          searchError = seed && error instanceof Error ? error.message : 'Couldn’t reach the hub. Showing available items.';
+        }
       } finally {
-        if (!signal.aborted) loading = false;
+        if (!signal.aborted) {
+          loading = false;
+          if (enterAfterSearch && (!indexing || results.length)) {
+            enterAfterSearch = false;
+            void perform(() => jump(active, currentChannel));
+          }
+        }
       }
-    }, delay);
+    }
+    let timer = setTimeout(refresh, initialDelay);
     return () => { clearTimeout(timer); controller.abort(); };
   });
 
   const channelHits = $derived.by(() => {
-    if (!term || term.includes(':') || scope) return [];
+    if (!term || chips.length || visual || term.includes(':') || scope) return [];
     const value = term.toLowerCase().replace(/^#/, '');
     return channels.filter((c) => c.slug.includes(value) || c.name.toLowerCase().includes(value)).slice(0, 4);
   });
@@ -209,9 +264,12 @@
       });
       offset += hits.length;
     }
-    if (term) {
+    if (visual) {
+      add('Exact duplicates', results.filter(it => it.similarity?.exact));
+      add('Visually similar', results.filter(it => !it.similarity?.exact));
+    } else if (term) {
       const q = term.toLowerCase();
-      const instant = q.includes(':') ? [] : [...local, ...cached].filter((it) =>
+      const instant = chips.length || (!loading && !searchError) ? [] : [...local, ...cached].filter((it) =>
         it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
         it.attachments?.some((a) => a.filename.toLowerCase().includes(q)) ||
         it.links?.some((l) => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
@@ -235,6 +293,9 @@
   });
 
   const hits = $derived(groups.flatMap((group) => group.hits));
+  const swatches = $derived(resultSwatches(hits.flatMap(hit =>
+    visual || hit.key.startsWith('used:') ? (hit.attachment ? [hit.attachment] : []) : matchingAttachments(hit.item, term)
+  )));
   const keys = $derived([...channelHits.map((c) => `channel:${c.id}`), ...hits.map((hit) => hit.key)]);
   const index = $derived(selectedResult(keys, hits, selected));
   const active = $derived(hits[index - channelHits.length] as Hit | undefined);
@@ -246,8 +307,8 @@
   const target = $derived(active && fileFor(active));
   const exportFile = $derived(target ?? (active && savedRegionFile(active.item)));
   const currentChannel = $derived(channelHits[index]);
-  const waiting = $derived(term ? loading : recents === null && !recentError);
-  const canWiden = $derived(Boolean(term && (scope || unscoped !== null) && !loading && !searchError && !keys.length));
+  const waiting = $derived(searching ? loading || (indexing && !results.length) : recents === null && !recentError);
+  const canWiden = $derived(Boolean(searching && !visual && (scope || unscoped !== null) && !waiting && !searchError && !keys.length));
 
   export function snapshot(): QuickFindState {
     const id = currentChannel ? `channel:${currentChannel.id}` : active?.item.id;
@@ -262,15 +323,23 @@
   function searchEverywhere() {
     immediate = true;
     scopeCleared = true;
-    query = unscoped ?? term;
+    if (chips.some((chip) => chip.kind === 'in')) {
+      query = [
+        ...chips.filter((chip) => chip.kind !== 'in').map((chip) => chip.raw),
+        parsed.text.trim()
+      ].filter(Boolean).join(' ');
+    } else if (unscoped !== null) {
+      query = unscoped;
+    }
     input.focus();
   }
 
   function togglePin() {
-    filters = false;
+    panel = null;
     pinning = !pinning;
     if (!pinning) return input.focus();
-    pinName = term.slice(0, 28) || workspace?.title || '';
+    const defaultLabel = [...chips.map(f => f.label), parsed.text.trim()].filter(Boolean).join(' ');
+    pinName = (defaultLabel || term).slice(0, 28) || workspace?.title || '';
     pinMode = search ? (grid ? 'grid' : 'stream') : workspace?.viewMode ?? 'stream';
     pinSort = search ? 'relevance' : workspace?.sort ?? 'newest';
     pinDensity = workspace?.gridDensity ?? 'standard';
@@ -281,7 +350,7 @@
     event.preventDefault();
     if (busy || !pinQuery || !onPinView) return;
     const name = pinName.trim() || pinQuery.slice(0, 32);
-    const executed = search;
+    const executed = rememberedQuery || search;
     busy = true;
     try {
       await onPinView(name, pinQuery, {
@@ -308,6 +377,78 @@
     noticeTimer = setTimeout(() => notice = '', 3000);
   }
 
+  function hasFilter(kind: string, value: string) {
+    return chips.some(chip => chip.kind === kind && chip.value === value);
+  }
+
+  function showFilters(event: MouseEvent, title: FilterPanel, edit = -1) {
+    pinning = false;
+    if (panel?.title === title && panel.edit === edit) {
+      panel = null;
+      input.focus();
+      return;
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const bounds = dialog.getBoundingClientRect();
+    panel = { title, edit, left: Math.max(8, Math.min(rect.left - bounds.left, bounds.width - 312)), top: rect.bottom - bounds.top + 4 };
+  }
+
+  function apply(token: string, edit = -1) {
+    const updated = toggleFilter(parsed, token, edit);
+    if (updated == null) return notify('Check the filter value and try again.');
+    if (edit === -2) scopeCleared = true;
+    query = updated;
+    panel = null;
+    input.focus();
+  }
+
+  function remove(index: number) {
+    query = editSearch(parsed, index);
+    panel = null;
+    input.focus();
+  }
+
+  function clearQuery() {
+    query = '';
+    visual = panel = null;
+    literal = false;
+    input.focus();
+  }
+
+  function typeQuery(event: Event) {
+    if (event instanceof InputEvent && event.isComposing) return;
+    panel = null;
+    query = updateSearchText(query, parsed, input.value, event instanceof InputEvent ? event.data : null);
+    if (!query.trim()) literal = false;
+    if (input.value !== parsed.text) input.value = parsed.text;
+  }
+
+  function findImage(file?: File) {
+    if (!file) return;
+    if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|heic|avif|svg)$/i.test(file.name)) return notify('Choose an image to search.');
+    if (!visual) clearQuery();
+    visual = { name: file.name, source: file };
+    input.focus();
+  }
+
+  function handleDrop(e: DragEvent) {
+    if (e.type === 'dragleave') {
+      if (!e.relatedTarget) dropActive = false;
+      return;
+    }
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.stopPropagation();
+    e.preventDefault();
+    dropActive = e.type !== 'drop' && !shouldIgnoreFileDrop(e);
+    if (e.type === 'drop') {
+      if (!shouldIgnoreFileDrop(e)) findImage(e.dataTransfer.files[0]);
+    } else e.dataTransfer.dropEffect = dropActive ? 'copy' : 'none';
+  }
+
+  function outsideMenu(e: Event) {
+    if (panel && e.target instanceof Element && !e.target.closest('[data-filter-menu],[data-filter-trigger]')) panel = null;
+  }
+
   async function perform(run: Action['run']) {
     if (busy) return;
     busy = true;
@@ -324,13 +465,13 @@
 
   function remember(hit: Hit, file?: Attachment) {
     rememberOpened(libraryId, hit.item.id, file?.id);
-    rememberSearch(libraryId, search);
+    rememberSearch(libraryId, rememberedQuery);
     memoryRevision++;
   }
 
   async function jump(hit?: Hit, channel?: Channel) {
     if (dragging) return;
-    rememberSearch(libraryId, search);
+    rememberSearch(libraryId, rememberedQuery);
     if (hit) {
       selected = { key: hit.key, id: hit.item.id, attachmentId: fileFor(hit)?.id };
       rememberOpened(libraryId, hit.item.id, selected.attachmentId);
@@ -346,7 +487,7 @@
       : text && await copyTextWithFallback(text) ? 'Copied to clipboard' : '';
     if (!message) throw new Error('Copy failed');
     rememberUse(libraryId, hit.item.id, file && hit.item.attachments?.some((att) => att.id === file.id) ? file.id : undefined);
-    rememberSearch(libraryId, search);
+    rememberSearch(libraryId, rememberedQuery);
     memoryRevision++;
     if (disposed) return;
     if (floating) onClose();
@@ -356,13 +497,13 @@
   async function save(file: Attachment) {
     if (file.source_offline) throw new Error('Linked source is offline');
     const path = await saveAttachmentToDownloads(file);
-    rememberSearch(libraryId, search);
+    rememberSearch(libraryId, rememberedQuery);
     notify(`${path ? 'Saved' : 'Downloading'} ${file.filename}`);
   }
 
   async function addToShelf(hit: Hit, file?: Attachment) {
     await shelf.add([shelfEntry(hit.item, file)]);
-    rememberSearch(libraryId, search);
+    rememberSearch(libraryId, rememberedQuery);
     if (!disposed) {
       notify('Added to shelf');
       input.focus();
@@ -376,7 +517,7 @@
     const { item } = hit;
     const selectedFile = target;
     const file = exportFile;
-    const link = item.links?.[0];
+    const link = item.links?.find(link => link.id === item.match_context?.link_id) ?? item.links?.[0];
     const url = link?.canonical_url || link?.url;
     const text = item.body?.trim() || link?.article_text || link?.description;
     if (file && !file.source_offline) {
@@ -390,6 +531,10 @@
     if (options.length) options[0].shortcut = `${mod}C`;
     if (file && !file.source_offline) {
       options.push({ label: 'Save to Downloads', icon: 'download', shortcut: `${mod}D`, run: () => save(file) });
+      if (selectedFile?.kind === 'image') options.push({ label: 'More like this', icon: 'image', run: () => {
+        clearQuery();
+        visual = { name: selectedFile.filename, source: selectedFile.id };
+      } });
       if (native && file.kind === 'image') {
         options.push({ label: 'Float Reference', icon: 'pip', run: async () => {
           await openFloatWindow([file]);
@@ -522,6 +667,15 @@
     input.focus();
   }
 
+  function imageActions(e: MouseEvent, hit?: Hit) {
+    if (e.shiftKey || !hit || fileFor(hit)?.kind !== 'image' || hit.item._queued) return;
+    e.preventDefault();
+    e.stopPropagation();
+    selected = { key: hit.key, id: hit.item.id, attachmentId: fileFor(hit)?.id };
+    menu = false;
+    toggleActions();
+  }
+
   function moveAction(next: number) {
     actionIndex = (next + actions.length) % actions.length;
     dialog.querySelector<HTMLElement>(`[data-action="${actionIndex}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -535,13 +689,13 @@
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
     if (e.key === 'Escape') {
       handled();
-      if (menu) toggleActions();
+      if (panel) { panel = null; input.focus(); }
+      else if (menu) toggleActions();
       else if (pinning) { pinning = false; input.focus(); }
-      else if (filters) { filters = false; input.focus(); }
       else onClose();
       return;
     }
-    if ((pinning && !menu) || e.target instanceof HTMLVideoElement) return;
+    if (panel || (pinning && !menu) || e.target instanceof HTMLVideoElement) return;
     if (command && key === 'c' && ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString())) return;
     if (command && key === 'j') { handled(); toggleActions(); return; }
     if (menu && active) {
@@ -569,9 +723,11 @@
     } else if (command && e.shiftKey && key === 'g') {
       handled();
       toggleGrid();
-    } else if (e.key === 'Backspace' && !query && scope && e.target === input) {
+    } else if (e.key === 'Backspace' && e.target === input && !input.selectionStart && !input.selectionEnd && (chips.length || visual || scope)) {
       handled();
-      scopeCleared = true;
+      if (chips.length) remove(chips.length - 1);
+      else if (visual) visual = null;
+      else scopeCleared = true;
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !command && !e.altKey && !e.shiftKey) {
       handled();
       stepVertical(e.key === 'ArrowDown' ? 1 : -1);
@@ -582,13 +738,14 @@
         handled();
         const idx = files.findIndex((file) => file.id === target?.id);
         selectAttachment(files[(idx + dir + files.length) % files.length]);
-      } else if (!e.altKey && (e.target !== input || !query) && (grid || active?.key.startsWith('used:'))) {
+      } else if (!e.altKey && (e.target !== input || !parsed.text) && (grid || active?.key.startsWith('used:'))) {
         handled();
         pick(index + dir, true);
       }
     } else if (e.key === 'Enter' && (e.target === input || e.target === document.body)) {
       handled();
       if (canWiden) searchEverywhere();
+      else if (searching && waiting && !currentChannel && !results.length) enterAfterSearch = true;
       else void perform(() => jump(active, currentChannel));
     }
   }
@@ -599,12 +756,19 @@
     window.addEventListener('keydown', keydown, true);
     window.addEventListener('storage', refreshMemory);
     window.addEventListener('dragend', refreshMemory);
+    window.addEventListener('pointerdown', outsideMenu, true);
+    window.addEventListener('focusin', outsideMenu, true);
+    const dragEvents = ['dragenter', 'dragover', 'dragleave', 'drop'] as const;
+    for (const name of dragEvents) window.addEventListener(name, handleDrop, true);
     return () => {
       disposed = true;
       clearTimeout(noticeTimer);
       window.removeEventListener('keydown', keydown, true);
       window.removeEventListener('storage', refreshMemory);
       window.removeEventListener('dragend', refreshMemory);
+      window.removeEventListener('pointerdown', outsideMenu, true);
+      window.removeEventListener('focusin', outsideMenu, true);
+      for (const name of dragEvents) window.removeEventListener(name, handleDrop, true);
     };
   });
 </script>
@@ -614,22 +778,47 @@
   <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
     <div class="searchbar" data-tauri-drag-region>
       <Icon name="search" size={17}/>
-      {#if scope}
-        <button class="scope" aria-label="Remove channel scope" onclick={() => { scopeCleared = true; input.focus(); }}>
-          in:#{scope} <Icon name="x" size={12} />
-        </button>
+      <div class="query">
+        {#if scope}
+          <span class="chip">
+            <button data-filter-trigger aria-label={`Edit channel #${scope}`} onclick={(e) => showFilters(e, 'Where', -2)}>In #{scope}</button>
+            <button aria-label="Remove channel scope" onclick={() => { scopeCleared = true; input.focus(); }}><Icon name="x" size={12} /></button>
+          </span>
+        {/if}
+        {#if visual}
+          <span class="chip">
+            <button title="Choose another image" onclick={() => picker.click()}><Icon name="image" size={14} />Similar to <span>{visual.name}</span></button>
+            <button aria-label="Remove reference image" onclick={() => { visual = null; input.focus(); }}><Icon name="x" size={12} /></button>
+          </span>
+        {/if}
+        {#each chips as chip, n}
+          <span class="chip" data-filter={chip.kind}>
+            <button data-filter-trigger aria-label={'Edit ' + chip.label} aria-expanded={panel?.edit === n}
+              onclick={(e) => showFilters(e, panelFor[chip.kind], n)}>
+              {#if chip.kind === 'color'}<span class="dot" style:background-color={chip.value}></span>{/if}
+              <span>{chip.label}</span>
+            </button>
+            <button aria-label={'Remove ' + chip.label} onclick={() => remove(n)}><Icon name="x" size={12} /></button>
+          </span>
+        {/each}
+        <input
+          bind:this={input} value={parsed.text} oninput={typeQuery} oncompositionend={typeQuery}
+          role="combobox" aria-label="Quick Find" aria-expanded="true" aria-controls="qf-results"
+          aria-activedescendant={menu ? `qf-action-${actionIndex}` : keys.length ? `qf-result-${index}` : undefined}
+          autocomplete="off" spellcheck="false"
+          placeholder={scope ? `Find in #${scope}` : chips.length || visual ? 'Add words' : 'Find anything or drop an image'}
+        />
+      </div>
+      {#if literal || chips.some(c => c.natural)}
+        <button class="literal" onclick={() => { literal = !literal; input.focus(); }}>{literal ? 'Use filters' : 'Search literally'}</button>
       {/if}
-      <input
-        bind:this={input} bind:value={query}
-        role="combobox" aria-label="Quick Find" aria-expanded="true" aria-controls="qf-results"
-        aria-activedescendant={menu ? `qf-action-${actionIndex}` : keys.length ? `qf-result-${index}` : undefined}
-        autocomplete="off" spellcheck="false"
-        placeholder={scope ? `Find in #${scope}` : 'Find notes, files, links or #tags'}
-      />
-      {#if query}
-        <button class="tool" aria-label="Clear query" onclick={() => { query = ''; input.focus(); }}><Icon name="x" size={14} /></button>
+      {#if searching}
+        <button class="tool" aria-label="Clear query" onclick={clearQuery}><Icon name="x" size={14} /></button>
       {/if}
-      {#if onPinView && pinQuery}
+      <input type="file" hidden accept="image/*" bind:this={picker}
+        onchange={() => { findImage(picker.files?.[0]); picker.value = ''; }} />
+      <button class="tool" title="Find by image" aria-label="Find by image" onclick={() => picker.click()}><Icon name="image" /></button>
+      {#if onPinView && pinQuery && !visual}
         <button class="tool" title={search ? 'Pin view' : 'Pin current workspace'} aria-label="Pin view" aria-pressed={pinning}
           onclick={togglePin}>
           <Icon name="bookmark" />
@@ -645,12 +834,52 @@
       </button>
       <button class="tool" aria-label="Close Quick Find" title="Close (Esc)" onclick={onClose}><kbd>Esc</kbd></button>
     </div>
-    {#if filters}
-      <div class="filters">
-        {#each chips as chip}
-          <button onclick={() => { query = `${term} ${chip} `.trimStart(); filters = false; input.focus(); }}>{chip}</button>
-        {/each}
+    {#if filters && !pinning}
+      <div class="filterbar">
+        <div class="filter-row primary">
+          {#each types as type}
+            <button aria-pressed={hasFilter('type', type)} onclick={() => apply('type:' + type)}>
+              <Icon name={type === 'audio' ? 'music' : type} size={14} />{typeLabels[type]}
+            </button>
+          {/each}
+          <button data-filter-trigger aria-expanded={panel?.title === 'More'} onclick={(e) => showFilters(e, 'More')}>
+            More <Icon name="chevron-down" size={12} />
+          </button>
+        </div>
+        <div class="filter-row">
+          {#each attributes as title}
+            <button data-filter-trigger aria-expanded={panel?.title === title} onclick={(e) => showFilters(e, title)}>
+              {title}<Icon name="chevron-down" size={12} />
+            </button>
+          {/each}
+        </div>
+        {#if imageFilters}
+          <div class="filter-row shapes">
+            {#each orientations as orientation}
+              <button aria-pressed={hasFilter('orient', orientation)} onclick={() => apply('orient:' + orientation)}>{capitalize(orientation)}</button>
+            {/each}
+            <button aria-pressed={hasFilter('is', 'screenshot')} onclick={() => apply('is:screenshot')}>Screenshot</button>
+          </div>
+        {/if}
+        {#if swatches.length}
+          <div class="swatches" role="group" aria-label="Colors in results">
+            {#each swatches as hex (hex)}
+              <button aria-label={`Filter by color ${hex}`} title={`Filter by ${hex}`} aria-pressed={hasFilter('color', hex)} onclick={() => apply('color:' + hex)}>
+                <span class="dot" style:background-color={hex}></span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
+    {/if}
+    {#if panel}
+      {#key panel}
+        <SearchFilterMenu {channels} {tags} {devices} panel={panel.title} edit={chips[panel.edit]}
+          left={panel.left} top={panel.top} active={hasFilter} apply={(token) => apply(token, panel?.edit)} />
+      {/key}
+    {/if}
+    {#if dropActive}
+      <div class="drop-zone" role="status"><Icon name="image" size={18} />Find duplicates and similar images</div>
     {/if}
     {#if pinning && onPinView && pinQuery}
       <form class="filters pin" onsubmit={submitView}>
@@ -677,7 +906,7 @@
         <button type="submit" disabled={busy}>Pin View</button>
         <button type="button" onclick={() => { pinning = false; input.focus(); }}>Cancel</button>
       </form>
-    {:else if !term && searches.length}
+    {:else if !searching && searches.length}
       <div class="history" role="group" aria-label="Recent searches">
         <span>Recent searches</span>
         <div class="queries">
@@ -710,11 +939,13 @@
               {@const item = hit.item}
               {@const file = fileFor(hit)}
               {@const title = itemTitle(item, file)}
+              {@const match = item.match_context}
               {@const i = group.start + n}
               {@const parts = highlight ? title.split(highlight) : [title]}
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
                 role="option" aria-selected={i === index} aria-label={title} tabindex="-1"
+                aria-describedby={match && !group.strip ? `qf-label-${i} qf-snippet-${i}` : undefined}
                 class="result" class:can-drag={!item._queued && !file?.source_offline}
                 title={group.strip || grid ? title : undefined}
                 draggable={!native && !item._queued && !file?.source_offline}
@@ -723,6 +954,7 @@
                 onpointerdown={(e) => startDrag(e, hit, file)}
                 ondragstart={(e) => browserDrag(e, item, file)}
                 ondragend={() => dragging = false}
+                oncontextmenu={(e) => imageActions(e, hit)}
                 onclick={() => perform(() => jump(hit))}
               >
                 <span class="thumb"><AssetThumbnail {item} attachment={file} size={group.strip || grid ? 44 : 36} fill={grid || group.strip} /></span>
@@ -730,13 +962,19 @@
                   <span class="result-text">
                     <span class="result-title">{#each parts as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}</span>
                     <span class="details">
-                      {#if item.channel_slug}<span>#{item.channel_slug}</span>{/if}
+                      {#if match}<span id={`qf-label-${i}`} class="source">{match.label}</span>{/if}
+                      {#if item.channel_slug && match?.source !== 'body'}<span>#{item.channel_slug}</span>{/if}
                       {#if group.label === 'From other devices'}<span>{item.source_device}</span>{/if}
                       <span>{formatRelativeDate(item.created_at)}</span>
                       {#if file}<span>{formatBytes(file.size_bytes)}</span>
                       {:else if item.metadata?.kind === 'tab_dump'}<span>Tab dump</span>
                       {:else if item.links?.[0]}<span>{item.links[0].domain}</span>{/if}
                     </span>
+                    {#if match}
+                      <span id={`qf-snippet-${i}`} class="excerpt" data-source={match.source}>
+                        {#each matchParts(match) as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}
+                      </span>
+                    {/if}
                   </span>
                   {#if !grid && file}
                     {#if (item.attachments?.length ?? 0) > 1}<span class="count">{item.attachments?.length} files</span>{/if}
@@ -747,8 +985,8 @@
             {/each}
           </div>
         {/each}
-        {#if searchError || (!term && recentError)}
-          <p class="empty" role="status">Couldn’t reach the hub. Showing available items.</p>
+        {#if searchError || (!searching && recentError)}
+          <p class="empty" role="status">{searchError || 'Couldn’t reach the hub. Showing available items.'}</p>
         {:else if canWiden}
           <div class="empty">
             <p role="status">No matches in this channel.</p>
@@ -757,10 +995,11 @@
             </button>
           </div>
         {:else if !keys.length}
-          <p class="empty" role="status">{waiting ? 'Searching…' : term ? 'No matches. Try a filename or a #tag.' : 'No recent items.'}</p>
+          <p class="empty" role="status">{waiting ? 'Searching…' : visual ? 'No similar images found.' : term ? 'No matches. Try a filename or a #tag.' : 'No recent items.'}</p>
         {/if}
       </div>
-      <div class="preview">
+      <div class="preview" role="group" aria-label="Preview"
+        oncontextmenu={(e) => { if (e.target instanceof HTMLImageElement && !e.target.closest('button')) imageActions(e, active); }}>
         {#if active && !aroundAnchor}
           {#key active.key}
             <AssetPreview item={active.item} attachment={target} onSelect={selectAttachment} onError={notify}
@@ -774,7 +1013,7 @@
       </div>
     </div>
     <div class="footer" data-tauri-drag-region>
-      <span class="message" role="status">{notice || (busy ? 'Working…' : '')}</span>
+      <span class="message" role="status">{notice || (busy ? 'Working…' : indexing ? 'Indexing older images…' : '')}</span>
       {#if !notice && !busy && keys.length}
         <button class="jump" onclick={() => perform(() => jump(active, currentChannel))}><kbd>Enter</kbd> Jump</button>
         {#if primaryCopy}
@@ -833,6 +1072,7 @@
     inset: 0;
     z-index: 70;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     background: var(--bg-overlay);
     padding: 16px;
@@ -844,7 +1084,7 @@
     display: flex;
     flex-direction: column;
     width: min(920px, 100%);
-    height: min(600px, 84vh);
+    height: min(646px, 86vh);
     overflow: hidden;
     border-radius: var(--radius-overlay);
     border: 1px solid var(--border-subtle);
@@ -874,8 +1114,42 @@
   input { font-size: 14px; color: var(--ink-primary); flex: 1; min-width: 0; padding: 4px 6px; outline: none; }
   input::placeholder { color: var(--ink-muted); }
   .tool { height: 30px; padding: 0 7px; }
-  .tool[aria-pressed="true"], .scope { color: var(--accent); background: var(--accent-soft); }
-  .scope { padding: 4px 6px; font-size: 11px; }
+  .query { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; max-height: 108px; overflow-y: auto; }
+  .query input { flex: 1 1 100px; }
+  .chip { display: inline-flex; min-width: 0; max-width: 100%; font-size: 12px; border-radius: var(--radius-control); color: var(--ink-primary); background: var(--bg-selected); }
+  .chip button { min-width: 0; height: 26px; padding: 0 4px; }
+  .chip button:first-child { padding-left: 8px; }
+  .chip button:last-child { color: var(--ink-secondary); padding-right: 6px; flex: none; }
+  .chip span:not(.dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip button:hover { color: var(--accent); background: var(--accent-soft); }
+  .literal { padding: 5px 6px; font-size: 12px; color: var(--accent); }
+  .literal:hover { text-decoration: underline; }
+  .filterbar {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    padding: 6px 12px;
+    row-gap: 2px;
+    font-size: 12px;
+    flex: none;
+    border-bottom: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+  .filter-row, .swatches { display: flex; align-items: center; overflow-x: auto; scrollbar-width: none; }
+  .filter-row { grid-column: 1; gap: 4px; }
+  .quick-find .filter-row button { padding: 5px 8px; gap: 4px; flex: none; }
+  .primary { grid-column: 1 / -1; font-weight: 500; color: var(--ink-primary); }
+  .filter-row button:hover, .filter-row button[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-primary); }
+  .filter-row button[aria-pressed="true"], .tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+  .swatches { grid-column: 2; grid-row: 2; padding: 1px 2px; }
+  .swatches button { padding: 4px; }
+  .dot { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--border-strong); flex: none; }
+  .chip .dot { width: 12px; height: 12px; }
+  .swatches button:hover .dot, .swatches button[aria-pressed="true"] .dot { outline: 1px solid var(--accent); outline-offset: 2px; }
+  .drop-zone {
+    position: absolute; inset: 6px; z-index: 3;
+    background: var(--bg-elevated); border: 2px dashed var(--accent-border); border-radius: var(--radius-card);
+    display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 14px; pointer-events: none;
+  }
   .filters { flex-wrap: wrap; padding: 6px 10px; }
   .filters button { padding: 4px 6px; font: 11px var(--font-mono); background: var(--bg-subtle); }
   .pin input:not([type="checkbox"]) { min-width: 120px; font-size: 13px; }
@@ -930,12 +1204,14 @@
   .thumb { display: block; flex: none; }
   .result-text { flex: 1; min-width: 0; }
   .result-title { color: var(--ink-primary); }
-  .details { display: flex; gap: 9px; margin-top: 3px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .details { display: flex; gap: 9px; margin-top: 3px; font: 11px/1.35 var(--font-mono); font-variant-numeric: tabular-nums; }
+  .source { flex-shrink: 0; color: var(--ink-primary); font: 500 11.5px/1.35 var(--font-sans); }
+  .excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; margin-top: 3px; font-size: 12px; line-height: 1.45; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(116px, 100%), 1fr)); gap: 4px; }
   .tiles button.result { flex-direction: column; padding: 4px; gap: 4px; }
   .tiles .thumb { width: 100%; aspect-ratio: 1.25; min-height: 0; overflow: hidden; border-radius: var(--radius-card); }
   .tiles .result-text { width: 100%; font-size: 11.5px; padding: 0 3px; }
-  .tiles .details { display: none; }
+  .tiles .details:not(:has(.source)), .tiles .details span:not(.source) { display: none; }
   .tiles .result[aria-selected="true"], .strip .result[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
   .strip { display: flex; gap: 4px; overflow-x: auto; padding: 0 4px 3px; }
   .strip button.result { width: auto; padding: 4px; }
@@ -976,12 +1252,20 @@
     .quick-find { height: 92dvh; }
     .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 40%); }
     .preview { border-left: 0; border-top: 1px solid var(--border-hairline); }
-    .searchbar { padding: 7px; gap: 0; }
-    .scope { max-width: 100px; overflow: hidden; }
+    .searchbar { padding: 7px; gap: 0; flex-wrap: wrap; }
+    .query { min-width: 120px; }
+    .filterbar { padding: 4px 6px; }
+    .swatches { grid-column: 1; grid-row: auto; padding-left: 5px; }
+    .quick-find .filter-row button { padding: 5px; }
     .footer button { padding: 5px; }
     .quick-find .footer button.save { display: none; }
   }
   @media (max-width: 490px) {
+    .query { flex-basis: calc(100% - 26px); }
+    .literal { margin-right: auto; }
+    .tool { height: 26px; }
+    .filter-row { gap: 0; }
+    .filter-row.primary :global(svg) { display: none; }
     .quick-find .footer button.jump { display: none; }
     .footer kbd { display: none; }
     .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }

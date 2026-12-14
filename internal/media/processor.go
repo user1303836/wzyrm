@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -50,6 +51,9 @@ type Processor struct {
 	ffprobePath string
 	enabled     bool
 	queue       chan string
+	visualMu    sync.Mutex
+	visualAfter string
+	visualWork  chan struct{}
 }
 
 func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, bus *events.Bus) *Processor {
@@ -63,6 +67,7 @@ func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, b
 		ffprobePath: ffprobe,
 		enabled:     cfg.Media.EnableProcessing,
 		queue:       make(chan string, 256),
+		visualWork:  make(chan struct{}, 1),
 	}
 }
 
@@ -119,6 +124,7 @@ func (p *Processor) Start(ctx context.Context) {
 	for i := 0; i < 2; i++ {
 		go p.worker(ctx)
 	}
+	go p.visualWorker(ctx)
 }
 
 func (p *Processor) Enqueue(attachmentID string) {
