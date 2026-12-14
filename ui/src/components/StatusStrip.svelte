@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { QueuedDrop, ServerInfo, StatusResponse } from '../lib/types';
+  import type { QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
   import { formatBytes, formatRelativeDate } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
   import Icon from './Icon.svelte';
@@ -12,8 +12,10 @@
     reconnectingStorage = false,
     status,
     serverInfo,
+    migration = null,
     onOpenSetup,
     onOpenSettings,
+    onOpenStorage,
     onOpenHotkeys,
     onReconnectStorage,
     onRetryAllOutbox,
@@ -27,8 +29,10 @@
     reconnectingStorage?: boolean;
     status: StatusResponse | null;
     serverInfo: ServerInfo | null;
+    migration?: StorageMigrationState | null;
     onOpenSetup: () => void;
     onOpenSettings: () => void;
+    onOpenStorage?: () => void;
     onOpenHotkeys: () => void;
     onReconnectStorage?: () => Promise<void> | void;
     onRetryAllOutbox?: () => Promise<void> | void;
@@ -98,6 +102,31 @@
   });
 
   const storageOffline = $derived(status?.storage?.available === false);
+
+  const activeMigration = $derived.by(() => {
+    const ph = migration?.phase;
+    if (
+      ph === 'inspecting' ||
+      ph === 'inventory' ||
+      ph === 'copying' ||
+      ph === 'verifying' ||
+      ph === 'catching_up' ||
+      ph === 'switching'
+    ) {
+      return migration;
+    }
+    return null;
+  });
+
+  const migrationCleanupReady = $derived(
+    Boolean(
+      migration &&
+        migration.phase === 'completed' &&
+        !migration.cleaned_up &&
+        migration.can_cleanup &&
+        (migration.reclaimable_bytes ?? 0) > 0
+    )
+  );
 
   const storageOfflineLabel = $derived.by(() => {
     const st = status?.storage;
@@ -195,7 +224,36 @@
       <span class="truncate">{connectionInfo.label}</span>
     </button>
 
-    {#if storageOffline}
+    {#if activeMigration}
+      <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
+      <button
+        type="button"
+        data-storage-migration-strip="true"
+        onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
+        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)] transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
+        title="View storage migration progress"
+      >
+        <svg class="w-2.5 h-2.5 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="1.6" />
+          <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </svg>
+        <span class="truncate max-w-[260px]">
+          Moving files to {activeMigration.volume_label || 'new location'} · {Math.round(activeMigration.percent)}%
+        </span>
+      </button>
+    {:else if migrationCleanupReady}
+      <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
+      <button
+        type="button"
+        data-storage-migration-ready="true"
+        onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
+        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)] hover:opacity-85 transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
+        title="Files moved and verified — review cleanup options"
+      >
+        <span class="w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] shrink-0"></span>
+        <span>Files moved · Free up space</span>
+      </button>
+    {:else if storageOffline}
       <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
       <button
         type="button"
@@ -212,7 +270,8 @@
       <span class="w-px h-3 bg-[var(--border-subtle)] shrink-0"></span>
       <button
         type="button"
-        onclick={onOpenSettings}
+        data-storage-strip-trigger="true"
+        onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
         class="hidden sm:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition cursor-pointer shrink-0 font-mono-meta text-[11px]"
         title={storageTooltip}
       >

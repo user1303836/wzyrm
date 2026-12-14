@@ -791,6 +791,18 @@ export async function setHostSettings(opts: {
   });
 }
 
+export async function pickFolder(title?: string | null): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const res = await invokeTauri<string | null>('pick_folder', {
+      title: title ?? null
+    });
+    return typeof res === 'string' && res.trim() ? res.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getFileTypeIcon(params: {
   extension: string;
   localPath?: string | null;

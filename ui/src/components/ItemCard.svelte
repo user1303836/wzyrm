@@ -26,6 +26,9 @@
     selectedAttachments = [],
     themeKey = 'light',
     downloadState = null,
+    storageAvailable = true,
+    storageVolumeLabel = '',
+    onReconnectStorage,
     onFocusItem,
     onInspectItem,
     onInspectAttachment,
@@ -59,6 +62,9 @@
     selectedAttachments?: Attachment[];
     themeKey?: string;
     downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
+    storageAvailable?: boolean;
+    storageVolumeLabel?: string;
+    onReconnectStorage?: () => Promise<void> | void;
     onFocusItem?: (item: Item) => void;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
@@ -90,8 +96,45 @@
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let copiedEmbedId = $state<string | null>(null);
   let brokenEmbedImgs = $state<Set<string>>(new Set());
+  let failedMediaIds = $state<Set<string>>(new Set());
+  let mediaRetryNonce = $state<Record<string, number>>({});
   let draggingMove = $state(false);
   let suppressClickAfterDrag = false;
+
+  $effect(() => {
+    if (storageAvailable && failedMediaIds.size > 0) {
+      const nextRetry = { ...mediaRetryNonce };
+      for (const id of failedMediaIds) {
+        nextRetry[id] = (nextRetry[id] ?? 0) + 1;
+      }
+      mediaRetryNonce = nextRetry;
+      failedMediaIds = new Set();
+    }
+  });
+
+  function mediaUrlFor(url: string, attId: string): string {
+    const resolved = resolveAssetUrl(url);
+    const n = mediaRetryNonce[attId] ?? 0;
+    if (n <= 0) return resolved;
+    const sep = resolved.includes('?') ? '&' : '?';
+    return `${resolved}${sep}retry=${n}`;
+  }
+
+  function markMediaFailed(attId: string) {
+    if (failedMediaIds.has(attId)) return;
+    const next = new Set(failedMediaIds);
+    next.add(attId);
+    failedMediaIds = next;
+  }
+
+  function retryMediaAttachment(attId: string) {
+    if (failedMediaIds.has(attId)) {
+      const next = new Set(failedMediaIds);
+      next.delete(attId);
+      failedMediaIds = next;
+    }
+    mediaRetryNonce = { ...mediaRetryNonce, [attId]: (mediaRetryNonce[attId] ?? 0) + 1 };
+  }
 
   const inTauri = isTauri();
   const selectionMode = $derived(selectedIds.size > 0);
@@ -729,21 +772,63 @@
               : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
           }`}
         >
-          <button
-            type="button"
-            onclick={(e) => handleImageTileClick(e, img)}
-            class="w-full h-full block text-left cursor-zoom-in"
-          >
-            <img
-              src={resolveAssetUrl(img.thumb_url || img.content_url)}
-              alt={img.filename}
-              loading="lazy"
-              draggable="false"
-              class={`w-full object-cover block ${
-                images.length === 1 ? 'max-h-[380px]' : 'h-full'
-              }`}
-            />
-          </button>
+          {#if !storageAvailable && failedMediaIds.has(img.id)}
+            <div
+              data-media-nas-offline={img.id}
+              class="w-full h-full min-h-[120px] p-3.5 flex flex-col items-center justify-center text-center gap-2 bg-[var(--bg-subtle)]"
+            >
+              <Icon name="hard-drive" size={16} class="text-[var(--ink-muted)]" />
+              <div class="text-[11.5px] leading-snug text-[var(--ink-secondary)] max-w-[240px]">
+                This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.
+              </div>
+              <div class="flex items-center gap-1.5 pt-0.5">
+                {#if onReconnectStorage}
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void onReconnectStorage?.();
+                      retryMediaAttachment(img.id);
+                    }}
+                    class="h-6 px-2 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer"
+                  >
+                    Reconnect
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    retryMediaAttachment(img.id);
+                  }}
+                  class="h-6 px-2 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
+          {:else}
+            <button
+              type="button"
+              onclick={(e) => handleImageTileClick(e, img)}
+              class="w-full h-full block text-left cursor-zoom-in"
+            >
+              <img
+                src={mediaUrlFor(img.thumb_url || img.content_url, img.id)}
+                alt={img.filename}
+                loading="lazy"
+                draggable="false"
+                onerror={() => {
+                  if (!storageAvailable && !img.source_offline) {
+                    markMediaFailed(img.id);
+                  }
+                }}
+                class={`w-full object-cover block ${
+                  images.length === 1 ? 'max-h-[380px]' : 'h-full'
+                }`}
+              />
+            </button>
+          {/if}
 
           {#if onToggleSelectAttachment}
             <button
@@ -820,13 +905,53 @@
             <div class="p-4 text-xs text-[var(--status-warn)] bg-[var(--status-warn-soft)] font-mono-meta">
               Linked source offline: {vid.linked_path}
             </div>
+          {:else if !storageAvailable && failedMediaIds.has(vid.id)}
+            <div
+              data-media-nas-offline={vid.id}
+              class="p-5 flex flex-col items-center justify-center text-center gap-2 bg-[var(--bg-subtle)]"
+            >
+              <Icon name="hard-drive" size={16} class="text-[var(--ink-muted)]" />
+              <div class="text-[12px] leading-snug text-[var(--ink-secondary)] max-w-[300px]">
+                This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.
+              </div>
+              <div class="flex items-center gap-1.5 pt-0.5">
+                {#if onReconnectStorage}
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void onReconnectStorage?.();
+                      retryMediaAttachment(vid.id);
+                    }}
+                    class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer"
+                  >
+                    Reconnect
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    retryMediaAttachment(vid.id);
+                  }}
+                  class="h-6 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
           {:else}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
-              src={resolveAssetUrl(vid.content_url)}
-              poster={vid.thumb_url ? resolveAssetUrl(vid.thumb_url) : undefined}
+              src={mediaUrlFor(vid.content_url, vid.id)}
+              poster={vid.thumb_url ? mediaUrlFor(vid.thumb_url, vid.id) : undefined}
               controls
               preload="metadata"
+              onerror={() => {
+                if (!storageAvailable && !vid.source_offline) {
+                  markMediaFailed(vid.id);
+                }
+              }}
               class="w-full max-h-[400px] bg-black block"
             ></video>
           {/if}

@@ -17,6 +17,9 @@
     selectedIds = new Set<string>(),
     selectedAttachments = [],
     scrollContainer = null,
+    storageAvailable = true,
+    storageVolumeLabel = '',
+    onReconnectStorage,
     onOpenLightbox,
     onInspectAttachment,
     onOpenTabDump,
@@ -32,6 +35,9 @@
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
     scrollContainer?: HTMLElement | null;
+    storageAvailable?: boolean;
+    storageVolumeLabel?: string;
+    onReconnectStorage?: () => Promise<void> | void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
@@ -59,6 +65,43 @@
   let gridRootEl: HTMLDivElement | undefined = $state();
   let activeScrollLabel = $state<string | null>(null);
   let scrollPillVisible = $state(false);
+  let failedMediaIds = $state<Set<string>>(new Set());
+  let mediaRetryNonce = $state<Record<string, number>>({});
+
+  $effect(() => {
+    if (storageAvailable && failedMediaIds.size > 0) {
+      const nextRetry = { ...mediaRetryNonce };
+      for (const id of failedMediaIds) {
+        nextRetry[id] = (nextRetry[id] ?? 0) + 1;
+      }
+      mediaRetryNonce = nextRetry;
+      failedMediaIds = new Set();
+    }
+  });
+
+  function mediaUrlFor(url: string, attId: string): string {
+    const resolved = resolveAssetUrl(url);
+    const n = mediaRetryNonce[attId] ?? 0;
+    if (n <= 0) return resolved;
+    const sep = resolved.includes('?') ? '&' : '?';
+    return `${resolved}${sep}retry=${n}`;
+  }
+
+  function markMediaFailed(attId: string) {
+    if (failedMediaIds.has(attId)) return;
+    const next = new Set(failedMediaIds);
+    next.add(attId);
+    failedMediaIds = next;
+  }
+
+  function retryMediaAttachment(attId: string) {
+    if (failedMediaIds.has(attId)) {
+      const next = new Set(failedMediaIds);
+      next.delete(attId);
+      failedMediaIds = next;
+    }
+    mediaRetryNonce = { ...mediaRetryNonce, [attId]: (mediaRetryNonce[attId] ?? 0) + 1 };
+  }
 
   function captureSpriteDims(node: HTMLImageElement, url: string) {
     let currentUrl = url;
@@ -347,70 +390,117 @@
               : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
           }`}
         >
-          <button
-            type="button"
-            onclick={(e) => handleMediaClick(e, tile.att, tile.item)}
-            onpointermove={(e) => {
-              if (tile.att.kind === 'video' && tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1) {
-                const rect = e.currentTarget.getBoundingClientRect();
-                scrubId = tile.att.id;
-                scrubRatio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
-              }
-            }}
-            onpointerleave={() => {
-              if (scrubId === tile.att.id) scrubId = null;
-            }}
-            class="w-full h-full block cursor-zoom-in relative"
-          >
-            {#if tile.att.kind === 'image'}
-              <img
-                src={resolveAssetUrl(tile.att.thumb_url || tile.att.content_url)}
-                alt={tile.att.filename}
-                loading="lazy"
-                draggable="false"
-                class="w-full h-full object-cover"
-              />
-            {:else}
-              {#if tile.att.thumb_url}
+          {#if !storageAvailable && failedMediaIds.has(tile.att.id)}
+            <div
+              data-media-nas-offline={tile.att.id}
+              class="w-full h-full p-3 flex flex-col items-center justify-center text-center gap-1.5 bg-[var(--bg-subtle)]"
+            >
+              <Icon name="hard-drive" size={16} class="text-[var(--ink-muted)]" />
+              <div class="text-[11px] leading-snug text-[var(--ink-secondary)]">
+                On {storageVolumeLabel || 'external storage'} (unavailable)
+              </div>
+              <div class="flex items-center gap-1 pt-0.5">
+                {#if onReconnectStorage}
+                  <button
+                    type="button"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void onReconnectStorage?.();
+                      retryMediaAttachment(tile.att.id);
+                    }}
+                    class="h-5 px-2 rounded-sm bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[10.5px] font-medium transition cursor-pointer"
+                  >
+                    Reconnect
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    retryMediaAttachment(tile.att.id);
+                  }}
+                  class="h-5 px-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10.5px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+          {:else}
+            <button
+              type="button"
+              onclick={(e) => handleMediaClick(e, tile.att, tile.item)}
+              onpointermove={(e) => {
+                if (tile.att.kind === 'video' && tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  scrubId = tile.att.id;
+                  scrubRatio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                }
+              }}
+              onpointerleave={() => {
+                if (scrubId === tile.att.id) scrubId = null;
+              }}
+              class="w-full h-full block cursor-zoom-in relative"
+            >
+              {#if tile.att.kind === 'image'}
                 <img
-                  src={resolveAssetUrl(tile.att.thumb_url)}
+                  src={mediaUrlFor(tile.att.thumb_url || tile.att.content_url, tile.att.id)}
                   alt={tile.att.filename}
                   loading="lazy"
                   draggable="false"
+                  onerror={() => {
+                    if (!storageAvailable && !tile.att.source_offline) {
+                      markMediaFailed(tile.att.id);
+                    }
+                  }}
                   class="w-full h-full object-cover"
                 />
               {:else}
-                <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] p-3">
-                  <Icon name="video" size={22} class="mb-1.5" />
-                  <span class="text-[11px] truncate max-w-full">{tile.att.filename}</span>
-                </div>
-              {/if}
-
-              {#if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubId === tile.att.id}
-                {@const spriteUrl = resolveAssetUrl(tile.att.sprite_url)}
-                {@const frames = tile.att.sprite_frames!}
-                {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
-                {@const dims = spriteDims[spriteUrl]}
-                <div class="pointer-events-none absolute inset-0 overflow-hidden">
+                {#if tile.att.thumb_url}
                   <img
-                    src={spriteUrl}
-                    alt=""
+                    src={mediaUrlFor(tile.att.thumb_url, tile.att.id)}
+                    alt={tile.att.filename}
+                    loading="lazy"
                     draggable="false"
-                    data-scrub-sprite={tile.att.id}
-                    use:captureSpriteDims={spriteUrl}
-                    class="absolute max-w-none max-h-none pointer-events-none select-none"
-                    style={spriteImgStyle(dims, frames, idx)}
+                    onerror={() => {
+                      if (!storageAvailable && !tile.att.source_offline) {
+                        markMediaFailed(tile.att.id);
+                      }
+                    }}
+                    class="w-full h-full object-cover"
                   />
-                </div>
-                <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
-                  <div
-                    class="h-full bg-[var(--accent)]"
-                    style={`width: ${Math.round(scrubRatio * 100)}%`}
-                  ></div>
-                </div>
+                {:else}
+                  <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] p-3">
+                    <Icon name="video" size={22} class="mb-1.5" />
+                    <span class="text-[11px] truncate max-w-full">{tile.att.filename}</span>
+                  </div>
+                {/if}
+
+                {#if tile.att.sprite_url && (tile.att.sprite_frames ?? 0) > 1 && scrubId === tile.att.id}
+                  {@const spriteUrl = resolveAssetUrl(tile.att.sprite_url)}
+                  {@const frames = tile.att.sprite_frames!}
+                  {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
+                  {@const dims = spriteDims[spriteUrl]}
+                  <div class="pointer-events-none absolute inset-0 overflow-hidden">
+                    <img
+                      src={spriteUrl}
+                      alt=""
+                      draggable="false"
+                      data-scrub-sprite={tile.att.id}
+                      use:captureSpriteDims={spriteUrl}
+                      class="absolute max-w-none max-h-none pointer-events-none select-none"
+                      style={spriteImgStyle(dims, frames, idx)}
+                    />
+                  </div>
+                  <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
+                    <div
+                      class="h-full bg-[var(--accent)]"
+                      style={`width: ${Math.round(scrubRatio * 100)}%`}
+                    ></div>
+                  </div>
+                {/if}
               {/if}
-            {/if}
-          </button>
+            </button>
+          {/if}
 
           {#if onToggleSelectAttachment}
             <button

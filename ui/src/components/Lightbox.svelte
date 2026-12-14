@@ -16,6 +16,9 @@
     hasPrev = false,
     hasNext = false,
     tauriMac = isTauriMacOS(),
+    storageAvailable = true,
+    storageVolumeLabel = '',
+    onReconnectStorage,
     onClose,
     onPrev,
     onNext,
@@ -28,6 +31,9 @@
     hasPrev?: boolean;
     hasNext?: boolean;
     tauriMac?: boolean;
+    storageAvailable?: boolean;
+    storageVolumeLabel?: string;
+    onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onPrev: () => void;
     onNext: () => void;
@@ -39,13 +45,31 @@
 
   const inTauri = isTauri();
   let pointerStartedInsideMedia = false;
+  let mediaFailed = $state(false);
+  let retryNonce = $state(0);
 
   $effect(() => {
     pointerStartedInsideMedia = false;
+    void entry?.att.id;
+    mediaFailed = false;
     if (inTauri && entry?.att) {
       prewarmDragAttachments([entry.att]);
     }
   });
+
+  $effect(() => {
+    if (storageAvailable && mediaFailed) {
+      mediaFailed = false;
+      retryNonce += 1;
+    }
+  });
+
+  function mediaUrlWithRetry(url: string): string {
+    const resolved = resolveAssetUrl(url);
+    if (retryNonce <= 0) return resolved;
+    const sep = resolved.includes('?') ? '&' : '?';
+    return `${resolved}${sep}retry=${retryNonce}`;
+  }
 
   function handleKeydown(e: KeyboardEvent) {
     if (!entry) return;
@@ -187,20 +211,72 @@
         </button>
       {/if}
 
-      {#if entry.att.kind === 'video'}
+      {#if mediaFailed && !storageAvailable}
+        <div
+          data-lightbox-nas-offline="true"
+          class="max-w-md rounded-xl border border-white/15 bg-zinc-900/95 px-6 py-5 text-center text-white space-y-3"
+        >
+          <div class="w-9 h-9 mx-auto rounded-lg bg-white/10 flex items-center justify-center text-white/80">
+            <Icon name="hard-drive" size={18} />
+          </div>
+          <div class="space-y-1">
+            <div class="text-[13.5px] font-medium">
+              This file is on {storageVolumeLabel || 'external storage'}, which is currently unavailable.
+            </div>
+            <div class="text-xs text-white/65">
+              Reconnect the storage drive or try loading this file again.
+            </div>
+          </div>
+          <div class="flex items-center justify-center gap-2 pt-1">
+            {#if onReconnectStorage}
+              <button
+                type="button"
+                onclick={() => {
+                  void onReconnectStorage?.();
+                  mediaFailed = false;
+                  retryNonce += 1;
+                }}
+                class="h-8 px-3 rounded-lg bg-white text-zinc-900 hover:bg-white/90 text-xs font-medium transition cursor-pointer"
+              >
+                Reconnect
+              </button>
+            {/if}
+            <button
+              type="button"
+              onclick={() => {
+                mediaFailed = false;
+                retryNonce += 1;
+              }}
+              class="h-8 px-3 rounded-lg border border-white/20 hover:border-white/40 text-xs font-medium text-white transition cursor-pointer"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      {:else if entry.att.kind === 'video'}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
-          src={resolveAssetUrl(entry.att.content_url)}
-          poster={entry.att.thumb_url ? resolveAssetUrl(entry.att.thumb_url) : undefined}
+          src={mediaUrlWithRetry(entry.att.content_url)}
+          poster={entry.att.thumb_url ? mediaUrlWithRetry(entry.att.thumb_url) : undefined}
           controls
           autoplay
+          onerror={() => {
+            if (!storageAvailable && entry && !entry.att.source_offline) {
+              mediaFailed = true;
+            }
+          }}
           class="max-w-full max-h-full rounded-lg"
         ></video>
       {:else}
         <img
-          src={resolveAssetUrl(entry.att.content_url)}
+          src={mediaUrlWithRetry(entry.att.content_url)}
           alt={entry.att.filename}
           draggable="false"
+          onerror={() => {
+            if (!storageAvailable && entry && !entry.att.source_offline) {
+              mediaFailed = true;
+            }
+          }}
           class="max-w-full max-h-full object-contain rounded-lg select-none"
         />
       {/if}

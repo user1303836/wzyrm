@@ -2,12 +2,14 @@
   import { onMount } from 'svelte';
   import type {
     APIToken,
+    BackupStatus,
     Channel,
     PairedDevice,
     RoutingRule,
     ServerInfo,
     ShareLink,
-    StatusResponse
+    StatusResponse,
+    StorageMigrationState
   } from '../lib/types';
   import {
     BUILTIN_THEMES,
@@ -64,8 +66,16 @@
   } from '../lib/native';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
+  import StorageBackupsPanel from './StorageBackupsPanel.svelte';
 
-  export type SettingsTab = 'general' | 'rules' | 'devices' | 'connection' | 'hotkeys' | 'tokens';
+  export type SettingsTab =
+    | 'general'
+    | 'rules'
+    | 'devices'
+    | 'storage'
+    | 'connection'
+    | 'hotkeys'
+    | 'tokens';
 
   const MEDIA_PLATFORM_DEFS: { id: string; label: string; hint?: string }[] = [
     { id: 'x', label: 'X / Twitter' },
@@ -102,6 +112,11 @@
     reconnectingStorage = false,
     devicesRefreshNonce = 0,
     uiZoom = 1,
+    migration = null,
+    liveBackupStatus = null,
+    offlineCachedBlobs = 0,
+    offlineCachedBytes = 0,
+    storageInitialAction = 'none',
     onClose,
     onChangeTheme,
     onChangeUiZoom,
@@ -113,6 +128,8 @@
     onInstallYtdlp,
     onReconnectStorage,
     onRefreshStatus,
+    onMigrationChange,
+    onLibraryRestored,
     onOpenAddDevice,
     onToast,
     onUpdateHotkeys,
@@ -139,6 +156,11 @@
     reconnectingStorage?: boolean;
     devicesRefreshNonce?: number;
     uiZoom?: number;
+    migration?: StorageMigrationState | null;
+    liveBackupStatus?: BackupStatus | null;
+    offlineCachedBlobs?: number;
+    offlineCachedBytes?: number;
+    storageInitialAction?: 'none' | 'restore';
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
     onChangeUiZoom?: (nextZoom: number) => void;
@@ -154,6 +176,8 @@
     onInstallYtdlp?: () => Promise<void>;
     onReconnectStorage?: () => Promise<void> | void;
     onRefreshStatus?: (force?: boolean) => Promise<void>;
+    onMigrationChange?: (next: StorageMigrationState | null) => void;
+    onLibraryRestored?: () => Promise<void> | void;
     onOpenAddDevice?: () => void;
     onToast?: (msg: string) => void;
     onUpdateHotkeys: (next: HotkeyMap) => void;
@@ -220,6 +244,7 @@
     { id: 'general', label: 'General', icon: 'settings' },
     { id: 'rules', label: 'Rules', icon: 'sliders' },
     { id: 'devices', label: 'Devices', icon: 'smartphone' },
+    { id: 'storage', label: 'Storage', icon: 'hard-drive' },
     { id: 'hotkeys', label: 'Hotkeys', icon: 'keyboard' },
     { id: 'tokens', label: 'Tokens & Shares', icon: 'key' }
   ];
@@ -1685,6 +1710,21 @@
               </div>
             {/if}
           </div>
+        {:else if activeTab === 'storage'}
+          <StorageBackupsPanel
+            {status}
+            {migration}
+            {liveBackupStatus}
+            {reconnectingStorage}
+            {offlineCachedBlobs}
+            {offlineCachedBytes}
+            initialAction={storageInitialAction}
+            {onReconnectStorage}
+            {onRefreshStatus}
+            {onMigrationChange}
+            {onLibraryRestored}
+            {onToast}
+          />
         {:else if activeTab === 'hotkeys'}
           <div class="flex items-center justify-between gap-2">
             <div>

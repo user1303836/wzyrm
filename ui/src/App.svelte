@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type {
     Attachment,
+    BackupStatus,
     BootstrapResponse,
     Category,
     Channel,
@@ -9,6 +10,8 @@
     Item,
     LinkEmbed,
     NavTarget,
+    OfflinePin,
+    OfflinePinTargetKind,
     PairingRequestedEvent,
     PluginAction,
     QueuedDrop,
@@ -16,11 +19,13 @@
     SavedView,
     ServerInfo,
     StatusResponse,
+    StorageMigrationState,
     Tag,
     UserPrefs,
     WSEvent
   } from './lib/types';
   import {
+    addOfflinePin,
     approvePairingSession,
     batchItems,
     connectEventSocket,
@@ -44,15 +49,18 @@
     getAuthToken,
     getDownloadUrl,
     getEffectiveHubUrl,
+    getStorageMigration,
     HttpError,
     installYtdlp,
     invokePluginAction,
     isSameHubOrigin,
     listCustomThemes,
+    listOfflinePins,
     listSavedViews,
     modifyItemTags,
     postItem,
     reconnectStorage,
+    removeOfflinePin,
     retryItemMedia,
     searchItems,
     setAuthToken,
@@ -214,7 +222,25 @@
   const offlineCount = $derived(offlineDrops.length);
   let retryingOutbox = $state(false);
   let reconnectingStorage = $state(false);
+  let storageMigration = $state<StorageMigrationState | null>(null);
+  let liveBackupStatus = $state<BackupStatus | null>(null);
+  let offlinePins = $state<OfflinePin[]>([]);
+  let offlineCachedBlobs = $state(0);
+  let offlineCachedBytes = $state(0);
+  let storageInitialAction = $state<'none' | 'restore'>('none');
   let flushingQueue = false;
+
+  const storageAvailable = $derived(statusInfo?.storage?.available !== false);
+  const storageVolumeLabel = $derived(statusInfo?.storage?.volume_label?.trim() || '');
+  const pinnedAttIds = $derived(
+    new Set(offlinePins.filter((p) => p.target_kind === 'attachment').map((p) => p.target_id))
+  );
+  const pinnedItemIds = $derived(
+    new Set(offlinePins.filter((p) => p.target_kind === 'item').map((p) => p.target_id))
+  );
+  const pinnedChannelIds = $derived(
+    new Set(offlinePins.filter((p) => p.target_kind === 'channel').map((p) => p.target_id))
+  );
 
   let mobileSidebarOpen = $state(false);
   let quickFindOpen = $state(false);
@@ -1024,6 +1050,18 @@
         onSelect: () => handleDownloadSingleAttachment(att)
       });
     }
+    if (!att.source_offline) {
+      const attOfflinePinned = pinnedAttIds.has(att.id);
+      entries.push({
+        kind: 'action',
+        id: 'offline-pin',
+        label: attOfflinePinned ? 'Remove offline copy' : 'Keep available offline',
+        icon: 'hard-drive',
+        onSelect: () => {
+          void toggleOfflinePin('attachment', att.id);
+        }
+      });
+    }
     entries.push({
       kind: 'action',
       id: 'share',
@@ -1210,6 +1248,18 @@
         }
       });
     }
+    if (!isTabDump && (item.attachments?.length ?? 0) > 0) {
+      const itemOfflinePinned = pinnedItemIds.has(item.id);
+      entries.push({
+        kind: 'action',
+        id: 'offline-pin',
+        label: itemOfflinePinned ? 'Remove offline copy' : 'Keep available offline',
+        icon: 'hard-drive',
+        onSelect: () => {
+          void toggleOfflinePin('item', item.id);
+        }
+      });
+    }
     entries.push({
       kind: 'action',
       id: 'share',
@@ -1268,6 +1318,16 @@
         onSelect: () => startRename()
       });
     }
+    const chOfflinePinned = pinnedChannelIds.has(ch.id);
+    entries.push({
+      kind: 'action',
+      id: 'offline-pin-channel',
+      label: chOfflinePinned ? 'Remove offline copy' : 'Keep available offline',
+      icon: 'hard-drive',
+      onSelect: () => {
+        void toggleOfflinePin('channel', ch.id);
+      }
+    });
     entries.push({
       kind: 'action',
       id: 'copy-name',
@@ -1356,6 +1416,94 @@
 
   async function refreshOfflineDrops() {
     offlineDrops = await listOfflineDrops(activeLibraryId);
+  }
+
+  async function refreshOfflinePins() {
+    try {
+      const res = await listOfflinePins();
+      offlinePins = res.pins ?? [];
+      offlineCachedBlobs = res.cached_blobs ?? 0;
+      offlineCachedBytes = res.cached_bytes ?? 0;
+    } catch {}
+  }
+
+  async function refreshStorageMigration() {
+    try {
+      const res = await getStorageMigration();
+      storageMigration = res && res.phase && res.phase !== 'idle' ? res : null;
+    } catch {}
+  }
+
+  function isAttachmentOfflinePinned(att: Attachment, item: Item): boolean {
+    return (
+      pinnedAttIds.has(att.id) ||
+      pinnedItemIds.has(item.id) ||
+      pinnedChannelIds.has(item.channel_id)
+    );
+  }
+
+  async function toggleOfflinePin(kind: OfflinePinTargetKind, id: string) {
+    const alreadyPinned =
+      kind === 'attachment'
+        ? pinnedAttIds.has(id)
+        : kind === 'item'
+          ? pinnedItemIds.has(id)
+          : pinnedChannelIds.has(id);
+    try {
+      if (alreadyPinned) {
+        await removeOfflinePin(kind, id);
+        showToast('Removed offline copy');
+      } else {
+        await addOfflinePin(kind, id);
+        showToast('Kept available offline');
+      }
+      await refreshOfflinePins();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update offline copy');
+    }
+  }
+
+  async function handleInspectorToggleOfflinePin(att: Attachment, item: Item) {
+    if (pinnedAttIds.has(att.id)) {
+      await toggleOfflinePin('attachment', att.id);
+    } else if (pinnedItemIds.has(item.id)) {
+      await toggleOfflinePin('item', item.id);
+    } else if (pinnedChannelIds.has(item.channel_id)) {
+      await toggleOfflinePin('channel', item.channel_id);
+    } else {
+      await toggleOfflinePin('attachment', att.id);
+    }
+  }
+
+  async function handleLibraryRestored() {
+    storageInitialAction = 'none';
+    cancelLiveRefresh();
+    feedRequestSeq++;
+    pendingFeedChanges = null;
+    recentFeeds.clear();
+    clearDragCache();
+    latestSeq = 0;
+    items = [];
+    selectedAttachments = [];
+    inspectedTarget = null;
+    activeReplyParent = null;
+    pinnedDrawerOpen = false;
+    loadingFeed = true;
+    feedError = null;
+    const boot = await refreshBootstrap();
+    if (boot) {
+      await Promise.all([
+        refreshStatus(true),
+        refreshOfflinePins(),
+        refreshStorageMigration(),
+        loadFeed(activeNav)
+      ]);
+      reconnectSocket();
+      showToast('Library restored');
+    } else {
+      loadingFeed = false;
+      feedError = 'Unable to reach hub';
+    }
   }
 
   async function handleReconnectStorage() {
@@ -1528,7 +1676,9 @@
     await Promise.all([
       boot.status ? null : refreshStatus(),
       boot.prefs ? null : fetchPrefs().then(applyPrefsObject).catch(() => {}),
-      boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList()
+      boot.custom_themes && !isCustomThemeMode(themeMode) ? null : refreshCustomThemesList(),
+      refreshOfflinePins(),
+      refreshStorageMigration()
     ]);
   }
 
@@ -2166,6 +2316,34 @@
 
     if (ev.type === 'status.updated' || ev.type === 'storage.updated') {
       refreshStatus(false);
+      if (ev.type === 'storage.updated') {
+        void refreshOfflinePins();
+      }
+      return;
+    }
+
+    if (ev.type === 'storage.migration') {
+      const next = (ev.payload ?? null) as StorageMigrationState | null;
+      const prevPhase = storageMigration?.phase;
+      storageMigration = next && next.phase !== 'idle' ? next : null;
+      if (next?.phase === 'completed' && prevPhase !== 'completed') {
+        void refreshStatus(true);
+        showToast('Files moved and verified');
+      } else if (next?.phase === 'failed' && prevPhase !== 'failed') {
+        showToast(next.error || 'Storage migration paused');
+      }
+      return;
+    }
+
+    if (ev.type === 'backup.updated') {
+      if (ev.payload && typeof ev.payload === 'object') {
+        liveBackupStatus = ev.payload as BackupStatus;
+      }
+      return;
+    }
+
+    if (ev.type === 'library.restored') {
+      void handleLibraryRestored();
       return;
     }
 
@@ -3435,6 +3613,19 @@
                       <Icon name="globe" size={13} />
                       <span>Connect to your existing library</span>
                     </button>
+                    <div>
+                      <button
+                        type="button"
+                        data-welcome-restore-backup="true"
+                        onclick={() => {
+                          storageInitialAction = 'restore';
+                          openSettings('storage');
+                        }}
+                        class="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline transition cursor-pointer"
+                      >
+                        Restore from backup
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3489,6 +3680,9 @@
                   {selectedIds}
                   {selectedAttachments}
                   scrollContainer={feedViewportEl ?? null}
+                  {storageAvailable}
+                  {storageVolumeLabel}
+                  onReconnectStorage={handleReconnectStorage}
                   onOpenLightbox={(att, item) => (lightboxEntry = { att, item })}
                   onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
@@ -3543,6 +3737,9 @@
                       {selectedAttachments}
                       themeKey={resolvedTheme}
                       downloadState={activeDownloads[it.id] ?? null}
+                      {storageAvailable}
+                      {storageVolumeLabel}
+                      onReconnectStorage={handleReconnectStorage}
                       onFocusItem={(target) => (focusedItemId = target.id)}
                       onInspectItem={(target) => openInspector(target)}
                       onInspectAttachment={(att, target) => openInspector(target, att.id)}
@@ -3679,6 +3876,9 @@
         {selectedAttachments}
         themeKey={resolvedTheme}
         {activeDownloads}
+        {storageAvailable}
+        {storageVolumeLabel}
+        onReconnectStorage={handleReconnectStorage}
         onRetryMedia={handleRetryItemMedia}
         onClose={() => {
           activeReplyParent = null;
@@ -3720,8 +3920,10 @@
         <panels.InspectorDrawer
           item={inspectedItem}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
+          isOfflinePinned={isAttachmentOfflinePinned}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
+          onToggleOfflinePin={handleInspectorToggleOfflinePin}
           onSaveNote={async (target, nextBody) => {
             const updated = await updateItem(target.id, { body: nextBody });
             upsertLocalItem(updated);
@@ -3756,6 +3958,7 @@
       {reconnectingStorage}
       status={statusInfo}
       {serverInfo}
+      migration={storageMigration}
       onOpenSetup={() => {
         refreshStatus(true);
         autoOpenedOnboarding = false;
@@ -3763,6 +3966,10 @@
         onboardingOpen = true;
       }}
       onOpenSettings={() => openSettings('devices')}
+      onOpenStorage={() => {
+        storageInitialAction = 'none';
+        openSettings('storage');
+      }}
       onOpenHotkeys={() => openSettings('hotkeys')}
       onReconnectStorage={handleReconnectStorage}
       onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
@@ -3794,6 +4001,9 @@
     hasPrev={lightboxIdx > 0}
     hasNext={lightboxIdx >= 0 && lightboxIdx < lightboxList.length - 1}
     {tauriMac}
+    {storageAvailable}
+    {storageVolumeLabel}
+    onReconnectStorage={handleReconnectStorage}
     onClose={() => (lightboxEntry = null)}
     onPrev={() => {
       if (lightboxIdx > 0) lightboxEntry = lightboxList[lightboxIdx - 1];
@@ -3834,7 +4044,15 @@
       {reconnectingStorage}
       {devicesRefreshNonce}
       {uiZoom}
-      onClose={() => (settingsOpen = false)}
+      migration={storageMigration}
+      {liveBackupStatus}
+      {offlineCachedBlobs}
+      {offlineCachedBytes}
+      {storageInitialAction}
+      onClose={() => {
+        settingsOpen = false;
+        storageInitialAction = 'none';
+      }}
       onChangeTheme={handleChangeTheme}
       onChangeUiZoom={(z) => applyUiZoom(z, false)}
       onRefreshThemes={refreshCustomThemesList}
@@ -3845,6 +4063,8 @@
       onInstallYtdlp={() => handleInstallYtdlp()}
       onReconnectStorage={handleReconnectStorage}
       onRefreshStatus={refreshStatus}
+      onMigrationChange={(next) => (storageMigration = next)}
+      onLibraryRestored={handleLibraryRestored}
       onOpenAddDevice={() => {
         refreshStatus(true);
         addDeviceOpen = true;

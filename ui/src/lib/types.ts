@@ -526,3 +526,128 @@ export interface TailscaleActionResponse {
   status?: TailscaleStatus | StatusResponse;
   tailscale?: TailscaleStatus;
 }
+
+export interface StorageVolume {
+  path: string;
+  label: string;
+  kind: 'local' | 'external' | 'network' | 'cloud_sync' | string;
+  free_bytes: number;
+  current: boolean;
+  has_existing_blobs: boolean;
+  has_backup: boolean;
+}
+
+export interface StorageInspectResponse {
+  ok: boolean;
+  path: string;
+  resolved_blob_dir?: string;
+  label: string;
+  kind: string;
+  writable: boolean;
+  free_bytes: number;
+  total_files: number;
+  total_bytes: number;
+  files_to_copy: number;
+  bytes_to_copy: number;
+  existing_blobs: number;
+  existing_library_id?: string;
+  has_backup: boolean;
+  same_volume_as_storage: boolean;
+  warning?: string;
+  error?: string;
+}
+
+export type StorageMigrationPhase =
+  | 'idle'
+  | 'inspecting'
+  | 'inventory'
+  | 'copying'
+  | 'verifying'
+  | 'catching_up'
+  | 'switching'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface StorageMigrationState {
+  phase: StorageMigrationPhase | string;
+  source_blob_dir?: string;
+  target_path?: string;
+  target_blob_dir?: string;
+  target_volume_id?: string;
+  volume_label?: string;
+  files_done: number;
+  total_files: number;
+  bytes_done: number;
+  total_bytes: number;
+  percent: number;
+  eta_seconds?: number;
+  error?: string;
+  reclaimable_bytes?: number;
+  reclaimable_files?: number;
+  can_cleanup?: boolean;
+  cleaned_up?: boolean;
+  started_at?: string;
+  updated_at?: string;
+  completed_at?: string;
+}
+
+export interface StorageMigrationCleanupResponse {
+  ok: boolean;
+  freed_bytes: number;
+  deleted_files: number;
+  error?: string;
+}
+
+export type OfflinePinTargetKind = 'attachment' | 'item' | 'channel';
+
+export interface OfflinePin {
+  target_kind: OfflinePinTargetKind;
+  target_id: string;
+  created_at?: string;
+}
+
+export interface OfflinePinsResponse {
+  pins: OfflinePin[];
+  cached_blobs: number;
+  cached_bytes: number;
+}
+
+export interface BackupStatus {
+  destination: string;
+  label?: string;
+  enabled: boolean;
+  interval_hours: number;
+  last_run_at?: string | null;
+  last_status?: string;
+  last_error?: string;
+  protected_bytes: number;
+  protected_blobs: number;
+  snapshots_count: number;
+  same_volume_as_storage?: boolean;
+  running?: boolean;
+}
+
+export interface BackupSnapshotInfo {
+  filename: string;
+  created_at: string;
+  size_bytes: number;
+}
+
+export interface BackupInspectResponse {
+  found: boolean;
+  path?: string;
+  library_id?: string;
+  snapshots: BackupSnapshotInfo[];
+  blob_count: number;
+  total_bytes: number;
+  error?: string;
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean;
+  library_id?: string;
+  restored_blobs: number;
+  snapshot?: string;
+  error?: string;
+}

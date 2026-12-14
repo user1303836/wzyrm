@@ -15,6 +15,9 @@
     selectedAttachments = [],
     themeKey = 'light',
     activeDownloads = {},
+    storageAvailable = true,
+    storageVolumeLabel = '',
+    onReconnectStorage,
     onClose,
     onRetry,
     onSendReply,
@@ -47,6 +50,9 @@
     selectedAttachments?: Attachment[];
     themeKey?: string;
     activeDownloads?: Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>;
+    storageAvailable?: boolean;
+    storageVolumeLabel?: string;
+    onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onRetry?: () => void;
     onSendReply: (body: string, files: File[]) => Promise<void>;
@@ -113,6 +119,9 @@
           {selectedIds}
           {selectedAttachments}
           {themeKey}
+          {storageAvailable}
+          {storageVolumeLabel}
+          {onReconnectStorage}
           downloadState={activeDownloads[parentItem.id] ?? null}
           {onInspectItem}
           {onInspectAttachment}
@@ -169,6 +178,9 @@
             {selectedIds}
             {selectedAttachments}
             {themeKey}
+            {storageAvailable}
+            {storageVolumeLabel}
+            {onReconnectStorage}
             downloadState={activeDownloads[r.id] ?? null}
             {onInspectItem}
             {onInspectAttachment}

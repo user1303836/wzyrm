@@ -16,8 +16,10 @@
   let {
     item,
     initialAttachmentId = null,
+    isOfflinePinned,
     onClose,
     onTogglePin,
+    onToggleOfflinePin,
     onSaveNote,
     onAddTag,
     onRemoveTag,
@@ -32,8 +34,10 @@
   }: {
     item: Item | null;
     initialAttachmentId?: string | null;
+    isOfflinePinned?: (att: Attachment, item: Item) => boolean;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
+    onToggleOfflinePin?: (att: Attachment, item: Item) => void;
     onSaveNote: (item: Item, nextBody: string) => Promise<void>;
     onAddTag: (item: Item, tag: string) => void;
     onRemoveTag: (item: Item, tag: string) => void;
@@ -277,6 +281,9 @@
   const channelsVal = $derived(effectiveMeta.channels || effectiveAtt?.audio_channels || 0);
   const hasSourceSection = $derived(
     Boolean(firstLink || item?.source_device || (item && item.author_kind !== 'user'))
+  );
+  const activeAttOfflinePinned = $derived(
+    Boolean(effectiveAtt && item && isOfflinePinned?.(effectiveAtt, item))
   );
   const tauriActive = $derived(isTauri());
 </script>
@@ -899,6 +906,33 @@
                 {storageLabel(effectiveAtt)}
               </span>
             </div>
+
+            {#if activeAttOfflinePinned || (onToggleOfflinePin && !item._queued)}
+              <div class="px-2.5 py-1.5 flex items-center justify-between gap-3">
+                <span class="text-[var(--ink-muted)] shrink-0">Offline</span>
+                <div class="flex items-center gap-2 min-w-0">
+                  {#if activeAttOfflinePinned}
+                    <span
+                      data-inspector-offline-pinned="true"
+                      class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
+                    >
+                      <Icon name="check" size={10} strokeWidth={2.2} />
+                      <span>Available offline</span>
+                    </span>
+                  {/if}
+                  {#if onToggleOfflinePin && !item._queued}
+                    <button
+                      type="button"
+                      data-inspector-offline-toggle="true"
+                      onclick={() => onToggleOfflinePin(effectiveAtt, item)}
+                      class="text-[11px] text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline cursor-pointer shrink-0"
+                    >
+                      {activeAttOfflinePinned ? 'Remove' : 'Keep offline'}
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/if}
 
             {#if effectiveLocalPath}
               <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">

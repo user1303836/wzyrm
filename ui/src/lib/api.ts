@@ -3,6 +3,9 @@ import type {
   AttachmentLocationResponse,
   AttachmentMetadataResponse,
   AutoExtractResponse,
+  BackupInspectResponse,
+  BackupRestoreResponse,
+  BackupStatus,
   BatchItemsPayload,
   BatchItemsResponse,
   BootstrapResponse,
@@ -13,6 +16,9 @@ import type {
   DevicesListResponse,
   InstallYtdlpResponse,
   Item,
+  OfflinePin,
+  OfflinePinsResponse,
+  OfflinePinTargetKind,
   PairedDevice,
   PairingApproveResponse,
   PairingClaimResponse,
@@ -23,7 +29,11 @@ import type {
   SavedView,
   ShareLink,
   StatusResponse,
+  StorageInspectResponse,
+  StorageMigrationCleanupResponse,
+  StorageMigrationState,
   StorageReconnectResponse,
+  StorageVolume,
   TabDumpDetailResponse,
   TailscaleActionResponse,
   Thread,
@@ -360,6 +370,129 @@ export async function startEmbeddedTailscale(): Promise<TailscaleActionResponse>
 export async function stopEmbeddedTailscale(): Promise<TailscaleActionResponse> {
   return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/tsnet/stop', {
     method: 'POST'
+  });
+}
+
+export async function listStorageVolumes(): Promise<StorageVolume[]> {
+  const res = await reqJSON<StorageVolume[] | { volumes: StorageVolume[] }>('/api/v1/storage/volumes');
+  return Array.isArray(res) ? res : (res?.volumes ?? []);
+}
+
+export async function inspectStorageDestination(
+  path: string,
+  mode: 'storage' | 'backup' = 'storage'
+): Promise<StorageInspectResponse> {
+  return reqJSON<StorageInspectResponse>('/api/v1/storage/inspect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, mode })
+  });
+}
+
+export async function getStorageMigration(): Promise<StorageMigrationState> {
+  return reqJSON<StorageMigrationState>('/api/v1/storage/migration');
+}
+
+export async function startStorageMigration(
+  targetPath: string,
+  volumeLabel?: string
+): Promise<StorageMigrationState> {
+  return reqJSON<StorageMigrationState>('/api/v1/storage/migration/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target_path: targetPath,
+      ...(volumeLabel ? { volume_label: volumeLabel } : {})
+    })
+  });
+}
+
+export async function cancelStorageMigration(): Promise<StorageMigrationState> {
+  return reqJSON<StorageMigrationState>('/api/v1/storage/migration/cancel', {
+    method: 'POST'
+  });
+}
+
+export async function cleanupStorageMigration(): Promise<StorageMigrationCleanupResponse> {
+  return reqJSON<StorageMigrationCleanupResponse>('/api/v1/storage/migration/cleanup', {
+    method: 'POST'
+  });
+}
+
+export async function listOfflinePins(): Promise<OfflinePinsResponse> {
+  return reqJSON<OfflinePinsResponse>('/api/v1/offline-pins');
+}
+
+export async function addOfflinePin(
+  targetKind: OfflinePinTargetKind,
+  targetId: string
+): Promise<OfflinePinsResponse & { ok?: boolean; pin?: OfflinePin }> {
+  return reqJSON<OfflinePinsResponse & { ok?: boolean; pin?: OfflinePin }>('/api/v1/offline-pins', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_kind: targetKind, target_id: targetId })
+  });
+}
+
+export async function removeOfflinePin(
+  targetKind: OfflinePinTargetKind,
+  targetId: string
+): Promise<void> {
+  await reqJSON(
+    `/api/v1/offline-pins/${encodeURIComponent(targetKind)}/${encodeURIComponent(targetId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function getBackupStatus(): Promise<BackupStatus> {
+  return reqJSON<BackupStatus>('/api/v1/backups/status');
+}
+
+export async function updateBackupConfig(
+  patch: Partial<{ destination: string; label: string; enabled: boolean; interval_hours: number }>
+): Promise<BackupStatus> {
+  return reqJSON<BackupStatus>('/api/v1/backups/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+}
+
+export async function runBackupNow(): Promise<{
+  ok: boolean;
+  status: BackupStatus;
+  error?: string;
+}> {
+  const res = await reqJSON<
+    { ok?: boolean; status?: BackupStatus; error?: string } & Partial<BackupStatus>
+  >('/api/v1/backups/run', {
+    method: 'POST'
+  });
+  const status = (res.status ?? res) as BackupStatus;
+  return {
+    ok: res.ok !== false && !res.error,
+    status,
+    error: res.error || status.last_error || undefined
+  };
+}
+
+export async function inspectBackup(path: string): Promise<BackupInspectResponse> {
+  return reqJSON<BackupInspectResponse>('/api/v1/backups/inspect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path })
+  });
+}
+
+export async function restoreBackup(payload: {
+  path: string;
+  snapshot?: string;
+  copy_blobs?: boolean;
+}): Promise<BackupRestoreResponse> {
+  return reqJSON<BackupRestoreResponse>('/api/v1/backups/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
   });
 }
 
