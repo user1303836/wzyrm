@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { DeviceIdentity } from '../lib/transfers';
+  import { channelLabel } from '../lib/channels';
   import { focusPanel } from '../lib/focus';
   import { createFeedScroll } from '../lib/feedScroll';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
@@ -34,10 +36,9 @@
     onJumpChannel,
     onClickTag,
     onTogglePin,
-    onShareItem,
+    device,
     onAddTag,
     onRemoveTag,
-    onDelete,
     onRetryMedia,
     onToggleSelectAttachment,
     onDownloadAttachment,
@@ -71,10 +72,9 @@
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
-    onShareItem?: (item: Item) => void;
+    device: DeviceIdentity;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
-    onDelete: (item: Item) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onDownloadAttachment?: (att: Attachment) => void;
@@ -129,7 +129,7 @@
         <Icon name="reply" size={14} class="text-[var(--ink-secondary)]" />
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">Thread</span>
         {#if parentItem.channel_slug}
-          <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] truncate">#{parentItem.channel_slug}</span>
+          <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] truncate">{channelLabel(parentItem.channel_slug)}</span>
         {/if}
       </div>
       <button
@@ -164,10 +164,9 @@
             {onJumpChannel}
             {onClickTag}
             {onTogglePin}
-            {onShareItem}
+            {device}
             {onAddTag}
             {onRemoveTag}
-            {onDelete}
             {onRetryMedia}
             {onToggleSelectAttachment}
             {onDownloadAttachment}
@@ -202,7 +201,7 @@
           </div>
         {:else if !loading && !error && replies.length === 0}
           <div class="py-10 text-center text-xs text-[var(--ink-muted)]">
-            No replies yet. Drop a follow-up note or file below.
+            No replies yet.
           </div>
         {:else}
           {#each replies as r (r.id)}
@@ -225,10 +224,9 @@
               {onJumpChannel}
               {onClickTag}
               {onTogglePin}
-              {onShareItem}
+              {device}
               {onAddTag}
               {onRemoveTag}
-              {onDelete}
               {onRetryMedia}
               {onToggleSelectAttachment}
               {onDownloadAttachment}

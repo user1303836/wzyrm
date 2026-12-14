@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Item } from '../lib/types';
-  import { formatTimeShort } from '../lib/format';
+  import { channelLabel } from '../lib/channels';
+  import { formatTimeExact, formatTimeShort } from '../lib/format';
   import { fetchTabDump } from '../lib/api';
   import { openUrlsInNewBrowserWindow } from '../lib/native';
   import Icon from './Icon.svelte';
@@ -14,7 +15,6 @@
     onFocusItem,
     onJumpChannel,
     onTogglePin,
-    onDelete,
     onContextMenu,
     onToast
   }: {
@@ -26,7 +26,6 @@
     onFocusItem?: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     onTogglePin: (item: Item) => void;
-    onDelete: (item: Item) => void;
     onContextMenu?: (e: MouseEvent, item: Item) => void;
     onToast?: (msg: string) => void;
   } = $props();
@@ -141,11 +140,11 @@
               }}
               class="hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              #{item.channel_slug}
+              {channelLabel(item.channel_slug)}
             </button>
           {/if}
           <span>·</span>
-          <span>{formatTimeShort(item.created_at)}</span>
+          <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
         </div>
       </div>
     </div>
@@ -180,13 +179,12 @@
           type="button"
           onclick={(e) => {
             e.stopPropagation();
-            onDelete(item);
+            onContextMenu?.(e, item);
           }}
-          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
-          title="Delete tab dump"
-          aria-label="Delete tab dump"
+          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="More" aria-label="More" aria-haspopup="menu"
         >
-          <Icon name="trash" size={13} />
+          <Icon name="more" size={14} />
         </button>
       </div>
 

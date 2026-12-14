@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { escape, focusPanel } from '../lib/focus';
   import { version as APP_VERSION } from '../../package.json';
   import type { QueuedDrop, ServerInfo, StatusResponse, StorageMigrationState } from '../lib/types';
-  import { formatBytes, formatRelativeDate } from '../lib/format';
+  import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { getHubBaseUrl } from '../lib/api';
   import Icon from './Icon.svelte';
 
@@ -283,7 +284,7 @@
               ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)] hover:opacity-85'
               : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)] hover:opacity-85'
           }`}
-          title="View offline outbox (retry or discard queued captures)"
+          title="Offline outbox"
         >
           <span
             class={`w-1.5 h-1.5 rounded-full ${
@@ -365,8 +366,8 @@
                 <div class="px-3 py-2.5 space-y-1.5" data-outbox-item={drop.id}>
                   <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono-meta">
                     <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-[var(--ink-secondary)]">#{drop.channelSlug}</span>
-                      <span class="text-[var(--ink-muted)]">· {formatRelativeDate(drop.createdAt)}</span>
+                      <span class="text-[var(--ink-secondary)]">{channelLabel(drop.channelSlug)}</span>
+                      <span class="text-[var(--ink-muted)]">· <time datetime={drop.createdAt} title={formatTimeExact(drop.createdAt)}>{formatRelativeDate(drop.createdAt)}</time></span>
                     </div>
                     <span
                       class={`px-1.5 py-0.2 rounded-sm shrink-0 ${

@@ -1,18 +1,22 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import {
     buildDateFilter, buildPresetDateFilter, monthNames, orderedRange, parseDateInput,
     resolveDateFilterParams, toLocalYMD,
     type DateFilterMode, type DateFilterPreset, type DateFilterValue
   } from '../lib/dateFilter';
   import CalendarMonth from './CalendarMonth.svelte';
-  import Icon from './Icon.svelte';
 
   let {
     value = null,
+    trigger,
+    onClose,
     activeDates,
     onChange
   }: {
     value: DateFilterValue | null;
+    trigger: HTMLButtonElement;
+    onClose: () => void;
     activeDates?: Set<string>;
     onChange: (next: DateFilterValue | null) => void;
   } = $props();
@@ -26,28 +30,29 @@
   const modes: DateFilterMode[] = ['range', 'exact', 'after', 'before'];
   const summaryId = $props.id();
 
-  let control: HTMLDivElement;
-  let trigger: HTMLButtonElement;
+  const initial = untrack(() => value);
   let calendar = $state<CalendarMonth>();
-  let open = $state(false);
-  let now = $state.raw(new Date());
-  let mode = $state<DateFilterMode>('range');
-  let fields = $state(['', '']);
+  const now = new Date();
+  const today = toLocalYMD(now);
+  let mode = $state<DateFilterMode>(initial?.mode ?? 'range');
+  let fields = $state([
+    dateText(initial?.mode === 'before' ? initial.to : initial?.from),
+    dateText(initial?.mode === 'range' ? initial.to : '')
+  ]);
   let editing = $state<number | null>(null);
   let showError = $state(false);
-  let cursor = $state('');
+  let cursor = $state(initial?.to ?? initial?.from ?? today);
   let preview = $state('');
   let pickerYear = $state<number | null>(null);
 
   const resolved = $derived(resolveDateFilterParams(value));
-  const today = $derived(toLocalYMD(now));
   const first = $derived(parseDateInput(fields[0], now));
   const second = $derived(mode === 'range' ? parseDateInput(fields[1], now) : null);
   const invalid = $derived([!!fields[0].trim() && !first, mode === 'range' && !!fields[1].trim() && !second]);
 
   $effect(() => {
     showError = false;
-    if (!open || !invalid.some(Boolean)) return;
+    if (!invalid.some(Boolean)) return;
     const timer = window.setTimeout(() => showError = true, 400);
     return () => window.clearTimeout(timer);
   });
@@ -81,19 +86,8 @@
     return `${monthNames[Number(month) - 1].slice(0, 3)} ${Number(date)}${includeYear ? ', ' + year : ''}`;
   }
 
-  function openPopover() {
-    now = new Date();
-    mode = value?.mode ?? 'range';
-    fields = [dateText(mode === 'before' ? value?.to : value?.from), dateText(mode === 'range' ? value?.to : '')];
-    cursor = value?.to ?? value?.from ?? today;
-    editing = null;
-    preview = '';
-    pickerYear = null;
-    open = true;
-  }
-
   function apply(next: DateFilterValue | null) {
-    open = false;
+    onClose();
     onChange(next);
   }
 
@@ -158,7 +152,7 @@
         pickerYear = null;
         void calendar?.focusDay();
       } else {
-        open = false;
+        onClose();
       }
       return;
     }
@@ -187,14 +181,16 @@
       pickerYear = null;
       void calendar?.focusDay();
     } else {
-      open = false;
+      onClose();
     }
   }
 
   function position(dialog: HTMLDialogElement) {
     const viewport = window.visualViewport;
     function place() {
-      const rect = control.getBoundingClientRect();
+      const rect = trigger.getBoundingClientRect();
+      if (!rect.width) { onClose(); return; }
+      const rail = trigger.closest('[data-wzyrm-part="utility-rail"]');
       const left = (viewport?.offsetLeft ?? 0) + 8;
       const top = (viewport?.offsetTop ?? 0) + 8;
       const width = (viewport?.width ?? window.innerWidth) - 16;
@@ -204,10 +200,10 @@
       const panel = dialog.getBoundingClientRect();
       const maxLeft = left + width - panel.width;
       const maxTop = top + height - panel.height;
-      const above = rect.top - panel.height - 12;
-      const below = rect.bottom + 12;
-      const y = below > maxTop && above >= top ? above : below;
-      dialog.style.left = `${Math.max(left, Math.min(rect.right - panel.width, maxLeft))}px`;
+      const x = rail ? rail.getBoundingClientRect().left - panel.width - 8 : rect.right - panel.width;
+      const header = trigger.closest('[data-wzyrm-part="header"]');
+      const y = rail ? rect.top : (header?.getBoundingClientRect().bottom ?? rect.bottom) + 4;
+      dialog.style.left = `${Math.max(left, Math.min(x, maxLeft))}px`;
       dialog.style.top = `${Math.max(top, Math.min(y, maxTop))}px`;
     }
     dialog.showModal();
@@ -215,7 +211,7 @@
     void calendar?.focusDay();
     const observer = new ResizeObserver(place);
     observer.observe(dialog);
-    observer.observe(control);
+    observer.observe(trigger);
     window.addEventListener('resize', place);
     viewport?.addEventListener('resize', place);
     viewport?.addEventListener('scroll', place);
@@ -232,73 +228,52 @@
   }
 </script>
 
-<div bind:this={control} class="trigger" class:filtered={!!resolved}>
-  <button type="button" data-date-filter-trigger bind:this={trigger}
-    onclick={openPopover} aria-expanded={open} aria-haspopup="dialog"
-    aria-label={resolved ? `Filter by date, ${resolved.label}` : 'Filter by date'} title={resolved?.label ?? 'Filter by date'}>
-    <Icon name="calendar" size={14} />
-    {#if resolved}
-      <span class="font-mono-meta truncate hidden @xl/toolbar:inline">{resolved.label}</span>
-    {:else}
-      <span class="hidden @xl/toolbar:inline">Date</span>
-    {/if}
-  </button>
-  {#if resolved}
-    <button type="button" data-date-filter-clear onclick={() => apply(null)}
-      title="Clear date filter" aria-label="Clear date filter">
-      <Icon name="x" size={13} />
-    </button>
-  {/if}
-</div>
+<dialog use:position data-date-filter-popover aria-label="Date filter" oncancel={cancel} onkeydown={keydown}
+  onpointerdown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  <form onsubmit={(e) => { e.preventDefault(); if (draft) apply(draft); }}>
+    <div class="modes" role="group" aria-label="Filter mode">
+      {#each modes as option (option)}
+        <button type="button" aria-pressed={mode === option} onclick={() => changeMode(option)}>
+          {option[0].toUpperCase() + option.slice(1)}
+        </button>
+      {/each}
+    </div>
+    <div class="presets" role="group" aria-label="Quick presets">
+      {#each presets as preset (preset.id)}
+        <button type="button" aria-pressed={draft?.preset === preset.id}
+          onclick={() => apply(buildPresetDateFilter(preset.id))}>{preset.label}</button>
+      {/each}
+    </div>
+    <div class="fields">
+      {#each mode === 'range' ? ['From', 'To'] : ['Date'] as label, i}
+        <label class:invalid={showError && invalid[i]}>
+          {label}
+          <input type="text" autocomplete="off" spellcheck="false"
+            aria-invalid={invalid[i]} aria-describedby={showError && invalid[i] ? summaryId : undefined} value={fields[i]}
+            onfocus={(e) => focusField(i, e.currentTarget)}
+            oninput={(e) => typeDate(i, e.currentTarget.value)}
+            onblur={(e) => finishTyping(i, e)} />
+        </label>
+      {/each}
+    </div>
 
-{#if open}
-  <dialog use:position data-date-filter-popover aria-label="Date filter" oncancel={cancel} onkeydown={keydown}
-    onpointerdown={(e) => { if (e.target === e.currentTarget) open = false; }}>
-    <form onsubmit={(e) => { e.preventDefault(); if (draft) apply(draft); }}>
-      <div class="modes" role="group" aria-label="Filter mode">
-        {#each modes as option (option)}
-          <button type="button" aria-pressed={mode === option} onclick={() => changeMode(option)}>
-            {option[0].toUpperCase() + option.slice(1)}
-          </button>
-        {/each}
-      </div>
-      <div class="presets" role="group" aria-label="Quick presets">
-        {#each presets as preset (preset.id)}
-          <button type="button" aria-pressed={draft?.preset === preset.id}
-            onclick={() => apply(buildPresetDateFilter(preset.id))}>{preset.label}</button>
-        {/each}
-      </div>
-      <div class="fields">
-        {#each mode === 'range' ? ['From', 'To'] : ['Date'] as label, i}
-          <label class:invalid={showError && invalid[i]}>
-            {label}
-            <input type="text" autocomplete="off" spellcheck="false"
-              aria-invalid={invalid[i]} aria-describedby={showError && invalid[i] ? summaryId : undefined} value={fields[i]}
-              onfocus={(e) => focusField(i, e.currentTarget)}
-              oninput={(e) => typeDate(i, e.currentTarget.value)}
-              onblur={(e) => finishTyping(i, e)} />
-          </label>
-        {/each}
-      </div>
+    <CalendarMonth bind:this={calendar} bind:cursor bind:pickerYear {today} {activeDates}
+      from={selection?.from ?? anchor ?? undefined}
+      to={mode === 'exact' ? selection?.from : selection?.to ?? anchor ?? undefined}
+      onPick={pick} onPreview={(day) => preview = anchor ? day : ''} />
 
-      <CalendarMonth bind:this={calendar} bind:cursor bind:pickerYear {today} {activeDates}
-        from={selection?.from ?? anchor ?? undefined}
-        to={mode === 'exact' ? selection?.from : selection?.to ?? anchor ?? undefined}
-        onPick={pick} onPreview={(day) => preview = anchor ? day : ''} />
-
-      <footer>
-        <span id={summaryId} class:invalid={showError} aria-live="polite">{summary}</span>
-        {#if resolved}
-          <button type="button" onclick={() => apply(null)}>Clear</button>
-        {/if}
-        <button type="submit" disabled={!draft}>Apply</button>
-      </footer>
-    </form>
-  </dialog>
-{/if}
+    <footer>
+      <span id={summaryId} class:invalid={showError} aria-live="polite">{summary}</span>
+      {#if resolved}
+        <button type="button" onclick={() => apply(null)}>Clear</button>
+      {/if}
+      <button type="submit" disabled={!draft}>Apply</button>
+    </footer>
+  </form>
+</dialog>
 
 <style>
-  .trigger, button {
+  button {
     display: inline-flex;
     align-items: center;
     border-radius: var(--radius-control);
@@ -310,26 +285,6 @@
     cursor: pointer;
   }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .trigger {
-    height: 28px;
-    flex-shrink: 0;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-  }
-  .trigger:hover { color: var(--ink-primary); border-color: var(--border-subtle); }
-  .trigger.filtered {
-    color: var(--accent);
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
-  }
-  .trigger button { gap: 6px; padding: 0 8px; height: 100%; }
-  .trigger .truncate { max-width: min(130px, 24vw); font-size: 11px; }
-  .trigger [data-date-filter-clear] { padding: 0 6px 0 2px; }
-  .trigger [data-date-filter-clear]:hover { color: var(--ink-primary); }
-  @container toolbar (width < 36rem) {
-    .trigger button { padding-inline: 6px; }
-  }
   dialog {
     position: fixed;
     inset: auto;

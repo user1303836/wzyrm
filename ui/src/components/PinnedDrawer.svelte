@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
+  import { formatTimeExact } from '../lib/format';
   import { autofocus, focusPanel } from '../lib/focus';
   import type { Attachment, Channel, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
@@ -82,7 +84,7 @@
     use:focusPanel={'drawer'}
     data-wzyrm-part="pinned-drawer"
     class="workspace-drawer w-[360px] lg:w-[380px]"
-    aria-label={`Pinned items in #${channel.slug}`}
+    aria-label={`Pinned items in ${channelLabel(channel.slug)}`}
   >
     <div class="workspace-header px-3.5" data-tauri-drag-region>
       <div class="flex items-center gap-2 min-w-0">
@@ -90,7 +92,7 @@
         <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] truncate">
           Pinned
         </span>
-        {#if !loading && !error}
+        {#if !loading && !error && sortedItems.length}
           <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
             {sortedItems.length}
           </span>
@@ -140,17 +142,15 @@
             <Icon name="pin" size={18} />
           </div>
           <div class="text-[13px] font-medium text-[var(--ink-primary)]">No pinned items</div>
-          <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed max-w-[240px]">
-            Pin important notes, links, or assets in #{channel.name} so they stay one click away.
-          </p>
         </div>
       {:else}
         {#each sortedItems as it (it.id)}
           <article oncontextmenu={(e) => onItemContextMenu(e, it)} class="group/pin rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] p-2.5 transition space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
+              <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]"
+                datetime={it.pinned_at || it.created_at} title={formatTimeExact(it.pinned_at || it.created_at)}>
                 pinned {formatRelativeDate(it.pinned_at || it.created_at)}
-              </span>
+              </time>
               <div class="flex items-center gap-0.5">
                 <button
                   type="button"

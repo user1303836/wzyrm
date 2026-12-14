@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import type { Attachment, Item } from '../lib/types';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
-  import { formatRelativeDate } from '../lib/format';
+  import { formatRelativeDate, formatTimeExact } from '../lib/format';
   import { openExternalUrl } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
   import TransferThumbnail from './TransferThumbnail.svelte';
@@ -58,7 +59,7 @@
         <TransferThumbnail {item} {file} size={64} onOpen={() => open(item, file)} onError={onToast} />
         <button class="summary" onclick={() => open(item, file)}>
           <span class="label">{itemTitle(item, file)}</span>
-          <span class="meta">{item.source_device} · #{item.channel_slug} · <time datetime={item.created_at}>{formatRelativeDate(item.created_at)}</time></span>
+          <span class="meta">{item.source_device} · {channelLabel(item.channel_slug)} · <time datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatRelativeDate(item.created_at)}</time></span>
         </button>
         <div class="actions">
           <button onclick={() => copy(item, file)}><Icon name="copy" size={15} />Copy</button>
@@ -76,7 +77,7 @@
   {:else}
     <div class="empty">
       <Icon name="smartphone" size={18} />
-      <p>Share a photo, link or note from another device to see it here.</p>
+      <p>No recent saves.</p>
       <button onclick={onConnect}>Connect a device</button>
     </div>
   {/each}

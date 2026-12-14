@@ -52,12 +52,17 @@ function dateFormatter(options: Intl.DateTimeFormatOptions) {
 }
 
 const shortTime = dateFormatter({ hour: '2-digit', minute: '2-digit' });
+const fullTime = dateFormatter({ dateStyle: 'long', timeStyle: 'medium' });
 const shortDate = dateFormatter({ month: 'short', day: 'numeric' });
 const weekdayDate = dateFormatter({ weekday: 'short', month: 'short', day: 'numeric' });
 const weekdayYearDate = dateFormatter({ weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
 export function formatTimeShort(iso: string): string {
   return shortTime(new Date(iso));
+}
+
+export function formatTimeExact(iso: string): string {
+  return fullTime(new Date(iso));
 }
 
 export function formatRelativeDate(iso?: string | null): string {
@@ -97,11 +102,11 @@ export function formatTTL(seconds?: number | null): string {
 }
 
 export interface TextSegment {
-  kind: 'text' | 'url' | 'tag' | 'code';
+  kind: 'text' | 'url' | 'tag' | 'channel' | 'code';
   value: string;
 }
 
-const TOKEN_RE = /(`[^`]+`|https?:\/\/[^\s<>()]+|(?:^|[\s,(])#[a-zA-Z][a-zA-Z0-9_-]{1,39}\b)/g;
+const TOKEN_RE = /(`[^`]+`|https?:\/\/[^\s<>()]+|(?:^|[\s,(])#(?:[a-zA-Z][a-zA-Z0-9_-]{1,39}\b|_(?![\w-])))/g;
 
 export function parseBodySegments(body: string): TextSegment[] {
   if (!body) return [];
@@ -126,7 +131,8 @@ export function parseBodySegments(body: string): TextSegment[] {
       if (hashIdx > 0) {
         segs.push({ kind: 'text', value: raw.slice(0, hashIdx) });
       }
-      segs.push({ kind: 'tag', value: raw.slice(hashIdx + 1) });
+      const value = raw.slice(hashIdx + 1);
+      segs.push({ kind: value === '_' ? 'channel' : 'tag', value });
     }
     last = idx + raw.length;
   }

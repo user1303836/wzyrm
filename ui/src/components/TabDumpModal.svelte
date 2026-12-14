@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import { untrack } from 'svelte';
   import type { Channel, Item } from '../lib/types';
@@ -6,6 +7,7 @@
   import {
     closeBrowserWindow,
     detectBrowserTabs,
+    isTauriMacOS,
     type BrowserWindowTabs,
     type DetectedTab
   } from '../lib/native';
@@ -242,7 +244,7 @@
     >
       <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
-          <Icon name="app-window" size={15} class="text-[var(--ink-secondary)]" />
+          <Icon name="browser-tabs" size={15} class="text-[var(--ink-secondary)]" />
           <span class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
             Dump Browser Tabs
           </span>
@@ -296,10 +298,7 @@
           </div>
         {:else if windows.length === 0}
           <div class="py-8 text-center space-y-2">
-            <div class="text-[13px] font-medium text-[var(--ink-primary)]">No dumpable browser tabs found</div>
-            <p class="text-[11.5px] text-[var(--ink-muted)] max-w-xs mx-auto leading-relaxed">
-              Open a window in Safari, Chrome, Brave, Arc, Edge, Vivaldi, or Dia — or use the wzyrm browser extension.
-            </p>
+            <div class="text-[13px] font-medium text-[var(--ink-primary)]">{isTauriMacOS() ? 'No open tabs found' : 'Capture tabs with the Mac app or browser extension.'}</div>
           </div>
         {:else}
           {#if windows.length > 1}
@@ -413,7 +412,7 @@
                 class="h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] font-mono-meta text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               >
                 {#each channels as ch (ch.id)}
-                  <option value={ch.id}>#{ch.slug}</option>
+                  <option value={ch.id}>{channelLabel(ch.slug)}</option>
                 {/each}
               </select>
             </label>
@@ -444,7 +443,7 @@
           {:else if pinnedCount > 0}
             <p class="text-[11px] font-mono-meta text-[var(--ink-muted)]">
               {keepPinned
-                ? `${pinnedCount} pinned ${pinnedCount === 1 ? 'tab' : 'tabs'} excluded and will stay open.`
+                ? `${pinnedCount} pinned ${pinnedCount === 1 ? 'tab' : 'tabs'} will stay open.`
                 : `Including ${pinnedCount} pinned ${pinnedCount === 1 ? 'tab' : 'tabs'}.`}
             </p>
           {/if}
@@ -452,11 +451,11 @@
           <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-[176px] overflow-y-auto divide-y divide-[var(--border-hairline)]">
             {#if selectedWindows.length === 0}
               <div class="px-3 py-4 text-center text-[11.5px] text-[var(--ink-muted)]">
-                Select at least one window above to dump its tabs.
+                Select a window.
               </div>
             {:else if tabsToDump.length === 0}
               <div class="px-3 py-4 text-center text-[11.5px] text-[var(--ink-muted)]">
-                All tabs in the selected {selectedWindows.length === 1 ? 'window' : 'windows'} are pinned. Uncheck "Keep pinned tabs open" to dump them.
+                All selected tabs are pinned.
               </div>
             {:else}
               {#each tabsToDump as t, idx (t.url + idx)}
@@ -474,8 +473,7 @@
           </div>
 
           <p class="text-[11px] text-[var(--ink-muted)] leading-relaxed">
-            Saves as a single collapsed Tab Dump card in <span class="font-mono-meta text-[var(--ink-secondary)]">#{targetSlug}</span>.
-            Browser tabs are only closed after wzyrm confirms the dump is written to disk.
+            Tabs close only after a successful save.
           </p>
         {/if}
       </div>

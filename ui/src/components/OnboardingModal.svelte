@@ -407,9 +407,6 @@
           <h2 class="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
             Connect Your Hub
           </h2>
-          <p class="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-            Your files stay on your own computer. Pick where your hub lives.
-          </p>
         </div>
         <button
           type="button"
@@ -488,7 +485,7 @@
                 <span>
                   {localProbe.reachable
                     ? 'Local hub is already running and ready.'
-                    : 'Local hub is not running yet — click below to start it automatically.'}
+                    : 'Local hub is stopped.'}
                 </span>
               </div>
             {/if}
@@ -697,7 +694,7 @@
                   Save YouTube, SoundCloud &amp; X media automatically
                 </div>
                 <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  Optional 1-click SHA-256 verified <span class="font-mono-meta">yt-dlp</span> download.
+                  Optional verified <span class="font-mono-meta">yt-dlp</span> download.
                 </div>
                 {#if ytdlpInstallError}
                   <div class="text-[11px] text-[var(--status-danger)] mt-1">{ytdlpInstallError}</div>
@@ -727,7 +724,7 @@
             <PairingReady name={pairedDevice.name} {firstDrop} {onShow} />
           {:else if status?.tailscale?.serve_active && shareUrl}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Scan a code to pair, or open this address on your phone. Share a photo or link to see it arrive here.
+              Scan a code to pair, or open this address on your phone.
             </p>
             <div class="flex items-center gap-2">
               <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11px] text-[var(--ink-primary)] truncate select-all">
@@ -750,7 +747,7 @@
             {/if}
           {:else if status?.tailscale?.connected}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}. Turn on private HTTPS access in one click so your phone or laptop can pair with a QR code.
+              Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}.
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <button
@@ -778,7 +775,7 @@
             </div>
           {:else}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Working locally right now. Pair a phone or another laptop anytime using built-in private Tailscale — no terminal required.
+              Local access only.
             </p>
             {#if onOpenAddDevice}
               <button

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { autofocus, escape, focusPanel, restoreFocus } from './lib/focus';
+  import { autofocus, escape, focusPanel, restoreFocus, showDialog } from './lib/focus';
   import { createFeedScroll } from './lib/feedScroll';
   import type {
     Attachment,
@@ -101,9 +101,9 @@
     setStoredLibraryId,
     updateOfflineDrop
   } from './lib/offline';
-  import { detectDefaultDevice, formatDateDivider } from './lib/format';
+  import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
-  import { channelIndex, mergeChannel, type ChannelUpdate } from './lib/channels';
+  import { channelIndex, channelLabel, displayChannels, mergeChannel, type ChannelUpdate } from './lib/channels';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
     applyTheme,
@@ -156,7 +156,11 @@
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { rememberUse } from './lib/quickFind';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { openContextMenu, type ContextMenuEntry } from './lib/contextMenu';
+  import { openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { continuesCapture } from './lib/feed';
+  import { lenses } from './lib/sidebar';
+  import { filterQuery, matchesType, typeFilters, utilityActions, type TypeFilter, type UtilityId } from './lib/workspace';
+  import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -181,7 +185,6 @@
   import QuickFindWindow from './components/QuickFindWindow.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
-  import DateFilterPopover from './components/DateFilterPopover.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
@@ -205,6 +208,7 @@
   let channelRevision = 0;
   let tags = $state<Tag[]>([]);
   let savedViews = $state<SavedView[]>([]);
+  let viewRevision = 0;
   let routingRules = $state<RoutingRule[]>([]);
   let customThemes = $state<CustomThemeMeta[]>([]);
   let pluginActions = $state<PluginAction[]>([]);
@@ -225,18 +229,14 @@
 
   let activeNav = $state<NavTarget>({ kind: 'channel', slug: 'general', threadId: null });
   let viewMode = $state<'stream' | 'grid'>('stream');
-  let typeFilter = $state<'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump'>('all');
+  let typeFilter = $state<TypeFilter>('all');
   let dateFilter = $state<DateFilterValue | null>(null);
+  let dateTarget = $state<HTMLButtonElement | null>(null);
+  let menuAnchor = $state<Element>();
+  let savingFilter = $state(false);
+  let viewDraft = $state<{ name: string; query: string } | null>(null);
 
-  const typeFilterOptions: { id: typeof typeFilter; label: string }[] = [
-    { id: 'all', label: 'All' },
-    { id: 'image', label: 'Image' },
-    { id: 'video', label: 'Video' },
-    { id: 'audio', label: 'Audio' },
-    { id: 'link', label: 'Link' },
-    { id: 'file', label: 'File' },
-    { id: 'tab_dump', label: 'Dumps' }
-  ];
+  onMount(() => subscribeContextMenu((menu) => menuAnchor = menu.anchor));
 
   let items = $state.raw<Item[]>([]);
   let loadingFeed = $state(true);
@@ -425,6 +425,7 @@
       addDeviceOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
+      !!dateTarget ||
       !!activeArena ||
       !!activeTabDumpId ||
       !!readerLink ||
@@ -439,6 +440,7 @@
     } catch {
       if (panelRequested) {
         settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = false;
+        dateTarget = null;
         activeTabDumpId = null;
         activeArena = null;
         readerLink = null;
@@ -458,10 +460,6 @@
     const nav = activeNav;
     return nav.kind === 'channel' ? channels.find((c) => c.slug === nav.slug) ?? null : null;
   });
-
-  const channelActions = $derived(activeChannel ? pluginActions.filter((action) => action.scope === 'channel') : []);
-  const compactToolbar = $derived(!!dateFilter || channelActions.length > 0);
-  const toolbarLabel = $derived(compactToolbar ? 'hidden @3xl/toolbar:inline' : 'hidden @xl/toolbar:inline');
 
   const activeThread = $derived.by(() => {
     const nav = activeNav;
@@ -518,17 +516,28 @@
     if (streamEl) return feedScroll.attach(feedViewportEl, streamEl);
   });
 
-  const filteredItems = $derived.by(() => {
-    if (typeFilter === 'all') return items;
-    return items.filter((it) => {
-      if (typeFilter === 'tab_dump') return it.metadata?.kind === 'tab_dump';
-      if (typeFilter === 'link') return (it.links?.length ?? 0) > 0;
-      if (typeFilter === 'file') {
-        return (it.attachments ?? []).some((a) => a.kind === 'file' || a.kind === 'document');
-      }
-      return (it.attachments ?? []).some((a) => a.kind === typeFilter);
-    });
-  });
+  const filteredItems = $derived(typeFilter === 'all' ? items : items.filter((it) => matchesType(it, typeFilter)));
+
+  const toolbarItem = $derived(
+    filteredItems.find((item) => item.id === focusedItemId) ??
+    filteredItems.find((item) => item.id === selectedAttachments[0]?.item_id) ??
+    filteredItems[0]
+  );
+  const filterChip = $derived(typeFilters.find((option) => option.id === typeFilter)?.chip);
+  const hasFilters = $derived(typeFilter !== 'all' || !!resolvedDateFilter || activeNav.kind === 'tag');
+  const utilities = $derived(utilityActions({
+    channel: !!activeChannel,
+    pinned: pinnedDrawerOpen || (activeNav.kind === 'lens' && activeNav.lens === 'pinned'),
+    pinCount: activeChannelPinnedCount,
+    pinShortcut: formatComboDisplay(hotkeys.toggle_pinned),
+    dateOpen: !!dateTarget,
+    filteredByDate: !!resolvedDateFilter,
+    threadOpen: showNewThread,
+    tabsOpen: tabDumpModalOpen,
+    inspecting: !!inspectedTarget,
+    plugins: pluginActions.length > 0,
+    pluginsOpen: menuAnchor?.getAttribute('data-utility') === 'plugins'
+  }));
 
   const streamItems = $derived([...filteredItems].reverse());
   const streamDays = $derived(streamItems.map((it) => formatDateDivider(it.created_at)));
@@ -569,21 +578,12 @@
 
   const headerTitle = $derived.by(() => {
     if (activeNav.kind === 'channel') {
-      if (activeThread) return `${activeChannel?.name ?? activeNav.slug} / ${activeThread.title}`;
-      return activeChannel?.name ?? activeNav.slug;
+      const name = activeNav.slug === '_' ? channelLabel(activeNav.slug) : activeChannel?.name ?? activeNav.slug;
+      return activeThread ? `${name} / ${activeThread.title}` : name;
     }
-    if (activeNav.kind === 'tag') return `#${activeNav.tag}`;
+    if (activeNav.kind === 'tag') return lenses.everything.label;
     if (activeNav.kind === 'view') return activeNav.view.name;
-    const labels: Record<GlobalLens, string> = {
-      everything: 'Everything',
-      recent: 'Recent',
-      media: 'Media',
-      audio: 'Audio',
-      link: 'Links',
-      file: 'Files',
-      pinned: 'Pinned'
-    };
-    return labels[activeNav.lens];
+    return lenses[activeNav.lens]?.label ?? 'Everything';
   });
 
   function feedCacheKey(nav: NavTarget, filterType?: string, dateKey?: string): string {
@@ -621,10 +621,22 @@
     else readerQuote = null;
   });
 
-  function openInspector(item: Item, attachmentId?: string | null, field?: 'tag' | 'note') {
-    rememberUse(activeLibraryId, item.id, attachmentId ?? undefined);
+  function closeDrawers() {
     pinnedDrawerOpen = false;
+    inspectedTarget = null;
     activeReplyParent = null;
+    activeReplyThreadId = null;
+    aroundAnchor = null;
+  }
+
+  function openAroundTime(item: Item) {
+    closeDrawers();
+    aroundAnchor = item;
+  }
+
+  function openInspector(item: Item, attachmentId?: string | null, field?: 'tag' | 'note') {
+    closeDrawers();
+    rememberUse(activeLibraryId, item.id, attachmentId ?? undefined);
     focusedItemId = item.id;
     inspectedTarget = {
       itemId: item.id,
@@ -636,12 +648,9 @@
 
   function openArena(parent: Item, collection: ArenaCollection, initialFocus?: string) {
     if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
+    closeDrawers();
     activeArena = { parent, collection, initialFocus };
     activeTabDumpId = null;
-    pinnedDrawerOpen = false;
-    activeReplyParent = null;
-    activeReplyThreadId = null;
-    inspectedTarget = null;
     clearSelection();
   }
 
@@ -655,12 +664,10 @@
 
   function openTabDump(id: string, selection: string[] = []) {
     if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
+    closeDrawers();
     activeArena = null;
     selectedTabIds = selection;
     activeTabDumpId = id;
-    pinnedDrawerOpen = false;
-    activeReplyParent = null;
-    inspectedTarget = null;
     clearSelection();
   }
 
@@ -956,22 +963,39 @@
     }
   }
 
+  function replaceViews(views: SavedView[]) {
+    viewRevision++;
+    savedViews = dedupeById(views);
+  }
+
   async function handlePinView(name: string, query: string) {
     try {
       const created = await createSavedView({ name, query });
-      savedViews = savedViews.some((v) => v.id === created.id)
+      replaceViews(savedViews.some((v) => v.id === created.id)
         ? savedViews.map((v) => (v.id === created.id ? created : v))
-        : [...savedViews, created];
+        : [...savedViews, created]);
       showToast(`Saved view "${created.name}"`);
+      viewDraft = null;
     } catch {
       showToast('Failed to save view');
+    }
+  }
+
+  async function saveFilter(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingFilter || !viewDraft?.name.trim() || !viewDraft.query.trim()) return;
+    savingFilter = true;
+    try {
+      await handlePinView(viewDraft.name.trim(), viewDraft.query.trim());
+    } finally {
+      savingFilter = false;
     }
   }
 
   async function handleEditView(view: SavedView, name: string, query: string) {
     try {
       const updated = await updateSavedView(view.id, { name, query });
-      savedViews = savedViews.map((v) => v.id === updated.id ? updated : v);
+      replaceViews(savedViews.map((v) => v.id === updated.id ? updated : v));
       invalidateFeeds();
       if (activeNav.kind === 'view' && activeNav.view.id === updated.id) {
         activeNav = { kind: 'view', view: updated };
@@ -987,7 +1011,7 @@
   async function handleDeleteView(view: SavedView) {
     try {
       await deleteSavedView(view.id);
-      savedViews = savedViews.filter((v) => v.id !== view.id);
+      replaceViews(savedViews.filter((v) => v.id !== view.id));
       if (activeNav.kind === 'view' && activeNav.view.id === view.id) {
         await selectNav({ kind: 'lens', lens: 'everything' });
       }
@@ -1028,7 +1052,7 @@
     }
     try {
       await updateItem(itemId, { channel_slug: targetSlug, clear_thread: true });
-      showToast(`Moved to #${targetSlug}`);
+      showToast(`Moved to ${channelLabel(targetSlug)}`);
       scheduleTabDumpRefresh();
       arenaViewRef?.refresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
@@ -1050,7 +1074,7 @@
         channel_slug: targetSlug,
         clear_thread: true
       });
-      showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to #${targetSlug}`);
+      showToast(`Moved ${res.affected} ${res.affected === 1 ? 'item' : 'items'} to ${channelLabel(targetSlug)}`);
       scheduleTabDumpRefresh();
       arenaViewRef?.refresh();
       await Promise.all([refreshBootstrap(), loadFeed(activeNav, { silent: true })]);
@@ -1070,12 +1094,12 @@
     return {
       kind: 'submenu',
       id: 'move-channel',
-      label: 'Move to Channel',
+      label: 'Move to…',
       icon: 'arrow-right',
       items: destinations.map((ch) => ({
         kind: 'action' as const,
         id: `move-${ch.id}`,
-        label: ch.slug,
+        label: channelLabel(ch.slug, false),
         icon: ch.kind === 'scratchpad' ? 'inbox' : 'hash',
         onSelect: () => moveItemToChannel(item, ch.slug)
       }))
@@ -1140,23 +1164,91 @@
     }
   }
 
-  function addItemActions(entries: ContextMenuEntry[], item: Item, att?: Attachment) {
+  async function archiveItem(item: Item) {
+    const library = activeLibraryId;
+    try {
+      const archive = channels.find((ch) => ch.slug === 'archive') ?? await createChannel({ name: 'archive' });
+      if (activeLibraryId !== library) return;
+      if (archive.default_ttl_sec || archive.kind === 'scratchpad') {
+        showToast('Choose a permanent channel. #archive is temporary.');
+        return;
+      }
+      const moved = await updateItem(item.id, { channel_id: archive.id, clear_thread: true });
+      if (activeLibraryId !== library) return;
+      upsertLocalItem(moved);
+      void refreshBootstrap();
+      showToast('Moved to #archive', {
+        actionLabel: 'Undo', durationMs: 6000,
+        onAction: async () => {
+          if (activeLibraryId !== library) return;
+          try {
+            const restored = await updateItem(item.id, { channel_id: item.channel_id, thread_id: item.thread_id ?? undefined });
+            if (activeLibraryId !== library) return;
+            upsertLocalItem(restored);
+            void refreshBootstrap();
+          } catch { showToast('Could not undo archive'); }
+        }
+      });
+    } catch { showToast('Could not archive item'); }
+  }
+
+  function addItemActions(
+    entries: ContextMenuEntry[], item: Item, editTags?: () => void, att?: Attachment
+  ) {
     if (item._queued) return;
+    entries.push({
+      kind: 'action', id: 'inspect', label: 'Inspect', icon: 'info', shortcut: 'I',
+      onSelect: () => openInspector(item, att?.id)
+    });
     if (item.metadata?.kind !== 'tab_dump') {
       entries.push({
-        kind: 'action', id: 'edit-note', label: 'Edit Note', icon: 'file-text',
+        kind: 'action', id: 'edit-note', label: 'Edit note', icon: 'file-text',
         onSelect: () => openInspector(item, att?.id, 'note')
+      }, {
+        kind: 'action', id: 'edit-tags', label: item.tags?.length ? 'Edit tags' : 'Add tag', icon: 'tag',
+        onSelect: editTags ?? (() => openInspector(item, att?.id, 'tag'))
+      }, {
+        kind: 'action', id: 'thread', label: 'Reply', icon: 'reply',
+        onSelect: () => openReplyThread(item)
       });
     }
     entries.push({
+      kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
+      onSelect: () => openAroundTime(item)
+    }, { kind: 'divider' }, {
+      kind: 'action', id: 'share', label: 'Share…', icon: 'share',
+      onSelect: () => att ? shareFiles([att]) : sharePost(item)
+    }, {
       kind: 'action', id: 'shelf', label: 'Add to Shelf', icon: 'layers',
       onSelect: () => keepOnShelf(item, att)
     }, {
       kind: 'action', id: 'clipboard-handoff', label: "Send to other devices' clipboard", icon: 'monitor',
       onSelect: () => sendClipboard(item, att)
-    }, {
-      kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
-      onSelect: () => { aroundAnchor = item; }
+    });
+  }
+
+  function addFilingActions(entries: ContextMenuEntry[], item: Item, att?: Attachment) {
+    entries.push({ kind: 'divider' }, {
+      kind: 'action', id: 'pin', label: item.pinned ? 'Unpin' : 'Pin',
+      icon: item.pinned ? 'pin-filled' : 'pin', onSelect: () => handleTogglePin(item)
+    }, buildMoveChannelSubmenu(item));
+    if (item.channel_slug !== 'archive') {
+      entries.push({ kind: 'action', id: 'archive', label: 'Archive', icon: 'archive', onSelect: () => archiveItem(item) });
+    }
+    entries.push({ kind: 'divider' });
+    if (att) entries.push({
+      kind: 'action', id: 'remove-file', label: att.kind === 'image' ? 'Remove image' : 'Remove file',
+      icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
+    }, { kind: 'divider' });
+    entries.push({
+      kind: 'action', id: 'delete', label: 'Delete entire post', icon: 'trash', danger: true,
+      onSelect: async () => {
+        try {
+          await deleteItem(item.id);
+          handleItemRemoved(item.id);
+          void refreshBootstrap();
+        } catch { showToast('Could not delete post'); }
+      }
     });
   }
 
@@ -1175,22 +1267,15 @@
       entries.push({
         kind: 'action',
         id: 'preview',
-        label: 'Open Preview',
+        label: 'Open preview', shortcut: 'Space',
         icon: att.kind === 'video' ? 'video' : 'image',
         onSelect: () => {
           lightboxEntry = { att, item };
         }
       });
     }
-    entries.push({
-      kind: 'action',
-      id: 'inspect',
-      label: 'Inspect / Info',
-      icon: 'info',
-      shortcut: 'I',
-      onSelect: () => openInspector(item, att.id)
-    });
-    addItemActions(entries, item, att);
+    addItemActions(entries, item, triggerEditTags, att);
+    entries.push({ kind: 'divider' });
     if (!att.source_offline) {
       entries.push({
         kind: 'action',
@@ -1247,56 +1332,10 @@
       });
     }
     entries.push({
-      kind: 'action',
-      id: 'share',
-      label: 'Create 24h Share Link',
-      icon: 'share',
-      onSelect: () => shareFiles([att])
-    });
-
-    entries.push({ kind: 'divider' });
-
-    entries.push({
-      kind: 'action',
-      id: 'select',
-      label: isSel ? 'Deselect' : 'Select',
-      icon: 'check',
+      kind: 'action', id: 'select', label: isSel ? 'Deselect' : 'Select', icon: 'check',
       onSelect: () => workspace ? workspace.toggle(item.id) : toggleSelectAttachment(att)
     });
-    entries.push({
-      kind: 'action',
-      id: 'pin',
-      label: item.pinned ? 'Unpin' : 'Pin',
-      icon: item.pinned ? 'pin-filled' : 'pin',
-      onSelect: () => handleTogglePin(item)
-    });
-    entries.push(buildMoveChannelSubmenu(item));
-    entries.push({
-      kind: 'action',
-      id: 'edit-tags',
-      label: 'Add tag',
-      icon: 'tag',
-      onSelect: triggerEditTags ?? (() => openInspector(item, att.id, 'tag'))
-    });
-
-    entries.push({ kind: 'divider' });
-    entries.push({
-      kind: 'action', id: 'remove-file', label: att.kind === 'image' ? 'Remove image' : 'Remove file',
-      icon: 'trash', danger: true, onSelect: () => removeAttachment(att)
-    });
-    entries.push({
-      kind: 'action',
-      id: 'delete',
-      label: 'Delete entire post',
-      icon: 'trash',
-      danger: true,
-      onSelect: async () => {
-        await deleteItem(item.id);
-        handleItemRemoved(item.id);
-        refreshBootstrap();
-      }
-    });
-
+    addFilingActions(entries, item, att);
     openContextMenu(e, entries);
   }
 
@@ -1315,6 +1354,12 @@
       firstLink?.description?.trim() ||
       '';
     const entries: ContextMenuEntry[] = [];
+
+    const visual = item.attachments?.find((file) => file.kind === 'image' || file.kind === 'video');
+    if (visual) entries.push({
+      kind: 'action', id: 'preview', label: 'Open preview', icon: visual.kind === 'image' ? 'image' : 'video', shortcut: 'Space',
+      onSelect: () => { lightboxEntry = { att: visual, item }; }
+    });
 
     if (collection) {
       entries.push({
@@ -1370,7 +1415,7 @@
           entries.push({
             kind: 'action',
             id: 'open-reader',
-            label: 'Open Reader',
+            label: 'Open reader', shortcut: visual ? undefined : 'Space',
             icon: 'book-open',
             onSelect: () => {
               readerLink = firstLink;
@@ -1413,41 +1458,7 @@
 
     entries.push({ kind: 'divider' });
 
-    entries.push({
-      kind: 'action',
-      id: 'inspect',
-      label: 'Inspect / Info',
-      icon: 'info',
-      shortcut: 'I',
-      onSelect: () => openInspector(item)
-    });
-    addItemActions(entries, item);
-    entries.push({
-      kind: 'action',
-      id: 'pin',
-      label: item.pinned ? 'Unpin' : 'Pin',
-      icon: item.pinned ? 'pin-filled' : 'pin',
-      onSelect: () => handleTogglePin(item)
-    });
-    if (!isTabDump) {
-      entries.push({
-        kind: 'action',
-        id: 'thread',
-        label: 'Open Thread',
-        icon: 'reply',
-        onSelect: () => openReplyThread(item)
-      });
-    }
-    entries.push(buildMoveChannelSubmenu(item));
-    if (!isTabDump) {
-      entries.push({
-        kind: 'action',
-        id: 'edit-tags',
-        label: 'Add tag',
-        icon: 'tag',
-        onSelect: triggerEditTags ?? (() => openInspector(item, null, 'tag'))
-      });
-    }
+    addItemActions(entries, item, triggerEditTags);
     if (!isTabDump && (item.attachments?.length ?? 0) > 0) {
       const itemOfflinePinned = pinnedItemIds.has(item.id);
       entries.push({
@@ -1460,13 +1471,6 @@
         }
       });
     }
-    entries.push({
-      kind: 'action',
-      id: 'share',
-      label: 'Create 24h Share Link',
-      icon: 'share',
-      onSelect: () => sharePost(item)
-    });
     if (firstAtt) {
       const isSel = selectedIds.has(firstAtt.id);
       entries.push({
@@ -1478,24 +1482,11 @@
       });
     }
 
-    entries.push({ kind: 'divider' });
-    entries.push({
-      kind: 'action',
-      id: 'delete',
-      label: 'Delete entire post',
-      icon: 'trash',
-      danger: true,
-      onSelect: async () => {
-        await deleteItem(item.id);
-        handleItemRemoved(item.id);
-        refreshBootstrap();
-      }
-    });
-
+    addFilingActions(entries, item);
     openContextMenu(e, entries);
   }
 
-  function openChannelContextMenu(e: MouseEvent, ch: Channel, startRename: () => void) {
+  function channelActions(ch: Channel, startRename: () => void): ContextMenuEntry[] {
     const entries: ContextMenuEntry[] = [];
     if (isTauriMacOS()) {
       entries.push({
@@ -1551,7 +1542,7 @@
         }
       });
     }
-    openContextMenu(e, entries);
+    return entries;
   }
 
   function replaceChannels(next: Channel[]) {
@@ -1563,7 +1554,7 @@
       activeNav = nav;
       if (nav.kind === 'channel') replaceChannelHash(nav.slug);
     }
-    savedViews = savedViews.map((view) => ({ ...view, query: index.query(view.query) }));
+    replaceViews(savedViews.map((view) => ({ ...view, query: index.query(view.query) })));
     if (quickFindScope) quickFindScope = index.renamed.get(quickFindScope) ?? quickFindScope;
     if (tabDumpModalChannelSlug) tabDumpModalChannelSlug = index.renamed.get(tabDumpModalChannelSlug) ?? tabDumpModalChannelSlug;
     if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
@@ -1667,6 +1658,9 @@
         inspectedTarget = activeReplyParent = null;
         activeReplyThreadId = activeTabDumpId = focusedItemId = null;
         pinnedDrawerOpen = false;
+        dateTarget = viewDraft = null;
+        showNewThread = false;
+        newThreadTitle = '';
         readerLink = lightboxEntry = restoreLoop = null;
         for (const key of Object.keys(downloads)) delete downloads[key];
         offlineDrops = [];
@@ -1968,8 +1962,8 @@
     const chRev = channelRevision;
     const connRev = connectionRevision;
     try {
-      // A live view update can arrive while the older sidebar snapshot is in flight.
-      const viewsAtStart = untrack(() => savedViews);
+      // Only live changes supersede a pending snapshot. The offline cache can arrive first.
+      const viewsAtStart = viewRevision;
       const boot = await fetchBootstrap(signal);
       if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
       const name = boot.device_name || detectDefaultDevice();
@@ -1981,8 +1975,8 @@
       adoptLibraryIdentity(library);
       replaceChannels(boot.channels);
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
-      if (savedViews === viewsAtStart) {
-        savedViews = dedupeById(boot.saved_views ?? boot.views ?? savedViews);
+      if (viewRevision === viewsAtStart) {
+        replaceViews(boot.saved_views ?? boot.views ?? savedViews);
         if (activeNav.kind === 'view') {
           const id = activeNav.view.id;
           const view = savedViews.find((v) => v.id === id);
@@ -2095,15 +2089,15 @@
 
   async function togglePinnedDrawer() {
     if (!activeChannel) {
-      await selectNav({ kind: 'lens', lens: 'pinned' });
+      const pinned = activeNav.kind === 'lens' && activeNav.lens === 'pinned';
+      await selectNav({ kind: 'lens', lens: pinned ? 'everything' : 'pinned' });
       return;
     }
     if (pinnedDrawerOpen) {
       pinnedDrawerOpen = false;
       return;
     }
-    activeReplyParent = null;
-    inspectedTarget = null;
+    closeDrawers();
     pinnedItems = [];
     pinnedError = null;
     loadingPinned = true;
@@ -2177,16 +2171,15 @@
 
   async function loadFeed(
     nav: NavTarget,
-    opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null; jump?: Item }
+    opts?: { silent?: boolean; jump?: Item }
   ) {
     if (opts?.silent) invalidateFeeds();
     else resetFeedScroll(opts?.jump);
     const withTarget = (rows: Item[]) => opts?.jump ? includeJumpTarget(rows, opts.jump) : rows;
     const reqSeq = ++feedRequestSeq;
-    const serverType = opts?.type !== undefined ? opts.type : typeFilter === 'tab_dump' ? 'tab_dump' : undefined;
-    const activeDate = opts?.date !== undefined ? opts.date : dateFilter;
-    const dateParams = resolveDateFilterParams(activeDate);
-    const isServerFiltered = Boolean(serverType || dateParams);
+    const serverType = typeFilter === 'all' ? undefined : typeFilter;
+    const dateParams = resolvedDateFilter;
+    const skipQueued = !!dateParams || serverType === 'tab_dump';
     const key = feedCacheKey(nav, serverType, dateParams?.cacheKey);
     const hub = getEffectiveHubUrl();
     const token = getAuthToken();
@@ -2211,7 +2204,7 @@
         cached = await loadCachedFeed(key, lib);
       }
       if (!cached?.length || pendingFeedChanges !== changes) return;
-      const rows = isServerFiltered || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
+      const rows = skipQueued || (recent && !offlineCount) ? cached : await mergeQueuedItems(nav, cached);
       if (pendingFeedChanges === changes && !changes.size) items = withTarget(rows.map(currentChannels.item));
     };
     const restoring = restore();
@@ -2233,10 +2226,7 @@
           beforeDate: dateParams?.before
         });
       } else {
-        const qParts = [nav.kind === 'tag' ? `tag:${nav.tag}` : nav.view.query];
-        if (serverType) qParts.push(`type:${serverType}`);
-        if (dateParams?.searchExpr) qParts.push(dateParams.searchExpr);
-        fresh = await searchItems(qParts.join(' '), 100, undefined, 'newest');
+        fresh = await searchItems(filterQuery(nav, typeFilter, dateParams?.searchExpr), 100, undefined, 'newest');
       }
       if (reqSeq !== feedRequestSeq) return;
       if (recent && recent.length === fresh.length) {
@@ -2247,7 +2237,7 @@
         }
         if (unchanged) fresh = recent;
       }
-      const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
+      const mergedFresh = skipQueued ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       // A response started before a live edit or deletion must not replace it.
       let next = withTarget(mergedFresh);
@@ -2267,8 +2257,12 @@
       if (reqSeq !== feedRequestSeq) return;
       isOffline = true;
       if (!cached?.length && !(opts?.silent && items.length) && !changes.size) {
-        const fallback = recent === null ? (await loadCachedFeed(key, activeLibraryId)) ?? [] : [];
-        const mergedQueued = isServerFiltered ? fallback : await mergeQueuedItems(nav, fallback);
+        let fallback = recent === null ? (await loadCachedFeed(key, lib)) ?? [] : [];
+        if (!fallback.length && serverType) {
+          const unfilteredKey = feedCacheKey(nav, undefined, dateParams?.cacheKey);
+          fallback = recentFeeds.get(unfilteredKey) ?? await loadCachedFeed(unfilteredKey, lib) ?? [];
+        }
+        const mergedQueued = skipQueued ? fallback : await mergeQueuedItems(nav, fallback);
         if (reqSeq !== feedRequestSeq || changes.size) return;
         items = withTarget(mergedQueued.map(currentChannels.item));
         if (!fallback.length && (!opts?.silent || items.length === 0)) {
@@ -2283,16 +2277,110 @@
     }
   }
 
-  function handleSelectTypeFilter(next: typeof typeFilter) {
-    const prev = typeFilter;
-    if (prev === next) return;
+  function revealFeed() {
+    if (feedViewportEl && getComputedStyle(feedViewportEl).visibility === 'hidden') closeDrawers();
+  }
+
+  function showCalendar(button: HTMLButtonElement) {
+    revealFeed();
+    dateTarget = button;
+  }
+
+  function openFilters(button: HTMLButtonElement) {
+    const entries: ContextMenuEntry[] = typeFilters.map(({ id, label, icon }) => ({
+      kind: 'action', id, label, icon, checked: typeFilter === id, onSelect: () => handleSelectTypeFilter(id)
+    }));
+    entries.push({ kind: 'divider' }, {
+      kind: 'action', id: 'date', icon: 'calendar', label: 'Filter by date',
+      onSelect: () => showCalendar(button)
+    });
+    openButtonMenu(button, entries);
+  }
+
+  function toggleInspector() {
+    if (inspectedTarget) inspectedTarget = null;
+    else if (toolbarItem) openInspector(toolbarItem, selectedAttachments.find((att) => att.item_id === toolbarItem.id)?.id);
+    else showToast('No items to inspect');
+  }
+
+  function pluginMenu(): ContextMenuAction[] {
+    const item = inspectedItem ?? toolbarItem;
+    const thread = activeReplyThreadId && activeReplyParent ? activeReplyThreadId : activeThread?.id;
+    return pluginActions.map((action) => {
+      const channel = action.scope === 'item' ? item : activeChannel;
+      const payload = {
+        channel_id: channel && 'channel_id' in channel ? channel.channel_id : activeChannel?.id,
+        channel_slug: channel && 'channel_slug' in channel ? channel.channel_slug : activeChannel?.slug,
+        thread_id: action.scope === 'thread' ? thread : undefined,
+        item_id: action.scope === 'item' ? item?.id : undefined
+      };
+      return {
+        kind: 'action', id: `${action.plugin}:${action.id}`, label: action.label, icon: 'plug',
+        disabled: !channel || (action.scope === 'thread' && !thread),
+        onSelect: async () => {
+          try {
+            const result = await invokePluginAction(action.plugin, action.id, payload);
+            showToast(result.output || `${action.label} complete`);
+          } catch {
+            showToast(`${action.label} failed`);
+          }
+        }
+      };
+    });
+  }
+
+  function runUtility(id: UtilityId, button: HTMLButtonElement) {
+    switch (id) {
+      case 'pinned': void togglePinnedDrawer(); break;
+      case 'date':
+        showCalendar(button);
+        break;
+      case 'thread':
+        closeDrawers();
+        showNewThread = !showNewThread;
+        break;
+      case 'tabs':
+        tabDumpModalChannelSlug = null;
+        tabDumpModalOpen = true;
+        break;
+      case 'inspector': toggleInspector(); break;
+      case 'plugins': openButtonMenu(button, pluginMenu(), 'left'); break;
+    }
+  }
+
+  function openMore(button: HTMLButtonElement) {
+    const entries: ContextMenuEntry[] = utilities.map(({ id, icon, label, shortcut }) =>
+      id === 'plugins'
+        ? { kind: 'submenu', id, icon, label, items: pluginMenu() }
+        : { kind: 'action', id, icon, label, shortcut, onSelect: () => runUtility(id, button) }
+    );
+    if (!recentView) entries.push({ kind: 'divider' }, {
+      kind: 'action', id: 'recent', label: 'Recent from other devices', icon: 'smartphone',
+      onSelect: () => selectNav({ kind: 'lens', lens: 'recent' })
+    });
+    openButtonMenu(button, entries);
+  }
+
+  function clearFilters() {
+    if (activeNav.kind === 'tag') {
+      void selectNav({ kind: 'lens', lens: 'everything' });
+      return;
+    }
+    typeFilter = 'all';
+    handleChangeDateFilter(null);
+  }
+
+  function removeTagFilter() {
+    activeNav = { kind: 'lens', lens: 'everything' };
+    history.replaceState(null, '', '#lens/everything');
+    handleChangeDateFilter(dateFilter);
+  }
+
+  function handleSelectTypeFilter(next: TypeFilter) {
+    if (typeFilter === next) return;
     typeFilter = next;
-    if (prev === 'tab_dump' || next === 'tab_dump') {
-      loadingFeed = true;
-      feedError = null;
-      items = [];
-      loadFeed(activeNav, { type: next === 'tab_dump' ? 'tab_dump' : '' });
-    } else resetFeedScroll();
+    // Filter loaded rows immediately while the hub finds matches beyond the current page.
+    void loadFeed(activeNav);
   }
 
   function handleChangeDateFilter(next: DateFilterValue | null) {
@@ -2300,7 +2388,7 @@
     loadingFeed = true;
     feedError = null;
     items = [];
-    loadFeed(activeNav, { date: next });
+    void loadFeed(activeNav);
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
@@ -2461,6 +2549,8 @@
   async function selectNav(nav: NavTarget, jump?: Item) {
     restoreLoop = null;
     activeNav = nav;
+    revealFeed();
+    aroundAnchor = null;
     activeArena = null;
     activeTabDumpId = null;
     typeFilter = 'all';
@@ -2574,7 +2664,7 @@
       activeNav.kind === 'channel' &&
       activeNav.slug === targetSlug &&
       (activeNav.threadId ?? null) === (item.thread_id ?? null);
-    if (targetSlug && (!sameChannel || dateFilter || typeFilter === 'tab_dump' || loadingFeed)) {
+    if (targetSlug && (!sameChannel || dateFilter || typeFilter !== 'all' || loadingFeed)) {
       const loading = selectNav({ kind: 'channel', slug: targetSlug, threadId: item.thread_id ?? null }, item);
       const scroll = feedScroll;
       await loading;
@@ -2698,7 +2788,7 @@
   }
 
   function matchesFeed(it: Item, nav: NavTarget): boolean {
-    if (typeFilter === 'tab_dump' && it.metadata?.kind !== 'tab_dump') return false;
+    if (!matchesType(it, typeFilter)) return false;
     if (resolvedDateFilter) {
       const { after, before } = resolvedDateFilter;
       const saved = Date.parse(it.created_at);
@@ -3063,11 +3153,11 @@
     if (ev.type === 'views.updated') {
       invalidateFeeds();
       if (Array.isArray(ev.payload)) {
-        savedViews = dedupeById(ev.payload as SavedView[]);
+        replaceViews(ev.payload as SavedView[]);
       } else {
-        const viewsAtStart = savedViews;
+        const viewsAtStart = viewRevision;
         listSavedViews()
-          .then((v) => { if (savedViews === viewsAtStart) savedViews = dedupeById(v); })
+          .then((v) => { if (viewRevision === viewsAtStart) replaceViews(v); })
           .catch(() => refreshBootstrap());
       }
       return;
@@ -3188,8 +3278,7 @@
 
   async function openReplyThread(item: Item) {
     const reqSeq = ++repliesRequestSeq;
-    pinnedDrawerOpen = false;
-    inspectedTarget = null;
+    closeDrawers();
     activeReplyParent = item;
     void tick().then(() => {
       if (reqSeq === repliesRequestSeq) threadDrawerRef?.focus();
@@ -3453,10 +3542,7 @@
         inspectedTarget = null;
         return;
       }
-      const target =
-        (focusedItemId ? items.find((it) => it.id === focusedItemId) : null) ??
-        filteredItems[0] ??
-        null;
+      const target = toolbarItem;
       if (target) {
         e.preventDefault();
         openInspector(target);
@@ -3517,6 +3603,9 @@
           e.preventDefault();
         } else if (mobileSidebarOpen) {
           mobileSidebarOpen = false;
+          e.preventDefault();
+        } else if (aroundAnchor) {
+          aroundAnchor = null;
           e.preventDefault();
         } else if (showNewThread) {
           showNewThread = false;
@@ -3815,7 +3904,7 @@
         categories = cached.categories;
         channels = cached.channels;
         tags = cached.tags;
-        savedViews = cached.saved_views ?? cached.views ?? [];
+        if (!viewRevision) savedViews = cached.saved_views ?? cached.views ?? [];
         routingRules = cached.routing_rules ?? cached.rules ?? [];
         if (cached.custom_themes) customThemes = cached.custom_themes;
         serverInfo = cached.server_info;
@@ -3872,8 +3961,8 @@
         unlistenStash = await listenTauriEvent<StashEventPayload>('wzyrm://stashed', (payload) => {
           const label =
             payload.count > 1
-              ? `Stashed ${payload.count} files to #${payload.channel}`
-              : `Stashed to #${payload.channel}`;
+              ? `Stashed ${payload.count} files to ${channelLabel(payload.channel)}`
+              : `Stashed to ${channelLabel(payload.channel)}`;
           showToast(label);
         });
         unlistenOutboundDrag = await subscribeNativeOutboundDragEvents();
@@ -3997,6 +4086,7 @@
         {categories}
         {channels}
         {tags}
+        libraryId={activeLibraryId}
         {savedViews}
         {activeNav}
         collapsed={sidebarCollapsed}
@@ -4038,7 +4128,7 @@
         onDropItemOnChannel={moveItemIdToChannel}
         onDropItemsOnChannel={moveItemIdsToChannel}
         onRenameChannel={handleRenameChannel}
-        onChannelContextMenu={openChannelContextMenu}
+        {channelActions}
         onCloseMobile={() => (mobileSidebarOpen = false)}
       />
 
@@ -4095,188 +4185,120 @@
             onToast={(msg) => showToast(msg)}
           />
         {:else}
-        <header
-          data-wzyrm-part="header"
-          data-tauri-drag-region={tauriMac ? '' : undefined}
-          class="workspace-header main-header"
-        >
-          <div class="flex items-center gap-1 @sm/toolbar:gap-1.5 min-w-0">
-            <button
-              type="button"
-              onclick={() => (mobileSidebarOpen = true)}
-              class="md:hidden p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
-              aria-label="Open channels"
-            >
-              <Icon name="menu" size={16} />
+        <header data-wzyrm-part="header" class="workspace-header main-header"
+          data-tauri-drag-region={tauriMac ? '' : undefined}>
+          <div class="flex items-center min-w-0 gap-0.5 @sm/toolbar:gap-1" data-tauri-drag-region>
+            <button type="button" class="header-button" onclick={toggleSidebar}
+              aria-label={narrowSidebar.current ? 'Open channels' : 'Toggle sidebar'}
+              aria-expanded={narrowSidebar.current ? mobileSidebarOpen : !sidebarCollapsed}
+              title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}>
+              <Icon name={narrowSidebar.current ? 'menu' : 'sidebar'} />
             </button>
-
-            <button
-              type="button"
-              onclick={toggleSidebar}
-              class="hidden md:inline-flex p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
-              title={`Toggle sidebar (${formatComboDisplay(hotkeys.toggle_sidebar)})`}
-              aria-label="Toggle sidebar"
-            >
-              <Icon name="sidebar" size={16} />
-            </button>
-
-            <div class="flex items-center gap-1.5 min-w-0 @sm/toolbar:ml-0.5">
-              {#if activeNav.kind === 'channel'}
-                <Icon name="hash" size={14} class="hidden @sm/toolbar:block text-[var(--ink-muted)]" />
-              {:else if activeNav.kind === 'view'}
-                <Icon name="bookmark" size={14} class="text-[var(--ink-muted)]" />
+            {#if sidebarCollapsed || narrowSidebar.current}
+              <button type="button" class="header-button" aria-label="Quick Find" onclick={() => openQuickFind(null)}
+                title={`Quick Find (${formatComboDisplay(hotkeys.quick_find)})`}>
+                <Icon name="search" />
+              </button>
+            {/if}
+            <div data-tauri-drag-region class="min-w-0 flex items-center gap-1.5 ml-1">
+              {#if activeNav.kind === 'channel' || activeNav.kind === 'view'}
+                <Icon name={activeNav.kind === 'view' ? 'bookmark' : activeNav.slug === '_' ? 'inbox' : 'hash'}
+                  size={15} class="hidden @[300px]/toolbar:block text-[var(--ink-muted)]" />
               {/if}
-              <h1 title={headerTitle} class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
+              <h1 data-tauri-drag-region title={headerTitle} class="text-[14.5px] font-semibold tracking-[-0.015em] truncate">
                 {headerTitle}
               </h1>
-              {#if !loadingFeed && !feedError}
-                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @sm/toolbar:inline ml-0.5 shrink-0">
+              {#if activeChannel?.kind === 'scratchpad' && activeChannel.default_ttl_sec}
+                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] shrink-0" title="Unpinned saves expire after this time">
+                  {formatTTL(activeChannel.default_ttl_sec)}
+                </span>
+              {/if}
+              {#if !loadingFeed && !feedError && filteredItems.length > 0}
+                <span data-tauri-drag-region class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5">
                   {filteredItems.length}
                 </span>
               {/if}
-              {#if activeNav.kind === 'view'}
-                <span class="hidden @[720px]/toolbar:inline font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] truncate max-w-[200px]">
-                  {activeNav.view.query}
-                </span>
-              {/if}
             </div>
-
-            {#if activeChannel && !activeThread}
-              <button
-                type="button"
-                onclick={() => (showNewThread = !showNewThread)}
-                class="@sm/toolbar:ml-1 h-7 text-[11.5px] font-medium px-2 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer inline-flex items-center gap-1 shrink-0"
-                title="Create standalone sub-thread"
-                aria-label="Create sub-thread"
-              >
-                <Icon name="plus" size={12} />
-                <span class="hidden @[640px]/toolbar:inline">Thread</span>
-              </button>
-            {/if}
           </div>
-
-          <div class="header-actions flex items-center gap-0.5 @sm/toolbar:gap-1 @xl/toolbar:gap-1.5 shrink-0 whitespace-nowrap">
-            <div class={`hidden ${channelActions.length ? '@6xl/toolbar:flex' : '@[1000px]/toolbar:flex'} items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]`}>
-              {#each typeFilterOptions as tf (tf.id)}
-                <button
-                  type="button"
-                  onclick={() => handleSelectTypeFilter(tf.id)}
-                  class={`h-[22px] px-2 rounded-sm text-[11.5px] transition cursor-pointer ${
-                    typeFilter === tf.id
-                      ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium shadow-2xs'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  {tf.label}
+          <div class="header-actions flex items-center gap-1 @[440px]/toolbar:gap-2 shrink-0">
+            <button type="button" class="header-button" class:active={hasFilters} aria-label="Filter"
+              data-filter-trigger aria-haspopup="menu" aria-expanded={menuAnchor?.hasAttribute('data-filter-trigger') ?? false}
+              onclick={(e) => openFilters(e.currentTarget)} title="Filter">
+              <Icon name="filter" /><span class="hidden @[390px]/toolbar:inline">Filter</span>
+            </button>
+            <div class="view-switch" role="group" aria-label="View mode">
+              {#each ['stream', 'grid'] as mode}
+                {@const label = mode === 'stream' ? 'Stream' : 'Grid'}
+                <button type="button" class="header-button" aria-pressed={viewMode === mode} aria-label={label}
+                  title={`${label} (${formatComboDisplay(hotkeys.toggle_view)})`}
+                  onclick={() => viewMode = mode === 'stream' ? 'stream' : 'grid'}>
+                  <Icon name={mode === 'stream' ? 'list' : 'grid'} size={14} />
+                  <span class="hidden @[520px]/toolbar:inline">{label}</span>
                 </button>
               {/each}
             </div>
-
-            {#if !recentView}
-              <button type="button" class="md:hidden inline-flex items-center justify-center gap-1 h-7 min-w-7 text-xs text-[var(--ink-secondary)] px-1"
-                onclick={() => selectNav({ kind: 'lens', lens: 'recent' })} title="Recent from other devices" aria-label="Recent from other devices">
-                <Icon name="smartphone" size={15} /><span class={toolbarLabel}>Recent</span>
+            {#if narrowSidebar.current}
+              <button type="button" class="header-button" title="More" aria-label="More" aria-haspopup="menu"
+                data-utility-overflow aria-expanded={menuAnchor?.hasAttribute('data-utility-overflow') ?? false}
+                onclick={(e) => openMore(e.currentTarget)}>
+                <Icon name="more" /><span class="hidden @[490px]/toolbar:inline">More</span>
               </button>
             {/if}
-            <DateFilterPopover
-              value={dateFilter}
-              activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
-              onChange={handleChangeDateFilter}
-            />
-
-            {#if activeChannel && channelActions.length}
-              {#each channelActions as act (act.plugin + act.id)}
-                <button
-                  type="button"
-                  onclick={async () => {
-                    try {
-                      const res = await invokePluginAction(act.plugin, act.id, {
-                        channel_id: activeChannel.id,
-                        channel_slug: activeChannel.slug
-                      });
-                      showToast(res.output || `${act.label} complete`);
-                    } catch {
-                      showToast(`${act.label} failed`);
-                    }
-                  }}
-                  title={act.label}
-                  aria-label={act.label}
-                  class="channel-action h-7 min-w-7 max-w-40 inline-flex items-center justify-center @2xl/toolbar:px-2 text-[11.5px] font-medium rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--ink-primary)] transition cursor-pointer"
-                >
-                  <Icon name="cpu" size={14} class="@2xl/toolbar:hidden" />
-                  <span class="hidden @2xl/toolbar:inline truncate">{act.label}</span>
-                </button>
-              {/each}
-            {/if}
-
-            {#if tauriMac && activeChannel}
-              <button
-                type="button"
-                onclick={() => {
-                  tabDumpModalChannelSlug = null;
-                  tabDumpModalOpen = true;
-                }}
-                class="h-7 px-1.5 @3xl/toolbar:px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-                title="Dump open browser tabs into this channel"
-                aria-label="Dump Tabs"
-              >
-                <Icon name="app-window" size={14} />
-                <span class={compactToolbar ? 'hidden @6xl/toolbar:inline' : 'hidden @3xl/toolbar:inline'}>Dump Tabs</span>
-              </button>
-            {/if}
-
-            {#if activeChannel}
-              <button
-                type="button"
-                onclick={togglePinnedDrawer}
-                class={`h-7 px-1.5 @sm/toolbar:px-2 rounded-md text-[12px] font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                  pinnedDrawerOpen
-                    ? 'bg-[var(--bg-selected)] border-[var(--border-subtle)] text-[var(--ink-primary)]'
-                    : 'bg-transparent border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-                }`}
-                title={`Pinned items (${formatComboDisplay(hotkeys.toggle_pinned)})`}
-                aria-label="Pinned items"
-              >
-                <Icon name={pinnedDrawerOpen ? 'pin-filled' : 'pin'} size={14} />
-                <span class={toolbarLabel}>Pinned</span>
-                {#if activeChannelPinnedCount > 0}
-                  <span class="hidden @sm/toolbar:inline font-mono-meta text-[10.5px] px-1 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
-                    {activeChannelPinnedCount}
-                  </span>
-                {/if}
-              </button>
-            {/if}
-
-            <div class="flex items-center bg-[var(--bg-subtle)] p-0.5 rounded-md border border-[var(--border-hairline)]">
-              <button
-                type="button"
-                onclick={() => (viewMode = 'stream')}
-                class={`h-[22px] px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
-                  viewMode === 'stream'
-                    ? '@max-sm/toolbar:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-                title="Chronological Stream"
-              >
-                <Icon name="list" size={12} />
-                <span class={toolbarLabel}>Stream</span>
-              </button>
-              <button
-                type="button"
-                onclick={() => (viewMode = 'grid')}
-                class={`h-[22px] px-2 rounded-sm text-[11.5px] inline-flex items-center gap-1 transition cursor-pointer ${
-                  viewMode === 'grid'
-                    ? '@max-sm/toolbar:hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-                title={`Visual Media Grid (${formatComboDisplay(hotkeys.toggle_view)})`}
-              >
-                <Icon name="grid" size={12} />
-                <span class={toolbarLabel}>Grid</span>
-              </button>
-            </div>
           </div>
         </header>
+
+        {#if dateTarget && panels}
+          <panels.DateFilterPopover trigger={dateTarget} value={dateFilter}
+            activeDates={new Set(filteredItems.map((item) => localYMDFromISO(item.created_at)))}
+            onClose={() => dateTarget = null} onChange={handleChangeDateFilter} />
+        {/if}
+
+        {#if hasFilters}
+          <div data-wzyrm-part="active-filters" class="filter-row">
+            <div class="filter-chips">
+              {#if activeNav.kind === 'tag'}
+                <button type="button" onclick={removeTagFilter} aria-label={`Remove #${activeNav.tag} filter`}>
+                  <span>#{activeNav.tag}</span><Icon name="x" size={12} />
+                </button>
+              {/if}
+              {#if typeFilter !== 'all'}
+                <button type="button" onclick={() => handleSelectTypeFilter('all')} aria-label="Clear type filter">
+                  <span>{filterChip}</span><Icon name="x" size={12} />
+                </button>
+              {/if}
+              {#if resolvedDateFilter}
+                <button type="button" data-date-filter-clear title={resolvedDateFilter.label} onclick={() => handleChangeDateFilter(null)}
+                  aria-label="Clear date filter">
+                  <span>{resolvedDateFilter.label}</span><Icon name="x" size={12} />
+                </button>
+              {/if}
+            </div>
+            <button type="button" aria-haspopup="dialog" onclick={() => viewDraft = {
+              name: [
+                activeNav.kind === 'tag' ? `#${activeNav.tag}` : headerTitle,
+                typeFilter === 'all' ? '' : filterChip,
+                resolvedDateFilter?.label
+              ].filter(Boolean).join(' · '),
+              query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr)
+            }}><Icon name="bookmark" size={13} />Save view</button>
+            <button type="button" onclick={clearFilters}>Clear</button>
+          </div>
+        {/if}
+
+        {#if viewDraft}
+          <dialog class="save-filter" use:showDialog aria-label="Save view"
+            oncancel={() => viewDraft = null} onpointerdown={(e) => { if (e.target === e.currentTarget) viewDraft = null; }}>
+            <form onsubmit={saveFilter}>
+              <h2 class="text-[15px] font-semibold tracking-[-0.015em]">Save view</h2>
+              <label>Name<input use:autofocus={'select'} bind:value={viewDraft.name} required /></label>
+              <label>Query<input class="font-mono-meta" bind:value={viewDraft.query} required /></label>
+              <div class="flex items-center justify-end gap-2">
+                <button type="button" onclick={() => viewDraft = null}>Cancel</button>
+                <button type="submit" disabled={savingFilter || !viewDraft.name.trim() || !viewDraft.query.trim()}>Save</button>
+              </div>
+            </form>
+          </dialog>
+        {/if}
 
         {#if showNewThread && activeChannel}
           <form
@@ -4288,7 +4310,7 @@
             <input
               use:autofocus
               bind:value={newThreadTitle}
-              placeholder="Sub-thread name (e.g. Cron: DSP, Research)..."
+              placeholder="Thread name" aria-label="Thread name"
               required
               class="flex-1 max-w-sm px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
             />
@@ -4380,27 +4402,17 @@
           </div>
         {/if}
 
-        {#if isAudioAuditionContext && streamItems.length > 0 && viewMode === 'stream'}
-          <div class="px-4 py-1 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 text-[11px] font-mono-meta text-[var(--ink-muted)] flex items-center justify-between gap-2 shrink-0">
-            <span class="inline-flex items-center gap-1.5">
-              <Icon name="volume" size={12} />
-              <span>↑/↓ auto-audition · Space pause/resume · Shift+drag waveform to slice</span>
-            </span>
-          </div>
-        {/if}
-
         <div class="relative flex-1 min-h-0 flex flex-col">
           <div bind:this={feedViewportEl} data-wzyrm-part="feed" class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
-            style:padding-bottom={actionsHeight ? `${actionsHeight + 24}px` : undefined}
-            style:scroll-padding-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
-            {#if loadingFeed && items.length === 0}
+            style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
+            {#if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
                 <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
                   <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                 </svg>
                 <span class="font-mono-meta text-[11.5px]">
-                  {activeNav.kind === 'channel' ? `Loading #${activeNav.slug}…` : 'Loading history…'}
+                  {activeNav.kind === 'channel' ? `Loading ${channelLabel(activeNav.slug)}…` : 'Loading history…'}
                 </span>
               </div>
             {:else if feedError && items.length === 0}
@@ -4438,16 +4450,15 @@
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div
                   data-welcome-card="true"
-                  class="w-full max-w-[400px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-6 py-6 space-y-4"
-                  style="box-shadow: var(--shadow-toolbar);"
+                  class="w-full max-w-[360px] py-6 space-y-4"
                 >
-                  <img src="/icon.svg" alt="" width="36" height="36" draggable="false" class="mx-auto" />
+                  <img src="/icon.svg" alt="" width="32" height="32" draggable="false" class="mx-auto" />
                   <div>
                     <div class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                      Welcome to wzyrm
+                      Save to #general
                     </div>
                     <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed">
-                      Paste a screenshot, drop a file, or write your first note.
+                      Paste, drop a file, or write a note.
                     </p>
                   </div>
 
@@ -4481,9 +4492,6 @@
                         </button>
                       </div>
                     {/if}
-                    <div class="text-[11.5px] text-[var(--ink-muted)]">
-                      Already using wzyrm on another device?
-                    </div>
                     <button
                       type="button"
                       data-connect-existing-library="true"
@@ -4496,7 +4504,7 @@
                       class="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <Icon name="globe" size={13} />
-                      <span>Connect to your existing library</span>
+                      <span>Connect an existing library</span>
                     </button>
                     <div>
                       <button
@@ -4522,9 +4530,6 @@
                 <div class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
                   Nothing here yet
                 </div>
-                <p class="text-xs text-[var(--ink-muted)] mt-1 max-w-sm leading-relaxed">
-                  Drop any file, paste a screenshot or link below, or share straight from your phone.
-                </p>
               </div>
             {:else if recentView && viewMode === 'stream' && (filteredItems.length || (!resolvedDateFilter && typeFilter === 'all'))}
               <RecentDevices items={filteredItems} onShow={showIncoming} onShare={sharePost}
@@ -4537,33 +4542,7 @@
             {:else if filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  {#if resolvedDateFilter && typeFilter !== 'all'}
-                    No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {resolvedDateFilter.label}
-                  {:else if resolvedDateFilter}
-                    No items in {resolvedDateFilter.label}
-                  {:else}
-                    No {typeFilter === 'tab_dump' ? 'tab dumps' : `${typeFilter} items`} in {headerTitle}
-                  {/if}
-                </div>
-                <div class="mt-2.5 flex items-center gap-2">
-                  {#if resolvedDateFilter}
-                    <button
-                      type="button"
-                      onclick={() => handleChangeDateFilter(null)}
-                      class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-                    >
-                      Clear date filter
-                    </button>
-                  {/if}
-                  {#if typeFilter !== 'all'}
-                    <button
-                      type="button"
-                      onclick={() => handleSelectTypeFilter('all')}
-                      class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-                    >
-                      Show all
-                    </button>
-                  {/if}
+                  No matching items
                 </div>
               </div>
             {:else if viewMode === 'grid'}
@@ -4590,7 +4569,7 @@
                 />
               </div>
             {:else}
-              <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-1.5 pb-14">
+              <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-0.5 pb-4">
                 {#each streamItems as it, idx (it.id)}
                   {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
@@ -4610,17 +4589,14 @@
                       onFocusItem={(target) => (focusedItemId = target.id)}
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onTogglePin={handleTogglePin}
-                      onDelete={async (target) => {
-                        await deleteItem(target.id);
-                        handleItemRemoved(target.id);
-                        refreshBootstrap();
-                      }}
                       onContextMenu={(e, target) => openItemContextMenu(e, target)}
                       onToast={(msg) => showToast(msg)}
                     />
                   {:else}
                     <ItemCard
                       item={it}
+                      {device}
+                      grouped={continuesCapture(streamItems[idx - 1], it)}
                       onProvenance={restoreSource}
                       {restoreLoop}
                       showChannelBadge={activeNav.kind !== 'channel'}
@@ -4646,14 +4622,8 @@
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                       onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                       onTogglePin={handleTogglePin}
-                      onShareItem={sharePost}
                       onAddTag={changeTags}
                       onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
-                      onDelete={async (target) => {
-                        await deleteItem(target.id);
-                        handleItemRemoved(target.id);
-                        refreshBootstrap();
-                      }}
                       onRetryMedia={handleRetryItemMedia}
                       onToggleSelectAttachment={toggleSelectAttachment}
                       onRangeSelectAttachment={rangeSelectAttachment}
@@ -4696,10 +4666,7 @@
           onOpenShelf={inTauri && !$shelf.entries.length ? () => openShelfWindow().catch((err) => showToast(String(err))) : undefined}
           onRestoreShelf={!$shelf.entries.length && $shelf.lastClearedShelf.length
             ? () => shelf.restore().catch((err) => showToast(err.message)) : undefined}
-          placeholder={activeNav.kind === 'channel'
-            ? `Drop into ${activeThread ? activeThread.title : `#${composeChannelSlug}`}...`
-            : `Quick drop into #${composeChannelSlug}...`}
-          hint={activeNav.kind === 'channel' ? '(paste images, links, or #tags)' : '(paste images, links, or files)'}
+          placeholder={`Drop into ${activeThread?.title ?? channelLabel(composeChannelSlug)}…`}
           {sending}
           progress={uploadProgress}
           offline={isOffline}
@@ -4714,8 +4681,7 @@
             <div class="w-10 h-10 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center mb-2.5">
               <Icon name="upload" size={20} />
             </div>
-            <div class="text-sm font-semibold text-[var(--ink-primary)]">Drop into #{composeChannelSlug}</div>
-            <div class="text-xs text-[var(--ink-muted)] mt-1">Raw original files · resumable multi-GB uploads</div>
+            <div class="text-sm font-semibold text-[var(--ink-primary)]">Drop into {channelLabel(composeChannelSlug)}</div>
           </div>
         {/if}
 
@@ -4774,6 +4740,7 @@
 
       <ThreadDrawer
         bind:this={threadDrawerRef}
+        {device}
         onProvenance={restoreSource}
         parentItem={activeReplyParent}
         onOpenArena={openArena}
@@ -4804,14 +4771,8 @@
         onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
         onTogglePin={handleTogglePin}
-        onShareItem={sharePost}
         onAddTag={changeTags}
         onRemoveTag={(target, tag) => changeTags(target, [], [tag])}
-        onDelete={async (target) => {
-          await deleteItem(target.id);
-          handleItemRemoved(target.id);
-          refreshBootstrap();
-        }}
         onToggleSelectAttachment={toggleSelectAttachment}
         onDownloadAttachment={handleDownloadSingleAttachment}
         onMoveItem={moveItemIdToChannel}
@@ -4825,7 +4786,7 @@
           item={inspectedItem}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
           edit={inspectedTarget?.edit}
-          onAroundTime={(target) => { aroundAnchor = target; }}
+          onAroundTime={openAroundTime}
           isOfflinePinned={isAttachmentOfflinePinned}
           onClose={() => (inspectedTarget = null)}
           onTogglePin={handleTogglePin}
@@ -4846,7 +4807,16 @@
           onToast={(msg) => showToast(msg)}
         />
       {/if}
+      {#if aroundAnchor}
+        {#key aroundAnchor.id}
+          <AroundTimeDrawer inline anchor={aroundAnchor} {device} {shelf} {currentChannels} {recentRevision}
+            onClose={() => aroundAnchor = null} onJump={jumpToResult} />
+        {/key}
+      {/if}
       </div>
+      {#if !activeArena && !activeTabDumpId}
+        <RightUtilityRail actions={utilities} onAction={runUtility} />
+      {/if}
     </div>
 
     {#key connectionRevision}
@@ -4881,15 +4851,11 @@
     />
   </div>
 
-  {#if aroundAnchor}
-    <AroundTimeDrawer anchor={aroundAnchor} {shelf} {currentChannels} {recentRevision} onClose={() => aroundAnchor = null} onJump={jumpToResult} />
-  {/if}
-
   {#if quickFindOpen}
     <QuickFind
       scopeChannelSlug={quickFindScope}
       initialQuery={quickFindInitialQuery}
-      {channels}
+      channels={displayChannels(channels)}
       libraryId={activeLibraryId}
       {shelf}
       status={statusInfo}
@@ -5058,7 +5024,7 @@
       onCreated={(created, tabCount) => {
         upsertLocalItem(created);
         refreshBootstrap();
-        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into #${created.channel_slug || composeChannelSlug}`, {
+        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into ${channelLabel(created.channel_slug || composeChannelSlug)}`, {
           actionLabel: 'Open',
           onAction: () => openTabDump(created.id),
           durationMs: 5000

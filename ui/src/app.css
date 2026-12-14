@@ -9,7 +9,10 @@
   --radius-card: 8px;
   --radius-overlay: 12px;
   --titlebar-height: 44px;
+  --utility-width: 42px;
   --bg-media: #101114;
+  --media-control-bg: rgb(0 0 0 / 56%);
+  --media-control-border: #ffffff;
   --crop-line: #ffffff;
   --crop-outline: #151619;
   --crop-mask: rgba(0, 0, 0, 0.54);
@@ -292,6 +295,7 @@ body,
 
 .workspace {
   container: workspace / inline-size;
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -327,15 +331,97 @@ body,
   .mac .with-sidebar .main-header { padding-left: 16px; }
 }
 
-.header-actions:has(.channel-action) {
-  max-width: calc(100% - 88px);
-  overflow-x: auto;
-  scrollbar-width: none;
+.header-button, .filter-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 90ms;
 }
-.header-actions > :not(.channel-action) { flex-shrink: 0; }
-@container toolbar (width >= 42rem) {
-  .header-actions:has(.channel-action) { max-width: calc(100% - 216px); }
+.header-button { height: 28px; padding-inline: 6px; }
+.header-button:hover, .header-actions button[aria-expanded="true"], .filter-row button:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
 }
+.header-button.active { background: var(--accent-soft); color: var(--accent); }
+.header-button:focus-visible, .filter-row button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.view-switch {
+  display: flex;
+  gap: 1px;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  padding: 2px;
+}
+.view-switch button {
+  gap: 5px;
+  height: 22px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  padding-inline: 7px;
+}
+.view-switch button[aria-pressed="true"] {
+  color: var(--ink-primary);
+  background: var(--bg-canvas);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+@container toolbar (width < 350px) {
+  .header-button, .view-switch button { padding-inline: 5px; }
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.filter-row button { padding: 0 7px; height: 24px; }
+.filter-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.filter-chips button { max-width: 100%; background: var(--bg-subtle); }
+.filter-chips span { overflow: hidden; text-overflow: ellipsis; }
+@container feed (width < 440px) {
+  .filter-row { padding-inline: 6px; }
+  .filter-row button { padding-inline: 5px; font-size: 11.5px; }
+}
+
+.save-filter {
+  margin: auto;
+  width: min(380px, 95vw);
+  color: var(--ink-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-popover);
+  font-size: 13px;
+}
+.save-filter::backdrop { background: var(--bg-overlay); }
+.save-filter form { display: grid; gap: 14px; padding: 18px; }
+.save-filter label { display: grid; gap: 5px; color: var(--ink-secondary); }
+.save-filter input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  outline-color: var(--accent);
+}
+.save-filter button { border-radius: var(--radius-control); padding: 5px 12px; cursor: pointer; }
+.save-filter button:hover { background: var(--bg-hover); }
+.save-filter [type="submit"] { background: var(--action-primary-bg); color: var(--action-primary-ink); }
+.save-filter [type="submit"]:hover { background: var(--action-primary-hover); }
+.save-filter button:disabled { opacity: 0.6; cursor: default; }
 
 .workspace-drawer {
   display: flex;
@@ -347,8 +433,9 @@ body,
 }
 
 @container workspace (width < 720px) {
+  main:has(~ .workspace-drawer) { visibility: hidden; }
   .workspace-drawer {
-    position: fixed;
+    position: absolute;
     inset: 0;
     width: auto;
     max-width: none;
@@ -356,6 +443,9 @@ body,
     border-left: 0;
   }
   .mac .workspace-drawer .workspace-header { padding-left: var(--traffic-light-inset); }
+  @media (width >= 48rem) {
+    .mac .with-sidebar .workspace-drawer .workspace-header { padding-left: 14px; }
+  }
 }
 
 ::-webkit-scrollbar {

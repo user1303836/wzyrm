@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { channelLabel } from '../lib/channels';
+  import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import TagInput from './TagInput.svelte';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
-  import { fileExtension, formatBytes, formatDuration, formatTimeShort, parseBodySegments } from '../lib/format';
+  import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     beginNativePointerDrag,
@@ -24,6 +27,8 @@
 
   let {
     item,
+    device,
+    grouped = false,
     restoreLoop,
     onProvenance,
     showChannelBadge = false,
@@ -49,10 +54,8 @@
     onJumpChannel,
     onClickTag,
     onTogglePin,
-    onShareItem,
     onAddTag,
     onRemoveTag,
-    onDelete,
     onRetryMedia,
     onToggleSelectAttachment,
     onRangeSelectAttachment,
@@ -63,6 +66,8 @@
     onDragError
   }: {
     item: Item;
+    device: DeviceIdentity;
+    grouped?: boolean;
     restoreLoop?: Extract<MediaPiece, { derived_kind: 'audio_loop' }> | null;
     onProvenance: (piece: Piece) => void;
     showChannelBadge?: boolean;
@@ -88,10 +93,8 @@
     onJumpChannel: (slug: string) => void;
     onClickTag: (tag: string) => void;
     onTogglePin: (item: Item) => void;
-    onShareItem?: (item: Item) => void;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
-    onDelete: (item: Item) => void;
     onRetryMedia?: (item: Item) => void;
     onToggleSelectAttachment?: (att: Attachment) => void;
     onRangeSelectAttachment?: (att: Attachment, scopeList: Attachment[]) => void;
@@ -108,8 +111,17 @@
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
   let showActionIcons = $state(false);
   let addingTag = $state(false);
+  let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
   let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout>;
+  let embedTimer: ReturnType<typeof setTimeout>;
+  let dragTimer: ReturnType<typeof setTimeout>;
+  onDestroy(() => {
+    clearTimeout(copyTimer);
+    clearTimeout(embedTimer);
+    clearTimeout(dragTimer);
+  });
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let copiedEmbedId = $state<string | null>(null);
   let brokenEmbedImgs = $state<Set<string>>(new Set());
@@ -160,6 +172,12 @@
   const arenaFile = $derived(inlineArenaFile(item));
   const caption = $derived(arenaCaption(item, arena));
   const segments = $derived(parseBodySegments(caption));
+  const visibleTags = $derived.by(() => {
+    const tags = item.tags ?? [];
+    if (addingTag || !tags.length || source?.derived_kind === 'article_quote') return tags;
+    const inline = new Set(segments.filter((s) => s.kind === 'tag').map((s) => s.value.toLowerCase()));
+    return tags.filter((tag) => !inline.has(tag.name.toLowerCase()));
+  });
   const links = $derived(arena.length ? item.links?.filter((link) => !collectionLink(link.url, arena)) : item.links);
   const replies = $derived((item.reply_count ?? 0) - arena.reduce((n, c) => n + (c.remaining_blocks ?? c.archived_blocks), 0));
   const showReplies = $derived(replies > 0);
@@ -247,7 +265,8 @@
       await navigator.clipboard.writeText(text);
       rememberUse(getStoredLibraryId(), item.id);
       copiedEmbedId = lk.id;
-      setTimeout(() => {
+      clearTimeout(embedTimer);
+      embedTimer = setTimeout(() => {
         if (copiedEmbedId === lk.id) copiedEmbedId = null;
       }, 1400);
     } catch {}
@@ -303,6 +322,11 @@
     });
   }
 
+  function closeTagEditor() {
+    addingTag = false;
+    tagDraft = '';
+  }
+
   function openTagEditor() {
     addingTag = true;
     tagInput?.focus();
@@ -318,7 +342,8 @@
       else return;
       rememberUse(getStoredLibraryId(), item.id, selectedFiles[0]?.id ?? (text || savedRegion ? undefined : file?.id));
       copied = true;
-      setTimeout(() => (copied = false), 1200);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copied = false), 1200);
     } catch {}
   }
 
@@ -334,7 +359,8 @@
     beginNativePointerDrag(e, () => dragTargetsFor(att), {
       onDragStart: () => {
         suppressClickAfterDrag = true;
-        setTimeout(() => (suppressClickAfterDrag = false), 220);
+        clearTimeout(dragTimer);
+        dragTimer = setTimeout(() => (suppressClickAfterDrag = false), 220);
       },
       onError: (msg) => onDragError?.(msg)
     });
@@ -363,13 +389,14 @@
 <article
   data-wzyrm-part="card"
   data-item-id={item.id}
+  data-grouped={grouped || undefined}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={() => onFocusItem?.(item)}
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}
-  class={`group relative rounded-lg px-3 py-2.5 transition animate-item-in ${
+  class={`group relative rounded-lg px-3 ${grouped ? 'py-1' : 'py-2'} transition-colors animate-item-in ${
     highlighted ? 'item-jump-highlight' : ''
   } ${
     focused ? 'ring-1 ring-[var(--accent-border)] bg-[var(--bg-hover)]/45' : ''
@@ -377,13 +404,12 @@
     item._queued
       ? 'bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30'
       : item.pinned
-        ? "pl-3.5 hover:bg-[var(--bg-hover)]/50 before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[2px] before:rounded-full before:bg-[var(--accent)]"
+        ? "hover:bg-[var(--bg-hover)]/50 before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[2px] before:rounded-full before:bg-[var(--accent)]"
         : 'hover:bg-[var(--bg-hover)]/45'
   }`}
 >
-  <!-- Compact single-player metadata line + hover action toolbar -->
-  <div class="relative flex items-center justify-between gap-2 mb-1" class:has-actions={!item._queued}>
-    <div class="@container/meta flex flex-1 items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px]">
+  {#if !grouped}
+    <div data-capture-meta class="@container/meta flex items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px] mb-1">
       {#if item.author_kind !== 'user'}
         <span title={item.author_name || item.author_kind} class="inline-flex items-center min-w-0 gap-1 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] font-medium font-mono-meta text-[10.5px]">
           <Icon name="cpu" size={11} />
@@ -395,28 +421,19 @@
         <button
           type="button"
           onclick={() => onJumpChannel(item.channel_slug!)}
-          title={`#${item.channel_slug}`}
+          title={channelLabel(item.channel_slug)}
           class="font-mono-meta truncate px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
         >
-          #{item.channel_slug}
+          {channelLabel(item.channel_slug)}
         </button>
       {/if}
 
-      <span class={`font-mono-meta text-[var(--ink-muted)] ${item.author_kind !== 'user' || showChannelBadge ? 'hidden @[132px]/meta:inline' : ''}`}>
+      <time class="font-mono-meta text-[var(--ink-muted)]" datetime={item.created_at} title={formatTimeExact(item.created_at)}>
         {formatTimeShort(item.created_at)}
-      </span>
+      </time>
 
-      {#if item.source_device}
-        <span class="hidden @[140px]/meta:inline font-mono-meta truncate text-[10.5px] text-[var(--ink-muted)]">
-          · {item.source_device.toLowerCase()}
-        </span>
-      {/if}
-
-      {#if item.pinned}
-        <span class="inline-flex items-center gap-1 text-[var(--accent)] text-[10.5px] font-mono-meta" title="Pinned">
-          <Icon name="pin" size={11} />
-          <span class="hidden @[180px]/meta:inline">pinned</span>
-        </span>
+      {#if fromOtherDevice(item.source_device, item.actor_id, device)}
+        <span class="font-mono-meta truncate text-[11px] text-[var(--ink-muted)]">· {item.source_device?.toLowerCase()}</span>
       {/if}
 
       {#if item._queued}
@@ -437,104 +454,33 @@
       {/if}
     </div>
 
-    {#if !item._queued}
-      <div
-        class={`card-actions ${
-          draggingMove ? 'opacity-100' : 'absolute right-0 opacity-0 group-hover:static group-hover:opacity-100 focus-within:static focus-within:opacity-100'
-        } flex items-center shrink-0 gap-0.5 transition bg-[var(--bg-elevated)] rounded-md p-0.5 border border-[var(--border-subtle)]`}
-        style="box-shadow: var(--shadow-toolbar);"
-      >
-        <!-- Pointer-event channel-refile grip (works reliably in macOS WKWebView & browsers) -->
-        {#if onMoveItem}
-          <button
-            type="button"
-            data-move-item-grip={item.id}
-            onpointerdown={handleMoveItemPointerDown}
-            onclick={(e) => e.stopPropagation()}
-            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing touch-none"
-            title="Drag onto a sidebar channel to move this item"
-            aria-label="Move item to another channel"
-          >
-            {#if showActionIcons || draggingMove}<Icon name="grip" size={13} />{/if}
-          </button>
-        {/if}
-        {#if onInspectItem}
-          <button
-            type="button"
-            onclick={(e) => {
-              e.stopPropagation();
-              onInspectItem(item);
-            }}
-            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
-            title="Inspect / Info (I)"
-            aria-label="Inspect item"
-          >
-            {#if showActionIcons}<Icon name="info" size={13} />{/if}
-          </button>
-        {/if}
-        <button
-          type="button"
-          onclick={() => onTogglePin(item)}
-          class={`p-1 rounded-sm hover:bg-[var(--bg-hover)] cursor-pointer transition ${
-            item.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-          }`}
-          title={item.pinned ? 'Unpin' : 'Pin to channel'}
-          aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
-        >
-          {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={13} />{/if}
+  {/if}
+  {#if !item._queued}
+    <div class="card-actions" class:dragging={draggingMove}>
+      {#if grouped}
+        <time class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5"
+          datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
+      {/if}
+      <button type="button" onclick={copyContent} title="Copy"
+        aria-label={selectedFiles.length ? 'Copy selected files' : 'Copy content'}>
+        {#if showActionIcons}<Icon name={copied ? 'check' : 'copy'} size={14} />{/if}
+      </button>
+      <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}
+        title={item.pinned ? 'Unpin' : 'Pin to channel'} aria-label={item.pinned ? 'Unpin item' : 'Pin item'}>
+        {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />{/if}
+      </button>
+      <button type="button" aria-haspopup="menu" aria-label="More" title="More"
+        onclick={(e) => onItemContextMenu?.(e, item, openTagEditor)}>
+        <Icon name="more" size={14} />
+      </button>
+      {#if onMoveItem}
+        <button type="button" data-move-item-grip={item.id} onpointerdown={handleMoveItemPointerDown}
+          onclick={(e) => e.stopPropagation()} title="Move to channel" aria-label="Move item to another channel">
+          {#if showActionIcons || draggingMove}<Icon name="grip" size={14} />{/if}
         </button>
-        <button
-          type="button"
-          onclick={openTagEditor}
-          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
-          title="Add tag"
-          aria-label="Add tag"
-        >
-          {#if showActionIcons}<Icon name="tag" size={13} />{/if}
-        </button>
-        <button
-          type="button"
-          onclick={() => onOpenThread(item)}
-          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
-          title="Open reply thread"
-          aria-label="Open reply thread"
-        >
-          {#if showActionIcons}<Icon name="reply" size={13} />{/if}
-        </button>
-        <button
-          type="button"
-          onclick={copyContent}
-          class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
-          title="Copy"
-          aria-label={selectedFiles.length ? "Copy selected files" : "Copy content"}
-        >
-          {#if showActionIcons}<Icon name={copied ? 'check' : 'copy'} size={13} />{/if}
-        </button>
-        {#if onShareItem}
-          <button
-            type="button"
-            onclick={() => onShareItem(item)}
-            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
-            title="Create 24h read-only share link"
-            aria-label={selectedFiles.length ? "Share selected files" : "Share item"}
-          >
-            {#if showActionIcons}<Icon name="share" size={13} />{/if}
-          </button>
-        {/if}
-        {#if !selectedFiles.length}
-          <button
-            type="button"
-            onclick={() => onDelete(item)}
-            class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer transition"
-            title="Delete entire post"
-            aria-label="Delete entire post"
-          >
-            {#if showActionIcons}<Icon name="trash" size={13} />{/if}
-          </button>
-        {/if}
-      </div>
-    {/if}
-  </div>
+      {/if}
+    </div>
+  {/if}
 
   {#if source}
     <div class="flex items-center gap-2 min-w-0 mb-1" data-wzyrm-part="provenance">
@@ -549,7 +495,7 @@
           onpointerdown={(e) => beginNativePointerDrag(e, () => [file], { onError: onDragError })}
           ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, file)}
           onclick={() => onDownloadAttachment?.(file)}
-          title="Drag to export or click to download"
+          title="Download"
           class="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab">
           <Icon name="grip" size={13} />{file.kind === 'video' ? 'Drag Clip' : 'Drag Slice'}
         </button>
@@ -574,10 +520,11 @@
           >
             {seg.value}
           </a>
-        {:else if seg.kind === 'tag'}
+        {:else if seg.kind === 'tag' || seg.kind === 'channel'}
           <button
             type="button"
-            onclick={() => onClickTag(seg.value)}
+            title={seg.kind === 'channel' ? channelLabel(seg.value) : undefined}
+            onclick={() => seg.kind === 'channel' ? onJumpChannel(seg.value) : onClickTag(seg.value)}
             class="font-mono-meta text-[12px] text-[var(--accent)] bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] px-1 py-0.2 rounded-sm cursor-pointer transition"
           >
             #{seg.value}
@@ -917,13 +864,14 @@
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                   : selectionMode
-                    ? 'bg-black/45 border-white/80 text-transparent opacity-100'
-                    : 'bg-black/45 border-white/80 text-transparent opacity-0 group-hover/img:opacity-100 focus:opacity-100'
+                    ? 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-100'
+                    : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/img:opacity-100 focus:opacity-100'
               }`}
+              aria-pressed={isSel}
               aria-label={isSel ? `Deselect ${img.filename}` : `Select ${img.filename}`}
               title="Select image (⌘/Ctrl+Click, Shift+Click range)"
             >
-              <Icon name="check" size={12} strokeWidth={2.4} />
+              {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
             </button>
           {/if}
 
@@ -963,12 +911,13 @@
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                   : selectionMode
-                    ? 'bg-black/55 border-white/80 text-transparent opacity-100'
-                    : 'bg-black/55 border-white/80 text-transparent opacity-0 group-hover/vid:opacity-100 focus:opacity-100'
+                    ? 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-100'
+                    : 'bg-[var(--media-control-bg)] border-[var(--media-control-border)] opacity-0 group-hover/vid:opacity-100 focus:opacity-100'
               }`}
+              aria-pressed={isSel}
               aria-label={isSel ? `Deselect ${vid.filename}` : `Select ${vid.filename}`}
             >
-              <Icon name="check" size={12} strokeWidth={2.4} />
+              {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
             </button>
           {/if}
 
@@ -1146,7 +1095,7 @@
                 ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)] cursor-pointer'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer'
           }`}
-          title={inTauri ? 'Click to inspect · Drag to export' : `${f.filename} · Click to inspect`}
+          title={f.filename}
         >
           {#if onToggleSelectAttachment}
             <button
@@ -1160,12 +1109,13 @@
                 isSel
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                   : selectionMode
-                    ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/file:opacity-100 focus:opacity-100'
+                    ? 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-100'
+                    : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] opacity-0 group-hover/file:opacity-100 focus:opacity-100'
               }`}
+              aria-pressed={isSel}
               aria-label={isSel ? `Deselect ${f.filename}` : `Select ${f.filename}`}
             >
-              <Icon name="check" size={11} strokeWidth={2.3} />
+              {#if isSel}<Icon name="check" size={11} strokeWidth={2.3} />{/if}
             </button>
           {/if}
 
@@ -1246,7 +1196,7 @@
           <AssetThumbnail item={target} attachment={file} size={38} />
           <span class="min-w-0 max-w-40">
             <span class="block text-xs truncate">{itemTitle(target, file)}</span>
-            <span class="block text-[11px] text-[var(--ink-muted)] truncate">#{target.channel_slug}{files.length > 1 ? ` · ${files.length} files` : ''}</span>
+            <span class="block text-[11px] text-[var(--ink-muted)] truncate">{channelLabel(target.channel_slug)}{files.length > 1 ? ` · ${files.length} files` : ''}</span>
           </span>
         </button>
       {/each}
@@ -1278,9 +1228,9 @@
                   onclick={() => onJumpChannel(ref.target!.channel_slug || '')}
                   class="text-[var(--accent)] hover:underline cursor-pointer"
                 >
-                  #{ref.target.channel_slug}
+                  {channelLabel(ref.target.channel_slug)}
                 </button>
-                <span>{formatTimeShort(ref.target.created_at)}</span>
+                <time datetime={ref.target.created_at} title={formatTimeExact(ref.target.created_at)}>{formatTimeShort(ref.target.created_at)}</time>
               </div>
               {#if ref.target.body}
                 <div class="text-xs text-[var(--ink-primary)] line-clamp-2">{ref.target.body}</div>
@@ -1297,13 +1247,15 @@
     </div>
   {/if}
 
-  <!-- Footer: tags + inline tag input + reply thread count -->
-  {#if (item.tags && item.tags.length > 0) || addingTag || showReplies}
-    <div class="mt-2 flex items-center flex-wrap gap-1.5">
-      {#each item.tags ?? [] as tg (tg.id)}
+  {#if visibleTags.length || addingTag || showReplies}
+    <div class="mt-1.5 flex items-center flex-wrap gap-1.5"
+      onfocusout={(e) => {
+        if (addingTag && !tagDraft.trim() && !e.currentTarget.contains(e.relatedTarget as Node | null)) addingTag = false;
+      }}>
+      {#each visibleTags as tg (tg.id)}
         {@const isAuto = tg.source === 'auto'}
         <span
-          title={isAuto ? 'Auto-tagged · click × to dismiss' : undefined}
+          title={isAuto ? 'Auto-tagged' : undefined}
           class={`inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
             isAuto
               ? 'border border-dashed border-[var(--border-subtle)] bg-transparent text-[var(--ink-muted)]'
@@ -1317,10 +1269,17 @@
           >
             #{tg.name}
           </button>
-          {#if !item._queued}
+          {#if addingTag && !item._queued}
             <button
               type="button"
-              onclick={() => onRemoveTag(item, tg.name)}
+              onmousedown={(e) => e.preventDefault()}
+              onkeydown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeTagEditor();
+                }
+              }}
+              onclick={() => { onRemoveTag(item, tg.name); tagInput?.focus(); }}
               class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
               aria-label={isAuto ? `Dismiss auto-tag ${tg.name}` : `Remove tag ${tg.name}`}
             >
@@ -1331,8 +1290,8 @@
       {/each}
 
       {#if addingTag}
-        <TagInput bind:this={tagInput} variant="card" onAdd={(tags) => onAddTag(item, tags)}
-          onClose={() => addingTag = false} />
+        <TagInput bind:this={tagInput} variant="card" bind:draft={tagDraft} onAdd={(tags) => onAddTag(item, tags)}
+          onClose={closeTagEditor} />
       {/if}
 
       {#if showReplies}
@@ -1350,11 +1309,46 @@
 </article>
 
 <style>
-  .has-actions { min-height: 27px; }
-  .card-actions > :empty::before {
-    content: '';
-    display: block;
-    width: 13px;
-    height: 13px;
+  .card-actions {
+    position: absolute;
+    top: 2px;
+    right: 8px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-toolbar);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 90ms;
+  }
+  [data-grouped] .card-actions { top: -12px; }
+  article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .card-actions button {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    cursor: pointer;
+    color: var(--ink-secondary);
+  }
+  .card-actions button:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .card-actions button:focus-visible { outline: 2px solid var(--accent); }
+  .card-actions button[aria-pressed="true"] { color: var(--accent); }
+  .card-actions button[data-move-item-grip] { cursor: grab; touch-action: none; }
+  .card-actions button[data-move-item-grip]:active { cursor: grabbing; }
+  @media (hover: none) {
+    [data-grouped] .card-actions { top: 0; }
+    article { padding-right: 42px; }
+    .card-actions { opacity: 1; pointer-events: auto; border: none; box-shadow: none; background: transparent; }
+    .card-actions :is(time, button:not([aria-haspopup])) { display: none; }
   }
 </style>

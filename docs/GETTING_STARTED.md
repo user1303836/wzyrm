@@ -90,9 +90,11 @@ From any desktop app, press **Cmd/Ctrl+Shift+K** or choose **Quick Find** in the
 Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` or `xclip`. Browsers copy images when allowed and otherwise copy a link that requires hub access. Sharing a selected file keeps its siblings and the post note private by default.
 - **`Cmd/Ctrl+K` (Global) / `Cmd/Ctrl+F` (Current Channel):** Search words, filenames, archived article bodies, YouTube transcripts, OCR text, and filters (`type:image`, `type:audio`, `in:#inspo`, `tag:dsp`, `ext:xrns`, `after:7d`, `before:2026-12-01`, `date:2026-10`, `domain:stripe.press`). Act in one keystroke: `Enter` jumps, `Cmd/Ctrl+C` copies, `Cmd/Ctrl+D` saves, or grab a media row's drag handle directly.
 - **Saved around this time** is available on a post or file’s right-click menu, in Inspector, and in Quick Find under **Cmd/Ctrl+J**. The timeline starts one hour before and after that save across all channels. Choose **±15m**, **±1h**, **±1d**, or **±1w** to adjust the window. Use the arrow keys to browse, **Space** to preview, or **Enter** to jump. Drag files out or add a post to your shelf. From Quick Find, **Esc** returns to your results.
-- **Chronological Grid & Date Filter:** The **Media** grid groups items by calendar day with a quiet floating scroll-date pill, and the top bar's **Date** button filters both Stream and Grid views across presets (`Today`, `Last 7d`, `Last 30d`, `This month`) or exact/range dates.
-- **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or right-click -> **Inspect / Info** to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
-- **Saved Views & Pinned Drawer (`Cmd/Ctrl+Shift+P`):** Pin any Quick Find search under **Views**, or open a channel's **Pinned Drawer** to keep key assets one click away.
+- **Filter** works in both Stream and Grid. Choose an item type or **Filter by date**. Remove individual chips, choose **Clear**, or use **Save view** to keep a search in the sidebar. Date presets save the dates shown when you create the view.
+- **Personalize the sidebar.** Choose **Configure lenses** beside the wordmark to move or hide lenses. Right-click a channel or saved view and choose **Add to Favorites**. Drag the sidebar edge to resize it or double-click to reset. Lens settings, favorites and sidebar width stay on this device for each library. Click a category to fold it across your devices.
+- **Post actions.** Hover for Copy, Pin, More and the move handle. Use **More** or right-click for Reply, Edit tags, sharing and other actions. **Archive** moves a post to the permanent `#archive` channel, creating it on first use. Choose **Undo** to move it back.
+- **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or choose **Inspect** from the post menu to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
+- **Workspace tools.** Hover over the right rail for tool names and shortcuts. In a narrow window, open **More** in the header. **Pinned items** (`Cmd/Ctrl+Shift+P`) opens the channel’s pins.
 - **Quick Look, Zoom & Audio Auto-Audition:** Press `Space` on a focused image, video, or archived article to preview it, use `Cmd/Ctrl` + `+`/`-`/`0` to adjust UI scale, and in the **Audio** lens press `↑`/`↓` to step through tracks with auto-audition.
 - **Custom Shortcuts:** Press `?` or open **Settings -> Hotkeys** (`Cmd/Ctrl+,`) to rebind any shortcut.
 
@@ -115,11 +117,11 @@ Open **Settings -> General** to pick between 5 built-in WCAG-AA themes (`Light`,
 ### Tab Dump (Browser Extension & macOS Desktop)
 Clear a cluttered browser window in one move without losing tabs:
 - **Browser Extension (`Tabs` tab):** Click the toolbar icon -> **Tabs**, optionally uncheck tabs or toggle **Keep pinned tabs open** (on by default), and click **Dump & Close Tabs** or **Dump (Keep Open)**. Tabs are only closed after the hub confirms they are safely saved.
-- **macOS Desktop (`Dump Tabs`):** Click **Dump Tabs** in any channel header to detect tabs from your running browser (Chrome, Brave, Arc, Safari, Edge, Vivaldi, or Dia), review the count, and save + close safely.
+- **macOS desktop.** Choose **Dump browser tabs** from the right rail or **More** in a channel. Review the tabs and choose whether to close them after saving.
 - **Triage Workspace:** Click any collapsed Tab Dump card in your feed to group tabs by **Chronological**, **Site**, **Tag**, or **Type** (Articles, Media, Links, App Tabs), drag tabs into sidebar channels, run **Auto-Extract (Rules)**, or reopen selected tabs in a fresh browser window.
 
 ### Local Auto-Tagging & Deterministic Routing Rules
-- **Auto-Tagging:** Lightweight local tagging runs with zero models (capped at 2 tags by default; auto-tags show a subtle dashed outline and dismiss in 1 click). Configure or switch to existing-tags-only mode under **Settings -> General**.
+- **Auto-Tagging:** Lightweight local tagging runs with zero models (capped at 2 tags by default; auto-tags have a dashed outline and can be dismissed in **Edit tags**). Configure or switch to existing-tags-only mode under **Settings -> General**.
 - **Auto-Routing Rules:** Open **Settings -> Rules** to route drops automatically as they arrive—for example, sending any `.wav` dropped in `#_` straight to `#audio`, or tagging every `github.com` link with `#dev`.
 
 ### Watched Local Folders (`[[watch]]`)

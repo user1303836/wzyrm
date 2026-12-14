@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { autofocus, showDialog } from '../lib/focus';
   import { fetchItem, HttpError, postShelfReference } from '../lib/api';
-  import { channelIndex } from '../lib/channels';
+  import { channelLabel, channelIndex } from '../lib/channels';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
@@ -119,7 +119,7 @@
     try {
       const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
       onPosted?.(item, library);
-      onNotify(`Reference saved in #${destination}`);
+      onNotify(`Reference saved in ${channelLabel(destination)}`);
       form = false;
     } catch (err) { report(err); }
     finally { busy = false; }
@@ -228,7 +228,7 @@
     {:else}
       <div class="strip">
         <div class="toolbar">
-          <button type="button" class="grip" draggable={!native} title={native ? 'Drag All' : 'Drag links or click to download all'}
+          <button type="button" class="grip" draggable={!native} title={native ? 'Drag all files' : 'Download all'}
             aria-label="Drag All" onpointerenter={() => prewarmDragAttachments(files, { eager: true })}
             onpointerdown={(e) => pointerDown(e)} ondragstart={(e) => browserDrag(e, files)}
             onclick={(e) => {
@@ -237,7 +237,7 @@
               else void downloadAttachments(files).catch(report);
             }}>
             <Icon name="grip" size={16} /> <span class="count">{entries.length}</span> on shelf
-            <span class="label">{preparing ? 'Preparing…' : 'Drag All'}</span>
+            {#if preparing}<span class="label" role="status">Preparing…</span>{/if}
           </button>
           <div class="spacer"></div>
           {#if native && !detached}
@@ -258,7 +258,7 @@
             {@const file = entry.attachment || entry.item.attachments?.[0]}
             {@const title = itemTitle(entry.item, file)}
             <div class="slot" data-key={entry.key} class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}>
-              <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · #${entry.item.channel_slug}`}
+              <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · ${channelLabel(entry.item.channel_slug)}`}
                 draggable={!native}
                 onpointerenter={() => prewarmDragAttachments(shelfFiles([entry]), { eager: true })}
                 onpointerdown={(e) => pointerDown(e, entry)}
@@ -298,7 +298,7 @@
       <label>Save as Reference
         <select bind:value={destinationId} aria-label="Destination channel">
           {#each destinations as channel (channel.id)}
-            <option value={channel.id}>#{channel.slug}</option>
+            <option value={channel.id}>{channelLabel(channel.slug)}</option>
           {/each}
         </select>
       </label>

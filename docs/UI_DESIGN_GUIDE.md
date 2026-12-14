@@ -108,12 +108,15 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | :--- | :--- |
 | `rail` | Left navigation sidebar (`Sidebar.svelte`) |
 | `header` | Top channel / lens header (`App.svelte`) |
+| `active-filters` | Contextual row for active filters, Save view and Clear |
+| `utility-rail` | Desktop workspace tools (`RightUtilityRail.svelte`) |
 | `feed` | Scrollable main stream / grid viewport (`App.svelte`) |
 | `card` | Individual stream entry (`ItemCard.svelte`) |
 | `composer` | Bottom composer & staged preview bar (`Composer.svelte`) |
 | `status-strip` | Persistent bottom status footer (`StatusStrip.svelte`) |
 | `pinned-drawer` | Channel Pinned right drawer (`PinnedDrawer.svelte`) |
 | `thread-drawer` | Inline reply Thread right drawer (`ThreadDrawer.svelte`) |
+| `inspector-drawer` | Item inspector (`InspectorDrawer.svelte`) |
 | `incoming` | Live cross-device arrival above the status strip |
 | `recent` | Newest saves from other devices, with one action row per file |
 | `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
@@ -163,10 +166,12 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 
 ### 2.3 Spatial Rhythm & Window Proportions
 * **Base grid:** `4px` increments (`4, 8, 12, 16, 20, 24`).
-* **Left sidebar:** `240px` desktop fixed (collapsible via `Mod+\`), calm `--bg-sidebar` surface.
+* **Left sidebar** starts at `240px` on desktop. Drag its `4px` right edge between `196px` and `360px`, double-click to reset, or collapse it with `Mod+\`.
 * **macOS Tauri Overlay Titlebar** reserves the first `44pt` above the sidebar brand as a drag region. When the main header or Lightbox reaches the left window edge, leave `88pt` clear for the traffic lights. Keep the controls centered at `22pt` as the webview zoom changes. Tao 0.35.3 adds the configured `y` to the native button frame height. On macOS 27, `y = 24` gives a `22pt` center. Recheck the button frames when updating Tao.
 * **Main and drawer headers** share a `44px` row at default zoom with a `1px` bottom rule in `--border-hairline`. Compact the toolbar according to the remaining column width.
-* **Right drawers** (Inspector, Pinned and Reply Thread) use `--bg-canvas` with a `1px` `--border-hairline` left rule. Keep them mutually exclusive and use the full window when the columns cannot fit side by side.
+* **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and Stream/Grid on one line. Show Quick Find when the sidebar is hidden. Use a second row only for active type, date or tag filters, with removable chips, Save view and Clear.
+* **Right utility rail** uses `42px` of `--bg-sidebar` with a left hairline. At `48rem` and above, show Pinned items, Filter by date, New thread and Dump browser tabs in channels, Inspector, and Plugin actions when available. Each `16px` icon shows an immediate label and any shortcut to its left on hover or keyboard focus. Narrow windows offer the same actions in More.
+* **Right drawers** for Inspector, Pinned, Thread and Saved around this time sit immediately left of the rail. Show one at a time. Below `720px` of available workspace width, the drawer covers the feed.
 * **Bottom status strip:** `26px`–`28px` full-width footer sitting in `--bg-frame`, separated by `1px` `--border-hairline` on top.
 
 ### 2.4 Radius & Shadow Tokens (Strict Hierarchy)
@@ -222,19 +227,16 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 ## 4. Layout & Component Specifications
 
 ### 4.1 Sidebar (`Sidebar.svelte`)
-Inspired directly by Hermes desktop's left rail:
-* Pair the 24px Mana Wyrm with the compact `wzyrm` wordmark and a quiet search button in the top row.
-* **Global Lenses (Single-column vertical list, NOT a 2-col boxed grid):**
-  * `Everything`, `Recent`, `Media`, `Audio`, `Links`, `Files` and `Pinned` use `30px` rows with `16px` icons. Align the icons and labels with Quick Find, channels and the bottom actions. The active row uses `--bg-selected` and `--ink-primary` at weight `500`.
-* **Scratchpad (`#_`):** Separated by a subtle spacer, shows quiet mono TTL hint (`24h`) and item count.
-* **Channels & Categories:** Quiet sentence-case group label (`Channels`) with subtle hover `+` and `folder-plus` SVG buttons. Active channel uses `--bg-selected` neutral fill. Sub-threads indent cleanly under a `1px` `--border-hairline` guide rail.
-* **Bottom utility anchor (Hermes pattern):** `Settings` row (with subtle gear icon) pinned at the bottom of the sidebar, keeping the top chrome clean and uncluttered.
+* Pair the wordmark with Configure lenses and keep one Quick Find button below it.
+* Show the global lenses in a single column of `30px` rows with `16px` icons. Keep at least one lens visible. Remember lens order, visibility, sidebar width and favorites locally for each library.
+* Show favorite channels and saved views once, above Channels. Omit the section when empty. Hide zero counts and collapse a category together with every channel and thread inside it.
+* A fresh workspace opens permanent `#general`. Fold unused extra starter channels under More channels. Show Scratchpad with its configured expiry (`14d` by default) and retain `#_` for search, capture and automation.
+* Keep Add a device and Settings at the bottom.
 
 ### 4.2 Feed Stream & Compact Media Grids (`ItemCard.svelte`, `MediaGrid.svelte`)
-* **Calm feed entries (eliminate card-inside-card clutter):**
-  * In the chronological stream, render each drop as a clean, breathable row/entry directly on `--bg-canvas` (subtle `rounded-lg` hover wash `--bg-hover/50`, hairline spacing rather than heavy dark boxes around every message). Pinned items get a quiet `2px` left accent bar or subtle hairline + small monochrome `pin` indicator—not a glowing purple border.
-  * Keep metadata ultra-quiet on a single `11px` mono line: timestamp, optional compact device label (lowercase `mac-mini`, `s25`, never screaming `UPPERCASE` pills), and agent badge only when `author_kind !== 'user'`.
-  * Floating top-right hover action pill (`--bg-elevated`, `1px` `--border-subtle`, subtle shadow): Pin, Tag, Reply, Copy, Move-handle (explicit drag handle for moving to a sidebar channel), Delete.
+* Keep captures directly on `--bg-canvas`. A pinned entry has one quiet `2px` accent rule on its left.
+* Share one metadata line across consecutive captures up to five minutes apart from the same device and author in the same channel and thread. Start a new line across local midnight, pins, reply roots, queued posts and tab dumps. Omit the local device name. Every timestamp exposes the full date and time on hover.
+* Reveal Copy, Pin, More and the move handle on hover or focus. More and right-click open the same menu with shortcut hints. Keep Delete at the bottom, separated from common actions. Show tag removal controls only during editing.
 * **Discord-Inspired Multi-Image Grid Layout:**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
     * **1 image:** Single natural-aspect container, `max-w-[440px]`, `max-h-[380px]`, `rounded-lg`, `1px` `--border-subtle`.
@@ -292,12 +294,12 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
 * **Rules:** No scrolling marquees, no pulsing dots, no marketing banners, no multi-line wrapping.
 
 ### 4.6 Channel Pinned Drawer (`PinnedDrawer.svelte`)
-* **Header trigger:** Clean pin icon button in the channel header showing a subtle tabular count badge when `channel.pinned_count > 0` (e.g., `[pin icon] 4`). Toggled via click or `Mod+Shift+P`.
+* Use the pin icon in the right rail, **Pinned items** in More, or `Mod+Shift+P`. Show a small dot on the rail icon when the channel has pins.
 * **Drawer anatomy (`360px` right panel, `--bg-canvas`, `1px` left `--border-hairline`):**
   * Compact `44px` header: `Pinned` + count + close `×` button.
   * Lists pinned items for the active channel ordered by `pinned_at DESC, id DESC`.
   * Each compact pinned card shows: pinned date (`pinned 2d ago`), snippet/body, inline thumbnail/audio/file preview with **checkbox + direct drag-out support**, and quiet hover actions (`Jump to item`, `Unpin`, `Download`).
-  * Empty state: minimal centered monochrome pin icon + `"Pin important notes, links, or assets here so they're one click away."`
+  * When empty, show the pin icon and “No pinned items”.
 
 ### 4.7 Composer with Rich Media Previews (`Composer.svelte`)
 * **Hermes-inspired shell:** Clean `#FFFFFF` (`--bg-canvas`) rounded container (`rounded-xl`, `1px` `--border-subtle`, crisp focus border `--accent-border`), sitting cleanly at the bottom of the main canvas with `12px`–`16px` breathing margin.

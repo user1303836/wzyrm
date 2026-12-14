@@ -2,6 +2,16 @@ import type { Channel, Item, NavTarget, QueuedDrop } from './types';
 
 export type ChannelUpdate = Channel & { old_slug?: string };
 
+export function channelLabel(slug?: string, hash = true): string {
+  if (!slug) return '';
+  if (slug === '_' || slug === '#_') return 'Scratchpad';
+  return hash ? `#${slug}` : slug;
+}
+
+export function displayChannels(channels: Channel[]) {
+  return channels.map((ch) => ch.kind === 'scratchpad' ? { ...ch, name: channelLabel(ch.slug) } : ch);
+}
+
 export function mergeChannel(channels: Channel[], update: ChannelUpdate): Channel[] {
   const previous = channels.find((ch) => ch.id === update.id);
   // PATCH and WebSocket delivery can race, including across successive renames.

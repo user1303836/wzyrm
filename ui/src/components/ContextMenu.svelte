@@ -56,8 +56,9 @@
     const vh = window.innerHeight;
     const rect = menuEl.getBoundingClientRect();
     const pad = 8;
-    const x = rawX + rect.width > vw - pad ? Math.max(pad, rawX - rect.width) : Math.max(pad, rawX);
-    const y = rawY + rect.height > vh - pad ? Math.max(pad, rawY - rect.height) : Math.max(pad, rawY);
+    const x = Math.max(pad, menu.placement || rawX + rect.width > vw - pad ? rawX - rect.width : rawX);
+    const above = menu.placement === 'below' && menu.anchor ? menu.anchor.getBoundingClientRect().top - 5 : rawY;
+    const y = Math.max(pad, menu.placement !== 'left' && rawY + rect.height > vh - pad ? above - rect.height : rawY);
     posX = Math.min(x, Math.max(pad, vw - rect.width - pad));
     posY = Math.min(y, Math.max(pad, vh - rect.height - pad));
   }
@@ -108,6 +109,15 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (!menu.open || e.isComposing || e.defaultPrevented) return;
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && e.key !== ' ') {
+      const action = menu.entries.find((entry) => entry.kind === 'action' && entry.shortcut?.toLowerCase() === e.key.toLowerCase());
+      if (action?.kind === 'action') {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerAction(action);
+        return;
+      }
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
       e.stopPropagation();
@@ -222,6 +232,7 @@
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target;
       if (target instanceof Element && target.closest('[data-wzyrm-context-menu]')) return;
+      if (menu.placement && target instanceof Element && menu.anchor?.contains(target)) return;
       if (menu.open) closeContextMenu();
       // Right-clicking a non-focusable row can blur the opener before contextmenu.
       beforeClick = e.button === 2 || e.ctrlKey ? document.activeElement : null;
@@ -260,7 +271,7 @@
     bind:this={menuEl}
     data-wzyrm-context-menu
     role="menu"
-    aria-label="Context actions"
+    aria-label={menu.label ?? 'Context actions'}
     style={`left: ${posX}px; top: ${posY}px; box-shadow: var(--shadow-popover);`}
     class="fixed z-[950] min-w-[212px] max-w-[min(300px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
   >
@@ -303,7 +314,8 @@
         {@const isActive = activeIdx === idx}
         <button
           type="button"
-          role="menuitem"
+          role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
+          aria-checked={entry.checked}
           disabled={entry.disabled}
           data-cm-idx={idx}
           onpointermove={() => {
@@ -336,10 +348,12 @@
             {/if}
             <span class="truncate">{entry.label}</span>
           </span>
-          {#if entry.shortcut}
-            <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
+          {#if entry.checked}
+            <Icon name="check" size={14} class="text-[var(--accent)]" />
+          {:else if entry.shortcut}
+            <kbd aria-hidden="true" class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] rounded-sm px-1 shrink-0">
               {entry.shortcut}
-            </span>
+            </kbd>
           {/if}
         </button>
       {/if}

@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
 
   let {
-    placeholder = 'Drop files, paste screenshots/URLs, or type a note... (#tags supported)',
+    placeholder = 'Drop a file or write a note…',
     hint,
     sending = false,
     progress = null,
@@ -391,7 +391,7 @@
         type="button"
         onclick={() => fileInput?.click()}
         class="w-8 h-8 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-center shrink-0 transition cursor-pointer"
-        title="Attach files (supports multi-GB chunked upload)"
+        title="Attach files"
         aria-label="Attach files"
       >
         <Icon name="plus" size={16} strokeWidth={1.6} />

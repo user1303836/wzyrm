@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { onDestroy, tick } from 'svelte';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import TagInput from './TagInput.svelte';
@@ -11,7 +12,7 @@
   import { fetchAttachmentMetadata, resolveAssetUrl } from '../lib/api';
   import { copyTextWithFallback } from '../lib/assetActions';
   import { extractNormalizedExt } from '../lib/fileIcons';
-  import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { fileExtension, formatBytes, formatDuration, formatTimeExact } from '../lib/format';
   import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -614,7 +615,7 @@
                 saveNoteIfChanged();
               }
             }}
-            placeholder="Add a note… (⌘↵ or blur to save)"
+            placeholder="Add a note…"
             class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-canvas)] text-[12.5px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none resize-y transition"
           ></textarea>
         </div>
@@ -637,7 +638,7 @@
               onclick={() => onJumpChannel(item.channel_slug!)}
               class="font-mono-meta text-[11px] px-2 py-0.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-primary)] transition cursor-pointer"
             >
-              #{item.channel_slug}
+              {channelLabel(item.channel_slug)}
             </button>
           {/if}
 
@@ -753,9 +754,10 @@
 
             <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
               <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
-              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
+              <time datetime={item.created_at} title={formatTimeExact(item.created_at)}
+                class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
                 {formatFullDate(item.created_at)}
-              </span>
+              </time>
             </div>
           </div>
         </div>
@@ -927,9 +929,10 @@
 
             <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
               <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
-              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
+              <time datetime={effectiveAtt.created_at || item.created_at} title={formatTimeExact(effectiveAtt.created_at || item.created_at)}
+                class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
                 {formatFullDate(effectiveAtt.created_at || item.created_at)}
-              </span>
+              </time>
             </div>
 
             <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
@@ -1035,9 +1038,10 @@
           <div class="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] text-[11.5px]">
             <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
               <span class="text-[var(--ink-muted)] shrink-0">Date Added</span>
-              <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)]">
+              <time datetime={item.created_at} title={formatTimeExact(item.created_at)}
+                class="font-mono-meta text-[11px] text-[var(--ink-secondary)] text-right">
                 {formatFullDate(item.created_at)}
-              </span>
+              </time>
             </div>
           </div>
         </div>

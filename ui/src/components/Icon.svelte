@@ -1,6 +1,12 @@
 <script lang="ts">
   export type IconName =
     | 'search'
+    | 'more'
+    | 'star'
+    | 'archive'
+    | 'message-square-plus'
+    | 'browser-tabs'
+    | 'plug'
     | 'settings'
     | 'pin'
     | 'pin-filled'
@@ -102,6 +108,24 @@
   {#if name === 'search'}
     <circle cx="11" cy="11" r="7" />
     <path d="M20 20l-3.5-3.5" />
+  {:else if name === 'more'}
+    <g fill="currentColor" stroke="none">
+      <circle cx="5" cy="12" r="1.7" />
+      <circle cx="12" cy="12" r="1.7" />
+      <circle cx="19" cy="12" r="1.7" />
+    </g>
+  {:else if name === 'archive'}
+    <rect x="2.5" y="3.5" width="19" height="5" rx="1" />
+    <path d="M4.5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V8.5M10 13h4" />
+  {:else if name === 'star'}
+    <path d="m12 2.5 3 6.1 6.8 1-4.9 4.8 1.2 6.7-6.1-3.2-6.1 3.2 1.2-6.7-4.9-4.8 6.8-1z" />
+  {:else if name === 'message-square-plus'}
+    <path d="M3 21V5.5A2.5 2.5 0 0 1 5.5 3h13A2.5 2.5 0 0 1 21 5.5v9a2.5 2.5 0 0 1-2.5 2.5H8zM12 6.5v7M8.5 10h7" />
+  {:else if name === 'browser-tabs'}
+    <rect x="2" y="4" width="20" height="16" rx="2.5" />
+    <path d="M2 9h20M10 4v5M16 4v5M12 11.5v6m-3-3 3 3 3-3" />
+  {:else if name === 'plug'}
+    <path d="M9 2v6m6-6v6M5 8h14M6.5 8v4a5.5 5.5 0 0 0 11 0V8M12 17.5V22" />
   {:else if name === 'settings'}
     <circle cx="12" cy="12" r="3" />
     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />

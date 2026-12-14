@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { channelLabel } from '../lib/channels';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import type { Item, LinkEmbed } from '../lib/types';
   import { resolveAssetUrl, savePiece } from '../lib/api';
@@ -96,7 +97,7 @@
       if (link?.id === id) {
         window.getSelection()?.removeAllRanges();
         selection = null;
-        feedback(`Highlight saved in #${item.channel_slug}`);
+        feedback(`Highlight saved in ${channelLabel(item.channel_slug)}`);
       }
     } catch (err) {
       if (link?.id === id) feedback(err instanceof Error ? err.message : 'Could not save highlight.');
