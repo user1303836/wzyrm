@@ -1402,6 +1402,28 @@
     return next;
   }
 
+  // Both values come from the JSON API. Avoid serializing entire articles and waveforms on every refresh.
+  function sameFeedData(a: unknown, b: unknown, depth = 0): boolean {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || depth >= 64) return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (!sameFeedData(a[i], b[i], depth + 1)) return false;
+      }
+      return true;
+    }
+    if (Array.isArray(b)) return false;
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(right, key) || !sameFeedData(left[key], right[key], depth + 1)) return false;
+    }
+    return true;
+  }
+
   async function loadFeed(
     nav: NavTarget,
     opts?: { silent?: boolean; type?: string; date?: DateFilterValue | null }
@@ -1467,7 +1489,14 @@
         fresh = await searchItems(qParts.join(' '), 100);
       }
       if (reqSeq !== feedRequestSeq) return;
-      if (recent?.length === fresh.length && JSON.stringify(recent) === JSON.stringify(fresh)) fresh = recent;
+      if (recent && recent.length === fresh.length) {
+        let unchanged = true;
+        for (let i = 0; i < fresh.length; i++) {
+          if (recent[i].id === fresh[i].id && sameFeedData(recent[i], fresh[i])) fresh[i] = recent[i];
+          else unchanged = false;
+        }
+        if (unchanged) fresh = recent;
+      }
       const mergedFresh = isServerFiltered ? fresh : await mergeQueuedItems(nav, fresh);
       if (reqSeq !== feedRequestSeq) return;
       // A response started before a live edit or deletion must not replace it.
