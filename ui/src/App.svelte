@@ -1275,9 +1275,10 @@
     } catch {}
   }
 
-  async function refreshBootstrap(): Promise<boolean> {
+  async function refreshBootstrap(signal?: AbortSignal): Promise<boolean> {
     try {
-      const boot = await fetchBootstrap();
+      const boot = await fetchBootstrap(signal);
+      if (signal?.aborted) return false;
       categories = boot.categories;
       channels = boot.channels;
       tags = boot.tags;
@@ -1285,6 +1286,7 @@
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
+        if (signal?.aborted) return false;
       }
       pluginActions = boot.plugin_actions ?? [];
       serverInfo = boot.server_info;
@@ -1317,7 +1319,7 @@
       void saveCachedBootstrap(boot);
       return true;
     } catch {
-      isOffline = true;
+      if (!signal?.aborted) isOffline = true;
       return false;
     }
   }
@@ -1414,6 +1416,7 @@
     const hub = getEffectiveHubUrl();
     const token = getAuthToken();
     if (feedHub !== hub || feedToken !== token) {
+      cancelLiveRefresh();
       recentFeeds.clear();
       savedAfterReconnect = new Set();
       feedHub = hub;
@@ -1750,6 +1753,7 @@
   }
 
   function handleItemRemoved(itemId: string) {
+    cancelLiveRead(itemId);
     invalidateFeeds();
     pendingFeedChanges?.set(itemId, null);
     items = applyFeedChange(items, itemId, null);
@@ -1784,6 +1788,56 @@
     refreshBootstrap();
     if (pinnedDrawerOpen) {
       loadPinnedForActiveChannel({ silent: true });
+    }
+  }
+
+  // The null key represents the sidebar bootstrap shared by all item updates.
+  const liveReads = new Map<string | null, {
+    controller: AbortController;
+    timer: ReturnType<typeof setTimeout>;
+    dirty: boolean;
+  }>();
+
+  function cancelLiveRead(id: string | null) {
+    const read = liveReads.get(id);
+    if (!read) return;
+    clearTimeout(read.timer);
+    read.controller.abort();
+    liveReads.delete(id);
+  }
+
+  function cancelLiveRefresh() {
+    for (const id of liveReads.keys()) cancelLiveRead(id);
+  }
+
+  function refreshLive(id: string | null) {
+    const active = liveReads.get(id);
+    if (active) {
+      active.dirty = true;
+      return;
+    }
+    // Adjacent socket messages share a read. Events during that read require one more pass.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = { controller, timer: setTimeout(run, 1), dirty: false };
+    liveReads.set(id, read);
+
+    async function run() {
+      do {
+        read.dirty = false;
+        if (id === null) {
+          await refreshBootstrap(signal);
+        } else {
+          try {
+            const fresh = await fetchItem(id, signal);
+            if (!signal.aborted && !read.dirty) {
+              upsertLocalItem(fresh);
+              if (activeReplyParent?.id === id) activeReplyParent = fresh;
+            }
+          } catch {}
+        }
+      } while (read.dirty && !signal.aborted);
+      if (liveReads.get(id) === read) liveReads.delete(id);
     }
   }
 
@@ -1922,7 +1976,7 @@
 
     if (ev.type === 'item.deleted' && ev.item_id) {
       handleItemRemoved(ev.item_id);
-      await refreshBootstrap();
+      refreshLive(null);
       return;
     }
 
@@ -1941,19 +1995,10 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
-      const hub = feedHub;
-      const token = feedToken;
-      try {
-        const fresh = await fetchItem(ev.item_id);
-        if (hub !== feedHub || token !== feedToken) return;
-        upsertLocalItem(fresh);
-        if (activeReplyParent && activeReplyParent.id === fresh.id) {
-          activeReplyParent = fresh;
-        }
-        if (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged') {
-          await refreshBootstrap();
-        }
-      } catch {}
+      refreshLive(ev.item_id);
+      if (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged') {
+        refreshLive(null);
+      }
     }
   }
 
@@ -2318,6 +2363,7 @@
   }
 
   async function handleHubReconnected() {
+    cancelLiveRefresh();
     feedRequestSeq++;
     pendingFeedChanges = null;
     recentFeeds.clear();
@@ -2571,6 +2617,7 @@
       if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
+      cancelLiveRefresh();
       clearInterval(statusInterval);
       if (disconnectWS) disconnectWS();
       window.removeEventListener('online', onOnline);
