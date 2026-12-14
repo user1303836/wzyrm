@@ -10,14 +10,22 @@ import type {
   Channel,
   CreateTabDumpPayload,
   CreateTabDumpResponse,
+  DevicesListResponse,
   InstallYtdlpResponse,
   Item,
+  PairedDevice,
+  PairingApproveResponse,
+  PairingClaimResponse,
+  PairingPollResponse,
+  PairingRequestResponse,
+  PairingSessionCreated,
   RoutingRule,
   SavedView,
   ShareLink,
   StatusResponse,
   StorageReconnectResponse,
   TabDumpDetailResponse,
+  TailscaleActionResponse,
   Thread,
   UserPrefs,
   WSEvent
@@ -258,6 +266,99 @@ export async function fetchStatus(refresh = false): Promise<StatusResponse> {
 
 export async function reconnectStorage(): Promise<StorageReconnectResponse> {
   return reqJSON<StorageReconnectResponse>('/api/v1/storage/reconnect', {
+    method: 'POST'
+  });
+}
+
+export async function createPairingSession(): Promise<PairingSessionCreated> {
+  return reqJSON<PairingSessionCreated>('/api/v1/pairing', {
+    method: 'POST'
+  });
+}
+
+export async function requestPairing(payload: {
+  pair_token: string;
+  device_name: string;
+  device_kind: string;
+  device_platform: string;
+}): Promise<PairingRequestResponse> {
+  return reqJSON<PairingRequestResponse>('/api/v1/pairing/request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getPairingSession(id: string): Promise<PairingPollResponse> {
+  return reqJSON<PairingPollResponse>(`/api/v1/pairing/${encodeURIComponent(id)}`);
+}
+
+export async function pollPairingSession(id: string, pairToken: string): Promise<PairingPollResponse> {
+  const p = new URLSearchParams({ id, pair_token: pairToken });
+  return reqJSON<PairingPollResponse>(`/api/v1/pairing/poll?${p.toString()}`);
+}
+
+export async function approvePairingSession(id: string): Promise<PairingApproveResponse> {
+  return reqJSON<PairingApproveResponse>(`/api/v1/pairing/${encodeURIComponent(id)}/approve`, {
+    method: 'POST'
+  });
+}
+
+export async function denyPairingSession(id: string): Promise<void> {
+  await reqJSON(`/api/v1/pairing/${encodeURIComponent(id)}/deny`, {
+    method: 'POST'
+  });
+}
+
+export async function claimPairingSession(
+  id: string,
+  pairToken: string
+): Promise<PairingClaimResponse> {
+  return reqJSON<PairingClaimResponse>('/api/v1/pairing/claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, pair_token: pairToken })
+  });
+}
+
+export async function listDevices(): Promise<DevicesListResponse> {
+  return reqJSON<DevicesListResponse>('/api/v1/devices');
+}
+
+export async function renameDevice(id: string, name: string): Promise<PairedDevice> {
+  return reqJSON<PairedDevice>(`/api/v1/devices/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name })
+  });
+}
+
+export async function revokeDevice(id: string): Promise<void> {
+  await reqJSON(`/api/v1/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function enableTailscaleServe(): Promise<TailscaleActionResponse> {
+  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/enable-serve', {
+    method: 'POST'
+  });
+}
+
+export async function disableTailscaleServe(): Promise<TailscaleActionResponse> {
+  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/disable-serve', {
+    method: 'POST'
+  });
+}
+
+export async function startEmbeddedTailscale(): Promise<TailscaleActionResponse> {
+  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/tsnet/start', {
+    method: 'POST'
+  });
+}
+
+export async function stopEmbeddedTailscale(): Promise<TailscaleActionResponse> {
+  return reqJSON<TailscaleActionResponse>('/api/v1/tailscale/tsnet/stop', {
     method: 'POST'
   });
 }

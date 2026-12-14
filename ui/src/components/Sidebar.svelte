@@ -19,6 +19,7 @@
     settingsCombo = 'Mod+,',
     onSelect,
     onOpenSearch,
+    onOpenAddDevice,
     onOpenSettings,
     onCreateChannel,
     onCreateCategory,
@@ -42,6 +43,7 @@
     settingsCombo?: string;
     onSelect: (nav: NavTarget) => void;
     onOpenSearch: () => void;
+    onOpenAddDevice?: () => void;
     onOpenSettings: () => void;
     onCreateChannel: (name: string, icon: string, categoryId: string | null) => Promise<void>;
     onCreateCategory: (name: string) => Promise<void>;
@@ -662,7 +664,23 @@
   </div>
 
   <!-- Hermes-style bottom utility anchor -->
-  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0">
+  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5">
+    {#if onOpenAddDevice}
+      <button
+        type="button"
+        data-sidebar-add-device="true"
+        onclick={() => {
+          onOpenAddDevice();
+          onCloseMobile();
+        }}
+        class="w-full h-[30px] px-2.5 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between transition cursor-pointer"
+      >
+        <span class="flex items-center gap-2.5">
+          <Icon name="qr-code" size={15} class="text-[var(--ink-muted)]" />
+          <span>Add a device</span>
+        </span>
+      </button>
+    {/if}
     <button
       type="button"
       onclick={() => {

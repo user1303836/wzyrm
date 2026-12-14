@@ -3,6 +3,7 @@
   import type {
     APIToken,
     Channel,
+    PairedDevice,
     RoutingRule,
     ServerInfo,
     ShareLink,
@@ -33,26 +34,38 @@
     deleteCustomTheme,
     deleteRoutingRule,
     deleteShare,
+    disableTailscaleServe,
+    enableTailscaleServe,
     getEffectiveHubUrl,
+    listDevices,
     listRoutingRules,
     listShares,
     listTokens,
+    renameDevice,
+    revokeDevice,
     revokeToken,
+    startEmbeddedTailscale,
+    stopEmbeddedTailscale,
+    updatePrefs,
     updateRoutingRule,
     uploadCustomTheme
   } from '../lib/api';
   import {
     getDoubleCopyEnabled,
+    getHostSettings,
     getQuickCaptureShortcut,
     isTauri,
     listenTauriEvent,
+    openExternalUrl,
     setDoubleCopyEnabled,
-    setQuickCaptureShortcut
+    setHostSettings,
+    setQuickCaptureShortcut,
+    type HostSettings
   } from '../lib/native';
   import { detectDefaultDevice, formatBytes, formatRelativeDate } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
 
-  export type SettingsTab = 'general' | 'rules' | 'connection' | 'hotkeys' | 'tokens';
+  export type SettingsTab = 'general' | 'rules' | 'devices' | 'connection' | 'hotkeys' | 'tokens';
 
   const MEDIA_PLATFORM_DEFS: { id: string; label: string; hint?: string }[] = [
     { id: 'x', label: 'X / Twitter' },
@@ -87,6 +100,7 @@
     installingYtdlp = false,
     ytdlpInstallError = null,
     reconnectingStorage = false,
+    devicesRefreshNonce = 0,
     uiZoom = 1,
     onClose,
     onChangeTheme,
@@ -98,6 +112,9 @@
     onChangeAutoTagPrefs,
     onInstallYtdlp,
     onReconnectStorage,
+    onRefreshStatus,
+    onOpenAddDevice,
+    onToast,
     onUpdateHotkeys,
     onRulesChanged,
     onOpenSetup
@@ -120,6 +137,7 @@
     installingYtdlp?: boolean;
     ytdlpInstallError?: string | null;
     reconnectingStorage?: boolean;
+    devicesRefreshNonce?: number;
     uiZoom?: number;
     onClose: () => void;
     onChangeTheme: (mode: ThemeMode) => void;
@@ -135,6 +153,9 @@
     }) => void;
     onInstallYtdlp?: () => Promise<void>;
     onReconnectStorage?: () => Promise<void> | void;
+    onRefreshStatus?: (force?: boolean) => Promise<void>;
+    onOpenAddDevice?: () => void;
+    onToast?: (msg: string) => void;
     onUpdateHotkeys: (next: HotkeyMap) => void;
     onRulesChanged: (rules: RoutingRule[]) => void;
     onOpenSetup: () => void;
@@ -147,6 +168,21 @@
   let tokens = $state<APIToken[]>([]);
   let shares = $state<ShareLink[]>([]);
   let rules = $state<RoutingRule[]>([]);
+  let devices = $state<PairedDevice[]>([]);
+  let requireDevicePairing = $state(false);
+  let loadingDevices = $state(false);
+  let editingDeviceId = $state<string | null>(null);
+  let editingDeviceName = $state('');
+  let revokingDeviceId = $state<string | null>(null);
+  let advancedDevicesOpen = $state(false);
+  let tailscaleActionBusy = $state(false);
+  let tailscaleActionError = $state<string | null>(null);
+  let tailscaleAuthUrl = $state<string | null>(null);
+  let hostSettings = $state<HostSettings>({
+    keep_running_in_background: false,
+    launch_at_login: false
+  });
+  let savingHostSettings = $state(false);
   let newTokName = $state('');
   let newTokScopes = $state('channels:read,search:read,attachments:read,items:write:*');
   let revealedToken = $state<string | null>(null);
@@ -183,10 +219,12 @@
   const tabs: { id: SettingsTab; label: string; icon: IconName }[] = [
     { id: 'general', label: 'General', icon: 'settings' },
     { id: 'rules', label: 'Rules', icon: 'sliders' },
-    { id: 'connection', label: 'Connection', icon: 'globe' },
+    { id: 'devices', label: 'Devices', icon: 'smartphone' },
     { id: 'hotkeys', label: 'Hotkeys', icon: 'keyboard' },
     { id: 'tokens', label: 'Tokens & Shares', icon: 'key' }
   ];
+
+  const activeDevices = $derived(devices.filter((d) => !d.revoked_at));
 
   const hotkeyGroups = $derived.by(() => {
     const categories: ('Navigation' | 'Workspace' | 'General')[] = ['Navigation', 'Workspace', 'General'];
@@ -235,9 +273,26 @@
     rules = routingRules;
   });
 
+  async function refreshDevicesList() {
+    loadingDevices = true;
+    try {
+      const res = await listDevices();
+      devices = res.devices ?? [];
+      requireDevicePairing = Boolean(res.require_device_pairing);
+    } catch {}
+    loadingDevices = false;
+  }
+
+  $effect(() => {
+    const _nonce = devicesRefreshNonce;
+    if (open && _nonce >= 0) {
+      void refreshDevicesList();
+    }
+  });
+
   $effect(() => {
     if (open) {
-      activeTab = initialTab;
+      activeTab = initialTab === 'connection' ? 'devices' : initialTab;
       deviceName = detectDefaultDevice();
       revealedToken = null;
       recordingAction = null;
@@ -245,7 +300,11 @@
       themeError = null;
       ruleError = null;
       shortcutError = null;
+      tailscaleActionError = null;
+      tailscaleAuthUrl = status?.tailscale?.auth_url ?? null;
+      editingDeviceId = null;
 
+      void refreshDevicesList();
       listTokens()
         .then((t) => (tokens = t))
         .catch(() => {});
@@ -262,9 +321,139 @@
       if (inTauri) {
         getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
         getQuickCaptureShortcut().then((s) => (quickCaptureShortcut = s));
+        getHostSettings().then((hs) => (hostSettings = hs));
       }
     }
   });
+
+  function deviceIcon(kind: string): IconName {
+    if (kind === 'ios' || kind === 'android') return 'smartphone';
+    if (kind === 'desktop') return 'laptop';
+    return 'globe';
+  }
+
+  async function commitDeviceRename(dev: PairedDevice) {
+    const next = editingDeviceName.trim();
+    editingDeviceId = null;
+    if (!next || next === dev.name) return;
+    try {
+      const updated = await renameDevice(dev.id, next);
+      devices = devices.map((d) => (d.id === dev.id ? updated : d));
+      onToast?.(`Renamed device to ${updated.name}`);
+    } catch {
+      onToast?.('Could not rename device');
+    }
+  }
+
+  async function handleRevokeDevice(dev: PairedDevice) {
+    if (revokingDeviceId) return;
+    revokingDeviceId = dev.id;
+    try {
+      await revokeDevice(dev.id);
+      devices = devices.map((d) => (d.id === dev.id ? { ...d, revoked_at: new Date().toISOString() } : d));
+      onToast?.(`Removed access for ${dev.name}`);
+    } catch {
+      onToast?.('Could not remove device access');
+    } finally {
+      revokingDeviceId = null;
+    }
+  }
+
+  async function handleToggleRequirePairing() {
+    const next = !requireDevicePairing;
+    requireDevicePairing = next;
+    try {
+      await updatePrefs({ require_device_pairing: next });
+      onToast?.(next ? 'Remote pairing required' : 'Remote pairing requirement disabled');
+    } catch {
+      requireDevicePairing = !next;
+      onToast?.('Could not update pairing requirement');
+    }
+  }
+
+  async function handleUpdateHostSettings(patch: Partial<HostSettings>) {
+    if (!inTauri || savingHostSettings) return;
+    savingHostSettings = true;
+    const prev = { ...hostSettings };
+    const next = { ...hostSettings, ...patch };
+    hostSettings = next;
+    try {
+      hostSettings = await setHostSettings({
+        keepRunningInBackground: next.keep_running_in_background,
+        launchAtLogin: next.launch_at_login
+      });
+    } catch {
+      hostSettings = prev;
+      onToast?.('Could not update background host settings');
+    } finally {
+      savingHostSettings = false;
+    }
+  }
+
+  async function handleEnableServe() {
+    if (tailscaleActionBusy) return;
+    tailscaleActionBusy = true;
+    tailscaleActionError = null;
+    try {
+      const res = await enableTailscaleServe();
+      await onRefreshStatus?.(true);
+      const url = res.consent_url || res.auth_url;
+      if (url) {
+        tailscaleAuthUrl = url;
+        openExternalUrl(url).catch(() => {});
+      } else if (res.error && !res.ok) {
+        tailscaleActionError = res.error;
+      }
+    } catch (err) {
+      tailscaleActionError = err instanceof Error ? err.message : 'Could not enable private access';
+    } finally {
+      tailscaleActionBusy = false;
+    }
+  }
+
+  async function handleDisableServe() {
+    if (tailscaleActionBusy) return;
+    tailscaleActionBusy = true;
+    tailscaleActionError = null;
+    try {
+      if (status?.tailscale?.embedded_active) {
+        await stopEmbeddedTailscale();
+      } else {
+        await disableTailscaleServe();
+      }
+      tailscaleAuthUrl = null;
+      await onRefreshStatus?.(true);
+      onToast?.('Private remote access turned off');
+    } catch (err) {
+      tailscaleActionError = err instanceof Error ? err.message : 'Could not disable private access';
+    } finally {
+      tailscaleActionBusy = false;
+    }
+  }
+
+  async function handleStartBuiltinTailscale() {
+    if (tailscaleActionBusy) return;
+    tailscaleActionBusy = true;
+    tailscaleActionError = null;
+    try {
+      const res = await startEmbeddedTailscale();
+      await onRefreshStatus?.(true);
+      const ts =
+        res.tailscale ??
+        (res.status && 'tailscale' in res.status ? res.status.tailscale : res.status);
+      const url = res.auth_url || res.consent_url || ts?.auth_url;
+      if (url) {
+        tailscaleAuthUrl = url;
+        openExternalUrl(url).catch(() => {});
+      } else if (res.error && !res.ok) {
+        tailscaleActionError = res.error;
+      }
+    } catch (err) {
+      tailscaleActionError = err instanceof Error ? err.message : 'Could not start built-in Tailscale';
+    } finally {
+      tailscaleActionBusy = false;
+    }
+  }
 
   function saveDevice() {
     localStorage.setItem('wzyrm_device', deviceName.trim() || 'web');
@@ -1125,59 +1314,135 @@
               </div>
             </form>
           </div>
-        {:else if activeTab === 'connection'}
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-3.5 space-y-3">
+        {:else if activeTab === 'devices' || activeTab === 'connection'}
+          <!-- Connected Devices -->
+          <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-3" data-settings-devices-tab="true">
             <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <span
-                  class={`w-2 h-2 rounded-full ${wsConnected ? 'bg-[var(--status-ok)]' : 'bg-[var(--status-warn)]'}`}
-                ></span>
-                <span class="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                  {wsConnected ? 'Connected to Hub' : 'Hub Disconnected'}
-                </span>
+              <div>
+                <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
+                  <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
+                  <span>Connected devices</span>
+                  <span class="font-mono-meta text-[10.5px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)] tabular-nums">
+                    {activeDevices.length}
+                  </span>
+                </div>
+                <p class="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                  Paired phones, tablets, and laptops with revocable access to this library.
+                </p>
               </div>
-              <button
-                type="button"
-                onclick={() => {
-                  onClose();
-                  onOpenSetup();
-                }}
-                class="px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-              >
-                Setup &amp; Switch Hub
-              </button>
+              {#if onOpenAddDevice}
+                <button
+                  type="button"
+                  data-settings-add-device="true"
+                  onclick={() => {
+                    onClose();
+                    onOpenAddDevice();
+                  }}
+                  class="h-7 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <Icon name="qr-code" size={12} />
+                  <span>Add a device</span>
+                </button>
+              {/if}
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-meta text-[11px]">
-              <div class="px-2.5 py-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)]">
-                <div class="text-[10px] text-[var(--ink-muted)] mb-0.5">Hub Address</div>
-                <div class="text-[var(--ink-primary)] truncate">{getEffectiveHubUrl()}</div>
+            {#if loadingDevices && activeDevices.length === 0}
+              <div class="py-3 text-[11.5px] text-[var(--ink-muted)]">Loading devices…</div>
+            {:else if activeDevices.length === 0}
+              <div class="rounded-md bg-[var(--bg-subtle)]/55 border border-[var(--border-hairline)] px-3 py-3 text-[11.5px] text-[var(--ink-muted)]">
+                No other devices paired yet. Click <span class="font-medium text-[var(--ink-primary)]">Add a device</span> to pair a phone or laptop with a QR code.
               </div>
-              <div class="px-2.5 py-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)]">
-                <div class="text-[10px] text-[var(--ink-muted)] mb-0.5">Tailscale</div>
-                <div class="text-[var(--ink-primary)] truncate">
-                  {#if status?.tailscale?.serve_active}
-                    Serving · {status.tailscale.dns_name || 'active'}
-                  {:else if status?.tailscale?.connected}
-                    Connected · {status.tailscale.dns_name || 'ready'}
-                  {:else if status?.tailscale?.installed}
-                    Installed (not connected)
-                  {:else}
-                    Local only
-                  {/if}
-                </div>
+            {:else}
+              <div class="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
+                {#each activeDevices as dev (dev.id)}
+                  <div class="px-3 py-2.5 flex items-center justify-between gap-3" data-device-row={dev.id}>
+                    <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div class="w-7 h-7 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
+                        <Icon name={deviceIcon(dev.kind)} size={14} />
+                      </div>
+                      <div class="min-w-0 flex-1">
+                        {#if editingDeviceId === dev.id}
+                          <form
+                            onsubmit={(e) => {
+                              e.preventDefault();
+                              void commitDeviceRename(dev);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              data-device-rename-input={dev.id}
+                              bind:value={editingDeviceName}
+                              onblur={() => void commitDeviceRename(dev)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  editingDeviceId = null;
+                                }
+                              }}
+                              class="w-full max-w-[200px] h-6 px-1.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--accent-border)] text-xs text-[var(--ink-primary)] outline-none"
+                            />
+                          </form>
+                        {:else}
+                          <button
+                            type="button"
+                            data-device-name-btn={dev.id}
+                            onclick={() => {
+                              editingDeviceId = dev.id;
+                              editingDeviceName = dev.name;
+                            }}
+                            title="Click to rename device"
+                            class="text-[12.5px] font-medium text-[var(--ink-primary)] hover:underline truncate text-left cursor-pointer max-w-full block"
+                          >
+                            {dev.name}
+                          </button>
+                        {/if}
+                        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+                          {dev.platform || dev.kind} · active {formatRelativeDate(dev.last_seen_at || dev.created_at)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-revoke-device={dev.id}
+                      disabled={revokingDeviceId === dev.id}
+                      onclick={() => void handleRevokeDevice(dev)}
+                      class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--status-danger)]/40 hover:bg-[var(--status-danger-soft)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--status-danger)] transition cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {revokingDeviceId === dev.id ? 'Removing…' : 'Remove access'}
+                    </button>
+                  </div>
+                {/each}
               </div>
-            </div>
+            {/if}
           </div>
 
-          {#if remoteShareUrl}
-            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
+          <!-- Access from anywhere -->
+          <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
-                <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
-                <span>Open on Your Phone or Laptop</span>
+                <Icon name="globe" size={14} class="text-[var(--ink-secondary)]" />
+                <span>Access from anywhere</span>
               </div>
+              <span
+                class={`inline-flex items-center gap-1.5 font-mono-meta text-[10.5px] px-2 py-0.5 rounded-sm ${
+                  remoteShareUrl
+                    ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
+                }`}
+              >
+                <span
+                  class={`w-1.5 h-1.5 rounded-full ${
+                    remoteShareUrl ? 'bg-[var(--status-ok)]' : 'bg-[var(--ink-faint)]'
+                  }`}
+                ></span>
+                <span>{remoteShareUrl ? 'Private HTTPS active' : 'Local only'}</span>
+              </span>
+            </div>
+
+            {#if remoteShareUrl}
               <p class="text-[11.5px] text-[var(--ink-muted)]">
-                Open this private Tailscale address on any device signed into your Tailscale account.
+                Privately reachable across your Tailscale devices. Pair new devices with a QR code from Add a device.
               </p>
               <div class="flex items-center gap-2">
                 <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] truncate select-all">
@@ -1186,80 +1451,240 @@
                 <button
                   type="button"
                   onclick={() => copyText(remoteShareUrl!, 'url')}
-                  class="px-2.5 py-1.5 rounded-md bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] font-medium text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <Icon name={copiedKey === 'url' ? 'check' : 'copy'} size={12} />
                   <span>{copiedKey === 'url' ? 'Copied' : 'Copy'}</span>
                 </button>
-              </div>
-            </div>
-          {:else if status?.tailscale?.connected}
-            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2">
-              <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
-                <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
-                <span>Enable Private Remote Access</span>
-              </div>
-              <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}, but Tailscale Serve is not active yet. Run this once on your hub computer to turn on private HTTPS access:
-              </p>
-              <div class="flex items-center gap-2">
-                <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11.5px] text-[var(--ink-primary)] truncate">
-                  wzyrm setup --enable-serve
-                </code>
                 <button
                   type="button"
-                  onclick={() => copyText('wzyrm setup --enable-serve', 'ts-cmd')}
-                  class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] font-medium text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  disabled={tailscaleActionBusy}
+                  onclick={handleDisableServe}
+                  class="px-2.5 py-1.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer shrink-0 disabled:opacity-50"
                 >
-                  <Icon name={copiedKey === 'ts-cmd' ? 'check' : 'copy'} size={12} />
-                  <span>{copiedKey === 'ts-cmd' ? 'Copied' : 'Copy'}</span>
+                  Turn off
                 </button>
               </div>
-            </div>
-          {/if}
-
-          {#if status?.storage}
-            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
-                  <Icon name="hard-drive" size={14} class="text-[var(--ink-secondary)]" />
-                  <span>Storage</span>
-                </div>
-                {#if status.storage.available === false && onReconnectStorage}
+            {:else if status?.tailscale?.connected}
+              <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}. Enable private HTTPS access in one click so your phone can connect.
+              </p>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={tailscaleActionBusy}
+                  onclick={handleEnableServe}
+                  class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Icon name="globe" size={12} />
+                  <span>{tailscaleActionBusy ? 'Enabling…' : 'Enable private access'}</span>
+                </button>
+                {#if tailscaleAuthUrl}
                   <button
                     type="button"
-                    disabled={reconnectingStorage}
-                    onclick={() => onReconnectStorage()}
-                    class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                    onclick={() => openExternalUrl(tailscaleAuthUrl!)}
+                    class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    {reconnectingStorage ? 'Reconnecting…' : 'Reconnect'}
+                    <Icon name="external-link" size={12} />
+                    <span>Continue in browser</span>
                   </button>
                 {/if}
               </div>
-
-              {#if status.storage.available === false}
-                <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11.5px] text-[var(--status-warn)]">
-                  {status.storage.volume_label || 'Storage volume'} is unavailable{status.storage.offline_reason ? ` (${status.storage.offline_reason})` : ''}. New captures are safely spooled locally until the drive reconnects.
-                </div>
-              {/if}
-
-              <div class="grid grid-cols-2 gap-2 font-mono-meta text-[11px] text-[var(--ink-secondary)]">
-                <div>Backend: <span class="text-[var(--ink-primary)]">{status.storage.volume_label || status.storage.backend}</span></div>
-                <div>Used: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.total_bytes)}</span></div>
-                <div>Blobs: <span class="text-[var(--ink-primary)]">{status.storage.total_blobs}</span></div>
-                {#if status.storage.free_bytes && status.storage.free_bytes > 0}
-                  <div>Free: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.free_bytes)}</span></div>
-                {:else}
-                  <div>CoW clone: <span class="text-[var(--ink-primary)]">{status.storage.cow_enabled ? 'enabled' : 'off'}</span></div>
-                {/if}
-                {#if (status.storage.spooled_count ?? 0) > 0}
-                  <div class="col-span-2 text-[var(--status-warn)]">
-                    Local spool: {status.storage.spooled_count} {status.storage.spooled_count === 1 ? 'file' : 'files'}{status.storage.spooled_bytes ? ` (${formatBytes(status.storage.spooled_bytes)})` : ''} waiting to flush
-                  </div>
+            {:else}
+              <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                Turn on wzyrm's built-in private Tailscale link to reach your library from your phone or laptop without opening ports.
+              </p>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={tailscaleActionBusy}
+                  onclick={handleStartBuiltinTailscale}
+                  class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Icon name="globe" size={12} />
+                  <span>{tailscaleActionBusy ? 'Starting…' : 'Continue with built-in Tailscale'}</span>
+                </button>
+                {#if tailscaleAuthUrl}
+                  <button
+                    type="button"
+                    onclick={() => openExternalUrl(tailscaleAuthUrl!)}
+                    class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Icon name="external-link" size={12} />
+                    <span>Sign in in browser</span>
+                  </button>
                 {/if}
               </div>
+            {/if}
+
+            {#if tailscaleActionError}
+              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+                {tailscaleActionError}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Desktop Host persistence toggles (Tauri only) -->
+          {#if inTauri}
+            <div class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-3">
+              <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Desktop host</div>
+
+              <label class="flex items-center justify-between gap-3 cursor-pointer">
+                <div class="min-w-0">
+                  <div class="text-xs font-medium text-[var(--ink-primary)]">Keep running in background</div>
+                  <div class="text-[11px] text-[var(--ink-muted)]">
+                    Closing the window minimizes to the menu bar so paired devices stay connected.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={savingHostSettings}
+                  checked={hostSettings.keep_running_in_background}
+                  onchange={() =>
+                    handleUpdateHostSettings({
+                      keep_running_in_background: !hostSettings.keep_running_in_background
+                    })}
+                  class="accent-[var(--accent)] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label class="flex items-center justify-between gap-3 cursor-pointer pt-2 border-t border-[var(--border-hairline)]">
+                <div class="min-w-0">
+                  <div class="text-xs font-medium text-[var(--ink-primary)]">Launch at login</div>
+                  <div class="text-[11px] text-[var(--ink-muted)]">
+                    Start wzyrm automatically when you sign in to this computer.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={savingHostSettings}
+                  checked={hostSettings.launch_at_login}
+                  onchange={() =>
+                    handleUpdateHostSettings({
+                      launch_at_login: !hostSettings.launch_at_login
+                    })}
+                  class="accent-[var(--accent)] cursor-pointer shrink-0"
+                />
+              </label>
             </div>
           {/if}
+
+          <!-- Collapsible Advanced section -->
+          <div class="rounded-lg border border-[var(--border-hairline)] overflow-hidden">
+            <button
+              type="button"
+              onclick={() => (advancedDevicesOpen = !advancedDevicesOpen)}
+              class="w-full px-3.5 py-2.5 bg-[var(--bg-subtle)]/45 hover:bg-[var(--bg-subtle)] flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+            >
+              <span>Advanced</span>
+              <Icon name={advancedDevicesOpen ? 'chevron-down' : 'chevron-right'} size={13} />
+            </button>
+
+            {#if advancedDevicesOpen}
+              <div class="p-3.5 space-y-3.5 border-t border-[var(--border-hairline)]">
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium text-[var(--ink-primary)] flex items-center gap-1.5">
+                      <Icon name="shield" size={12} class="text-[var(--ink-secondary)]" />
+                      <span>Require pairing for remote devices</span>
+                    </div>
+                    <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                      Block remote browsers and devices unless explicitly paired or presenting an API token.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={requireDevicePairing}
+                    onchange={handleToggleRequirePairing}
+                    class="accent-[var(--accent)] cursor-pointer shrink-0"
+                  />
+                </label>
+
+                <div class="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class={`w-2 h-2 rounded-full ${wsConnected ? 'bg-[var(--status-ok)]' : 'bg-[var(--status-warn)]'}`}
+                      ></span>
+                      <span class="text-xs font-medium text-[var(--ink-primary)]">
+                        {wsConnected ? 'Connected to Hub' : 'Hub Disconnected'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onclick={() => {
+                        onClose();
+                        onOpenSetup();
+                      }}
+                      class="px-2.5 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                    >
+                      Setup &amp; Switch Hub
+                    </button>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-meta text-[11px]">
+                    <div class="px-2.5 py-2 rounded-md bg-[var(--bg-subtle)]/55 border border-[var(--border-hairline)]">
+                      <div class="text-[10px] text-[var(--ink-muted)] mb-0.5">Hub Address</div>
+                      <div class="text-[var(--ink-primary)] truncate">{getEffectiveHubUrl()}</div>
+                    </div>
+                    <div class="px-2.5 py-2 rounded-md bg-[var(--bg-subtle)]/55 border border-[var(--border-hairline)]">
+                      <div class="text-[10px] text-[var(--ink-muted)] mb-0.5">Library ID</div>
+                      <div class="text-[var(--ink-primary)] truncate">
+                        {status?.hub?.library_id || serverInfo?.library_id || 'local'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {#if status?.storage}
+                  <div class="pt-3 border-t border-[var(--border-hairline)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
+                        <Icon name="hard-drive" size={13} class="text-[var(--ink-secondary)]" />
+                        <span>Storage</span>
+                      </div>
+                      {#if status.storage.available === false && onReconnectStorage}
+                        <button
+                          type="button"
+                          disabled={reconnectingStorage}
+                          onclick={() => onReconnectStorage()}
+                          class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50"
+                        >
+                          {reconnectingStorage ? 'Reconnecting…' : 'Reconnect'}
+                        </button>
+                      {/if}
+                    </div>
+
+                    {#if status.storage.available === false}
+                      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+                        {status.storage.volume_label || 'Storage volume'} is unavailable{status.storage.offline_reason ? ` (${status.storage.offline_reason})` : ''}. New captures are spooled locally.
+                      </div>
+                    {/if}
+
+                    <div class="grid grid-cols-2 gap-2 font-mono-meta text-[11px] text-[var(--ink-secondary)]">
+                      <div>Backend: <span class="text-[var(--ink-primary)]">{status.storage.volume_label || status.storage.backend}</span></div>
+                      <div>Used: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.total_bytes)}</span></div>
+                      <div>Blobs: <span class="text-[var(--ink-primary)]">{status.storage.total_blobs}</span></div>
+                      {#if status.storage.free_bytes && status.storage.free_bytes > 0}
+                        <div>Free: <span class="text-[var(--ink-primary)]">{formatBytes(status.storage.free_bytes)}</span></div>
+                      {:else}
+                        <div>CoW clone: <span class="text-[var(--ink-primary)]">{status.storage.cow_enabled ? 'enabled' : 'off'}</span></div>
+                      {/if}
+                      {#if (status.storage.spooled_count ?? 0) > 0}
+                        <div class="col-span-2 text-[var(--status-warn)]">
+                          Local spool: {status.storage.spooled_count} {status.storage.spooled_count === 1 ? 'file' : 'files'}{status.storage.spooled_bytes ? ` (${formatBytes(status.storage.spooled_bytes)})` : ''} waiting to flush
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
+
+                <div class="pt-2 border-t border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
+                  Self-hosted Headscale tailnets and custom reverse proxies work automatically via Connect Existing Hub.
+                </div>
+              </div>
+            {/if}
+          </div>
         {:else if activeTab === 'hotkeys'}
           <div class="flex items-center justify-between gap-2">
             <div>

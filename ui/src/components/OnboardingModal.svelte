@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { StatusResponse } from '../lib/types';
   import {
+    enableTailscaleServe,
     getAuthToken,
     getEffectiveHubUrl,
     getHubBaseUrl,
@@ -12,6 +13,7 @@
   import {
     checkLocalHub,
     isTauri,
+    openExternalUrl,
     setHubConfig,
     startLocalHub,
     type LocalHubStatus
@@ -29,6 +31,8 @@
     ytdlpInstallError = null,
     onInstallYtdlp,
     onTransferLocalItems,
+    onOpenAddDevice,
+    onRefreshStatus,
     onClose,
     onConnected
   }: {
@@ -45,6 +49,8 @@
       sourceBaseUrl: string;
       sourceToken: string | null;
     }) => Promise<number>;
+    onOpenAddDevice?: () => void;
+    onRefreshStatus?: (force?: boolean) => Promise<void>;
     onClose: () => void;
     onConnected: () => Promise<void>;
   } = $props();
@@ -62,6 +68,28 @@
   let successMsg = $state<string | null>(null);
   let localProbe = $state<LocalHubStatus | null>(null);
   let copiedKey = $state<string | null>(null);
+  let enablingServe = $state(false);
+
+  async function handleEnableServeDirect() {
+    if (enablingServe) return;
+    enablingServe = true;
+    errorMsg = null;
+    try {
+      const res = await enableTailscaleServe();
+      await onRefreshStatus?.(true);
+      const url = res.consent_url || res.auth_url;
+      if (url) {
+        openExternalUrl(url).catch(() => {});
+        successMsg = 'Approve private HTTPS in your browser to finish setup.';
+      } else if (res.error && !res.ok) {
+        errorMsg = res.error;
+      }
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Could not enable private access';
+    } finally {
+      enablingServe = false;
+    }
+  }
 
   const isCurrentlyLocal = $derived.by(() => {
     const cur = getHubBaseUrl();
@@ -456,25 +484,49 @@
             </div>
           {:else if status?.tailscale?.connected}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Tailscale is connected ({status.tailscale.dns_name}). Run this once on your hub computer to turn on private HTTPS access for your phone:
+              Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}. Turn on private HTTPS access in one click so your phone or laptop can pair with a QR code.
             </p>
-            <div class="flex items-center gap-2">
-              <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11px] text-[var(--ink-primary)] truncate">
-                wzyrm setup --enable-serve
-              </code>
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onclick={() => copyText('wzyrm setup --enable-serve', 'cmd')}
-                class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                disabled={enablingServe}
+                onclick={handleEnableServeDirect}
+                class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
-                <Icon name={copiedKey === 'cmd' ? 'check' : 'copy'} size={12} />
-                <span>{copiedKey === 'cmd' ? 'Copied' : 'Copy'}</span>
+                <Icon name="globe" size={12} />
+                <span>{enablingServe ? 'Enabling…' : 'Enable private access'}</span>
               </button>
+              {#if onOpenAddDevice}
+                <button
+                  type="button"
+                  onclick={() => {
+                    onClose();
+                    onOpenAddDevice();
+                  }}
+                  class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Icon name="qr-code" size={12} />
+                  <span>Open Add a Device</span>
+                </button>
+              {/if}
             </div>
           {:else}
             <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Working locally right now. Whenever you want to reach your hub from your phone or another laptop, install Tailscale and run <code class="font-mono-meta px-1 py-0.2 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-primary)]">wzyrm setup</code>.
+              Working locally right now. Pair a phone or another laptop anytime using built-in private Tailscale — no terminal required.
             </p>
+            {#if onOpenAddDevice}
+              <button
+                type="button"
+                onclick={() => {
+                  onClose();
+                  onOpenAddDevice();
+                }}
+                class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Icon name="qr-code" size={12} />
+                <span>Open Add a Device</span>
+              </button>
+            {/if}
           {/if}
         </div>
       </div>

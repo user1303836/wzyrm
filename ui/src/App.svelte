@@ -9,6 +9,7 @@
     Item,
     LinkEmbed,
     NavTarget,
+    PairingRequestedEvent,
     PluginAction,
     QueuedDrop,
     RoutingRule,
@@ -20,6 +21,7 @@
     WSEvent
   } from './lib/types';
   import {
+    approvePairingSession,
     batchItems,
     connectEventSocket,
     createCategory,
@@ -30,6 +32,7 @@
     deleteChannel,
     deleteItem,
     deleteSavedView,
+    denyPairingSession,
     fetchAttachmentLocation,
     fetchBootstrap,
     fetchChannelItems,
@@ -145,6 +148,9 @@
 
   const windowMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
+  const isPairRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/pair' || window.location.pathname === '/pair/');
 
   const inTauri = isTauri();
   const tauriMac = isTauriMacOS();
@@ -216,6 +222,10 @@
   let quickFindInitialQuery = $state('');
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
+  let addDeviceOpen = $state(false);
+  let pendingPairingRequest = $state<PairingRequestedEvent | null>(null);
+  let globalPairingBusy = $state(false);
+  let devicesRefreshNonce = $state(0);
   let onboardingOpen = $state(false);
   let onboardingInitialMode = $state<'local' | 'remote' | null>(null);
   let autoOpenedOnboarding = $state(false);
@@ -300,7 +310,14 @@
   let panels = $state.raw<typeof import('./components/panels')>();
   let loadingPanels = false;
   const panelRequested = $derived(
-    settingsOpen || onboardingOpen || tabDumpModalOpen || !!activeTabDumpId || !!readerLink || !!inspectedItem
+    isPairRoute ||
+      settingsOpen ||
+      addDeviceOpen ||
+      onboardingOpen ||
+      tabDumpModalOpen ||
+      !!activeTabDumpId ||
+      !!readerLink ||
+      !!inspectedItem
   );
 
   async function loadPanels() {
@@ -310,7 +327,7 @@
       panels = await import('./components/panels');
     } catch {
       if (panelRequested) {
-        settingsOpen = onboardingOpen = tabDumpModalOpen = false;
+        settingsOpen = addDeviceOpen = onboardingOpen = tabDumpModalOpen = false;
         activeTabDumpId = null;
         readerLink = null;
         inspectedTarget = null;
@@ -2152,6 +2169,32 @@
       return;
     }
 
+    if (ev.type === 'pairing.requested') {
+      const p = (ev.payload ?? {}) as Partial<PairingRequestedEvent>;
+      if (p.id && p.verify_code) {
+        pendingPairingRequest = {
+          id: p.id,
+          verify_code: p.verify_code,
+          device_name: p.device_name || 'New device',
+          device_kind: p.device_kind,
+          device_platform: p.device_platform,
+          expires_at: p.expires_at
+        };
+      }
+      return;
+    }
+
+    if (ev.type === 'device.paired' || ev.type === 'device.revoked') {
+      devicesRefreshNonce += 1;
+      if (ev.type === 'device.paired') {
+        const pairingId = (ev.payload as { pairing_id?: string } | undefined)?.pairing_id;
+        if (pairingId && pendingPairingRequest?.id === pairingId) {
+          pendingPairingRequest = null;
+        }
+      }
+      return;
+    }
+
     if (ev.type === 'xdl.started') {
       const p = (ev.payload ?? {}) as {
         item_id?: string;
@@ -2378,6 +2421,37 @@
     await selectNav({ kind: 'channel', slug: activeChannel.slug, threadId: th.id });
   }
 
+  async function handleGlobalApprovePairing() {
+    const req = pendingPairingRequest;
+    if (!req || globalPairingBusy) return;
+    globalPairingBusy = true;
+    try {
+      const res = await approvePairingSession(req.id);
+      pendingPairingRequest = null;
+      devicesRefreshNonce += 1;
+      showToast(`${res?.device?.name || req.device_name} connected`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not approve pairing');
+    } finally {
+      globalPairingBusy = false;
+    }
+  }
+
+  async function handleGlobalDenyPairing() {
+    const req = pendingPairingRequest;
+    if (!req || globalPairingBusy) return;
+    globalPairingBusy = true;
+    try {
+      await denyPairingSession(req.id);
+      pendingPairingRequest = null;
+      showToast('Pairing request denied');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not deny pairing');
+    } finally {
+      globalPairingBusy = false;
+    }
+  }
+
   function openSettings(tab: SettingsTab = 'general') {
     settingsTab = tab;
     settingsOpen = true;
@@ -2445,6 +2519,7 @@
     const modalActive =
       quickFindOpen ||
       settingsOpen ||
+      addDeviceOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
       Boolean(pendingDeleteChannel) ||
@@ -2573,6 +2648,9 @@
         } else if (onboardingOpen) {
           onboardingOpen = false;
           autoOpenedOnboarding = false;
+          e.preventDefault();
+        } else if (addDeviceOpen) {
+          addDeviceOpen = false;
           e.preventDefault();
         } else if (settingsOpen) {
           settingsOpen = false;
@@ -2826,7 +2904,7 @@
       document.addEventListener('click', onExternalLinkClick, true);
     }
 
-    if (windowMode === 'quick-capture' || windowMode === 'float') {
+    if (windowMode === 'quick-capture' || windowMode === 'float' || isPairRoute) {
       if (isCustomThemeMode(themeMode)) {
         syncCustomThemeIfActive(themeMode, false);
       }
@@ -2969,7 +3047,15 @@
   ondrop={onWinDrop}
 />
 
-{#if windowMode === 'quick-capture'}
+{#if isPairRoute}
+  {#if panels}
+    <panels.PairLandingView />
+  {:else}
+    <div class="min-h-screen w-screen bg-[var(--bg-frame)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
+      Loading…
+    </div>
+  {/if}
+{:else if windowMode === 'quick-capture'}
   <QuickCaptureView />
 {:else if windowMode === 'float'}
   <FloatBoardView />
@@ -2989,6 +3075,10 @@
         settingsCombo={hotkeys.open_settings}
         onSelect={selectNav}
         onOpenSearch={() => openQuickFind(null)}
+        onOpenAddDevice={() => {
+          refreshStatus(true);
+          addDeviceOpen = true;
+        }}
         onOpenSettings={() => openSettings('general')}
         onCreateChannel={async (name, icon, categoryId) => {
           const ch = await createChannel({ name, icon, category_id: categoryId });
@@ -3672,7 +3762,7 @@
         onboardingInitialMode = null;
         onboardingOpen = true;
       }}
-      onOpenSettings={() => openSettings('connection')}
+      onOpenSettings={() => openSettings('devices')}
       onOpenHotkeys={() => openSettings('hotkeys')}
       onReconnectStorage={handleReconnectStorage}
       onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
@@ -3742,6 +3832,7 @@
       {installingYtdlp}
       {ytdlpInstallError}
       {reconnectingStorage}
+      {devicesRefreshNonce}
       {uiZoom}
       onClose={() => (settingsOpen = false)}
       onChangeTheme={handleChangeTheme}
@@ -3753,6 +3844,12 @@
       onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
       onInstallYtdlp={() => handleInstallYtdlp()}
       onReconnectStorage={handleReconnectStorage}
+      onRefreshStatus={refreshStatus}
+      onOpenAddDevice={() => {
+        refreshStatus(true);
+        addDeviceOpen = true;
+      }}
+      onToast={(msg) => showToast(msg)}
       onUpdateHotkeys={handleUpdateHotkeys}
       onRulesChanged={(r) => (routingRules = r)}
       onOpenSetup={() => {
@@ -3761,6 +3858,21 @@
         onboardingInitialMode = null;
         onboardingOpen = true;
       }}
+    />
+
+    <panels.AddDeviceModal
+      open={addDeviceOpen}
+      status={statusInfo}
+      pendingRequest={pendingPairingRequest}
+      onClose={() => (addDeviceOpen = false)}
+      onRefreshStatus={refreshStatus}
+      onPaired={() => {
+        devicesRefreshNonce += 1;
+      }}
+      onDismissPendingRequest={(id) => {
+        if (pendingPairingRequest?.id === id) pendingPairingRequest = null;
+      }}
+      onToast={(msg) => showToast(msg)}
     />
 
     <panels.OnboardingModal
@@ -3774,6 +3886,11 @@
       {ytdlpInstallError}
       onInstallYtdlp={() => handleInstallYtdlp()}
       onTransferLocalItems={handleTransferLocalItems}
+      onOpenAddDevice={() => {
+        refreshStatus(true);
+        addDeviceOpen = true;
+      }}
+      onRefreshStatus={refreshStatus}
       onClose={() => {
         onboardingOpen = false;
         onboardingInitialMode = null;
@@ -3845,6 +3962,58 @@
             {deletingChannel ? 'Deleting…' : 'Delete Channel'}
           </button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if pendingPairingRequest && !addDeviceOpen}
+    <div
+      data-global-pairing-approval="true"
+      class="fixed bottom-10 right-4 z-50 w-[308px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--accent-border)] p-3.5 space-y-2.5 animate-item-in"
+      style="box-shadow: var(--shadow-popover);"
+      role="dialog"
+      aria-label={`Allow ${pendingPairingRequest.device_name}?`}
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
+            Allow {pendingPairingRequest.device_name}?
+          </div>
+          <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
+            Confirm both devices show this code
+          </div>
+        </div>
+        <button
+          type="button"
+          onclick={() => (pendingPairingRequest = null)}
+          class="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+          aria-label="Dismiss pairing prompt"
+        >
+          <Icon name="x" size={12} />
+        </button>
+      </div>
+
+      <div class="py-1.5 text-center rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[18px] font-semibold tracking-[0.12em] text-[var(--ink-primary)] tabular-nums">
+        {pendingPairingRequest.verify_code}
+      </div>
+
+      <div class="flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          disabled={globalPairingBusy}
+          onclick={handleGlobalDenyPairing}
+          class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
+        >
+          Deny
+        </button>
+        <button
+          type="button"
+          disabled={globalPairingBusy}
+          onclick={handleGlobalApprovePairing}
+          class="h-7 px-3.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer disabled:opacity-50"
+        >
+          {globalPairingBusy ? 'Allowing…' : 'Allow'}
+        </button>
       </div>
     </div>
   {/if}

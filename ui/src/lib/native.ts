@@ -25,9 +25,16 @@ export interface HubConfig {
   autostart_local: boolean;
   library_id?: string | null;
   library_name?: string | null;
+  keep_running_in_background?: boolean;
+  launch_at_login?: boolean;
   quick_capture_shortcut?: string;
   double_copy_enabled?: boolean;
   ui_zoom?: number;
+}
+
+export interface HostSettings {
+  keep_running_in_background: boolean;
+  launch_at_login: boolean;
 }
 
 export interface FloatPayload {
@@ -755,6 +762,33 @@ export async function setUiZoom(zoom: number): Promise<number> {
   if (!isTauri()) return clamped;
   const res = await invokeTauri<number>('set_ui_zoom', { zoom: clamped });
   return clampZoom(typeof res === 'number' ? res : clamped);
+}
+
+export async function getHostSettings(): Promise<HostSettings> {
+  if (!isTauri()) {
+    return { keep_running_in_background: false, launch_at_login: false };
+  }
+  try {
+    return await invokeTauri<HostSettings>('get_host_settings');
+  } catch {
+    return { keep_running_in_background: false, launch_at_login: false };
+  }
+}
+
+export async function setHostSettings(opts: {
+  keepRunningInBackground: boolean;
+  launchAtLogin: boolean;
+}): Promise<HostSettings> {
+  if (!isTauri()) {
+    return {
+      keep_running_in_background: opts.keepRunningInBackground,
+      launch_at_login: opts.launchAtLogin
+    };
+  }
+  return invokeTauri<HostSettings>('set_host_settings', {
+    keepRunningInBackground: opts.keepRunningInBackground,
+    launchAtLogin: opts.launchAtLogin
+  });
 }
 
 export async function getFileTypeIcon(params: {

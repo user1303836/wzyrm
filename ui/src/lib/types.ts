@@ -217,6 +217,8 @@ export interface TailscaleStatus {
   serve_active: boolean;
   serve_verified?: boolean;
   serve_url?: string;
+  auth_url?: string;
+  embedded_active?: boolean;
 }
 
 export interface StorageStatus {
@@ -307,6 +309,7 @@ export interface UserPrefs {
   auto_tag_enabled?: boolean;
   auto_tag_max?: number;
   auto_tag_vocabulary_only?: boolean;
+  require_device_pairing?: boolean;
   [key: string]: unknown;
 }
 
@@ -444,4 +447,82 @@ export interface AttachmentMetadataResponse {
   attachment: Attachment;
   metadata: AttachmentMetadata;
   location?: AttachmentLocationResponse;
+}
+
+export type DeviceKind = 'desktop' | 'android' | 'ios' | 'web';
+
+export interface PairedDevice {
+  id: string;
+  name: string;
+  kind: DeviceKind | string;
+  platform?: string;
+  created_at: string;
+  last_seen_at?: string | null;
+  revoked_at?: string | null;
+}
+
+export interface DevicesListResponse {
+  devices: PairedDevice[];
+  require_device_pairing: boolean;
+}
+
+export type PairingStatus = 'waiting' | 'requested' | 'approved' | 'denied' | 'claimed' | 'expired';
+
+export interface PairingSessionCreated {
+  id: string;
+  pair_token: string;
+  verify_code: string;
+  pair_url: string;
+  expires_at: string;
+}
+
+export interface PairingRequestResponse {
+  id: string;
+  verify_code: string;
+  status: PairingStatus;
+  library_id?: string;
+  hub_name?: string;
+  expires_at?: string;
+}
+
+export interface PairingPollResponse {
+  id: string;
+  status: PairingStatus;
+  verify_code: string;
+  device_name?: string;
+  device_kind?: string;
+  device_platform?: string;
+  expires_at?: string;
+}
+
+export interface PairingApproveResponse {
+  id: string;
+  status: PairingStatus;
+  verify_code: string;
+  device: PairedDevice;
+}
+
+export interface PairingClaimResponse {
+  device: PairedDevice;
+  session_token: string;
+  library_id?: string;
+}
+
+export interface PairingRequestedEvent {
+  id: string;
+  verify_code: string;
+  device_name: string;
+  device_kind?: string;
+  device_platform?: string;
+  expires_at?: string;
+}
+
+export interface TailscaleActionResponse {
+  ok?: boolean;
+  consent_url?: string;
+  auth_url?: string;
+  output?: string;
+  error?: string;
+  status?: TailscaleStatus | StatusResponse;
+  tailscale?: TailscaleStatus;
 }
