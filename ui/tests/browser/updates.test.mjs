@@ -1,0 +1,205 @@
+// Run against the Vite production bundle with Playwright available to Node.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
+const origin = 'https://hub.test';
+const notes = '### Highlights\n\n- **Faster** transfers.\n'.repeat(12);
+let browser;
+
+before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH }); });
+after(async () => { await browser?.close(); });
+
+async function workspace(t, mode) {
+  const desktop = mode !== 'browser';
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    viewport: desktop ? { width: 960, height: 640 } : { width: 320, height: 568 }
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+
+  const save = Promise.withResolvers();
+  const github = { checks: 0, status: 200, version: '0.3.2' };
+  const hub = { version: desktop ? '0.3.0' : '0.3.1', server_role: 'nas', library_id: 'fixture' };
+  const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
+  const bootstrap = {
+    status, server_info: hub, prefs: { onboarding_complete: true }, latest_seq: 1,
+    categories: [], channels: [{ id: 'general', name: 'General', slug: 'general', kind: 'stream', threads: [] }],
+    tags: [], custom_themes: [], saved_views: [], routing_rules: [], plugin_actions: []
+  };
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (!desktop && url.href === 'https://api.github.com/repos/user1303836/wzyrm/releases/latest') {
+      github.checks++;
+      return route.fulfill({
+        status: github.status, headers: { 'Access-Control-Allow-Origin': '*' },
+        json: { tag_name: 'v' + github.version, body: notes }
+      });
+    }
+    if (url.origin !== origin) {
+      errors.push(url.href);
+      return route.abort();
+    }
+    const path = url.pathname;
+    if (!path.startsWith('/api/')) return route.fulfill({ path: join(dist, path === '/' ? 'index.html' : path) });
+    if (path.endsWith('/items') && route.request().method() === 'POST') {
+      await save.promise;
+      return route.fulfill({ json: { id: 'post', channel_id: 'general', body: 'Draft', tags: [], attachments: [] } });
+    }
+    const json = path.endsWith('/bootstrap') ? bootstrap : path.endsWith('/status') ? status
+      : path.endsWith('/devices') ? { devices: [] } : [];
+    return route.fulfill({ json });
+  });
+  await page.addInitScript(({ mode, notes }) => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied = text } });
+    if (mode === 'browser') return;
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
+      window.audio = new AudioContext();
+      return window.audio.createMediaStreamDestination().stream;
+    } } });
+    const listeners = new Map();
+    window.send = (name, payload) => listeners.get('wzyrm://' + name)({ payload });
+    window.installs = [];
+    window.checks = 0;
+    const can_install = mode === 'desktop';
+    window.__TAURI__ = {
+      event: { listen: async (name, callback) => {
+        listeners.set(name, callback);
+        return () => listeners.delete(name);
+      } },
+      core: { invoke: async (command, args) => {
+        switch (command) {
+          case 'get_hub_config': return { url: location.origin, autostart_local: false };
+          case 'check_local_hub': return { reachable: true };
+          case 'get_quick_capture_shortcut':
+          case 'get_quick_find_shortcut': return '';
+          case 'get_host_settings': return { keep_running_in_background: false, launch_at_login: false };
+          case 'get_ui_zoom': return 1;
+          case 'get_updater_info': return {
+            current_version: '0.3.1', can_install, reason: can_install ? null : 'Use your package manager.'
+          };
+          case 'check_for_update': return {
+            current_version: '0.3.1', status: 'available', version: '0.3.2', notes, can_install,
+            release_url: 'https://github.com/user1303836/wzyrm/releases/tag/v0.3.2',
+            update_id: can_install ? ++window.checks : null
+          };
+          case 'install_update':
+            window.installs.push(args);
+            return new Promise((_, reject) => { window.rejectInstall = reject; });
+          default: return null;
+        }
+      } }
+    };
+  }, { mode, notes });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const reminder = button('Update · v0.3.2');
+  await page.goto(origin);
+  await reminder.waitFor();
+  assert.equal(await page.getByRole('dialog', { name: 'Settings' }).count(), 0);
+  return { page, button, reminder, github, save };
+}
+
+async function inView(locator) {
+  await locator.waitFor();
+  await locator.page().waitForFunction(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }, await locator.elementHandle());
+}
+
+test('restart waits for voice memos and pending saves, then uses the update inspected from the tray', async t => {
+  const { page, button, reminder, save } = await workspace(t, 'desktop');
+  const download = button('Download & Install');
+  const confirm = button('Install & Restart');
+  async function blocked(message) {
+    await reminder.click();
+    await download.click();
+    await page.getByText(message).waitFor();
+    assert(await confirm.isDisabled());
+    await button('Cancel').click();
+    await button('Close settings').click();
+  }
+
+  await button('Attach files').click();
+  await page.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
+  await button('Pause recording').waitFor();
+  await blocked('Finish your voice recording before restarting.');
+  await button('Discard recording').click();
+  await page.evaluate(() => window.audio.close());
+
+  const posting = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/items'));
+  await page.locator('main textarea').fill('Draft');
+  await page.locator('main textarea').press('Enter');
+  await posting;
+  await blocked('Wait for transfers to finish before restarting.');
+  save.resolve();
+
+  await page.evaluate(() => window.send('check-updates'));
+  await inView(download);
+  await page.getByText('Desktop v0.3.1').waitFor();
+  await page.getByText('Hub v0.3.0').waitFor();
+  await button('Hotkeys').click();
+  await page.evaluate(() => window.send('check-updates'));
+  await inView(download);
+  await download.click();
+  assert.deepEqual(await page.evaluate(() => window.installs), []);
+  await confirm.click();
+  assert.deepEqual(await page.evaluate(() => window.installs), [{ updateId: 3 }]);
+  await page.evaluate(() => window.send('update-progress', {
+    stage: 'downloading', percent: 48, downloaded_bytes: 48, total_bytes: 100
+  }));
+  await button('Close settings').click();
+  await button('Updating…').click();
+  assert.equal(await page.getByRole('progressbar', { name: 'Update download' }).getAttribute('aria-valuenow'), '48');
+  await page.evaluate(() => {
+    window.send('update-progress', { stage: 'error', message: 'Couldn’t verify the update.' });
+    window.rejectInstall('Failed');
+  });
+  await page.getByText('Couldn’t verify the update.').waitFor();
+  await download.waitFor();
+});
+
+test('mobile NAS checks can retry, copy instructions and dismiss a single version', async t => {
+  const { page, button, reminder, github } = await workspace(t, 'browser');
+  await reminder.click();
+  await inView(button('Copy'));
+  await button('Copy').click();
+  assert.equal(await page.evaluate(() => window.copied), 'docker compose pull && docker compose up -d');
+  assert.equal(await button('Download & Install').count(), 0);
+  await page.getByRole('switch', { name: 'Check for updates automatically' }).click();
+  await button('Hide reminder').click();
+  assert.equal(await reminder.count(), 0);
+  github.status = 429;
+  await button('Check for updates').click();
+  await button('Retry').waitFor();
+  github.status = 200;
+  github.version = '0.3.3';
+  await button('Retry').click();
+  await page.getByText('v0.3.3', { exact: true }).waitFor();
+  await button('Close settings').click();
+  await page.reload();
+  await button('Update · v0.3.3').waitFor();
+  assert.equal(github.checks, 3);
+});
+
+test('a Debian desktop offers the release page without an installer or remote NAS instructions', async t => {
+  const { page, button, reminder } = await workspace(t, 'deb');
+  await reminder.click();
+  const link = page.getByRole('link', { name: 'Download Release' });
+  await inView(link);
+  assert.equal(await link.getAttribute('href'), 'https://github.com/user1303836/wzyrm/releases/tag/v0.3.2');
+  assert.equal(await button('Download & Install').count(), 0);
+  assert.equal(await page.getByText(/docker compose/).count(), 0);
+});

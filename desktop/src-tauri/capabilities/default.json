@@ -16,6 +16,7 @@
     "core:window:allow-set-focus",
     "core:app:default",
     "core:event:default",
-    "core:tray:default"
+    "core:tray:default",
+    "updater:allow-check"
   ]
 }

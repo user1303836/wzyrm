@@ -145,7 +145,7 @@ struct HealthResponse {
 /// shutdown when the desktop app exits.
 pub struct HubManager {
     child: Mutex<Option<Child>>,
-    start_lock: tokio::sync::Mutex<()>,
+    pub(crate) start_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for HubManager {
@@ -169,8 +169,8 @@ impl HubManager {
         };
         if let Some(child) = guard.as_mut() {
             match child.try_wait() {
-                Ok(None) => return true,
-                Ok(Some(_)) | Err(_) => {
+                Ok(None) | Err(_) => return true,
+                Ok(Some(_)) => {
                     *guard = None;
                     return false;
                 }
@@ -187,42 +187,46 @@ impl HubManager {
     }
 
     pub fn stop_managed(&self) {
-        let child_opt = match self.child.lock() {
-            Ok(mut guard) => guard.take(),
-            Err(_) => None,
-        };
+        let _ = self.try_stop_managed();
+    }
 
-        let Some(mut child) = child_opt else {
-            return;
+    // Keep ownership until the child has been reaped, including during concurrent quit requests.
+    pub(crate) fn try_stop_managed(&self) -> std::io::Result<bool> {
+        let mut guard = self
+            .child
+            .lock()
+            .map_err(|_| std::io::Error::other("hub lock poisoned"))?;
+        let Some(child) = guard.as_mut() else {
+            return Ok(false);
         };
-
-        // Already exited? Nothing to do.
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return;
+        if child.try_wait()?.is_some() {
+            *guard = None;
+            return Ok(false);
         }
 
-        // Send graceful SIGTERM on Unix so wzyrmd flushes SQLite WAL cleanly.
         #[cfg(unix)]
         {
-            let pid = child.id();
-            let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
+            let _ = Command::new("/bin/kill")
+                .args(["-TERM", &child.id().to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
 
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
+                if child.try_wait()?.is_some() {
+                    *guard = None;
+                    return Ok(true);
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
 
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill()?;
+        child.wait()?;
+        *guard = None;
+        Ok(true)
     }
 }
 
@@ -813,6 +817,31 @@ pub fn set_host_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_waits_for_the_managed_child_to_flush_and_is_idempotent() {
+        use std::io::Read;
+        let hub = HubManager::new();
+        assert!(!hub.try_stop_managed().unwrap());
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "trap 'printf flushed; exit 0' TERM; printf ready; read -r wait"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        hub.set_child(child);
+        let mut ready = [0; 5];
+        output.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+        assert!(hub.try_stop_managed().unwrap());
+        let mut flushed = String::new();
+        output.read_to_string(&mut flushed).unwrap();
+        assert_eq!(flushed, "flushed");
+        assert!(!hub.is_running_managed());
+        assert!(!hub.try_stop_managed().unwrap());
+    }
 
     #[test]
     fn normalize_hub_url_handles_local_and_tailscale() {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
-  import { autofocus, escape, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
+  import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { parseTags } from '../lib/tags';
   import type {
@@ -70,6 +70,8 @@
   import Icon, { type IconName } from './Icon.svelte';
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StorageBackupsPanel from './StorageBackupsPanel.svelte';
+  import UpdateDetails from './UpdateDetails.svelte';
+  import type { UpdateController } from '../lib/updates';
 
   export type SettingsTab =
     | 'general'
@@ -98,6 +100,10 @@
   let {
     open,
     initialTab = 'general',
+    updates,
+    updatesRequest,
+    restartBlock,
+    offlineCount,
     themeMode,
     customThemes = [],
     autoDownloadMedia,
@@ -149,6 +155,10 @@
   }: {
     open: boolean;
     initialTab?: SettingsTab;
+    updates: UpdateController;
+    updatesRequest: number;
+    restartBlock: string;
+    offlineCount: number;
     themeMode: ThemeMode;
     customThemes?: CustomThemeMeta[];
     autoDownloadMedia: boolean;
@@ -206,6 +216,15 @@
   const inTauri = isTauri();
 
   let activeTab = $state<SettingsTab>('general');
+  let updatesSection = $state<HTMLElement>();
+  const hubVersion = $derived((status?.hub?.version || serverInfo?.version || '').replace(/^v/, ''));
+  $effect(() => {
+    if (!open || !updatesRequest) return;
+    activeTab = 'general';
+    void tick().then(() => {
+      if (updatesSection) focusNearest(updatesSection);
+    });
+  });
   let deviceName = $state('');
   let savingHandoffs = $state(false);
   let savedTimer: ReturnType<typeof setTimeout>;
@@ -1185,6 +1204,27 @@
               </button>
             </form>
           </div>
+          <section bind:this={updatesSection} aria-labelledby="updates-heading"
+            class="pt-4 border-t border-[var(--border-hairline)] space-y-3 scroll-mb-4">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <h3 id="updates-heading" class="text-[12.5px] font-medium text-[var(--ink-primary)]">Updates</h3>
+              <div class="flex gap-3 flex-wrap font-mono-meta text-[11px] text-[var(--ink-secondary)]">
+                {#if inTauri && $updates.current}<span>Desktop v{$updates.current}</span>{/if}
+                {#if hubVersion && (!inTauri || hubVersion !== $updates.current)}<span>Hub v{hubVersion}</span>{/if}
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked={$updates.automatic}
+              aria-labelledby="automatic-updates" class="w-full flex items-center justify-between gap-4 rounded-md text-left cursor-pointer"
+              onclick={() => updates.setAutomatic(!$updates.automatic)}>
+              <span>
+                <span id="automatic-updates" class="block text-[var(--ink-primary)]">Check for updates automatically</span>
+                <span class="block text-[11.5px] text-[var(--ink-secondary)] mt-0.5">Check GitHub every 12 hours.</span>
+              </span>
+              <span class="switch-track shrink-0"><span></span></span>
+            </button>
+            <UpdateDetails {updates} {restartBlock} {offlineCount}
+              nas={!inTauri && (status?.hub?.server_role === 'nas' || status?.hub?.server_role === 'docker')} />
+          </section>
         {:else if activeTab === 'rules'}
           <div class="space-y-4">
             <div>

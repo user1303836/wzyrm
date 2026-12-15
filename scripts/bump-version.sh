@@ -58,7 +58,7 @@ replace_once(
     rf'\g<1>{new_ver}\g<3>',
 )
 
-# 2. Tauri desktop config + Cargo.toml ([package] section only) + desktop/package.json
+# 2. Tauri desktop manifests
 update_json_version("desktop/src-tauri/tauri.conf.json", new_ver)
 update_json_version("desktop/package.json", new_ver)
 replace_once(
@@ -66,6 +66,11 @@ replace_once(
     r'(\[package\][^\[]*?^version\s*=\s*")([^"]+)(")',
     rf'\g<1>{new_ver}\g<3>',
     flags=re.MULTILINE | re.DOTALL,
+)
+replace_once(
+    "desktop/src-tauri/Cargo.lock",
+    r'(\[\[package\]\]\s+name = "wzyrm-desktop"\s+version = ")([^"]+)(")',
+    rf'\g<1>{new_ver}\g<3>',
 )
 
 # 3. UI package.json

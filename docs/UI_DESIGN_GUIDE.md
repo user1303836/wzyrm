@@ -313,7 +313,7 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
   2. **Storage atom:** Quiet icon + `Local · CoW · 142 MB` or `Local · 142 MB` or `S3/R2 · 142 MB` (derived from `/api/v1/status`).
   3. The **Transfers** button appears only while saves are pending. Show counts such as `2 waiting · 1 needs attention`. Open the recovery panel from this button.
 * **Right cluster:**
-  1. **Version pill:** Subtle `# v0.1.0` chip (matching Hermes's bottom-right `# v1.0.2` aesthetic).
+  1. Show the desktop version or, in a browser, the hub version. A dismissible **Update** button beside it opens **Settings → General → Updates**. Background checks never open a dialog.
   2. **Hotkeys trigger:** Quiet `?` icon button opening the Hotkeys reference / customization tab.
 * **Rules:** No scrolling marquees, no pulsing dots, no marketing banners, no multi-line wrapping.
 
@@ -368,7 +368,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 * Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
 * Hold Alt or Option to reveal alternate menu actions in place. Confirm successful copies with a checkmark beside the pointer or focused control for about 900ms.
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:
-  * **General** includes theme, device label and a per-device switch for receiving explicit clipboard handoffs.
+  * **General** includes theme, device label, clipboard handoffs and per-device update checks. Keep release notes, restart confirmation and download progress inline.
   * **Connection:** Current Hub URL, Tailscale reachability badge, 1-click Copy Phone/Remote URL, "Open Setup Guide" button.
   * **Hotkeys:** Clean two-column list of actions + clickable keycap recorder (`Mod+K`, `Mod+F`, `Mod+Shift+G`, `Mod+Shift+P`, `Mod+\`, `/`, `Mod+,`, `Escape`), live conflict detection, and `Reset defaults`, persisted via `/api/v1/prefs`.
   * **Tokens & Agents:** Scoped API tokens + hub diagnostics (neatly tucked away so non-experts never trip over them).

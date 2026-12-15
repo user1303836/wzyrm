@@ -182,6 +182,7 @@
     isTauri,
     isTauriMacOS,
     listenTauriEvent,
+    nativeUpdater,
     openExternalUrl,
     openFloatWindow,
     openShelfWindow,
@@ -195,6 +196,7 @@
     listenQuickFindResults,
     type StashEventPayload
   } from './lib/native';
+  import { createUpdates, type UpdateProgress } from './lib/updates';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { copyFeedback, type CopySource } from './lib/copyFeedback';
   import CopyFeedback from './components/CopyFeedback.svelte';
@@ -223,7 +225,7 @@
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
   import { sampleEditor } from './lib/audioEngine';
   import FilesListView from './components/FilesListView.svelte';
-  import Composer from './components/Composer.svelte';
+  import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
@@ -409,6 +411,24 @@
   let quickFindRef = $state<{ snapshot: () => QuickFindState }>();
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>('general');
+  let updatesRequest = $state(0);
+  const updates = createUpdates(inTauri ? nativeUpdater : undefined);
+  const hubVersion = $derived(statusInfo?.hub?.version || serverInfo?.version);
+  const restartBlock = $derived(
+    $activeRecordings ? 'Finish your voice recording before restarting.' :
+    saving || flushingQueue || changingDrop || uploadProgress ? 'Wait for transfers to finish before restarting.' :
+    offlineDrops.some(drop => drop.memoryOnly) ? 'Save the items held in this window before restarting. Check Transfers.' : ''
+  );
+
+  function checkAutomatically() {
+    if (navigator.onLine) void updates.check(false);
+  }
+
+  $effect(() => {
+    if (auxiliaryWindow || isPairRoute) return;
+    updates.setHubVersion(hubVersion);
+    checkAutomatically();
+  });
   let device = $state.raw<DeviceIdentity>({ name: detectDefaultDevice() });
   let acceptHandoffs = $state(acceptsHandoffs());
   let incoming = $state<IncomingDeviceToast>();
@@ -4365,8 +4385,17 @@
   }
 
   function openSettings(tab: SettingsTab = 'general') {
+    updatesRequest = 0;
     settingsTab = tab;
     settingsOpen = true;
+  }
+
+  function openUpdates(check = false) {
+    if (autoOpenedOnboarding) onboardingOpen = autoOpenedOnboarding = false;
+    settingsTab = 'general';
+    settingsOpen = true;
+    updatesRequest++;
+    if (check || !$updates.result) void updates.check();
   }
 
   async function loadQuickFind() {
@@ -4938,6 +4967,9 @@
       showToast(`Stashed${count} to ${channelLabel(channel)}`);
     });
     const unlistenOutboundDrag = subscribeNativeOutboundDragEvents();
+    void updates.loadInfo();
+    const unlistenUpdates = listenTauriEvent<void>('wzyrm://check-updates', () => openUpdates(true));
+    const unlistenProgress = listenTauriEvent<UpdateProgress>('wzyrm://update-progress', updates.progress);
 
     (async () => {
       let tauriAutostart = false;
@@ -5015,7 +5047,7 @@
       } else if (inTauri) {
         const probe = await checkLocalHub();
         if (mountConnRev !== connectionRevision) return;
-        if (!probe?.reachable) {
+        if (!probe?.reachable && !settingsOpen) {
           onboardingOpen = true;
           autoOpenedOnboarding = true;
         }
@@ -5025,10 +5057,12 @@
 
     const statusInterval = setInterval(() => {
       if (!isOffline) refreshStatus();
+      checkAutomatically();
     }, 30000);
 
     const onOnline = () => {
       isOffline = false;
+      checkAutomatically();
       void syncUsage(activeLibraryId);
       flushOfflineQueue();
       refreshStatus();
@@ -5037,6 +5071,7 @@
       isOffline = true;
     };
     function syncDeviceSettings(event: StorageEvent) {
+      updates.sync(event);
       if (event.key === outboxSignal) void refreshOfflineDrops(true);
       if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
       if (event.key === 'wzyrm_device' && !device.id) {
@@ -5077,7 +5112,8 @@
       setOfflineStorageErrorHandler(null);
       setLibraryRelocatedHandler(null);
       unwatchTheme();
-      for (const subscription of [unlistenFind, unlistenStash, unlistenStashError, unlistenOutboundDrag]) {
+      updates.destroy();
+      for (const subscription of [unlistenFind, unlistenStash, unlistenStashError, unlistenOutboundDrag, unlistenUpdates, unlistenProgress]) {
         void subscription.then((remove) => remove());
       }
       clearTimeout(highlightTimer);
@@ -5964,6 +6000,10 @@
         bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
+      appVersion={inTauri ? $updates.current : undefined}
+      updateVersion={$updates.reminder}
+      updating={!!$updates.progress}
+      onOpenUpdates={() => openUpdates()}
       {wsConnected}
       {isOffline}
       {offlineDrops}
@@ -6063,6 +6103,10 @@
     <panels.SettingsModal
       open={settingsOpen}
       initialTab={settingsTab}
+      {updates}
+      {updatesRequest}
+      {restartBlock}
+      {offlineCount}
       {themeMode}
       {customThemes}
       {autoDownloadMedia}

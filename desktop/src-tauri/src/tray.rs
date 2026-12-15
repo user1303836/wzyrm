@@ -4,7 +4,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager, Wry};
+use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
 use crate::clipboard::apply_double_copy_setting;
 use crate::hub::load_hub_config;
@@ -104,6 +104,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
+    let updates_item = MenuItem::with_id(app, "updates", "Check for Updates…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit wzyrm (Stop Hub)", true, None::<&str>)?;
 
     if let Ok(mut guard) = app.state::<AppState>().tray.double_copy_item.lock() {
@@ -119,6 +120,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             &sep1,
             &double_copy_item,
             &sep2,
+            &updates_item,
             &quit_item,
         ],
     )?;
@@ -139,6 +141,10 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             "quick_capture" => QuickWindow::Capture.toggle(app),
             "quick_find" => QuickWindow::Find.toggle(app),
             "toggle" => show_main_window(app),
+            "updates" => {
+                show_main_window(app);
+                let _ = app.emit_to("main", "wzyrm://check-updates", ());
+            }
             "double_copy" => {
                 let next = !app.state::<AppState>().clipboard.is_enabled();
                 let _ = apply_double_copy_setting(app, next, true);
