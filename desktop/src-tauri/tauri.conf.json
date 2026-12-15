@@ -35,6 +35,18 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAyMzFFRDhEQzJCMUE2QzkKUldUSnBySENqZTB4QWcvdnRKS3VFZmdoQzVZUGthZFE3bUlBNVdlV1J0Y2FyZDBYWEpLenF4WGkK",
+      "endpoints": [
+        "https://github.com/user1303836/wzyrm/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

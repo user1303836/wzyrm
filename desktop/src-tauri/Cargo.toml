@@ -25,6 +25,8 @@ tauri = { version = "~2.11", features = ["tray-icon", "image-png"] }
 # Keep tauri-macros & tauri-codegen aligned with tauri 2.11.x (2.7+ targets tauri 2.12+ Windows/menu APIs)
 tauri-macros = "~2.6.3"
 tauri-plugin-global-shortcut = "~2.3"
+tauri-plugin-updater = "~2.12"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json", "stream", "multipart"] }

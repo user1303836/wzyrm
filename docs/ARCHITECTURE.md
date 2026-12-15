@@ -172,6 +172,11 @@ A standalone block keeps its original post URL and stores the source in `canonic
 * Creating a post with `metadata.send_to_clipboard: true` publishes `item.created`, then a live-only `clipboard.handoff` with `item_id`, `attachment_id`, optional `attachment_ids`, `source_device`, `kind`, `preview` and `trusted`. Only paired devices and direct local owners can request an automatic clipboard write. `POST /api/v1/items/{id}/clipboard` resends an existing post or its selected files using `source_device` and optional `attachment_id` or `attachment_ids`. It creates no new item.
 * Desktop IPC `set_device_preferences` persists `deviceName` and `acceptClipboardHandoffs` locally. The main window writes accepted requests with `copy_text_to_clipboard` or `copy_attachment_to_clipboard`. Auxiliary windows refresh results without writing the clipboard.
 
+### Desktop updates
+
+* `get_updater_info` reports the desktop version and install support. The tray sends `wzyrm://check-updates` to the main window. Its `check_for_update` command retains one Tauri update in Rust. Only the matching `install_update({ updateId })` can install it. GitHub metadata alone grants no install handle.
+* `wzyrm://update-progress` reports download, verification, installation, restart or failure. After verifying the signature and version, Rust blocks concurrent hub starts and reaps only its own child before installation. On macOS a separately running bundled hub blocks the swap. If installation fails, the app tries to restore the hub it stopped.
+
 ## 5. UI/UX Design ("Zero-Guilt Capture, Instant Discovery")
 
 * **Aesthetic Direction:** Modern, minimal, high-craft dark workspace—high information density, refined hairline borders, crisp monospace metadata badges, smooth micro-interactions, and zero multiplayer chat clutter (no Server Boosts, Events, Member Lists, Voice Docks, GIF/Sticker/Nitro buttons).

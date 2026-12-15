@@ -11,6 +11,7 @@ pub mod links;
 pub mod open_with;
 pub mod tabs;
 pub mod tray;
+pub mod updater;
 pub mod windows;
 
 use std::time::Duration;
@@ -25,6 +26,7 @@ pub struct AppState {
     pub windows: windows::WindowManager,
     pub clipboard: clipboard::ClipboardWatcher,
     pub tray: tray::TrayState,
+    pub updater: tokio::sync::Mutex<updater::PendingUpdate>,
 }
 
 impl AppState {
@@ -43,6 +45,7 @@ impl AppState {
             windows: windows::WindowManager::new(),
             clipboard: clipboard::ClipboardWatcher::new(),
             tray: tray::TrayState::new(),
+            updater: Default::default(),
         }
     }
 }
@@ -55,6 +58,7 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -127,6 +131,9 @@ pub fn run() {
             hub::check_local_hub,
             hub::start_local_hub,
             hub::stop_local_hub,
+            updater::get_updater_info,
+            updater::check_for_update,
+            updater::install_update,
             hub::get_ui_zoom,
             hub::set_ui_zoom,
             hub::get_host_settings,
