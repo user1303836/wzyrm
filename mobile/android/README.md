@@ -38,14 +38,29 @@ cd mobile/android
 
 Output APKs:
 - Debug: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
-- Release (R8-minified, sideloadable): `./gradlew assembleRelease` -> `mobile/android/app/build/outputs/apk/release/app-release.apk`
-  - Optional version overrides: `-PversionName=0.2.0 -PversionCode=2`
-  - Optional release signing env vars: `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (falls back to debug signing when unset so APKs stay directly installable)
+- Release (R8-minified, sideloadable): `./gradlew assembleRelease` -> `mobile/android/app/build/outputs/apk/release/app-release.apk`. See signing below. Optional version overrides are `-PversionName=0.2.0 -PversionCode=2`.
 
 Install over USB (with USB Debugging enabled on your Galaxy S25):
 
 ```bash
-adb install -r app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Or drop the `.apk` into your `#_` wzyrm channel / Taildrop and tap to install directly on your phone.
+
+## Updating from a preview
+
+**Finish pending Android transfers before uninstalling v0.3.0–v0.3.2.** Check that the items reached your hub. These previews used different temporary debug certificates, so switching to the permanent key requires uninstalling the old app. This erases local transfers and pairing. Install the signed release and pair again.
+
+## Release signing for maintainers
+
+Use the existing permanent keystore. Only for the first release, if no key exists, generate it once and back it up securely with its passwords.
+
+```bash
+keytool -genkeypair -keystore "$HOME/wzyrm-release.jks" -storetype JKS \
+  -alias wzyrm -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=wzyrm"
+```
+
+Set `ANDROID_KEYSTORE_PATH` to the file, `ANDROID_KEY_ALIAS` to `wzyrm`, and supply `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD` through the environment. Actions decodes `ANDROID_KEYSTORE_BASE64` as described in [Releasing](../../docs/RELEASING.md#android-signing-and-preview-migration).
+
+Debug builds and unit tests need no credentials. For a **local test only**, with signing variables unset, use `./gradlew assembleRelease -PwzyrmAllowDebugReleaseSigning=true`. Never distribute that APK.
