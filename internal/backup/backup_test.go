@@ -3,6 +3,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,7 +40,7 @@ func backupFixture(t *testing.T) (*Manager, string, string) {
 	m := backupHub(t)
 	ctx := t.Context()
 	dest := t.TempDir()
-	if _, err := m.SetConfig(ctx, BackupConfig{Destination: dest}); err != nil {
+	if _, err := m.Configure(ctx, Setup{BackupConfig: BackupConfig{Provider: folder, Destination: dest}, RecoveryKey: m.IssueKey(), KeySaved: true}); err != nil {
 		t.Fatal(err)
 	}
 	ch, err := m.db.GetChannel(ctx, "general")
@@ -58,10 +60,80 @@ func backupFixture(t *testing.T) (*Manager, string, string) {
 	return m, dest, hash
 }
 
+func activeKey(t *testing.T, m *Manager) string {
+	t.Helper()
+	secret, err := m.readSecret(m.GetConfig(t.Context()).KeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secret.Key
+}
+
+func inspectActive(t *testing.T, m *Manager) InspectResult {
+	t.Helper()
+	result := m.InspectSource(t.Context(), Source{Active: true})
+	if !result.Found {
+		t.Fatal(result.Error)
+	}
+	return result
+}
+
+func legacyFixture(t *testing.T, m *Manager, dest string) *Manifest {
+	t.Helper()
+	ctx := t.Context()
+	root := ResolveBackupRoot(dest)
+	name := "wzyrm-20261215-100000.db"
+	path := filepath.Join(root, "snapshots", name)
+	if err := m.db.VacuumInto(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := m.db.LibraryID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.Sum256(snapshot)
+	mf := &Manifest{LatestSnapshot: name, LibraryID: lib, DBSHA256: hex.EncodeToString(h[:]), Version: "0.3.2"}
+	files, err := m.db.ListManagedBlobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		dst, err := backupBlobPath(filepath.Join(root, "blobs"), f.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			t.Fatal(err)
+		}
+		src, _ := m.store.Store.LocalPath(f.Hash)
+		b, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		mf.BlobCount++
+		mf.TotalBytes += f.SizeBytes
+	}
+	raw, err := json.Marshal(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "manifest.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return mf
+}
+
 func TestInvalidBackupDestinationDoesNotWriteIntoWorkingDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	m := backupHub(t)
-	if _, err := m.SetConfig(t.Context(), BackupConfig{Destination: "."}); err != nil {
+	if _, err := m.Configure(t.Context(), Setup{BackupConfig: BackupConfig{Provider: folder, Destination: "."}, RecoveryKey: m.IssueKey(), KeySaved: true}); err != nil {
 		return
 	}
 	if _, _, err := m.Run(t.Context()); err == nil {
@@ -100,12 +172,16 @@ func TestBackupDoesNotOverwriteUnrelatedManifestOrPruneOtherDatabases(t *testing
 			t.Error("pruned unrelated databases in", parent)
 		}
 	}
-	if got := m.Inspect(t.Context(), dest); got.Path != root || len(got.Snapshots) != 1 {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectActive(t, m); got.Path != resolved || len(got.Snapshots) != 1 {
 		t.Errorf("wrong set of restore points: %s, %d", got.Path, len(got.Snapshots))
 	}
 }
 
-func TestBackupRejectsAnotherLibraryInSameDestination(t *testing.T) {
+func TestBackupIsolatesAnotherLibraryInSameDestination(t *testing.T) {
 	m, dest, _ := backupFixture(t)
 	ctx := t.Context()
 	_, first, err := m.Run(ctx)
@@ -113,13 +189,18 @@ func TestBackupRejectsAnotherLibraryInSameDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := backupHub(t)
-	if _, err := other.SetConfig(ctx, BackupConfig{Destination: dest}); err != nil {
+	if _, err := other.SetConfig(ctx, BackupConfig{Destination: dest}); err == nil {
+		t.Fatal("an older client took over the first library's backups")
+	}
+	if _, err := other.Configure(ctx, Setup{BackupConfig: BackupConfig{Provider: folder, Destination: dest}, RecoveryKey: other.IssueKey(), KeySaved: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := other.Run(ctx); err == nil {
-		t.Fatal("another library took over the first library's backups")
+	for range KeepSnapshots + 1 {
+		if _, _, err := other.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := m.Inspect(ctx, dest); got.LibraryID != first.LibraryID || len(got.Snapshots) != 1 {
+	if got := inspectActive(t, m); got.LibraryID != first.LibraryID || len(got.Snapshots) != 1 {
 		t.Fatalf("original snapshot changed: %+v", got)
 	}
 }
@@ -139,7 +220,7 @@ func TestFailedBackupPreservesRetainedSnapshots(t *testing.T) {
 	if _, _, err := m.Run(ctx); err == nil {
 		t.Fatal("backup succeeded without its original")
 	}
-	got := m.Inspect(ctx, dest).Snapshots
+	got := m.InspectSource(ctx, Source{Path: dest, Legacy: true}).Snapshots
 	if len(got) != KeepSnapshots || got[0].Filename != "wzyrm-20250107-000000.db" || got[len(got)-1].Filename != "wzyrm-20250101-000000.db" {
 		t.Fatalf("failed backup changed restore points: %+v", got)
 	}
@@ -147,13 +228,13 @@ func TestFailedBackupPreservesRetainedSnapshots(t *testing.T) {
 
 func TestBackToBackBackupsPreserveBothSnapshots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m, dest, _ := backupFixture(t)
+		m, _, _ := backupFixture(t)
 		for range 2 {
 			if _, _, err := m.Run(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if got := m.Inspect(t.Context(), dest).Snapshots; len(got) != 2 {
+		if got := inspectActive(t, m).Snapshots; len(got) != 2 {
 			t.Fatalf("wanted two restore points, got %+v", got)
 		}
 	})
@@ -161,7 +242,7 @@ func TestBackToBackBackupsPreserveBothSnapshots(t *testing.T) {
 
 func TestLatestBackupSurvivesReusedTimestampAtRetentionLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m, dest, _ := backupFixture(t)
+		m, _, _ := backupFixture(t)
 		var names []string
 		for range KeepSnapshots + 3 {
 			_, mf, err := m.Run(t.Context())
@@ -170,7 +251,7 @@ func TestLatestBackupSurvivesReusedTimestampAtRetentionLimit(t *testing.T) {
 			}
 			names = append(names, mf.LatestSnapshot)
 		}
-		got := m.Inspect(t.Context(), dest).Snapshots
+		got := inspectActive(t, m).Snapshots
 		if len(got) != KeepSnapshots {
 			t.Fatal("incorrect retention count", len(got))
 		}
@@ -185,10 +266,7 @@ func TestLatestBackupSurvivesReusedTimestampAtRetentionLimit(t *testing.T) {
 func TestRestoreRejectsChangedButValidLatestDatabase(t *testing.T) {
 	m, dest, _ := backupFixture(t)
 	ctx := t.Context()
-	_, mf, err := m.Run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mf := legacyFixture(t, m, dest)
 	p := filepath.Join(ResolveBackupRoot(dest), "snapshots", mf.LatestSnapshot)
 	snapshot, err := db.Open(p)
 	if err != nil {
@@ -203,7 +281,7 @@ func TestRestoreRejectsChangedButValidLatestDatabase(t *testing.T) {
 	}
 	target := backupHub(t)
 	before, _ := target.db.LibraryID(ctx)
-	if _, err := target.Restore(ctx, dest, "", true); err == nil {
+	if _, err := target.Recover(ctx, RestoreRequest{Source: Source{Path: dest, Legacy: true}}); err == nil {
 		t.Fatal("replaced live database with a valid snapshot that disagreed with its checksum")
 	}
 	if after, _ := target.db.LibraryID(ctx); after != before {
@@ -215,16 +293,14 @@ func TestBackToBackRestoresPreserveOriginalSafetyCopy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source, dest, _ := backupFixture(t)
 		ctx := t.Context()
-		if _, _, err := source.Run(ctx); err != nil {
-			t.Fatal(err)
-		}
+		legacyFixture(t, source, dest)
 		target := backupHub(t)
 		id, err := target.db.LibraryID(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if _, err := target.Restore(ctx, dest, "", true); err != nil {
+			if _, err := target.Recover(ctx, RestoreRequest{Source: Source{Path: dest, Legacy: true}, ConfirmReplace: true}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -241,9 +317,7 @@ func TestBackToBackRestoresPreserveOriginalSafetyCopy(t *testing.T) {
 func TestRestoreRequiresEveryOriginalBeforeReplacingLibrary(t *testing.T) {
 	source, dest, hash := backupFixture(t)
 	ctx := t.Context()
-	if _, _, err := source.Run(ctx); err != nil {
-		t.Fatal(err)
-	}
+	legacyFixture(t, source, dest)
 	original := filepath.Join(ResolveBackupRoot(dest), "blobs", hash[:2], hash[2:4], hash)
 	if err := os.Remove(original); err != nil {
 		t.Fatal(err)
@@ -266,7 +340,7 @@ func TestRestoreRequiresEveryOriginalBeforeReplacingLibrary(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := target.Restore(ctx, dest, "", true); err == nil {
+		if _, err := target.Recover(ctx, RestoreRequest{Source: Source{Path: dest, Legacy: true}}); err == nil {
 			t.Errorf("reported success with missing original (damaged cache %v)", cached)
 		}
 		if got, err := target.db.LibraryID(ctx); err != nil || got != id {
@@ -278,14 +352,12 @@ func TestRestoreRequiresEveryOriginalBeforeReplacingLibrary(t *testing.T) {
 func TestRestoreDoesNotCountAnEvictableOfflinePinAsAnOriginal(t *testing.T) {
 	source, dest, hash := backupFixture(t)
 	ctx := t.Context()
-	if _, _, err := source.Run(ctx); err != nil {
-		t.Fatal(err)
-	}
+	legacyFixture(t, source, dest)
 	target := backupHub(t)
 	if _, _, err := target.store.OfflineCache.Put(ctx, strings.NewReader("original recording")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := target.Restore(ctx, dest, "", true); err != nil {
+	if _, err := target.Recover(ctx, RestoreRequest{Source: Source{Path: dest, Legacy: true}}); err != nil {
 		t.Fatal(err)
 	}
 	target.store.PruneOfflineCache(nil)
@@ -297,10 +369,7 @@ func TestRestoreDoesNotCountAnEvictableOfflinePinAsAnOriginal(t *testing.T) {
 func TestRestoreOnlyCopiesFilesInChosenSnapshot(t *testing.T) {
 	source, dest, _ := backupFixture(t)
 	ctx := t.Context()
-	_, manifest, err := source.Run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manifest := legacyFixture(t, source, dest)
 	other := filepath.Join(ResolveBackupRoot(dest), "blobs", "aa", "aa", strings.Repeat("a", 64))
 	if err := os.MkdirAll(filepath.Dir(other), 0755); err != nil {
 		t.Fatal(err)
@@ -308,7 +377,7 @@ func TestRestoreOnlyCopiesFilesInChosenSnapshot(t *testing.T) {
 	if err := os.WriteFile(other, []byte("unrelated broken file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := backupHub(t).Restore(ctx, dest, manifest.LatestSnapshot, true)
+	res, err := backupHub(t).Recover(ctx, RestoreRequest{Source: Source{Path: dest, Legacy: true}, Snapshot: manifest.LatestSnapshot})
 	if err != nil || res.RestoredBlobs != 1 {
 		t.Fatalf("unrelated file affected restore: %+v, %v", res, err)
 	}
@@ -317,7 +386,7 @@ func TestRestoreOnlyCopiesFilesInChosenSnapshot(t *testing.T) {
 func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	ctx := context.Background()
 	srcDir := t.TempDir()
-	backupDest := filepath.Join(t.TempDir(), "BackupDrive")
+	backupDest := t.TempDir()
 
 	srcCfg := config.Default()
 	srcCfg.SetDataDir(srcDir)
@@ -365,25 +434,21 @@ func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	}
 
 	mgr := NewManager(srcCfg, srcDB, srcStore)
-	if _, err := mgr.SetConfig(ctx, BackupConfig{
+	key := mgr.IssueKey()
+	if _, err := mgr.Configure(ctx, Setup{RecoveryKey: key, KeySaved: true, BackupConfig: BackupConfig{Provider: folder,
 		Destination:   backupDest,
 		Label:         "Backup Drive",
 		Enabled:       true,
 		IntervalHours: 12,
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Pre-seed 8 older dummy snapshots so retention (KeepSnapshots = 7) is exercised.
-	snapsDir := filepath.Join(backupDest, "wzyrm-backup", "snapshots")
-	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
-		t.Fatal(err)
+	for range KeepSnapshots {
+		if _, _, err := mgr.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for i := 1; i <= 8; i++ {
-		name := filepath.Join(snapsDir, "wzyrm-2025010"+string(rune('0'+i))+"-000000.db")
-		_ = os.WriteFile(name, []byte("old"), 0o644)
-	}
-
 	st, mf, err := mgr.Run(ctx)
 	if err != nil {
 		t.Fatalf("backup Run: %v", err)
@@ -395,18 +460,10 @@ func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 		t.Fatalf("unexpected manifest: %+v", mf)
 	}
 
-	// Verify manifest.json written on disk.
-	rawMF, err := os.ReadFile(filepath.Join(backupDest, "wzyrm-backup", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(backupDest, "wzyrm-backup", "manifest.json")); !os.IsNotExist(err) {
+		t.Fatal("unexpected plaintext manifest")
 	}
-	var parsedMF Manifest
-	if err := json.Unmarshal(rawMF, &parsedMF); err != nil || parsedMF.LibraryID != origLibID {
-		t.Fatalf("invalid manifest.json: %s", string(rawMF))
-	}
-
-	// Inspect works with both parent dir and wzyrm-backup dir.
-	insp := mgr.Inspect(ctx, backupDest)
+	insp := mgr.InspectSource(ctx, Source{Path: backupDest, RecoveryKey: key})
 	if !insp.Found || insp.LibraryID != origLibID || insp.BlobCount != 1 || len(insp.Snapshots) != KeepSnapshots {
 		t.Fatalf("unexpected inspect: %+v", insp)
 	}
@@ -427,7 +484,8 @@ func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	}
 	freshMgr := NewManager(freshCfg, freshDB, freshStore)
 
-	res, err := freshMgr.Restore(ctx, backupDest, mf.LatestSnapshot, true)
+	req := RestoreRequest{Source: Source{Path: ResolveBackupRoot(backupDest), RecoveryKey: key}, Snapshot: mf.LatestSnapshot, LibraryID: origLibID}
+	res, err := freshMgr.Recover(ctx, req)
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -471,10 +529,13 @@ func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	}
 
 	// Corrupted snapshot must be rejected BEFORE modifying live DB!
-	corruptSnap := filepath.Join(snapsDir, "wzyrm-corrupt.db")
-	_ = os.WriteFile(corruptSnap, []byte("not-a-valid-sqlite-file"), 0o644)
-	if _, err := freshMgr.Restore(ctx, backupDest, "wzyrm-corrupt.db", false); err == nil {
-		t.Fatal("expected corrupt snapshot restore to fail")
+	corruptSnap := filepath.Join(ResolveBackupRoot(backupDest), "encrypted", mf.LatestSnapshot)
+	if err := os.WriteFile(corruptSnap, []byte("not-a-valid-encrypted-point"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req.ConfirmReplace = true
+	if _, err := freshMgr.Recover(ctx, req); err == nil {
+		t.Fatal("restored a corrupt recovery point")
 	}
 	stillID, _ := freshDB.LibraryID(ctx)
 	if stillID != origLibID {

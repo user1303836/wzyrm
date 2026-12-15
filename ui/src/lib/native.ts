@@ -1010,6 +1010,10 @@ export async function setHostSettings(opts: {
   });
 }
 
+export async function saveBackupKey(recoveryKey: string, backupFolder?: string): Promise<string | null> {
+  return invokeTauri<string | null>('save_backup_key', { recoveryKey, backupFolder: backupFolder ?? null });
+}
+
 export async function pickFolder(title?: string | null): Promise<string | null> {
   if (!isTauri()) return null;
   try {

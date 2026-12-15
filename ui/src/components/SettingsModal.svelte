@@ -69,7 +69,8 @@
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import Icon, { type IconName } from './Icon.svelte';
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
-  import StorageBackupsPanel from './StorageBackupsPanel.svelte';
+  import StoragePanel from './StoragePanel.svelte';
+  import BackupsPanel from './BackupsPanel.svelte';
   import UpdateDetails from './UpdateDetails.svelte';
   import type { UpdateController } from '../lib/updates';
 
@@ -78,6 +79,7 @@
     | 'rules'
     | 'devices'
     | 'storage'
+    | 'backups'
     | 'connection'
     | 'hotkeys'
     | 'tokens';
@@ -288,9 +290,18 @@
     { id: 'rules', label: 'Rules', icon: 'sliders' },
     { id: 'devices', label: 'Devices', icon: 'smartphone' },
     { id: 'storage', label: 'Storage', icon: 'hard-drive' },
+    { id: 'backups', label: 'Backups', icon: 'shield' },
     { id: 'hotkeys', label: 'Hotkeys', icon: 'keyboard' },
     { id: 'tokens', label: 'Tokens & Shares', icon: 'key' }
   ];
+
+  function revealTab(node: HTMLButtonElement, selected: boolean) {
+    function update(current: boolean) {
+      if (current) void tick().then(() => node.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    }
+    update(selected);
+    return { update };
+  }
 
   const activeDevices = $derived(devices.filter((d) => !d.revoked_at));
 
@@ -747,7 +758,7 @@
       data-wzyrm-part="modal"
       tabindex="-1"
       use:focusPanel
-      class="relative z-10 w-full max-w-[620px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
+      class="relative z-10 w-full max-w-[738px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
       <div data-tauri-drag-region class="h-12 px-4 pt-px border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
@@ -766,6 +777,8 @@
         {#each tabs as tab}
           <button
             type="button"
+            aria-current={activeTab === tab.id ? 'page' : undefined}
+            use:revealTab={activeTab === tab.id}
             onclick={() => {
               if (activeTab === tab.id && nameInput) autofocus(nameInput);
               activeTab = tab.id;
@@ -1721,20 +1734,26 @@
             {/if}
           </div>
         {:else if activeTab === 'storage'}
-          <StorageBackupsPanel
+          <StoragePanel
             {status}
             {migration}
-            {liveBackupStatus}
             {liveHandoff}
             {reconnectingStorage}
             {offlineCachedBlobs}
             {offlineCachedBytes}
-            initialAction={storageInitialAction}
             {onReconnectStorage}
             {onRefreshStatus}
             {onMigrationChange}
             {onHandoffChange}
             {onSwitchToHub}
+            {onToast}
+          />
+        {:else if activeTab === 'backups'}
+          <BackupsPanel
+            {liveBackupStatus}
+            {wsConnected}
+            {onClose}
+            initialAction={storageInitialAction}
             {onLibraryRestored}
             {onToast}
           />

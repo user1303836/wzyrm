@@ -199,7 +199,7 @@ func (s *Server) handleHandoffCommit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	safetyPath := filepath.Join(s.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-handoff-%s", time.Now().UTC().Format("20060102-150405")))
-	libID, err := s.db.RestoreFromSnapshot(r.Context(), tmpPath, safetyPath)
+	libID, err := s.db.ImportHandoff(r.Context(), tmpPath, safetyPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

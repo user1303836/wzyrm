@@ -230,6 +230,32 @@ func TestS3StoreRoundTripAndReadThroughCache(t *testing.T) {
 	if gotSize != int64(len(data)) || !bytes.Equal(got, data) {
 		t.Fatalf("read-through mismatch: got %q", string(got))
 	}
+
+	mu.Lock()
+	for key := range objects {
+		objects[key] = bytes.Repeat([]byte{'?'}, len(data))
+	}
+	mu.Unlock()
+	staged := filepath.Join(tmp, "recovered")
+	if err := os.WriteFile(staged, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &Manager{activeStore: s3Store, Local: localCache}
+	if err := manager.RestoreOriginal(ctx, staged, hash, sz); err != nil {
+		t.Fatal(err)
+	}
+	if err := localCache.Delete(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	original, _, err := s3Store.Open(ctx, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := io.ReadAll(original)
+	original.Close()
+	if err != nil || !bytes.Equal(recovered, data) {
+		t.Fatal("recovery trusted a damaged remote object")
+	}
 }
 
 func TestLocalStatsInvalidation(t *testing.T) {

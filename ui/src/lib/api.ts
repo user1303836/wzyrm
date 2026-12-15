@@ -9,7 +9,12 @@ import type {
   AttachmentLocationResponse,
   AttachmentMetadataResponse,
   AutoExtractResponse,
+  BackupConnection,
   BackupInspectResponse,
+  BackupProvider,
+  BackupReview,
+  BackupSettings,
+  BackupSource,
   BackupRestoreResponse,
   BackupStatus,
   BatchItemsPayload,
@@ -502,56 +507,70 @@ export async function removeOfflinePin(
   );
 }
 
-export async function getBackupStatus(): Promise<BackupStatus> {
-  return reqJSON<BackupStatus>('/api/v1/backups/status');
-}
-
-export async function updateBackupConfig(
-  patch: Partial<{ destination: string; label: string; enabled: boolean; interval_hours: number }>
-): Promise<BackupStatus> {
-  return reqJSON<BackupStatus>('/api/v1/backups/config', {
-    method: 'PUT',
+function backupRequest<T>(action: string, body?: unknown, method = 'POST'): Promise<T> {
+  return reqJSON<T>('/api/v1/backups/' + action, {
+    method,
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch)
+    body: JSON.stringify(body)
   });
 }
 
-export async function runBackupNow(): Promise<{
-  ok: boolean;
-  status: BackupStatus;
-  error?: string;
-}> {
-  const res = await reqJSON<
-    { ok?: boolean; status?: BackupStatus; error?: string } & Partial<BackupStatus>
-  >('/api/v1/backups/run', {
-    method: 'POST'
-  });
-  const status = (res.status ?? res) as BackupStatus;
-  return {
-    ok: res.ok !== false && !res.error,
-    status,
-    error: res.error || status.last_error || undefined
-  };
+export function getBackupStatus() {
+  return backupRequest<BackupStatus>('status', undefined, 'GET');
 }
 
-export async function inspectBackup(path: string): Promise<BackupInspectResponse> {
-  return reqJSON<BackupInspectResponse>('/api/v1/backups/inspect', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path })
-  });
+export function getBackupProviders() {
+  return backupRequest<BackupProvider[]>('providers', undefined, 'GET');
 }
 
-export async function restoreBackup(payload: {
-  path: string;
-  snapshot?: string;
-  copy_blobs?: boolean;
-}): Promise<BackupRestoreResponse> {
-  return reqJSON<BackupRestoreResponse>('/api/v1/backups/restore', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
+export function issueBackupKey() {
+  return backupRequest<{ recovery_key: string }>('key');
+}
+
+export function startBackupSignIn(provider: BackupProvider['id']) {
+  return backupRequest<BackupConnection>('oauth/start', { provider });
+}
+
+export function getBackupSignIn(connection_id: string) {
+  return backupRequest<BackupConnection>('oauth/status', { connection_id });
+}
+
+export function forgetBackupSignIn(connection_id: string) {
+  return backupRequest<{ ok: boolean }>('oauth/cancel', { connection_id });
+}
+
+export function reviewBackup(settings: BackupSettings) {
+  return backupRequest<BackupReview>('review', settings);
+}
+
+export function updateBackupConfig(settings: BackupSettings) {
+  return backupRequest<BackupStatus>('config', settings, 'PUT');
+}
+
+export function runBackupNow(action: 'run' | 'verify' = 'run') {
+  return backupRequest<{ ok: boolean; status: BackupStatus; error?: string }>(action);
+}
+
+export function cancelBackup() {
+  return backupRequest<BackupStatus>('cancel');
+}
+
+export function disconnectBackup() {
+  return backupRequest<BackupStatus>('disconnect');
+}
+
+export function inspectBackup(source: BackupSource) {
+  return backupRequest<BackupInspectResponse>('inspect', source);
+}
+
+export function restoreBackup(payload: BackupSource & {
+  library_id: string;
+  snapshot: string;
+  target: BackupInspectResponse['target'];
+  confirm_replace: boolean;
+}) {
+  return backupRequest<BackupRestoreResponse>('restore', payload);
 }
 
 export async function discoverNearbyHubs(): Promise<NearbyDiscoveryResponse> {

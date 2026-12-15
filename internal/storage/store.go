@@ -319,8 +319,44 @@ func (m *Manager) SwapDestination(newBlobDir, volumeID, volumeLabel string) erro
 	return nil
 }
 
+func (m *Manager) RestoreOriginal(ctx context.Context, staged, hash string, size int64) error {
+	// Spool and pin reads take precedence over the primary store. A bad local
+	// copy would hide the verified original even after a successful restore.
+	for _, cache := range []*LocalStore{m.Spool, m.OfflineCache} {
+		if cache == nil {
+			continue
+		}
+		path, ok := cache.LocalPath(hash)
+		if !ok {
+			continue
+		}
+		if sum, err := hashFileSHA256(path); err == nil && sum == hash {
+			continue
+		}
+		sum, _, _, err := cache.PutFromFile(ctx, staged, true)
+		if err != nil {
+			return err
+		}
+		if sum != hash {
+			return errors.New("restored file does not match its content hash")
+		}
+	}
+	sum, n, err := m.commitTempFile(ctx, staged, hash)
+	if err != nil {
+		return err
+	}
+	if sum != hash || n != size {
+		return errors.New("restored file does not match the backup")
+	}
+	return nil
+}
+
 // CommitTempFile finalizes a staged upload file into the active BlobStore, honoring offline spooling.
 func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, int64, error) {
+	return m.commitTempFile(ctx, tempPath, "")
+}
+
+func (m *Manager) commitTempFile(ctx context.Context, tempPath, restoredHash string) (string, int64, error) {
 	m.writes.RLock()
 	defer m.writes.RUnlock()
 	m.mu.RLock()
@@ -334,6 +370,14 @@ func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, 
 	}
 	if active.BackendName() == "local" {
 		return local.CommitTempFile(tempPath)
+	}
+	if remote, ok := active.(*S3Store); ok && restoredHash != "" {
+		// An existing S3 key alone is not proof of an intact original.
+		hash, size, err := remote.cache.CommitTempFile(tempPath)
+		if err == nil && hash == restoredHash {
+			err = remote.writeRemote(ctx, hash, size)
+		}
+		return hash, size, err
 	}
 	hash, size, _, err := active.PutFromFile(ctx, tempPath, false)
 	if err == nil {

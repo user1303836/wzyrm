@@ -114,7 +114,10 @@ func (s *S3Store) uploadFromCache(ctx context.Context, hash string, size int64) 
 	if _, err := s.headRemote(ctx, hash); err == nil {
 		return nil
 	}
+	return s.writeRemote(ctx, hash, size)
+}
 
+func (s *S3Store) writeRemote(ctx context.Context, hash string, size int64) error {
 	lp, ok := s.cache.LocalPath(hash)
 	if !ok {
 		return ErrBlobNotFound

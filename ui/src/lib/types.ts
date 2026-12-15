@@ -738,43 +738,137 @@ export interface OfflinePinsResponse {
   cached_bytes: number;
 }
 
-export interface BackupStatus {
-  destination: string;
-  label?: string;
+export type BackupDestination = 'folder' | 'gdrive' | 'dropbox' | 'onedrive';
+
+export interface BackupProvider {
+  id: Exclude<BackupDestination, 'folder'>;
+  name: string;
+  configured: boolean;
+  local_only: boolean;
+}
+
+export interface BackupConnection {
+  connection_id: string;
+  url?: string;
+  connected: boolean;
+  account?: string;
+}
+
+export interface BackupCoverage {
+  items: number;
+  managed: number;
+  managed_bytes: number;
+  linked_bytes: number;
+  linked_included: number;
+  linked_excluded: number;
+  linked_unavailable: number;
+}
+
+export interface BackupReview extends BackupCoverage {
+  host: string;
+  library_name: string;
+  library_id: string;
+  estimated_bytes: number;
+  review_id?: string;
+  destination?: string;
+  legacy_available: boolean;
+  available_bytes?: number;
+  same_volume_as_storage: boolean;
+  synced_folder: boolean;
+  account?: string;
+}
+
+export interface BackupSettings {
+  review_id?: string;
+  library_id?: string;
+  provider: BackupDestination;
+  destination?: string;
   enabled: boolean;
   interval_hours: number;
-  last_run_at?: string | null;
-  last_status?: string;
+  include_linked_originals: boolean;
+  synced_folder?: boolean;
+  connection_id?: string;
+  recovery_key?: string;
+  key_saved?: boolean;
+}
+
+export interface BackupStatus {
+  provider?: BackupDestination;
+  destination: string;
+  label?: string;
+  host: string;
+  library_id?: string;
+  enabled: boolean;
+  encrypted: boolean;
+  interval_hours: number;
+  include_linked_originals: boolean;
+  synced_folder: boolean;
+  legacy_available: boolean;
+  last_attempt_at?: string;
+  last_success_at?: string;
+  last_verified_at?: string;
+  last_deep_verify_at?: string;
+  last_deep_verify_attempt_at?: string;
+  last_deep_verify_error?: string;
+  next_deep_verify_at?: string;
+  verification_level: 'unverified' | 'folder_verified' | 'cloud_verified' | 'restore_tested';
+  last_status: string;
   last_error?: string;
+  warning?: string;
+  retry_at?: string;
+  protected_items: number;
+  database_bytes: number;
   protected_bytes: number;
   protected_blobs: number;
   snapshots_count: number;
-  same_volume_as_storage?: boolean;
-  running?: boolean;
+  same_volume_as_storage: boolean;
+  running: boolean;
+  progress: { phase?: string; completed: number; total: number };
+  coverage: BackupCoverage;
+}
+
+export interface BackupSource {
+  provider?: BackupDestination;
+  path?: string;
+  connection_id?: string;
+  recovery_key?: string;
+  active?: boolean;
+  legacy?: boolean;
 }
 
 export interface BackupSnapshotInfo {
   filename: string;
   created_at: string;
+  library_name: string;
   size_bytes: number;
+  total_bytes: number;
+  blob_count: number;
+  required_bytes: number;
+  coverage: BackupCoverage;
 }
 
 export interface BackupInspectResponse {
   found: boolean;
-  path?: string;
+  path: string;
   library_id?: string;
+  library_name?: string;
   snapshots: BackupSnapshotInfo[];
-  blob_count: number;
-  total_bytes: number;
+  encrypted: boolean;
+  locked: boolean;
+  legacy_available: boolean;
+  target: { library_id: string; seq: number; item_count: number; populated: boolean };
+  available_bytes?: number;
+  warning?: string;
   error?: string;
 }
 
 export interface BackupRestoreResponse {
   ok: boolean;
-  library_id?: string;
+  library_id: string;
   restored_blobs: number;
-  snapshot?: string;
-  error?: string;
+  snapshot: string;
+  verification_level: 'restore_tested';
+  safety_copy: string;
 }
 
 export interface NearbyHub {

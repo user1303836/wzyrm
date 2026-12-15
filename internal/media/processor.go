@@ -51,6 +51,7 @@ type Processor struct {
 	ffprobePath string
 	enabled     bool
 	queue       chan string
+	rebuild     chan struct{}
 	visualMu    sync.Mutex
 	visualAfter string
 	visualWork  chan struct{}
@@ -67,6 +68,7 @@ func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, b
 		ffprobePath: ffprobe,
 		enabled:     cfg.Media.EnableProcessing,
 		queue:       make(chan string, 256),
+		rebuild:     make(chan struct{}, 1),
 		visualWork:  make(chan struct{}, 1),
 	}
 }
@@ -125,6 +127,39 @@ func (p *Processor) Start(ctx context.Context) {
 		go p.worker(ctx)
 	}
 	go p.visualWorker(ctx)
+	go p.previewWorker(ctx)
+}
+
+func (p *Processor) RegeneratePreviews() {
+	select {
+	case p.rebuild <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Processor) previewWorker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.rebuild:
+		}
+		after := ""
+		for {
+			ids, err := p.db.MissingPreviews(ctx, after)
+			if err != nil || len(ids) == 0 {
+				break
+			}
+			for _, id := range ids {
+				select {
+				case <-ctx.Done():
+					return
+				case p.queue <- id:
+				}
+				after = id
+			}
+		}
+	}
 }
 
 func (p *Processor) Enqueue(attachmentID string) {
