@@ -325,7 +325,7 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 		st.ETASeconds = 0
 	}, true)
 
-	var verified int64
+	verified := make(map[string]bool, len(blobs))
 	for _, b := range blobs {
 		if ctx.Err() != nil {
 			m.fail(ctx.Err())
@@ -337,8 +337,8 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 			m.fail(fmt.Errorf("verification failed for blob %s", b.Hash[:12]))
 			return
 		}
-		verified++
-		pct := 78 + int((verified*14)/max(1, int64(len(blobs))))
+		verified[b.Hash] = true
+		pct := 78 + len(verified)*14/len(blobs)
 		m.updateState(func(st *MigrationState) {
 			st.Percent = pct
 		}, false)
@@ -350,44 +350,11 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 		st.Percent = 93
 	}, true)
 
-	catchupBlobs, err := m.collectInventory(ctx, sourceBlobDir)
-	if err != nil {
-		m.fail(err)
-		return
-	}
-	for _, b := range catchupBlobs {
-		if ctx.Err() != nil {
-			m.fail(ctx.Err())
-			return
-		}
-		if err := m.copyAndVerifyBlob(ctx, sourceBlobDir, targetBlobDir, b.Hash); err != nil {
-			m.fail(err)
-			return
-		}
-	}
-
-	// Step 6: switching (atomic config.toml + live swap + views rebuild + recovery snapshot)
-	m.updateState(func(st *MigrationState) {
-		st.Phase = "switching"
-		st.Percent = 96
-	}, true)
-
-	if m.hooks.SaveConfig != nil {
-		saveLabel := label
-		if isDefault {
-			saveLabel = ""
-		}
-		if err := m.hooks.SaveConfig(targetBlobDir, targetVolumeID, saveLabel); err != nil {
-			m.fail(fmt.Errorf("save config.toml: %w", err))
-			return
-		}
-	}
-	swapLabel := label
 	if isDefault {
-		swapLabel = ""
+		label = ""
 	}
-	if err := m.mgr.SwapDestination(targetBlobDir, targetVolumeID, swapLabel); err != nil {
-		m.fail(fmt.Errorf("live swap storage: %w", err))
+	if err := m.catchUpAndSwitch(ctx, sourceBlobDir, targetBlobDir, targetVolumeID, label, verified); err != nil {
+		m.fail(err)
 		return
 	}
 	_ = m.mgr.Reconnect(ctx)
@@ -407,8 +374,6 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 	m.state.Phase = "completed"
 	m.state.Percent = 100
 	m.state.ETASeconds = 0
-	m.state.FilesDone = int64(len(catchupBlobs))
-	m.state.TotalFiles = int64(len(catchupBlobs))
 	m.state.ReclaimableFiles = reclaimFiles
 	m.state.ReclaimableBytes = reclaimBytes
 	m.state.CanCleanup = reclaimFiles > 0 && filepath.Clean(sourceBlobDir) != filepath.Clean(targetBlobDir)
@@ -422,6 +387,51 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 	if m.hooks.OnStorageUpdated != nil {
 		m.hooks.OnStorageUpdated()
 	}
+}
+
+func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeID, label string, verified map[string]bool) error {
+	// Drain writers on the old store and keep new writes out until routing changes.
+	m.mgr.writes.Lock()
+	defer m.mgr.writes.Unlock()
+	blobs, err := m.collectInventory(ctx, source)
+	if err != nil {
+		return err
+	}
+	var totalBytes int64
+	for _, b := range blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		totalBytes += b.SizeBytes
+		if verified[b.Hash] {
+			if info, err := os.Stat(blobPathInDir(target, b.Hash)); err == nil && info.Size() == b.SizeBytes {
+				continue
+			}
+		}
+		if err := m.copyAndVerifyBlob(ctx, source, target, b.Hash); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.updateState(func(st *MigrationState) {
+		st.Phase = "switching"
+		st.Percent = 96
+		st.TotalFiles = int64(len(blobs))
+		st.FilesDone = st.TotalFiles
+		st.TotalBytes = totalBytes
+		st.BytesDone = totalBytes
+	}, true)
+	if m.hooks.SaveConfig != nil {
+		if err := m.hooks.SaveConfig(target, volumeID, label); err != nil {
+			return fmt.Errorf("save config.toml: %w", err)
+		}
+	}
+	if err := m.mgr.SwapDestination(target, volumeID, label); err != nil {
+		return fmt.Errorf("live swap storage: %w", err)
+	}
+	return nil
 }
 
 func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {

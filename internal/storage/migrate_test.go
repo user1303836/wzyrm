@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/user1303836/wzyrm/internal/config"
 )
@@ -45,6 +47,56 @@ func TestMigrationRejectsNestedDestinationBeforeCopy(t *testing.T) {
 	if _, err := m.Start(filepath.Join(mgr.CurrentBlobDir(), "new"), ""); err == nil {
 		<-done
 		t.Fatal("migration allowed a destination inside its source")
+	}
+}
+
+func TestMigrationWaitsForInFlightCapture(t *testing.T) {
+	mgr := migrationStore(t)
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	saved := make(chan string, 1)
+	go func() {
+		defer reader.Close()
+		hash, _, err := mgr.Store.Put(t.Context(), reader)
+		if err != nil {
+			t.Error(err)
+		}
+		saved <- hash
+	}()
+	if _, err := writer.Write([]byte("first part")); err != nil {
+		t.Fatal(err)
+	}
+	catchingUp := make(chan struct{})
+	done := make(chan MigrationState, 1)
+	m := NewMigrator(mgr, MigratorHooks{OnProgress: func(st MigrationState) {
+		switch st.Phase {
+		case "catching_up":
+			close(catchingUp)
+		case "completed", "failed":
+			done <- st
+		}
+	}})
+	if _, err := m.Start(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-catchingUp:
+	case st := <-done:
+		t.Fatal(st)
+	}
+	select {
+	case st := <-done:
+		t.Error("migration finished during pending capture")
+		done <- st
+	case <-time.After(100 * time.Millisecond):
+	}
+	writer.Close()
+	hash := <-saved
+	if st := <-done; st.Phase != "completed" || st.TotalFiles != 1 || st.TotalBytes != int64(len("first part")) || st.BytesDone != st.TotalBytes {
+		t.Fatal(st)
+	}
+	if _, ok := mgr.Store.LocalPath(hash); !ok {
+		t.Fatal("newly saved capture stranded on previous volume")
 	}
 }
 
