@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http/httptest"
+	"os"
 	"path"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
@@ -24,6 +26,33 @@ type exportStore struct {
 func (s *exportStore) Open(ctx context.Context, hash string) (storage.ReadSeekCloser, int64, error) {
 	s.opens++
 	return s.BlobStore.Open(ctx, hash)
+}
+
+func TestWorkspaceRejectsDamagedManagedOriginals(t *testing.T) {
+	srv, _ := newTestServer(t)
+	item := selectionFixture(t, srv.Handler(), "recording", "song.wav")
+	p, ok := srv.store.Store.LocalPath(item.Attachments[0].BlobHash)
+	if !ok {
+		t.Fatal("missing original")
+	}
+	write := func() error {
+		z := zip.NewWriter(io.Discard)
+		defer z.Close()
+		return srv.writeWorkspace(httptest.NewRequest("POST", "/", nil), z, []model.Item{item}, "music", "Music", "today")
+	}
+	for _, data := range []string{"song", "bad!.wav"} {
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(); err == nil {
+			t.Errorf("accepted damaged original %q", data)
+		}
+	}
+	item.Attachments[0].StorageMode = "linked"
+	item.Attachments[0].LinkedPath = p
+	if err := write(); err != nil {
+		t.Fatalf("linked content can change: %v", err)
+	}
 }
 
 func TestExportBundle(t *testing.T) {

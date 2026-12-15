@@ -11,7 +11,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +99,24 @@ func NewManager(cfg *config.Config, database *db.DB, store *storage.Manager) *Ma
 	return &Manager{cfg: cfg, db: database, store: store}
 }
 
+var snapshotFilename = regexp.MustCompile(`^wzyrm-[0-9]{8}-[0-9]{6}(_[0-9]{6,})?\.db$`)
+
+func readManifest(root string) (Manifest, error) {
+	f, err := os.Open(filepath.Join(root, "manifest.json"))
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer f.Close()
+	var mf Manifest
+	if err := json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&mf); err != nil {
+		return Manifest{}, err
+	}
+	if mf.LibraryID == "" || !snapshotFilename.MatchString(mf.LatestSnapshot) {
+		return Manifest{}, errors.New("not a wzyrm backup manifest")
+	}
+	return mf, nil
+}
+
 func ResolveBackupRoot(rawPath string) string {
 	clean := filepath.Clean(config.ExpandHome(strings.TrimSpace(rawPath)))
 	if clean == "" || clean == "." {
@@ -104,7 +125,7 @@ func ResolveBackupRoot(rawPath string) string {
 	if strings.EqualFold(filepath.Base(clean), "wzyrm-backup") {
 		return clean
 	}
-	if st, err := os.Stat(filepath.Join(clean, "manifest.json")); err == nil && !st.IsDir() {
+	if _, err := readManifest(clean); err == nil {
 		return clean
 	}
 	return filepath.Join(clean, "wzyrm-backup")
@@ -217,6 +238,20 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		return st, nil, err
 	}
 
+	if root == "" {
+		return failRun(errors.New("choose a backup folder"))
+	}
+	libID, err := m.db.LibraryID(ctx)
+	if err != nil {
+		return failRun(err)
+	}
+	if previous, err := readManifest(root); err == nil {
+		if previous.LibraryID != libID {
+			return failRun(errors.New("this backup belongs to a different library. Choose another folder"))
+		}
+	} else if !os.IsNotExist(err) {
+		return failRun(fmt.Errorf("cannot verify existing backup manifest: %w", err))
+	}
 	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
 		return failRun(fmt.Errorf("create backup snapshots dir: %w", err))
 	}
@@ -225,33 +260,23 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 	}
 
 	now := time.Now().UTC()
-	snapName := fmt.Sprintf("wzyrm-%s.db", now.Format("20060102-150405"))
+	snapName, err := availableName(snapsDir, "wzyrm-"+now.Format("20060102-150405"), ".db")
+	if err != nil {
+		return failRun(err)
+	}
 	tmpSnap := filepath.Join(snapsDir, ".tmp-"+snapName)
 	finalSnap := filepath.Join(snapsDir, snapName)
-
+	defer os.Remove(tmpSnap)
 	if err := m.db.VacuumInto(ctx, tmpSnap); err != nil {
-		_ = os.Remove(tmpSnap)
 		return failRun(fmt.Errorf("snapshot database: %w", err))
 	}
 	dbHash, err := fileSHA256(tmpSnap)
 	if err != nil {
-		_ = os.Remove(tmpSnap)
 		return failRun(fmt.Errorf("hash snapshot: %w", err))
 	}
-	if err := os.Rename(tmpSnap, finalSnap); err != nil {
-		_ = os.Remove(tmpSnap)
-		return failRun(fmt.Errorf("commit snapshot: %w", err))
-	}
-
-	// Retain latest KeepSnapshots snapshots.
-	snaps := listSnapshots(snapsDir)
-	for i := KeepSnapshots; i < len(snaps); i++ {
-		_ = os.Remove(filepath.Join(snapsDir, snaps[i].Filename))
-	}
-	snapsCount := min(len(snaps), KeepSnapshots)
 
 	// Incrementally sync all managed blobs with SHA-256 verification.
-	managed, err := m.db.ListManagedBlobs(ctx)
+	managed, err := db.ListSnapshotManagedBlobs(ctx, tmpSnap)
 	if err != nil {
 		return failRun(fmt.Errorf("list managed blobs: %w", err))
 	}
@@ -261,10 +286,10 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 			return failRun(ctx.Err())
 		}
 		h := strings.ToLower(strings.TrimSpace(b.Hash))
-		if len(h) != 64 {
-			continue
+		dst, err := backupBlobPath(blobsDir, h)
+		if err != nil {
+			return failRun(err)
 		}
-		dst := filepath.Join(blobsDir, h[0:2], h[2:4], h)
 		if info, err := os.Stat(dst); err == nil && !info.IsDir() {
 			if actual, herr := fileSHA256(dst); herr == nil && actual == h {
 				protectedBlobs++
@@ -310,7 +335,6 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		protectedBytes += n
 	}
 
-	libID, _ := m.db.LibraryID(ctx)
 	manifest := &Manifest{
 		LibraryID:      libID,
 		CreatedAt:      now,
@@ -320,9 +344,19 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		TotalBytes:     protectedBytes,
 		Version:        version.Normalized(),
 	}
+	// Only expose a restore point after its originals have been verified.
+	if err := os.Rename(tmpSnap, finalSnap); err != nil {
+		return failRun(fmt.Errorf("commit snapshot: %w", err))
+	}
 	if err := writeJSONAtomic(filepath.Join(root, "manifest.json"), manifest); err != nil {
+		_ = os.Remove(finalSnap)
 		return failRun(fmt.Errorf("write manifest.json: %w", err))
 	}
+	snaps := listSnapshots(snapsDir, snapName)
+	for i := KeepSnapshots; i < len(snaps); i++ {
+		_ = os.Remove(filepath.Join(snapsDir, snaps[i].Filename))
+	}
+	snapsCount := min(len(snaps), KeepSnapshots)
 
 	st := BackupStatus{
 		Destination:         cfg.Destination,
@@ -353,17 +387,14 @@ func (m *Manager) Inspect(ctx context.Context, rawPath string) InspectResult {
 	}
 
 	snapsDir := filepath.Join(root, "snapshots")
-	snaps := listSnapshots(snapsDir)
+	mf, err := readManifest(root)
+	snaps := listSnapshots(snapsDir, mf.LatestSnapshot)
 	res.Snapshots = snaps
 
-	mfPath := filepath.Join(root, "manifest.json")
-	if raw, err := os.ReadFile(mfPath); err == nil {
-		var mf Manifest
-		if json.Unmarshal(raw, &mf) == nil {
-			res.LibraryID = mf.LibraryID
-			res.BlobCount = mf.BlobCount
-			res.TotalBytes = mf.TotalBytes
-		}
+	if err == nil {
+		res.LibraryID = mf.LibraryID
+		res.BlobCount = mf.BlobCount
+		res.TotalBytes = mf.TotalBytes
 	}
 	if len(snaps) == 0 {
 		res.Error = "no wzyrm backup snapshots found at path"
@@ -400,7 +431,11 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		return RestoreResult{}, errors.New("backup path required")
 	}
 	snapsDir := filepath.Join(root, "snapshots")
-	snaps := listSnapshots(snapsDir)
+	mf, err := readManifest(root)
+	if err != nil && !os.IsNotExist(err) {
+		return RestoreResult{}, fmt.Errorf("cannot verify backup manifest: %w", err)
+	}
+	snaps := listSnapshots(snapsDir, mf.LatestSnapshot)
 	if len(snaps) == 0 {
 		return RestoreResult{}, errors.New("no backup snapshots found")
 	}
@@ -412,56 +447,80 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		chosen = filepath.Base(chosen)
 	}
 	snapPath := filepath.Join(snapsDir, chosen)
-	if _, err := os.Stat(snapPath); err != nil {
+	if !slices.ContainsFunc(snaps, func(s SnapshotInfo) bool { return s.Filename == chosen }) {
 		return RestoreResult{}, fmt.Errorf("snapshot %q not found", chosen)
 	}
 
 	// Verify integrity before copying or replacing anything.
-	if _, err := db.CheckSnapshotIntegrity(ctx, snapPath); err != nil {
+	if chosen == mf.LatestSnapshot && mf.DBSHA256 != "" {
+		sum, err := fileSHA256(snapPath)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		if !strings.EqualFold(sum, mf.DBSHA256) {
+			return RestoreResult{}, errors.New("snapshot checksum does not match the backup manifest")
+		}
+	}
+	snapshotID, err := db.CheckSnapshotIntegrity(ctx, snapPath)
+	if err != nil {
 		return RestoreResult{}, err
 	}
+	if mf.LibraryID != "" && snapshotID != mf.LibraryID {
+		return RestoreResult{}, errors.New("snapshot belongs to a different library")
+	}
 
+	defer m.store.BeginIngest()()
 	var restoredBlobs int64
 	if copyBlobs {
 		blobsDir := filepath.Join(root, "blobs")
-		var blobErr error
-		_ = filepath.WalkDir(blobsDir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || blobErr != nil {
-				return nil
+		files, err := db.ListSnapshotManagedBlobs(ctx, snapPath)
+		if err != nil {
+			return RestoreResult{}, fmt.Errorf("read snapshot files: %w", err)
+		}
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return RestoreResult{}, err
 			}
-			name := strings.ToLower(d.Name())
-			if len(name) != 64 {
-				return nil
+			hash := strings.ToLower(strings.TrimSpace(file.Hash))
+			p, err := backupBlobPath(blobsDir, hash)
+			if err != nil {
+				return RestoreResult{}, err
 			}
-			if _, ok := m.store.Store.LocalPath(name); ok {
-				restoredBlobs++
-				return nil
+			local, present := m.store.OriginalLocalPath(hash)
+			if present {
+				p = local
 			}
-			actual, herr := fileSHA256(p)
-			if herr != nil || actual != name {
-				blobErr = fmt.Errorf("backup blob %s failed integrity check", name[:12])
-				return nil
+			actual, err := fileSHA256(p)
+			if err != nil {
+				return RestoreResult{}, fmt.Errorf("read original %s: %w", hash[:12], err)
 			}
-			if _, _, _, perr := m.store.Store.PutFromFile(ctx, p, false); perr != nil {
-				blobErr = fmt.Errorf("restore blob %s: %w", name[:12], perr)
-				return nil
+			if actual != hash {
+				return RestoreResult{}, fmt.Errorf("original %s failed integrity check", hash[:12])
+			}
+			if !present {
+				got, _, _, err := m.store.Store.PutFromFile(ctx, p, false)
+				if err != nil {
+					return RestoreResult{}, fmt.Errorf("restore blob %s: %w", hash[:12], err)
+				}
+				if got != hash {
+					return RestoreResult{}, fmt.Errorf("original %s changed during restore", hash[:12])
+				}
 			}
 			restoredBlobs++
-			return nil
-		})
-		if blobErr != nil {
-			return RestoreResult{}, blobErr
 		}
 	}
 
-	safetyPath := filepath.Join(m.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-restore-%s", time.Now().UTC().Format("20060102-150405")))
+	safetyName, err := availableName(m.cfg.DataDir, "wzyrm.db.pre-restore-"+time.Now().UTC().Format("20060102-150405"), "")
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	safetyPath := filepath.Join(m.cfg.DataDir, safetyName)
 	libID, err := m.db.RestoreFromSnapshot(ctx, snapPath, safetyPath)
 	if err != nil {
 		return RestoreResult{}, err
 	}
 
 	// Rebuild views/ symlinks cleanly for restored attachments.
-	defer m.store.BeginIngest()()
 	if atts, err := m.db.ListAllAttachmentsForViews(ctx); err == nil {
 		for _, a := range atts {
 			m.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
@@ -488,7 +547,38 @@ func (m *Manager) ShouldRunScheduled(ctx context.Context) bool {
 	return time.Since(*st.LastRunAt) >= interval
 }
 
-func listSnapshots(snapsDir string) []SnapshotInfo {
+func backupBlobPath(dir, hash string) (string, error) {
+	if _, err := hex.DecodeString(hash); err != nil || len(hash) != sha256.Size*2 {
+		return "", errors.New("invalid original file hash in snapshot")
+	}
+	return filepath.Join(dir, hash[:2], hash[2:4], hash), nil
+}
+
+func availableName(dir, stem, ext string) (string, error) {
+	// Retention can remove the first name in a second while later copies still exist.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var next uint64
+	for _, e := range entries {
+		if e.Name() == stem+ext {
+			next = max(next, 1)
+		} else if suffix, ok := strings.CutPrefix(e.Name(), stem+"_"); ok {
+			if digits, ok := strings.CutSuffix(suffix, ext); ok {
+				if n, err := strconv.ParseUint(digits, 10, 32); err == nil {
+					next = max(next, n+1)
+				}
+			}
+		}
+	}
+	if next == 0 {
+		return stem + ext, nil
+	}
+	return fmt.Sprintf("%s_%06d%s", stem, next, ext), nil
+}
+
+func listSnapshots(snapsDir, latest string) []SnapshotInfo {
 	entries, err := os.ReadDir(snapsDir)
 	if err != nil {
 		return []SnapshotInfo{}
@@ -499,7 +589,7 @@ func listSnapshots(snapsDir string) []SnapshotInfo {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasSuffix(name, ".db") || strings.HasPrefix(name, ".") {
+		if !snapshotFilename.MatchString(name) || !e.Type().IsRegular() {
 			continue
 		}
 		info, err := e.Info()
@@ -513,10 +603,11 @@ func listSnapshots(snapsDir string) []SnapshotInfo {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Filename != out[j].Filename {
-			return out[i].Filename > out[j].Filename
+		a, b := out[i], out[j]
+		if a.Filename == latest || b.Filename == latest {
+			return a.Filename == latest && b.Filename != latest
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
+		return a.Filename > b.Filename
 	})
 	return out
 }

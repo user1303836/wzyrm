@@ -34,7 +34,9 @@ class UploadService : Service() {
         val tags: List<String>,
         val uris: List<Uri>,
         val fallbackMime: String?,
-        val sendToClipboard: Boolean
+        val sendToClipboard: Boolean,
+        val channelId: String?,
+        val libraryId: String?
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -96,7 +98,9 @@ class UploadService : Service() {
                 val config = (application as WzyrmApp).hubConfig
                 queue.add(UploadTask(
                     intent.getStringExtra(EXTRA_RETRY_ID), config.getHubUrl(), config.getAuthToken(), channelSlug, body, tags, uris, fallbackMime,
-                    sendToClipboard = intent.getBooleanExtra(EXTRA_SEND_TO_CLIPBOARD, false)
+                    sendToClipboard = intent.getBooleanExtra(EXTRA_SEND_TO_CLIPBOARD, false),
+                    channelId = intent.getStringExtra(EXTRA_CHANNEL_ID)?.takeIf { it.isNotBlank() },
+                    libraryId = config.getLibraryId()
                 ))
                 drainQueue()
             }
@@ -167,10 +171,11 @@ class UploadService : Service() {
                 task.channelSlug, task.body, task.tags, task.sendToClipboard, task.uris.map { uri ->
                     val meta = ContentResolverReader.inspect(contentResolver, uri, task.fallbackMime)
                     ContentResolverByteSource(contentResolver, meta)
-                }
+                }, task.channelId, task.libraryId
             )
             pending = share
             check(HubUrl.isValid(hubUrl)) { "Hub URL is not configured." }
+            if (task.retryId != null) share.verifyRetryLibrary(app.apiClient, hubUrl)
             val uploadIds = ArrayList<String>(share.files.size)
             for ((index, source) in share.files.withIndex()) {
                 var lastNotifTime = 0L
@@ -200,10 +205,10 @@ class UploadService : Service() {
                 uploadIds.add(uploadId)
             }
 
-            app.apiClient.createItem(
+            val created = app.apiClient.createItem(
                 hubUrl = hubUrl,
                 token = token,
-                channelSlug = share.channel,
+                channelSlug = share.channelId ?: share.channel,
                 body = share.body,
                 tags = share.tags,
                 uploadIds = uploadIds,
@@ -218,7 +223,7 @@ class UploadService : Service() {
             }
             if (task.retryId != null) dir.deleteRecursively()
             pending = null
-            UploadNotifications.postComplete(this, share.channel, summary)
+            UploadNotifications.postComplete(this, created.channelSlug, summary)
         } catch (_: CancellationException) {
             // Cancellation notification is posted by ACTION_CANCEL or onTimeout.
         } catch (e: Exception) {
@@ -253,6 +258,7 @@ class UploadService : Service() {
         const val ACTION_ENQUEUE = "io.wzyrm.android.action.ENQUEUE_UPLOAD"
         const val ACTION_CANCEL = "io.wzyrm.android.action.CANCEL_UPLOAD"
         const val EXTRA_CHANNEL_SLUG = "channel_slug"
+        const val EXTRA_CHANNEL_ID = "channel_id"
         const val EXTRA_BODY = "body"
         const val EXTRA_TAGS = "tags"
         const val EXTRA_URIS = "uris"

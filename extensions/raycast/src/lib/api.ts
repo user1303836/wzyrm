@@ -1,7 +1,9 @@
 import { getPreferenceValues } from "@raycast/api";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 
 export interface Preferences {
   hubUrl: string;
@@ -97,6 +99,8 @@ function isLocalHost(hostWithoutPort: string): boolean {
   if (h.endsWith(".local") || h.endsWith(".lan")) return true;
   if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
   if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const tailnet = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (tailnet && Number(tailnet[1]) >= 64 && Number(tailnet[1]) <= 127) return true;
   const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
   if (m172) {
     const second = Number(m172[1]);
@@ -106,7 +110,7 @@ function isLocalHost(hostWithoutPort: string): boolean {
 }
 
 export function normalizeHubUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.split(/[?#]/, 1)[0].trim().replace(/\/+$/, "");
   if (!trimmed) return "http://127.0.0.1:7433";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
 
@@ -157,22 +161,23 @@ export function resolveApiUrl(apiPath: string): string {
 export function resolveAssetUrl(assetPath?: string): string {
   if (!assetPath) return "";
   const resolved = resolveApiUrl(assetPath);
+  if (!isSameHubOrigin(resolved)) return resolved;
+  const url = new URL(resolved);
+  url.searchParams.delete("token");
+  return url.href;
+}
+
+export function authenticatedAssetUrl(assetPath?: string): string {
+  const resolved = resolveAssetUrl(assetPath);
   const token = getApiToken();
   if (!token || !isSameHubOrigin(resolved)) return resolved;
-  try {
-    const u = new URL(resolved);
-    if (u.pathname.startsWith("/api/")) {
-      u.searchParams.set("token", token);
-      return u.toString();
-    }
-  } catch {
-    // leave URL untouched if unparseable
-  }
-  return resolved;
+  const url = new URL(resolved);
+  if (url.pathname.startsWith("/api/")) url.searchParams.set("token", token);
+  return url.href;
 }
 
 export function getDownloadUrl(contentUrl: string): string {
-  const resolved = resolveAssetUrl(contentUrl);
+  const resolved = authenticatedAssetUrl(contentUrl);
   const sep = resolved.includes("?") ? "&" : "?";
   return `${resolved}${sep}download=1`;
 }
@@ -334,30 +339,34 @@ export async function downloadAttachmentToTemp(att: Attachment): Promise<string>
   const dir = path.join(os.tmpdir(), "wzyrm-raycast", att.id);
   const dest = path.join(dir, safeName);
 
-  if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
-    return dest;
-  }
-
   const url = resolveApiUrl(att.content_url);
   if (!isSameHubOrigin(url)) {
     throw new Error("Refused to download attachment from off-origin URL");
   }
 
-  fs.mkdirSync(dir, { recursive: true });
+  const managed = att.storage_mode !== "linked";
+  const cached = await fs.promises.stat(dest).catch(() => undefined);
+  if (managed && cached?.isFile() && cached.size === att.size_bytes) return dest;
+
+  await fs.promises.mkdir(dir, { recursive: true });
+  const temp = path.join(dir, randomUUID() + ".part");
   const { signal, didTimeout, cleanup } = createRequestSignal(undefined, DOWNLOAD_TIMEOUT_MS);
   try {
-    const resp = await fetch(url, { headers: authHeaders(url), signal });
+    const resp = await fetch(url, { headers: authHeaders(url), signal }).catch(err => {
+      throw formatNetworkError(err, didTimeout());
+    });
     if (!resp.ok) {
       throw formatHttpError(resp.status, `Failed to fetch attachment (HTTP ${resp.status})`);
     }
-    const buf = Buffer.from(await resp.arrayBuffer());
-    fs.writeFileSync(dest, buf);
+    if (!resp.body) throw new Error("Incomplete attachment download");
+    const output = fs.createWriteStream(temp, { flags: "wx", mode: 0o600 });
+    await resp.body.pipeTo(Writable.toWeb(output), { signal });
+    if (managed && output.bytesWritten !== att.size_bytes) throw new Error("Incomplete attachment download");
+    await fs.promises.rename(temp, dest);
     return dest;
   } catch (err) {
-    if (err instanceof Error && (err.message.startsWith("Unauthorized") || err.message.startsWith("Forbidden") || err.message.startsWith("Failed to fetch"))) {
-      throw err;
-    }
-    throw formatNetworkError(err, didTimeout());
+    await fs.promises.unlink(temp).catch(() => {});
+    throw didTimeout() ? formatNetworkError(err, true) : err;
   } finally {
     cleanup();
   }

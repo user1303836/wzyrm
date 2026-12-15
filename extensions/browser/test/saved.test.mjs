@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { buildPageBody, buildTabDumpPayload, lookupLink, missingUrls, pageLookupUrl, saveConfig } from '../lib/api.js';
+import { buildPageBody, buildTabDumpPayload, loadConfig, lookupLink, missingUrls, pageLookupUrl, saveConfig } from '../lib/api.js';
 import { createPageBadges, renderSavedPage } from '../lib/saved.js';
 
 const hubUrl = 'https://hub.test';
 const url = 'https://video.test/watch?v=123&feature=demo';
+
+test('dump and close rechecks URLs, pending navigation, windows and new pins after saving', () => {
+  const original = Array.from({ length: 6 }, (_, i) => ({ id: i, windowId: 1, url: `https://docs.test/${i}` }));
+  const liveTabs = [
+    original[0],
+    { ...original[1], url: 'https://docs.test/unsaved' },
+    { ...original[2], pendingUrl: 'https://docs.test/next' },
+    { ...original[3], pinned: true },
+    { ...original[4], windowId: 2 }
+  ];
+  const result = buildTabDumpPayload(original, { liveTabs });
+  assert.deepEqual(result.tabIdsToClose, [0]);
+  assert.deepEqual(buildTabDumpPayload(original, { liveTabs, keepPinned: false }).tabIdsToClose, [0, 3]);
+  assert.deepEqual(result.tabs, buildTabDumpPayload(original).tabs);
+});
 
 test('only web pages go to the configured hub, without credentials, fragments or tracking noise', async t => {
   for (const raw of [hubUrl, hubUrl + '/page', 'about:blank', 'ftp://example.test', 'http://x:y@example.org/', '']) {
@@ -78,6 +93,31 @@ test('per-tab saved badge caches hits and misses briefly, invalidates on save an
   await setImmediate();
   assert.equal(badges.get(5), '');
   assert.equal(count, 4);
+});
+
+test('pasted workspace links keep routing fragments and token queries out of synced settings', async t => {
+  const { ext, config } = badgeFixture(t);
+  const synced = {};
+  ext.storage.local.set = async values => Object.assign(config, values);
+  ext.storage.sync = { get: async () => synced, set: async values => Object.assign(synced, values) };
+  const saved = await saveConfig({ hubUrl: hubUrl + '/base/?token=private#channel/inspo', apiToken: 'local' });
+  assert.equal(saved.hubUrl, hubUrl + '/base');
+  assert.equal(config.apiToken, 'local');
+  assert.deepEqual(synced, { hubUrl: hubUrl + '/base', lastChannel: 'general' });
+  await assert.rejects(saveConfig({ hubUrl: 'https://user:pass@hub.test' }));
+});
+
+test('moving the popup to another hub never sends a prefilled token to the new origin', async t => {
+  const { ext, config } = badgeFixture(t);
+  ext.storage.local.set = async values => Object.assign(config, values);
+  config.apiToken = 'old';
+  config.lastChannel = 'studio';
+  const next = await saveConfig({ hubUrl: 'https://second.test', apiToken: 'old' });
+  assert.equal(next.apiToken, '');
+  assert.equal(next.lastChannel, 'general');
+  assert.equal((await saveConfig({ hubUrl, apiToken: 'new' })).apiToken, 'new');
+  config.hubUrl = 'invalid';
+  assert.equal((await loadConfig()).apiToken, '');
 });
 
 test('choosing a channel alone does not enable background page checks', async t => {

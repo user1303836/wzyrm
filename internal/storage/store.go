@@ -54,6 +54,7 @@ type VolumeSnapshot struct {
 type Manager struct {
 	mu     sync.RWMutex
 	ingest sync.RWMutex
+	writes sync.RWMutex
 
 	Store             BlobStore
 	activeStore       BlobStore
@@ -98,6 +99,8 @@ func (r *routerStore) BackendName() string {
 }
 
 func (r *routerStore) Put(ctx context.Context, rd io.Reader) (string, int64, error) {
+	r.m.writes.RLock()
+	defer r.m.writes.RUnlock()
 	r.m.mu.RLock()
 	st := r.m.activeStore
 	r.m.mu.RUnlock()
@@ -105,6 +108,8 @@ func (r *routerStore) Put(ctx context.Context, rd io.Reader) (string, int64, err
 }
 
 func (r *routerStore) PutFromFile(ctx context.Context, srcPath string, allowCoW bool) (string, int64, string, error) {
+	r.m.writes.RLock()
+	defer r.m.writes.RUnlock()
 	r.m.mu.RLock()
 	st := r.m.activeStore
 	r.m.mu.RUnlock()
@@ -146,6 +151,8 @@ func (r *routerStore) Stat(ctx context.Context, hash string) (int64, error) {
 }
 
 func (r *routerStore) Delete(ctx context.Context, hash string) error {
+	r.m.writes.RLock()
+	defer r.m.writes.RUnlock()
 	if r.m.Spool != nil {
 		_ = r.m.Spool.Delete(ctx, hash)
 	}
@@ -169,9 +176,14 @@ func (r *routerStore) LocalPath(hash string) (string, bool) {
 			return p, true
 		}
 	}
-	r.m.mu.RLock()
-	st := r.m.activeStore
-	r.m.mu.RUnlock()
+	return r.m.OriginalLocalPath(hash)
+}
+
+// OriginalLocalPath excludes pins, which can be evicted independently of the library.
+func (m *Manager) OriginalLocalPath(hash string) (string, bool) {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
 	return st.LocalPath(hash)
 }
 
@@ -309,6 +321,8 @@ func (m *Manager) SwapDestination(newBlobDir, volumeID, volumeLabel string) erro
 
 // CommitTempFile finalizes a staged upload file into the active BlobStore, honoring offline spooling.
 func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, int64, error) {
+	m.writes.RLock()
+	defer m.writes.RUnlock()
 	m.mu.RLock()
 	spooler := m.Spooler
 	local := m.Local
@@ -361,6 +375,8 @@ func (m *Manager) Reconnect(ctx context.Context) ReconnectResult {
 	if m == nil {
 		return ReconnectResult{Available: true}
 	}
+	m.writes.RLock()
+	defer m.writes.RUnlock()
 	m.mu.RLock()
 	spooler := m.Spooler
 	vol := m.Volume

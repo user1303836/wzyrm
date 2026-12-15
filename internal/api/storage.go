@@ -298,21 +298,25 @@ func (s *Server) handleCreateOfflinePin(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	s.offlinePinMu.Lock()
+	defer s.offlinePinMu.Unlock()
+	hashes, err := s.db.ListBlobHashesForTarget(r.Context(), req.TargetKind, req.TargetID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if _, herr := s.store.HydrateOfflineBlobs(r.Context(), hashes); herr != nil {
+		if errors.Is(herr, storage.ErrVolumeOffline) {
+			writeError(w, http.StatusServiceUnavailable, "storage volume is currently offline; reconnect to download offline copy")
+		} else {
+			writeError(w, http.StatusInternalServerError, "could not verify the offline copy. Check the original and available space")
+		}
+		return
+	}
 	pin, err := s.db.AddOfflinePin(r.Context(), req.TargetKind, req.TargetID)
 	if err != nil {
 		mapDBError(w, err)
 		return
-	}
-	hashes, err := s.db.ListBlobHashesForTarget(r.Context(), pin.TargetKind, pin.TargetID)
-	if err != nil {
-		mapDBError(w, err)
-		return
-	}
-	if _, herr := s.store.HydrateOfflineBlobs(r.Context(), hashes); herr != nil && len(hashes) > 0 {
-		if errors.Is(herr, storage.ErrVolumeOffline) {
-			writeError(w, http.StatusServiceUnavailable, "storage volume is currently offline; reconnect to download offline copy")
-			return
-		}
 	}
 	blobs, bytes := s.store.OfflineCacheStats(true)
 	if s.bus != nil {
@@ -338,6 +342,8 @@ func (s *Server) handleDeleteOfflinePin(w http.ResponseWriter, r *http.Request) 
 	}
 	kind := strings.TrimSpace(r.PathValue("kind"))
 	id := strings.TrimSpace(r.PathValue("id"))
+	s.offlinePinMu.Lock()
+	defer s.offlinePinMu.Unlock()
 	if err := s.db.RemoveOfflinePin(r.Context(), kind, id); err != nil {
 		mapDBError(w, err)
 		return

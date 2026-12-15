@@ -11,8 +11,17 @@ internal data class PendingShare(
     val body: String,
     val tags: List<String>,
     val clipboard: Boolean,
-    val files: List<ByteSource>
+    val files: List<ByteSource>,
+    val channelId: String? = null,
+    val libraryId: String? = null
 ) {
+    suspend fun verifyRetryLibrary(client: WzyrmApiClient, hubUrl: String) {
+        if (libraryId == null) return
+        check(client.fetchHealthLibraryId(hubUrl, null) == libraryId) {
+            "Reconnect to the original library to retry this share."
+        }
+    }
+
     // Temporary content grants end with the service. Copy only failed uploads while access is live.
     fun retain(dir: File) {
         if (File(dir, MANIFEST).exists()) return
@@ -28,7 +37,8 @@ internal data class PendingShare(
                 entries.put(JSONObject().put("name", source.filename).put("type", source.mimeType))
             }
             File(staging, MANIFEST).writeText(JSONObject()
-                .put("channel", channel).put("body", body).put("tags", JSONArray(tags))
+                .put("library_id", libraryId)
+                .put("channel", channel).put("channel_id", channelId).put("body", body).put("tags", JSONArray(tags))
                 .put("clipboard", clipboard).put("files", entries).toString())
             check(staging.renameTo(dir))
         } finally {
@@ -58,7 +68,8 @@ internal data class PendingShare(
                         override fun openStream(skipBytes: Long): InputStream =
                             file.inputStream().apply { channel.position(skipBytes) }
                     }
-                })
+                }, data.optString("channel_id", "").takeIf { it.isNotBlank() },
+                data.optString("library_id", "").takeIf { it.isNotBlank() })
         }
     }
 }

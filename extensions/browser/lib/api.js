@@ -32,6 +32,9 @@ export function normalizeHubUrl(raw) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Hub URL must use http:// or https://');
   }
+  if (parsed.username || parsed.password) throw new Error('Use a hub URL without a username or password.');
+  parsed.search = '';
+  parsed.hash = '';
   return parsed.href.replace(/\/+$/, '');
 }
 
@@ -87,7 +90,7 @@ export async function loadConfig() {
   }
   if (ext?.storage?.local) {
     try {
-      localData = await ext.storage.local.get(['hubUrl', 'apiToken', 'lastChannel']);
+      localData = await ext.storage.local.get(['hubUrl', 'apiToken', 'lastChannel', 'lastChannelId']);
     } catch {}
   }
 
@@ -104,7 +107,8 @@ export async function loadConfig() {
   return {
     hubUrl,
     configured,
-    apiToken: String(localData.apiToken ?? '').trim(),
+    apiToken: configured && localData.hubUrl ? String(localData.apiToken ?? '').trim() : '',
+    lastChannelId: localData.lastChannelId || '',
     lastChannel: String(localData.lastChannel || syncData.lastChannel || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL
   };
 }
@@ -116,15 +120,22 @@ export async function saveConfig(partial) {
     configured: partial.hubUrl !== undefined || current.configured,
     hubUrl: partial.hubUrl !== undefined ? normalizeHubUrl(partial.hubUrl) : current.hubUrl,
     apiToken: partial.apiToken !== undefined ? String(partial.apiToken).trim() : current.apiToken,
+    lastChannelId: partial.lastChannel !== undefined ? partial.lastChannelId || '' : current.lastChannelId,
     lastChannel: partial.lastChannel !== undefined
       ? (String(partial.lastChannel).trim() || DEFAULT_CHANNEL)
       : current.lastChannel
   };
+  if (next.hubUrl !== current.hubUrl) {
+    next.lastChannelId = '';
+    if (next.apiToken === current.apiToken) next.apiToken = '';
+    if (partial.lastChannel === undefined) next.lastChannel = DEFAULT_CHANNEL;
+  }
 
   if (ext?.storage?.local) {
     await ext.storage.local.set({
       ...(next.configured && { hubUrl: next.hubUrl }),
       apiToken: next.apiToken,
+      lastChannelId: next.lastChannelId,
       lastChannel: next.lastChannel
     });
   }
@@ -211,6 +222,10 @@ export async function fetchDumpTabs(config, id) {
   );
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()).tabs || [];
+}
+
+export function isPermanentChannel(ch) {
+  return !!ch?.slug && ch.slug !== '_' && ch.kind !== 'scratchpad' && !ch.default_ttl_sec;
 }
 
 export async function fetchChannels(config, timeoutMs = 5000) {
@@ -394,9 +409,10 @@ export function scopeDumpableTabs(allTabs, currentWindowId, scope = 'current') {
   };
 }
 
-export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTabId = null, currentWindowId = null } = {}) {
+export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTabId = null, currentWindowId = null, liveTabs } = {}) {
   const deduped = [];
   const byUrl = new Map();
+  const live = liveTabs && new Map(liveTabs.map(tab => [tab.id, tab]));
   const closeEntries = [];
   const closeWindowIds = new Set();
 
@@ -418,6 +434,11 @@ export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTab
       if (tab.favicon_url) entry.favicon_url = tab.favicon_url;
       byUrl.set(key, entry);
       deduped.push(entry);
+    }
+    if (live) {
+      const current = live.get(tab.id);
+      if (!current || current.windowId !== tab.windowId || current.url !== tab.url ||
+          (current.pendingUrl && current.pendingUrl !== tab.url) || (keepPinned && current.pinned)) continue;
     }
     if (tab.id != null && !(keepPinned && tab.pinned)) {
       closeEntries.push(tab);

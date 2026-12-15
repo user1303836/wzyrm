@@ -2,6 +2,8 @@ package api
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -274,10 +276,18 @@ func (s *Server) writeWorkspace(r *http.Request, archive *zip.Writer, items []mo
 			name := nextWorkspaceName(used, file.Filename)
 			dest, err := archive.CreateHeader(&zip.FileHeader{Name: folder + "/files/" + name, Method: zip.Store, Modified: file.CreatedAt})
 			if err == nil {
+				verify := file.StorageMode != "linked" && file.BlobHash != ""
+				digest := sha256.New()
+				if verify {
+					dest = io.MultiWriter(dest, digest)
+				}
 				var written int64
 				written, err = io.Copy(dest, src)
 				if err == nil && size >= 0 && written != size {
 					err = io.ErrUnexpectedEOF
+				}
+				if err == nil && verify && !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), file.BlobHash) {
+					err = fmt.Errorf("checksum mismatch exporting attachment %s", file.ID)
 				}
 			}
 			src.Close()

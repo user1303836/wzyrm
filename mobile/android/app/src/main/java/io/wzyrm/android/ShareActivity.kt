@@ -149,6 +149,7 @@ class ShareActivity : AppCompatActivity() {
             selectedSlug = app.hubConfig.shareDestination(channels)
         }
         if (allowQuickSave && app.hubConfig.quickSaveOnShare &&
+            channels.any { it.slug == selectedSlug && !it.temporary } &&
             (sharedUris.isNotEmpty() || sharedText.isNotBlank())) {
             submitShare()
             if (submitting) return
@@ -242,11 +243,13 @@ class ShareActivity : AppCompatActivity() {
             try {
                 val live = app.apiClient.listChannels(hubUrl, token)
                 if (live.isNotEmpty() && app.hubConfig.getHubUrl() == hubUrl && !submitting) {
+                    val selected = channels.firstOrNull { it.slug == selectedSlug && userSelectedChannel }
                     app.hubConfig.saveCachedChannels(live)
                     channels = live
-                    if (!userSelectedChannel || channels.none { it.slug == selectedSlug }) {
-                        selectedSlug = app.hubConfig.shareDestination(channels)
-                    }
+                    selectedSlug = live.firstOrNull {
+                        selected != null && (it.id == selected.id || (selected.id == selected.slug && it.slug == selected.slug))
+                    }?.slug
+                        ?: app.hubConfig.shareDestination(channels)
                     renderChannelChips()
                 }
             } catch (_: Exception) {
@@ -325,6 +328,7 @@ class ShareActivity : AppCompatActivity() {
         val serviceIntent = Intent(this, UploadService::class.java).apply {
             action = UploadService.ACTION_ENQUEUE
             putExtra(UploadService.EXTRA_CHANNEL_SLUG, selectedSlug)
+            putExtra(UploadService.EXTRA_CHANNEL_ID, channels.firstOrNull { it.slug == selectedSlug }?.id)
             putExtra(UploadService.EXTRA_SEND_TO_CLIPBOARD, copyToComputer.isChecked)
             putExtra(UploadService.EXTRA_BODY, combinedBody)
             putStringArrayListExtra(UploadService.EXTRA_TAGS, ArrayList(tags))

@@ -14,6 +14,16 @@ class HubUrlTest {
     }
 
     @Test
+    fun pastedChannelLinksYieldUsableHubBasesAndRetainPairingTokensOnlyDuringPairing() {
+        assertEquals("https://hub.test/base", HubUrl.normalize("https://hub.test/base/?token=abc#channel/notes"))
+        assertEquals("http://desk.local:7433", HubUrl.normalize("desk.local:7433/#channel/music"))
+        assertFalse(HubUrl.isValid("https://user:secret@hub.test"))
+        assertFalse(HubUrl.isValid("http://localhost:65536"))
+        assertFalse(HubUrl.isValid("http://localhost:0"))
+        assertEquals(PairingLink("http://desk.local:7433", "abc"), HubUrl.parsePairingLink("desk.local:7433/pair?p=abc"))
+    }
+
+    @Test
     fun normalizeDefaultsLocalAndLanSpecsToHttp() {
         assertEquals("http://127.0.0.1:7433", HubUrl.normalize("127.0.0.1:7433"))
         assertEquals("http://localhost:7433", HubUrl.normalize("localhost:7433/"))

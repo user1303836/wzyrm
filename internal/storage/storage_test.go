@@ -15,6 +15,71 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 )
 
+func TestFileImportHashesTheBytesItActuallyStores(t *testing.T) {
+	// A pipe makes the source change between reads deterministically.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	source := "/dev/fd/" + strconv.FormatUint(uint64(r.Fd()), 10)
+	if _, err := os.Stat(source); err != nil {
+		w.Close()
+		t.Skip("file descriptors are not exposed as paths")
+	}
+	if _, err := w.WriteString("first take"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	mgr := migrationStore(t)
+	hash, size, _, err := mgr.Store.PutFromFile(t.Context(), source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := mgr.Store.LocalPath(hash)
+	actual, err := hashFileSHA256(path)
+	if err != nil || actual != hash || size != 10 {
+		t.Fatalf("published %s as %s (%d bytes): %v", actual, hash, size, err)
+	}
+}
+
+func TestReingestRepairsCorruptBlobInsteadOfDeduplicatingIt(t *testing.T) {
+	mgr := migrationStore(t)
+	payload := []byte("fresh take")
+	ctx := t.Context()
+	hash, _, err := mgr.Store.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := mgr.Store.LocalPath(hash)
+	for _, method := range []string{"stream", "upload", "file", "clone"} {
+		t.Run(method, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte("broken mix"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			src := filepath.Join(t.TempDir(), "take.wav")
+			if err := os.WriteFile(src, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch method {
+			case "stream":
+				_, _, err = mgr.Store.Put(ctx, bytes.NewReader(payload))
+			case "upload":
+				_, _, err = mgr.CommitTempFile(ctx, src)
+			default:
+				_, _, _, err = mgr.Store.PutFromFile(ctx, src, method == "clone")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("reported success but stored %q (%v)", got, err)
+			}
+		})
+	}
+}
+
 func TestLocalStoreDedupCoWAndViews(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()

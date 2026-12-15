@@ -1,6 +1,9 @@
 package io.wzyrm.android
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +33,21 @@ class HubConfigTest {
     }
 
     @Test
+    fun changingHubDoesNotForwardThePrefilledToken() {
+        config.save("https://first.test", "private")
+        config.save("https://FIRST.test:443/#/music", config.getAuthToken())
+        assertEquals("private", config.getAuthToken())
+        assertEquals(null, config.tokenForHub("http://first.test", "private"))
+        assertEquals(null, config.tokenForHub("https://first.test:8443", " private "))
+        assertEquals("replacement", config.tokenForHub("second.test", "replacement"))
+        config.save("https://second.test", config.getAuthToken())
+        assertEquals(null, config.getAuthToken())
+        config.save("https://first.test", "private")
+        config.save("https://second.test", "replacement")
+        assertEquals("replacement", config.getAuthToken())
+    }
+
+    @Test
     fun latestFourDistinctChannelsComeFirstAndGeneralStaysAccessible() {
         assertEquals("general", config.shareDestination(channels))
         listOf("inbox", "photos", "ideas", "music", "clips", " music ", "").forEach(config::rememberChannel)
@@ -40,6 +58,42 @@ class HubConfigTest {
             listOf("music", "clips", "ideas", "photos", "general", "inbox", "_"),
             HubConfig.orderChannelsForShare(channels, reopened.recentChannels()).map { it.slug }
         )
+    }
+
+    @Test
+    fun quickSaveSkipsExpiringChannelsAfterRefreshAndReopen() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""
+                [{"id":"a","slug":"music","default_ttl_sec":600},
+                 {"id":"b","slug":"general","default_ttl_sec":60},
+                 {"id":"c","slug":"ideas"}]
+            """.trimIndent()))
+            val channels = WzyrmApiClient().listChannels(server.url("/").toString(), null)
+            assertEquals("ideas", HubConfig.pickDefaultChannelSlug(channels))
+            config.rememberChannel("music")
+            config.saveCachedChannels(channels)
+            val reopened = HubConfig(prefs)
+            assertEquals("ideas", reopened.shareDestination(reopened.getCachedChannels()))
+        }
+    }
+
+    @Test
+    fun quickSaveFollowsTheOriginalChannelWhenAnotherTakesItsName() {
+        val old = ChannelSummary("channel-a", "music", "Music", "stream")
+        val other = ChannelSummary("channel-b", "films", "Films", "stream")
+        config.saveCachedChannels(listOf(old, other))
+        config.rememberChannel("music")
+        config.saveCachedChannels(listOf(other.copy(slug = "music"), old.copy(slug = "loops")))
+        val reopened = HubConfig(prefs)
+        assertEquals("loops", reopened.shareDestination(reopened.getCachedChannels()))
+        assertEquals(listOf("loops"), reopened.recentChannels())
+    }
+
+    @Test
+    fun temporaryShareDoesNotReplaceTheLastPermanentDestination() {
+        config.rememberChannel("music")
+        config.rememberChannel("_")
+        assertEquals("music", config.shareDestination(channels))
     }
 
     @Test

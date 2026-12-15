@@ -65,6 +65,7 @@ type Migrator struct {
 
 	mu         sync.Mutex
 	running    bool
+	cleaning   bool
 	state      MigrationState
 	cancel     context.CancelFunc
 	lastEmitAt time.Time
@@ -106,9 +107,38 @@ func (m *Migrator) State(ctx context.Context) MigrationState {
 	return MigrationState{Phase: "idle"}
 }
 
+// A destination can be missing, or reached through a symlink or a case alias.
+func blobDirsOverlap(a, b string) bool {
+	contains := func(parent, child string) bool {
+		root, err := os.Stat(parent)
+		if err != nil {
+			return false
+		}
+		dir, err := filepath.Abs(nearestExistingDir(child))
+		if err != nil {
+			return true
+		}
+		dir, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return true
+		}
+		for {
+			info, err := os.Stat(dir)
+			if err != nil || os.SameFile(root, info) {
+				return true
+			}
+			if filepath.Dir(dir) == dir {
+				return false
+			}
+			dir = filepath.Dir(dir)
+		}
+	}
+	return contains(a, b) || contains(b, a)
+}
+
 func (m *Migrator) Start(targetPath, volumeLabel string) (MigrationState, error) {
 	m.mu.Lock()
-	if m.running {
+	if m.running || m.cleaning {
 		cur := m.state
 		m.mu.Unlock()
 		return cur, ErrMigrationInProgress
@@ -116,9 +146,9 @@ func (m *Migrator) Start(targetPath, volumeLabel string) (MigrationState, error)
 
 	targetBlobDir, baseDir, snapshotDir, isDefault := ResolveStorageTarget(m.mgr.DataDir, targetPath)
 	sourceBlobDir := m.mgr.CurrentBlobDir()
-	if filepath.Clean(targetBlobDir) == filepath.Clean(sourceBlobDir) {
+	if filepath.Clean(targetBlobDir) == filepath.Clean(sourceBlobDir) || blobDirsOverlap(sourceBlobDir, targetBlobDir) {
 		m.mu.Unlock()
-		return MigrationState{}, fmt.Errorf("destination is already the current storage location")
+		return MigrationState{}, fmt.Errorf("choose a destination separate from the current storage folder")
 	}
 
 	label := strings.TrimSpace(volumeLabel)
@@ -296,7 +326,7 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 		st.ETASeconds = 0
 	}, true)
 
-	var verified int64
+	verified := make(map[string]bool, len(blobs))
 	for _, b := range blobs {
 		if ctx.Err() != nil {
 			m.fail(ctx.Err())
@@ -308,8 +338,8 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 			m.fail(fmt.Errorf("verification failed for blob %s", b.Hash[:12]))
 			return
 		}
-		verified++
-		pct := 78 + int((verified*14)/max(1, int64(len(blobs))))
+		verified[b.Hash] = true
+		pct := 78 + len(verified)*14/len(blobs)
 		m.updateState(func(st *MigrationState) {
 			st.Percent = pct
 		}, false)
@@ -321,44 +351,11 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 		st.Percent = 93
 	}, true)
 
-	catchupBlobs, err := m.collectInventory(ctx, sourceBlobDir)
-	if err != nil {
-		m.fail(err)
-		return
-	}
-	for _, b := range catchupBlobs {
-		if ctx.Err() != nil {
-			m.fail(ctx.Err())
-			return
-		}
-		if err := m.copyAndVerifyBlob(ctx, sourceBlobDir, targetBlobDir, b.Hash); err != nil {
-			m.fail(err)
-			return
-		}
-	}
-
-	// Step 6: switching (atomic config.toml + live swap + views rebuild + recovery snapshot)
-	m.updateState(func(st *MigrationState) {
-		st.Phase = "switching"
-		st.Percent = 96
-	}, true)
-
-	if m.hooks.SaveConfig != nil {
-		saveLabel := label
-		if isDefault {
-			saveLabel = ""
-		}
-		if err := m.hooks.SaveConfig(targetBlobDir, targetVolumeID, saveLabel); err != nil {
-			m.fail(fmt.Errorf("save config.toml: %w", err))
-			return
-		}
-	}
-	swapLabel := label
 	if isDefault {
-		swapLabel = ""
+		label = ""
 	}
-	if err := m.mgr.SwapDestination(targetBlobDir, targetVolumeID, swapLabel); err != nil {
-		m.fail(fmt.Errorf("live swap storage: %w", err))
+	if err := m.catchUpAndSwitch(ctx, sourceBlobDir, targetBlobDir, targetVolumeID, label, verified); err != nil {
+		m.fail(err)
 		return
 	}
 	_ = m.mgr.Reconnect(ctx)
@@ -378,8 +375,6 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 	m.state.Phase = "completed"
 	m.state.Percent = 100
 	m.state.ETASeconds = 0
-	m.state.FilesDone = int64(len(catchupBlobs))
-	m.state.TotalFiles = int64(len(catchupBlobs))
 	m.state.ReclaimableFiles = reclaimFiles
 	m.state.ReclaimableBytes = reclaimBytes
 	m.state.CanCleanup = reclaimFiles > 0 && filepath.Clean(sourceBlobDir) != filepath.Clean(targetBlobDir)
@@ -395,13 +390,74 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 	}
 }
 
+func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeID, label string, verified map[string]bool) error {
+	// Drain writers on the old store and keep new writes out until routing changes.
+	m.mgr.writes.Lock()
+	defer m.mgr.writes.Unlock()
+	blobs, err := m.collectInventory(ctx, source)
+	if err != nil {
+		return err
+	}
+	var totalBytes int64
+	for _, b := range blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		totalBytes += b.SizeBytes
+		if verified[b.Hash] {
+			if info, err := os.Stat(blobPathInDir(target, b.Hash)); err == nil && info.Size() == b.SizeBytes {
+				continue
+			}
+		}
+		if err := m.copyAndVerifyBlob(ctx, source, target, b.Hash); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.updateState(func(st *MigrationState) {
+		st.Phase = "switching"
+		st.Percent = 96
+		st.TotalFiles = int64(len(blobs))
+		st.FilesDone = st.TotalFiles
+		st.TotalBytes = totalBytes
+		st.BytesDone = totalBytes
+	}, true)
+	if m.hooks.SaveConfig != nil {
+		if err := m.hooks.SaveConfig(target, volumeID, label); err != nil {
+			return fmt.Errorf("save config.toml: %w", err)
+		}
+	}
+	if err := m.mgr.SwapDestination(target, volumeID, label); err != nil {
+		return fmt.Errorf("live swap storage: %w", err)
+	}
+	return nil
+}
+
 func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
+	m.mu.Lock()
+	if m.running || m.cleaning {
+		m.mu.Unlock()
+		return CleanupResult{}, ErrMigrationInProgress
+	}
+	m.cleaning = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.cleaning = false
+		m.mu.Unlock()
+	}()
+
 	st := m.State(ctx)
 	if st.Phase != "completed" || !st.CanCleanup || st.SourceBlobDir == "" || st.TargetBlobDir == "" {
 		return CleanupResult{}, fmt.Errorf("no completed migration cleanup pending")
 	}
-	if filepath.Clean(st.SourceBlobDir) == filepath.Clean(st.TargetBlobDir) {
-		return CleanupResult{}, fmt.Errorf("source and target blob dirs are identical")
+	if filepath.Clean(m.mgr.CurrentBlobDir()) != filepath.Clean(st.TargetBlobDir) {
+		return CleanupResult{}, fmt.Errorf("migration destination is no longer the active storage folder")
+	}
+	if blobDirsOverlap(st.SourceBlobDir, st.TargetBlobDir) {
+		return CleanupResult{}, fmt.Errorf("source and target storage folders overlap")
 	}
 
 	// Re-verify active destination is online and marker matches BEFORE deleting any old original.
@@ -438,8 +494,8 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 		return nil
 	})
 
-	// Verify EVERY blob exists on target (with SHA-256 check on up to 64 files / all files if <= 64).
-	for idx, f := range files {
+	// Verify the entire destination before deleting the first original.
+	for _, f := range files {
 		if ctx.Err() != nil {
 			return CleanupResult{}, ctx.Err()
 		}
@@ -448,12 +504,13 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 		if err != nil || dstStat.IsDir() || dstStat.Size() != f.size {
 			return CleanupResult{}, fmt.Errorf("destination missing or size-mismatched blob %s; cleanup aborted safely", f.hash[:12])
 		}
-		if len(files) <= 64 || idx%max(1, len(files)/64) == 0 {
-			actual, herr := hashFileSHA256(dst)
-			if herr != nil || actual != f.hash {
-				return CleanupResult{}, fmt.Errorf("destination checksum mismatch for blob %s; cleanup aborted safely", f.hash[:12])
-			}
+		actual, herr := hashFileSHA256(dst)
+		if herr != nil || actual != f.hash {
+			return CleanupResult{}, fmt.Errorf("destination checksum mismatch for blob %s; cleanup aborted safely", f.hash[:12])
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return CleanupResult{}, err
 	}
 
 	var deleted, freed int64

@@ -3,10 +3,48 @@ package db
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestDatabaseAndSnapshotPathsPreserveLiteralCharacters(t *testing.T) {
+	ctx := t.Context()
+	base := t.TempDir()
+	var ids []string
+	for _, folder := range []string{"Studio #1", "Studio #2", "Live%20show"} {
+		file := filepath.Join(base, folder, "wzyrm.db")
+		d, err := Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("database not at requested location: %v", err)
+		}
+		id, err := d.LibraryID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range ids {
+			if id == other {
+				t.Errorf("different library folders shared database %s", id)
+			}
+		}
+		ids = append(ids, id)
+		snap := filepath.Join(base, "sessions", folder, "snapshot.db")
+		if err := d.VacuumInto(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := CheckSnapshotIntegrity(ctx, snap); err != nil || got != id {
+			t.Errorf("wrong snapshot for %q: %s, %v", folder, got, err)
+		}
+		if _, err := ListSnapshotManagedBlobs(ctx, snap); err != nil {
+			t.Errorf("cannot read snapshot files: %v", err)
+		}
+	}
+}
 
 func TestDBLifecycleAndSearch(t *testing.T) {
 	ctx := context.Background()

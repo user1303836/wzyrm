@@ -19,8 +19,11 @@ data class ChannelSummary(
     val id: String,
     val slug: String,
     val name: String,
-    val kind: String
-)
+    val kind: String,
+    val defaultTtlSec: Long = 0
+) {
+    val temporary: Boolean get() = kind == "scratchpad" || slug == "_" || defaultTtlSec > 0
+}
 
 data class HubStatusSummary(
     val version: String,
@@ -359,7 +362,8 @@ class WzyrmApiClient(
                         id = obj.optNonNullString("id", slug),
                         slug = slug,
                         name = obj.optNonNullString("name", slug),
-                        kind = obj.optNonNullString("kind", "stream")
+                        kind = obj.optNonNullString("kind", "stream"),
+                        defaultTtlSec = obj.optLong("default_ttl_sec", 0)
                     )
                 )
             }

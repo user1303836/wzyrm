@@ -415,6 +415,42 @@ func TestMirrorCleanedOnContainerDelete(t *testing.T) {
 	}
 }
 
+func TestEditedLinkedFileDoesNotReuseAttachmentCreationTime(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	ch, err := d.GetChannel(t.Context(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "take.txt")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(t.Context(), db.CreateItemInput{ChannelID: ch.ID, Attachments: []db.CreateAttachmentInput{{
+		Kind: "file", Filename: "take.txt", StorageMode: "linked", LinkedPath: path, SizeBytes: 5,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := item.Attachments[0]
+	url := "/api/v1/attachments/" + att.ID + "/content"
+	if got := doReq(h, "GET", url, nil, nil); got.Body.String() != "first" {
+		t.Fatal(got.Body.String())
+	}
+	if err := os.WriteFile(path, []byte("later"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := att.CreatedAt.UTC().Format(http.TimeFormat)
+	got := doReq(h, "GET", url, nil, map[string]string{"If-Modified-Since": previous})
+	if got.Code != 200 || got.Body.String() != "later" {
+		t.Errorf("edit lost to stale cache validator: %d %q", got.Code, got.Body.String())
+	}
+	got = doReq(h, "GET", url, nil, map[string]string{"Range": "bytes=1-2"})
+	if got.Code != 206 || got.Body.String() != "at" {
+		t.Errorf("partial read: %d %q", got.Code, got.Body.String())
+	}
+}
+
 func TestMirrorRemovedWhenLinkedItemExpires(t *testing.T) {
 	s, d := newTestServer(t)
 	ctx := t.Context()

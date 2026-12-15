@@ -33,8 +33,8 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
     }
 
     fun shareDestination(channels: List<ChannelSummary>): String {
-        val last = recentChannels().firstOrNull()
-        return channels.firstOrNull { it.slug == last && !isScratchpad(it) }?.slug ?: pickDefaultChannelSlug(channels)
+        return recentChannels().firstOrNull { slug -> channels.any { it.slug == slug && !it.temporary } }
+            ?: pickDefaultChannelSlug(channels)
     }
 
     fun getHubUrl(): String {
@@ -53,11 +53,17 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
 
     fun isConfigured(): Boolean = HubUrl.isValid(getHubUrl())
 
+    fun tokenForHub(hubUrl: String, input: String?): String? {
+        val token = input?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (token == getAuthToken() && !HubUrl.isSameOrigin(getHubUrl(), HubUrl.normalize(hubUrl))) return null
+        return token
+    }
+
     fun save(hubUrl: String, authToken: String?, libraryId: String? = null) {
         val previousUrl = getHubUrl()
         val previousLibraryId = getLibraryId()
         val normalized = HubUrl.normalize(hubUrl)
-        val cleanedToken = authToken?.trim().orEmpty()
+        val cleanedToken = tokenForHub(normalized, authToken).orEmpty()
         val cleanedLibraryId = libraryId?.trim().orEmpty()
         prefs.edit()
             .putString(KEY_HUB_URL, normalized)
@@ -103,7 +109,8 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
                         id = obj.optString("id", slug),
                         slug = slug,
                         name = obj.optString("name", slug),
-                        kind = obj.optString("kind", "stream")
+                        kind = obj.optString("kind", "stream"),
+                        defaultTtlSec = obj.optLong("default_ttl_sec", 0)
                     )
                 )
             }
@@ -114,6 +121,13 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
     }
 
     fun saveCachedChannels(channels: List<ChannelSummary>) {
+        val previous = getCachedChannels().associateBy { it.slug }
+        val current = channels.associateBy { it.id }
+        val recent = recentChannels().mapNotNull { slug ->
+            val old = previous[slug]
+            if (old == null || old.id == old.slug) channels.firstOrNull { it.slug == slug }?.slug
+            else current[old.id]?.slug
+        }.distinct()
         val arr = JSONArray()
         channels.forEach { ch ->
             arr.put(
@@ -122,9 +136,11 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
                     .put("slug", ch.slug)
                     .put("name", ch.name)
                     .put("kind", ch.kind)
+                    .put("default_ttl_sec", ch.defaultTtlSec)
             )
         }
-        prefs.edit().putString(KEY_CACHED_CHANNELS, arr.toString()).apply()
+        prefs.edit().putString(KEY_CACHED_CHANNELS, arr.toString())
+            .putString(KEY_RECENT_CHANNELS, JSONArray(recent).toString()).apply()
     }
 
     companion object {
@@ -145,8 +161,8 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
         )
 
         fun pickDefaultChannelSlug(channels: List<ChannelSummary>): String {
-            channels.firstOrNull { it.slug == DEFAULT_CHANNEL_SLUG }?.let { return it.slug }
-            channels.firstOrNull { !isScratchpad(it) }?.let { return it.slug }
+            channels.firstOrNull { it.slug == DEFAULT_CHANNEL_SLUG && !it.temporary }?.let { return it.slug }
+            channels.firstOrNull { !it.temporary }?.let { return it.slug }
             return channels.firstOrNull()?.slug ?: DEFAULT_CHANNEL_SLUG
         }
 
@@ -160,14 +176,10 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
             return first + remaining.sortedBy {
                 when {
                     it.slug == DEFAULT_CHANNEL_SLUG -> 0
-                    isScratchpad(it) -> 2
+                    it.temporary -> 2
                     else -> 1
                 }
             }
-        }
-
-        private fun isScratchpad(channel: ChannelSummary): Boolean {
-            return channel.kind == "scratchpad" || channel.slug == SCRATCHPAD_SLUG
         }
     }
 }

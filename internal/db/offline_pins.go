@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
@@ -34,7 +35,20 @@ type ViewAttachmentInfo struct {
 }
 
 func (d *DB) ListManagedBlobs(ctx context.Context) ([]ManagedBlobInfo, error) {
-	rows, err := d.sql.QueryContext(ctx, `
+	return listManagedBlobs(ctx, d.sql)
+}
+
+func ListSnapshotManagedBlobs(ctx context.Context, path string) ([]ManagedBlobInfo, error) {
+	conn, err := sql.Open("sqlite", sqliteFileURI(path)+"?mode=ro")
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return listManagedBlobs(ctx, conn)
+}
+
+func listManagedBlobs(ctx context.Context, q sqlQueryer) ([]ManagedBlobInfo, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT blob_hash, MAX(size_bytes) AS size_bytes
 		FROM attachments
 		WHERE storage_mode != 'linked' AND blob_hash != ''

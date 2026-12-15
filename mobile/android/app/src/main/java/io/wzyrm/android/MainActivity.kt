@@ -171,14 +171,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val currentConfigured = (application as WzyrmApp).hubConfig.getHubUrl()
+        val config = (application as WzyrmApp).hubConfig
+        val currentConfigured = config.getHubUrl()
         if (currentConfigured.isNotEmpty() && currentConfigured != loadedHubUrl) {
             loadHub(force = true)
         }
         lifecycleScope.launch {
             val id = withContext(Dispatchers.IO) {
-                PendingShare.root(noBackupFilesDir, currentConfigured).listFiles()
-                    ?.firstOrNull { !it.isHidden && it.isDirectory }?.name
+                val currentLibrary = config.getLibraryId()
+                PendingShare.root(noBackupFilesDir, currentConfigured).listFiles()?.firstOrNull { dir ->
+                    if (dir.isHidden || !dir.isDirectory) return@firstOrNull false
+                    val share = runCatching { PendingShare.read(dir) }.getOrNull() ?: return@firstOrNull false
+                    currentLibrary == null || share.libraryId == null || currentLibrary == share.libraryId
+                }?.name
             } ?: return@launch
             Snackbar.make(mainRoot, R.string.notif_failed_title, Snackbar.LENGTH_LONG)
                 .setAction(R.string.offline_retry) {

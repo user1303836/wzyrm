@@ -26,7 +26,8 @@ export function peakBuilder(frames: number, sampleRate: number) {
 
   function write(left: Float32Array, right: Float32Array, count: number) {
     for (let j = 0; j < count; ++j) {
-      const l = left[j], r = right[j];
+      const l = Number.isFinite(left[j]) ? left[j] : 0;
+      const r = Number.isFinite(right[j]) ? right[j] : 0;
       min = Math.min(min, l, r);
       max = Math.max(max, l, r);
       sq += l * l + r * r;

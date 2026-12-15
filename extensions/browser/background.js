@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CHANNEL,
   buildPageBody,
   dataUrlToBlob,
   inferImageFilename,
@@ -13,10 +12,10 @@ import { saveClip } from './lib/recovery.js';
 const ext = globalThis.chrome ?? globalThis.browser;
 
 const MENU_ITEMS = [
-  { id: 'wzyrm-save-page', title: 'Save page to wzyrm #general', contexts: ['page'] },
-  { id: 'wzyrm-save-link', title: 'Save link to wzyrm #general', contexts: ['link'] },
-  { id: 'wzyrm-save-image', title: 'Save image to wzyrm #general', contexts: ['image'] },
-  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm #general', contexts: ['selection'] }
+  { id: 'wzyrm-save-page', title: 'Save page to wzyrm', contexts: ['page'] },
+  { id: 'wzyrm-save-link', title: 'Save link to wzyrm', contexts: ['link'] },
+  { id: 'wzyrm-save-image', title: 'Save image to wzyrm', contexts: ['image'] },
+  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm', contexts: ['selection'] }
 ];
 
 const badges = createPageBadges(ext);
@@ -104,29 +103,29 @@ async function handleContextMenuClick(info, tab) {
   try {
     if (info.menuItemId === 'wzyrm-save-page') {
       const body = buildPageBody({ title: pageTitle, url: pageUrl, note: '' });
-      await saveClip(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, null, { body });
     } else if (info.menuItemId === 'wzyrm-save-link') {
       const lines = [info.linkUrl];
       if (pageUrl && pageUrl !== info.linkUrl) {
         lines.push(`From: ${pageUrl}`);
       }
-      await saveClip(config, DEFAULT_CHANNEL, { body: lines.join('\n') });
+      await saveClip(config, null, { body: lines.join('\n') });
     } else if (info.menuItemId === 'wzyrm-save-selection') {
       const snippet = String(info.selectionText || '').trim();
       const body = pageUrl ? `${snippet}\n\n${pageUrl}` : snippet;
-      await saveClip(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, null, { body });
     } else if (info.menuItemId === 'wzyrm-save-image') {
       const srcUrl = info.srcUrl || '';
       const blob = await fetchImageBlob(srcUrl, tab?.id);
       if (blob) {
         const filename = inferImageFilename(srcUrl, blob.type, 0);
-        await saveClip(config, DEFAULT_CHANNEL, {
+        await saveClip(config, null, {
           body: pageUrl,
           files: [{ blob, filename }]
         });
       } else {
         const body = pageUrl && pageUrl !== srcUrl ? `${srcUrl}\n${pageUrl}` : srcUrl;
-        await saveClip(config, DEFAULT_CHANNEL, { body });
+        await saveClip(config, null, { body });
       }
     }
     badges.feedback(tab?.id, 'OK', '#16a34a');
@@ -185,7 +184,7 @@ async function handleBeginSnap(msg) {
 
   await ext.scripting.executeScript({
     target: { tabId },
-    args: [{ channel: msg.channel || DEFAULT_CHANNEL, note: msg.note || '' }],
+    args: [{ hubUrl: msg.hubUrl, channel: msg.channel ?? null, channelId: msg.channelId, note: msg.note || '' }],
     func: (cfg) => {
       window.__wzyrmSnapConfig = cfg;
     }
@@ -205,7 +204,19 @@ async function handleSnapCapture(msg, sender) {
 
   badges.feedback(sender.tab.id, '...', '#52525b');
   try {
+    const config = await loadConfig();
+    if (msg.hubUrl && msg.hubUrl !== config.hubUrl) throw new Error('Hub changed. Start Snap again.');
+    // captureVisibleTab targets a window, even if the initiating tab is now hidden.
+    async function checkVisiblePage() {
+      const tab = await ext.tabs.get(sender.tab.id);
+      const url = msg.pageUrl || sender.tab.url;
+      if (!tab.active || tab.windowId !== windowId || tab.url !== url || (tab.pendingUrl && tab.pendingUrl !== url)) {
+        throw new Error('The visible page changed. Return to the original tab and try again.');
+      }
+    }
+    await checkVisiblePage();
     const screenshotUrl = await ext.tabs.captureVisibleTab(windowId, { format: 'png' });
+    await checkVisiblePage();
     const croppedBlob = await cropCapturedPng(
       screenshotUrl,
       msg.rect,
@@ -213,8 +224,7 @@ async function handleSnapCapture(msg, sender) {
       msg.viewport,
       msg.clientViewport
     );
-    const config = await loadConfig();
-    const channel = msg.channel || config.lastChannel || DEFAULT_CHANNEL;
+    const channel = msg.channel ?? null;
     const filename = makeSnapFilename(msg.pageUrl || sender?.tab?.url || '', msg.elementHint || '');
     const cleanNote = String(msg.note || '').trim();
     const sourceUrl = String(msg.pageUrl || sender?.tab?.url || '').trim();
@@ -223,11 +233,12 @@ async function handleSnapCapture(msg, sender) {
       : (cleanNote || sourceUrl);
 
     const item = await saveClip(config, channel, {
+      channelId: msg.channelId,
       body,
       files: [{ blob: croppedBlob, filename }]
     });
     badges.feedback(sender.tab.id, 'OK', '#16a34a');
-    return { ok: true, channel, item };
+    return { ok: true, channel: item.channel_slug || channel, item };
   } catch (err) {
     badges.feedback(sender.tab.id, 'ERR', '#dc2626');
     return { ok: false, error: err?.message || 'Snap upload failed' };

@@ -54,17 +54,24 @@ export function createGrainTextureStretch(source: SampleSource, outputRate: numb
     return start + (x > width ? 2 * width - x : x);
   }
 
+  const finite = Number.isFinite;
+  function sample(channel: Float32Array, index: number) {
+    const value = channel[index];
+    return finite(value) ? value : 0;
+  }
+
   function cubic(samples: Float32Array, pos: number) {
-    const i = Math.floor(pos), t = pos - i, b = samples[i];
+    const i = Math.floor(pos), t = pos - i, b = sample(samples, i);
     if (!t) return b;
-    const a = samples[Math.max(start, i - 1)], c = samples[Math.min(last, i + 1)], d = samples[Math.min(last, i + 2)];
+    const a = sample(samples, Math.max(start, i - 1)), c = sample(samples, Math.min(last, i + 1));
+    const d = sample(samples, Math.min(last, i + 2));
     return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
   }
 
   function distance(a: number, b: number, stride: number) {
     let cost = 0;
     for (let k = 0; k < 10; k++) {
-      const l = left[a] - left[b], r = right[a] - right[b];
+      const l = sample(left, a) - sample(left, b), r = sample(right, a) - sample(right, b);
       cost += l * l + r * r;
       // Stagger the taps so a periodic tone can't land on the same phase at every tap.
       const step = stride - (k & 1);
@@ -85,7 +92,8 @@ export function createGrainTextureStretch(source: SampleSource, outputRate: numb
     if (stride < 1 || hi <= lo) return target;
     let energy = 0;
     for (let k = 0, i = base; k < 10; k++) {
-      energy += left[i] * left[i] + right[i] * right[i];
+      const l = sample(left, i), r = sample(right, i);
+      energy += l * l + r * r;
       i += stride - (k & 1);
     }
     const slope = distance(base, base + 1, stride);

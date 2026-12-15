@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -636,6 +637,7 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 		return err
 	}
 
+	var failures []error
 	for _, ch := range selected {
 		items, err := fetchAllChannelItems(ctx, c, ch.Slug)
 		if err != nil {
@@ -665,6 +667,12 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 				uniqueName := uniqueExportFilename(att.Filename, att.ID, usedNames)
 				if _, err := c.DownloadAttachmentAs(ctx, att, attDir, uniqueName); err == nil {
 					md.WriteString(fmt.Sprintf("- ![[attachments/%s]]\n", uniqueName))
+				} else {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					failures = append(failures, fmt.Errorf("export #%s/%s: %w", ch.Slug, uniqueName, err))
+					fmt.Fprintf(&md, "- Could not export %s\n", uniqueName)
 				}
 			}
 			if len(it.Tags) > 0 {
@@ -681,7 +689,7 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 		}
 		fmt.Printf("exported #%s (%d items) -> %s\n", ch.Slug, len(items), chDir)
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.Item, error) {

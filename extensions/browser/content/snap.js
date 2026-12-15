@@ -3,7 +3,7 @@
     window.__wzyrmSnapCleanup();
   }
 
-  const config = window.__wzyrmSnapConfig || { channel: '_', note: '' };
+  const config = window.__wzyrmSnapConfig || { channel: null, note: '' };
   delete window.__wzyrmSnapConfig;
 
   const ext = globalThis.chrome ?? globalThis.browser;
@@ -112,7 +112,7 @@
         <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
       </svg>
       <span>Click element to snap</span>
-      <span class="hud-channel">#${String(config.channel || '_').replace(/[<>&"]/g, '')}</span>
+      <span class="hud-channel">${config.channel ? '#' + String(config.channel).replace(/[<>&"]/g, '') : 'Default channel'}</span>
       <span class="hud-sep"></span>
       <span class="hud-muted">Up/Down adjust · Esc cancel</span>
     </div>
@@ -302,6 +302,7 @@
     try {
       const response = await ext.runtime.sendMessage({
         type: 'wzyrm:snap-capture',
+        hubUrl: config.hubUrl,
         rect,
         dpr: window.devicePixelRatio || 1,
         viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -312,11 +313,12 @@
         pageUrl: location.href,
         pageTitle: document.title || '',
         elementHint,
-        channel: config.channel || '_',
+        channel: config.channel,
+        channelId: config.channelId,
         note: config.note || ''
       });
       if (response?.ok) {
-        showToast(`Snapped to #${response.channel || config.channel || '_'}`);
+        showToast(response.channel ? `Snapped to #${response.channel}` : 'Snap saved');
       } else {
         showToast(response?.error || 'Snap upload failed', true);
       }
