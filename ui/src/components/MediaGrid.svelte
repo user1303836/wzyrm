@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    dayHeaderHeight, layoutDays, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor,
+    dayHeaderHeight, layoutDays, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
     type Rect, type SheetPreferences
   } from '../lib/contactSheet';
   import { duplicateStacks } from '../lib/duplicateStacks';
@@ -96,11 +96,12 @@
   const selectionMode = $derived(selectedIds.size > 0);
   let suppressClickAfterDrag = false;
   let scrubId = $state<string | null>(null);
-  let scrubRatio = $state(0);
+  let scrubX = $state(0);
   let spriteDims = $state<Record<string, { w: number; h: number }>>({});
   let canvas: HTMLDivElement;
   const toolbarHeight = $derived(quietMode ? 0 : 42);
   let width = $state(0);
+  let canvasLeft = $state(0);
   let viewportHeight = $state(0);
   let focused = $state('');
   let collapsed = $state.raw(new Set<string>());
@@ -170,23 +171,6 @@
         node.removeEventListener('load', record);
       }
     };
-  }
-
-  function spriteImgStyle(
-    dims: { w: number; h: number } | undefined,
-    cols: number,
-    frameIdx: number
-  ): string {
-    if (!dims || dims.w <= 0 || dims.h <= 0 || cols <= 0) {
-      return 'width: 100%; height: 100%; opacity: 0;';
-    }
-    const r = dims.w / cols / dims.h;
-    if (r >= 1) {
-      const tx = ((frameIdx + 0.5) / cols) * 100;
-      return `height: 100%; width: ${(cols * r * 100).toFixed(4)}%; left: 50%; top: 0; transform: translateX(-${tx.toFixed(4)}%);`;
-    }
-    const tx = (frameIdx / cols) * 100;
-    return `width: ${(cols * 100).toFixed(4)}%; height: ${((1 / r) * 100).toFixed(4)}%; left: 0; top: 50%; transform: translate(-${tx.toFixed(4)}%, -50%);`;
   }
 
   function tabDumpMeta(item: Item) {
@@ -278,14 +262,17 @@
     const tools = toolbarHeight;
     const measure = () => {
       viewportHeight = viewport.clientHeight - tools;
-      const available = canvas.getBoundingClientRect().width;
-      if (available > 0 && width !== available) reflow(available);
+      const bounds = canvas.getBoundingClientRect();
+      canvasLeft = bounds.left;
+      return bounds.width;
     };
     // Quiet Mode restores the whole viewport after this layout, before the next resize callback.
     lock = undefined;
-    width = canvas.getBoundingClientRect().width;
-    viewportHeight = viewport.clientHeight - tools;
-    const observer = new ResizeObserver(measure);
+    width = measure();
+    const observer = new ResizeObserver(() => {
+      const available = measure();
+      if (available > 0 && width !== available) reflow(available);
+    });
     observer.observe(canvas);
     observer.observe(viewport);
     return () => observer.disconnect();
@@ -532,7 +519,7 @@
               style:left={`${cell.x}px`} style:top={`${cell.y}px`}
               style:width={`${cell.width}px`} style:height={`${cell.height}px`}
               onfocusin={() => focusTile(tile)}>
-              {@render content(tile)}
+              {@render content(cell)}
             </div>
           {/each}
         </section>
@@ -545,7 +532,8 @@
   </div>
 </div>
 
-{#snippet content(tile: GridTile)}
+{#snippet content(cell: Rect & { tile: GridTile })}
+  {@const tile = cell.tile}
   {#if tile.kind === 'arena'}
     <div role="group" class="h-full" data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
       <ArenaCollectionCard item={tile.item} collection={tile.collection} onOpen={onOpenArena} tile />
@@ -630,9 +618,8 @@
           }}
           onpointermove={(e) => {
             if (!drag && att.kind === 'video' && att.sprite_url && (att.sprite_frames ?? 0) > 1) {
-              const rect = e.currentTarget.getBoundingClientRect();
               scrubId = att.id;
-              scrubRatio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              scrubX = e.clientX;
             }
           }}
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
@@ -653,11 +640,14 @@
             {#if att.sprite_url && (att.sprite_frames ?? 0) > 1 && scrubId === att.id}
               {@const spriteUrl = resolveAssetUrl(att.sprite_url)}
               {@const frames = att.sprite_frames!}
+              {@const scrubRatio = Math.max(0, Math.min(1, (scrubX - canvasLeft - cell.x) / cell.width))}
               {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
+              {@const cover = spriteCover(spriteDims[spriteUrl], frames, idx, cell.width / cell.height)}
               <div class="pointer-events-none absolute inset-0 overflow-hidden">
                 <img src={spriteUrl} alt="" draggable="false" data-scrub-sprite={att.id}
-                  use:captureSpriteDims={spriteUrl} class="absolute max-w-none max-h-none"
-                  style={spriteImgStyle(spriteDims[spriteUrl], frames, idx)} />
+                  use:captureSpriteDims={spriteUrl} class="absolute left-1/2 top-1/2 max-w-none max-h-none"
+                  style:width={cover.widthPct + '%'} style:height={cover.heightPct + '%'}
+                  style:transform={`translate(-${cover.centerPct}%, -50%)`} />
               </div>
               <div class="scrub-track">
                 <div style:transform={`scaleX(${scrubRatio})`}></div>

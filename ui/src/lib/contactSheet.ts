@@ -37,6 +37,18 @@ function aspect(dimensions: Dimensions) {
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
 }
 
+// Size the horizontal strip against the tile, then translate by the frame center within the strip.
+export function spriteCover(dims: { w: number; h: number } | undefined, cols: number, index: number, tileRatio: number) {
+  const frameRatio = dims ? dims.w / cols / dims.h : 0;
+  const ratio = frameRatio / tileRatio;
+  if (!Number.isFinite(ratio) || ratio <= 0) return { widthPct: 0, heightPct: 0, centerPct: 0 };
+  return {
+    widthPct: cols * Math.max(1, ratio) * 100,
+    heightPct: Math.max(1, 1 / ratio) * 100,
+    centerPct: (index + 0.5) / cols * 100
+  };
+}
+
 // Choose line breaks for the whole day. An isolated last photo can otherwise grow to several screens.
 function rowEnds(ratios: number[], width: number, target: number, gap: number) {
   const cost = new Array<number>(ratios.length + 1).fill(Infinity);

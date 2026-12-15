@@ -1684,6 +1684,94 @@ test('Grain auditions in the worklet and a rename reuses the WAV for drag, downl
   await page.waitForFunction(() => window.connectedSamplers() === 0);
 });
 
+test('grid video scrubbing covers each tile without stretching when Inspector resizes the sheet', { timeout: 30000 }, async t => {
+  const form = new FormData();
+  const sizes = ['640x360', '360x640', '480x480', '840x360'];
+  try {
+    execFileSync('ffprobe', ['-version'], { timeout: 3000 });
+    for (const size of sizes) {
+      const filename = `grid-${size}.mp4`;
+      const path = join(home, filename);
+      execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=10:d=2`,
+        '-c:v', 'mpeg4', path], { timeout: 10000 });
+      form.append('files', new Blob([await readFile(path)], { type: 'video/mp4' }), filename);
+    }
+  } catch (err) {
+    if (err.code === 'ENOENT') return t.skip('Requires ffmpeg and ffprobe');
+    throw err;
+  }
+  const upload = await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form });
+  assert.equal(upload.status, 201);
+  const { id } = await upload.json();
+  let files;
+  for (let i = 0; i < 100; i++) {
+    files = (await (await fetch(baseURL + '/api/v1/items/' + id)).json()).attachments;
+    if (files.every(file => file.sprite_frames > 1)) break;
+    await delay(100);
+  }
+  assert.equal(files.filter(file => file.sprite_frames > 1).length, sizes.length);
+
+  const page = await openPage(t);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const tileFor = file => page.locator(`[data-sheet-cell] [data-attachment-id="${file.id}"]`);
+  async function checkFrame(file, pointerX, label) {
+    const sprite = tileFor(file).locator('[data-scrub-sprite]');
+    await sprite.waitFor();
+    const frame = await sprite.evaluate(async (img, { cols, pointerX }) => {
+      await img.decode();
+      const tile = img.closest('button');
+      const box = tile.getBoundingClientRect();
+      const strip = img.getBoundingClientRect();
+      const index = Math.floor((pointerX - box.x) / box.width * cols);
+      const w = strip.width / cols;
+      return {
+        ratio: w / strip.height, natural: img.naturalWidth / cols / img.naturalHeight,
+        dx: strip.x + (index + 0.5) * w - (box.x + box.width / 2),
+        dy: strip.y + strip.height / 2 - (box.y + box.height / 2),
+        fit: Math.min(w - box.width, strip.height - box.height),
+        barOffset: tile.querySelector('.scrub-track div').getBoundingClientRect().right - pointerX
+      };
+    }, { cols: file.sprite_frames, pointerX });
+    const context = `${label}, ${file.filename}, x=${pointerX}: ${JSON.stringify(frame)}`;
+    assert.ok(Math.abs(frame.ratio / frame.natural - 1) < 0.01, context);
+    assert.ok(Math.abs(frame.fit) < 1 && Math.abs(frame.dx) < 1 && Math.abs(frame.dy) < 1, context);
+    assert.ok(Math.abs(frame.barOffset) < 1, context);
+  }
+
+  const first = tileFor(files[0]);
+  for (const width of [1030, 1680]) {
+    await page.setViewportSize({ width, height: 960 });
+    for (const layout of ['Justified', 'Square']) {
+      await page.getByRole('button', { name: layout, exact: true }).click();
+      for (const open of [true, false]) {
+        const label = `${width}px ${layout}, inspector=${open}`;
+        await first.scrollIntoViewIfNeeded();
+        const box = await first.boundingBox();
+        const pointerX = box.x + box.width * 0.475;
+        await page.mouse.move(pointerX, box.y + box.height / 3);
+        await first.locator('[data-scrub-sprite]').waitFor();
+        await page.keyboard.press('i');
+        await drawer.waitFor({ state: open ? 'visible' : 'detached' });
+        await first.scrollIntoViewIfNeeded();
+        await checkFrame(files[0], pointerX, label);
+
+        for (const file of files) {
+          const tile = tileFor(file);
+          await tile.scrollIntoViewIfNeeded();
+          const rect = await tile.boundingBox();
+          const cols = file.sprite_frames;
+          for (const i of [0, Math.floor(cols / 2), cols - 1]) {
+            const x = rect.x + rect.width * (i + 0.5) / cols;
+            await page.mouse.move(x, rect.y + rect.height / 2);
+            await checkFrame(file, x, label);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('the contact sheet keeps a focused photo in place and separates marquee from click', async t => {
   const page = await openPage(t);
   const { post } = await uploadImages(page, Array.from({ length: 18 }, (_, i) => `contact-${i}.png`));

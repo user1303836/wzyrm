@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   dayHeaderHeight, intersects, layoutDays, marqueeRect, marqueeSelection, moveInSheet, packSheet, sheetAnchor,
-  sheetPreferences, sheetStorageKey, timelineIndex
+  sheetPreferences, sheetStorageKey, spriteCover, timelineIndex
 } from '../src/lib/contactSheet.ts';
 
 const square = sheetPreferences(null);
@@ -10,6 +10,33 @@ const justified = { ...square, layout: 'justified' };
 const photos = [3 / 2, 2 / 3, 1, 2, 4 / 3, 3 / 4, 5 / 2, 1, 3, 1 / 2, 1, 2, 1]
   .map(width => ({ width, height: 1 }));
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
+
+test('scrub frames cover square and justified tiles at their natural aspect and center the chosen frame', () => {
+  const frames = [[320, 180], [180, 320], [320, 320], [420, 180], [320, 138]];
+  for (const tileRatio of [1, 16 / 9, 9 / 16, 4 / 3, 21 / 9, 2.39, 0.5, 0.25, 4]) {
+    const height = 183.75, width = height * tileRatio;
+    for (const [w, h] of frames) {
+      for (const cols of [1, 8, 10, 12, 20]) {
+        for (let i = 0; i < cols; i++) {
+          const cover = spriteCover({ w: cols * w, h }, cols, i, tileRatio);
+          const stripWidth = width * cover.widthPct / 100;
+          const frameWidth = stripWidth / cols;
+          const frameHeight = height * cover.heightPct / 100;
+          const left = width / 2 - stripWidth * cover.centerPct / 100 + i * frameWidth;
+          near(frameWidth / frameHeight, w / h);
+          near(Math.min(frameWidth / width, frameHeight / height), 1);
+          near(left + frameWidth / 2, width / 2);
+        }
+      }
+    }
+  }
+});
+
+test('a missing or unmeasured sprite leaves the poster visible', () => {
+  for (const dims of [undefined, { w: 0, h: 180 }, { w: 320, h: 0 }]) {
+    assert.equal(spriteCover(dims, 10, 0, 1).widthPct, 0);
+  }
+});
 
 test('square columns follow available width and target size, including a 660px drawer layout', () => {
   for (const [width, size, columns] of [[660, 200, 3], [1100, 200, 5], [660, 340, 2], [86, 110, 1]]) {
