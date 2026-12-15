@@ -267,16 +267,24 @@ pub fn is_loopback_url(hub_url: &str) -> bool {
     )
 }
 
-/// Extract `host:port` for `--listen` when spawning `wzyrmd` for a local URL.
+fn local_hub_url(configured: &str) -> String {
+    if is_loopback_url(configured) {
+        normalize_hub_url(configured)
+    } else {
+        DEFAULT_HUB_URL.to_owned()
+    }
+}
+
+// Only wzyrmd manages the optional LAN socket, including restoring it on restart.
 pub fn extract_listen_addr(hub_url: &str) -> Option<String> {
     let normalized = normalize_hub_url(hub_url);
     let parsed = Url::parse(&normalized).ok()?;
     let host = parsed.host_str()?;
-    let port = parsed.port_or_known_default().unwrap_or(7433);
-    if host == "localhost" {
-        Some(format!("127.0.0.1:{port}"))
-    } else {
-        Some(format!("{host}:{port}"))
+    let port = parsed.port_or_known_default()?;
+    match host {
+        "localhost" | "127.0.0.1" => Some(format!("127.0.0.1:{port}")),
+        "::1" | "[::1]" => Some(format!("[::1]:{port}")),
+        _ => None,
     }
 }
 
@@ -615,11 +623,7 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
     // Serialize concurrent autostart + manual start calls so two daemons never race on port bind.
     let _start_guard = state.hub.start_lock.lock().await;
     let cfg = load_hub_config(app);
-    let target_url = if is_loopback_url(&cfg.url) {
-        cfg.url.clone()
-    } else {
-        DEFAULT_HUB_URL.to_string()
-    };
+    let target_url = local_hub_url(&cfg.url);
 
     let binary = find_wzyrmd_binary();
     let binary_str = binary.as_ref().map(|p| p.to_string_lossy().into_owned());
@@ -652,9 +656,8 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
     };
 
     let mut cmd = Command::new(&bin_path);
-    if let Some(listen) = extract_listen_addr(&target_url) {
-        cmd.arg("--listen").arg(listen);
-    }
+    let listen = extract_listen_addr(&target_url).ok_or("Invalid local hub address")?;
+    cmd.arg("--listen").arg(listen);
 
     // macOS GUI launches inherit a stripped PATH lacking Homebrew/user bins needed by yt-dlp/ffmpeg.
     #[cfg(target_os = "macos")]
@@ -884,6 +887,39 @@ mod tests {
             extract_listen_addr("http://localhost:8444").as_deref(),
             Some("127.0.0.1:8444")
         );
+        assert_eq!(
+            extract_listen_addr(&local_hub_url("http://[::1]:8123")).as_deref(),
+            Some("[::1]:8123")
+        );
+    }
+
+    #[test]
+    fn local_start_stays_on_loopback_after_pairing_with_another_hub() {
+        let mut cfg = HubConfig::default();
+        for url in [
+            "http://192.168.1.10:7433",
+            "https://studio.example.ts.net",
+            "http://0.0.0.0:7433",
+            "http://[::]:7433",
+        ] {
+            apply_hub_config_update(
+                &mut cfg,
+                url.into(),
+                Some("session".into()),
+                false,
+                Some("lib_paired".into()),
+                None,
+            );
+            assert_eq!(cfg.url, url);
+            assert!(!cfg.autostart_local);
+            assert_eq!(cfg.token.as_deref(), Some("session"));
+            assert_eq!(cfg.library_id.as_deref(), Some("lib_paired"));
+            assert_eq!(extract_listen_addr(&cfg.url), None);
+            assert_eq!(
+                extract_listen_addr(&local_hub_url(&cfg.url)).as_deref(),
+                Some("127.0.0.1:7433")
+            );
+        }
     }
 
     #[test]

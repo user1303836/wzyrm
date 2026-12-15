@@ -38,11 +38,12 @@ func TestClipboardHandoffOnlyOnExplicitShare(t *testing.T) {
 	if _, err = d.RequestPairing(ctx, token, "Galaxy S25", "android", "Android 15"); err != nil {
 		t.Fatal(err)
 	}
-	_, device, secret, err := d.ApprovePairingSession(ctx, session.ID)
+	_, device, err := d.ApprovePairingSession(ctx, session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = d.ClaimPairingSession(ctx, session.ID, token); err != nil {
+	_, _, secret, err := d.ClaimPairingSession(ctx, session.ID, token)
+	if err != nil {
 		t.Fatal(err)
 	}
 	headers := map[string]string{"Authorization": "Bearer " + secret, "X-Wzyrm-Client": "phone-tab"}
@@ -165,7 +166,7 @@ func TestClipboardSingleFileAndSourceTrust(t *testing.T) {
 			t.Fatalf("invalid selection got %d", rec.Code)
 		}
 	}
-	if send(id, map[string]string{"X-Forwarded-For": "10.0.0.5"}) != http.StatusForbidden {
+	if send(id, map[string]string{"X-Forwarded-For": "10.0.0.5"}) != http.StatusUnauthorized {
 		t.Fatal("unpaired proxied request treated as local owner")
 	}
 	batch, _ := json.Marshal(map[string]any{"source_device": "Office", "attachment_ids": []string{id, other}})

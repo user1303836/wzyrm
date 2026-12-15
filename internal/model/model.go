@@ -397,6 +397,18 @@ type PairingSession struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// State groups the wire-compatible pairing statuses into user-visible steps.
+func (p PairingSession) State() string {
+	switch p.Status {
+	case "requested":
+		return "waiting"
+	case "claimed":
+		return "connected"
+	default:
+		return p.Status
+	}
+}
+
 type TailscaleStatus struct {
 	Mode           string `json:"mode"`
 	Installed      bool   `json:"installed"`

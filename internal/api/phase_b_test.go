@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/user1303836/wzyrm/internal/model"
 )
@@ -47,6 +46,7 @@ func TestQRPairingLifecycleAuthEnforcementAndRevocation(t *testing.T) {
 		}
 	})
 	h := srv.Handler()
+	srv.pairingTransport = serveHealth(t, h, "https://studio.tail99.ts.net")
 
 	sub := srv.bus.Subscribe(nil, 32)
 	defer srv.bus.Unsubscribe(sub)
@@ -111,10 +111,40 @@ func TestQRPairingLifecycleAuthEnforcementAndRevocation(t *testing.T) {
 		t.Fatalf("poll valid token = %d %s", pollRec.Code, pollRec.Body.String())
 	}
 
-	// 4. Owner approves pairing -> status="approved", broadcasts device.paired.
+	checkState := func(status, state string) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/pairing/" + created.ID, "/api/v1/pairing/poll?id=" + created.ID + "&pair_token=" + created.PairToken} {
+			rec := doReq(h, http.MethodGet, path, nil, nil)
+			var got struct{ Status, State string }
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Status != status || got.State != state {
+				t.Fatalf("expected %s/%s, got %+v", status, state, got)
+			}
+		}
+	}
+	checkState("requested", "waiting")
+
+	// 4. Approval alone must not broadcast a connection.
 	appRec := doReq(h, http.MethodPost, "/api/v1/pairing/"+created.ID+"/approve", nil, nil)
 	if appRec.Code != http.StatusOK {
 		t.Fatalf("POST /pairing/{id}/approve = %d %s", appRec.Code, appRec.Body.String())
+	}
+
+	checkState("approved", "approved")
+	if !strings.Contains(appRec.Body.String(), `"state":"approved"`) || strings.Contains(appRec.Body.String(), "session_token") {
+		t.Fatal("unexpected approval response")
+	}
+	for _, step := range []struct{ kind, state string }{{"pairing.requested", "waiting"}, {"pairing.approved", "approved"}} {
+		select {
+		case ev := <-sub.C:
+			if ev.Type != step.kind || ev.Payload.(map[string]any)["state"] != step.state {
+				t.Fatalf("unexpected pairing event %s", ev.Type)
+			}
+		default:
+			t.Fatal("missing event", step.kind)
+		}
+	}
+	if len(sub.C) != 0 {
+		t.Fatal("approval emitted additional events before claim")
 	}
 
 	// 5. Phone claims pairing over HTTPS proxy -> gets HttpOnly Secure SameSite=Lax cookie + session_token.
@@ -149,7 +179,11 @@ func TestQRPairingLifecycleAuthEnforcementAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected wzyrm_session cookie: %+v", sessCookie)
 	}
 
-	// Double-claim must fail (409) and ephemeral secret must be wiped.
+	checkState("claimed", "connected")
+	if !strings.Contains(claimRec.Body.String(), `"state":"connected"`) {
+		t.Fatal("missing connected state on successful claim")
+	}
+	// Double-claim must fail (409).
 	if dupClaim := doReqRemote(h, http.MethodPost, "/api/v1/pairing/claim", "100.64.0.5:50001", claimBody, map[string]string{"Content-Type": "application/json"}); dupClaim.Code != http.StatusConflict {
 		t.Fatalf("duplicate claim = %d, want 409", dupClaim.Code)
 	}
@@ -217,21 +251,20 @@ func TestQRPairingLifecycleAuthEnforcementAndRevocation(t *testing.T) {
 		t.Fatalf("revoked cookie on loopback = %d, want 401", rec.Code)
 	}
 
-	// Verify pairing.requested, device.paired, and device.revoked WS events were broadcast.
-	seen := map[string]bool{}
-	deadline := time.After(200 * time.Millisecond)
-drain:
-	for {
+	for _, want := range []string{"device.paired", "device.revoked"} {
 		select {
 		case ev := <-sub.C:
-			seen[ev.Type] = true
-		case <-deadline:
-			break drain
-		}
-	}
-	for _, wantEv := range []string{"pairing.requested", "device.paired", "device.revoked"} {
-		if !seen[wantEv] {
-			t.Fatalf("missing expected WS event %q (saw %v)", wantEv, seen)
+			if ev.Type != want {
+				t.Fatalf("expected %s, got %s", want, ev.Type)
+			}
+			if ev.Type == "device.paired" {
+				payload := ev.Payload.(map[string]any)
+				if payload["state"] != "connected" || payload["pairing_id"] != created.ID || payload["device"].(*model.Device).ID != claimed.Device.ID {
+					t.Fatal("invalid device.paired event")
+				}
+			}
+		default:
+			t.Fatal("missing event", want)
 		}
 	}
 }

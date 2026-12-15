@@ -101,3 +101,29 @@ func TestServicePeerCacheFiltersSelf(t *testing.T) {
 		t.Fatalf("expected cached Studio NAS peer, got %+v", hubs)
 	}
 }
+
+func TestLANStopWithdrawsOnlyTheAdvertisedAddress(t *testing.T) {
+	service := NewService(false, nil)
+	announce := func(ip string, ttl uint32) {
+		t.Helper()
+		pkt := EncodeResponse(HubAnnouncement{
+			HostName: "studio.local", InstanceName: "Studio", LibraryID: "library",
+			IP: ip, Port: 7433, Role: "desktop", PairEnabled: true,
+		}, ttl)
+		_, records, err := DecodePacket(pkt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.observe(records, ip)
+	}
+	announce("192.168.1.2", 120)
+	announce("192.168.1.3", 120)
+	announce("192.168.1.2", 0)
+	if service.peers["library"].hub.IP != "192.168.1.3" {
+		t.Fatal("old Wi-Fi address displaced the current hub")
+	}
+	announce("192.168.1.3", 0)
+	if len(service.peers) != 0 {
+		t.Fatal("disabled Wi-Fi hub stayed in the nearby list")
+	}
+}

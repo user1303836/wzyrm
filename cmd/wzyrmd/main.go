@@ -150,31 +150,9 @@ func main() {
 		}
 	}()
 
-	lanDiscEnabled := cfg.LANDiscoveryDefault()
-	if raw, ok, err := database.GetMeta(ctx, "discovery.lan_enabled"); err == nil && ok {
-		lanDiscEnabled = raw == "true"
-	} else if database.GetPrefBool(ctx, "lan_discovery_enabled") {
-		lanDiscEnabled = true
-	}
-	_, listenPortStr, _ := net.SplitHostPort(cfg.Server.Listen)
-	listenPort := 7433
-	if listenPortStr != "" {
-		_, _ = fmt.Sscanf(listenPortStr, "%d", &listenPort)
-	}
-	discSvc := discovery.NewService(lanDiscEnabled, func() discovery.HubAnnouncement {
-		libID, _ := database.LibraryID(context.Background())
-		host := discovery.DefaultHostName()
-		return discovery.HubAnnouncement{
-			InstanceName: host,
-			HostName:     host + ".local",
-			IP:           discovery.LocalLANIP(),
-			Port:         listenPort,
-			LibraryID:    libID,
-			Role:         cfg.Server.Role,
-			PairEnabled:  true,
-		}
-	})
+	discSvc := discovery.NewService(false, apiSrv.LANAnnouncement)
 	apiSrv.SetDiscoveryService(discSvc)
+	apiSrv.StartLAN(ctx, ln.Addr())
 	discSvc.Start(ctx)
 
 	handler := apiSrv.Handler()

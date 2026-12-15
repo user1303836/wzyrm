@@ -222,6 +222,8 @@ func (d *DB) RequestPairing(ctx context.Context, pairToken, deviceName, deviceKi
 		sess.DeviceKind = kind
 		sess.DevicePlatform = platform
 		return sess, nil
+	case "approved":
+		return sess, nil
 	case "expired":
 		return nil, ErrPairingExpired
 	default:
@@ -274,81 +276,52 @@ func (d *DB) applyPairingExpiry(ctx context.Context, sess *model.PairingSession)
 	}
 }
 
-func (d *DB) ApprovePairingSession(ctx context.Context, id string) (*model.PairingSession, *model.Device, string, error) {
-	rawHex, err := randomHex(32)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	secret := DeviceTokenPrefix + rawHex
-	sessionHash := sha256Hex(secret)
-
+func (d *DB) ApprovePairingSession(ctx context.Context, id string) (*model.PairingSession, *model.Device, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRowContext(ctx, `
+	sess, _, err := scanPairingSession(tx.QueryRowContext(ctx, `
 		SELECT id, token_hash, verify_code, status, device_name, device_kind, device_platform, issued_device_id, expires_at, created_at
 		FROM pairing_sessions WHERE id = ?
-	`, strings.TrimSpace(id))
-	sess, _, err := scanPairingSession(row)
+	`, strings.TrimSpace(id)))
 	if err != nil {
-		return nil, nil, "", err
-	}
-
-	now := time.Now().UTC()
-	if now.After(sess.ExpiresAt) {
-		_, _ = tx.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'expired' WHERE id = ?`, sess.ID)
-		_ = tx.Commit()
-		return nil, nil, "", ErrPairingExpired
+		return nil, nil, err
 	}
 	if sess.Status != "requested" {
-		return nil, nil, "", ErrConflict
+		return nil, nil, ErrConflict
+	}
+	now := time.Now().UTC()
+	if !now.Before(sess.ExpiresAt) {
+		return nil, nil, ErrPairingExpired
 	}
 
-	devName := trimRunes(sess.DeviceName, 80)
-	if devName == "" {
-		devName = "Paired device"
-	}
+	// Reserve the ID for older clients that expect a device in the approval response.
 	dev := &model.Device{
-		ID:        d.NewID(),
-		Name:      devName,
-		Kind:      normalizeDeviceKind(sess.DeviceKind),
-		Platform:  trimRunes(sess.DevicePlatform, 80),
-		CreatedAt: now,
+		ID: d.NewID(), Name: sess.DeviceName, Kind: sess.DeviceKind, Platform: sess.DevicePlatform, CreatedAt: now,
 	}
-	nowStr := now.Format(time.RFC3339Nano)
-
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO devices (id, name, kind, platform, session_hash, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, dev.ID, dev.Name, dev.Kind, dev.Platform, sessionHash, nowStr); err != nil {
-		return nil, nil, "", err
-	}
-
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE pairing_sessions SET status = 'approved', issued_device_id = ? WHERE id = ?
 	`, dev.ID, sess.ID); err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
-
-	// Auto-enable require_device_pairing on first paired device unless user already explicitly set it.
-	_, _ = tx.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO user_prefs (key, value_json, updated_at)
 		VALUES ('require_device_pairing', 'true', ?)
-	`, nowStr)
-
-	if err := tx.Commit(); err != nil {
-		return nil, nil, "", err
+	`, now.Format(time.RFC3339Nano)); err != nil {
+		return nil, nil, err
 	}
-
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
 	sess.Status = "approved"
 	sess.IssuedDeviceID = dev.ID
-	return sess, dev, secret, nil
+	return sess, dev, nil
 }
 
 func (d *DB) DenyPairingSession(ctx context.Context, id string) (*model.PairingSession, error) {
@@ -363,7 +336,7 @@ func (d *DB) DenyPairingSession(ctx context.Context, id string) (*model.PairingS
 	if err != nil {
 		return nil, err
 	}
-	if sess.Status != "waiting" && sess.Status != "requested" {
+	if sess.Status != "waiting" && sess.Status != "requested" && sess.Status != "approved" {
 		return nil, ErrConflict
 	}
 	if _, err := d.sql.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'denied' WHERE id = ?`, sess.ID); err != nil {
@@ -373,10 +346,10 @@ func (d *DB) DenyPairingSession(ctx context.Context, id string) (*model.PairingS
 	return sess, nil
 }
 
-func (d *DB) ClaimPairingSession(ctx context.Context, id, pairToken string) (*model.PairingSession, *model.Device, error) {
+func (d *DB) ClaimPairingSession(ctx context.Context, id, pairToken string) (*model.PairingSession, *model.Device, string, error) {
 	pairToken = strings.TrimSpace(pairToken)
 	if pairToken == "" {
-		return nil, nil, ErrNotFound
+		return nil, nil, "", ErrNotFound
 	}
 
 	d.writeMu.Lock()
@@ -384,63 +357,63 @@ func (d *DB) ClaimPairingSession(ctx context.Context, id, pairToken string) (*mo
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRowContext(ctx, `
+	sess, storedHash, err := scanPairingSession(tx.QueryRowContext(ctx, `
 		SELECT id, token_hash, verify_code, status, device_name, device_kind, device_platform, issued_device_id, expires_at, created_at
 		FROM pairing_sessions WHERE id = ?
-	`, strings.TrimSpace(id))
-	sess, storedHash, err := scanPairingSession(row)
+	`, strings.TrimSpace(id)))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(sha256Hex(pairToken))) != 1 {
-		return nil, nil, ErrNotFound
+		return nil, nil, "", ErrNotFound
 	}
 
 	now := time.Now().UTC()
-	if now.After(sess.ExpiresAt) {
-		_, _ = tx.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'expired' WHERE id = ?`, sess.ID)
-		_ = tx.Commit()
-		return nil, nil, ErrPairingExpired
+	if !now.Before(sess.ExpiresAt) {
+		return nil, nil, "", ErrPairingExpired
 	}
 	if sess.Status != "approved" || sess.IssuedDeviceID == "" {
-		return nil, nil, ErrConflict
+		return nil, nil, "", ErrConflict
 	}
-
-	res, err := tx.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'claimed' WHERE id = ? AND status = 'approved'`, sess.ID)
+	raw, err := randomHex(32)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, nil, ErrConflict
-	}
-
-	var dev model.Device
-	var createdAt string
-	var lastSeen, revokedAt sql.NullString
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, name, kind, platform, created_at, last_seen_at, revoked_at
-		FROM devices WHERE id = ? AND revoked_at IS NULL
-	`, sess.IssuedDeviceID).Scan(&dev.ID, &dev.Name, &dev.Kind, &dev.Platform, &createdAt, &lastSeen, &revokedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, nil, err
+	secret := DeviceTokenPrefix + raw
+	dev := &model.Device{
+		ID: sess.IssuedDeviceID, Name: sess.DeviceName, Kind: sess.DeviceKind, Platform: sess.DevicePlatform,
+		CreatedAt: now, LastSeenAt: &now,
 	}
 	nowStr := now.Format(time.RFC3339Nano)
-	_, _ = tx.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, nowStr, dev.ID)
-	dev.CreatedAt = parseTime(createdAt)
-	dev.LastSeenAt = &now
-
+	// Older hubs inserted an unused device at approval. Never reactivate a revoked or used session.
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO devices (id, name, kind, platform, session_hash, created_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET session_hash = excluded.session_hash, last_seen_at = excluded.last_seen_at
+		WHERE revoked_at IS NULL AND last_seen_at IS NULL
+	`, dev.ID, dev.Name, dev.Kind, dev.Platform, sha256Hex(secret), nowStr, nowStr)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, nil, "", ErrConflict
+	}
+	res, err = tx.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'claimed' WHERE id = ? AND status = 'approved'`, sess.ID)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, nil, "", ErrConflict
+	}
 	if err := tx.Commit(); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	sess.Status = "claimed"
-	return sess, &dev, nil
+	return sess, dev, secret, nil
 }
 
 func (d *DB) AuthenticateDeviceSession(ctx context.Context, secret string) (*model.Device, error) {

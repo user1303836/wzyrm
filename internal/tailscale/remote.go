@@ -56,6 +56,19 @@ func (m *RemoteAccessManager) IsEmbeddedActive() bool {
 	return m.active
 }
 
+// EmbeddedTransport resolves the hub inside tsnet even without a system Tailscale installation.
+func (m *RemoteAccessManager) EmbeddedTransport() http.RoundTripper {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tsSrv == nil || !m.listenerReady {
+		return nil
+	}
+	return m.tsSrv.HTTPClient().Transport
+}
+
 func (m *RemoteAccessManager) Resolver() func(r *http.Request) (string, bool) {
 	return func(r *http.Request) (string, bool) {
 		if m == nil {
