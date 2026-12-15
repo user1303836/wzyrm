@@ -56,7 +56,7 @@ Grab an installer from **[GitHub Releases](https://github.com/user1303836/wzyrm/
 | **Standalone Hub & CLI** | `wzyrm-hub-v*-<os>-<arch>.tar.gz` (`.zip` on Windows) |
 | **Docker / NAS** (`amd64` / `arm64`) | `ghcr.io/user1303836/wzyrm:latest` ([docker-compose.yml](./docker-compose.yml)) |
 
-1. Open **wzyrm** and choose **Use This Computer** — your local hub starts in the background and saves everything privately in `~/.wzyrm`.
+1. Open **wzyrm** — your local hub starts automatically in the background and saves everything privately in `~/.wzyrm` (or switch to another computer via **Connect Existing Hub** / **Restore from backup**).
 2. Drop screenshots, links, `.wav` bounces, videos, or notes into `#general` (or **Scratchpad** `#_` for 14-day temporary drops).
 3. Click **Add a device** and choose **At home or in the studio** for trusted Local Wi-Fi or **Anywhere** for encrypted Tailscale access. Scan the code on your phone or choose **Copy link** and paste it into **Hub Address** on another computer. Check the six digits before you approve. You can revoke access in **Settings → Devices**.
 

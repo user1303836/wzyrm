@@ -378,10 +378,9 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
   * **Hotkeys:** Clean two-column list of actions + clickable keycap recorder (`Mod+K`, `Mod+F`, `Mod+Shift+G`, `Mod+Shift+P`, `Mod+\`, `/`, `Mod+,`, `Escape`), live conflict detection, and `Reset defaults`, persisted via `/api/v1/prefs`.
   * **Tokens & Agents:** Scoped API tokens + hub diagnostics (neatly tucked away so non-experts never trip over them).
 * **Onboarding / Connect Modal (`OnboardingModal.svelte`):**
-  * Shown on first launch (or when hub is unreachable / opened from Status Strip).
-  * Plain-English two-option picker:
-    1. **Use This Computer** — starts or connects to the local `wzyrmd` hub automatically with one click (`127.0.0.1:7433`).
-    2. **Connect Existing Hub** — paste a complete pairing link into **Hub Address** to start the six-digit confirmation, select a nearby library or enter an address and optional access token.
+  * On first desktop launch, wzyrm starts the local hub automatically and lands directly in an empty `#general` workspace with a calm welcome prompt (*"Your library is ready on this Mac."*). The Connect modal opens when the hub is unreachable or when switching hubs / restoring from backup:
+    1. **Use This Computer** — connects to the local `wzyrmd` hub (`127.0.0.1:7433`).
+    2. **Connect Existing Hub** — paste a complete pairing link into **Hub Address** to start the six-digit confirmation, select a nearby library or enter an address and optional access token, or choose **Restore from backup**.
   * **Add a device** asks where the library will be used. Show a QR code and copyable link only after checking the chosen Wi-Fi or Tailscale connection. Keep **Approved** visible until the device claims its session. Show the first live save from that device with drag-out and **Show**.
 * **Incoming saves** appear in one compact, draggable overlay above the status strip. Pause the 12-second timer during hover, keyboard focus or drag. Keep the active file stable during bursts. On compact screens **From devices** gives each file a thumb-sized Copy, Open and Share or Download action.
 

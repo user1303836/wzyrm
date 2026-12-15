@@ -485,7 +485,7 @@
 
         {#if offlineCachedBlobs > 0}
           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] tabular-nums">
-            {offlineCachedBlobs} {offlineCachedBlobs === 1 ? 'file' : 'files'} ({formatBytes(offlineCachedBytes)}) kept available offline
+            {offlineCachedBlobs} {offlineCachedBlobs === 1 ? 'file' : 'files'} ({formatBytes(offlineCachedBytes)}) kept on {status?.hub?.host_name || 'hub'}
           </div>
         {/if}
       </div>

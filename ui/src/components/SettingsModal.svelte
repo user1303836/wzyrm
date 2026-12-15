@@ -687,7 +687,7 @@
     if (r.match_contains) conds.push(`"${r.match_contains}"`);
     const acts: string[] = [];
     if (r.action_channel_slug) acts.push(channelLabel(r.action_channel_slug));
-    if (r.action_add_tags?.length) acts.push(r.action_add_tags.map((t) => `#${t}`).join(' '));
+    if (r.action_add_tags?.length) acts.push(r.action_add_tags.map((t) => `Tag ${t}`).join(', '));
     return `${conds.length ? conds.join(' · ') : 'any drop'} → ${acts.join(' + ')}`;
   }
 

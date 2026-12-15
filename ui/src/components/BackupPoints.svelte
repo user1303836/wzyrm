@@ -36,7 +36,7 @@
   <dt>Linked originals</dt>
   <dd>{point.coverage.linked_included.toLocaleString()} included · {point.coverage.linked_excluded.toLocaleString()} excluded</dd>
   <dt>Space on this hub</dt>
-  <dd>{formatBytes(point.required_bytes)} needed{#if info.available_bytes !== undefined} · {formatBytes(info.available_bytes)} free{/if}</dd>
+  <dd>{formatBytes(point.required_bytes)} needed{#if info.available_bytes !== undefined}{' · '}{formatBytes(info.available_bytes)} free{/if}</dd>
 </dl>
 {#if point.coverage.linked_excluded}
   <p>Excluded files stay on their original drive. Their contents won’t be available here.</p>
