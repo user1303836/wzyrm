@@ -35,6 +35,18 @@ class PendingShareTest {
     }
 
     @Test
+    fun retryPreservesTheDestinationIdEvenIfTheOldSlugIsReused() {
+        val dir = temp.newFolder("old")
+        File(dir, "share.json").writeText(
+            """{"channel":"music","channel_id":"channel-a","body":"song","tags":[],"clipboard":false,"files":[]}"""
+        )
+        val retry = File(temp.root, "retry")
+        PendingShare.read(dir).retain(retry)
+        val data = org.json.JSONObject(File(retry, "share.json").readText())
+        assertEquals("channel-a", data.optString("channel_id"))
+    }
+
+    @Test
     fun partialCopiesAreNotPresentedAsRecoverable() {
         val dir = File(temp.root, "truncated")
         assertThrows(IllegalStateException::class.java) {

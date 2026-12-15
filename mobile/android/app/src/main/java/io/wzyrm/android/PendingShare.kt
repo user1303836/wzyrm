@@ -11,7 +11,8 @@ internal data class PendingShare(
     val body: String,
     val tags: List<String>,
     val clipboard: Boolean,
-    val files: List<ByteSource>
+    val files: List<ByteSource>,
+    val channelId: String? = null
 ) {
     // Temporary content grants end with the service. Copy only failed uploads while access is live.
     fun retain(dir: File) {
@@ -28,7 +29,7 @@ internal data class PendingShare(
                 entries.put(JSONObject().put("name", source.filename).put("type", source.mimeType))
             }
             File(staging, MANIFEST).writeText(JSONObject()
-                .put("channel", channel).put("body", body).put("tags", JSONArray(tags))
+                .put("channel", channel).put("channel_id", channelId).put("body", body).put("tags", JSONArray(tags))
                 .put("clipboard", clipboard).put("files", entries).toString())
             check(staging.renameTo(dir))
         } finally {
@@ -58,7 +59,7 @@ internal data class PendingShare(
                         override fun openStream(skipBytes: Long): InputStream =
                             file.inputStream().apply { channel.position(skipBytes) }
                     }
-                })
+                }, data.optString("channel_id", "").takeIf { it.isNotBlank() })
         }
     }
 }

@@ -115,6 +115,13 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
     }
 
     fun saveCachedChannels(channels: List<ChannelSummary>) {
+        val previous = getCachedChannels().associateBy { it.slug }
+        val current = channels.associateBy { it.id }
+        val recent = recentChannels().mapNotNull { slug ->
+            val old = previous[slug]
+            if (old == null || old.id == old.slug) channels.firstOrNull { it.slug == slug }?.slug
+            else current[old.id]?.slug
+        }.distinct()
         val arr = JSONArray()
         channels.forEach { ch ->
             arr.put(
@@ -126,7 +133,8 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
                     .put("default_ttl_sec", ch.defaultTtlSec)
             )
         }
-        prefs.edit().putString(KEY_CACHED_CHANNELS, arr.toString()).apply()
+        prefs.edit().putString(KEY_CACHED_CHANNELS, arr.toString())
+            .putString(KEY_RECENT_CHANNELS, JSONArray(recent).toString()).apply()
     }
 
     companion object {

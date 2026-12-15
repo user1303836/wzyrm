@@ -63,6 +63,18 @@ class HubConfigTest {
     }
 
     @Test
+    fun quickSaveFollowsTheOriginalChannelWhenAnotherTakesItsName() {
+        val old = ChannelSummary("channel-a", "music", "Music", "stream")
+        val other = ChannelSummary("channel-b", "films", "Films", "stream")
+        config.saveCachedChannels(listOf(old, other))
+        config.rememberChannel("music")
+        config.saveCachedChannels(listOf(other.copy(slug = "music"), old.copy(slug = "loops")))
+        val reopened = HubConfig(prefs)
+        assertEquals("loops", reopened.shareDestination(reopened.getCachedChannels()))
+        assertEquals(listOf("loops"), reopened.recentChannels())
+    }
+
+    @Test
     fun temporaryShareDoesNotReplaceTheLastPermanentDestination() {
         config.rememberChannel("music")
         config.rememberChannel("_")
