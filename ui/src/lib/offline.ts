@@ -8,8 +8,6 @@ const STORE_FEEDS = 'feeds';
 const STORE_OUTBOX = 'outbox';
 const LIBRARY_ID_KEY = 'wzyrm_library_id';
 
-export const MAX_OFFLINE_QUEUE_BYTES = 25 * 1024 * 1024; // 25 MB per queued offline item
-
 let connection: Promise<IDBDatabase> | undefined;
 let storageWarningHandler: ((msg: string) => void) | null = null;
 let lastStorageWarnAt = 0;
@@ -111,34 +109,27 @@ async function idbGet<T>(store: string, key: string): Promise<T | null> {
   }
 }
 
-async function idbPutStrict(store: string, key: string | null, value: unknown): Promise<void> {
+async function writeTransaction(store: string, write: (os: IDBObjectStore) => void): Promise<void> {
   const db = await openIDB();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    const os = tx.objectStore(store);
-    const req = key !== null ? os.put(value, key) : os.put(value);
+    const tx = db.transaction(store, 'readwrite', store === STORE_OUTBOX ? { durability: 'strict' } : undefined);
     tx.oncomplete = () => resolve();
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    try {
+      write(tx.objectStore(store));
+    } catch (error) {
+      tx.abort();
+      reject(error);
+    }
   });
 }
 
 async function idbPutSoft(store: string, key: string | null, value: unknown): Promise<void> {
   try {
-    await idbPutStrict(store, key, value);
+    await writeTransaction(store, os => os.put(value, key ?? undefined));
   } catch (err) {
     reportCacheWriteWarning(err);
   }
-}
-
-async function idbDelete(store: string, key: string): Promise<void> {
-  const db = await openIDB();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
-  });
 }
 
 type CachedBootstrap = BootstrapResponse & { cacheHub?: string };
@@ -228,6 +219,9 @@ export async function renameCachedChannels(libraryId: string, index: ChannelInde
 
 const sessionDrops = new Map<string, QueuedDrop>();
 const persisted = new Map<string, QueuedDrop>();
+const uploading = new Set<string>();
+const writing = new Set<QueuedDrop>();
+let flushingMemory: Promise<void> | undefined;
 
 export const outboxSignal = 'wzyrm_outbox_change';
 
@@ -235,32 +229,127 @@ function signalChange() {
   try { localStorage.setItem(outboxSignal, crypto.randomUUID()); } catch {}
 }
 
-// A rejected or aborted transaction must keep the original File objects alive.
-export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> {
-  const { memoryOnly, ...value } = drop;
-  const normalized: QueuedDrop = {
-    ...value,
+// Commit the entire split before transmitting its first file.
+export async function stageOfflineDrops(drops: QueuedDrop[], mode: 'stage' | 'restore' | 'edit' = 'stage'): Promise<QueuedDrop[]> {
+  const copies: QueuedDrop[] = drops.map(({ memoryOnly, uploading, ...drop }) => ({
+    ...drop,
     libraryId: drop.libraryId ?? getStoredLibraryId() ?? undefined,
     state: drop.state ?? 'queued',
     attempts: drop.attempts ?? 0
-  };
+  }));
+  for (const drop of copies) writing.add(drop);
   try {
-    if (drop.files.reduce((size, f) => size + f.size, 0) > MAX_OFFLINE_QUEUE_BYTES) {
-      throw new Error('Files over 25 MB are held in this window.');
+    let stale = false;
+    await writeTransaction(STORE_OUTBOX, store => {
+      if (mode !== 'edit') {
+        for (const drop of copies) store.put(drop);
+        return;
+      }
+      // A delayed draft write must not recreate a discarded or resubmitted transfer.
+      const [edit] = copies;
+      const request = store.get(edit.id);
+      request.onsuccess = () => {
+        const current = request.result as QueuedDrop | undefined;
+        if (current?.state === 'editing' && current.channelId === edit.channelId) store.put(edit);
+        else stale = true;
+      };
+    });
+    if (stale) return [];
+    for (const drop of copies) {
+      persisted.set(drop.id, drop);
+      sessionDrops.delete(drop.id);
+      releaseDropUrls(drop.id);
     }
-    await idbPutStrict(STORE_OUTBOX, null, normalized);
-    persisted.set(drop.id, normalized);
-    sessionDrops.delete(drop.id);
     signalChange();
   } catch (err) {
-    normalized.memoryOnly = describeStorageError(err, 'Local storage unavailable');
-    normalized.state = 'needs_attention';
-    sessionDrops.set(drop.id, normalized);
+    if (mode === 'restore') throw new Error(describeStorageError(err, 'Could not pause this transfer for editing.'));
+    for (const drop of copies) holdInMemory(drop, describeStorageError(err, 'Local storage unavailable'));
+  } finally {
+    for (const drop of copies) writing.delete(drop);
   }
-  return normalized;
+  return copies;
 }
 
-export const updateOfflineDrop = enqueueOfflineDrop;
+function holdInMemory(drop: QueuedDrop, reason: string) {
+  drop.memoryOnly = reason;
+  if (drop.state !== 'editing') drop.state = 'needs_attention';
+  sessionDrops.set(drop.id, drop);
+  return drop;
+}
+
+export async function enqueueOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> {
+  return (await stageOfflineDrops([drop]))[0];
+}
+
+export async function updateOfflineDrop(drop: QueuedDrop): Promise<QueuedDrop> {
+  if (drop.memoryOnly && flushingMemory) await flushingMemory;
+  return drop.memoryOnly && sessionDrops.has(drop.id) ? holdInMemory(drop, drop.memoryOnly) : enqueueOfflineDrop(drop);
+}
+
+export async function editOfflineDrop(drop: QueuedDrop) {
+  if (drop.sentItemId || drop.uploading) throw new Error('This transfer is already saving.');
+  if (drop.state === 'editing') return drop;
+  const draftKey = drop.threadId ? `thread:${drop.threadId}` :
+    drop.replyTo ? `reply:${drop.replyTo.id}` : `channel:${drop.channelId}`;
+  // A queued disk copy must stop retrying before its files can be edited.
+  const mode = drop.memoryOnly && !persisted.has(drop.id) ? 'stage' : 'restore';
+  return (await stageOfflineDrops([{ ...drop, draftKey, state: 'editing', lastError: undefined }], mode))[0];
+}
+
+export function canRetryDrop(drop: QueuedDrop, includeFailed = false) {
+  return !drop.uploading && drop.state !== 'editing' && (includeFailed || !drop.state || drop.state === 'queued');
+}
+
+export function unsafeToClose() {
+  return !!(sessionDrops.size || writing.size || uploading.size);
+}
+
+export function flushMemoryDrops() {
+  if (flushingMemory || !sessionDrops.size) return flushingMemory;
+  const pending = new Set(Array.from(writing, drop => drop.id));
+  const drops = [...sessionDrops.values()].filter(drop => !pending.has(drop.id));
+  if (drops.length) flushingMemory = stageOfflineDrops(drops).then(() => { flushingMemory = undefined; });
+  return flushingMemory;
+}
+
+export function protectOutbox(event: BeforeUnloadEvent, busy = false) {
+  if (!busy && !unsafeToClose()) return;
+  event.preventDefault();
+  event.returnValue = true;
+  return flushMemoryDrops();
+}
+
+const uploadLock = (id: string) => 'wzyrm:upload:' + id;
+
+async function withBrowserLock<T>(name: string, run: () => Promise<T>, ifAvailable = false) {
+  let entered = false;
+  try {
+    if (navigator.locks) return await navigator.locks.request(name, { ifAvailable }, lock => {
+      entered = true;
+      if (!lock) throw new Error('This transfer is already saving.');
+      return run();
+    });
+  } catch (error) {
+    // A browser can block the API. Never repeat an operation that already started.
+    if (entered) throw error;
+  }
+  return run();
+}
+
+export function withOutboxLock(library: string | null, run: () => Promise<void>) {
+  return withBrowserLock('wzyrm:outbox:' + library, run);
+}
+
+export async function duringUpload<T>(ids: string[], send: () => Promise<T>) {
+  if (ids.some(id => uploading.has(id))) throw new Error('This transfer is already saving.');
+  for (const id of ids) uploading.add(id);
+  try {
+    return await withBrowserLock(uploadLock(ids[0]), send, true);
+  } finally {
+    for (const id of ids) uploading.delete(id);
+    signalChange();
+  }
+}
 
 export async function listOfflineDrops(libraryId?: string | null): Promise<QueuedDrop[]> {
   const active = libraryId !== undefined ? libraryId : getStoredLibraryId();
@@ -279,16 +368,29 @@ export async function listOfflineDrops(libraryId?: string | null): Promise<Queue
   }
   const drops = new Map(persisted);
   for (const [id, drop] of sessionDrops) drops.set(id, drop);
+  // Locks disappear with the uploading tab. A crash leaves a retryable row.
+  const held = new Set<string>();
+  if (drops.size) {
+    try {
+      const locks = await navigator.locks?.query();
+      for (const lock of locks?.held ?? []) if (lock.name) held.add(lock.name);
+    } catch {}
+  }
   return [...drops.values()].filter(d => !d.libraryId || d.libraryId === active)
+    .map(d => uploading.has(d.id) || held.has(uploadLock(d.id)) || (d.batchId && held.has(uploadLock(d.batchId)))
+      ? { ...d, uploading: true } : d)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 export function transferSummary(drops: QueuedDrop[]) {
-  const failed = drops.filter(d => d.state === 'needs_attention' || d.state === 'auth_required').length;
-  const waiting = drops.length - failed;
+  const active = drops.filter(d => d.uploading).length;
+  const editing = drops.filter(d => !d.uploading && d.state === 'editing').length;
+  const failed = drops.filter(d => !d.uploading && (d.state === 'needs_attention' || d.state === 'auth_required')).length;
+  const waiting = drops.length - failed - editing - active;
   return {
-    tone: failed ? 'danger' : 'warn',
-    label: [waiting && `${waiting} waiting`, failed && `${failed} ${failed === 1 ? 'needs' : 'need'} attention`]
+    tone: failed || drops.some(d => d.memoryOnly) ? 'danger' : 'warn',
+    label: [active && `${active} uploading`, waiting && `${waiting} waiting`, editing && `${editing} editing`,
+      failed && `${failed} ${failed === 1 ? 'needs' : 'need'} attention`]
       .filter(Boolean).join(' · ')
   };
 }
@@ -299,10 +401,14 @@ export function transferFiles(drop: QueuedDrop) {
 }
 
 export function changeDestination(drop: QueuedDrop, channel: Pick<Channel, 'id' | 'slug'>): QueuedDrop {
+  const editing = drop.state === 'editing';
   return {
     ...drop, channelId: channel.id, channelSlug: channel.slug,
     threadId: drop.channelId === channel.id ? drop.threadId : null,
-    state: 'needs_attention', lastError: 'Destination changed. Retry to save.'
+    replyTo: drop.channelId === channel.id ? drop.replyTo : undefined,
+    draftKey: editing && drop.channelId !== channel.id ? `channel:${channel.id}` : drop.draftKey,
+    state: editing ? 'editing' : 'needs_attention',
+    lastError: editing ? undefined : 'Destination changed. Retry to save.'
   };
 }
 
@@ -334,8 +440,9 @@ function getOrCreateDropUrls(drop: QueuedDrop): string[] {
 }
 
 export async function removeOfflineDrop(id: string): Promise<void> {
+  if (sessionDrops.has(id) && flushingMemory) await flushingMemory;
   if (!sessionDrops.has(id) || persisted.has(id)) {
-    await idbDelete(STORE_OUTBOX, id);
+    await writeTransaction(STORE_OUTBOX, store => store.delete(id));
     persisted.delete(id);
     signalChange();
   }

@@ -15,15 +15,12 @@ class WzyrmApp : Application() {
         private set
     lateinit var apiClient: WzyrmApiClient
         private set
-    lateinit var chunkedUploader: ChunkedUploader
-        private set
 
     override fun onCreate() {
         super.onCreate()
         httpClient = WzyrmApiClient.defaultHttpClient()
         hubConfig = HubConfig(this)
         apiClient = WzyrmApiClient(httpClient)
-        chunkedUploader = ChunkedUploader(httpClient)
         UploadNotifications.ensureChannel(this)
     }
 }

@@ -112,12 +112,15 @@
     type UploadProgress
   } from './lib/api';
   import {
+    canRetryDrop,
     changeDestination,
     claimLegacyDropsForLibrary,
+    duringUpload,
+    editOfflineDrop,
+    protectOutbox,
     enqueueOfflineDrop,
     outboxSignal,
     releaseUnusedDropUrls,
-    transferFiles,
     getStoredLibraryId,
     listOfflineDrops,
     loadCachedBootstrap,
@@ -129,12 +132,13 @@
     saveCachedFeed,
     setOfflineStorageErrorHandler,
     setStoredLibraryId,
-    updateOfflineDrop
+    updateOfflineDrop,
+    withOutboxLock
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
   import { channelIndex, channelLabel, defaultNavigation, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
-  import { channelCapture, unavailableDestination } from './lib/capture';
+  import { failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
   import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
   import { rememberChannel } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
@@ -362,7 +366,12 @@
   let saving = $state(0);
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
-  const draftFor = createDrafts();
+  const draftFor = createDrafts((drop, keptMemo) => {
+    if (drop.memoryOnly) showToast(`${drop.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+    else if (keptMemo) showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` :
+      'Voice memo kept in Transfers.');
+    void refreshOfflineDrops();
+  });
   const transferDrafts = new TransferDrafts();
 
   let wsConnected = $state(false);
@@ -521,7 +530,6 @@
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
   let sendingReplies = $state(0);
-  const creatingThreads = new Map<string, ReturnType<typeof createThread>>();
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
   let inspectedTarget = $state<{
@@ -1030,8 +1038,8 @@
     const rule = item.routing_applied;
     const patch = priorRoute(item);
     if (!rule || !patch) return;
-    const where = item.channel_id !== rule.original_channel_id ? ` to ${channelLabel(item.channel_slug)}` : '';
-    offerUndo(`Applied ${rule.rule_name}${where}`, () => patchAndRefresh(item.id, patch));
+    const channel = channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug);
+    offerUndo(`Saved to ${channel} · Applied ${rule.rule_name}`, () => patchAndRefresh(item.id, patch));
   }
 
   function scheduleTabDumpRefresh() {
@@ -2184,11 +2192,17 @@
     const drops = await readOutbox(library);
     if (library !== activeLibraryId) return;
     if (fromOtherWindow && !saving) {
-      const remaining = new Map(drops.map(drop => [drop.id, drop.channelId]));
+      const remaining = new Map(drops.map(drop => [drop.id, drop]));
       for (const old of offlineDrops) {
-        if (old.libraryId === library && remaining.get(old.id) !== old.channelId) transferDrafts.release(old.id);
+        const next = remaining.get(old.id);
+        if (old.libraryId === library && (next?.channelId !== old.channelId ||
+            (old.state === 'editing') !== (next?.state === 'editing'))) {
+          transferDrafts.release(old.id);
+          draftFor.discard(old.id);
+        }
       }
     }
+    for (const drop of drops) draftFor.recover(drop);
     offlineDrops = drops;
     syncOptimisticQueuedItems(drops);
   }
@@ -3088,7 +3102,7 @@
   }
 
   function queuedInFeed(drop: QueuedDrop, nav: NavTarget) {
-    return drop.state !== 'needs_attention' && ((nav.kind === 'lens' && nav.lens === 'everything') ||
+    return !drop.replyTo && canRetryDrop(drop) && ((nav.kind === 'lens' && nav.lens === 'everything') ||
       (nav.kind === 'channel' && currentChannels.resolve(drop.channelId)?.slug === nav.slug &&
         (nav.threadId ?? null) === (drop.threadId ?? null)));
   }
@@ -3113,7 +3127,7 @@
     return channelHub === getEffectiveHubUrl() && (getStoredLibraryId() ?? activeLibraryId) === activeLibraryId;
   }
 
-  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
+  async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetIds?: string[] }) {
     const library = activeLibraryId;
     if (flushingQueue || changingDrop || !library) return;
     if (!channels.length || !channelsAreCurrent()) {
@@ -3123,9 +3137,7 @@
     const revision = connectionRevision;
     flushingQueue = true;
     try {
-      // Tabs share the same IndexedDB queue and can reconnect simultaneously.
-      if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, flush);
-      else await flush();
+      await withOutboxLock(library, flush);
     } finally {
       flushingQueue = false;
     }
@@ -3137,83 +3149,41 @@
       syncOptimisticQueuedItems(queued);
       if (queued.length === 0) return;
 
-      const candidates = opts?.targetId
-        ? queued.filter((d) => d.id === opts.targetId)
-        : opts?.includeFailed
-          ? queued
-          : queued.filter((d) => !d.state || d.state === 'queued');
-
-      let sentAny = false;
+      const candidates = queued.filter(drop =>
+        (!opts?.targetIds || opts.targetIds.includes(drop.id)) && canRetryDrop(drop, opts?.includeFailed));
+      const isCurrent = () => revision === connectionRevision && library === activeLibraryId && channelsAreCurrent();
+      let savedTo: string | undefined;
       let routed = false;
       for (const drop of candidates) {
-        if (revision !== connectionRevision || library !== activeLibraryId || !channelsAreCurrent()) return;
-        let sentItemId = drop.sentItemId;
+        if (!isCurrent()) return;
         try {
-          if (!sentItemId) {
-            const target = currentChannels.resolve(drop.channelId);
-            if (!target) throw new HttpError(404, unavailableDestination);
-            const saved = await postItem(target.id, {
-              captureId: drop.id,
-              body: drop.body,
-              threadId: drop.threadId,
-              files: drop.files.map((f) => ({ file: f.blob, name: f.name, type: f.type }))
-            });
-            sentItemId = saved.id;
-            if (revision === connectionRevision) {
-              upsertLocalItem(saved);
-              if (saved.routing_applied) {
-                offerRoutingUndo(saved);
-                routed = true;
-              }
+          const target = currentChannels.resolve(drop.channelId);
+          if (!target && !drop.sentItemId) throw new HttpError(404, unavailableDestination);
+          offlineDrops = offlineDrops.map(row => row.id === drop.id ? { ...row, uploading: true } : row);
+          const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
+          transferDrafts.release(drop.id);
+          if (saved && isCurrent()) {
+            upsertLocalItem(saved);
+            savedTo = channelLabel(currentChannels.resolve(saved.channel_id) ?? saved.channel_slug ?? target);
+            if (saved.routing_applied) {
+              offerRoutingUndo(saved);
+              routed = true;
             }
           }
-          await removeOfflineDrop(drop.id);
-          transferDrafts.release(drop.id);
-          sentAny = true;
         } catch (err) {
-          const attempts = (drop.attempts ?? 0) + 1;
-          if (sentItemId) {
-            const lastError = 'Saved to hub. Retry to remove the local copy.';
-            await updateOfflineDrop({ ...drop, sentItemId, state: 'needs_attention', lastError, attempts })
-              .catch(() => showToast('Saved to hub. Could not update the Outbox.'));
-            continue;
-          }
-          if (err instanceof HttpError && err.status === 401) {
-            await updateOfflineDrop({
-              ...drop,
-              state: 'auth_required',
-              lastError: err.message || 'Authentication required',
-              attempts
-            }).catch(() => {});
-            showToast('Queued item waiting for sign-in');
-            break;
-          }
-          if (err instanceof HttpError) {
-            const lastError = err.status === 404 ? unavailableDestination : err.message || `Rejected (HTTP ${err.status})`;
-            await updateOfflineDrop({
-              ...drop,
-              state: 'needs_attention',
-              lastError,
-              attempts
-            }).catch(() => {});
-            showToast(`Queued item needs attention. ${lastError}`);
-            continue;
-          }
-          await updateOfflineDrop({
-            ...drop,
-            state: 'queued',
-            lastError: err instanceof Error ? err.message : 'Hub unreachable',
-            attempts
-          }).catch(() => {});
-          break;
+          const failed = await failedDrop(drop, err);
+          if (!isCurrent()) return;
+          if (failed.state === 'queued') break;
+          showToast(failed.lastError ? `Couldn't save. ${failed.lastError}` : "Couldn't save · Retry in Transfers");
+          if (failed.state === 'auth_required') break;
         }
       }
       const remaining = await readOutbox(library);
       if (revision !== connectionRevision || library !== activeLibraryId) return;
       offlineDrops = remaining;
       syncOptimisticQueuedItems(remaining);
-      if (sentAny) {
-        if (!routed && !remaining.length) showToast('Synced offline queue');
+      if (savedTo) {
+        if (!routed && !remaining.some(drop => canRetryDrop(drop, true))) showToast(`Saved to ${savedTo}`);
         refreshLive(null);
       }
     }
@@ -3225,8 +3195,7 @@
     const revision = connectionRevision;
     changingDrop = true;
     try {
-      if (navigator.locks) await navigator.locks.request('wzyrm:outbox:' + library, edit);
-      else await edit();
+      await withOutboxLock(library, edit);
     } catch (err) {
       if (revision === connectionRevision) showToast(action === 'discard' ? 'Could not discard queued item'
         : err instanceof Error ? err.message : 'Could not update transfer');
@@ -3236,34 +3205,31 @@
     }
 
     async function edit() {
+      await draftFor.flush(id);
       const drop = (await readOutbox(library)).find(d => d.id === id);
-      if (!drop || revision !== connectionRevision) return;
+      if (!drop || drop.uploading || revision !== connectionRevision) return;
       const channel = currentChannels.resolve(target ?? drop.channelId);
       if (action === 'change') {
         if (drop.sentItemId) return;
         if (!channel || channel.id !== target) return showToast('Choose an available channel in Transfers.');
-        await updateOfflineDrop(changeDestination(drop, channel));
+        const moved = await updateOfflineDrop(changeDestination(drop, channel));
         transferDrafts.release(id);
+        draftFor.discard(id);
+        draftFor.recover(moved);
         return;
       }
       if (action === 'restore') {
         if (drop.sentItemId) return;
         if (!channel) return showToast('Choose an available channel in Transfers.');
-        const threadId = channel.id === drop.channelId ? drop.threadId ?? null : null;
-        const draft = draftFor(library, threadId ? `thread:${threadId}` : `channel:${channel.id}`);
-        const files = transferFiles(drop);
-        await removeOfflineDrop(id);
+        const editing = await editOfflineDrop(drop);
         transferDrafts.release(id);
-        const existing = draft.value;
-        draft.set({
-          body: existing.body.trim() === drop.body ? existing.body : [existing.body, drop.body].filter(Boolean).join('\n'),
-          files: [...existing.files, ...files], split: existing.split
-        });
-        draft.flush();
-        if (draft.value.body.trim() === drop.body && !existing.files.length && channel.id === drop.channelId) {
-          transferDrafts.hold(id, draft, { body: drop.body, files });
+        const draft = draftFor.recover(editing);
+        if (!draft || revision !== connectionRevision) return;
+        const threadId = editing.threadId ?? null;
+        if (editing.replyTo && !threadId) {
+          await openReplyThread(await fetchItem(editing.replyTo.id));
+          return;
         }
-        if (revision !== connectionRevision) return;
         void selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId });
         pickedCapture = { channelId: channel.id, threadId, draft };
         await tick();
@@ -3272,6 +3238,7 @@
       }
       await removeOfflineDrop(id);
       transferDrafts.release(id);
+      draftFor.discard(id);
       if (revision !== connectionRevision) return;
       offerUndo('Discarded queued item', async () => {
         await enqueueOfflineDrop(drop);
@@ -3552,7 +3519,8 @@
     void saveToChannel([{ body: '', files }], channel, null, true);
   }
 
-  async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null, direct = false, draft?: Draft) {
+  async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null,
+    direct = false, draft?: Draft, reply?: Item) {
     if (!channelsAreCurrent()) {
       showToast(channelHub ? 'Reconnect to your library before saving.' : 'Checking your hub connection. Try again in a moment.');
       return 0;
@@ -3564,19 +3532,27 @@
     const revision = connectionRevision;
     const scroll = feedScroll;
     const isCurrent = () => revision === connectionRevision && channelsAreCurrent();
-    const save = channelCapture({
-      libraryId: activeLibraryId, channel, threadId, isCurrent,
-      onProgress: p => { if (isCurrent()) uploadProgress = p; }
-    });
     let saved = 0;
     let queued: QueuedDrop | undefined;
     let routed = false;
-    let retried = false;
     saving++;
     try {
-      for (const post of posts) {
-        const retryId = draft && transferDrafts.find(draft, post);
-        const result = await save(post, retryId);
+      if (draft) for (const post of posts) post.transferId ??= transferDrafts.find(draft, post);
+      const results = await saveCaptures({
+        libraryId: activeLibraryId, channel, threadId, isCurrent,
+        replyTo: reply && { id: reply.id, title: (reply.body || 'Reply thread').slice(0, 48) },
+        onThread: id => { if (isCurrent() && reply && activeReplyParent?.id === reply.id) activeReplyThreadId = id; },
+        onProgress: p => { if (isCurrent()) uploadProgress = p; },
+        onStaged: drops => {
+          const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
+          if (!warning) draft?.staged(posts);
+          if (!isCurrent()) return;
+          if (warning) showToast(`${warning} Keep this window open until saved.`, { durationMs: 7000 });
+          void refreshOfflineDrops();
+        }
+      }, posts);
+      for (const [i, result] of results.entries()) {
+        const post = posts[i];
         if ('channelSlug' in result) {
           queued = result;
           if (draft && result.state === 'needs_attention') {
@@ -3589,16 +3565,7 @@
           if (isCurrent() && result.state === 'queued') isOffline = true;
         } else {
           saved++;
-          if (retryId) {
-            retried = true;
-            transferDrafts.release(retryId, true);
-            try {
-              await removeOfflineDrop(retryId);
-            } catch {
-              const drop = offlineDrops.find(d => d.id === retryId);
-              if (drop) await updateOfflineDrop({ ...drop, sentItemId: result.id, lastError: 'Saved to hub. Retry to remove the local copy.' });
-            }
-          }
+          if (post.transferId) transferDrafts.release(post.transferId, true);
           if (isCurrent()) {
             upsertLocalItem(result);
             if (result.routing_applied) {
@@ -3612,8 +3579,8 @@
       rememberChannel(activeLibraryId, channel.id);
       const sameChannel = activeNav.kind === 'channel' && activeChannel?.id === channel.id &&
         (activeNav.threadId ?? null) === threadId;
-      if (scroll === feedScroll && (sameChannel || (!direct && activeNav.kind !== 'channel'))) scroll.pin();
-      const jump = sameChannel ? undefined : {
+      if (!reply && scroll === feedScroll && (sameChannel || (!direct && activeNav.kind !== 'channel'))) scroll.pin();
+      const jump = sameChannel || reply ? undefined : {
         actionLabel: 'Jump',
         onAction: () => {
           const latest = currentChannels.resolve(channel.id);
@@ -3623,13 +3590,16 @@
       };
       if (queued) {
         if (queued.memoryOnly) showToast(`${queued.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
-        else if (queued.state === 'needs_attention') showToast(queued.lastError || 'Could not save capture', { durationMs: 5000 });
-        else showToast(queued.state === 'auth_required' ? 'Saved to Outbox — sign in to sync'
-          : 'Saved to offline queue — will sync automatically', jump);
-      } else if (!routed && (direct || channel.id !== homeChannelId)) {
-        const count = posts[0].files.length;
-        const what = direct ? ` ${count} ${count === 1 ? 'file' : 'files'}` : '';
-        showToast(`Saved${what} to ${channelLabel(currentChannels.resolve(channel.id) ?? channel)}`, jump);
+        else if (queued.state === 'queued') showToast('Waiting to sync', jump);
+        else showToast(queued.state === 'auth_required' ? "Couldn't save. Sign in to retry." :
+          queued.lastError === unavailableDestination ? `Couldn't save. ${unavailableDestination}` : "Couldn't save", {
+          actionLabel: 'Retry', onAction: () => void flushOfflineQueue({
+            includeFailed: true, targetIds: results.filter(row => 'channelSlug' in row).map(row => row.id)
+          }),
+          durationMs: 5000
+        });
+      } else if (!routed) {
+        showToast(`Saved to ${channelLabel(currentChannels.resolve(channel.id) ?? channel)}`, jump);
       }
     } catch (err) {
       if (isCurrent()) {
@@ -3638,8 +3608,8 @@
       }
     } finally {
       if (isCurrent()) {
-        if (queued || retried) void refreshOfflineDrops();
-        if (saved || queued?.lastError === unavailableDestination) refreshLive(null);
+        void refreshOfflineDrops();
+        if (saved || queued?.lastError === unavailableDestination) refreshLive(reply?.id ?? null);
       }
       saving--;
       if (!saving) uploadProgress = null;
@@ -4287,52 +4257,14 @@
 
   async function handleSendReply(posts: CapturePost[]) {
     const parent = activeReplyParent;
-    if (!parent) return 0;
-    const parentId = parent.id;
-    const revision = connectionRevision;
-    let saved = 0;
+    if (!parent || !replyDraft) return 0;
     sendingReplies++;
     try {
-      const channel = currentChannels.resolve(parent.channel_id, parent.channel_slug)?.id;
-      if (!channel || !channelsAreCurrent()) {
-        showToast('Failed to send reply. The original channel is unavailable.');
-        return 0;
-      }
-      let tid = activeReplyThreadId;
-      if (!tid) {
-        const key = `${revision}:${parentId}`;
-        let creating = creatingThreads.get(key);
-        if (!creating) {
-          creating = createThread(channel, {
-            title: (parent.body || 'Reply thread').slice(0, 48),
-            parent_item_id: parentId
-          }).finally(() => creatingThreads.delete(key));
-          creatingThreads.set(key, creating);
-        }
-        const th = await creating;
-        if (revision !== connectionRevision) return 0;
-        tid = th.id;
-        if (activeReplyParent?.id === parentId) activeReplyThreadId = tid;
-      }
-      for (const { body, files } of posts) {
-        const created = await postItem(channel, {
-          body,
-          threadId: tid,
-          files: files.map((f) => ({ file: f, name: f.name, type: f.type }))
-        });
-        saved++;
-        if (revision !== connectionRevision) break;
-        upsertLocalItem(created);
-        refreshLive(parentId);
-      }
-    } catch (err) {
-      if (revision === connectionRevision) showToast(err instanceof HttpError && err.status === 404
-        ? 'Failed to send reply. This channel or thread is unavailable.'
-        : 'Failed to send reply. Your draft is still here.');
+      const channel = currentChannels.resolve(parent.channel_id, parent.channel_slug);
+      return await saveToChannel(posts, channel, activeReplyThreadId, false, replyDraft, parent);
     } finally {
       sendingReplies--;
     }
-    return saved;
   }
 
   async function handleCreateStandaloneThread(e: SubmitEvent) {
@@ -5057,6 +4989,7 @@
 
     const statusInterval = setInterval(() => {
       if (!isOffline) refreshStatus();
+      if (!isOffline && !saving && offlineDrops.some(drop => drop.uploading)) void flushOfflineQueue();
       checkAutomatically();
     }, 30000);
 
@@ -5081,9 +5014,9 @@
       }
     }
     function warnUnpersisted(event: BeforeUnloadEvent) {
-      if (!offlineDrops.some(drop => drop.memoryOnly)) return;
-      event.preventDefault();
-      event.returnValue = true;
+      void capture.draft.flush();
+      void replyDraft?.flush();
+      void protectOutbox(event, !!(saving || sendingReplies || changingDrop || $activeRecordings))?.then(() => refreshOfflineDrops());
     }
     window.addEventListener('beforeunload', warnUnpersisted);
     window.addEventListener('storage', syncDeviceSettings);
@@ -5464,7 +5397,7 @@
             {#if confirmSwitchWithOutbox && offlineDrops.length > 0}
               <div class="flex items-center gap-2 shrink-0">
                 <span class="text-[11px] text-[var(--status-warn-ink)]">
-                  {offlineDrops.length} unsent {offlineDrops.length === 1 ? 'item' : 'items'} in Outbox — switch anyway?
+                  {offlineDrops.length} unsent {offlineDrops.length === 1 ? 'item' : 'items'} in Transfers — switch anyway?
                 </span>
                 <button
                   type="button"
@@ -6027,7 +5960,7 @@
       onOpenHotkeys={() => openSettings('hotkeys')}
       onReconnectStorage={handleReconnectStorage}
       onRetryAllOutbox={() => flushOfflineQueue({ includeFailed: true })}
-      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetId: id })}
+      onRetryOutboxItem={(id) => flushOfflineQueue({ includeFailed: true, targetIds: [id] })}
       onDiscardOutboxItem={id => editTransfer(id, 'discard')}
       onRestoreOutboxItem={id => editTransfer(id, 'restore')}
       onChangeOutboxDestination={(id, target) => editTransfer(id, 'change', target)}

@@ -477,7 +477,7 @@
             ? 'sign in to sync'
             : item._queueState === 'needs_attention'
               ? 'needs attention'
-              : 'queued offline'}
+              : 'Waiting to sync'}
         </span>
       {/if}
     </div>

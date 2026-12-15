@@ -66,5 +66,19 @@ Updater signatures are independent of macOS Developer ID, notarization and Andro
 | :--- | :--- |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | macOS Developer ID code signing |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | macOS Apple notarization |
-| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Stable Android release APK signing (falls back to debug signing when unset) |
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Required for every release APK, including prereleases and manual rebuilds |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Sign desktop updates for in-app installation |
+
+### Android signing and preview migration
+
+Generate the permanent key **once**, only if there is no existing release key. Keep the keystore and passwords backed up securely outside the repository. Reuse this key for every update.
+
+```bash
+keytool -genkeypair -keystore "$HOME/wzyrm-release.jks" -storetype JKS \
+  -alias wzyrm -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=wzyrm"
+base64 < "$HOME/wzyrm-release.jks" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+```
+
+Set the remaining three Actions secrets to the store password, alias (`wzyrm`) and key password. The release job verifies the APK signature, rejects Android Debug certificates and compares the signer’s SHA-256 fingerprint with the configured key. Record the original fingerprint separately. Before publishing an update, compare it with `apksigner verify --print-certs` and test an in-place upgrade over the previous signed APK with a paired device and a pending share.
+
+**v0.3.0–v0.3.2 preview users** should finish all pending Android transfers and verify them on the hub before uninstalling the debug-signed preview. Uninstalling erases unsent data and pairing. Install the permanently signed APK and pair again.

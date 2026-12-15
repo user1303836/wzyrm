@@ -177,17 +177,21 @@ class MainActivity : AppCompatActivity() {
             loadHub(force = true)
         }
         lifecycleScope.launch {
-            val id = withContext(Dispatchers.IO) {
-                val currentLibrary = config.getLibraryId()
-                PendingShare.root(noBackupFilesDir, currentConfigured).listFiles()?.firstOrNull { dir ->
-                    if (dir.isHidden || !dir.isDirectory) return@firstOrNull false
-                    val share = runCatching { PendingShare.read(dir) }.getOrNull() ?: return@firstOrNull false
-                    currentLibrary == null || share.libraryId == null || currentLibrary == share.libraryId
-                }?.name
-            } ?: return@launch
-            Snackbar.make(mainRoot, R.string.notif_failed_title, Snackbar.LENGTH_LONG)
-                .setAction(R.string.offline_retry) {
-                    ContextCompat.startForegroundService(this@MainActivity, UploadService.retryIntent(this@MainActivity, id))
+            val ids = withContext(Dispatchers.IO) {
+                PendingShare.pendingIds(noBackupFilesDir, currentConfigured, config.getLibraryId())
+            }.filterNot(UploadService::isUploading)
+            if (ids.isEmpty() || currentConfigured != config.getHubUrl()) return@launch
+            Snackbar.make(mainRoot, R.string.waiting_to_sync, Snackbar.LENGTH_LONG)
+                .setAction(if (ids.size > 1) R.string.retry_all else R.string.offline_retry) {
+                    if (currentConfigured != config.getHubUrl()) return@setAction
+                    for (id in ids) {
+                        try {
+                            ContextCompat.startForegroundService(this@MainActivity, UploadService.retryIntent(this@MainActivity, id))
+                        } catch (_: RuntimeException) {
+                            Toast.makeText(this@MainActivity, R.string.share_retry_later, Toast.LENGTH_LONG).show()
+                            break
+                        }
+                    }
                 }.show()
         }
     }

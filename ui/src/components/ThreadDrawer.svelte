@@ -255,6 +255,7 @@
       bind:this={composerRef}
       {draft}
       reply
+      replyChannel={{ id: parentItem.channel_id, slug: parentItem.channel_slug ?? '' }}
       {sending}
       {offline}
       onSubmit={sendReply}

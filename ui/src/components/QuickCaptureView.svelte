@@ -5,10 +5,10 @@
   import { loadSavedTheme, paintTheme } from '../lib/theme';
   import { autofocus, overlayDrag } from '../lib/focus';
   import type { Channel } from '../lib/types';
-  import { fetchBootstrap, getEffectiveHubUrl, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
+  import { fetchBootstrap, getEffectiveHubUrl, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { channelLabel, permanentDestination } from '../lib/channels';
-  import { channelCapture } from '../lib/capture';
-  import { getStoredLibraryId, listOfflineDrops, outboxSignal, removeOfflineDrop } from '../lib/offline';
+  import { saveCaptures } from '../lib/capture';
+  import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
   import {
     formatComboDisplay,
@@ -33,7 +33,7 @@
   let sending = $state(false);
   let errorMsg = $state<string | null>(null);
   let waiting = $state(false);
-  let postedFlash = $state(false);
+  let postedFlash = $state('');
   let flashTimer: ReturnType<typeof setTimeout>;
   let hubReady: Promise<void> | undefined;
   let refreshId = 0;
@@ -195,7 +195,7 @@
     stagedFiles = [];
     focusInput();
     sending = true;
-    postedFlash = false;
+    postedFlash = '';
     waiting = false;
     errorMsg = null;
     try {
@@ -212,37 +212,34 @@
       const channel = target ? channels.find(c => c.id === target) : selected;
       if (!channel) throw new Error('Choose an available channel');
       const library = libraryId;
-      const retry = held && held.library === library && held.body === submittedBody &&
+      if (!library) throw new Error('Reconnect to your library before saving.');
+      const retry = held && held.library === library && (files.length || held.body === submittedBody) &&
         held.files.length === files.length && files.every((f, i) => f === held?.files[i]) ? held : undefined;
-      if (library) {
-        const send = channelCapture({
-          libraryId: library, channel, threadId: null,
-          isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl()
-        });
-        const result = await send({ body: text, files }, retry?.channel === channel.id ? retry.id : undefined);
-        if (retry && retry.id !== result.id) {
-          held = undefined;
-          // A saved capture can be replayed safely if cleanup has to wait.
-          await removeOfflineDrop(retry.id).catch(() => {});
+      const [result] = await saveCaptures({
+        libraryId: library, channel, threadId: null,
+        isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl(),
+        onStaged: ([drop]) => {
+          if (drop.memoryOnly) errorMsg = 'Keep window open until saved';
         }
-        if ('channelSlug' in result) {
-          if (result.state === 'needs_attention') {
-            held = { id: result.id, body: submittedBody, files, channel: channel.id, library };
-            throw new Error(result.memoryOnly ? 'Keep window open and retry' : result.lastError || 'Failed to post');
-          }
-          waiting = result.state === 'queued';
-          errorMsg = result.state === 'auth_required' ? 'Sign in to sync' : 'Waiting in Transfers';
-          return;
+      }, [{ body: text, files, transferId: retry?.id }]);
+      if (retry) held = undefined;
+      if ('channelSlug' in result) {
+        if (result.state !== 'queued') {
+          held = { id: result.id, body: submittedBody, files, channel: channel.id, library };
+          throw new Error(result.memoryOnly ? 'Keep window open and retry' :
+            result.state === 'auth_required' ? 'Sign in to retry' : "Couldn't save");
         }
-      } else {
-        await postItem(channel.id, { body: text, files: files.map(f => ({ file: f, name: f.name, type: f.type })) });
+        waiting = true;
+        errorMsg = 'Waiting to sync';
+        return;
       }
+      errorMsg = null;
       if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
         await hideQuickCapture().catch(() => {});
       } else {
-        postedFlash = true;
+        postedFlash = `Saved to ${channelLabel(result.channel_slug || channel)}`;
         clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => (postedFlash = false), 1200);
+        flashTimer = setTimeout(() => (postedFlash = ''), 1200);
       }
     } catch (err) {
       body = [submittedBody, body].filter(Boolean).join('\n');
@@ -432,7 +429,7 @@
       if (e.key !== outboxSignal || !held || sending) return;
       const original = held;
       const drops = await listOfflineDrops(original.library);
-      if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel)) return;
+      if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel && d.state !== 'editing')) return;
       held = undefined;
       if (body === original.body && stagedFiles.length === original.files.length &&
         stagedFiles.every((f, i) => f === original.files[i])) {
@@ -454,7 +451,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} onpaste={handleWindowPaste} />
+<svelte:window onkeydown={handleWindowKeydown} onpaste={handleWindowPaste} onbeforeunload={e => { void protectOutbox(e, sending); }} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -563,7 +560,7 @@
 
     <div class="flex items-center gap-1.5 shrink-0">
       {#if postedFlash}
-        <span class="text-[11px] text-[var(--status-ok-ink)] font-medium">Saved</span>
+        <span class="text-[11px] text-[var(--status-ok-ink)] font-medium">{postedFlash}</span>
       {:else if errorMsg}
         <span class="text-[11px] truncate max-w-[200px]" title={errorMsg}
           style:color={waiting ? 'var(--status-warn-ink)' : 'var(--status-danger-ink)'}>{errorMsg}</span>

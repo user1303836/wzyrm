@@ -1,6 +1,7 @@
 export interface CapturePost {
   body: string;
   files: File[];
+  transferId?: string;
 }
 
 export type SavePosts = (posts: CapturePost[]) => Promise<number>;

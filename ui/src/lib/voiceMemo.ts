@@ -90,10 +90,11 @@ export interface VoiceSession {
   elapsed: () => number;
   togglePause?: () => boolean;
   send: () => void;
+  preserve: () => void;
 }
 
 export async function recordVoiceMemo(
-  signal: AbortSignal, onFile: (file: File) => void, onError: (message: string) => void
+  signal: AbortSignal, onFile: (file: File, preserve: boolean) => void, onError: (message: string) => void
 ): Promise<VoiceSession | undefined> {
   if (signal.aborted) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.AudioContext) {
@@ -107,6 +108,7 @@ export async function recordVoiceMemo(
   let context: AudioContext | undefined;
   let recorder: MediaRecorder | undefined;
   const chunks: Blob[] = [];
+  const lifecycle = new AbortController();
 
   function releaseMic() {
     stream?.getTracks().forEach(track => {
@@ -119,6 +121,7 @@ export async function recordVoiceMemo(
   }
 
   function dispose() {
+    lifecycle.abort();
     signal.removeEventListener('abort', dispose);
     if (recorder) {
       recorder.ondataavailable = recorder.onstop = recorder.onerror = null;
@@ -153,26 +156,47 @@ export async function recordVoiceMemo(
     const mimeType = voiceMemoMime(type => MediaRecorder.isTypeSupported?.(type));
     const media = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     recorder = media;
-    const interrupted = () => fail('Recording interrupted. Check your microphone and try again.');
-    for (const track of stream.getTracks()) track.onended = interrupted;
-    media.onerror = interrupted;
     media.ondataavailable = ({ data }) => {
       if (data.size > 0) chunks.push(data);
     };
-    media.onstop = interrupted;
+    let keep = true;
+    let duration: number | undefined;
     async function save(duration: number) {
       if (!chunks.length) return fail('No audio captured. Try recording again.');
       const type = (media.mimeType || chunks[0].type || mimeType || 'audio/webm').replace(/^video\//, 'audio/');
       const file = new File(chunks, voiceMemoFilename(type), { type });
       dispose();
       const memo = type.startsWith('audio/webm') ? await withWebmDuration(file, duration).catch(() => file) : file;
-      if (!signal.aborted) onFile(memo);
+      if (!signal.aborted) onFile(memo, keep);
     }
 
     media.start();
     let started = performance.now();
     let pausedAt: number | undefined;
     const elapsed = () => (pausedAt ?? performance.now()) - started;
+
+    function stop(preserve: boolean) {
+      if (duration !== undefined || media.state === 'inactive') return;
+      duration = elapsed();
+      keep = preserve;
+      try {
+        media.stop();
+        releaseMic();
+      } catch {
+        keep = true;
+        void save(duration);
+      }
+    }
+    const preserve = () => stop(true);
+    // Even an involuntary stop delivers its last dataavailable before stop.
+    media.onstop = () => void save(duration ?? elapsed());
+    media.onerror = preserve;
+    for (const track of stream.getTracks()) track.onended = preserve;
+    const options = { signal: lifecycle.signal };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) preserve(); }, options);
+    window.addEventListener('pagehide', preserve, options);
+    window.addEventListener('beforeunload', preserve, options);
+    if (document.hidden) preserve();
 
     function togglePause() {
       if (pausedAt === undefined) {
@@ -196,12 +220,8 @@ export async function recordVoiceMemo(
         return Math.min(1, 2.5 * Math.pow(sum / samples.length, 0.25));
       },
       togglePause: typeof media.pause === 'function' && typeof media.resume === 'function' ? togglePause : undefined,
-      send() {
-        const duration = elapsed();
-        media.onstop = () => save(duration);
-        media.stop();
-        releaseMic();
-      }
+      send: () => stop(false),
+      preserve
     };
   } catch (error) {
     const denied = error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name);

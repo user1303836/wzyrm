@@ -24,6 +24,7 @@
   let {
     draft,
     reply = false,
+    replyChannel,
     focusShortcut,
     channels = [],
     channel,
@@ -37,6 +38,7 @@
   }: {
     draft: Draft;
     reply?: boolean;
+    replyChannel?: Pick<Channel, 'id' | 'slug'>;
     focusShortcut?: string;
     channels?: Channel[];
     channel?: Channel;
@@ -69,11 +71,6 @@
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
   let choosing = $state(false);
   let recording = $state(false);
-  $effect(() => {
-    if (!recording) return;
-    activeRecordings.update(count => count + 1);
-    return () => activeRecordings.update(count => count - 1);
-  });
   type Recorder = typeof import('./VoiceMemoRecorder.svelte').default;
   let VoiceMemoRecorder = $state.raw<Recorder>();
   let MobileAttachSheet = $state.raw<typeof import('./MobileAttachSheet.svelte').default>();
@@ -163,17 +160,26 @@
 
   let memoDraft: Draft;
   $effect(() => {
-    if (!recording) memoDraft = draft;
-    else if (memoDraft !== draft) recorder?.cancel();
+    if (recording && memoDraft !== draft) recorder?.preserve();
   });
 
-  function finishMemo(file?: File) {
-    if (file) {
-      const send = !hasDraft;
-      addFiles([file]);
-      if (send) void handleSubmit();
-    }
-    if (!mobile.current) void tick().then(() => file ? focus() : attachButton?.focus({ preventScroll: true }));
+  function startMemo() {
+    const origin = draft;
+    memoDraft = origin;
+    const destination = channel ?? replyChannel;
+    activeRecordings.update(count => count + 1);
+    return (file?: File, preserve = false) => {
+      activeRecordings.update(count => count - 1);
+      if (file && (preserve || origin !== draft || origin.hasContent || !destination)) {
+        void origin.keepMemo(file, destination);
+      } else if (file) {
+        addFiles([file]);
+        void handleSubmit();
+      }
+      if (!preserve && origin === draft && !mobile.current) {
+        void tick().then(() => file ? focus() : attachButton?.focus({ preventScroll: true }));
+      }
+    };
   }
 
   export function focus() {
@@ -577,7 +583,7 @@
       </div>
       {#if VoiceMemoRecorder}
         <VoiceMemoRecorder bind:this={recorder} bind:active={recording} showMic={mobile.current && !hasDraft}
-          attach={hasDraft} {offline} disabled={false} onFinish={finishMemo} />
+          attach={hasDraft} {offline} disabled={false} onStart={startMemo} />
       {/if}
     </div>
   </div>

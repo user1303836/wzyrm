@@ -21,9 +21,13 @@ val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { 
 }
 val hasReleaseSigning = releaseKeystoreFile != null &&
     releaseKeystoreFile.isFile &&
-    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeystorePassword.isNotBlank() &&
     releaseKeyAlias.isNotEmpty() &&
-    releaseKeyPassword.isNotEmpty()
+    releaseKeyPassword.isNotBlank()
+val allowDebugReleaseSigning = providers.gradleProperty("wzyrmAllowDebugReleaseSigning")
+    .orElse(providers.environmentVariable("WZYRM_ALLOW_DEBUG_RELEASE_SIGNING"))
+    .orNull == "true" && listOf(releaseKeystorePath, releaseKeystorePassword, releaseKeyAlias, releaseKeyPassword,
+        System.getenv("ANDROID_KEYSTORE_BASE64")).all { it.isNullOrEmpty() }
 
 android {
     namespace = "io.wzyrm.android"
@@ -61,12 +65,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Falls back to debug signing when release keystore env vars are unset so
-            // CI release APKs remain directly sideloadable on Android devices.
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
         }
     }
@@ -86,6 +88,25 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+if (!hasReleaseSigning) {
+    val checkReleaseSigning = tasks.register("checkReleaseSigning") {
+        doLast {
+            if (!allowDebugReleaseSigning) throw GradleException(
+                "Release signing requires a permanent keystore. Set ANDROID_KEYSTORE_PATH to an existing file " +
+                    "(in CI decode ANDROID_KEYSTORE_BASE64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and " +
+                    "ANDROID_KEY_PASSWORD. See mobile/android/README.md. For local testing only, unset all " +
+                    "signing credentials and pass -PwzyrmAllowDebugReleaseSigning=true."
+            )
+            logger.warn("Debug-signed release for local testing only. Do not distribute this build.")
+        }
+    }
+    tasks.configureEach {
+        if (name in setOf("packageRelease", "packageReleaseBundle", "signReleaseBundle", "assembleRelease", "bundleRelease")) {
+            dependsOn(checkReleaseSigning)
+        }
     }
 }
 
