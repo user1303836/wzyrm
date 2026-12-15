@@ -394,9 +394,10 @@ export function scopeDumpableTabs(allTabs, currentWindowId, scope = 'current') {
   };
 }
 
-export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTabId = null, currentWindowId = null } = {}) {
+export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTabId = null, currentWindowId = null, liveTabs } = {}) {
   const deduped = [];
   const byUrl = new Map();
+  const live = liveTabs && new Map(liveTabs.map(tab => [tab.id, tab]));
   const closeEntries = [];
   const closeWindowIds = new Set();
 
@@ -418,6 +419,11 @@ export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTab
       if (tab.favicon_url) entry.favicon_url = tab.favicon_url;
       byUrl.set(key, entry);
       deduped.push(entry);
+    }
+    if (live) {
+      const current = live.get(tab.id);
+      if (!current || current.windowId !== tab.windowId || current.url !== tab.url ||
+          (current.pendingUrl && current.pendingUrl !== tab.url) || (keepPinned && current.pinned)) continue;
     }
     if (tab.id != null && !(keepPinned && tab.pinned)) {
       closeEntries.push(tab);

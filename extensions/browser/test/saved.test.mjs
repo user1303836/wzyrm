@@ -7,6 +7,21 @@ import { createPageBadges, renderSavedPage } from '../lib/saved.js';
 const hubUrl = 'https://hub.test';
 const url = 'https://video.test/watch?v=123&feature=demo';
 
+test('dump and close rechecks URLs, pending navigation, windows and new pins after saving', () => {
+  const original = Array.from({ length: 6 }, (_, i) => ({ id: i, windowId: 1, url: `https://docs.test/${i}` }));
+  const liveTabs = [
+    original[0],
+    { ...original[1], url: 'https://docs.test/unsaved' },
+    { ...original[2], pendingUrl: 'https://docs.test/next' },
+    { ...original[3], pinned: true },
+    { ...original[4], windowId: 2 }
+  ];
+  const result = buildTabDumpPayload(original, { liveTabs });
+  assert.deepEqual(result.tabIdsToClose, [0]);
+  assert.deepEqual(buildTabDumpPayload(original, { liveTabs, keepPinned: false }).tabIdsToClose, [0, 3]);
+  assert.deepEqual(result.tabs, buildTabDumpPayload(original).tabs);
+});
+
 test('only web pages go to the configured hub, without credentials, fragments or tracking noise', async t => {
   for (const raw of [hubUrl, hubUrl + '/page', 'about:blank', 'ftp://example.test', 'http://x:y@example.org/', '']) {
     assert.equal(pageLookupUrl(raw, hubUrl), '');

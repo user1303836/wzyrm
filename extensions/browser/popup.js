@@ -970,11 +970,12 @@ async function handleDumpTabs({ closeAfter }) {
   if (state.dumpingTabs) return;
   const selected = selectedWindowTabs();
   const keepPinned = els.tabsKeepPinned.checked;
-  const { tabs: payloadTabs, tabIdsToClose, closeWindowCount } = buildTabDumpPayload(selected, {
+  const options = {
     keepPinned,
     activeTabId: state.activeTab?.id ?? null,
     currentWindowId: state.currentWindowId
-  });
+  };
+  const { tabs: payloadTabs } = buildTabDumpPayload(selected, options);
   if (payloadTabs.length === 0) return;
 
   const ch = activeChannel();
@@ -1000,13 +1001,20 @@ async function handleDumpTabs({ closeAfter }) {
       if (!closeAfter) void refreshResume();
     }
 
-    // Never close tabs until wzyrmd confirms persistence with a 2xx response.
-    if (closeAfter && tabIdsToClose.length > 0) {
+    if (closeAfter && res?.tab_count !== payloadTabs.length) {
+      setStatus('The hub did not confirm every tab. All tabs were left open.', 'warn');
+      return;
+    }
+    if (closeAfter) {
+      // Tab IDs survive navigation while the dump is being saved.
+      const recheck = async () => buildTabDumpPayload(selected, { ...options, liveTabs: await ext.tabs.query({}) });
+      const { tabIdsToClose, closeWindowCount } = await recheck();
       let closedCount = tabIdsToClose.length;
       try {
-        await ext.tabs.remove(tabIdsToClose);
+        if (closedCount) await ext.tabs.remove(tabIdsToClose);
       } catch {
-        const settled = await Promise.allSettled(tabIdsToClose.map((id) => ext.tabs.remove(id)));
+        const remaining = new Set((await recheck()).tabIdsToClose);
+        const settled = await Promise.allSettled(tabIdsToClose.filter(id => remaining.has(id)).map(id => ext.tabs.remove(id)));
         closedCount = settled.filter((r) => r.status === 'fulfilled').length;
       }
       els.tabsTitle.value = '';
