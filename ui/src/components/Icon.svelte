@@ -28,6 +28,7 @@
     | 'minus'
     | 'filmstrip'
     | 'pipette'
+    | 'pencil'
     | 'compare'
     | 'swap'
     | 'hash'
@@ -135,6 +136,8 @@
     <path d="M3 8h18M3 16h18M7 4v4m0 8v4M17 4v4m0 8v4M12 4v4m0 8v4" />
   {:else if name === 'pipette'}
     <path d="m10 7 7 7m-5-5 6-6a2.1 2.1 0 0 1 3 3l-6 6M11 8l-7.5 7.5L3 21l5.5-.5L16 13" />
+  {:else if name === 'pencil'}
+    <path d="m3 21 1-5L16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1Zm11-15 4 4" />
   {:else if name === 'compare'}
     <rect x="2" y="4" width="8" height="16" rx="1.5" />
     <rect x="14" y="4" width="8" height="16" rx="1.5" />

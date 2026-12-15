@@ -1,5 +1,6 @@
 import type { SampleSource, VoiceSettings } from '../types.ts';
 import { createAkaiCyclicStretch } from './akaiCyclicStretch.ts';
+import { createGrainTextureStretch } from './grainTextureStretch.ts';
 
 export interface StretchProcessor {
   left: number;
@@ -26,6 +27,7 @@ export function registerTimeStretchAlgorithm(algorithm: TimeStretchAlgorithm) {
 }
 
 registerTimeStretchAlgorithm({ id: 'akai-s950', name: 'Akai S950 / S1000', create: createAkaiCyclicStretch });
+registerTimeStretchAlgorithm({ id: 'grain-texture', name: 'Grain (Texture)', create: createGrainTextureStretch });
 
 export function getTimeStretchAlgorithm(id: string): TimeStretchAlgorithm {
   const algorithm = algorithms.get(id);

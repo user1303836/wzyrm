@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { adjustCrop, cropPoint, mediaSource, pieceFilename, pieceLabel, provenance, regionAttachment, savedRegionFile } from '../src/lib/pieces.ts';
+import { adjustCrop, cropPoint, mediaSource, pieceFilename, pieceLabel, provenance, regionAttachment, sampleFilename, savedRegionFile } from '../src/lib/pieces.ts';
 import { quoteOffsets } from '../src/lib/quoteRange.ts';
 import { itemTitle } from '../src/lib/quickFind.ts';
 import { collectionEntries, itemDragFiles, shelfEntry, shelfFiles } from '../src/lib/shelf.ts';
@@ -36,6 +36,23 @@ test('frame and clip names preserve the basename and use precise source position
   const clip = regionAttachment(movie, { start_ms: 250, end_ms: 1701 });
   assert.equal(clip.filename, 'camera.take_clip_250-1701.mp4');
   assert.equal(clip.content_url, '/api/v1/attachments/file%2F1/video-slice?start_ms=250&end_ms=1701');
+});
+
+test('sample names keep one WAV suffix and a safe, portable stem for every export', () => {
+  const file = { ...audio, filename: 'folder/Glass Harbor 96 BPM Am.aiff' };
+  const fallback = pieceFilename(file, { derived_kind: 'audio_edit' });
+  assert.equal(fallback, 'Glass Harbor 96 BPM Am_edit.wav');
+  for (const name of ['', '...  ', '.wav', ' /<>:"\\|?*\0 ', ' .WaV. ']) {
+    assert.equal(sampleFilename(file, name), fallback);
+  }
+  assert.equal(sampleFilename(file, ' . Warm Pad Grain.WAV.wav... '), 'Warm Pad Grain.wav');
+  assert.equal(sampleFilename(file, '../P/\\ad:\u0003 1?*"\u007f'), 'Pad 1.wav');
+  assert.equal(sampleFilename(file, 'Étude.02'), 'Étude.02.wav');
+  assert.equal(sampleFilename(file, 'con'), '_con.wav');
+  assert.equal(sampleFilename(file, '...  LPT1 .wav'), '_LPT1.wav');
+  assert.equal(sampleFilename(file, ' . Lead .wav.WAV '), 'Lead.wav');
+  assert.equal(sampleFilename(file, '琴'.repeat(120)), '琴'.repeat(65) + '.wav');
+  assert.equal(sampleFilename(file, 'a'.repeat(192) + '.wav take two'), 'a'.repeat(192) + '.wav');
 });
 
 test('Quick Find and Shelf export only the referenced audio or video region', () => {

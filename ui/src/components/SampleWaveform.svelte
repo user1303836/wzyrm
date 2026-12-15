@@ -141,10 +141,11 @@
     } else if (id === 'attack') {
       const max = settings.duration - a.decaySec - a.releaseSec;
       onPatch({ ...initial, adsr: { ...a, attackSec: reset ? 0 : limit(a.attackSec + dt, 0, max) } });
-    } else if (id === 'decay') {
+    } else if (id === 'decay' || id === 'sustain') {
       const max = settings.duration - a.attackSec - a.releaseSec;
-      const sustain = reset ? 1 : limit(a.sustain - dy / (g.bottom - g.top) * (fine ? 0.1 : 1), 0, 1);
-      onPatch({ ...initial, adsr: { ...a, decaySec: reset ? 0 : limit(a.decaySec + dt, 0, max), sustain } });
+      const decaySec = id === 'sustain' ? a.decaySec : reset ? 0 : limit(a.decaySec + dt, 0, max);
+      const sustain = reset && id === 'sustain' ? 1 : limit(a.sustain - dy / (g.bottom - g.top) * (fine ? 0.1 : 1), 0, 1);
+      onPatch({ ...initial, adsr: { ...a, decaySec, sustain } });
     } else if (id === 'release') {
       onPatch({ ...initial, adsr: { ...a, releaseSec: reset ? 0 : a.releaseSec - dt } });
     } else {
@@ -183,7 +184,6 @@
     onclick={() => showAdsr = !showAdsr}><Icon name="sliders" size={13} />Envelope</button>
   <button type="button" class="header-button" class:active={snap} aria-pressed={snap}
     onclick={() => snap = !snap}>Snap to zero</button>
-  <span class="hint">Scroll to zoom · Drag to pan · Shift for fine trim</span>
   <div class="zoom">
     <button type="button" class="header-button" aria-label="Zoom out" disabled={view.span >= frames} onclick={() => zoom(2)}>
       <Icon name="zoom-out" size={15} />
@@ -233,7 +233,6 @@
   .wave-tools, .zoom, .stage, .meters { display: flex; align-items: center; }
   .wave-tools { gap: 5px; padding: 6px 16px; border-top: 1px solid var(--border-hairline); }
   .wave-tools button { height: 25px; font-size: 11.5px; }
-  .hint { margin-left: 10px; color: var(--ink-muted); font-size: 11px; }
   .zoom { margin-left: auto; font-variant-numeric: tabular-nums; }
   .zoom button { font-family: var(--font-mono); font-size: 11px; }
   button:disabled { opacity: 0.45; cursor: default; }
@@ -263,7 +262,7 @@
   }
   .handle:not(.flag):is(:hover,:active)::after { background: var(--accent); border-color: var(--bg-canvas); outline-color: var(--accent); }
   .handle.decay { cursor: move; }
-  .handle.curve { cursor: ns-resize; }
+  .handle.curve, .handle[data-handle="sustain"] { cursor: ns-resize; }
   .handle.curve::after { width: 7px; height: 7px; border-radius: 1px; transform: rotate(45deg); background: var(--accent); }
   .handle.fade::after { border-color: var(--ink-secondary); border-radius: 2px; width: 9px; height: 9px; }
   .handle.flag {
@@ -286,7 +285,6 @@
   }
   @media (max-width: 720px) {
     .wave-tools { padding-inline: 6px; gap: 0; }
-    .hint { display: none; }
     .meters { padding-inline: 6px; }
   }
   @media (max-height: 730px) { .plot { height: 218px; } }

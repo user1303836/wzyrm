@@ -23,9 +23,13 @@ export type SamplerPatch = Readonly<{
     stretchRatio: number;
     cycleMs: number;
     crossfadeRatio: number;
+    grainSizeMs?: number;
+    flux?: number;
   }>;
   loop: boolean;
 }>;
+
+type NormalizedPatch = SamplerPatch & { readonly timestretch: Required<SamplerPatch['timestretch']> };
 
 export interface SampleSource {
   left: Float32Array;
@@ -42,25 +46,31 @@ export type VoiceSettings = Envelope & Readonly<{
   pitchRatio: number;
   stretchRatio: number;
   stretch: boolean;
+  algorithm: string;
   cycleMs: number;
   crossfadeRatio: number;
+  grainSizeMs: number;
+  flux: number;
   duration: number;
   outputFrames: number;
   loop: boolean;
 }>;
 
-export function defaultPatch(duration: number): SamplerPatch {
+export function defaultPatch(duration: number): NormalizedPatch {
   return {
     startSec: 0, endSec: duration, fadeInSec: 0, fadeOutSec: 0,
     adsr: { attackSec: 0, decaySec: 0, sustain: 1, releaseSec: 0, attackCurve: 0, decayCurve: 0, releaseCurve: 0 },
     volumeDb: 0, transposeSemitones: 0, detuneCents: 0,
-    timestretch: { enabled: false, algorithm: 'akai-s950', stretchRatio: 1, cycleMs: 35, crossfadeRatio: 0.25 },
+    timestretch: {
+      enabled: false, algorithm: 'akai-s950', stretchRatio: 1,
+      cycleMs: 35, crossfadeRatio: 0.25, grainSizeMs: 65, flux: 0.25
+    },
     loop: false
   };
 }
 
-export function limit(x: number, min: number, max: number, fallback = min) {
-  return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : fallback;
+export function limit(x: number | undefined, min: number, max: number, fallback = min) {
+  return x !== undefined && Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : fallback;
 }
 
 export function pitchRatio(p: SamplerPatch): number {
@@ -72,7 +82,7 @@ export function timeScale(p: SamplerPatch): number {
 }
 
 // Stored patches cross the hub boundary. Clamp all fields and keep trim points on source frames.
-export function normalizePatch(p: SamplerPatch, frames: number, rate: number): SamplerPatch {
+export function normalizePatch(p: SamplerPatch, frames: number, rate: number): NormalizedPatch {
   const a = p.adsr, t = p.timestretch;
   const start = Math.round(limit(p.startSec * rate, 0, frames - 1));
   const end = Math.round(limit(p.endSec * rate, start + 1, frames, frames));
@@ -96,7 +106,8 @@ export function normalizePatch(p: SamplerPatch, frames: number, rate: number): S
     timestretch: {
       enabled: t?.enabled === true, algorithm: typeof t?.algorithm === 'string' ? t.algorithm : 'akai-s950',
       stretchRatio, cycleMs: limit(t?.cycleMs, 5, 100, 35),
-      crossfadeRatio: limit(t?.crossfadeRatio, 0.05, 0.5, 0.25)
+      crossfadeRatio: limit(t?.crossfadeRatio, 0.05, 0.5, 0.25),
+      grainSizeMs: limit(t?.grainSizeMs, 5, 260, 65), flux: limit(t?.flux, 0, 1, 0.25)
     },
     loop: p.loop === true
   };
@@ -109,7 +120,9 @@ export function compilePatch(patch: SamplerPatch, frames: number, rate: number, 
   return {
     ...p.adsr, start, end, fadeInSec: p.fadeInSec, fadeOutSec: p.fadeOutSec,
     gain: 10 ** (p.volumeDb / 20), pitchRatio: pitchRatio(p), stretchRatio: timeScale(p),
-    stretch: p.timestretch.enabled, cycleMs: p.timestretch.cycleMs, crossfadeRatio: p.timestretch.crossfadeRatio,
+    stretch: p.timestretch.enabled, algorithm: p.timestretch.algorithm,
+    cycleMs: p.timestretch.cycleMs, crossfadeRatio: p.timestretch.crossfadeRatio,
+    grainSizeMs: p.timestretch.grainSizeMs, flux: p.timestretch.flux,
     duration: length / rate, outputFrames: Math.max(1, Math.round(length * (outputRate / rate))), loop: p.loop
   };
 }

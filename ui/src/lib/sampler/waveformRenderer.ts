@@ -3,7 +3,7 @@ import { limit, type SampleSource, type VoiceSettings } from './types.ts';
 import { readWindow, type PeakLevel, type Pyramid, type RenderedWave } from './waveformData.ts';
 
 export type WaveView = { from: number; span: number };
-export type Handle = 'start' | 'end' | 'fadeIn' | 'fadeOut' | 'attack' | 'decay' | 'release'
+export type Handle = 'start' | 'end' | 'fadeIn' | 'fadeOut' | 'attack' | 'decay' | 'sustain' | 'release'
   | 'attackCurve' | 'decayCurve' | 'releaseCurve';
 export type WaveNode = { id: Handle; x: number; y: number; label: string };
 
@@ -39,9 +39,10 @@ export function waveNodes(g: WaveLayout, p: VoiceSettings, showAdsr: boolean): W
     const ay = y(1), dy = y(p.sustain);
     nodes.push(
       { id: 'attack', x: ax, y: ay, label: 'Attack' },
-      { id: 'decay', x: dx, y: dy, label: 'Decay and sustain' },
+      { id: 'decay', x: dx, y: dy, label: 'Decay' },
       { id: 'release', x: rx, y: dy, label: 'Release' }
     );
+    if (rx - dx > 28) nodes.push({ id: 'sustain', x: (dx + rx) / 2, y: dy, label: 'Sustain' });
     for (const [id, u, v, label] of [
       ['attackCurve', 0, a, 'Attack curve'], ['decayCurve', a, d, 'Decay curve'], ['releaseCurve', r, p.duration, 'Release curve']
     ] as const) {
@@ -165,7 +166,7 @@ export function drawWaveform(canvas: HTMLCanvasElement, palette: ReturnType<type
   ctx.clip();
 
   const hop = p.cycleMs * (1 - p.crossfadeRatio) / 1000;
-  if (p.stretch && Math.abs(p.pitchRatio - 1 / p.stretchRatio) > 1e-9 && at(hop) - start > 4) {
+  if (p.stretch && p.algorithm === 'akai-s950' && Math.abs(p.pitchRatio - 1 / p.stretchRatio) > 1e-9 && at(hop) - start > 4) {
     ctx.fillStyle = muted;
     for (let n = Math.max(1, Math.ceil(time(left) / hop)); n * hop < Math.min(p.duration, time(right)); ++n) {
       ctx.fillRect(at(n * hop), height - (n % 4 ? 6 : 10), 1, 5);
@@ -173,7 +174,7 @@ export function drawWaveform(canvas: HTMLCanvasElement, palette: ReturnType<type
   }
 
   // The source stays visible as a ghost. While a bounce is in flight, use the
-  // analytical gain immediately, then substitute the actual cyclic output.
+  // analytical gain immediately, then substitute the rendered output.
   function layer(raw: boolean) {
     const output = raw ? undefined : rendered;
     const data: Samples | undefined = output ? visible : source;

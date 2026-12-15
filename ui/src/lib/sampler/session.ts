@@ -16,7 +16,7 @@ export function editorSession(buffer: AudioBuffer, events: {
 }) {
   const source = sampleSource(buffer);
   const worker = new OfflineWorker();
-  let disposed = false, revision = 0, busy = false;
+  let disposed = false, revision = 0, connection = 0, busy = false;
   let patch: SamplerPatch, bits: PcmDepth, algorithm = '';
   let transport: Transport | undefined;
   let timer: ReturnType<typeof setTimeout>;
@@ -66,6 +66,8 @@ export function editorSession(buffer: AudioBuffer, events: {
   }
 
   async function connect(id: string) {
+    // Switching A → B → A can finish the first A after the second one.
+    const request = ++connection;
     stop();
     transport?.dispose();
     transport = undefined;
@@ -76,12 +78,12 @@ export function editorSession(buffer: AudioBuffer, events: {
         stop();
         events.error('The audio processor stopped unexpectedly.');
       });
-      if (disposed || algorithm !== id) return output.dispose();
+      if (disposed || request !== connection) return output.dispose();
       transport = output;
       output.configure(patch);
       events.ready(output.mode);
     } catch (e) {
-      if (!disposed) events.error(e instanceof Error ? e.message : 'Could not start audio playback.');
+      if (!disposed && request === connection) events.error(e instanceof Error ? e.message : 'Could not start audio playback.');
     }
   }
 
