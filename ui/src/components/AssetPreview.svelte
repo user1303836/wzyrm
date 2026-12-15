@@ -162,7 +162,7 @@
   .file-caption strong { display: block; font-size: 13px; }
   .meta {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     flex-wrap: wrap;
     gap: 4px 10px;
     color: var(--ink-muted);
@@ -170,6 +170,7 @@
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
   }
+  .meta :global(svg) { align-self: center; }
   .source { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border-hairline); }
   .filmstrip { display: flex; gap: 4px; overflow-x: auto; padding: 2px; }
   .filmstrip button { border-radius: var(--radius-card); padding: 2px; cursor: pointer; }
@@ -179,6 +180,7 @@
   .link-info a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 12px; }
   strong { font-weight: 600; font-size: 15px; letter-spacing: -0.015em; }
   p { white-space: pre-wrap; line-height: 1.55; }
-  .link-info p { color: var(--ink-secondary); }
+  .link-info strong { text-wrap: balance; }
+  .link-info p { color: var(--ink-secondary); text-wrap: pretty; }
   .note { font-size: 13.5px; }
 </style>

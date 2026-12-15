@@ -66,7 +66,7 @@
 >
   <div
     data-tauri-drag-region
-    class="h-7 px-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-frame)] flex items-center justify-between gap-2 shrink-0 select-none"
+    class="detached-title h-7 px-2.5 bg-[var(--bg-frame)] flex items-center justify-between gap-2 shrink-0 select-none"
   >
     <div class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] font-mono-meta min-w-0">
       <Icon name="pip" size={12} />

@@ -55,7 +55,7 @@
   />
   {#if batch}
     <button type="submit" onmousedown={(e) => e.preventDefault()}
-      class="h-6 px-2 rounded-md border border-current/25 hover:opacity-85 font-medium cursor-pointer">
+      class="h-6 px-2 rounded-md border border-current/25 hover:bg-[var(--action-primary-hover)] font-medium cursor-pointer">
       Apply
     </button>
   {/if}

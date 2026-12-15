@@ -2,10 +2,15 @@ package io.wzyrm.android
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -24,6 +29,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class SetupActivity : AppCompatActivity() {
     private lateinit var hubUrlInput: EditText
@@ -408,6 +414,16 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
+    private class TripletGap : ReplacementSpan() {
+        override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int =
+            (paint.measureText(text, start, end) + paint.textSize * 0.22f).roundToInt()
+
+        override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                          top: Int, y: Int, bottom: Int, paint: Paint) {
+            canvas.drawText(text, start, end, x, y.toFloat(), paint)
+        }
+    }
+
     private fun showPairingCode(verifyCode: String, hubName: String?) {
         statusText.visibility = View.GONE
         pairingTitle.text = if (!hubName.isNullOrBlank()) {
@@ -415,7 +431,11 @@ class SetupActivity : AppCompatActivity() {
         } else {
             getString(R.string.setup_pairing_confirm, verifyCode)
         }
-        pairingCodeText.text = verifyCode
+        pairingCodeText.text = SpannableString(verifyCode).apply {
+            if (length == 6 && all { it in '0'..'9' }) {
+                setSpan(TripletGap(), 0, 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         pairingSubtitle.text = getString(R.string.setup_pairing_waiting)
         pairingCard.visibility = View.VISIBLE
     }

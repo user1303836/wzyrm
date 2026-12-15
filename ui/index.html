@@ -22,6 +22,7 @@
             dark: '#0F1013',
             charcoal: '#100F0F'
           };
+          var canvases = { light: '#ffffff', paper: '#fffcf0', mono: '#ffffff', dark: '#16181d', charcoal: '#191816' };
           var resolved = 'light';
           var customSlug = '';
           if (mode.indexOf('custom:') === 0) {
@@ -37,9 +38,11 @@
             resolved = mode;
           }
           var isDark = resolved === 'dark' || resolved === 'charcoal';
-          document.documentElement.dataset.theme = resolved;
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.style.backgroundColor = 'var(--bg-canvas, ' + canvases[resolved] + ')';
           if (customSlug) {
-            document.documentElement.dataset.customTheme = customSlug;
+            root.dataset.customTheme = customSlug;
             var cachedCss = localStorage.getItem('wzyrm_custom_theme_css:' + customSlug);
             if (cachedCss) {
               var style = document.createElement('style');
@@ -48,10 +51,23 @@
               document.head.appendChild(style);
             }
           }
-          if (isDark) document.documentElement.classList.add('dark');
-          document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+          if (isDark) root.classList.add('dark');
+          root.style.colorScheme = isDark ? 'dark' : 'light';
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', themeColors[resolved] || '#F4F4F6');
+          var frame = themeColors[resolved];
+          if (customSlug && cachedCss) {
+            var canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 1;
+            var ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = 'transparent';
+              ctx.fillStyle = getComputedStyle(root).getPropertyValue('--bg-frame').trim();
+              ctx.fillRect(0, 0, 1, 1);
+              var rgba = ctx.getImageData(0, 0, 1, 1).data;
+              if (rgba[3] === 255) frame = '#' + Array.from(rgba.slice(0, 3), v => v.toString(16).padStart(2, '0')).join('');
+            }
+          }
+          if (meta) meta.setAttribute('content', frame);
         } catch (e) {}
       })();
     </script>

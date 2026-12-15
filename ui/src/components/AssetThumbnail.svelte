@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { stripFade } from '../lib/stripFade';
   import { resolveAssetUrl } from '../lib/api';
   import type { Attachment, Item } from '../lib/types';
   import FileTypeIcon from './FileTypeIcon.svelte';
@@ -15,11 +16,12 @@
     ? attachment.thumb_url || (attachment.kind === 'image' && !attachment.source_offline ? attachment.content_url : '')
     : item.links?.[0]?.image_url || item.links?.[0]?.favicon_url);
   let failed = $state('');
+  const photo = $derived(!!image && image !== failed && !!(attachment || item.links?.[0]?.image_url));
 </script>
 
-<span class="asset-thumbnail" class:fill style:--size={`${size}px`}>
+<span class="asset-thumbnail" class:photo class:fill style:--size={`${size}px`}>
   {#if image && image !== failed}
-    <img src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
+    <img use:stripFade src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
   {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
     <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
   {:else}
@@ -46,6 +48,7 @@
     overflow: hidden;
     pointer-events: none;
   }
+  .asset-thumbnail:not(:has(> img)) { background: var(--thumb-ground, var(--bg-subtle)); }
   .fill { width: 100%; height: 100%; border-radius: var(--radius-card); }
   img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
 </style>

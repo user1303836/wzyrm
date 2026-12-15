@@ -35,7 +35,7 @@
     flex: none;
     align-items: center;
     gap: 5px;
-    padding: max(0px, (var(--titlebar-height) - 32px) / 2) 0 6px;
+    padding: max(0px, (var(--titlebar-height) - 32px) / 2) 1px 6px 0;
     background: var(--bg-sidebar);
     border-left: 1px solid var(--border-hairline);
     overflow-y: auto;

@@ -41,7 +41,7 @@
   oncancel={e => { e.preventDefault(); onClose(); }}
   onpointerdown={pointerDown} onpointermove={pointerMove}
   onpointerup={endDrag} onpointercancel={endDrag}>
-  <div class="sheet">
+  <div class="sheet" data-wzyrm-part="attachment-sheet">
     <div class="grip"></div>
     <header>
       <h2>Add attachments</h2>

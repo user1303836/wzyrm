@@ -315,8 +315,8 @@
   button:hover:not([aria-disabled="true"]) { color: var(--ink-primary); background: var(--bg-hover); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .close { padding: 6px; }
-  .ranges { gap: 2px; padding: 3px; border-radius: var(--radius-card); background: var(--bg-subtle); font-size: 12px; }
-  .ranges button { padding: 4px 9px; line-height: 18px; white-space: nowrap; }
+  .ranges { --mode-inset: 3px; gap: 2px; padding: var(--mode-inset); border-radius: var(--radius-card); background: var(--bg-subtle); font-size: 12px; }
+  .ranges button { border-radius: max(0px, calc(var(--radius-card) - var(--mode-inset))); padding: 4px 9px; line-height: 18px; white-space: nowrap; }
   .ranges button[aria-pressed="true"] { color: var(--ink-primary); background: var(--bg-canvas); box-shadow: inset 0 0 0 1px var(--border-subtle); }
   .viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px; scroll-padding-block: 8px; }
   ol { flex: none; margin-block: auto; padding-block: 5px; }
@@ -324,7 +324,17 @@
   h3::after { content: ''; height: 1px; background: var(--border-hairline); flex: 1; }
   .row { padding: 6px 7px 6px 10px; gap: 10px; min-width: 0; border-inline-start: 2px solid transparent; border-radius: var(--radius-control); }
   .row:hover, .row:focus-within { background: var(--bg-subtle); }
-  .anchor { border-inline-start-color: var(--accent); background: var(--bg-subtle); }
+  .anchor { position: relative; background: var(--bg-subtle); }
+  .anchor::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -2px;
+    inset-block: 8px;
+    width: 2px;
+    background: var(--accent);
+    border-radius: 1px;
+    pointer-events: none;
+  }
   .anchor-label { color: var(--ink-primary); font-weight: 500; flex: none; }
   .row time { font-size: 11px; }
   .media, .jump { cursor: grab; padding: 0; }
@@ -351,7 +361,6 @@
   .empty button, footer button { color: var(--accent); }
   footer { flex-shrink: 0; min-height: 40px; padding: 5px 18px; gap: 10px; border-top: 1px solid var(--border-hairline); }
   .keys { gap: 5px; margin-left: auto; white-space: nowrap; }
-  kbd { border: 1px solid var(--border-subtle); padding: 1px 4px; border-radius: 4px; font-size: 10.5px; }
   kbd + kbd { margin-left: 7px; }
   .timeline { container-type: inline-size; }
   aside { font-size: 13px; user-select: none; }

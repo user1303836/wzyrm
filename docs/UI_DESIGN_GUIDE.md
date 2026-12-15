@@ -12,7 +12,7 @@ All colors MUST live as CSS custom properties in `ui/src/app.css`. Components—
 
 ### 1.1 Curated Non-Slop Theme Roster
 
-Five timeless, WCAG-AA-verified themes (every `--ink-primary`, `--ink-secondary`, `--ink-muted`, `--accent`, `--action-primary-ink`, and `--status-*` pair verified $\ge 4.8\text{:1}$ across canvas, sidebar, and subtle surfaces), strictly avoiding neon cyberpunk glows, muddy pastels, or syntax-theme gimmicks:
+All five palettes use WCAG AA contrast targets of 4.5:1 for normal text and 3:1 for large text and controls. Check text over its actual fill, including translucent layers.
 
 | Theme ID | Display Name | Inspiration | `color-scheme` | `theme-color` | Character |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -45,20 +45,20 @@ Five timeless, WCAG-AA-verified themes (every `--ink-primary`, `--ink-secondary`
 | `--action-primary-bg` | `#1f1f23` | `#1c1b1a` | `#111111` | `#eceef2` | `#eceae2` |
 | `--action-primary-hover` | `#2e2e34` | `#302f2c` | `#2b2b2b` | `#d8dce4` | `#dad7cc` |
 | `--action-primary-ink` | `#ffffff` | `#fffcf0` | `#ffffff` | `#121317` | `#141312` |
-| `--accent` | `#2b4bf2` | `#205ea6` | `#171717` | `#768eff` | `#da8a42` |
-| `--accent-hover` | `#203cd4` | `#194c87` | `#333333` | `#8ea3ff` | `#e49b57` |
+| `--accent` | `#2b4bf2` | `#205ea6` | `#171717` | `#8ea3ff` | `#da8a42` |
+| `--accent-hover` | `#203cd4` | `#194c87` | `#333333` | `#a7b8ff` | `#e49b57` |
 | `--accent-fg` | `#ffffff` | `#fffcf0` | `#ffffff` | `#0f1013` | `#141312` |
-| `--accent-soft` | `rgba(43, 75, 242, 0.09)` | `rgba(32, 94, 166, 0.1)` | `rgba(23, 23, 23, 0.08)` | `rgba(118, 142, 255, 0.16)` | `rgba(218, 138, 66, 0.16)` |
-| `--accent-soft-hover` | `rgba(43, 75, 242, 0.15)` | `rgba(32, 94, 166, 0.16)` | `rgba(23, 23, 23, 0.13)` | `rgba(118, 142, 255, 0.24)` | `rgba(218, 138, 66, 0.24)` |
-| `--accent-border` | `rgba(43, 75, 242, 0.32)` | `rgba(32, 94, 166, 0.34)` | `rgba(23, 23, 23, 0.34)` | `rgba(118, 142, 255, 0.4)` | `rgba(218, 138, 66, 0.42)` |
+| `--accent-soft` | `rgba(43, 75, 242, 0.09)` | `rgba(32, 94, 166, 0.1)` | `rgba(23, 23, 23, 0.08)` | `rgba(142, 163, 255, 0.16)` | `rgba(218, 138, 66, 0.16)` |
+| `--accent-soft-hover` | `rgba(43, 75, 242, 0.15)` | `rgba(32, 94, 166, 0.16)` | `rgba(23, 23, 23, 0.13)` | `rgba(142, 163, 255, 0.24)` | `rgba(218, 138, 66, 0.24)` |
+| `--accent-border` | `rgba(43, 75, 242, 0.32)` | `rgba(32, 94, 166, 0.34)` | `rgba(23, 23, 23, 0.34)` | `rgba(142, 163, 255, 0.42)` | `rgba(218, 138, 66, 0.42)` |
 | `--status-ok` | `#15803d` | `#4d6608` | `#1d6f42` | `#34d399` | `#879a39` |
 | `--status-ok-soft` | `rgba(21, 128, 61, 0.1)` | `rgba(77, 102, 8, 0.11)` | `rgba(29, 111, 66, 0.1)` | `rgba(52, 211, 153, 0.14)` | `rgba(135, 154, 57, 0.15)` |
 | `--status-warn` | `#b45309` | `#a6530a` | `#9a5b06` | `#f59e0b` | `#d0a215` |
 | `--status-warn-soft` | `rgba(180, 83, 9, 0.11)` | `rgba(166, 83, 10, 0.11)` | `rgba(154, 91, 6, 0.1)` | `rgba(245, 158, 11, 0.14)` | `rgba(208, 162, 21, 0.15)` |
-| `--status-danger` | `#dc2626` | `#af3029` | `#b91c1c` | `#f87171` | `#e26356` |
+| `--status-danger` | `#c32121` | `#af3029` | `#b91c1c` | `#f87171` | `#f07a6d` |
 | `--status-danger-soft` | `rgba(220, 38, 38, 0.1)` | `rgba(175, 48, 41, 0.1)` | `rgba(185, 28, 28, 0.09)` | `rgba(248, 113, 113, 0.14)` | `rgba(226, 99, 86, 0.15)` |
 | `--wave-idle` | `#d4d4dc` | `#d6d2c3` | `#d4d4d4` | `rgba(255, 255, 255, 0.22)` | `rgba(236, 234, 226, 0.22)` |
-| `--wave-hover` | `#9ca8f8` | `#7aa4d6` | `#8f8f8f` | `rgba(118, 142, 255, 0.5)` | `rgba(218, 138, 66, 0.52)` |
+| `--wave-hover` | `#9ca8f8` | `#7aa4d6` | `#8f8f8f` | `rgba(142, 163, 255, 0.55)` | `rgba(218, 138, 66, 0.52)` |
 | `--wave-played` | `#1f1f23` | `#1c1b1a` | `#111111` | `#eceef2` | `#eceae2` |
 | `--shadow-popover` | `0 12px 32px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.06)` | `0 12px 32px rgba(28, 27, 26, 0.11), 0 1px 3px rgba(28, 27, 26, 0.06)` | `0 12px 32px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06)` | `0 16px 40px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35)` | `0 16px 40px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.38)` |
 | `--shadow-toolbar` | `0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05)` | `0 4px 12px rgba(28, 27, 26, 0.08), 0 1px 2px rgba(28, 27, 26, 0.05)` | `0 4px 12px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05)` | `0 6px 18px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3)` | `0 6px 18px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.34)` |
@@ -72,7 +72,7 @@ Five timeless, WCAG-AA-verified themes (every `--ink-primary`, `--ink-secondary`
   * Resolve `'system'` → `'dark'` if `prefers-color-scheme: dark`, else `'light'`; any of the 5 named themes resolves directly to itself.
   * Set `document.documentElement.dataset.theme = resolved`.
   * Set `isDark = resolved === 'dark' || resolved === 'charcoal'`, toggling `.dark` class and `style.colorScheme = isDark ? 'dark' : 'light'`.
-  * Update `<meta name="theme-color">` to the resolved theme's `--bg-frame` hex (`light: #F4F4F6`, `paper: #ECE9DC`, `mono: #ECECEC`, `dark: #0F1013`, `charcoal: #100F0F`).
+  * Set `<meta name="theme-color">` to the built-in frame above. A custom theme can override this with an opaque `--bg-frame` resolved to sRGB. Empty, invalid and translucent values fall back to the base frame. Detached windows refresh the saved palette and cached CSS on focus and theme changes.
 * In `SettingsModal.svelte` Appearance section: render compact minimal swatch cards showing each theme's 3-tone mini preview (`--bg-sidebar` | `--bg-canvas` + `--accent` dot) + concise name, plus a clean `Follow System` toggle/option.
 * Canvas components (`AudioPlayer.svelte`) MUST read `--wave-idle`, `--wave-hover`, `--wave-played`, and `--accent-soft` (for slice selection overlays) from `getComputedStyle(document.documentElement)` and redraw whenever `data-theme` changes.
 
@@ -134,12 +134,17 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `reader` | Clean Markdown article reader modal (`ReaderModal.svelte`) |
 | `modal` | Standard modal dialogs (`SettingsModal.svelte`, `OnboardingModal.svelte`) |
 
+#### Status and interaction colors
+* Use `--status-ok`, `--status-warn` and `--status-danger` for indicators. Use their `-ink` companions for text on the corresponding `-soft` fill. These mix 70 percent status color with primary ink, or 68 percent for Charcoal success. Across the seven built-in grounds in each theme, all 105 combinations must reach 4.97:1.
+* Use `--status-danger-fg` for text on solid danger buttons, `--accent-fg` on accent fills and `--accent-hover-ink` on stronger hover tints. Selected text in reading surfaces uses `--selection-bg` and `--selection-ink`.
+
 #### Overridable Token & Animation Contract
 * **Color & canvas tokens:** All semantic custom properties in §1.2 (`--bg-*`, `--border-*`, `--ink-*`, `--action-primary-*`, `--accent*`, `--status-*`, `--wave-*`, `--shadow-*`, `--scrollbar-*`).
 * **Typography & radius tokens** (defined on `:root` in `ui/src/app.css` and consumed by layout/cards):
   * `--font-sans` (`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`)
   * `--font-mono` (`ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace`)
   * `--radius-control` (`6px`), `--radius-card` (`8px`), `--radius-overlay` (`12px`)
+  * Optional overrides include `--wzyrm-composer-radius`, `--wzyrm-thumbnail-edge`, `--wzyrm-keycap-bottom` and `--wzyrm-popover-top-edge`. The radius takes a length and the three edges take colors.
 * **Runtime injection & live reload:** Selecting `custom:<slug>` sets `data-theme="<appearance>"` + `data-custom-theme="<slug>"`, injects/replaces `<style id="wzyrm-custom-theme">` from `/api/v1/themes/<slug>.css` (cached in `localStorage` for FOUC-free startup and refreshed on `themes.updated` WS events), and dispatches `window.dispatchEvent(new CustomEvent('wzyrm-theme-changed'))` so `AudioPlayer.svelte` redraws canvas waveforms immediately.
 * **Custom `@keyframes`, glass & fonts:** Custom themes may define `@font-face`, `backdrop-filter`, and subtle `@keyframes` animations targeting `[data-wzyrm-part="..."]`—authors should guard non-essential motion with `@media (prefers-reduced-motion: reduce)`.
 
@@ -341,7 +346,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 * **Instant results** come from cached channels and recent items while waiting for the ranked response after a `90ms` debounce.
 * **Result rows** reserve space for thumbnails, badges and up to two lines of excerpt. Keep the row under a stationary pointer stable when ranked results arrive.
   * Left: `36×36px` rounded thumbnail for images/videos (or crisp `36×36` `--bg-subtle` tile with `16px` vector icon for audio/link/file/note).
-  * Center: Single-line primary text with subtle `<mark>` term highlighting (`--accent-soft` fill, bold primary ink—never garish yellow neon), secondary mono line with `#channel`, relative time, link domain or attachment filename/size.
+  * Center: Single-line primary text with subtle `<mark>` term highlighting (`--accent-soft` fill, inherited weight and tracking, thin underline and zero padding), secondary mono line with `#channel`, relative time, link domain or attachment filename/size.
   * The entire result row or grid tile supports dragging the shown attachment out. Keep actions accessible in the footer.
 * **Direct 1-keystroke actions on the highlighted result:**
   * `Enter` — Follow the labeled match to a highlighted note, Reader passage, image Text panel or timed video. Fall back to the item when a source lacks timing or recognized text.

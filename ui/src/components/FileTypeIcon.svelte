@@ -38,6 +38,7 @@
   });
 
   const badgeLabel = $derived(ext ? ext.slice(0, 5).toUpperCase() : '');
+  const stampSize = $derived((size < 36 ? 9.5 : size < 52 ? 11 : size < 64 ? 12 : 14) - (badgeLabel.length === 5 ? 1 : 0));
   const glyph = $derived<IconName>(
     ['psd', 'psb', 'sketch', 'fig'].includes(ext) ? 'layers' :
     ['zip', 'rar', '7z', 'gz', 'tar'].includes(ext) ? 'archive' :
@@ -74,15 +75,9 @@
   >
     {#if badgeLabel}
       <span
-        class={`font-mono-meta font-semibold tracking-[-0.02em] text-[var(--ink-secondary)] leading-none ${
-          size >= 44
-            ? badgeLabel.length >= 5
-              ? 'text-[9.5px]'
-              : 'text-[11px]'
-            : badgeLabel.length >= 5
-              ? 'text-[8px]'
-              : 'text-[9.5px]'
-        }`}
+        class="font-mono-meta font-medium tracking-normal text-[var(--ink-secondary)] leading-none"
+        style:font-size={`${Math.min(stampSize, (size - 4) / (badgeLabel.length * 0.6))}px`}
+        style:font-size-adjust="ch-width 0.6"
       >
         {badgeLabel}
       </span>

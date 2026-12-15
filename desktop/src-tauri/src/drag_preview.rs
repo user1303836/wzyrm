@@ -634,11 +634,13 @@ fn draw_count_badge(canvas: &mut RgbaImage, count: usize, cx: f32, cy: f32) {
 
     let cw = canvas.width();
     let ch = canvas.height();
-    let pad = 6.0 * PREVIEW_SCALE;
-    let min_x = (cx - hx - pad).floor().max(0.0) as u32;
-    let max_x = (cx + hx + pad).ceil().min((cw - 1) as f32) as u32;
-    let min_y = (cy - hy - pad).floor().max(0.0) as u32;
-    let max_y = (cy + hy + pad).ceil().min((ch - 1) as f32) as u32;
+    let pad_x = 6.5 * PREVIEW_SCALE;
+    let pad_y = 8.0 * PREVIEW_SCALE;
+    let cx = cx.min(cw as f32 - hx - pad_x);
+    let min_x = (cx - hx - pad_x).floor().max(0.0) as u32;
+    let max_x = (cx + hx + pad_x).ceil().min((cw - 1) as f32) as u32;
+    let min_y = (cy - hy - pad_y).floor().max(0.0) as u32;
+    let max_y = (cy + hy + pad_y).ceil().min((ch - 1) as f32) as u32;
 
     // Subtle elevation shadow + crisp white ring + deep charcoal capsule fill.
     for y in min_y..=max_y {
@@ -1034,6 +1036,28 @@ mod tests {
         assert!(non_blank > 5000, "clump preview unexpectedly blank: {non_blank}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn count_badge_shadow_fits_inside_the_drag_image() {
+        let width = (144.0 * PREVIEW_SCALE) as u32;
+        let height = (132.0 * PREVIEW_SCALE) as u32;
+        for count in [9, 10, 99, 100] {
+            let mut image = RgbaImage::new(width, height);
+            let cx = width as f32 - 22.0 * PREVIEW_SCALE;
+            draw_count_badge(&mut image, count, cx, 20.0 * PREVIEW_SCALE);
+            assert!(
+                (0..height).all(|y| image.get_pixel(width - 1, y)[3] == 0),
+                "{count}"
+            );
+            assert!(image.pixels().any(|p| p[3] == 255));
+            if let Ok(dir) = std::env::var("WZYRM_DRAG_PREVIEW_DUMP_DIR") {
+                std::fs::create_dir_all(&dir).unwrap();
+                image
+                    .save(PathBuf::from(dir).join(format!("badge_{count}.png")))
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

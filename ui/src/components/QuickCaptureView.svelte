@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { stripFade } from '../lib/stripFade';
+  import { preserveSuffix } from '../lib/filename';
   import { onDestroy, onMount } from 'svelte';
+  import { loadSavedTheme, paintTheme } from '../lib/theme';
   import { autofocus } from '../lib/focus';
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
@@ -28,6 +31,7 @@
   let previews = $state<Map<File, string>>(new Map());
   let sending = $state(false);
   let errorMsg = $state<string | null>(null);
+  let waiting = $state(false);
   let postedFlash = $state(false);
   let flashTimer: ReturnType<typeof setTimeout>;
   let hubReady = Promise.resolve();
@@ -197,6 +201,7 @@
     stagedFiles = [];
     focusInput();
     sending = true;
+    waiting = false;
     errorMsg = null;
     try {
       // Reopening the window can supersede a pending lookup of the desktop hub URL.
@@ -222,6 +227,7 @@
             held = { id: result.id, body: submittedBody, files, channel: channel.id, library };
             throw new Error(result.memoryOnly ? 'Keep window open and retry' : result.lastError || 'Failed to post');
           }
+          waiting = result.state === 'queued';
           errorMsg = result.state === 'auth_required' ? 'Sign in to sync' : 'Waiting in Transfers';
           return;
         }
@@ -401,6 +407,7 @@
     focusInput();
     void refreshHubAndChannels();
     const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
+      paintTheme(loadSavedTheme());
       if (!body && !stagedFiles.length) { errorMsg = null; selectedId = ''; }
       closePicker();
       void refreshHubAndChannels();
@@ -463,10 +470,10 @@
 >
   <div
     data-tauri-drag-region
-    class="h-9 px-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0 select-none"
+    class="detached-title h-9 px-3 flex items-center justify-between gap-2 shrink-0 select-none"
   >
     <div class="relative flex items-center gap-1.5 min-w-0">
-      <img src="/icon.svg" alt="" width="20" height="20" draggable="false" class="shrink-0" />
+      <span class="brand-mark size-5" aria-hidden="true"></span>
 
       <button
         type="button"
@@ -496,8 +503,7 @@
         <div
           role="listbox"
           aria-label="Target channels"
-          class="absolute left-0 top-[calc(100%+6px)] z-30 w-[236px] rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] overflow-hidden animate-item-in"
-          style="box-shadow: var(--shadow-popover);"
+          class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px]"
         >
           <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5">
             <Icon name="hash" size={12} class="text-[var(--ink-muted)]" />
@@ -547,9 +553,10 @@
 
     <div class="flex items-center gap-1.5 shrink-0">
       {#if postedFlash}
-        <span class="text-[11px] text-[var(--status-ok)] font-medium">Saved</span>
+        <span class="text-[11px] text-[var(--status-ok-ink)] font-medium">Saved</span>
       {:else if errorMsg}
-        <span class="text-[11px] text-[var(--status-danger)] truncate max-w-[200px]" title={errorMsg}>{errorMsg}</span>
+        <span class="text-[11px] truncate max-w-[200px]" title={errorMsg}
+          style:color={waiting ? 'var(--status-warn-ink)' : 'var(--status-danger-ink)'}>{errorMsg}</span>
       {/if}
       <button
         type="button"
@@ -565,12 +572,12 @@
 
   <div class="flex-1 min-h-0 flex flex-col px-3 pt-2.5 pb-2">
     {#if stagedFiles.length > 0}
-      <div class="mb-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
+      <div data-staged-strip class="mb-2 flex items-center gap-1.5 overflow-x-auto shrink-0">
         {#each stagedFiles as f, idx (`${f.name}-${idx}`)}
           {@const imgUrl = previews.get(f)}
           {#if imgUrl}
             <div class="relative w-11 h-11 rounded-md overflow-hidden border border-[var(--border-subtle)] shrink-0">
-              <img src={imgUrl} alt={f.name} class="w-full h-full object-cover" />
+              <img use:stripFade src={imgUrl} alt={f.name} class="w-full h-full object-cover" />
               <button
                 type="button"
                 onclick={() => removeFile(idx)}
@@ -583,7 +590,7 @@
           {:else}
             <div class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] shrink-0">
               <Icon name="file" size={12} class="text-[var(--ink-muted)]" />
-              <span class="max-w-[120px] truncate">{f.name}</span>
+              <span class="max-w-[120px] truncate" use:preserveSuffix={f.name}>{f.name}</span>
               <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">
                 {fileExtension(f.name)} · {formatBytes(f.size)}
               </span>

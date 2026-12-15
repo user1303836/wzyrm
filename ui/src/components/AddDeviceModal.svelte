@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairingCode from './PairingCode.svelte';
   import { escape, focusPanel } from '../lib/focus';
   import PairingReady from './PairingReady.svelte';
   import type { Item, PairedDevice } from '../lib/types';
@@ -516,9 +517,9 @@
             </p>
             <div
               data-pairing-code="true"
-              class="inline-block px-5 py-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-meta text-[24px] font-semibold tracking-[0.12em] text-[var(--ink-primary)] tabular-nums"
+              class="inline-block px-5 py-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[24px] font-semibold text-[var(--ink-primary)]"
             >
-              {effectiveRequest.verify_code}
+              <PairingCode code={effectiveRequest.verify_code} />
             </div>
             {#if effectiveRequest.device_platform}
               <div class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
@@ -760,7 +761,7 @@
               {/if}
 
               {#if tailscaleError}
-                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11.5px] text-[var(--status-danger)]">
+                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11.5px] text-[var(--status-danger-ink)]">
                   {tailscaleError}
                 </div>
               {/if}
@@ -846,7 +847,7 @@
               {/if}
 
               {#if sessionError}
-                <div class="w-full p-2.5 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger)] flex items-center justify-between gap-2">
+                <div class="w-full p-2.5 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)] flex items-center justify-between gap-2">
                   <span class="text-left">{sessionError}</span>
                   <button
                     type="button"

@@ -201,7 +201,7 @@
         type="button"
         data-storage-migration-strip="true"
         onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
-        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)] transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
+        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)] hover:text-[var(--accent-hover-ink)] transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
         title="View storage migration progress"
       >
         <svg class="w-2.5 h-2.5 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -218,7 +218,7 @@
         type="button"
         data-storage-migration-ready="true"
         onclick={() => (onOpenStorage ? onOpenStorage() : onOpenSettings())}
-        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)] hover:opacity-85 transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
+        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)] status-action transition cursor-pointer shrink-0 font-mono-meta text-[10.5px]"
         title="Files moved and verified — review cleanup options"
       >
         <span class="w-1.5 h-1.5 rounded-full bg-[var(--status-ok)] shrink-0"></span>
@@ -231,7 +231,7 @@
         data-storage-offline="true"
         disabled={reconnectingStorage}
         onclick={() => onReconnectStorage?.()}
-        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--status-warn-soft)] text-[var(--status-warn)] hover:opacity-85 transition cursor-pointer shrink-0 font-mono-meta text-[10.5px] disabled:opacity-60"
+        class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)] status-action transition cursor-pointer shrink-0 font-mono-meta text-[10.5px] disabled:opacity-60"
         title={storageTooltip}
       >
         <span class="w-1.5 h-1.5 rounded-full bg-[var(--status-warn)] shrink-0"></span>
@@ -262,8 +262,8 @@
           onclick={() => (outboxOpen = !outboxOpen)}
           class={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm font-mono-meta text-[10.5px] transition cursor-pointer ${
             outboxBadge.tone === 'danger'
-              ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)] hover:opacity-85'
-              : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)] hover:opacity-85'
+              ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] status-action'
+              : 'bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)] status-action'
           }`}
           title="Transfers"
         >

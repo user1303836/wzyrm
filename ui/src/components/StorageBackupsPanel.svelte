@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProgressFill from './ProgressFill.svelte';
   import { autofocus, escape, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount } from 'svelte';
   import type {
@@ -642,8 +643,8 @@
           <span
             class={`inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.2 rounded-sm ${
               storageAvailable
-                ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
-                : 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]'
+                : 'bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)]'
             }`}
           >
             <span
@@ -712,7 +713,7 @@
     </div>
 
     {#if !storageAvailable && storageInfo}
-      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11.5px] text-[var(--status-warn)]">
+      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11.5px] text-[var(--status-warn-ink)]">
         {storageInfo.volume_label || 'Storage volume'} is currently disconnected{storageInfo.offline_reason ? ` (${storageInfo.offline_reason})` : ''}.
         {#if (storageInfo.spooled_count ?? 0) > 0}
           {storageInfo.spooled_count} new {storageInfo.spooled_count === 1 ? 'file is' : 'files are'} safely saved locally and will sync automatically when it returns.
@@ -741,10 +742,7 @@
         </div>
 
         <div class="w-full h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-          <div
-            class="h-full bg-[var(--accent)] transition-[width] duration-200"
-            style={`width: ${Math.max(4, Math.min(100, Math.round(migration.percent || 0)))}%`}
-          ></div>
+          <ProgressFill percent={Math.round(migration.percent || 0)} minimum={4} />
         </div>
 
         <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] tabular-nums">
@@ -760,7 +758,7 @@
         class="rounded-lg border border-[var(--status-ok)]/30 bg-[var(--status-ok-soft)] p-3 space-y-2.5"
       >
         <div class="flex items-start gap-2">
-          <Icon name="check-circle" size={14} class="text-[var(--status-ok)] mt-0.5" />
+          <Icon name="check-circle" size={14} class="text-[var(--status-ok-ink)] mt-0.5" />
           <div class="min-w-0">
             <div class="text-xs font-semibold text-[var(--ink-primary)]">
               Your files are ready
@@ -795,7 +793,7 @@
         </div>
       </div>
     {:else if migration?.phase === 'failed' && migration.error}
-      <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-2.5 text-[11.5px] text-[var(--status-danger)]">
+      <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-2.5 text-[11.5px] text-[var(--status-danger-ink)]">
         Migration paused: {migration.error}. Your original files were not touched.
       </div>
     {/if}
@@ -849,7 +847,7 @@
                           </span>
                         {/if}
                         {#if vol.kind === 'cloud_sync'}
-                          <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                          <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--status-warn-soft)] text-[var(--status-warn-ink)]">
                             Cloud folder
                           </span>
                         {/if}
@@ -894,7 +892,7 @@
           </form>
 
           {#if inspectError}
-            <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+            <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
               {inspectError}
             </div>
           {/if}
@@ -939,7 +937,7 @@
             </div>
 
             {#if inspectResult.warning}
-              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
                 {inspectResult.warning}
               </div>
             {/if}
@@ -956,7 +954,7 @@
             </label>
 
             {#if inspectError}
-              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
                 {inspectError}
               </div>
             {/if}
@@ -1064,7 +1062,7 @@
     {/if}
 
     {#if backupStatus?.same_volume_as_storage}
-      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
         This backup folder is on the same drive as your library. Pick a separate drive or folder for protection against drive failure.
       </div>
     {/if}
@@ -1080,7 +1078,7 @@
     {/if}
 
     {#if backupError}
-      <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+      <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
         {backupError}
       </div>
     {/if}
@@ -1225,7 +1223,7 @@
         {/if}
 
         {#if restoreError}
-          <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+          <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
             {restoreError}
           </div>
         {/if}
@@ -1273,10 +1271,7 @@
       >
         <div class="text-xs font-medium text-[var(--ink-primary)]">{handoffPhaseLabel}</div>
         <div class="w-full h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-          <div
-            class="h-full bg-[var(--accent)] transition-[width] duration-200"
-            style={`width: ${Math.max(4, Math.min(100, Math.round(effectiveHandoff.percent || 0)))}%`}
-          ></div>
+          <ProgressFill percent={Math.round(effectiveHandoff.percent || 0)} minimum={4} />
         </div>
         <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] tabular-nums">
           <span>
@@ -1296,7 +1291,7 @@
         class="rounded-lg border border-[var(--status-ok)]/30 bg-[var(--status-ok-soft)] p-3 space-y-2.5"
       >
         <div class="flex items-start gap-2">
-          <Icon name="check-circle" size={14} class="text-[var(--status-ok)] mt-0.5 shrink-0" />
+          <Icon name="check-circle" size={14} class="text-[var(--status-ok-ink)] mt-0.5 shrink-0" />
           <div class="min-w-0">
             <div class="text-xs font-semibold text-[var(--ink-primary)]">
               Library moved to {handoffTargetDisplay}
@@ -1341,7 +1336,7 @@
         </div>
       </div>
     {:else if effectiveHandoff?.phase === 'failed' && effectiveHandoff.error}
-      <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-2.5 text-[11.5px] text-[var(--status-danger)]">
+      <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-2.5 text-[11.5px] text-[var(--status-danger-ink)]">
         Library move paused: {effectiveHandoff.error}. Your local library is still active.
       </div>
     {/if}
@@ -1468,7 +1463,7 @@
           </form>
 
           {#if handoffError}
-            <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+            <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
               {handoffError}
             </div>
           {/if}
@@ -1522,11 +1517,11 @@
             </div>
 
             {#if handoffInspect.warning}
-              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
                 {handoffInspect.warning}
               </div>
             {:else if (handoffInspect.target_item_count ?? 0) > 0}
-              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+              <div class="p-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
                 Destination already has {handoffInspect.target_item_count} {handoffInspect.target_item_count === 1 ? 'item' : 'items'}. A safety backup of its current database will be kept automatically before replacing.
               </div>
             {/if}
@@ -1541,7 +1536,7 @@
             </label>
 
             {#if handoffError}
-              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
                 {handoffError}
               </div>
             {/if}

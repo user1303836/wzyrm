@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairingCode from './PairingCode.svelte';
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import PairingReady from './PairingReady.svelte';
   import type { Item, PairedDevice } from '../lib/types';
@@ -398,11 +399,11 @@
       tabindex="-1"
       use:focusPanel
       use:escape={onClose}
-      class="relative z-10 w-full max-w-[500px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[88vh] animate-item-in"
+      class="relative z-10 w-full max-w-[500px] rounded-[var(--radius-overlay)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[88vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
       <div class="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
-        <img src="/icon.svg" alt="" width="32" height="32" draggable="false" class="shrink-0" />
+        <span class="brand-mark size-8" aria-hidden="true"></span>
         <div class="min-w-0 flex-1">
           <h2 class="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
             Connect Your Hub
@@ -480,7 +481,7 @@
                 <Icon
                   name={localProbe.reachable ? 'check-circle' : 'alert-circle'}
                   size={13}
-                  class={localProbe.reachable ? 'text-[var(--status-ok)]' : 'text-[var(--status-warn)]'}
+                  class={localProbe.reachable ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-warn-ink)]'}
                 />
                 <span>
                   {localProbe.reachable
@@ -519,9 +520,9 @@
               </p>
               <div
                 data-nearby-verify-code="true"
-                class="inline-block px-4 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-meta text-[22px] font-semibold tracking-[0.12em] text-[var(--ink-primary)] tabular-nums"
+                class="inline-block px-4 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[22px] font-semibold text-[var(--ink-primary)]"
               >
-                {activeNearbyPair.verifyCode}
+                <PairingCode code={activeNearbyPair.verifyCode} />
               </div>
               <div class="flex items-center justify-center gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
                 <svg class="w-3 h-3 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -612,7 +613,7 @@
                   bind:value={remoteUrl}
                   placeholder="https://mac-mini.your-tailnet.ts.net"
                   required
-                  class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)] font-mono-meta"
+                  class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)] machine-id"
                 />
               </div>
 
@@ -627,7 +628,7 @@
                     type="password"
                     bind:value={remoteToken}
                     placeholder="wzyrm_..."
-                    class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)] font-mono-meta"
+                    class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)] machine-id"
                   />
                 </div>
               {:else}
@@ -675,13 +676,13 @@
         {/if}
 
         {#if errorMsg}
-          <div class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger)]">
+          <div class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)]">
             {errorMsg}
           </div>
         {/if}
 
         {#if successMsg}
-          <div class="p-2.5 rounded-lg bg-[var(--status-ok-soft)] border border-[var(--status-ok)]/30 text-xs text-[var(--status-ok)]">
+          <div class="p-2.5 rounded-lg bg-[var(--status-ok-soft)] border border-[var(--status-ok)]/30 text-xs text-[var(--status-ok-ink)]">
             {successMsg}
           </div>
         {/if}
@@ -697,7 +698,7 @@
                   Optional verified <span class="font-mono-meta">yt-dlp</span> download.
                 </div>
                 {#if ytdlpInstallError}
-                  <div class="text-[11px] text-[var(--status-danger)] mt-1">{ytdlpInstallError}</div>
+                  <div class="text-[11px] text-[var(--status-danger-ink)] mt-1">{ytdlpInstallError}</div>
                 {/if}
               </div>
               <button

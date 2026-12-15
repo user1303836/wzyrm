@@ -97,6 +97,47 @@ test('a fresh hub opens persistent general and keeps Scratchpad distinct', async
   }
 });
 
+test('status labels clear 4.97:1 on their composited fills in all five themes', async t => {
+  const page = await openPage(t);
+  const ratios = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const root = document.documentElement;
+    const style = getComputedStyle(root);
+    function luminance(...tokens) {
+      ctx.clearRect(0, 0, 1, 1);
+      for (const token of tokens) {
+        const value = style.getPropertyValue('--' + token).trim();
+        if (!CSS.supports('color', value)) throw new Error('Invalid color ' + token);
+        ctx.fillStyle = value;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+      if (alpha !== 255) throw new Error('Unexpected transparency in ' + tokens);
+      function linear(value) {
+        const v = value / 255;
+        return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+      }
+      return .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+    }
+    const results = {};
+    for (const theme of ['light', 'paper', 'mono', 'dark', 'charcoal']) {
+      root.dataset.theme = theme;
+      for (const status of ['status-ok', 'status-warn', 'status-danger']) {
+        const ink = luminance(status + '-ink');
+        for (const surface of ['frame', 'sidebar', 'canvas', 'subtle', 'hover', 'selected', 'elevated']) {
+          const bg = luminance('bg-' + surface, status + '-soft');
+          results[[theme, status, surface].join('/')] = (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05);
+        }
+      }
+    }
+    return results;
+  });
+  assert.equal(Object.keys(ratios).length, 105);
+  for (const [name, ratio] of Object.entries(ratios)) assert.ok(ratio >= 4.97, name + ' measured ' + ratio);
+});
+
 test('desktop rail tooltips and the narrow More menu expose the same tools', async t => {
   const page = await openPage(t);
   const rail = page.locator('[data-wzyrm-part="utility-rail"]');
@@ -104,6 +145,8 @@ test('desktop rail tooltips and the narrow More menu expose the same tools', asy
   assert.equal(actions.length, 5);
   const labels = [];
   for (const action of actions) {
+    const icon = await action.locator('svg').boundingBox();
+    assert.equal(icon.x + icon.width / 2 - (await rail.boundingBox()).x, 21);
     const label = await action.getAttribute('aria-label');
     labels.push(label);
     await action.hover();
@@ -369,6 +412,25 @@ async function uploadImages(page, names) {
   await card.waitFor();
   return { card, post };
 }
+
+test('a clipped preview keeps the extension and the full filename through a resize', async t => {
+  const page = await openPage(t);
+  const name = 'winter-edition-'.repeat(7) + 'proof.png';
+  const { card, post } = await uploadImages(page, [name]);
+  await page.setViewportSize({ width: 786, height: 680 });
+  await card.locator('[data-preview-id="' + post.attachments[0].id + '"]').click();
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const title = box.locator('header strong[title]');
+  const suffix = box.locator('[data-file-suffix=".png"]');
+  await suffix.waitFor();
+  assert.equal(await title.textContent(), name);
+  assert.equal(await box.getAttribute('aria-label'), name);
+  assert.match(await title.evaluate(n => getComputedStyle(n, '::before').content), /\.png/);
+  await page.setViewportSize({ width: 1640, height: 680 });
+  await suffix.waitFor({ state: 'detached' });
+  assert.equal(await title.textContent(), name);
+  assert.equal(await title.evaluate(n => n.scrollWidth <= n.clientWidth), true);
+});
 
 test('Lightbox peeks without navigation and keeps filmstrip picks after comparison', async t => {
   const page = await openPage(t);

@@ -52,7 +52,7 @@
         {#if fileNames}
           <p class="flex items-center gap-1.5 text-[var(--ink-secondary)]">
             <Icon name="file-text" size={14} /><span class="truncate" title={fileNames}>{fileNames}</span>
-            <span class="shrink-0 font-mono-meta text-[10.5px]">{formatBytes(drop.files.reduce((sum, f) => sum + f.size, 0))}</span>
+            <span class="ms-auto text-end shrink-0 font-mono-meta text-[10.5px]">{formatBytes(drop.files.reduce((sum, f) => sum + f.size, 0))}</span>
           </p>
         {/if}
         <p class="reason" class:failed={drop.state !== 'queued'}>{drop.lastError || 'Waiting for a connection.'}</p>
@@ -74,6 +74,7 @@
   .panel {
     width: min(372px, calc(100vw - 24px));
     max-height: min(460px, calc(100dvh - 58px));
+    border-top-color: var(--wzyrm-popover-top-edge, var(--popover-top-edge));
     box-shadow: var(--shadow-popover);
     color: var(--ink-primary);
     display: flex;
@@ -87,19 +88,21 @@
     cursor: pointer;
   }
   select {
+    min-width: 0;
     max-width: 68%;
     border: 1px solid var(--border-subtle);
     background-color: var(--bg-canvas);
     text-overflow: ellipsis;
     padding: 3px 5px;
   }
+  time { flex: none; text-align: end; }
   .panel button:hover { background: var(--bg-hover); }
   .panel button:disabled, select:disabled { opacity: 0.6; cursor: default; }
   .panel .close { padding: 5px; }
   .panel .discard { color: var(--ink-muted); margin-left: -6px; }
-  .panel .discard:hover { color: var(--status-danger); }
+  .panel .discard:hover { color: var(--status-danger-ink); }
   .panel .retry { background: var(--action-primary-bg); color: var(--action-primary-ink); padding-inline: 12px; }
   .panel .retry:hover { background: var(--action-primary-hover); }
-  .reason { color: var(--status-warn); font-size: 11.5px; overflow-wrap: anywhere; }
-  .reason.failed { color: var(--status-danger); }
+  .reason { color: var(--status-warn-ink); font-size: 11.5px; overflow-wrap: anywhere; }
+  .reason.failed { color: var(--status-danger-ink); }
 </style>

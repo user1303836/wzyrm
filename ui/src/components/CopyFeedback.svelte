@@ -10,7 +10,9 @@
   onMount(() => {
     let timer: ReturnType<typeof setTimeout>;
     const unsubscribe = onCopyFeedback(next => {
-      point = next;
+      const scale = window.devicePixelRatio || 1;
+      const snap = (v: number) => Math.round(v * scale) / scale;
+      point = { x: snap(next.x), y: snap(next.y) };
       clearTimeout(timer);
       timer = setTimeout(() => point = undefined, 900);
     });
@@ -25,7 +27,7 @@
 {#if point}
   <span data-wzyrm-part="copy-feedback" role="status" popover="manual" use:reveal
     style:left={point.x + 'px'} style:top={point.y + 'px'} out:fade={{ duration: reduced.current ? 0 : 120 }}>
-    <Icon name="check" size={14} /><span class="sr-only">Copied</span>
+    <Icon name="check" size={14} strokeWidth={2} /><span class="sr-only">Copied</span>
   </span>
 {/if}
 

@@ -481,7 +481,7 @@
     class="h-11 px-3 flex items-center justify-between shrink-0"
   >
     <div class="flex items-center gap-2">
-      <img src="/icon.svg" alt="" width="24" height="24" draggable="false" class="shrink-0" />
+      <span class="brand-mark size-6" aria-hidden="true"></span>
       <span class="font-semibold tracking-[-0.015em] text-[14px] text-[var(--ink-primary)]">wzyrm</span>
     </div>
 
@@ -540,7 +540,7 @@
         <Icon name="search" size={16} />
         <span class="truncate">Quick Find</span>
       </span>
-      <kbd class="font-mono-meta text-[10.5px] font-medium px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)]">
+      <kbd>
         {formatComboDisplay(quickFindCombo)}
       </kbd>
     </button>
@@ -829,7 +829,7 @@
         <Icon name="settings" size={16} class="text-[var(--ink-muted)]" />
         <span>Settings</span>
       </span>
-      <kbd class="font-mono-meta text-[10px] text-[var(--ink-muted)]">
+      <kbd>
         {formatComboDisplay(settingsCombo)}
       </kbd>
     </button>
@@ -846,6 +846,11 @@
     z-index: 1;
   }
   .resize:hover, .resize.resizing { background: var(--border-strong); }
+  @supports selector(:has(*)) {
+    .resize:hover, .resize.resizing { background: transparent; }
+    aside:has(> .resize:is(:hover, .resizing)) { border-right-color: var(--border-strong); }
+    aside:has(> .resize.resizing) { box-shadow: inset -1px 0 var(--border-strong); }
+  }
   .resize:focus-visible { background: var(--accent); }
   .section-title {
     padding-inline: 8px;

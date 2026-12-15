@@ -365,7 +365,7 @@
                   {:else if tok.kind === 'italic'}
                     <em>{tok.value}</em>
                   {:else if tok.kind === 'code'}
-                    <code class="font-mono-meta text-[12.5px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                    <code class="font-mono-meta text-[12.5px]">
                       {tok.value}
                     </code>
                   {:else if tok.kind === 'link'}
@@ -398,7 +398,7 @@
                       {:else if tok.kind === 'italic'}
                         <em>{tok.value}</em>
                       {:else if tok.kind === 'code'}
-                        <code class="font-mono-meta text-[12.5px] px-1 py-0.5 rounded-sm bg-[var(--bg-subtle)]">{tok.value}</code>
+                        <code class="font-mono-meta text-[12.5px]">{tok.value}</code>
                       {:else if tok.kind === 'link'}
                         <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline">
                           {tok.text}
@@ -420,7 +420,7 @@
                       {:else if tok.kind === 'italic'}
                         <em>{tok.value}</em>
                       {:else if tok.kind === 'code'}
-                        <code class="font-mono-meta text-[12.5px] px-1 py-0.5 rounded-sm bg-[var(--bg-subtle)]">{tok.value}</code>
+                        <code class="font-mono-meta text-[12.5px]">{tok.value}</code>
                       {:else if tok.kind === 'link'}
                         <a href={tok.url} target="_blank" rel="noopener noreferrer" class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline">
                           {tok.text}
@@ -455,6 +455,12 @@
 {/if}
 
 <style>
+  article :is(h1, h2, h3, h4) { text-wrap: balance; }
+  article :is(h2, h3, h4) {
+    line-height: 1.3;
+    margin-block-end: 8px;
+  }
+  header p { text-wrap: pretty; }
   .quote-bar, .feedback { position: fixed; z-index: 20; transform: translateX(-50%); display: flex; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-toolbar); font-size: 12px; }
   .quote-bar button { display: flex; gap: 5px; align-items: center; padding: 5px 9px; white-space: nowrap; cursor: pointer; border-radius: var(--radius-control); }
   .quote-bar button:hover { background: var(--bg-hover); }

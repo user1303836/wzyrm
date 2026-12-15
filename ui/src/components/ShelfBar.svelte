@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preserveSuffix } from '../lib/filename';
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick, untrack } from 'svelte';
   import { autofocus, showDialog } from '../lib/focus';
@@ -272,7 +273,7 @@
                 ondragover={(e) => reorder(e, entry.key)} ondrop={(e) => reorder(e, entry.key)}
                 onclick={(e) => { if (!suppressClick || e.detail === 0) preview = entry; }}>
                 <AssetThumbnail item={entry.item} attachment={file} size={detached ? 60 : 44} />
-                {#if detached}<span class="filename">{title}</span>{/if}
+                {#if detached}<span class="filename" use:preserveSuffix={title === file?.filename ? title : ''}>{title}</span>{/if}
                 {#if !entry.attachment && entry.sourceCount > 1}<span class="total">{entry.sourceCount}</span>{/if}
               </button>
               <button type="button" class="remove" title="Remove from shelf" aria-label={`Remove ${title}`} onclick={() => remove(entry.key)}>
@@ -337,7 +338,13 @@
   .count, .total { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   .track { display: flex; align-items: center; gap: 9px; overflow-x: auto; padding: 7px 6px 6px; min-height: 0; }
   .slot { flex: none; position: relative; }
-  .moving { opacity: 0.65; }
+  .moving :global(.asset-thumbnail > img) { opacity: .64; }
+  .moving :global(.asset-thumbnail:not(:has(> img))) {
+    --thumb-ground: var(--bg-selected);
+    outline: 1px dashed var(--ink-muted);
+    outline-offset: -1px;
+  }
+  .moving :global([data-file-type-icon]) { background: transparent; border-color: transparent; }
   .over .tile { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tile { padding: 0; }
   .total, .remove { position: absolute; right: -5px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-strong); }

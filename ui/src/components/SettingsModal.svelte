@@ -799,7 +799,7 @@
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
                   }`}
                 >
-                  <div class="h-7 rounded-sm border border-black/10 overflow-hidden flex mb-1.5">
+                  <div class="h-7 rounded-sm border swatch overflow-hidden flex mb-1.5">
                     <div class="w-1/3 h-full" style={`background:${th.swatches[0]};`}></div>
                     <div class="flex-1 h-full relative" style={`background:${th.swatches[1]};`}>
                       <span
@@ -860,7 +860,7 @@
               </div>
 
               {#if themeError}
-                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-[11px]">
+                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] text-[11px]">
                   {themeError}
                 </div>
               {/if}
@@ -884,11 +884,9 @@
                         <div class="flex items-center -space-x-1 shrink-0">
                           {#each (ct.swatches && ct.swatches.length > 0
                             ? ct.swatches.slice(0, 3)
-                            : ct.appearance === 'dark'
-                              ? ['#121317', '#16181d', '#768eff']
-                              : ['#f6f6f8', '#ffffff', '#2b4bf2']) as sw}
+                            : (BUILTIN_THEMES.find(th => th.id === ct.appearance) ?? BUILTIN_THEMES[0]).swatches) as sw}
                             <span
-                              class="w-3.5 h-3.5 rounded-full border border-black/15"
+                              class="w-3.5 h-3.5 rounded-full border swatch"
                               style={`background:${sw};`}
                             ></span>
                           {/each}
@@ -903,7 +901,7 @@
                       <button
                         type="button"
                         onclick={() => handleDeleteTheme(ct)}
-                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer shrink-0"
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] cursor-pointer shrink-0"
                         title={`Delete ${ct.name}`}
                         aria-label={`Delete ${ct.name}`}
                       >
@@ -975,7 +973,7 @@
                 <div class="text-[12.5px] font-medium text-[var(--ink-primary)] flex items-center gap-2 flex-wrap">
                   <span>Auto-download Media Links</span>
                   {#if ytdlpDetected === true}
-                    <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)]">
+                    <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]">
                       yt-dlp {ytdlpVersion || 'ready'}{ytdlpManaged ? '' : ' (system)'} · max {maxDownloadMb} MB
                     </span>
                     {#if ytdlpManaged && onInstallYtdlp}
@@ -1007,7 +1005,7 @@
                   {/if}
                 </div>
                 {#if ytdlpInstallError}
-                  <div class="text-[11px] text-[var(--status-danger)]">{ytdlpInstallError}</div>
+                  <div class="text-[11px] text-[var(--status-danger-ink)]">{ytdlpInstallError}</div>
                 {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
                   Includes YouTube captions and up to 200 blocks per Are.na collection.
@@ -1020,15 +1018,9 @@
                 aria-checked={autoDownloadMedia}
                 aria-label="Auto-download Media Links"
                 onclick={() => onToggleAutoDownloadMedia(!autoDownloadMedia)}
-                class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
-                  autoDownloadMedia ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
-                }`}
+                class="switch-track shrink-0 mt-0.5 cursor-pointer"
               >
-                <span
-                  class={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                    autoDownloadMedia ? 'translate-x-[18px]' : 'translate-x-[2px]'
-                  }`}
-                ></span>
+                <span></span>
               </button>
             </div>
 
@@ -1082,15 +1074,9 @@
                 aria-checked={autoTagEnabled}
                 aria-label="Auto-tag new drops"
                 onclick={() => onChangeAutoTagPrefs?.({ auto_tag_enabled: !autoTagEnabled })}
-                class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
-                  autoTagEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
-                }`}
+                class="switch-track shrink-0 mt-0.5 cursor-pointer"
               >
-                <span
-                  class={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                    autoTagEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
-                  }`}
-                ></span>
+                <span></span>
               </button>
             </div>
 
@@ -1147,15 +1133,9 @@
                   aria-checked={doubleCopyEnabled}
                   aria-label="Double-Cmd+C Silent Stash"
                   onclick={handleToggleDoubleCopy}
-                  class={`relative w-9 h-5 rounded-full transition shrink-0 mt-0.5 cursor-pointer ${
-                    doubleCopyEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
-                  }`}
+                  class="switch-track shrink-0 mt-0.5 cursor-pointer"
                 >
-                  <span
-                    class={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                      doubleCopyEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
-                    }`}
-                  ></span>
+                  <span></span>
                 </button>
               </div>
 
@@ -1178,9 +1158,7 @@
                 savingHandoffs = true;
                 try { await onSetHandoffs(!acceptHandoffs); } finally { savingHandoffs = false; }
               }}>
-              <span class={`flex items-center w-9 h-5 p-0.5 rounded-full ${acceptHandoffs ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]'}`}>
-                <span class={`w-4 h-4 rounded-full transition-transform duration-100 ${acceptHandoffs ? 'translate-x-4 bg-[var(--accent-fg)]' : 'bg-[var(--bg-canvas)]'}`}></span>
-              </span>
+              <span class="switch-track"><span></span></span>
             </button>
           </div>
 
@@ -1230,20 +1208,14 @@
                         aria-checked={rule.enabled}
                         aria-label={`Toggle rule ${rule.name}`}
                         onclick={() => handleToggleRule(rule)}
-                        class={`relative w-8 h-4.5 rounded-full transition cursor-pointer ${
-                          rule.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
-                        }`}
+                        class="switch-track compact cursor-pointer"
                       >
-                        <span
-                          class={`block w-3.5 h-3.5 rounded-full bg-white transition-transform ${
-                            rule.enabled ? 'translate-x-[16px]' : 'translate-x-[2px]'
-                          }`}
-                        ></span>
+                        <span></span>
                       </button>
                       <button
                         type="button"
                         onclick={() => handleDeleteRule(rule.id)}
-                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                        class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
                         aria-label={`Delete rule ${rule.name}`}
                       >
                         <Icon name="trash" size={12} />
@@ -1334,7 +1306,7 @@
               </div>
 
               {#if ruleError}
-                <div class="text-[11px] text-[var(--status-danger)]">{ruleError}</div>
+                <div class="text-[11px] text-[var(--status-danger-ink)]">{ruleError}</div>
               {/if}
 
               <div class="flex justify-end">
@@ -1433,7 +1405,7 @@
                       data-revoke-device={dev.id}
                       disabled={revokingDeviceId === dev.id}
                       onclick={() => void handleRevokeDevice(dev)}
-                      class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--status-danger)]/40 hover:bg-[var(--status-danger-soft)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--status-danger)] transition cursor-pointer shrink-0 disabled:opacity-50"
+                      class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--status-danger)]/40 hover:bg-[var(--status-danger-soft)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--status-danger-ink)] transition cursor-pointer shrink-0 disabled:opacity-50"
                     >
                       {revokingDeviceId === dev.id ? 'Removing…' : 'Remove access'}
                     </button>
@@ -1453,7 +1425,7 @@
               <span
                 class={`inline-flex items-center gap-1.5 font-mono-meta text-[10.5px] px-2 py-0.5 rounded-sm ${
                   remoteShareUrl
-                    ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+                    ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]'
                     : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]'
                 }`}
               >
@@ -1486,7 +1458,7 @@
                   type="button"
                   disabled={tailscaleActionBusy}
                   onclick={handleDisableServe}
-                  class="px-2.5 py-1.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer shrink-0 disabled:opacity-50"
+                  class="px-2.5 py-1.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer shrink-0 disabled:opacity-50"
                 >
                   Turn off
                 </button>
@@ -1544,7 +1516,7 @@
             {/if}
 
             {#if tailscaleActionError}
-              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger)]">
+              <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
                 {tailscaleActionError}
               </div>
             {/if}
@@ -1682,7 +1654,7 @@
                     </div>
 
                     {#if status.storage.available === false}
-                      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn)]">
+                      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
                         {status.storage.volume_label || 'Storage volume'} is unavailable{status.storage.offline_reason ? ` (${status.storage.offline_reason})` : ''}. New captures are spooled locally.
                       </div>
                     {/if}
@@ -1697,7 +1669,7 @@
                         <div>CoW clone: <span class="text-[var(--ink-primary)]">{status.storage.cow_enabled ? 'enabled' : 'off'}</span></div>
                       {/if}
                       {#if (status.storage.spooled_count ?? 0) > 0}
-                        <div class="col-span-2 text-[var(--status-warn)]">
+                        <div class="col-span-2 text-[var(--status-warn-ink)]">
                           Local spool: {status.storage.spooled_count} {status.storage.spooled_count === 1 ? 'file' : 'files'}{status.storage.spooled_bytes ? ` (${formatBytes(status.storage.spooled_bytes)})` : ''} waiting to flush
                         </div>
                       {/if}
@@ -1750,7 +1722,7 @@
           {#if pendingConflict}
             <div use:restoreFocus use:escape={() => pendingConflict = null} class="p-3 rounded-lg bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/35 flex items-center justify-between gap-3">
               <div class="text-[11.5px] text-[var(--ink-primary)]">
-                <kbd class="font-mono-meta px-1.5 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] mr-1">
+                <kbd class="mr-1">
                   {formatComboDisplay(pendingConflict.combo)}
                 </kbd>
                 is already bound to <strong>{pendingConflict.conflictWith.label}</strong>.
@@ -1798,7 +1770,7 @@
                         pendingConflict = null;
                         recordingAction = isRecording ? null : def.id;
                       }}
-                      class={`min-w-[84px] px-2.5 py-1 rounded-md font-mono-meta text-[11px] font-medium border text-center transition cursor-pointer shrink-0 ${
+                      class={`shortcut-recorder min-w-[84px] px-2.5 py-1 rounded-md font-mono-meta text-[11px] font-medium border text-center transition-colors cursor-pointer shrink-0 ${
                         isRecording
                           ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                           : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-primary)]'
@@ -1866,7 +1838,7 @@
                       <button
                         type="button"
                         onclick={() => handleRevokeShare(s.id)}
-                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] cursor-pointer"
+                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] cursor-pointer"
                       >
                         Revoke
                       </button>
@@ -1908,7 +1880,7 @@
             {#if revealedToken}
               <div class="p-3 rounded-lg bg-[var(--status-ok-soft)] border border-[var(--status-ok)]/30 space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11.5px] text-[var(--status-ok)] font-medium">Copy now — shown once</span>
+                  <span class="text-[11.5px] text-[var(--status-ok-ink)] font-medium">Copy now — shown once</span>
                   <button
                     type="button"
                     onclick={() => copyText(revealedToken!, 'token')}
@@ -1917,7 +1889,7 @@
                     {copiedKey === 'token' ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-                <div class="font-mono-meta text-[11px] break-all text-[var(--ink-primary)] select-all">
+                <div class="machine-id text-[11px] break-all text-[var(--ink-primary)] select-all">
                   {revealedToken}
                 </div>
               </div>
@@ -1930,9 +1902,9 @@
                     <div class="min-w-0">
                       <div class="font-medium text-[var(--ink-primary)] flex items-center gap-2">
                         <span>{t.name}</span>
-                        <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{t.prefix}…</span>
+                        <span class="machine-id text-[10.5px] text-[var(--ink-muted)]">{t.prefix}…</span>
                         {#if t.revoked_at}
-                          <span class="text-[10px] text-[var(--status-danger)]">revoked</span>
+                          <span class="text-[10px] text-[var(--status-danger-ink)]">revoked</span>
                         {/if}
                       </div>
                       <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
@@ -1943,7 +1915,7 @@
                       <button
                         type="button"
                         onclick={() => handleRevoke(t.id)}
-                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] hover:opacity-85 cursor-pointer shrink-0"
+                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] status-action cursor-pointer shrink-0"
                       >
                         Revoke
                       </button>
@@ -1958,3 +1930,34 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .swatch { border-color: color-mix(in srgb, var(--ink-primary) 15%, transparent); }
+  .switch-track {
+    --thumb: 16px;
+    display: flex;
+    align-items: center;
+    width: calc(2 * var(--thumb) + 4px);
+    height: calc(var(--thumb) + 4px);
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--ink-muted);
+  }
+  .switch-track.compact { --thumb: 14px; }
+  .switch-track > span {
+    width: var(--thumb);
+    height: var(--thumb);
+    border-radius: 50%;
+    background: var(--bg-canvas);
+  }
+  .switch-track[aria-checked="true"], [aria-checked="true"] > .switch-track {
+    background: var(--accent);
+  }
+  .switch-track[aria-checked="true"] > span, [aria-checked="true"] > .switch-track > span {
+    background: var(--accent-fg);
+    transform: translateX(100%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .switch-track > span { transition: transform 100ms ease-out; }
+  }
+</style>
