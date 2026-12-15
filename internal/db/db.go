@@ -621,16 +621,7 @@ func (d *DB) replaceLibrary(ctx context.Context, snapPath, safetyPath string, re
 	if _, err := tx.ExecContext(ctx, "DELETE FROM main.meta WHERE key LIKE 'backup.%'"); err != nil {
 		return "", err
 	}
-	if recovery != nil {
-		if err := finishRecovery(ctx, tx, *recovery); err != nil {
-			return "", err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
-		return "", fmt.Errorf("clean up restored offline pins: %w", err)
-	}
-
-	// Rebuild derived search indexes from restored items.
+	// Clear derived search indexes before FK validation so replaced rows never leave stale references.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM file_index`); err != nil {
 		return "", fmt.Errorf("clear file index: %w", err)
 	}
@@ -639,6 +630,14 @@ func (d *DB) replaceLibrary(ctx context.Context, snapPath, safetyPath string, re
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts`); err != nil {
 		return "", fmt.Errorf("clear fts: %w", err)
+	}
+	if recovery != nil {
+		if err := finishRecovery(ctx, tx, *recovery); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
+		return "", fmt.Errorf("clean up restored offline pins: %w", err)
 	}
 	d.ftsRows = make(map[string]int64)
 	d.ftsKeys = [512]string{}

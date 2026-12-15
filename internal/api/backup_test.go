@@ -211,11 +211,11 @@ func TestBackupDoesNotGateLibraryOrPairing(t *testing.T) {
 		if _, err := database.RequestPairing(ctx, token, "Phone", "android", "Test"); err != nil {
 			t.Fatal(err)
 		}
-		_, _, device, err := database.ApprovePairingSession(ctx, session.ID)
-		if err != nil {
+		if _, _, err := database.ApprovePairingSession(ctx, session.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := database.ClaimPairingSession(ctx, session.ID, token); err != nil {
+		_, _, device, err := database.ClaimPairingSession(ctx, session.ID, token)
+		if err != nil {
 			t.Fatal(err)
 		}
 		headers := map[string]string{"Authorization": "Bearer " + device}
