@@ -446,12 +446,28 @@ export async function startNativeDragForAttachments(
 
   const library = getStoredLibraryId();
   const dragItems = valid.map(toDragAttachment);
-  const start = async (paths: string[]) => {
+  const start = async (paths: string[], retry = true): Promise<boolean> => {
+    if (paths.length !== valid.length) return false;
     if (opts?.shouldCommit && !opts.shouldCommit()) {
       opts.onDeferredReady?.();
       return false;
     }
-    await startNativeDrag(paths, null, dragItems);
+    try {
+      await startNativeDrag(paths, null, dragItems);
+    } catch (error) {
+      // Rust can evict staged files while the window still remembers their paths.
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.startsWith('file does not exist on disk: ')) throw error;
+      for (const file of valid) preparedPathCache.delete(dragCacheKey(file));
+      preparedGroupCache.delete(dragGroupKey(valid));
+      if (!retry) throw error;
+      opts?.onPreparingChange?.(true);
+      try {
+        return await start(await prepareDragFiles(valid), false);
+      } finally {
+        opts?.onPreparingChange?.(false);
+      }
+    }
     recordFiles('drag', valid, library);
     return true;
   };
@@ -468,7 +484,6 @@ export async function startNativeDragForAttachments(
     const pending = inflightPrepares.get(dragGroupKey(valid));
     if (pending) await pending;
     const paths = await prepareDragFiles(valid);
-    if (paths.length === 0) return false;
     return await start(paths);
   } finally {
     opts?.onPreparingChange?.(false);
