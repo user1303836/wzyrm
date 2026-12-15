@@ -767,6 +767,29 @@
   }>();
   const quietMode = $derived(!!quietSession);
   const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
+  let quietExitAwake = $state(false);
+
+  $effect(() => {
+    if (!quietMode) {
+      quietExitAwake = false;
+      return;
+    }
+    quietExitAwake = true;
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      settled = true;
+      quietExitAwake = false;
+    }, 2500);
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.clientY <= 60) quietExitAwake = true;
+      else if (settled) quietExitAwake = false;
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointermove', onPointerMove);
+    };
+  });
 
   function toggleQuietMode() {
     if (document.startViewTransition && CSS.supports('view-transition-name: match-element') &&
@@ -4968,8 +4991,8 @@
   <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
     class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
     {#if quietMode}
-      <button class="exit-quiet" type="button" onclick={toggleQuietMode}>
-        <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode
+      <button class="exit-quiet" class:awake={quietExitAwake} type="button" title="Exit Quiet Mode (Esc)" onclick={toggleQuietMode}>
+        <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode<kbd aria-hidden="true">Esc</kbd>
       </button>
     {/if}
     <div class="flex-1 min-h-0 flex overflow-hidden">

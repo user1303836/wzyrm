@@ -617,17 +617,28 @@ kbd, :root [data-wzyrm-part] kbd, .shortcut-tip kbd {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: opacity 100ms;
+  transition: opacity 180ms ease, background 120ms ease, border-color 120ms ease;
+}
+.mac .exit-quiet {
+  top: calc((var(--titlebar-height) - 26px) / 2);
+  min-height: 26px;
+  padding-inline: 9px;
+}
+.exit-quiet kbd {
+  font: 10px var(--font-mono);
+  padding: 1px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+}
+.exit-quiet:hover,
+.exit-quiet:focus-visible {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
 }
 @media (hover: hover) {
-  .exit-quiet:not(:hover, :focus-visible) { opacity: 0; pointer-events: none; }
-  .exit-quiet::before {
-    content: '';
-    position: absolute;
-    inset: -12px -14px -4px auto;
-    width: 52px;
-    pointer-events: auto;
-  }
+  .exit-quiet:not(.awake, :hover, :focus-visible) { opacity: 0.56; }
 }
 
 .workspace-header {
