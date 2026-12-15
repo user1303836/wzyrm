@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -159,7 +161,30 @@ func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model
 }
 
 func (c *Client) DownloadAttachment(ctx context.Context, att model.Attachment, dstDir string) (string, error) {
-	return c.DownloadAttachmentAs(ctx, att, dstDir, filepath.Base(att.Filename))
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return "", err
+	}
+	used := make(map[string]bool)
+	for {
+		name := uniqueExportFilename(att.Filename, att.ID, used)
+		path := filepath.Join(dstDir, name)
+		reserved, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := reserved.Close(); err != nil {
+			_ = os.Remove(path)
+			return "", err
+		}
+		saved, err := c.DownloadAttachmentAs(ctx, att, dstDir, name)
+		if err != nil {
+			_ = os.Remove(path)
+		}
+		return saved, err
+	}
 }
 
 func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment, dstDir, filename string) (string, error) {
@@ -178,7 +203,7 @@ func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment,
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
 	outName := filepath.Base(strings.TrimSpace(filename))
@@ -186,16 +211,32 @@ func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment,
 		outName = "attachment"
 	}
 	outPath := filepath.Join(dstDir, outName)
-	f, err := os.Create(outPath)
+	f, err := os.CreateTemp(dstDir, ".wzyrm-download-*")
 	if err != nil {
 		return "", err
 	}
-	_, copyErr := io.Copy(f, resp.Body)
+	defer os.Remove(f.Name())
+	digest := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, digest), resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
 		return "", copyErr
 	}
-	return outPath, closeErr
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if att.StorageMode != "linked" {
+		if att.SizeBytes > 0 && n != att.SizeBytes {
+			return "", fmt.Errorf("downloaded %d bytes, expected %d", n, att.SizeBytes)
+		}
+		if att.BlobHash != "" && !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), att.BlobHash) {
+			return "", fmt.Errorf("download checksum mismatch")
+		}
+	}
+	if err := os.Rename(f.Name(), outPath); err != nil {
+		return "", err
+	}
+	return outPath, nil
 }
 
 func (c *Client) WatchEvents(ctx context.Context, channelSlug string, sinceSeq int64, onEvent func(raw []byte)) error {

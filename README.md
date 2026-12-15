@@ -125,6 +125,8 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 ./bin/wzyrm mcp
 ```
 
+`wzyrm get <item-id> --download <dir>` keeps existing files and gives duplicate names a suffix. `wzyrm export` continues past unavailable attachments, lists them in the Markdown, and exits with an error if any download failed.
+
 </details>
 
 ---

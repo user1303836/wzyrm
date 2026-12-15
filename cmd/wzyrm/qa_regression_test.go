@@ -17,6 +17,78 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+func TestGetPreservesSameNamedAttachmentsAndExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "take.wav"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/items/song" {
+			_ = json.NewEncoder(w).Encode(model.Item{ID: "song", Attachments: []model.Attachment{
+				{ID: "left", Filename: "take.wav", ContentURL: "/left"},
+				{ID: "right", Filename: "take.wav", ContentURL: "/right"},
+			}})
+			return
+		}
+		_, _ = w.Write([]byte(r.URL.Path))
+	}))
+	defer srv.Close()
+	if err := cmdGet(t.Context(), NewClient(srv.URL, "", "test"), []string{"song", "--download", dir}, true); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"take.wav": "existing", "take_left.wav": "/left", "take_right.wav": "/right"} {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+			t.Errorf("%s: got %q (%v), want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestExportDoesNotPublishIncompleteAttachments(t *testing.T) {
+	for _, mode := range []string{"interrupted", "truncated", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			attachments := filepath.Join(dir, "general", "attachments")
+			if err := os.MkdirAll(attachments, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(attachments, "take.wav")
+			if err := os.WriteFile(file, []byte("previous"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/channels":
+					_ = json.NewEncoder(w).Encode([]model.Channel{{Slug: "general"}})
+				case "/api/v1/channels/general/items":
+					_ = json.NewEncoder(w).Encode([]model.Item{{Attachments: []model.Attachment{{
+						Filename: "take.wav", ContentURL: "/take", SizeBytes: 8, StorageMode: "managed",
+					}}}})
+				default:
+					if mode == "missing" {
+						http.NotFound(w, r)
+						return
+					}
+					if mode == "interrupted" {
+						w.Header().Set("Content-Length", "8")
+					}
+					_, _ = w.Write([]byte("part"))
+				}
+			}))
+			defer srv.Close()
+			err := cmdExport(t.Context(), NewClient(srv.URL, "", "test"), []string{dir})
+			if err == nil || !strings.Contains(err.Error(), "take.wav") {
+				t.Errorf("unreported failed export: %v", err)
+			}
+			if got, _ := os.ReadFile(file); string(got) != "previous" {
+				t.Errorf("lost good copy, got %q", got)
+			}
+			if files, _ := os.ReadDir(attachments); len(files) != 1 {
+				t.Errorf("left incomplete download in %v", files)
+			}
+		})
+	}
+}
+
 func TestCLIFlagOrderingPostAndExport(t *testing.T) {
 	var gotBody string
 	var gotTags []string
