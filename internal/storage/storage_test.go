@@ -15,6 +15,34 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 )
 
+func TestFileImportHashesTheBytesItActuallyStores(t *testing.T) {
+	// A pipe makes the source change between reads deterministically.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	source := "/dev/fd/" + strconv.FormatUint(uint64(r.Fd()), 10)
+	if _, err := os.Stat(source); err != nil {
+		w.Close()
+		t.Skip("file descriptors are not exposed as paths")
+	}
+	if _, err := w.WriteString("first take"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	mgr := migrationStore(t)
+	hash, size, _, err := mgr.Store.PutFromFile(t.Context(), source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := mgr.Store.LocalPath(hash)
+	actual, err := hashFileSHA256(path)
+	if err != nil || actual != hash || size != 10 {
+		t.Fatalf("published %s as %s (%d bytes): %v", actual, hash, size, err)
+	}
+}
+
 func TestReingestRepairsCorruptBlobInsteadOfDeduplicatingIt(t *testing.T) {
 	mgr := migrationStore(t)
 	payload := []byte("fresh take")

@@ -88,7 +88,11 @@ func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error
 			return "", 0, ErrVolumeOffline
 		}
 	}
-	tmp, err := os.CreateTemp(l.TempDir, "blob-*")
+	return l.putStream(r, l.TempDir)
+}
+
+func (l *LocalStore) putStream(r io.Reader, tempDir string) (string, int64, error) {
+	tmp, err := os.CreateTemp(tempDir, "blob-*")
 	if err != nil {
 		return "", 0, err
 	}
@@ -125,52 +129,26 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 			return "", 0, "", ErrVolumeOffline
 		}
 	}
+	// A watched file can be replaced mid-import. Hash the staged clone or the
+	// exact stream being copied, never a previous read of the source path.
+	if allowCoW {
+		if dir, err := os.MkdirTemp(l.Root, ".clone-*"); err == nil {
+			defer os.Remove(dir)
+			clone := filepath.Join(dir, "blob")
+			defer os.Remove(clone)
+			if err := cloneFileCoW(srcPath, clone); err == nil {
+				hash, size, err := l.CommitTempFile(clone)
+				return hash, size, "cow_clone", err
+			}
+		}
+	}
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return "", 0, "", err
 	}
-	h := sha256.New()
-	size, err := io.Copy(h, f)
-	f.Close()
-	if err != nil {
-		return "", 0, "", err
-	}
-
-	hashHex := hex.EncodeToString(h.Sum(nil))
-	dst, err := l.BlobPath(hashHex)
-	if err != nil {
-		return "", 0, "", err
-	}
-
-	if l.guard != nil {
-		if ok, _ := l.guard.Check(); !ok {
-			return "", 0, "", ErrVolumeOffline
-		}
-	}
-	if actual, err := hashFileSHA256(dst); err == nil && actual == hashHex {
-		// Already stored & deduped
-		mode := "managed"
-		if allowCoW {
-			mode = "cow_clone"
-		}
-		return hashHex, size, mode, nil
-	}
-
-	defer l.statsDirty.Store(true)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", 0, "", err
-	}
-
-	if allowCoW {
-		if err := cloneFileCoW(srcPath, dst); err == nil {
-			return hashHex, size, "cow_clone", nil
-		}
-	}
-
-	if err := copyFileAtomic(srcPath, dst); err != nil {
-		return "", 0, "", err
-	}
-	return hashHex, size, "managed", nil
+	defer f.Close()
+	hash, size, err := l.putStream(f, l.Root)
+	return hash, size, "managed", err
 }
 
 // CommitTempFile moves a completed upload session temp file into the blob store using its already-known or computed SHA-256.
