@@ -579,7 +579,7 @@
           <button type="button" aria-label="Filmstrip" title="Filmstrip (F)" aria-pressed={stripOpen} onclick={() => stripOpen = !stripOpen}>
             <Icon name="filmstrip" size={16} />
           </button>
-          <span class="meta count">{index + 1} / {items.length}</span>
+          <span class="meta count" style:--digits={String(items.length).length}>{index + 1} / {items.length}</span>
         {/if}
         {#if isImage && !primary.failed}
           {#if multiple}<span class="divider"></span>{/if}
@@ -683,6 +683,7 @@
     gap: 12px; padding-block: 6px;
   }
   .tools-left { grid-column: 1; gap: 2px; }
+  .count { box-sizing: content-box; width: calc((2 * var(--digits) + 3) * 1ch); text-align: end; }
   .tools-left button { padding-inline: 7px; }
   .backdrops, .zoom { gap: 1px; }
   .backdrops button, .zoom button { padding: 0; width: 26px; }

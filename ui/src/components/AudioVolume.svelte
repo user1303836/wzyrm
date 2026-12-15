@@ -22,5 +22,18 @@
   .audio-volume { display: flex; align-items: center; color: var(--ink-secondary); gap: 4px; }
   button { cursor: pointer; padding: 3px; border-radius: var(--radius-control); }
   button:hover { background: var(--bg-hover); }
-  input { width: 68px; cursor: pointer; height: 16px; accent-color: var(--ink-secondary); }
+  input { width: 68px; cursor: pointer; height: 16px; }
+  @media (forced-colors: none) {
+    input { appearance: none; }
+    input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+    input::-moz-range-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+    input::-webkit-slider-thumb {
+      appearance: none; margin-top: -4px; width: 11px; height: 11px; border-radius: 50%;
+      background: var(--ink-primary); outline: 1px solid var(--bg-canvas);
+    }
+    input::-moz-range-thumb {
+      border: 0; width: 11px; height: 11px; border-radius: 50%;
+      background: var(--ink-primary); outline: 1px solid var(--bg-canvas);
+    }
+  }
 </style>

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import { sampleEditor } from '../lib/audioEngine';
+  import { audioWave } from '../lib/audioWave';
   import { onDestroy, onMount } from 'svelte';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import type { Attachment } from '../lib/types';
   import {
     formatAudioChannels,
@@ -53,6 +55,7 @@
 
   let audioEl: HTMLAudioElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
+  let box = $state<DOMRectReadOnly>();
   let playing = $state(false);
   let currentTime = $state(0);
   let loadedDuration = $state<number | null>(null);
@@ -108,11 +111,7 @@
     loadedDuration ?? (attachment.duration_ms ? attachment.duration_ms / 1000 : 0)
   );
 
-  const peaks = $derived(
-    attachment.waveform && attachment.waveform.length > 0
-      ? attachment.waveform
-      : Array.from({ length: 72 }, (_, i) => 0.25 + 0.55 * Math.abs(Math.sin(i * 0.42 + 0.8)))
-  );
+  const wave = $derived(audioWave(attachment.waveform, box, devicePixelRatio.current ?? 1));
 
   const progress = $derived(duration > 0 ? Math.min(1, currentTime / duration) : 0);
 
@@ -131,6 +130,9 @@
   }));
 
   const audioChannelLabel = $derived(formatAudioChannels(attachment.audio_channels));
+  let factsWidth = $state(0), elapsedWidth = $state(0), durationWidth = $state(0), hintWidth = $state(0);
+  const showHint = $derived(trimMode && !sliceRangeMs);
+  const clockWidth = $derived(elapsedWidth + durationWidth + (showHint ? hintWidth + 16 : 8));
 
   onMount(() => {
     const onThemeChanged = () => {
@@ -179,77 +181,83 @@
     }
   });
 
-  $effect(() => {
+  const palette = $derived.by(() => {
     void themeKey;
     void themeTick;
-    const canvas = canvasEl;
-    if (!canvas) return;
+    void devicePixelRatio.current;
+    if (!canvasEl || !box) return;
+    const styles = getComputedStyle(canvasEl);
+    const token = (name: string) => styles.getPropertyValue('--' + name).trim();
+    return {
+      rest: styles.color, hover: token('ink-muted'), cursor: token('ink-primary'), baseline: token('border-strong'),
+      accent: token('accent'), selection: token('accent-soft'), played: token('wave-played')
+    };
+  });
+
+  $effect(() => {
+    const canvas = canvasEl, colors = palette;
+    if (!canvas || !colors) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const styles = getComputedStyle(document.documentElement);
-    const accentColor = styles.getPropertyValue('--accent').trim() || '#2b4bf2';
-    const accentSoft = styles.getPropertyValue('--accent-soft').trim() || 'rgba(43, 75, 242, 0.12)';
-    const playedColor = playing
-      ? accentColor
-      : styles.getPropertyValue('--wave-played').trim() || '#1f1f23';
-    const hoverColor = styles.getPropertyValue('--wave-hover').trim() || '#9ca8f8';
-    const idleColor = styles.getPropertyValue('--wave-idle').trim() || '#d4d4dc';
-
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
-    }
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const { width: w, height: h, scale, bars } = wave;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
     ctx.clearRect(0, 0, w, h);
 
-    if (sliceRangeMs) {
-      const rx = sliceRangeMs.lo * w;
-      const rw = Math.max(2, (sliceRangeMs.hi - sliceRangeMs.lo) * w);
-      ctx.fillStyle = accentSoft;
+    const played = playing ? colors.accent : colors.played;
+    const progX = Math.round(progress * w);
+    const hovX = hoverRatio !== null ? Math.round(hoverRatio * w) : -1;
+    const line = Math.max(1, Math.round(scale));
+    const slice = sliceRangeMs;
+    const start = slice ? Math.round(slice.lo * w) : 0;
+    const end = slice ? Math.round(slice.hi * w) : 0;
+    if (slice) {
+      ctx.fillStyle = colors.selection;
       ctx.beginPath();
-      ctx.roundRect(rx, 0, rw, h, 3);
+      ctx.roundRect(start, 0, Math.max(2 * scale, end - start), h, 3 * scale);
       ctx.fill();
     }
 
-    const n = peaks.length;
-    const gap = 2;
-    const barW = Math.max(1.5, (w - gap * (n - 1)) / n);
-    const progX = progress * w;
-    const hovX = hoverRatio !== null ? hoverRatio * w : -1;
-
-    for (let i = 0; i < n; i++) {
-      const amp = Math.max(0.08, Math.min(1, peaks[i]));
-      const barH = Math.max(3, amp * (h - 6));
-      const x = i * (barW + gap);
-      const y = (h - barH) / 2;
-      const barRatio = (x + barW / 2) / w;
-      const inSlice = sliceRangeMs && barRatio >= sliceRangeMs.lo && barRatio <= sliceRangeMs.hi;
-
-      if (x + barW <= progX) {
-        ctx.fillStyle = playedColor;
-      } else if (inSlice) {
-        ctx.fillStyle = accentColor;
-      } else if (hovX >= 0 && x <= hovX) {
-        ctx.fillStyle = hoverColor;
-      } else {
-        ctx.fillStyle = idleColor;
+    if (!bars.length) {
+      const y = Math.round((h - line) / 2);
+      ctx.fillStyle = colors.baseline;
+      ctx.fillRect(0, y, w, line);
+      if (hovX > 0) {
+        ctx.fillStyle = colors.hover;
+        ctx.fillRect(0, y, hovX, line);
       }
+      if (slice) {
+        ctx.fillStyle = colors.accent;
+        ctx.fillRect(start, y, end - start, line);
+      }
+      ctx.fillStyle = played;
+      ctx.fillRect(0, y, progX, line);
+    }
 
+    for (const { peak, left, right } of bars) {
+      const amp = Math.max(0.08, Math.min(1, peak));
+      const barH = Math.round(Math.max(3 * scale, amp * (h - 6 * scale)));
+      const y = Math.round((h - barH) / 2);
+      const center = (left + right) / 2;
+      if (right <= progX) ctx.fillStyle = played;
+      else if (slice && center >= start && center <= end) ctx.fillStyle = colors.accent;
+      else if (left <= hovX) ctx.fillStyle = colors.hover;
+      else ctx.fillStyle = colors.rest;
       ctx.beginPath();
-      ctx.roundRect(x, y, barW, barH, 1.5);
+      ctx.roundRect(left, y, right - left, barH, 1.5 * scale);
       ctx.fill();
     }
 
-    if (sliceRangeMs) {
-      ctx.fillStyle = accentColor;
-      ctx.fillRect(sliceRangeMs.lo * w, 0, 1.5, h);
-      ctx.fillRect(Math.max(0, sliceRangeMs.hi * w - 1.5), 0, 1.5, h);
+    if (hovX >= 0) {
+      ctx.fillStyle = colors.cursor;
+      ctx.fillRect(Math.min(hovX, w - line), 0, line, h);
+    }
+    if (slice) {
+      const grip = Math.max(1, Math.round(1.5 * scale));
+      ctx.fillStyle = colors.accent;
+      ctx.fillRect(Math.min(start, w - grip), 0, grip, h);
+      ctx.fillRect(Math.max(0, end - grip), 0, grip, h);
     }
   });
 
@@ -388,97 +396,98 @@
         : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
   }`}
 >
-  <div class="flex items-center gap-2">
-    {#if onToggleSelect}
+  <div class="player-grid" class:selected class:narrow={box && box.width - factsWidth < 80}>
+    <div class="controls flex items-center gap-2">
+      {#if onToggleSelect}
+        <button
+          type="button"
+          onclick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(attachment);
+          }}
+          class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
+            selected
+              ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
+              : selectionMode
+                ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+                : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/aud:opacity-100 focus:opacity-100'
+          }`}
+          aria-label={selected ? `Deselect ${attachment.filename}` : `Select ${attachment.filename}`}
+          title="Select file (⌘/Ctrl+Click)"
+        >
+          <Icon name="check" size={11} strokeWidth={2.3} />
+        </button>
+      {/if}
+
+      {#if !attachment.source_offline}
+        <div
+          role="button"
+          tabindex="0"
+          draggable={!inTauri}
+          onpointerdown={handleHandlePointerDown}
+          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargets())}
+          class={`p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
+            preparingDrag ? 'text-[var(--accent)]' : ''
+          }`}
+          title={inTauri
+            ? selected && selectedGroup.length > 1
+              ? `Drag ${selectedGroup.length} selected files into DAW or Finder`
+              : 'Drag audio file into Ableton Live, REAPER, or Finder'
+            : 'Drag audio file to export'}
+          aria-label={`Drag ${attachment.filename} to export`}
+        >
+          <Icon name="grip" size={14} />
+        </div>
+      {/if}
+
       <button
         type="button"
         onclick={(e) => {
           e.stopPropagation();
-          onToggleSelect(attachment);
+          togglePlay();
         }}
-        class={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center shrink-0 transition cursor-pointer ${
-          selected
-            ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
-            : selectionMode
-              ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
-              : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/aud:opacity-100 focus:opacity-100'
-        }`}
-        aria-label={selected ? `Deselect ${attachment.filename}` : `Select ${attachment.filename}`}
-        title="Select file (⌘/Ctrl+Click)"
+        class="w-8 h-8 rounded-full bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] flex items-center justify-center shrink-0 transition cursor-pointer"
+        aria-label={playing ? 'Pause audio' : 'Play audio'}
       >
-        <Icon name="check" size={11} strokeWidth={2.3} />
+        {#if playing}
+          <Icon name="pause" size={12} />
+        {:else}
+          <Icon name="play" size={12} class="ml-0.5" />
+        {/if}
       </button>
-    {/if}
-
-    {#if !attachment.source_offline}
-      <div
-        role="button"
-        tabindex="0"
-        draggable={!inTauri}
-        onpointerdown={handleHandlePointerDown}
-        ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargets())}
-        class={`p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
-          preparingDrag ? 'text-[var(--accent)]' : ''
-        }`}
-        title={inTauri
-          ? selected && selectedGroup.length > 1
-            ? `Drag ${selectedGroup.length} selected files into DAW or Finder`
-            : 'Drag audio file into Ableton Live, REAPER, or Finder'
-          : 'Drag audio file to export'}
-        aria-label={`Drag ${attachment.filename} to export`}
-      >
-        <Icon name="grip" size={14} />
-      </div>
-    {/if}
-
-    <button
-      type="button"
-      onclick={(e) => {
-        e.stopPropagation();
-        togglePlay();
-      }}
-      class="w-8 h-8 rounded-full bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] flex items-center justify-center shrink-0 transition cursor-pointer"
-      aria-label={playing ? 'Pause audio' : 'Play audio'}
-    >
-      {#if playing}
-        <Icon name="pause" size={12} />
-      {:else}
-        <Icon name="play" size={12} class="ml-0.5" />
-      {/if}
-    </button>
-
-    <div class="flex-1 min-w-0">
-      <div class="flex items-center justify-between gap-2 mb-0.5">
-        <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
-        <div class="flex items-center gap-1.5 shrink-0 font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
-          {#if !compact && attachment.sample_rate}
-            <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')}kHz</span>
-          {/if}
-          {#if !compact && attachment.bit_depth}
-            <span>· {attachment.bit_depth}-bit</span>
-          {/if}
-          {#if !compact && audioChannelLabel}
-            <span class="hidden sm:inline">· {audioChannelLabel}</span>
-          {/if}
-          <span>· {formatBytes(attachment.size_bytes)}</span>
-        </div>
-      </div>
-
-      <canvas
-        bind:this={canvasEl}
-        onpointerdown={handleCanvasPointerDown}
-        onpointermove={handleCanvasPointerMove}
-        onpointerup={handleCanvasPointerUp}
-        onpointercancel={handleCanvasPointerCancel}
-        onpointerleave={() => {
-          if (!draggingRegion) hoverRatio = null;
-        }}
-        class={`w-full h-8 block touch-none ${trimMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
-        title={trimMode ? 'Select a slice' : 'Select a slice (Shift+drag)'}
-      ></canvas>
     </div>
 
-    <div class="flex items-center gap-0.5 shrink-0">
+    <div class="details flex min-w-0 items-center justify-between gap-2 mb-0.5">
+      <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
+      <div class="facts font-mono-meta text-[10.5px]" bind:offsetWidth={factsWidth}>
+        {#if !compact && attachment.sample_rate}
+          <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')} kHz</span>
+        {/if}
+        {#if !compact && attachment.bit_depth}
+          <span>{attachment.bit_depth}-bit</span>
+        {/if}
+        {#if !compact && audioChannelLabel}
+          <span class="hidden sm:inline">{audioChannelLabel}</span>
+        {/if}
+        <span>{formatBytes(attachment.size_bytes)}</span>
+      </div>
+    </div>
+
+    <canvas
+      bind:this={canvasEl}
+      bind:contentRect={box}
+      onpointerdown={handleCanvasPointerDown}
+      onpointermove={handleCanvasPointerMove}
+      onpointerup={handleCanvasPointerUp}
+      onpointercancel={handleCanvasPointerCancel}
+      onpointerleave={() => {
+        if (!draggingRegion) hoverRatio = null;
+      }}
+      class={`w-full h-8 block touch-none ${trimMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
+      title={trimMode ? 'Select a slice' : 'Select a slice (Shift+drag)'}
+    ></canvas>
+
+    <div class="tools flex items-center gap-0.5 shrink-0">
       {#if !attachment.source_offline}
         <button type="button" class="header-button" title="Open Sample Editor"
           aria-label={'Open Sample Editor for ' + attachment.filename}
@@ -537,14 +546,13 @@
         </a>
       {/if}
     </div>
-  </div>
-
-  <div class="flex items-center justify-between font-mono-meta text-[10.5px] text-[var(--ink-muted)] pl-[66px] pr-1">
-    <span>{formatDuration(currentTime * 1000)}</span>
-    {#if trimMode && !sliceRangeMs}
-      <span class="text-[var(--accent)]">Select a region</span>
-    {/if}
-    <span>{formatDuration(duration * 1000)}</span>
+    <div class="clocks font-mono-meta text-[10.5px]" class:full={box && clockWidth > box.width}>
+      <span bind:offsetWidth={elapsedWidth}>{formatDuration(currentTime * 1000)}</span>
+      {#if showHint}
+        <span bind:offsetWidth={hintWidth} class="text-[var(--accent)]">Select a region</span>
+      {/if}
+      <span bind:offsetWidth={durationWidth}>{formatDuration(duration * 1000)}</span>
+    </div>
   </div>
 
   {#if sliceRangeMs && sliceAttachment}
@@ -663,3 +671,26 @@
     }}
   ></audio>
 </div>
+
+<style>
+  .player-grid {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center; column-gap: 8px;
+  }
+  .controls { grid-area: 1 / 1 / 3; }
+  .tools { grid-area: 1 / 3 / 3; }
+  .details { grid-area: 1 / 2; }
+  .narrow .details { grid-column: 1 / -1; }
+  .narrow .controls, .narrow .tools { grid-row: 2; }
+  .facts, .clocks { display: flex; white-space: nowrap; color: var(--ink-muted); }
+  .selected .facts, .selected .clocks { color: var(--ink-secondary); }
+  .facts { align-items: baseline; }
+  .facts span:not(:last-child)::after { content: '·'; margin-inline: 4px; }
+  .clocks { grid-area: 3 / 2; justify-content: space-between; gap: 8px; margin-top: 6px; }
+  .clocks.full { grid-column: 1 / -1; }
+  canvas {
+    grid-area: 2 / 2;
+    --wave-rest: color-mix(in srgb, var(--ink-primary) 52%, transparent);
+    color: var(--wzyrm-wave-rest, var(--wave-rest));
+  }
+</style>

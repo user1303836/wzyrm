@@ -79,8 +79,8 @@
     outline: 1px solid var(--border-subtle); outline-offset: -1px;
   }
   .thumbnail:hover { outline-color: var(--border-strong); }
-  .current .thumbnail, .reference .thumbnail, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .reference .thumbnail { outline-color: var(--ink-secondary); }
+  .current .thumbnail:not(:focus-visible), .reference .thumbnail:not(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .reference .thumbnail:not(:focus-visible) { outline-color: var(--ink-secondary); }
   .check, .mark {
     display: grid; place-items: center; position: absolute; width: 16px; height: 16px;
     background: var(--media-control-bg); border-radius: 4px; color: var(--media-control-border);
