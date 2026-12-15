@@ -58,6 +58,72 @@ func backupFixture(t *testing.T) (*Manager, string, string) {
 	return m, dest, hash
 }
 
+func TestInvalidBackupDestinationDoesNotWriteIntoWorkingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m := backupHub(t)
+	if _, err := m.SetConfig(t.Context(), BackupConfig{Destination: "."}); err != nil {
+		return
+	}
+	if _, _, err := m.Run(t.Context()); err == nil {
+		t.Fatal("unresolved backup destination wrote into the working directory")
+	}
+}
+
+func TestBackupDoesNotOverwriteUnrelatedManifestOrPruneOtherDatabases(t *testing.T) {
+	m, dest, _ := backupFixture(t)
+	foreign := filepath.Join(dest, "manifest.json")
+	const original = `{"name":"photo catalog"}`
+	if err := os.WriteFile(foreign, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dest, "wzyrm-backup")
+	for _, parent := range []string{dest, root} {
+		dir := filepath.Join(parent, "snapshots")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range KeepSnapshots {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("catalog-%d.db", i)), []byte("photos"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, _, err := m.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(foreign); err != nil || string(got) != original {
+		t.Error("overwrote the folder's original manifest")
+	}
+	for _, parent := range []string{dest, root} {
+		got, _ := filepath.Glob(filepath.Join(parent, "snapshots", "catalog-*.db"))
+		if len(got) != KeepSnapshots {
+			t.Error("pruned unrelated databases in", parent)
+		}
+	}
+	if got := m.Inspect(t.Context(), dest); got.Path != root || len(got.Snapshots) != 1 {
+		t.Errorf("wrong set of restore points: %s, %d", got.Path, len(got.Snapshots))
+	}
+}
+
+func TestBackupRejectsAnotherLibraryInSameDestination(t *testing.T) {
+	m, dest, _ := backupFixture(t)
+	ctx := t.Context()
+	_, first, err := m.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := backupHub(t)
+	if _, err := other.SetConfig(ctx, BackupConfig{Destination: dest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := other.Run(ctx); err == nil {
+		t.Fatal("another library took over the first library's backups")
+	}
+	if got := m.Inspect(ctx, dest); got.LibraryID != first.LibraryID || len(got.Snapshots) != 1 {
+		t.Fatalf("original snapshot changed: %+v", got)
+	}
+}
+
 func TestFailedBackupPreservesRetainedSnapshots(t *testing.T) {
 	m, dest, hash := backupFixture(t)
 	ctx := t.Context()

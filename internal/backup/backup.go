@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +97,24 @@ func NewManager(cfg *config.Config, database *db.DB, store *storage.Manager) *Ma
 	return &Manager{cfg: cfg, db: database, store: store}
 }
 
+var snapshotFilename = regexp.MustCompile(`^wzyrm-[0-9]{8}-[0-9]{6}(_[0-9]{6,})?\.db$`)
+
+func readManifest(root string) (Manifest, error) {
+	f, err := os.Open(filepath.Join(root, "manifest.json"))
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer f.Close()
+	var mf Manifest
+	if err := json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&mf); err != nil {
+		return Manifest{}, err
+	}
+	if mf.LibraryID == "" || !snapshotFilename.MatchString(mf.LatestSnapshot) {
+		return Manifest{}, errors.New("not a wzyrm backup manifest")
+	}
+	return mf, nil
+}
+
 func ResolveBackupRoot(rawPath string) string {
 	clean := filepath.Clean(config.ExpandHome(strings.TrimSpace(rawPath)))
 	if clean == "" || clean == "." {
@@ -104,7 +123,7 @@ func ResolveBackupRoot(rawPath string) string {
 	if strings.EqualFold(filepath.Base(clean), "wzyrm-backup") {
 		return clean
 	}
-	if st, err := os.Stat(filepath.Join(clean, "manifest.json")); err == nil && !st.IsDir() {
+	if _, err := readManifest(clean); err == nil {
 		return clean
 	}
 	return filepath.Join(clean, "wzyrm-backup")
@@ -217,6 +236,20 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		return st, nil, err
 	}
 
+	if root == "" {
+		return failRun(errors.New("choose a backup folder"))
+	}
+	libID, err := m.db.LibraryID(ctx)
+	if err != nil {
+		return failRun(err)
+	}
+	if previous, err := readManifest(root); err == nil {
+		if previous.LibraryID != libID {
+			return failRun(errors.New("this backup belongs to a different library. Choose another folder"))
+		}
+	} else if !os.IsNotExist(err) {
+		return failRun(fmt.Errorf("cannot verify existing backup manifest: %w", err))
+	}
 	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
 		return failRun(fmt.Errorf("create backup snapshots dir: %w", err))
 	}
@@ -300,7 +333,6 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		protectedBytes += n
 	}
 
-	libID, _ := m.db.LibraryID(ctx)
 	manifest := &Manifest{
 		LibraryID:      libID,
 		CreatedAt:      now,
@@ -356,14 +388,10 @@ func (m *Manager) Inspect(ctx context.Context, rawPath string) InspectResult {
 	snaps := listSnapshots(snapsDir)
 	res.Snapshots = snaps
 
-	mfPath := filepath.Join(root, "manifest.json")
-	if raw, err := os.ReadFile(mfPath); err == nil {
-		var mf Manifest
-		if json.Unmarshal(raw, &mf) == nil {
-			res.LibraryID = mf.LibraryID
-			res.BlobCount = mf.BlobCount
-			res.TotalBytes = mf.TotalBytes
-		}
+	if mf, err := readManifest(root); err == nil {
+		res.LibraryID = mf.LibraryID
+		res.BlobCount = mf.BlobCount
+		res.TotalBytes = mf.TotalBytes
 	}
 	if len(snaps) == 0 {
 		res.Error = "no wzyrm backup snapshots found at path"
@@ -529,7 +557,7 @@ func listSnapshots(snapsDir string) []SnapshotInfo {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasSuffix(name, ".db") || strings.HasPrefix(name, ".") {
+		if !snapshotFilename.MatchString(name) || !e.Type().IsRegular() {
 			continue
 		}
 		info, err := e.Info()
