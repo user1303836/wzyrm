@@ -32,6 +32,9 @@ export function normalizeHubUrl(raw) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Hub URL must use http:// or https://');
   }
+  if (parsed.username || parsed.password) throw new Error('Use a hub URL without a username or password.');
+  parsed.search = '';
+  parsed.hash = '';
   return parsed.href.replace(/\/+$/, '');
 }
 
@@ -104,7 +107,7 @@ export async function loadConfig() {
   return {
     hubUrl,
     configured,
-    apiToken: String(localData.apiToken ?? '').trim(),
+    apiToken: configured && localData.hubUrl ? String(localData.apiToken ?? '').trim() : '',
     lastChannel: String(localData.lastChannel || syncData.lastChannel || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL
   };
 }
@@ -120,6 +123,10 @@ export async function saveConfig(partial) {
       ? (String(partial.lastChannel).trim() || DEFAULT_CHANNEL)
       : current.lastChannel
   };
+  if (next.hubUrl !== current.hubUrl) {
+    if (next.apiToken === current.apiToken) next.apiToken = '';
+    if (partial.lastChannel === undefined) next.lastChannel = DEFAULT_CHANNEL;
+  }
 
   if (ext?.storage?.local) {
     await ext.storage.local.set({

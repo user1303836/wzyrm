@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { buildPageBody, buildTabDumpPayload, lookupLink, missingUrls, pageLookupUrl, saveConfig } from '../lib/api.js';
+import { buildPageBody, buildTabDumpPayload, loadConfig, lookupLink, missingUrls, pageLookupUrl, saveConfig } from '../lib/api.js';
 import { createPageBadges, renderSavedPage } from '../lib/saved.js';
 
 const hubUrl = 'https://hub.test';
@@ -93,6 +93,31 @@ test('per-tab saved badge caches hits and misses briefly, invalidates on save an
   await setImmediate();
   assert.equal(badges.get(5), '');
   assert.equal(count, 4);
+});
+
+test('pasted workspace links keep routing fragments and token queries out of synced settings', async t => {
+  const { ext, config } = badgeFixture(t);
+  const synced = {};
+  ext.storage.local.set = async values => Object.assign(config, values);
+  ext.storage.sync = { get: async () => synced, set: async values => Object.assign(synced, values) };
+  const saved = await saveConfig({ hubUrl: hubUrl + '/base/?token=private#channel/inspo', apiToken: 'local' });
+  assert.equal(saved.hubUrl, hubUrl + '/base');
+  assert.equal(config.apiToken, 'local');
+  assert.deepEqual(synced, { hubUrl: hubUrl + '/base', lastChannel: 'general' });
+  await assert.rejects(saveConfig({ hubUrl: 'https://user:pass@hub.test' }));
+});
+
+test('moving the popup to another hub never sends a prefilled token to the new origin', async t => {
+  const { ext, config } = badgeFixture(t);
+  ext.storage.local.set = async values => Object.assign(config, values);
+  config.apiToken = 'old';
+  config.lastChannel = 'studio';
+  const next = await saveConfig({ hubUrl: 'https://second.test', apiToken: 'old' });
+  assert.equal(next.apiToken, '');
+  assert.equal(next.lastChannel, 'general');
+  assert.equal((await saveConfig({ hubUrl, apiToken: 'new' })).apiToken, 'new');
+  config.hubUrl = 'invalid';
+  assert.equal((await loadConfig()).apiToken, '');
 });
 
 test('choosing a channel alone does not enable background page checks', async t => {

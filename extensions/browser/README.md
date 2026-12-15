@@ -8,6 +8,8 @@ Zero-build Manifest V3 companion clipper for `wzyrm`. Works in Chrome, Arc, Brav
 2. Click **Load unpacked** and select `extensions/browser/`.
 3. Click the **wzyrm** toolbar icon. It connects automatically to `http://127.0.0.1:7433` (or open the gear icon to set a Tailscale URL like `https://<host>.ts.net` and an optional scoped API token).
 
+When you change the hub address, the extension clears the previous token and channel. Enter a token for the new hub if it needs one. Tokens stay in this browser.
+
 **Firefox:** open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on...** → select `extensions/browser/manifest.json`.
 
 ## Modes
