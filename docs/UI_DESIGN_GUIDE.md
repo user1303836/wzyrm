@@ -376,8 +376,8 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
   * Shown on first launch (or when hub is unreachable / opened from Status Strip).
   * Plain-English two-option picker:
     1. **Use This Computer** — starts or connects to the local `wzyrmd` hub automatically with one click (`127.0.0.1:7433`).
-    2. **Connect to Another Computer** — paste your Tailscale address (`https://mac-mini.your-tailnet.ts.net`) and optional access token, test connection live, done.
-  * When connected locally and Tailscale is detected, offer a copyable URL. After pairing, highlight the first save from that device.
+    2. **Connect Existing Hub** — paste a complete pairing link into **Hub Address** to start the six-digit confirmation, select a nearby library or enter an address and optional access token.
+  * **Add a device** asks where the library will be used. Show a QR code and copyable link only after checking the chosen Wi-Fi or Tailscale connection. Keep **Approved** visible until the device claims its session. Show the first live save from that device with drag-out and **Show**.
 * **Incoming saves** appear in one compact, draggable overlay above the status strip. Pause the 12-second timer during hover, keyboard focus or drag. Keep the active file stable during bursts. On compact screens **Recent** gives each file a thumb-sized Copy, Open and Share or Download action.
 
 ---

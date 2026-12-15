@@ -197,9 +197,11 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 ## 6. Tailscale & Headscale Networking
 
-1. **Mode 1 — `tailscale serve` / Standalone `tailscaled` (Default):** Binds `127.0.0.1:7433`; pairs with `tailscale serve` (works identically with **Tailscale** and **Headscale**), automatic `*.ts.net` HTTPS, trusts `Tailscale-User-*` headers strictly on loopback.
-2. **Mode 2 — Embedded `tsnet` (`--tsnet`):** Joins Tailscale or Headscale (`--tsnet-control-url`) directly inside `wzyrmd` as a dedicated node.
-3. **Mode 3 — Plain LAN / Reverse Proxy:** Standard bearer token / loopback auth for non-Tailscale setups.
+* The desktop starts `wzyrmd` on loopback (default `127.0.0.1:7433`). Direct loopback requests have owner access. Forwarded requests never inherit it.
+* `GET /api/v1/discovery/config` reads the saved Local Wi-Fi setting. Posting `{"enabled":true}` adds an HTTP listener on a private IPv4 address at the same port and advertises that address via mDNS. The daemon restores the setting on restart and follows address changes. Disabling closes the extra socket and its WebSockets. An explicit network `--listen` remains bound.
+* Local Wi-Fi or an explicit network bind requires a paired session or scoped token for remote library access, even in `none` mode. The app shell, health check, public pairing handshake and expiring share links retain their own access rules. Without enforced pairing, a trusted loopback Serve proxy or embedded `tsnet` identity can authenticate a Tailscale peer.
+* `POST /api/v1/pairing` accepts `{"method":"lan"}` or `{"method":"tailscale"}`. The latter requires active HTTPS through Serve or embedded `tsnet`. Both require a successful health check for this library before issuing a five-minute link. Unavailable routes return HTTP 409 with `method`, `error`, `message` and `action`. Older callers can omit the method.
+* The API and live events expose `state` alongside legacy `status`. Waiting includes `requested`. Approval reserves the device ID. Only a successful `POST /api/v1/pairing/claim` registers the device, returns its session credential and emits `device.paired` with `status: claimed` and `state: connected`. Pairing tokens and device credentials are stored as hashes.
 
 ---
 

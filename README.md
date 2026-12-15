@@ -58,7 +58,7 @@ Grab an installer from **[GitHub Releases](https://github.com/user1303836/wzyrm/
 
 1. Open **wzyrm** and choose **Use This Computer** — your local hub starts in the background and saves everything privately in `~/.wzyrm`.
 2. Drop screenshots, links, `.wav` bounces, videos, or notes into `#general` (or **Scratchpad** `#_` for 14-day temporary drops).
-3. Click **Add a device** in the sidebar to pair your phone or second computer in one tap—over encrypted **Tailscale** (using your existing Tailscale or built-in `tsnet`) or **Local Wi-Fi** (zero Tailscale required), with QR + 6-digit approval and revocable device sessions in **Settings → Devices**.
+3. Click **Add a device** and choose **At home or in the studio** for trusted Local Wi-Fi or **Anywhere** for encrypted Tailscale access. Scan the code on your phone or choose **Copy link** and paste it into **Hub Address** on another computer. Check the six digits before you approve. You can revoke access in **Settings → Devices**.
 
 **[Updates](./docs/GETTING_STARTED.md#updates)** appear beside the version in the status strip. Open **Settings → General → Updates** to check now or turn off automatic GitHub checks. Installation always requires confirmation.
 

@@ -61,23 +61,22 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 
 ## 2. Add Your Phone & Other Computers (QR Pairing & Local Wi-Fi)
 
-Every paired device gets its own revocable session token verified with a short-lived 6-digit code—no manual config edits or terminal commands required.
+1. On the computer with your library, open **Add a device** in the sidebar.
+   - **At home or in the studio** turns on Local Wi-Fi. Both devices need the same trusted network. This connection requires approval and uses unencrypted HTTP. The setting stays on after a restart. Choose **Turn off** in **Add a device** to stop it.
+   - **Anywhere** uses Tailscale over HTTPS. Sign in on both devices and follow the prompt to turn on private access. You can use the computer’s Tailscale installation or sign in with the built-in version.
+2. Wait for the connection check. Changing your choice generates a new link.
+   - **Phone or tablet** — Scan the code with your camera. On Android you can also use the [native app](https://github.com/user1303836/wzyrm/releases/latest) to scan, paste the link or select **Nearby on this Wi-Fi**. For a browser shortcut, use **Add to Home Screen** after pairing.
+   - **Second computer** — Click **Copy link**. In the other desktop app, open **Connect Existing Hub** and paste the whole link into **Hub Address**, or choose a nearby library. Select **Bring local items along** before pasting if you want to copy existing saves.
+3. Check that the six digits match, then click **Approve**. Leave the other device open until it finishes connecting. If a link expires or you change networks, get a fresh code.
+4. Share a photo from your phone. The first save appears right in the pairing window. Drag it into another app or click **Show**.
 
-1. Click **Add a device** in the sidebar on your hub computer and choose **Phone or tablet** or **Another computer**.
-2. Choose how you want to reach your hub:
-   - **Private access from anywhere (Tailscale):** If Tailscale is installed on your hub, click **Enable private access** in-app to turn on automatic encrypted HTTPS. If Tailscale isn't installed, click **Continue with built-in Tailscale** to sign in right from your browser—zero auth keys or CLI commands needed.
-   - **Local Wi-Fi only:** Switch **Add a device** to **Local Wi-Fi** to pair devices on the same home/studio network with zero Tailscale account required.
-3. **Connect each device:**
-   - **Android (Native APK or PWA):** Sideload `wzyrm-android-v*.apk` from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)** (or build via `make build-android`). Tap your hub under **Nearby on this Wi-Fi** (or paste/scan the pairing link), confirm the 6-digit code on your hub, and share directly to `#general` with background 4 MiB resumable Share Sheet uploads. Prefer zero-install? Scan the QR in Chrome, approve the 6-digit code, and tap **Add to Home screen**.
-   - **iPhone / iPad:** Scan the QR code with your camera, confirm the 6-digit code on your hub, then tap **Share -> Add to Home Screen** in Safari.
-   - **Second Mac / Windows PC:** Open the desktop app, click **Connect to your existing library** (or **Switch Hub** in **Settings -> Devices**), and pick your hub under **Nearby** or paste the pairing link. If you already captured a few local items first, check **Bring local items along** to migrate them automatically.
-4. **Background Host & Device Management:** Open **Settings -> Devices** anytime to rename or **Remove access** from any device immediately, and enable **Keep running in background** + **Launch at login** on your hub computer so closing the window leaves your library reachable from your phone.
+Keep the library computer awake and online. **Keep running in background** lets you close its window. Quitting wzyrm or putting the computer to sleep pauses access. In **Settings → Devices**, you can rename a device, remove its access or enable **Launch at login**.
 
 ---
 
 ### Send something between devices
 
-After pairing, share a photo or link to wzyrm. The pairing window shows the first save from that phone. Later, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. **Recent** and an empty global Quick Find keep saves from other devices within reach.
+For later saves, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. **Recent** and an empty global Quick Find keep saves from other devices within reach.
 
 - **Paste on your computer.** In Android’s share sheet, turn on **Copy to computer clipboard** for this share. For an existing file or note, choose **Send to other devices' clipboard** from its menu. Paste after the receiving computer confirms the copy. Ordinary saves leave the clipboard alone.
 - **Receiving** is on by default for paired devices and the hub computer. Change **Accept clipboard handoffs from my paired devices** in **Settings → General** on each receiver. Keep the receiving app connected. Reopening it won’t replace the clipboard with an old request. Browsers may require a tap on **Copy**.
