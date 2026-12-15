@@ -274,14 +274,19 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 	defer rsc.Close()
 
 	w.Header().Set("Content-Type", att.MimeType)
-	if att.BlobHash != "" {
+	modified := att.CreatedAt
+	if att.StorageMode == "linked" {
+		// External editors can rewrite a linked file within one HTTP timestamp tick.
+		modified = time.Time{}
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else if att.BlobHash != "" {
 		w.Header().Set("ETag", `"`+att.BlobHash+`"`)
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
 	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
 
 	// http.ServeContent handles HTTP Range (206 Partial Content), If-Range, Content-Length, and HEAD automatically!
-	http.ServeContent(w, r, att.Filename, att.CreatedAt, rsc)
+	http.ServeContent(w, r, att.Filename, modified, rsc)
 }
 
 func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Request) {
