@@ -272,8 +272,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("clean up orphaned offline pins: %w", err)
 	}
 
-	_, _ = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '5')`)
-	return nil
+	return d.migrateURLs(ctx)
 }
 
 func (d *DB) ensureLibraryID(ctx context.Context) error {
@@ -416,6 +415,7 @@ var restoreTables = []string{
 	"items",
 	"capture_receipts",
 	"attachments",
+	"asset_usage",
 	"link_embeds",
 	"tags",
 	"item_tags",
@@ -567,7 +567,10 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 		return "", fmt.Errorf("clean up restored offline pins: %w", err)
 	}
 
-	// Rebuild FTS5 index from restored items.
+	// Rebuild derived search indexes from restored items.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM item_urls`); err != nil {
+		return "", fmt.Errorf("clear page index: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts`); err != nil {
 		return "", fmt.Errorf("clear fts: %w", err)
 	}
@@ -734,6 +737,9 @@ func (d *DB) seedDefaults(ctx context.Context) error {
 }
 
 func (d *DB) deleteItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM item_urls WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
 	// A rollback or another writer may have reused the row ID. Always verify the item ID.
 	if rowID, ok := d.ftsRows[itemID]; ok {
 		res, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ? AND item_id = ?`, rowID, itemID)
@@ -792,7 +798,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	}
 	rows.Close()
 
-	var linkParts []string
+	var linkParts, urls []string
 	lrows, err := tx.QueryContext(ctx, `SELECT url, canonical_url, domain, title, description, article_text FROM link_embeds WHERE item_id = ?`, itemID)
 	if err != nil {
 		return err
@@ -800,6 +806,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	for lrows.Next() {
 		var u, canonical, dom, title, desc, articleText string
 		if err := lrows.Scan(&u, &canonical, &dom, &title, &desc, &articleText); err == nil {
+			urls = append(urls, u, canonical)
 			linkParts = append(linkParts, u, dom, title, desc, articleText)
 			if canonical != "" && canonical != u {
 				linkParts = append(linkParts, canonical)
@@ -821,10 +828,13 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	}
 
 	return d.writeItemFTSTx(ctx, tx, itemID, body, strings.Join(filenames, " "),
-		strings.Join(extracted, " "), strings.Join(linkParts, " "), tagNames)
+		strings.Join(extracted, " "), strings.Join(linkParts, " "), tagNames, urls...)
 }
 
-func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filenames, extracted, links, tags string) error {
+func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filenames, extracted, links, tags string, urls ...string) error {
+	if err := indexURLs(ctx, tx, itemID, body, urls...); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO items_fts (item_id, body, filenames, extracted_text, link_text, tags) VALUES (?, ?, ?, ?, ?, ?)`,
 		itemID, body, filenames, extracted, links, tags)
@@ -844,17 +854,19 @@ func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filen
 
 // Conservative inline #tag extractor (ignores URL fragments, hex colors, markdown headings).
 var (
-	urlRegex       = regexp.MustCompile(`https?://[^\s<>()]+`)
+	urlRegex       = regexp.MustCompile(`(?i)https?://(?:[^\s<>()]|\([^\s<>()]*\))+`)
 	hexColorRegex  = regexp.MustCompile(`^[0-9a-fA-F]{3}([0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$`)
 	inlineTagRegex = regexp.MustCompile(`(?:^|[\s,(])#([a-zA-Z][a-zA-Z0-9_-]{1,39})\b`)
 )
+
+const urlPunctuation = ".,;:!?']\""
 
 func ExtractURLs(body string) []string {
 	matches := urlRegex.FindAllString(body, -1)
 	seen := make(map[string]struct{}, len(matches))
 	out := make([]string, 0, len(matches))
 	for _, raw := range matches {
-		cleaned := strings.TrimRight(raw, ".,;:!?)']\"")
+		cleaned := strings.TrimRight(raw, urlPunctuation)
 		if cleaned == "" {
 			continue
 		}

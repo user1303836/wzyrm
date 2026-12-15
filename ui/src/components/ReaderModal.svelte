@@ -274,7 +274,7 @@
   async function copyText(event: MouseEvent, text?: string) {
     if (!text) return;
     const done = copyFeedback(event);
-    if (await copyTextWithFallback(text)) done();
+    if (await copyTextWithFallback(text, link?.item_id)) done();
     else feedback('Copy failed');
   }
 </script>

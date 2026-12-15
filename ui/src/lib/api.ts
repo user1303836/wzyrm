@@ -3,6 +3,7 @@ import type { ChannelUpdate } from './channels';
 import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
+  AssetUsage,
   Attachment,
   AttachmentLocationResponse,
   AttachmentMetadataResponse,
@@ -56,7 +57,7 @@ import type {
   WSEvent
 } from './types';
 import type { CustomThemeMeta } from './theme';
-import { detectDefaultDevice } from './format';
+import { detectDefaultDevice } from './format.ts';
 
 const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024; // >= 8 MB uses resumable chunked upload
 const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
@@ -215,7 +216,7 @@ export function resolveApiUrl(path: string): string {
   return path.startsWith('/') ? `${base}${path}` : `${base}/${path}`;
 }
 
-export { appendAssetQueryParam } from './assetUrl';
+export { appendAssetQueryParam } from './assetUrl.ts';
 
 export function resolveAssetUrl(path?: string): string {
   if (!path) return '';
@@ -783,6 +784,20 @@ export async function fetchChannelItems(
 
 export async function fetchItem(id: string, signal?: AbortSignal): Promise<Item> {
   return reqJSON<Item>(`/api/v1/items/${encodeURIComponent(id)}`, { signal });
+}
+
+export function postUsage(libraryId: string, itemId: string, use: AssetUsage) {
+  return reqJSON<{ ok: boolean }>('/api/v1/usage', {
+    method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...use, library_id: libraryId, item_id: itemId })
+  });
+}
+
+export function fetchUsage(query: string, limit: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (query) params.set('q', query);
+  return reqJSON<Item[]>(`/api/v1/usage?${params}`, { signal });
 }
 
 export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signal?: AbortSignal): Promise<ItemsAround> {

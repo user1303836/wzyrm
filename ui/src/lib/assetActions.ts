@@ -1,8 +1,17 @@
 import { createShare, fileLink, fetchAttachmentLocation, getDownloadUrl, getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
 import { copyNativeAttachments, copyNativePng, copyNativeText, isTauri, revealAttachmentInFileManager } from './native';
+import { getStoredLibraryId } from './offline';
+import { recordFiles, recordUsage } from './usage';
 import type { Attachment, StatusResponse } from './types';
 
-export async function copyTextWithFallback(text: string): Promise<boolean> {
+export async function copyTextWithFallback(text: string, itemId?: string, attachmentId?: string): Promise<boolean> {
+  const library = getStoredLibraryId();
+  const copied = await writeText(text);
+  if (copied && itemId) recordUsage('copy', itemId, attachmentId, library);
+  return copied;
+}
+
+async function writeText(text: string): Promise<boolean> {
   try {
     if (isTauri()) await copyNativeText(text);
     else await navigator.clipboard.writeText(text);
@@ -44,7 +53,8 @@ async function imagePng(attachment: Attachment): Promise<Blob> {
   }
 }
 
-export async function copyPng(png: Promise<Blob>) {
+export async function copyPng(png: Promise<Blob>, source: Attachment) {
+  const library = getStoredLibraryId();
   if (isTauri()) {
     await copyNativePng(await png);
   } else if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
@@ -53,9 +63,17 @@ export async function copyPng(png: Promise<Blob>) {
     await png;
     throw new Error('Image copy requires the desktop app or a secure browser connection.');
   }
+  recordFiles('copy', [source], library);
 }
 
-export async function copyAttachments(attachments: Attachment[], exact = false): Promise<string> {
+export async function copyAttachments(attachments: Attachment[], mode?: 'exact' | 'automatic'): Promise<string> {
+  const library = getStoredLibraryId();
+  const message = await writeAttachments(attachments, !!mode);
+  if (mode !== 'automatic') recordFiles('copy', attachments, library);
+  return message;
+}
+
+async function writeAttachments(attachments: Attachment[], exact: boolean): Promise<string> {
   if (!attachments.length || attachments.some((att) => att.source_offline)) {
     throw new Error('The source drive is offline.');
   }

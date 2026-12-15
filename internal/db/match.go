@@ -251,7 +251,11 @@ func matchAttachmentTag(item *model.Item, requested []string) {
 
 func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.TranscriptCue) {
 	var best passage
-	for _, a := range item.Attachments {
+	files := item.Attachments
+	if item.LastUsed != nil && len(item.MatchedAttachmentIDs) == 0 {
+		files = nil
+	}
+	for _, a := range files {
 		if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
 			continue
 		}
@@ -286,7 +290,7 @@ func matchItem(item *model.Item, terms []searchTerm, cues map[string][]model.Tra
 		best.consider(terms, "Tab Dump", "title", "Title", "", "")
 	}
 	if best.count == 0 {
-		for _, a := range item.Attachments {
+		for _, a := range files {
 			if len(item.MatchedAttachmentIDs) > 0 && !slices.Contains(item.MatchedAttachmentIDs, a.ID) {
 				continue
 			}

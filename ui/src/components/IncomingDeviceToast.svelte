@@ -125,8 +125,8 @@
   }
 
   async function copy(entry: Transfer, automatic = false) {
-    if (entry.files.length) return copyAttachments(entry.files, automatic);
-    if (entry.text && await copyTextWithFallback(entry.text)) return 'Copied';
+    if (entry.files.length) return copyAttachments(entry.files, automatic ? 'automatic' : undefined);
+    if (entry.text && await copyTextWithFallback(entry.text, automatic ? undefined : entry.item.id)) return 'Copied';
     throw new Error('Could not copy this item.');
   }
 

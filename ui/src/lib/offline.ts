@@ -185,9 +185,10 @@ export async function loadCachedFeed(
 export async function saveCachedFeed(
   feedKey: string,
   items: Item[],
-  libraryId?: string | null
+  libraryId?: string | null,
+  limit = 150
 ): Promise<void> {
-  return idbPutSoft(STORE_FEEDS, scopedFeedKey(feedKey, libraryId), items.slice(0, 150));
+  return idbPutSoft(STORE_FEEDS, scopedFeedKey(feedKey, libraryId), items.slice(0, limit));
 }
 
 export async function renameCachedChannels(libraryId: string, index: ChannelIndex): Promise<void> {

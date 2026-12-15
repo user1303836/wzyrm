@@ -189,7 +189,9 @@
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { copyFeedback, type CopySource } from './lib/copyFeedback';
   import CopyFeedback from './components/CopyFeedback.svelte';
-  import { highlightPassage, rememberUse, youtubeAt } from './lib/quickFind';
+  import { highlightPassage, youtubeAt } from './lib/quickFind';
+  import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
+  import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
   import { installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
@@ -1305,13 +1307,11 @@
   }
 
   async function copyFiles(files: Attachment[], source: CopySource) {
-    const library = activeLibraryId;
     const done = copyFeedback(source);
     try {
       const result = await copyAttachments(files);
       done();
       if (files.length === 1 && files[0].kind === 'image' && result === 'File link copied') showToast(result);
-      for (const file of files) rememberUse(library, file.item_id, file.id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -1323,7 +1323,7 @@
     try {
       const text = typeof value === 'string' ? value : await value;
       if (!text || !await copyTextWithFallback(text)) return showToast('Copy failed');
-      if (item) rememberUse(library, item.id, file?.id);
+      if (item) recordUsage('copy', item.id, file?.id, library);
       done();
     } catch {
       showToast('Copy failed');
@@ -1619,9 +1619,12 @@
   }
 
   async function sendClipboard(item: Item, att?: Attachment) {
+    const library = activeLibraryId;
     try {
       const selected = item.attachments?.filter((file) => selectedIds.has(file.id)).map((file) => file.id);
       await sendToClipboard(item.id, att?.id ?? (selected?.length ? selected : undefined));
+      if (!att && selected?.length) recordTargets('copy', selected.map(attachmentId => ({ id: item.id, attachmentId })), library);
+      else recordUsage('copy', item.id, att?.id, library);
       showToast('Sent to your devices');
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not send to your devices');
@@ -3566,6 +3569,13 @@
     }
   }
 
+  function scheduleSavedViewRefresh() {
+    clearTimeout(savedViewRefresh);
+    savedViewRefresh = setTimeout(() => {
+      if (activeNav.kind === 'view') void loadFeed(activeNav, { silent: true });
+    }, 80);
+  }
+
   function upsertLocalItem(it: Item) {
     it = currentChannels.item(it);
     reconcileSource(it.id, it);
@@ -3577,10 +3587,7 @@
     const archivedBlock = Boolean(it.thread_id && it.actor_id === 'system:arena');
     if (activeNav.kind === 'view') {
       // Only the saved search can resolve all its file filters on an updated post.
-      clearTimeout(savedViewRefresh);
-      savedViewRefresh = setTimeout(() => {
-        if (activeNav.kind === 'view') void loadFeed(activeNav, { silent: true });
-      }, 80);
+      scheduleSavedViewRefresh();
     } else {
       const change = itemForFeed(it, activeNav);
       if (change) feedError = null;
@@ -3816,6 +3823,13 @@
     if (ev.type === 'trash.updated' || ev.type === 'item.deleted' || ev.type === 'item.updated' ||
         (ev.type === 'item.created' && trashCount)) scheduleTrashRefresh();
 
+    if (ev.type === 'usage.updated') {
+      notifyUsageChanged();
+      if (activeNav.kind === 'view' && parseSearchFilters(activeNav.view.query).filters.some(
+        filter => filter.kind === 'used' || filter.kind === 'action'
+      )) scheduleSavedViewRefresh();
+      return;
+    }
     if (ev.type === 'clipboard.handoff') {
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
       return;
@@ -4548,6 +4562,7 @@
         wsConnected = connected;
         if (connected) {
           isOffline = false;
+          void syncUsage(activeLibraryId);
           if (autoOpenedOnboarding) {
             onboardingOpen = false;
             autoOpenedOnboarding = false;
@@ -4838,6 +4853,7 @@
 
     const onOnline = () => {
       isOffline = false;
+      void syncUsage(activeLibraryId);
       flushOfflineQueue();
       refreshStatus();
     };

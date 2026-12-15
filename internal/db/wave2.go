@@ -55,10 +55,10 @@ func renameChannelReferences(ctx context.Context, tx *sql.Tx, oldSlug, newSlug s
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE api_tokens SET scopes_json = (
-			SELECT json_group_array(CASE WHEN value = ?1 THEN ?2 ELSE value END)
+			SELECT json_group_array(CASE value WHEN ?1 THEN ?2 WHEN ?3 THEN ?4 ELSE value END)
 			FROM json_each(scopes_json)
-		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value = ?1)`,
-		"items:write:"+oldSlug, "items:write:"+newSlug)
+		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value IN (?1, ?3))`,
+		"items:write:"+oldSlug, "items:write:"+newSlug, "items:read:"+oldSlug, "items:read:"+newSlug)
 	return err
 }
 

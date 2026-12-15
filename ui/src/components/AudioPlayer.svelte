@@ -2,6 +2,7 @@
   import { channelLabel } from '../lib/channels';
   import { sampleEditor } from '../lib/audioEngine';
   import { audioWave } from '../lib/audioWave';
+  import { recordFiles } from '../lib/usage';
   import { onDestroy, onMount } from 'svelte';
   import { devicePixelRatio } from 'svelte/reactivity/window';
   import type { Attachment } from '../lib/types';
@@ -537,7 +538,7 @@
         <a
           href={getDownloadUrl(attachment.content_url)}
           download={attachment.filename}
-          onclick={(e) => e.stopPropagation()}
+          onclick={(e) => { e.stopPropagation(); recordFiles('download', [attachment]); }}
           class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition"
           title="Download raw audio"
           aria-label={`Download ${attachment.filename}`}
@@ -612,6 +613,7 @@
               a.href = getDownloadUrl(sliceAttachment.content_url);
               a.download = sliceAttachment.filename;
               a.click();
+              recordFiles('download', [sliceAttachment]);
             }
           }}
           class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"

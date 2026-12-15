@@ -18,8 +18,8 @@
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
   import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
-  import { itemTitle, rememberUse } from '../lib/quickFind';
-  import { getStoredLibraryId } from '../lib/offline';
+  import { itemTitle } from '../lib/quickFind';
+  import { recordFiles } from '../lib/usage';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
@@ -287,8 +287,7 @@
     const text = embedFullText(lk);
     if (!text) return;
     const done = copyFeedback(e);
-    if (!await copyTextWithFallback(text)) return onDragError?.('Copy failed');
-    rememberUse(getStoredLibraryId(), item.id);
+    if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
     done();
   }
 
@@ -359,11 +358,10 @@
     try {
       if (selectedFiles.length) await copyAttachments(selectedFiles);
       else if (text) {
-        if (!await copyTextWithFallback(text)) return onDragError?.('Copy failed');
+        if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
       }
       else if (file) await copyAttachments([file]);
       else return;
-      rememberUse(getStoredLibraryId(), item.id, selectedFiles[0]?.id ?? (text || savedRegion ? undefined : file?.id));
       done();
     } catch { onDragError?.('Copy failed'); }
   }
@@ -1063,6 +1061,7 @@
                 <a
                   href={getDownloadUrl(vid.content_url)}
                   download={vid.filename}
+                  onclick={() => recordFiles('download', [vid])}
                   class="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
                 >
                   <Icon name="download" size={12} />
@@ -1205,7 +1204,7 @@
                 href={getDownloadUrl(f.content_url)}
                 download={f.filename}
                 onpointerdown={(e) => e.stopPropagation()}
-                onclick={(e) => e.stopPropagation()}
+                onclick={(e) => { e.stopPropagation(); recordFiles('download', [f]); }}
                 class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
                 title="Download"
                 aria-label={`Download ${f.filename}`}

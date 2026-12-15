@@ -263,6 +263,7 @@ func (a imageFeatures) distance(b imageFeatures) (float64, bool) {
 type fileHit struct {
 	itemID string
 	model.Similarity
+	usage *model.AssetUsage
 }
 
 func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order string, args []any, limit int, total *int) ([]model.Item, error) {
@@ -283,6 +284,17 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 	var width, height int64
 	fields := "i.id, coalesce(a.id, '')"
 	dest := []any{&hit.itemID, &hit.AttachmentID}
+	var action, device, usedAt string
+	perAsset := q.Usage != nil && q.Usage.PerAsset
+	var usageTerms []searchTerm
+	if q.Usage != nil {
+		usageTerms = matchTerms(q.Text)
+		fields += ", u.action, u.source_device, u.used_at"
+		dest = append(dest, &action, &device, &usedAt)
+	}
+	// The bounded ledger can interleave siblings. Page after checking each
+	// file's words and grouping the surviving hits in last-use order.
+	pageAfterMatch := q.Usage != nil && (!perAsset || len(usageTerms) > 0)
 	if q.SimilarTo != nil {
 		fields += ", a.blob_hash"
 		dest = append(dest, &hash)
@@ -333,8 +345,8 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 					continue
 				}
 			}
-		} else {
-			if previous != hit.itemID {
+		} else if !pageAfterMatch {
+			if perAsset || previous != hit.itemID {
 				previous = hit.itemID
 				count++
 			}
@@ -346,6 +358,11 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 					continue
 				}
 				break
+			}
+		}
+		if q.Usage != nil {
+			hit.usage = &model.AssetUsage{
+				AttachmentID: hit.AttachmentID, Action: action, SourceDevice: device, UsedAt: parseTime(usedAt),
 			}
 		}
 		hits = append(hits, hit)
@@ -375,46 +392,59 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 			}
 			return cmp.Compare(b.AttachmentID, a.AttachmentID)
 		})
-		hits = hits[min(len(hits), offset):]
-		hits = hits[:min(len(hits), limit)]
+		if !pageAfterMatch {
+			hits = hits[min(len(hits), offset):]
+			hits = hits[:min(len(hits), limit)]
+		}
 	}
 	if len(hits) == 0 {
 		return []model.Item{}, nil
 	}
 
-	byID := make(map[string][]string)
+	index := make(map[string]int)
 	var ids []string
 	for _, hit := range hits {
-		if _, seen := byID[hit.itemID]; !seen {
+		if _, seen := index[hit.itemID]; !seen {
+			index[hit.itemID] = len(ids)
 			ids = append(ids, hit.itemID)
-		}
-		if hit.AttachmentID != "" {
-			byID[hit.itemID] = append(byID[hit.itemID], hit.AttachmentID)
 		}
 	}
 	data, _ := json.Marshal(ids)
 	items, err := d.queryAndHydrateItemsQ(ctx, tx, `SELECT `+itemSelectColumns+`
 		FROM json_each(?) hit JOIN items i ON i.id=hit.value
-		JOIN channels c ON c.id=i.channel_id ORDER BY hit.key`, []any{string(data)}, len(ids), true)
+		JOIN channels c ON c.id=i.channel_id ORDER BY hit.key`, []any{string(data)}, len(ids), q.Usage == nil || q.Usage.ReadChannels == nil)
 	if err != nil {
 		return nil, err
 	}
-	if q.SimilarTo == nil {
-		for i := range items {
-			items[i].MatchedAttachmentIDs = byID[items[i].ID]
-		}
-		return items, nil
-	}
-	byItem := make(map[string]model.Item, len(items))
-	for _, item := range items {
-		byItem[item.ID] = item
-	}
-	results := make([]model.Item, 0, len(hits))
+	grouped := make(map[string]int)
+	results := make([]model.Item, 0, len(items))
 	for _, hit := range hits {
-		item := byItem[hit.itemID]
-		item.Similarity = &hit.Similarity
-		item.MatchedAttachmentIDs = []string{hit.AttachmentID}
+		item := items[index[hit.itemID]]
+		item.LastUsed = hit.usage
+		if q.SimilarTo != nil {
+			item.Similarity = &hit.Similarity
+		}
+		if hit.AttachmentID != "" {
+			item.MatchedAttachmentIDs = []string{hit.AttachmentID}
+		}
+		if len(usageTerms) > 0 && !usageMatchesText(item, usageTerms) {
+			continue
+		}
+		if q.SimilarTo == nil && !perAsset {
+			if i, seen := grouped[hit.itemID]; seen {
+				results[i].MatchedAttachmentIDs = append(results[i].MatchedAttachmentIDs, item.MatchedAttachmentIDs...)
+				continue
+			}
+			grouped[hit.itemID] = len(results)
+		}
 		results = append(results, item)
+	}
+	if pageAfterMatch {
+		if total != nil {
+			*total = len(results)
+		}
+		results = results[min(len(results), offset):]
+		results = results[:min(len(results), limit)]
 	}
 	return results, nil
 }

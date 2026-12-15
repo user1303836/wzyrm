@@ -4,7 +4,8 @@
   import { displayChannels, mergeChannel } from '../lib/channels';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { ShelfStore } from '../lib/shelf';
-  import { getStoredLibraryId } from '../lib/offline';
+  import { getStoredLibraryId, setStoredLibraryId } from '../lib/offline';
+  import { notifyUsageChanged, syncUsage } from '../lib/usage';
   import { applyTheme, loadSavedTheme } from '../lib/theme';
   import type { Channel, StatusResponse, Tag } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
@@ -15,6 +16,7 @@
   let channels = $state.raw<Channel[]>([]);
   let tags = $state.raw<Tag[]>([]);
   let libraryId = $state<string | null>(null);
+  let deviceName = $state<string>();
   let status = $state.raw<StatusResponse | null>(null);
 
   const shelf = $derived(new ShelfStore(libraryId, shelfEvents));
@@ -39,28 +41,38 @@
       }
       applyTheme(loadSavedTheme());
       libraryId = cfg?.library_id || getStoredLibraryId();
+      deviceName = undefined;
       channels = [];
       tags = [];
       status = null;
       visible = true;
       const boot = await fetchBootstrap(signal).catch(() => null);
       if (!boot || signal.aborted) return;
+      libraryId = boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? libraryId;
+      // The global shortcut can open this window before the main window's first bootstrap.
+      if (libraryId && !getStoredLibraryId()) setStoredLibraryId(libraryId);
       let seq = boot.latest_seq;
       disconnect = connectEventSocket({
         getSinceSeq: () => seq,
         onEvent: (ev) => {
           seq = Math.max(seq, ev.seq || 0);
+          if (ev.type === 'usage.updated') notifyUsageChanged();
           if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
           if (ev.type === 'channel.deleted') channels = channels.filter(ch => ch.id !== ev.channel_id);
           if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted' ||
             (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.')))) recentRevision++;
         },
-        onStatusChange: (connected) => { if (connected) recentRevision++; }
+        onStatusChange: (connected) => {
+          if (connected) {
+            void syncUsage(libraryId);
+            recentRevision++;
+          }
+        }
       });
       channels = boot.channels;
       tags = boot.tags;
       status = boot.status ?? null;
-      libraryId = boot.server_info?.library_id ?? boot.status?.hub?.library_id ?? libraryId;
+      deviceName = boot.device_name;
     }
     const listeners = [
       listenTauriEvent('wzyrm://quick-find-shown', show),
@@ -77,7 +89,7 @@
 
 {#if visible}
   <QuickFind
-    floating {recentRevision} {libraryId} {shelf} channels={displayChannels(channels)} {tags} {status}
+    floating {recentRevision} {libraryId} {deviceName} {shelf} channels={displayChannels(channels)} {tags} {status}
     onClose={hideQuickFind}
     onSelectChannel={(slug) => openQuickFindResult({ kind: 'channel', slug })}
     onSelectItem={(item) => openQuickFindResult({ kind: 'item', id: item.id }, item.match_context)}

@@ -1,7 +1,7 @@
 import type { ShelfEvents } from './shelf';
 import type { Attachment, MatchContext } from './types';
 import { getStoredLibraryId } from './offline';
-import { rememberUse } from './quickFind';
+import { recordFiles } from './usage';
 import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
 import {
   isInternalMoveDragActive,
@@ -446,7 +446,7 @@ export async function startNativeDragForAttachments(
   const dragItems = valid.map(toDragAttachment);
   const start = async (paths: string[]) => {
     await startNativeDrag(paths, null, dragItems);
-    for (const att of valid) rememberUse(library, att.item_id, att.id.startsWith('region-') ? undefined : att.id);
+    recordFiles('drag', valid, library);
     return true;
   };
   const allCached =
@@ -547,8 +547,6 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
   if (!e.dataTransfer || !targets.length) return;
   e.stopPropagation();
   markBrowserInternalDragStart();
-  const library = getStoredLibraryId();
-  for (const file of targets) rememberUse(library, file.item_id, file.id.startsWith('region-') ? undefined : file.id);
   const att = targets[0];
   const links = targets.map(fileLink);
   try {
@@ -562,6 +560,7 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
     e.dataTransfer.setData('text/uri-list', links.join('\r\n'));
     e.dataTransfer.setData('text/plain', links.join('\n'));
     e.dataTransfer.effectAllowed = 'copy';
+    recordFiles('drag', targets);
   } catch {}
   setTransparentDragImage(e);
   startDragPreview(
@@ -591,12 +590,15 @@ export async function revealInFinder(path: string): Promise<void> {
 
 export async function saveAttachmentToDownloads(att: Attachment): Promise<string | null> {
   if (att.source_offline) return null;
+  const library = getStoredLibraryId();
   if (isTauri()) {
-    return invokeTauri<string>('save_attachment_to_downloads', {
+    const path = await invokeTauri<string>('save_attachment_to_downloads', {
       hubUrl: getEffectiveHubUrl(),
       token: getAuthToken(),
       att: toDragAttachment(att)
     });
+    recordFiles('download', [att], library);
+    return path;
   }
   triggerBrowserDownload(att);
   return null;
@@ -626,7 +628,7 @@ export async function downloadAttachments(
   return { count, lastPath };
 }
 
-export function triggerBrowserDownload(att: Pick<Attachment, 'content_url' | 'filename'>): void {
+export function triggerBrowserDownload(att: Attachment): void {
   const a = document.createElement('a');
   a.href = getDownloadUrl(att.content_url);
   a.download = att.filename;
@@ -634,6 +636,7 @@ export function triggerBrowserDownload(att: Pick<Attachment, 'content_url' | 'fi
   document.body.appendChild(a);
   a.click();
   a.remove();
+  recordFiles('download', [att]);
 }
 
 export async function getHubConfig(): Promise<HubConfig | null> {

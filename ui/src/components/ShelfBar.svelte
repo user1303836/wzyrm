@@ -9,7 +9,8 @@
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
-  import { itemTitle, rememberUse } from '../lib/quickFind';
+  import { itemTitle } from '../lib/quickFind';
+  import { recordTargets } from '../lib/usage';
   import { shelfFiles, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
   import ShareDialog from './ShareDialog.svelte';
@@ -100,9 +101,9 @@
     try {
       if (text.every(Boolean)) {
         if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
+        recordTargets('copy', entries.map(({ item }) => ({ id: item.id })), shelf.libraryId);
       } else await copyAttachments(files);
       done();
-      for (const entry of entries) rememberUse(shelf.libraryId, entry.item.id, entry.attachment?.id);
     } catch (err) { report(err); }
   }
 

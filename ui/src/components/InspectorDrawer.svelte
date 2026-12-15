@@ -238,7 +238,7 @@
 
   async function copyVal(event: MouseEvent, value: string) {
     const done = copyFeedback(event);
-    if (value && await copyTextWithFallback(value)) done();
+    if (value && await copyTextWithFallback(value, item?.id, effectiveAtt?.id)) done();
     else onToast?.('Copy failed');
   }
 

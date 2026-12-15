@@ -1,5 +1,6 @@
 <script lang="ts">
   import { resolveAssetUrl } from '../lib/api';
+  import { matchedLink } from '../lib/quickFind';
   import type { Attachment, Item } from '../lib/types';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -12,9 +13,10 @@
     edge?: boolean;
   } = $props();
 
+  const link = $derived(matchedLink(item));
   const image = $derived(attachment
     ? attachment.thumb_url || (attachment.kind === 'image' && !attachment.source_offline ? attachment.content_url : '')
-    : item.links?.[0]?.image_url || item.links?.[0]?.favicon_url);
+    : link?.image_url || link?.favicon_url);
   let failed = $state('');
   const favicon = $derived(!attachment && !item.links?.[0]?.image_url && !!item.links?.[0]?.favicon_url);
   const bitmap = $derived(!!image && image !== failed && !favicon);
@@ -28,7 +30,7 @@
   {:else}
     <Icon
       name={item.metadata?.kind === 'tab_dump' ? 'app-window' : attachment?.kind === 'audio' ? 'music' :
-        attachment?.kind === 'video' ? 'video' : attachment ? 'image' : item.links?.length ? 'link' : 'file-text'}
+        attachment?.kind === 'video' ? 'video' : attachment ? 'image' : link ? 'link' : 'file-text'}
       size={size > 40 ? 20 : 16}
     />
   {/if}

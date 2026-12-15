@@ -329,8 +329,8 @@
       if (isImage) {
         if (!image) return;
         if (!cropping && action === 'copy') {
-          if (native || !primary.corsMode) await copyAttachments([att], true);
-          else await copyPng(capturePng(image, { x: 0, y: 0, w: image.naturalWidth, h: image.naturalHeight }));
+          if (native || !primary.corsMode) await copyAttachments([att], 'exact');
+          else await copyPng(capturePng(image, { x: 0, y: 0, w: image.naturalWidth, h: image.naturalHeight }), att);
           if (primary === source) confirmCopy();
           return;
         }
@@ -345,7 +345,7 @@
         png = capturePng(video, { x: 0, y: 0, w: video.videoWidth, h: video.videoHeight });
       }
       if (action === 'copy') {
-        await copyPng(png);
+        await copyPng(png, att);
         if (primary !== source) return;
         if (isImage) confirmCopy();
         else if (copied) copied();
@@ -553,7 +553,7 @@
       <aside>
         <button type="button" onclick={async (e) => {
           const done = copyFeedback(e);
-          if (await copyTextWithFallback(text)) done();
+          if (await copyTextWithFallback(text, att.item_id, att.id)) done();
           else tell('Copy failed');
         }}>
           <Icon name="copy" size={14} />Copy recognized text

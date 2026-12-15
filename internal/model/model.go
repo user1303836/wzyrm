@@ -78,6 +78,21 @@ type Item struct {
 	MatchContext         *MatchContext   `json:"match_context,omitempty"`
 	MatchedAttachmentIDs []string        `json:"matched_attachment_ids,omitempty"`
 	Similarity           *Similarity     `json:"similarity,omitempty"`
+	LastUsed             *AssetUsage     `json:"last_used,omitempty"`
+}
+
+type AssetUsage struct {
+	AttachmentID string    `json:"attachment_id,omitempty"`
+	Action       string    `json:"action"`
+	SourceDevice string    `json:"source_device"`
+	UsedAt       time.Time `json:"used_at"`
+}
+
+type UsageFilter struct {
+	After        time.Time
+	Action       string
+	PerAsset     bool
+	ReadChannels []string
 }
 
 type TranscriptCue struct {
@@ -98,6 +113,7 @@ type MatchContext struct {
 	Highlights   []Highlight `json:"highlights"`
 	AttachmentID string      `json:"attachment_id,omitempty"`
 	LinkID       string      `json:"link_id,omitempty"`
+	URL          string      `json:"url,omitempty"`
 	TimestampMs  *int64      `json:"timestamp_ms,omitempty"`
 }
 
@@ -219,6 +235,8 @@ type SearchQuery struct {
 	ChannelSlugs []string
 	Tags         []string
 	Domains      []string
+	URL          string
+	Usage        *UsageFilter
 	Extensions   []string
 	From         string // device or author
 	Device       string

@@ -6,7 +6,8 @@
   import { channelLabel, type ChannelIndex } from '../lib/channels';
   import { formatDuration, formatTimeExact } from '../lib/format';
   import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
-  import { itemTitle, rememberUse } from '../lib/quickFind';
+  import { itemTitle } from '../lib/quickFind';
+  import { rememberOpened } from '../lib/exploreMemory';
   import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import type { Item, ItemsAround } from '../lib/types';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -98,7 +99,7 @@
 
   async function jump(item: Item, event?: MouseEvent) {
     if (event?.detail && dragged) return;
-    rememberUse(shelf.libraryId, item.id);
+    rememberOpened(shelf.libraryId, item.id);
     try { await onJump(item); }
     catch { notify('Couldn’t open this item.'); }
   }

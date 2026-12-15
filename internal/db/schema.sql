@@ -117,6 +117,17 @@ CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments(item_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_kind ON attachments(kind, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(blob_hash);
 
+CREATE TABLE IF NOT EXISTS asset_usage (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    attachment_id TEXT REFERENCES attachments(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK (action IN ('drag', 'copy', 'download', 'share', 'open_with')),
+    source_device TEXT NOT NULL DEFAULT '',
+    used_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_usage_used_at ON asset_usage(used_at DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_usage_item ON asset_usage(item_id, used_at DESC);
+
 CREATE TABLE IF NOT EXISTS link_embeds (
     id TEXT PRIMARY KEY,
     item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -136,6 +147,13 @@ CREATE TABLE IF NOT EXISTS link_embeds (
 CREATE INDEX IF NOT EXISTS idx_links_item ON link_embeds(item_id);
 CREATE INDEX IF NOT EXISTS idx_links_domain ON link_embeds(domain);
 CREATE INDEX IF NOT EXISTS idx_links_status ON link_embeds(status);
+
+CREATE TABLE IF NOT EXISTS item_urls (
+    page TEXT NOT NULL,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    PRIMARY KEY (page, item_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_item_urls_item ON item_urls(item_id);
 
 CREATE TABLE IF NOT EXISTS tags (
     id TEXT PRIMARY KEY,

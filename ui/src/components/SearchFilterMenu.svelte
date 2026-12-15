@@ -3,15 +3,16 @@
   import { autofocus } from '../lib/focus';
   import type { Channel, Tag } from '../lib/types';
   import {
-    capitalize, colorNames, dateLabel, datePresets, durationParts, formats, orientations, typeLabels,
+    capitalize, colorNames, dateLabel, datePresets, durationParts, formats, orientations, typeLabels, usageLabels,
     type FilterPanel, type SearchFilter
   } from '../lib/searchFilters';
 
   let {
-    panel, edit, channels, tags, devices, apply, active, left, top
+    panel, edit, usageSearch, channels, tags, devices, apply, active, left, top
   }: {
     panel: FilterPanel;
     edit?: SearchFilter;
+    usageSearch: boolean;
     channels: Channel[];
     tags: Tag[];
     devices: string[];
@@ -26,7 +27,7 @@
   let operator = $state(duration?.operator ?? '>=');
   let amount = $state<number | undefined>(duration ? Number(duration.number) : 10);
   let unit = $state<string>(duration?.unit ?? 'm');
-  let value = $state(initial && ['ext', 'device', 'from', 'in', 'tag', 'domain', 'color'].includes(initial.kind) ? initial.value : '');
+  let value = $state(initial && ['ext', 'device', 'from', 'in', 'tag', 'domain', 'url', 'color'].includes(initial.kind) ? initial.value : '');
   let location = $state(initial?.kind === 'tag' ? 'tag' : 'in');
   let when = $state(initial?.kind === 'before' || initial?.kind === 'after' ? initial.kind : 'date');
   let day = $state(initial?.value.match(/^\d{4}-\d\d-\d\d/)?.[0] ?? '');
@@ -62,13 +63,28 @@
         {@render option('type', type, typeLabels[type])}
       {/each}
       {#if panel === 'More'}
+        {@render option('used', 'true', 'Recently used')}
         {@render option('pinned', 'true', 'Pinned')}
         {@render option('pinned', 'false', 'Unpinned')}
       {/if}
     </div>
     {#if panel === 'More'}
+      {#if usageSearch}
+        <h4>Usage</h4>
+        <div class="options">
+          {@render option('used', '7d', 'Last 7 days')}
+          {@render option('used', '30d', 'Last 30 days')}
+          {#each Object.entries(usageLabels) as [value, label]}
+            {@render option('action', value, label)}
+          {/each}
+        </div>
+      {/if}
       <h4>Website</h4>
-      {@render field('domain', 'Domain')}
+      {#if edit?.kind === 'url'}
+        {@render field('url', 'Page URL')}
+      {:else}
+        {@render field('domain', 'Domain')}
+      {/if}
     {/if}
   {:else if panel === 'When'}
     <div class="choices">

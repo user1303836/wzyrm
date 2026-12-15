@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Paste an image or web address in Quick Find to locate saved copies and notes. Recently used brings back the exact files dragged, copied, saved or shared across devices.
 - Are.na block archiving and searchable channel collections with Grid and List views, original media, multi-select drag-out, Shelf, and resumable downloads.
 - Tag selected files within a post and find them in Stream, Grid and Quick Find. Inspector separates file tags from inherited post tags.
 
