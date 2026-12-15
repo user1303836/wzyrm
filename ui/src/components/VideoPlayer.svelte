@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from 'svelte';
   import { resolveAssetUrl } from '../lib/api';
+  import { exclusiveVideo, pauseActiveMedia } from '../lib/mediaPlayback';
   import { formatDurationPrecise as time } from '../lib/format';
   import { prewarmDragAttachments } from '../lib/native';
   import { regionAttachment, type MediaPiece, type Region } from '../lib/pieces';
@@ -58,6 +59,7 @@
 
   onMount(() => {
     const node = video;
+    pauseActiveMedia(node);
     return () => node.pause();
   });
 
@@ -239,7 +241,7 @@
 {#snippet picture()}
   <button type="button" class="picture" tabindex="-1" aria-label="Toggle video playback" onclick={togglePlay}>
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={video} crossorigin={corsMode} {src} poster={resolveAssetUrl(att.thumb_url) || undefined}
+    <video bind:this={video} use:exclusiveVideo crossorigin={corsMode} {src} poster={resolveAssetUrl(att.thumb_url) || undefined}
       playsinline autoplay={!initial} loop={loop && !trimming} bind:volume bind:muted
       onloadedmetadata={load} ondurationchange={() => seconds = video.duration}
       onloadeddata={() => onReady(video)} onerror={onError}

@@ -14,6 +14,7 @@
   } from '../lib/native';
   import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
+  import { pauseActiveMedia } from '../lib/mediaPlayback';
   import CropOverlay from './CropOverlay.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -112,6 +113,12 @@
     backdrop = value;
     try { localStorage.setItem('wzyrm_lightbox_backdrop', value); } catch {}
   }
+
+  $effect(() => {
+    if (att.kind === 'video' && att.id) {
+      pauseActiveMedia(untrack(() => video));
+    }
+  });
 
   onMount(() => {
     window.addEventListener('keydown', keydown, true);

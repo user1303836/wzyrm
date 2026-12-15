@@ -20,6 +20,7 @@
   import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
+  import { exclusiveVideo } from '../lib/mediaPlayback';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
@@ -1004,6 +1005,7 @@
           {:else}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
+              use:exclusiveVideo
               data-preview-id={vid.id}
               use:reservePreview={vid}
               src={mediaUrlFor(vid.content_url, vid.id)}

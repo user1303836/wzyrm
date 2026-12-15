@@ -5,6 +5,7 @@
   import { fetchItem } from '../lib/api';
   import { itemTitle } from '../lib/quickFind';
   import { rememberOpened } from '../lib/exploreMemory';
+  import { pauseActiveMedia } from '../lib/mediaPlayback';
   import { getStoredLibraryId } from '../lib/offline';
   import type { Attachment, Item } from '../lib/types';
   import type { ChannelIndex } from '../lib/channels';
@@ -28,6 +29,7 @@
   const title = $derived(itemTitle(source, file));
 
   onMount(() => {
+    if (file?.kind === 'video') pauseActiveMedia();
     rememberOpened(getStoredLibraryId(), item.id, selected);
     const controller = new AbortController();
     if (refresh) {

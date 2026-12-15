@@ -4,6 +4,7 @@
   import { formatBytes, formatDuration } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
   import { matchedLink } from '../lib/quickFind';
+  import { exclusiveVideo } from '../lib/mediaPlayback';
   import type { Attachment, Item } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
@@ -50,7 +51,7 @@
       {:else if attachment.kind === 'video'}
         <div class="stage">
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video controls playsinline preload="metadata" poster={resolveAssetUrl(attachment.thumb_url)}
+          <video use:exclusiveVideo controls playsinline preload="metadata" poster={resolveAssetUrl(attachment.thumb_url)}
             src={resolveAssetUrl(attachment.content_url)}></video>
         </div>
       {:else}
