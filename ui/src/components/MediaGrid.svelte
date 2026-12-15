@@ -1,20 +1,22 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
-    dayHeaderHeight, layoutDays, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
+    dayHeaderHeight, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
     type Rect, type SheetPreferences
   } from '../lib/contactSheet';
-  import { duplicateStacks } from '../lib/duplicateStacks';
+  import {
+    imageKey, imageSignature, imageSignatures, layoutStacks, stackDays, stackHeaderHeight,
+    type ImageSignatures, type ImageStack, type Stacked
+  } from '../lib/duplicateStacks';
   import { selectVisible } from '../lib/filesView';
   import { channelLabel } from '../lib/channels';
-  import type { Attachment, Item } from '../lib/types';
+  import type { Attachment, AttachmentMetadataResponse, Item } from '../lib/types';
   import { matchedAttachments } from '../lib/tags';
   import AttachmentTags from './AttachmentTags.svelte';
   import ContactSheetToolbar from './ContactSheetToolbar.svelte';
   import ContactSheetTimeline from './ContactSheetTimeline.svelte';
-  import { fileExtension, formatBytes, formatDateDivider, formatDuration } from '../lib/format';
-  import { localYMDFromISO } from '../lib/dateFilter';
-  import { resolveAssetUrl } from '../lib/api';
+  import { fileExtension, formatBytes, formatDuration } from '../lib/format';
+  import { resolveApiUrl, resolveAssetUrl, sameOriginAuthHeaders } from '../lib/api';
   import { arenaCollections, type ArenaCollection, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import {
@@ -77,18 +79,17 @@
     onClickTag: (tag: string) => void;
     onRemoveAttachmentTag: (item: Item, file: Attachment, tag: string) => void;
     onToggleSelectAttachment: (att: Attachment) => void;
-    onRangeSelectAttachment: (att: Attachment, scopeList: Attachment[]) => void;
+    onRangeSelectAttachment: (att: Attachment, scopeList: Attachment[], covers?: Map<string, string>) => void;
     onDownloadAttachment: (att: Attachment) => void;
     onItemContextMenu?: (e: MouseEvent, item: Item) => void;
     onAttachmentContextMenu?: (e: MouseEvent, att: Attachment, item: Item) => void;
     onDragError?: (msg: string) => void;
   } = $props();
 
-  type Stack = { files: Attachment[]; index: number; lead: string };
   type GridTile =
     | { kind: 'arena'; key: string; item: Item; collection: ArenaCollection }
     | { kind: 'tab_dump'; key: string; item: Item }
-    | { kind: 'attachment'; key: string; att: Attachment; item: Item; stack?: Stack }
+    | { kind: 'attachment'; key: string; att: Attachment; item: Item }
     | { kind: 'link'; key: string; item: Item; title: string; domain: string; url: string; imageUrl?: string }
     | { kind: 'note'; key: string; item: Item };
 
@@ -225,36 +226,85 @@
   });
 
   const stacking = $derived(preferences.stackDuplicates);
-  const clusters = $derived(stacking ? duplicateStacks(tiles) : tiles.map(tile => [tile]));
-  const stackCount = $derived(clusters.filter(group => group.length > 1).length);
   const groupByDate = $derived(preferences.groupByDate);
-  const dateGroups = $derived.by(() => {
-    const byDay = new Map<string, { key: string; label: string; tiles: GridTile[]; count: number }>();
-    for (const cluster of clusters) {
-      const [lead] = cluster;
-      const key = groupByDate ? localYMDFromISO(lead.item.created_at) : 'all';
-      let group = byDay.get(key);
-      if (!group) {
-        group = { key, label: groupByDate ? formatDateDivider(lead.item.created_at) : '', tiles: [], count: 0 };
-        byDay.set(key, group);
-      }
-      group.count += cluster.length;
-      if (cluster.length === 1) {
-        group.tiles.push(lead);
-        continue;
-      }
-      const files = cluster.flatMap(tile => tile.kind === 'attachment' ? [tile.att] : []);
-      const visible = expanded.has(lead.key) ? cluster : [lead];
-      for (const [index, tile] of visible.entries()) {
-        if (tile.kind === 'attachment') group.tiles.push({ ...tile, stack: { files, index, lead: lead.key } });
+  let signatures = $state.raw<ImageSignatures>();
+  let checking = $state(false);
+  $effect(() => {
+    checking = false;
+    if (!stacking) return;
+    const known = imageSignatures(tiles, untrack(() => signatures));
+    signatures = known;
+    if (!storageAvailable) return;
+    const missing = new Map<string, Attachment>();
+    for (const tile of tiles) {
+      if (tile.kind !== 'attachment' || tile.item._queued) continue;
+      const file = tile.att;
+      if (file.kind !== 'image' || file.source_offline || !file.thumb_url || file.mime_type?.includes('svg')) continue;
+      const key = imageKey(file);
+      if (!known.has(key)) missing.set(key, file);
+    }
+    if (!missing.size) return;
+    checking = true;
+    const controller = new AbortController();
+    const queue = missing.entries();
+    const updated = new Map(known);
+    async function refresh() {
+      for (const [key, file] of queue) {
+        if (controller.signal.aborted) return;
+        // Older thumbnails can have a friendly type but no dHash, so request extraction explicitly.
+        const url = resolveApiUrl(`/api/v1/attachments/${encodeURIComponent(file.id)}/metadata?refresh=1`);
+        try {
+          const response = await fetch(url, { headers: sameOriginAuthHeaders(url), signal: controller.signal, priority: 'low' });
+          if (!response.ok) continue;
+          const { attachment } = await response.json() as AttachmentMetadataResponse;
+          const value = attachment?.id === file.id && imageSignature(attachment);
+          if (value) updated.set(key, value);
+        } catch {}
       }
     }
-    return Array.from(byDay.values());
+    void Promise.all([refresh(), refresh()]).then(() => {
+      if (controller.signal.aborted) return;
+      if (updated.size > known.size) signatures = updated;
+      checking = false;
+    });
+    return () => controller.abort();
   });
 
-  const sheet = $derived(layoutDays(dateGroups, collapsed, width, preferences));
+  const grouped = $derived(stackDays(tiles, groupByDate, stacking, signatures));
+  const sheet = $derived(layoutStacks(grouped, collapsed, expanded, width, preferences));
+  const frames = $derived(new Map(sheet.groups.flatMap(group => group.frames.map(frame => [frame.stack.lead, frame] as const))));
+  const covers = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const { tile } of sheet.cells) {
+      const stack = tile.stack;
+      if (stack && !frames.has(stack.lead)) {
+        for (const file of stack.files) map.set(file.id, stack.files[0].id);
+      }
+    }
+    return map;
+  });
   const gridAttachments = $derived(sheet.cells.flatMap(cell => cell.file ? [cell.file] : []));
-  const focusedCell = $derived(sheet.cells.find(cell => cell.tile.key === focused));
+  const focusedCell = $derived(cellFor(focused));
+  let showStackNotice = $state(false);
+  $effect(() => {
+    if (!showStackNotice || checking) return;
+    if (grouped.stackCount) {
+      showStackNotice = false;
+      return;
+    }
+    const timer = setTimeout(() => showStackNotice = false, 3000);
+    return () => clearTimeout(timer);
+  });
+
+  function cellFor(key: string) {
+    return sheet.cells.find(cell => cell.tile.key === key) ??
+      sheet.cells.find(({ tile }) => tile.position === 0 && tile.stack?.keys.includes(key));
+  }
+
+  export function visibleMedia() {
+    return sheet.cells.flatMap(({ file, tile }) =>
+      file && (file.kind === 'image' || file.kind === 'video') ? [{ att: file, item: tile.item }] : []);
+  }
 
   $effect(() => {
     const viewport = scrollContainer;
@@ -294,7 +344,7 @@
     if (!viewport || !current) return;
     void tick().then(() => {
       if (!canvas?.isConnected || lock !== current) return;
-      const moved = sheet.cells.find(cell => cell.tile.key === current.key);
+      const moved = cellFor(current.key);
       if (!moved) return;
       viewport.scrollTop = moved.y + moved.height / 2 - current.offset;
       current.scrollTop = viewport.scrollTop;
@@ -302,17 +352,36 @@
   }
 
   function changePreferences(change: Partial<SheetPreferences>) {
-    if (change.stackDuplicates === false) expanded = new Set();
+    showStackNotice = change.stackDuplicates === true || (change.stackDuplicates === false && !grouped.stackCount)
+      || (stacking && change.groupByDate !== undefined);
+    if (change.stackDuplicates === false || change.groupByDate !== undefined) expanded = new Set();
     extension = undefined;
     reflow(width, { ...preferences, ...change });
   }
 
-  function toggleStack(key: string) {
+  async function toggleStack(stack: ImageStack) {
+    const viewport = scrollContainer;
+    const frame = frames.get(stack.lead);
+    const top = frame?.y ?? cellFor(stack.lead)?.y ?? 0;
+    const offset = top - (viewport?.scrollTop ?? 0);
     const next = new Set(expanded);
-    if (!next.delete(key)) next.add(key);
+    for (const key of stack.keys) {
+      if (frame) next.delete(key);
+      else next.add(key);
+    }
     extension = undefined;
     lock = undefined;
     expanded = next;
+    await tick();
+    if (!canvas?.isConnected) return;
+    const lead = cellFor(stack.lead);
+    if (!lead) return;
+    const moved = frames.get(stack.lead) ?? lead;
+    if (viewport) {
+      const room = viewportHeight - Math.min(moved.height, lead.height + stackHeaderHeight);
+      viewport.scrollTop = moved.y - Math.max(0, Math.min(offset, room));
+    }
+    canvas.querySelector<HTMLElement>(`[data-sheet-cell="${CSS.escape(stack.lead)}"] .target`)?.focus({ preventScroll: true });
   }
 
   function toggleDay(key: string) {
@@ -340,15 +409,17 @@
   let extension: { start: number; base: Attachment[] } | undefined;
 
   export function escapeLayer() {
-    return drag ? cancelMarquee : undefined;
+    if (drag) return cancelMarquee;
+    const stack = focusedCell?.tile.stack;
+    return stack && frames.has(stack.lead) && canvas.contains(document.activeElement) ? () => { void toggleStack(stack); } : undefined;
   }
 
   export function handleKey(e: KeyboardEvent) {
     const i = focusedCell ? sheet.cells.indexOf(focusedCell) : -1;
     const file = focusedCell?.file;
     const tile = focusedCell?.tile;
-    if (e.key === 'Enter' && tile?.kind === 'attachment' && tile.stack?.index === 0) {
-      if (!e.repeat) toggleStack(tile.key);
+    if (e.key === 'Enter' && tile?.stack && tile.position === 0) {
+      if (!e.repeat) void toggleStack(tile.stack);
       return true;
     }
     if (file && (e.key === 'x' || (e.key === ' ' && e.shiftKey))) {
@@ -398,9 +469,10 @@
     else onInspectAttachment(file, item);
   }
 
-  function handleMediaClick(e: MouseEvent, att: Attachment, item: Item) {
-    if (e.shiftKey) onRangeSelectAttachment(att, gridAttachments);
+  function handleMediaClick(e: MouseEvent, att: Attachment, item: Item, stack?: ImageStack) {
+    if (e.shiftKey) onRangeSelectAttachment(att, gridAttachments, covers);
     else if (e.metaKey || e.ctrlKey) onToggleSelectAttachment(att);
+    else if (stack && !frames.has(stack.lead)) void toggleStack(stack);
     else openFile(att, item);
   }
 
@@ -416,7 +488,7 @@
     extension = undefined;
     if (!e.isPrimary || e.button !== 0 || e.pointerType === 'touch' || !(e.target instanceof Element)) return;
     const button = e.target.closest<HTMLElement>('[data-attachment-id]');
-    if (button ? !e.shiftKey : e.target.closest('[data-sheet-cell], button, a')) return;
+    if (button ? !e.shiftKey : e.target.closest('[data-sheet-cell], [data-browse-nav], button, a')) return;
     e.preventDefault();
     button?.focus({ preventScroll: true });
     const rect = canvas.getBoundingClientRect();
@@ -476,10 +548,24 @@
 
 <div class="sheet" class:quiet={quietMode} data-wzyrm-part="contact-sheet" data-layout={preferences.layout}
   data-group-by-date={groupByDate} data-stack-duplicates={stacking}
-  data-spacing={preferences.spacing} style:--toolbar-height={`${toolbarHeight}px`}>
+  data-spacing={preferences.spacing} style:--toolbar-height={`${toolbarHeight}px`} style:--stack-header={`${stackHeaderHeight}px`}>
   {#if !quietMode}
     <div class="sticky-tools">
-      <ContactSheetToolbar {preferences} {stackCount} onChange={changePreferences} />
+      <ContactSheetToolbar {preferences} stackCount={grouped.stackCount} onChange={changePreferences} />
+      {#if showStackNotice && !grouped.stackCount}
+        <div class="stack-notice" role="status">
+          {#if !stacking}
+            Stacking off
+          {:else if checking}
+            Checking older images…
+          {:else if groupByDate && grouped.days.length > 1}
+            No similar images within each day
+            <button type="button" onclick={() => changePreferences({ groupByDate: false })}>Check across dates</button>
+          {:else}
+            No similar images on this sheet
+          {/if}
+        </div>
+      {/if}
       {#if scrollContainer && sheet.groups.length > 1 && viewportHeight > 72 && sheet.height > viewportHeight}
         <ContactSheetTimeline groups={sheet.groups} scroller={scrollContainer} height={viewportHeight} />
       {/if}
@@ -497,7 +583,7 @@
         e.stopPropagation();
       }
     }}>
-    <div class="canvas" bind:this={canvas}>
+    <div class="canvas" bind:this={canvas} style:min-height={`${sheet.height}px`}>
       {#each sheet.groups as group (group.key)}
         <section data-grid-date-group={groupByDate ? group.key : undefined} data-grid-date-label={group.label || undefined} style:height={`${group.height}px`}>
           {#if groupByDate}
@@ -511,9 +597,32 @@
           {/if}
           {#each group.cells as cell (cell.tile.key)}
             {@const tile = cell.tile}
-            {@const stack = tile.kind === 'attachment' && tile.stack}
+            {@const stack = tile.stack}
+            {@const frame = stack && frames.get(stack.lead)}
+            {#if stack && frame && tile.position === 0}
+              {@const allSelected = stack.files.every(file => selectedIds.has(file.id))}
+              <div class="stack-frame" style:top={`${frame.y}px`} style:height={`${frame.height}px`}>
+                <div class="stack-header" role="group" aria-label="Expanded stack"
+                  data-browse-nav onfocusin={() => focusTile(tile)}>
+                  <button type="button" aria-expanded="true" onclick={() => toggleStack(stack)}>
+                    <Icon name="chevron-up" size={14} />Collapse stack
+                  </button>
+                  <span>{stack.files.length} {stack.exact ? 'identical' : 'similar'}</span>
+                  <button type="button" aria-label={allSelected ? 'Deselect stack' : 'Select all in stack'}
+                    title={allSelected ? 'Deselect stack' : 'Select all in stack'} aria-pressed={allSelected}
+                    onclick={() => onSelectFiles(selectVisible(selectedAttachments, stack.files, allSelected))}>
+                    <Icon name="check-circle" size={14} /><span>{allSelected ? 'Deselect' : 'Select all'}</span>
+                  </button>
+                  <button type="button" aria-label={`Compare cover with ${stack.compare.filename}`}
+                    title={`Compare ${stack.files[0].filename} and ${stack.compare.filename}`}
+                    onclick={() => onCompare(stack.files[0], tile.item, stack.compare)}>
+                    <Icon name="compare" size={14} /><span>Compare</span>
+                  </button>
+                </div>
+              </div>
+            {/if}
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
-              class:stacked={stack && !expanded.has(stack.lead)}
+              class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
               class:selected={cell.file && selectedIds.has(cell.file.id)}
               style:left={`${cell.x}px`} style:top={`${cell.y}px`}
@@ -532,7 +641,7 @@
   </div>
 </div>
 
-{#snippet content(cell: Rect & { tile: GridTile })}
+{#snippet content(cell: Rect & { tile: Stacked<GridTile> })}
   {@const tile = cell.tile}
   {#if tile.kind === 'arena'}
     <div role="group" class="h-full" data-arena-tile={tile.item.id} oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}>
@@ -587,6 +696,7 @@
   {:else if tile.kind === 'attachment'}
     {@const att = tile.att}
     {@const stack = tile.stack}
+    {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const isSel = selectedIds.has(att.id)}
     <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
@@ -607,7 +717,9 @@
       {:else}
         <button type="button" class="target" class:thumbnail-edge={visual && !isSel && (att.kind === 'image' || !!att.thumb_url)}
           data-attachment-id={att.id} data-file-id={att.id} data-preview-id={att.kind === 'audio' ? undefined : att.id} data-browse-target
-          aria-label={`${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
+          aria-label={folded ? `Expand stack of ${stack.files.length} images, cover ${att.filename}` : `${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
+          aria-expanded={folded ? false : undefined}
+          title={folded ? `Click to expand · Space to preview · Drag ${att.filename}` : undefined}
           tabindex={tile.key === (focusedCell ?? sheet.cells[0])?.tile.key ? 0 : -1}
           draggable={!inTauri && !att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
@@ -623,7 +735,7 @@
             }
           }}
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
-          onclick={(e) => handleMediaClick(e, att, tile.item)}>
+          onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
             {#if att.kind === 'image' || att.thumb_url}
               <img src={mediaUrlFor(att.thumb_url || att.content_url, att.id)}
@@ -669,9 +781,9 @@
       {/if}
       <button type="button" class="check" class:shown={selectionMode}
         tabindex={focused === tile.key ? 0 : -1}
-        onclick={(e) => e.shiftKey ? onRangeSelectAttachment(att, gridAttachments) : onToggleSelectAttachment(att)}
-        aria-pressed={isSel} aria-label={`${isSel ? 'Deselect' : 'Select'} ${att.filename}`}
-        title="Select (Cmd/Ctrl+Click, Shift+Click range)">
+        onclick={(e) => e.shiftKey ? onRangeSelectAttachment(att, gridAttachments, covers) : onToggleSelectAttachment(att)}
+        aria-pressed={isSel} aria-label={`${isSel ? 'Deselect' : 'Select'} ${folded ? 'cover ' : ''}${att.filename}`}
+        title={folded ? 'Select cover only' : 'Select (Cmd/Ctrl+Click, Shift+Click range)'}>
         {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
       </button>
       <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
@@ -684,28 +796,27 @@
       {/if}
       {#if stack}
         {@const size = stack.files.length}
-        {@const open = expanded.has(stack.lead)}
         <div class="stack-tools">
-          {#if stack.index === 0}
-            {#if open}
-              {@const allSelected = stack.files.every(file => selectedIds.has(file.id))}
-              <button type="button" aria-label={allSelected ? 'Deselect stack' : 'Select all in stack'}
-                title={allSelected ? 'Deselect stack' : 'Select all in stack'} aria-pressed={allSelected}
-                onclick={() => onSelectFiles(selectVisible(selectedAttachments, stack.files, allSelected))}>
-                <Icon name="check-circle" size={14} /><span>{allSelected ? 'Deselect' : 'Select all'}</span>
-              </button>
-              <button type="button" aria-label="Compare first two images" title="Compare first two images"
-                onclick={() => onCompare(att, tile.item, stack.files[1])}>
-                <Icon name="compare" size={14} /><span>Compare</span>
-              </button>
+          {#if folded}
+            {@const selected = stack.files.filter(file => selectedIds.has(file.id)).length}
+            {@const label = `${size} ${stack.exact ? 'identical' : 'similar'}`}
+            {#if selected > Number(isSel)}
+              <span class="stack-selection" data-stack-selected={selected}>{selected} selected</span>
             {/if}
-            <button type="button" class="stack-badge font-mono-meta" data-stack-size={size}
-              aria-expanded={open} aria-label={`${open ? 'Collapse' : 'Expand'} stack of ${size} images`}
-              title={open ? 'Collapse stack' : 'Expand stack'} onclick={() => toggleStack(tile.key)}>
-              <Icon name="layers" size={14} />{size}<Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} />
+            <button type="button" class="preview-cover" aria-label={`Preview cover ${att.filename}`} title="Preview cover (Space)"
+              onclick={() => openFile(att, tile.item)}>
+              <Icon name="zoom-in" size={14} />
+            </button>
+            <button type="button" class="stack-badge" data-stack-size={size}
+              aria-expanded="false" aria-label={`Expand stack of ${label} images`}
+              title={`Expand stack of ${label} images`} onclick={() => toggleStack(stack)}>
+              <Icon name="layers" size={14} />{size}<span>{stack.exact ? 'identical' : 'similar'}</span><Icon name="chevron-down" size={12} />
             </button>
           {:else}
-            <span class="position font-mono-meta">{stack.index + 1} / {size}</span>
+            <span class="position font-mono-meta">
+              {#if tile.copyOf !== undefined}<span>Same as {tile.copyOf + 1} ·</span>{/if}
+              {(tile.position ?? 0) + 1} / {size}
+            </span>
           {/if}
         </div>
       {/if}
@@ -762,9 +873,22 @@
   .sheet, .surface { display: flex; flex-direction: column; }
   .sheet { min-height: 100%; overflow-anchor: none; user-select: none; }
   .sticky-tools { position: sticky; top: 0; z-index: 4; flex: none; height: var(--toolbar-height); }
+  .stack-notice {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 16px;
+    padding: 6px 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-control);
+    color: var(--ink-secondary);
+    font-size: 12px;
+  }
+  .stack-notice button { margin-left: 6px; color: var(--accent); cursor: pointer; }
+  .stack-notice button:hover { text-decoration: underline; }
   .surface { flex: auto; padding: 0 24px 16px 16px; overflow: clip; }
   .sheet[data-group-by-date="false"] .surface { padding-top: 12px; padding-right: 16px; }
-  .canvas { position: relative; flex: auto; }
+  .canvas { position: relative; flex: auto; container: stack / inline-size; }
   h2 { display: flex; align-items: center; }
   h2 button, .offline button {
     display: flex;
@@ -790,8 +914,49 @@
   }
   .cell { position: absolute; border-radius: var(--radius-card); }
   .cell :global(button), .cell :global(a) { scroll-margin-block: calc(var(--toolbar-height) + 4px) 8px; }
+  .cell[data-stack-id]:not(.stacked) :global(button) {
+    scroll-margin-top: calc(var(--toolbar-height) + var(--stack-header) + 4px);
+  }
   button:focus-visible, .cell :global(a:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .cell.stacked { padding-top: 7px; }
+  .stack-frame {
+    position: absolute;
+    inset-inline: 0;
+    background: var(--bg-subtle);
+    border-radius: var(--radius-card);
+    pointer-events: none;
+  }
+  .stack-header {
+    position: sticky;
+    top: var(--toolbar-height);
+    z-index: 2;
+    pointer-events: auto;
+    height: var(--stack-header);
+    background: inherit;
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: 6px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+  .stack-header button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding-inline: 6px;
+    border-radius: var(--radius-control);
+    font-weight: 500;
+    cursor: pointer;
+    scroll-margin-top: var(--toolbar-height);
+  }
+  .stack-header button:first-child, .stack-header button:hover { color: var(--ink-primary); }
+  .stack-header button:hover { background: var(--bg-hover); }
+  .stack-header button:nth-of-type(2) { margin-left: auto; }
+  @container stack (width < 420px) { .stack-header > span { display: none; } }
+  @container stack (width < 330px) { .stack-header button span { display: none; } }
+  .cell.stacked { padding-top: 9px; }
   .stacked::before, .stacked::after {
     content: '';
     position: absolute;
@@ -801,7 +966,7 @@
     background: var(--bg-selected);
     border: 1px solid var(--border-strong);
   }
-  .stacked::after { inset: 3px 4% auto; background: var(--bg-hover); }
+  .stacked::after { inset: 4px 4% auto; background: var(--bg-hover); }
   .stacked .attachment { z-index: 1; }
   .cell.selected .attachment::after {
     content: '';
@@ -825,6 +990,7 @@
     color: var(--ink-secondary);
   }
   .visual .target { cursor: zoom-in; }
+  .stacked .target { cursor: pointer; }
   .scrub-track {
     position: absolute;
     inset: auto 0 0;
@@ -834,6 +1000,7 @@
   }
   .scrub-track div { height: 100%; transform-origin: left center; background: var(--accent); }
   .target img { flex: none; }
+  .sheet[data-layout="justified"] .in-stack .target img { object-fit: contain; }
   .target .filename { max-width: 92%; font-size: 12px; color: var(--ink-primary); }
   .info { max-width: 96%; font-size: 10.5px; }
   .offline { padding: 8px; text-align: center; font-size: 12px; cursor: default; }
@@ -879,11 +1046,10 @@
     inset: auto 7px 7px;
     display: flex;
     justify-content: flex-end;
-    flex-wrap: wrap-reverse;
     gap: 4px;
     pointer-events: none;
   }
-  .stack-tools button, .position {
+  .stack-tools button, .position, .stack-selection {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -894,23 +1060,36 @@
     background: color-mix(in srgb, var(--bg-media) 82%, transparent);
     font-size: 11px;
     font-weight: 500;
+    white-space: nowrap;
   }
   .stack-tools button { cursor: pointer; pointer-events: auto; }
-  .stack-tools button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  .stack-tools button:is(:hover, :focus-visible) {
     background: var(--bg-canvas);
     color: var(--ink-primary);
   }
-  .stack-badge { margin-left: auto; }
-  .in-stack .metadata { bottom: 36px; }
-  @container tile (width < 250px) {
-    .stack-tools { inset-inline: 5px; gap: 3px; }
-    .stack-tools button { padding-inline: 5px; gap: 3px; }
+  .stack-selection {
+    position: absolute;
+    bottom: 28px;
+    right: 0;
+    background: var(--accent);
+    color: var(--accent-fg);
   }
-  @container tile (width < 220px) { .stack-tools button span { display: none; } }
-  @container tile (width < 145px) {
+  .stack-badge { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .in-stack .metadata { bottom: 36px; }
+  .in-stack:has(.stack-selection) .metadata { display: none; }
+  @container tile (width < 160px) {
     .stack-tools { inset: auto 4px 4px; gap: 2px; }
     .stack-tools button { padding-inline: 4px; gap: 2px; }
     .stack-badge :global(svg:last-child), .in-stack .metadata { display: none; }
+  }
+  @container tile (width < 145px) { .position span { display: none; } }
+  @container tile (width < 122px) {
+    .stack-badge :global(svg:first-child) { display: none; }
+    .stack-selection { font-size: 10px; padding-inline: 3px; }
+  }
+  @container tile (width < 96px) {
+    .stack-badge span { display: none; }
+    .stack-badge :global(svg:first-child) { display: block; }
   }
   .marquee {
     position: absolute;

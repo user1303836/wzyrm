@@ -1,0 +1,612 @@
+// Run against ui/dist with Playwright on NODE_PATH. All hub and desktop calls stay in this fixture.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
+const origin = 'https://hub.test';
+const screenshots = process.env.WZYRM_TEST_SCREENSHOTS;
+let browser;
+
+before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH }); });
+after(async () => { await browser?.close(); });
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const photo = async (page, name) => {
+  if (screenshots) await page.screenshot({ path: join(screenshots, name + '.png') });
+};
+
+function post(id, body, day = 13) {
+  return {
+    id, body, channel_id: 'general', channel_slug: 'general', tags: [], attachments: [],
+    author_kind: 'user', source_device: 'Desktop', created_at: `2026-12-${day}T12:30:00Z`
+  };
+}
+
+function image(id, blob, dhash, color, day, width = 640) {
+  const item = post('post-' + id, '', day);
+  item.attachments.push({
+    id, item_id: item.id, kind: 'image', filename: id + '.png', width, height: width * 5 / 8,
+    blob_hash: blob, metadata: { dhash, dominant_colors: [color] }, size_bytes: 32000,
+    mime_type: 'image/png', content_url: '/fixture/' + id, created_at: item.created_at
+  });
+  return item;
+}
+
+async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast } = {}) {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 790 } });
+  const errors = [];
+  context.on('page', page => {
+    page.setDefaultTimeout(4000);
+    page.on('pageerror', error => errors.push(error.message));
+  });
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+  const sockets = new Set();
+  await context.routeWebSocket(/.*/, socket => {
+    sockets.add(socket);
+    socket.onClose(() => sockets.delete(socket));
+  });
+  const hub = { version: '0.3.2', server_role: 'desktop', library_id: 'fixture' };
+  const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
+  const channel = { id: 'general', name: 'general', slug: 'general', kind: 'stream', default_view: 'stream', threads: [] };
+  const files = () => items.flatMap(item => item.attachments);
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const { origin: host, pathname: path, searchParams } = new URL(request.url());
+    if (host !== origin && host !== 'http://127.0.0.1:19765') return route.abort();
+    if (path.startsWith('/fixture/')) {
+      const file = files().find(file => file.content_url === path);
+      const fill = file?.metadata.dominant_colors[0];
+      return route.fulfill({ contentType: 'image/svg+xml', body:
+        `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="100%" height="100%" fill="${fill}"/></svg>` });
+    }
+    if (!path.startsWith('/api/')) return route.fulfill({ path: join(dist, path === '/' ? 'index.html' : path) });
+    const reply = json => route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
+    if (path.endsWith('/bootstrap')) return reply({
+      status, server_info: hub, prefs: { onboarding_complete: true, ...prefs }, latest_seq: items.length,
+      categories: [], channels: [{ ...channel, item_count: items.length }], tags: [], saved_views: views,
+      custom_themes: [], routing_rules: [], plugin_actions: []
+    });
+    if (path.endsWith('/items')) {
+      if (request.method() === 'POST') {
+        await beforeSave;
+        const item = request.headers()['content-type']?.startsWith('multipart/form-data')
+          ? image('screenshot', 'photo', null, '#598091')
+          : post('saved-' + items.length, request.postDataJSON().body);
+        items.unshift(item);
+        if (broadcast) {
+          item.source_device = request.postDataJSON().source_device;
+          for (const socket of sockets) socket.send(JSON.stringify({
+            seq: items.length, type: 'item.created', payload: item, item_id: item.id, client_id: request.headers()['x-wzyrm-client']
+          }));
+        }
+        return reply(item);
+      }
+      if (searchParams.has('page')) return reply({ items, total_count: items.length, archive_count: items.length });
+      return reply(searchParams.get('lens') === 'recent' ? [] : items);
+    }
+    if (path.endsWith('/search')) return reply({ results: items, total_count: items.length });
+    if (path.endsWith('/views')) {
+      if (request.method() === 'POST') {
+        const view = { ...request.postDataJSON(), id: 'proofs', position: 0, created_at: post('').created_at };
+        views.push(view);
+        return reply(view);
+      }
+      return reply(views);
+    }
+    if (path.includes('/items/') && request.method() === 'GET') {
+      const item = items.find(item => path.endsWith('/' + item.id));
+      if (item) return reply(item);
+    }
+    if (path.endsWith('/status')) return reply(status);
+    if (path.endsWith('/devices')) return reply({ devices: [] });
+    if (path.endsWith('/metadata')) {
+      let attachment = files().find(file => path.includes('/' + file.id + '/'));
+      if (refresh && searchParams.get('refresh') === '1') attachment = await refresh(attachment);
+      return reply({ attachment, metadata: attachment?.metadata, location: {} });
+    }
+    if (request.method() === 'DELETE' && path.includes('/attachments/')) {
+      const id = path.split('/').at(-1);
+      const item = items.find(item => item.attachments.some(file => file.id === id));
+      item.attachments = item.attachments.filter(file => file.id !== id);
+      if (!item.attachments.length) items.splice(items.indexOf(item), 1);
+      return reply({ item_id: item.id, item_deleted: !item.attachments.length, item });
+    }
+    return reply([]);
+  });
+  await context.addInitScript(({ platform, desktop }) => {
+    Object.defineProperty(navigator, 'platform', { value: platform });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
+    if (!desktop) return;
+    const listeners = new Map();
+    window.__TAURI__ = {
+      event: { listen: async (name, callback) => { listeners.set(name, callback); return () => listeners.delete(name); } },
+      core: { invoke: async (command, args) => {
+        switch (command) {
+          case 'get_hub_config': return { url: desktop.remote ? location.origin : 'http://127.0.0.1:19765', autostart_local: true };
+          case 'get_ui_zoom': return 1;
+          case 'get_quick_find_shortcut': return desktop.status;
+          case 'get_updater_info': return { current_version: '0.3.2', can_install: false };
+          case 'copy_text_to_clipboard': window.copied = args.text; break;
+          case 'hide_quick_find': listeners.get('wzyrm://quick-find-hidden')?.({}); break;
+          case 'prepare_drag_files': return args.items.map(file => '/' + file.filename);
+          case 'start_native_drag': window.dragged = args.paths; break;
+          default: return null;
+        }
+      } }
+    };
+  }, { platform, desktop });
+  const page = await context.newPage();
+  await page.goto(origin);
+  await page.locator('main textarea').waitFor();
+  return page;
+}
+
+async function save(page, note = 'Piano sketch') {
+  const composer = page.locator('main textarea');
+  await composer.fill(note);
+  await composer.press('Enter');
+  await page.locator('main article').filter({ hasText: note }).waitFor();
+}
+
+test('a fresh browser waits for a confirmed save and retires both hints on copy', async t => {
+  const pause = Promise.withResolvers();
+  const page = await workspace(t, { beforeSave: pause.promise });
+  const welcome = page.locator('[data-welcome-card]');
+  await welcome.getByText('Your library is ready.', { exact: true }).waitFor();
+  await button(welcome, 'Connect an existing library').waitFor();
+  await button(welcome, 'Restore from backup').waitFor();
+  await photo(page, 'welcome-browser');
+  await button(page, 'Quick Find').click();
+  await page.getByText('No recent items.').waitFor();
+  assert.equal(await page.locator('[data-reuse-hint]').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Quick Find' }).waitFor({ state: 'detached' });
+  const posting = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/items'));
+  const saved = save(page);
+  await posting;
+  const hint = page.locator('[data-first-save-hint]');
+  assert.equal(await hint.count(), 0);
+  pause.resolve();
+  await saved;
+  await hint.waitFor();
+  assert.match(await hint.innerText(), /Press Ctrl\+K to find anything instantly\./);
+  await photo(page, 'first-save-browser');
+  await page.keyboard.press('Control+k');
+  const reuse = page.locator('[data-reuse-hint]');
+  await reuse.waitFor();
+  assert.match(await reuse.innerText(), /Ctrl\+C/);
+  await photo(page, 'reuse-browser');
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(() => window.copied === 'Piano sketch');
+  await reuse.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await save(page, 'A second note');
+  await page.reload();
+  await page.locator('article').first().waitFor();
+  assert.equal(await hint.count(), 0);
+  await button(page, 'Quick Find').click();
+  await page.locator('#qf-results [data-item-id]').first().waitFor();
+  assert.equal(await reuse.count(), 0);
+});
+
+test('a registered custom Mac shortcut opens the shared first reuse experience across windows', async t => {
+  const page = await workspace(t, { platform: 'MacIntel', desktop: {
+    status: { shortcut: 'CommandOrControl+Shift+Y', registered: true }
+  } });
+  await page.getByText('Your library is ready on this Mac.').waitFor();
+  await photo(page, 'welcome-mac');
+  await save(page);
+  const hint = page.locator('[data-first-save-hint]');
+  await hint.getByText('Find this again from any app').waitFor();
+  assert.match(await hint.innerText(), /Press ⌘ Shift Y and drag it straight into your work\./);
+  await photo(page, 'first-save-mac');
+  const detached = await page.context().newPage();
+  await detached.goto(origin + '/?mode=quick-find');
+  await detached.locator('[data-reuse-hint]').getByText(/⌘C/).waitFor();
+  await hint.waitFor({ state: 'detached' });
+  await photo(detached, 'reuse-mac');
+  await detached.keyboard.press('Meta+c');
+  await detached.waitForFunction(() => window.copied === 'Piano sketch');
+  await detached.locator('[data-wzyrm-part="quick-find"]').waitFor({ state: 'detached' });
+  await button(page, 'Quick Find').click();
+  await page.locator('#qf-results [data-item-id]').first().waitFor();
+  assert.equal(await page.locator('[data-reuse-hint]').count(), 0);
+});
+
+test('an unregistered desktop shortcut falls back to the configured app shortcut and dismissal sticks', async t => {
+  const page = await workspace(t, { desktop: { status: { shortcut: 'Alt+J', registered: false } },
+    prefs: { hotkeys: { quick_find: 'Mod+L' } } });
+  await page.getByText('Your library is ready on this PC.').waitFor();
+  await save(page);
+  const hint = page.locator('[data-first-save-hint]');
+  await hint.waitFor();
+  assert.match(await hint.innerText(), /Ctrl\+L/);
+  assert.doesNotMatch(await hint.innerText(), /any app|Alt\+J/);
+  await button(page, 'Dismiss Quick Find hint').click();
+  await save(page, 'Another sketch');
+  assert.equal(await hint.count(), 0);
+  await page.keyboard.press('Control+l');
+  await button(page, 'Dismiss reuse hint').click();
+  await page.keyboard.press('Escape');
+  await button(page, 'Quick Find').click();
+  await page.locator('#qf-results [data-item-id]').first().waitFor();
+  assert.equal(await page.locator('[data-reuse-hint]').count(), 0);
+});
+
+test('a real image capture shows recall next to the saved image and is ready to drag immediately', async t => {
+  const page = await workspace(t, { platform: 'MacIntel', desktop: { remote: true, status: 'CommandOrControl+Shift+K' } });
+  await page.getByText('Your library is ready.', { exact: true }).waitFor();
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'screenshot.png', mimeType: 'image/png', buffer: await readFile(join(dist, 'icon-512.png'))
+  });
+  assert.equal(await page.locator('[data-first-save-hint]').count(), 0);
+  await page.locator('main textarea').press('Enter');
+  const hint = page.locator('main article[data-item-id="post-screenshot"] + [data-first-save-hint]');
+  await hint.waitFor();
+  assert.match(await hint.innerText(), /Press ⌘K to find anything instantly\./);
+  await photo(page, 'first-screenshot');
+  await page.keyboard.press('Meta+k');
+  await page.locator('#qf-results [data-attachment-id="screenshot"]').first().waitFor();
+  await page.locator('[data-reuse-hint]').waitFor();
+  await photo(page, 'reuse-screenshot');
+});
+
+test('a first desktop Quick Capture arrives with recall in the main window', async t => {
+  const page = await workspace(t, { broadcast: true, desktop: { status: { shortcut: 'Alt+J', registered: true } } });
+  await page.locator('[data-welcome-card]').waitFor();
+  const capture = await page.context().newPage();
+  await capture.goto(origin + '/?mode=quick-capture');
+  const editor = capture.locator('[data-wzyrm-part="quick-capture"] textarea');
+  await editor.fill('Meet at noon');
+  await editor.press('Enter');
+  await page.locator('main article').filter({ hasText: 'Meet at noon' }).waitFor();
+  await page.locator('[data-first-save-hint]').getByText('Alt+J').waitFor();
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Media' }).click();
+  await page.locator('[data-first-save-hint]').waitFor({ state: 'detached' });
+});
+
+function dragData(target) {
+  return target.evaluate(element => {
+    const dataTransfer = new DataTransfer();
+    const event = { dataTransfer, bubbles: true, cancelable: true };
+    element.dispatchEvent(new DragEvent('dragstart', event));
+    element.dispatchEvent(new DragEvent('dragend', event));
+    return dataTransfer.getData('application/x-wzyrm-attachment');
+  });
+}
+
+for (const desktop of [false, true]) {
+  test(`a ${desktop ? 'desktop' : 'browser'} result drag retires the reuse hint`, async t => {
+    const page = await workspace(t, { items: [image('photo', 'abc', null, '#355466')], desktop: desktop ? {} : undefined });
+    await button(page, 'Quick Find').click();
+    const hint = page.locator('[data-reuse-hint]');
+    await hint.waitFor();
+    const result = page.locator('#qf-results [data-attachment-id="photo"]').first();
+    if (desktop) {
+      await result.hover();
+      const box = await result.boundingBox();
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width + 15, box.y, { steps: 3 });
+      await page.waitForFunction(() => window.dragged?.[0] === '/photo.png');
+      await page.mouse.up();
+    } else {
+      const original = await result.elementHandle();
+      await page.getByRole('combobox', { name: 'Quick Find' }).fill('photo');
+      await page.waitForFunction(row => !row.isConnected, original);
+      await result.waitFor();
+      assert.equal(await dragData(original), 'photo');
+    }
+    await hint.waitFor({ state: 'detached' });
+    await page.reload();
+    await button(page, 'Quick Find').click();
+    await result.waitFor();
+    assert.equal(await hint.count(), 0);
+  });
+}
+
+const examples = () => [
+  image('ridge', 'a', '92a45b6c71a5984d', '#31675f'),
+  image('desk', 'c', 'abddfaaaeeff938c', '#834130'),
+  image('ridge2', 'b', '92a45b6c71a5984c', '#31685d'),
+  image('ridge3', 'a', null, '#31675f'),
+  image('red', 'f', '0000000000000000', '#bf2224'),
+  image('blue', 'g', '0000000000000000', '#2256a8'),
+  image('ridge4', 'a', null, '#31675f', 12),
+  image('blue2', 'g', null, '#2256a8', 11),
+  image('night', 'k', '29d33cefa896e0f6', '#34314d', 10)
+];
+
+const tile = (page, id) => page.locator(`[data-sheet-cell] [data-attachment-id="${id}"]`);
+const visible = page => page.locator('[data-sheet-cell] [data-attachment-id]').evaluateAll(files => files.map(el => el.dataset.attachmentId));
+const counts = page => page.locator('[data-grid-date-group] h2 .count').allInnerTexts();
+const lightbox = page => page.locator('[data-wzyrm-part="lightbox"]');
+
+async function grid(t, items = examples(), options = {}) {
+  const page = await workspace(t, { items, ...options });
+  await button(page, 'Grid').click();
+  await page.locator('[data-sheet-cell]').first().waitFor();
+  return page;
+}
+
+test('stacks preserve dates and totals, expand inline, and Lightbox follows the displayed order', async t => {
+  const page = await grid(t);
+  const headcounts = ['6', '1', '1', '1'];
+  assert.deepEqual(await counts(page), headcounts);
+  await photo(page, 'grid');
+  await button(page, 'Stack similar').click();
+  const badge = page.locator('[data-stack-size]');
+  await badge.waitFor();
+  assert.match(await badge.innerText(), /3\s*similar/);
+  assert.deepEqual(await counts(page), headcounts);
+  assert.deepEqual(await visible(page), ['ridge', 'desk', 'red', 'blue', 'ridge4', 'blue2', 'night']);
+  await photo(page, 'stacked');
+  await button(page, 'Preview cover ridge.png').click();
+  const viewer = lightbox(page);
+  for (const name of ['ridge', 'desk', 'red']) {
+    if (name !== 'ridge') await page.keyboard.press('ArrowRight');
+    await page.getByRole('dialog', { name: name + '.png', exact: true }).waitFor();
+  }
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'detached' });
+  await tile(page, 'ridge').click();
+  const close = button(page, 'Collapse stack');
+  await close.waitFor();
+  assert.deepEqual((await visible(page)).slice(0, 4), ['ridge', 'ridge2', 'ridge3', 'desk']);
+  assert.deepEqual(await counts(page), headcounts);
+  await photo(page, 'expanded');
+  await page.getByText('Same as 1', { exact: false }).waitFor();
+  await button(page, 'Compare cover with ridge2.png').click();
+  await button(viewer, 'Exit Compare').waitFor();
+  await page.keyboard.press('Escape');
+  if (await viewer.isVisible()) await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'detached' });
+  await tile(page, 'ridge').click();
+  await viewer.waitFor();
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('dialog', { name: 'ridge2.png', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await close.click();
+  await badge.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge');
+  await page.keyboard.press('Enter');
+  await close.waitFor();
+  await tile(page, 'ridge').hover();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge2');
+  await page.keyboard.press('Space');
+  await viewer.waitFor();
+  assert.equal(await viewer.getAttribute('aria-label'), 'ridge2.png');
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await badge.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge');
+  await button(page, 'Stack similar').click();
+  assert.deepEqual(await visible(page), examples().map(post => post.attachments[0].id));
+});
+
+test('cover, stack, Shift ranges, hidden picks and file drags keep their distinct scopes', async t => {
+  const page = await grid(t);
+  const cover = tile(page, 'ridge');
+  await button(page, 'Stack similar').click();
+  assert.equal(await dragData(cover), 'ridge');
+  await button(page, 'Select cover ridge.png').click();
+  await tile(page, 'desk').click({ modifiers: ['Shift'] });
+  assert.equal(await dragData(cover), 'ridge,desk');
+  const badge = page.locator('[data-stack-size]');
+  await badge.click();
+  await button(page, 'Select all in stack').click();
+  assert.equal(await dragData(tile(page, 'ridge2')), 'ridge,desk,ridge2,ridge3');
+  await button(page, 'Deselect stack').click();
+  assert.equal(await dragData(tile(page, 'desk')), 'desk');
+  await button(page, 'Select ridge2.png').click();
+  await button(page, 'Collapse stack').click();
+  await page.locator('[data-stack-selected="1"]').waitFor();
+  await photo(page, 'collapsed-picks');
+  assert.equal(await dragData(cover), 'ridge');
+  await tile(page, 'red').click({ modifiers: ['Shift'] });
+  assert.equal(await dragData(cover), 'desk,ridge2,ridge,red');
+  await badge.click();
+  await tile(page, 'ridge3').click({ modifiers: ['Shift'] });
+  assert.equal(await dragData(cover), 'desk,ridge2,ridge,red,ridge3');
+  await cover.press('Enter');
+  await page.locator('[data-stack-selected="3"]').waitFor();
+  await button(page, 'Stack similar').click();
+  assert.equal(await page.locator('[data-sheet-cell].selected').count(), 5);
+});
+
+test('an empty toggle explains date boundaries and supports checking across dates', async t => {
+  const page = await grid(t, [examples()[0], examples()[6]]);
+  const toggle = button(page, 'Stack similar');
+  await toggle.click();
+  await page.getByText('No similar images within each day').waitFor();
+  await photo(page, 'no-stacks');
+  await toggle.click();
+  await page.getByText('Stacking off').waitFor();
+  await toggle.click();
+  await button(page, 'Check across dates').click();
+  assert.deepEqual(await counts(page), []);
+  assert.match(await page.locator('[data-stack-size]').innerText(), /2\s*identical/);
+  assert.deepEqual(await visible(page), ['ridge']);
+  await button(page, 'Group by date').click();
+  assert.deepEqual(await visible(page), ['ridge', 'ridge4']);
+});
+
+test('Inspector and Remove file target one image and the remaining stack survives a new cover', async t => {
+  const items = examples().slice(0, 4);
+  items.splice(2, 0, image('master', 'd', '92a45b6c71a5984c', '#31685d', 13, 1440));
+  const page = await grid(t, items);
+  await button(page, 'Stack similar').click();
+  const menu = async (id, name) => {
+    await tile(page, id).click({ button: 'right' });
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  await menu('master', 'Inspect');
+  const inspector = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await inspector.getByText('master.png', { exact: true }).first().waitFor();
+  await page.keyboard.press('Escape');
+  await inspector.waitFor({ state: 'detached' });
+  await menu('master', 'Remove file');
+  await page.locator('[data-stack-size="3"]').waitFor();
+  assert.deepEqual(await visible(page), ['ridge', 'desk']);
+  await tile(page, 'ridge').click();
+  await menu('ridge2', 'Inspect');
+  await inspector.getByText('ridge2.png', { exact: true }).first().waitFor();
+  await page.keyboard.press('Escape');
+  await inspector.waitFor({ state: 'detached' });
+  await button(page, 'Select all in stack').click();
+  await menu('ridge', 'Remove file');
+  await tile(page, 'ridge').waitFor({ state: 'detached' });
+  await button(page, 'Collapse stack').waitFor();
+  assert.deepEqual(await visible(page), ['desk', 'ridge2', 'ridge3']);
+  assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2,ridge3');
+  await menu('ridge3', 'Remove file');
+  await button(page, 'Collapse stack').waitFor({ state: 'detached' });
+  assert.deepEqual(await visible(page), ['desk', 'ridge2']);
+  assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2');
+});
+
+test('stacking checks older thumbnails on demand, ignores stale responses and reuses the result', async t => {
+  const items = examples().slice(0, 3);
+  const file = items[2].attachments[0];
+  const extracted = structuredClone(file);
+  file.metadata = { friendly_type: 'PNG', dominant_colors: ['#31685d'] };
+  file.thumb_url = file.content_url;
+  const first = Promise.withResolvers();
+  const requests = [];
+  const page = await grid(t, items, { refresh: async attachment => {
+    requests.push(attachment.id);
+    if (requests.length === 1) await first.promise;
+    return extracted;
+  } });
+  const toggle = button(page, 'Stack similar');
+  assert.deepEqual(requests, []);
+  const request = page.waitForRequest('**/attachments/ridge2/metadata?refresh=1');
+  await toggle.click();
+  await request;
+  await page.getByText('Checking older images…').waitFor();
+  await toggle.click();
+  first.resolve();
+  assert.equal((await visible(page)).length, 3);
+  await toggle.click();
+  const badge = page.locator('[data-stack-size="2"]');
+  await badge.waitFor();
+  await toggle.click();
+  await toggle.click();
+  await badge.waitFor();
+  assert.deepEqual(requests, ['ridge2', 'ridge2']);
+  assert.equal(file.metadata.dhash, undefined);
+});
+
+test('saved Grid layouts recover stack, grouping, spacing and thumbnail settings after relaunch', async t => {
+  const views = [];
+  const page = await grid(t, examples(), { views });
+  await button(page, 'Justified').click();
+  await button(page, 'Comfortable').click();
+  const size = page.getByRole('slider', { name: 'Thumbnail size' });
+  await size.press('End');
+  await button(page, 'Group by date').click();
+  await button(page, 'Stack similar').click();
+  await page.locator('[data-stack-size="4"]').waitFor();
+  await button(page, 'Filter').click();
+  await page.getByRole('menuitem', { name: 'Save view' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save view' });
+  await dialog.getByLabel('Name').fill('Proofs');
+  await button(dialog, 'Save').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(views[0].view_state.stack_duplicates, true);
+  await button(page, 'Stack similar').click();
+  await button(page, 'Group by date').click();
+  await button(page, 'Square').click();
+  await button(page, 'Tight').click();
+  await size.press('Home');
+  await button(page, 'Stream').click();
+  await button(page, 'Proofs').click();
+  const stack = page.locator('[data-stack-size="4"]');
+  await stack.waitFor();
+  await page.reload();
+  await stack.waitFor();
+  assert.equal(await size.inputValue(), '340');
+  assert.equal(await button(page, 'Group by date').getAttribute('aria-pressed'), 'false');
+  for (const name of ['Justified', 'Comfortable', 'Stack similar']) {
+    assert.equal(await button(page, name).getAttribute('aria-pressed'), 'true');
+  }
+  await stack.click();
+  await photo(page, 'saved-view');
+  assert.deepEqual((await visible(page)).slice(0, 5), ['ridge', 'ridge2', 'ridge3', 'ridge4', 'desk']);
+});
+
+test('opening a stack mid-sheet keeps the group in place and returns focus to its cover', async t => {
+  const extras = Array.from({ length: 36 }, (_, i) => image('extra' + i, 'extra' + i, null, '#5d6071'));
+  const page = await grid(t, [...extras.slice(0, 14), ...examples().slice(0, 4), ...extras.slice(14)]);
+  await button(page, 'Stack similar').click();
+  const stack = page.locator('[data-stack-size]');
+  const cover = tile(page, 'ridge');
+  const viewport = page.locator('[data-wzyrm-part="feed"]');
+  for (const layout of ['Square', 'Justified']) {
+    await button(page, layout).click();
+    await cover.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    assert.ok(await viewport.evaluate(el => el.scrollTop > 200));
+    const before = await cover.locator('..').boundingBox();
+    await stack.click();
+    const close = button(page, 'Collapse stack');
+    await close.waitFor();
+    const open = await close.locator('../..').boundingBox();
+    assert.ok(Math.abs(open.y - before.y) < 12, layout + ' expansion shifted by ' + (open.y - before.y));
+    await close.click();
+    await stack.waitFor();
+    const after = await cover.locator('..').boundingBox();
+    assert.ok(Math.abs(after.y - before.y) < 2);
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge');
+  }
+});
+
+test('compact justified stacks keep controls reachable for tall screenshots and panoramas', async t => {
+  const items = [image('tall', 'a', null, '#1a3d4c'), image('wide', 'b', null, '#864837'),
+    image('tall2', 'a', null, '#1a3d4c'), image('wide2', 'b', null, '#864837')];
+  items.forEach(({ attachments: [file] }) => { file.height = file.id.startsWith('tall') ? 3500 : 45; });
+  const page = await grid(t, items, { width: 940 });
+  await button(page, 'Justified').click();
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  await button(page, 'Stack similar').click();
+  await photo(page, 'compact');
+  for (const id of ['tall', 'wide']) {
+    const cell = tile(page, id).locator('..');
+    const bounds = await cell.boundingBox();
+    for (const part of ['.check', '.preview-cover', '.stack-badge']) {
+      const box = await cell.locator(part).boundingBox();
+      assert.ok(box.x >= bounds.x - 1 && box.y >= bounds.y - 1 &&
+        box.x + box.width <= bounds.x + bounds.width + 1 && box.y + box.height <= bounds.y + bounds.height + 1,
+        id + ' crops ' + part);
+    }
+    await cell.locator('.stack-badge').click();
+    await button(page, 'Collapse stack').click();
+  }
+});
+
+test('the stack header stays reachable while inspecting the lower rows of a large group', async t => {
+  const copies = Array.from({ length: 24 }, (_, i) => image('scan' + i, 'scan', null, '#926340'));
+  const page = await grid(t, [...copies, ...examples().slice(4, 6)], { prefs: { theme: 'dark' }, width: 1000 });
+  await button(page, 'Stack similar').click();
+  await page.locator('[data-stack-size="24"]').click();
+  const close = button(page, 'Collapse stack');
+  await close.waitFor();
+  await tile(page, 'scan14').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await button(page, 'Select scan14.png').click();
+  const toolbar = await page.locator('[data-wzyrm-part="contact-sheet-toolbar"]').boundingBox();
+  const header = await close.boundingBox();
+  assert.ok(header.y >= toolbar.y + toolbar.height && header.y < toolbar.y + toolbar.height + 40);
+  await photo(page, 'long-stack-dark');
+  await close.click();
+  await page.locator('[data-stack-selected="1"]').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'scan0');
+  assert.deepEqual(await visible(page), ['scan0', 'red', 'blue']);
+});
