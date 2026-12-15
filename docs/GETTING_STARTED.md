@@ -19,7 +19,7 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 ### First Launch
 
 1. Download the desktop installer for macOS, Windows, or Linux from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles `wzyrmd` inside itself so no extra setup is required. *(macOS preview builds: run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once after installing. Prefer building from source? Run `make build-desktop` or `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).)*
-2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine (or click **Connect to your existing library** / **Restore from backup** on a second machine). The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
+2. On **Connect Your Hub**, pick **Use This Computer** to start a library or restore a backup. Pick **Connect to your existing library** to use a hub that’s already running. The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
 3. Drop anything into **`#general`** on a new hub. Paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops. Choose **Keep** beside the expiry to keep a drop in Scratchpad permanently, or move it to a permanent channel.
 
 ### Updates
@@ -231,8 +231,25 @@ Open **Settings -> Storage** (or click the storage pill in the bottom status str
 3. Once verified, click **Free up space on this computer** (or keep local copies).
 4. **Offline drive safety & Keep available offline:** `wzyrm` writes a `.wzyrm-volume-id` marker on external volumes so unmounted drives are never overwritten. While your drive or NAS is disconnected, new captures spool locally and auto-flush with SHA-256 verification when you reconnect—and right-clicking any file, item, or channel -> **Keep available offline** caches it locally so it stays playable and draggable even away from home.
 
-### Automatic Backups & 1-Click Restore
-In **Settings -> Storage -> Automatic backups**, choose a separate drive or backup folder and toggle **Back up automatically**. Give each library its own backup folder. If the folder already holds another library’s backup, choose a different folder. `wzyrm` writes consistent online SQLite snapshots (keeping the latest 7) alongside an incremental SHA-256 mirror of your files. To restore onto a fresh computer, click **Restore from backup** on the Welcome screen (or **Restore a backup** in **Settings -> Storage**)—your library ID, channels, and files return intact while preserving a safety copy of the prior database.
+### Encrypted backups
+
+Backups are optional. **Storage** controls where your live files are kept. **Backups** keeps a separate copy of your library. Pair a phone in **Devices**.
+
+1. Open **Settings → Backups**. Choose an existing folder on a separate drive, a mounted network share, or a synced folder such as iCloud Drive. The named hub computer needs access to it. In a browser or on a remote hub, enter the full path on that hub. You can also sign in to Google Drive, Dropbox or OneDrive if the hub has [direct sign-in configured](ARCHITECTURE.md#direct-provider-setup).
+2. Check the library, destination and estimated size. Select **Include linked originals** to recover files you linked from another drive. Otherwise they stay on that drive. Unsent drafts and unfinished transfers stay on your device.
+3. Copy the **recovery key** to a password manager or download the key file to a private location separate from your backup. **If you lose the hub and the key, signing in to your cloud account can’t unlock the backup.** Confirm you saved the key and choose **Start first backup**.
+
+The hub encrypts before saving, runs daily while awake and keeps seven recovery points. You can change the schedule, pause, or back up now. A missing drive or failed upload keeps the last complete point. Reconnect the drive or account and retry. **Disconnect** forgets the hub’s key and sign-in and leaves your copies in place. To revoke the app’s access, use your provider’s account settings.
+
+**Saved to synced folder** means the hub checked the folder. Check your sync app for upload completion. Direct connections report **Cloud backup verified** after remote checks. **Verify now** and weekly checks read all backup data and may download online-only files.
+
+### Restore on a new computer
+
+1. Choose **Restore from backup** in the empty library, or **Settings → Backups → Restore**. Reconnect the same account or choose the retrieved `wzyrm-backup` folder or its parent.
+2. Paste the key or open the key file. Choose a dated recovery point and check its contents, exclusions and free space. Restoring replaces the library on this hub. Confirm replacement if it already contains work.
+3. Choose **Verify and restore**. The hub verifies every original from the backup, saves a local `wzyrm.db.pre-restore-…` safety copy and reopens the library. Search and drag out files as usual. Included linked files become managed copies. Set up backups and shares again. The new hub keeps its own device access settings.
+
+**Older folder backups** remain readable without a key. Only restore unencrypted copies you trust. Plaintext schedules are paused. Choose **Upgrade to encrypted backups** to start a separate encrypted set. The older copies stay unencrypted. Keep them until you’ve restored an encrypted copy successfully.
 
 ### Move to a 24/7 NAS Hub (Docker)
 Ready for an always-on Synology, Unraid, TrueNAS, or Linux home server?
@@ -245,7 +262,7 @@ Ready for an always-on Synology, Unraid, TrueNAS, or Linux home server?
 2. On your computer, open **Settings -> Storage -> Move wzyrm to another computer or NAS**, pick the discovered NAS (or paste its URL), and click **Move my library here**. Any blobs already stored on that NAS are reused in place (0 bytes re-copied), your paired devices transfer automatically, and your old hub enters safe read-only relocation mode with a 1-click **Switch to new hub** banner.
 
 ### Synced Folders, S3/R2 & Zero-Copy CLI Ingest
-- **Synced folder (Dropbox, iCloud Drive, OneDrive, Google Drive):** Pick the folder in **Settings -> Storage** (or set `storage.blob_dir` in `~/.wzyrm/config.toml`). `wzyrm.db` stays on local disk to prevent SQLite sync conflicts; export plain Markdown + attachments anytime via `./bin/wzyrm export ~/Backups/wzyrm-export`.
+- **Synced folders.** Use **Settings → Backups** for an encrypted copy. A custom `storage.blob_dir` changes the location of live originals. Keep the hub data directory, including `wzyrm.db` and its private keys, outside synced folders. For a readable Markdown export with attachments, run `./bin/wzyrm export ~/Backups/wzyrm-export`.
 - **Cloud object storage (Cloudflare R2, Backblaze B2, AWS S3, MinIO):** Set `storage.backend = "s3"` and configure `[storage.s3]` in `~/.wzyrm/config.toml` (see [config.example.toml](../config.example.toml)), passing `WZYRM_S3_ACCESS_KEY_ID` and `WZYRM_S3_SECRET_ACCESS_KEY` via environment variables. Local `blobs/` acts as a bounded hot cache while the bucket holds durable originals.
 - **Zero-copy local files & external drives:** On the hub computer, ingest giant files with zero extra disk blocks via `./bin/wzyrm post #audio --local ~/Music/bounce.wav`, or link an external drive without copying via `./bin/wzyrm post #video --link /Volumes/Archive/shoot_raw.mov`.
 
