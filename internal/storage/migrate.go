@@ -106,6 +106,35 @@ func (m *Migrator) State(ctx context.Context) MigrationState {
 	return MigrationState{Phase: "idle"}
 }
 
+// A destination can be missing, or reached through a symlink or a case alias.
+func blobDirsOverlap(a, b string) bool {
+	contains := func(parent, child string) bool {
+		root, err := os.Stat(parent)
+		if err != nil {
+			return false
+		}
+		dir, err := filepath.Abs(nearestExistingDir(child))
+		if err != nil {
+			return true
+		}
+		dir, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return true
+		}
+		for {
+			info, err := os.Stat(dir)
+			if err != nil || os.SameFile(root, info) {
+				return true
+			}
+			if filepath.Dir(dir) == dir {
+				return false
+			}
+			dir = filepath.Dir(dir)
+		}
+	}
+	return contains(a, b) || contains(b, a)
+}
+
 func (m *Migrator) Start(targetPath, volumeLabel string) (MigrationState, error) {
 	m.mu.Lock()
 	if m.running {
@@ -116,9 +145,9 @@ func (m *Migrator) Start(targetPath, volumeLabel string) (MigrationState, error)
 
 	targetBlobDir, baseDir, snapshotDir, isDefault := ResolveStorageTarget(m.mgr.DataDir, targetPath)
 	sourceBlobDir := m.mgr.CurrentBlobDir()
-	if filepath.Clean(targetBlobDir) == filepath.Clean(sourceBlobDir) {
+	if filepath.Clean(targetBlobDir) == filepath.Clean(sourceBlobDir) || blobDirsOverlap(sourceBlobDir, targetBlobDir) {
 		m.mu.Unlock()
-		return MigrationState{}, fmt.Errorf("destination is already the current storage location")
+		return MigrationState{}, fmt.Errorf("choose a destination separate from the current storage folder")
 	}
 
 	label := strings.TrimSpace(volumeLabel)
@@ -400,8 +429,11 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 	if st.Phase != "completed" || !st.CanCleanup || st.SourceBlobDir == "" || st.TargetBlobDir == "" {
 		return CleanupResult{}, fmt.Errorf("no completed migration cleanup pending")
 	}
-	if filepath.Clean(st.SourceBlobDir) == filepath.Clean(st.TargetBlobDir) {
-		return CleanupResult{}, fmt.Errorf("source and target blob dirs are identical")
+	if filepath.Clean(m.mgr.CurrentBlobDir()) != filepath.Clean(st.TargetBlobDir) {
+		return CleanupResult{}, fmt.Errorf("migration destination is no longer the active storage folder")
+	}
+	if blobDirsOverlap(st.SourceBlobDir, st.TargetBlobDir) {
+		return CleanupResult{}, fmt.Errorf("source and target storage folders overlap")
 	}
 
 	// Re-verify active destination is online and marker matches BEFORE deleting any old original.
@@ -438,8 +470,8 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 		return nil
 	})
 
-	// Verify EVERY blob exists on target (with SHA-256 check on up to 64 files / all files if <= 64).
-	for idx, f := range files {
+	// Verify the entire destination before deleting the first original.
+	for _, f := range files {
 		if ctx.Err() != nil {
 			return CleanupResult{}, ctx.Err()
 		}
@@ -448,12 +480,13 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 		if err != nil || dstStat.IsDir() || dstStat.Size() != f.size {
 			return CleanupResult{}, fmt.Errorf("destination missing or size-mismatched blob %s; cleanup aborted safely", f.hash[:12])
 		}
-		if len(files) <= 64 || idx%max(1, len(files)/64) == 0 {
-			actual, herr := hashFileSHA256(dst)
-			if herr != nil || actual != f.hash {
-				return CleanupResult{}, fmt.Errorf("destination checksum mismatch for blob %s; cleanup aborted safely", f.hash[:12])
-			}
+		actual, herr := hashFileSHA256(dst)
+		if herr != nil || actual != f.hash {
+			return CleanupResult{}, fmt.Errorf("destination checksum mismatch for blob %s; cleanup aborted safely", f.hash[:12])
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return CleanupResult{}, err
 	}
 
 	var deleted, freed int64
