@@ -157,22 +157,23 @@ export function resolveApiUrl(apiPath: string): string {
 export function resolveAssetUrl(assetPath?: string): string {
   if (!assetPath) return "";
   const resolved = resolveApiUrl(assetPath);
+  if (!isSameHubOrigin(resolved)) return resolved;
+  const url = new URL(resolved);
+  url.searchParams.delete("token");
+  return url.href;
+}
+
+export function authenticatedAssetUrl(assetPath?: string): string {
+  const resolved = resolveAssetUrl(assetPath);
   const token = getApiToken();
   if (!token || !isSameHubOrigin(resolved)) return resolved;
-  try {
-    const u = new URL(resolved);
-    if (u.pathname.startsWith("/api/")) {
-      u.searchParams.set("token", token);
-      return u.toString();
-    }
-  } catch {
-    // leave URL untouched if unparseable
-  }
-  return resolved;
+  const url = new URL(resolved);
+  if (url.pathname.startsWith("/api/")) url.searchParams.set("token", token);
+  return url.href;
 }
 
 export function getDownloadUrl(contentUrl: string): string {
-  const resolved = resolveAssetUrl(contentUrl);
+  const resolved = authenticatedAssetUrl(contentUrl);
   const sep = resolved.includes("?") ? "&" : "?";
   return `${resolved}${sep}download=1`;
 }

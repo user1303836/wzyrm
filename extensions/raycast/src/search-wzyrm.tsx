@@ -4,6 +4,7 @@ import {
   Attachment,
   Channel,
   Item,
+  authenticatedAssetUrl,
   downloadAttachmentToTemp,
   formatBytes,
   formatRelativeDate,
@@ -47,7 +48,7 @@ function itemIcon(item: Item): List.Item.Props["icon"] {
   const att = primaryAttachment(item);
   if (att?.kind === "image" && (att.thumb_url || att.content_url)) {
     return {
-      source: resolveAssetUrl(att.thumb_url || att.content_url),
+      source: authenticatedAssetUrl(att.thumb_url || att.content_url),
       fallback: Icon.Image,
     };
   }
@@ -66,7 +67,7 @@ function itemIcon(item: Item): List.Item.Props["icon"] {
   const link = primaryLink(item);
   if (link) {
     return link.favicon_url
-      ? { source: resolveAssetUrl(link.favicon_url), fallback: Icon.Link }
+      ? { source: authenticatedAssetUrl(link.favicon_url), fallback: Icon.Link }
       : Icon.Link;
   }
   return Icon.Text;
@@ -102,9 +103,9 @@ function buildDetailMarkdown(item: Item): string {
   const link = primaryLink(item);
 
   if (att && (att.kind === "image" || att.kind === "video") && (att.thumb_url || att.content_url)) {
-    sections.push(`![${att.filename}](${resolveAssetUrl(att.thumb_url || att.content_url)})`);
+    sections.push(`![${att.filename}](${authenticatedAssetUrl(att.thumb_url || att.content_url)})`);
   } else if (link?.image_url) {
-    sections.push(`![${link.title || link.domain}](${resolveAssetUrl(link.image_url)})`);
+    sections.push(`![${link.title || link.domain}](${authenticatedAssetUrl(link.image_url)})`);
   }
 
   if (item.body.trim()) {
@@ -364,7 +365,7 @@ export default function SearchWzyrmCommand() {
                       <>
                         <Action.OpenInBrowser
                           title="Open Attachment in Browser"
-                          url={resolveAssetUrl(att.content_url)}
+                          url={authenticatedAssetUrl(att.content_url)}
                           icon={Icon.Eye}
                         />
                         <Action.OpenInBrowser

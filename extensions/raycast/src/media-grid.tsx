@@ -6,6 +6,7 @@ import {
   Attachment,
   Channel,
   Item,
+  authenticatedAssetUrl,
   downloadAttachmentToTemp,
   formatBytes,
   formatRelativeDate,
@@ -62,7 +63,7 @@ async function openLocally(att: Attachment) {
 
 function MediaDetail({ tile }: { tile: MediaTile }) {
   const { attachment: att, item } = tile;
-  const previewUrl = resolveAssetUrl(att.kind === "image" ? att.content_url : att.thumb_url || att.content_url);
+  const previewUrl = authenticatedAssetUrl(att.kind === "image" ? att.content_url : att.thumb_url || att.content_url);
   const contentUrl = resolveAssetUrl(att.content_url);
 
   const mdParts = [`![${att.filename}](${previewUrl})`];
@@ -94,7 +95,7 @@ function MediaDetail({ tile }: { tile: MediaTile }) {
             shortcut={{ modifiers: ["cmd"], key: "e" }}
             onAction={() => openLocally(att)}
           />
-          <Action.OpenInBrowser title="Open in Browser" url={contentUrl} shortcut={{ modifiers: ["cmd"], key: "o" }} />
+          <Action.OpenInBrowser title="Open in Browser" url={authenticatedAssetUrl(att.content_url)} shortcut={{ modifiers: ["cmd"], key: "o" }} />
           <Action.CopyToClipboard
             title="Copy Media URL"
             content={contentUrl}
@@ -234,7 +235,7 @@ export default function MediaGridCommand() {
       ) : (
         tiles.map((tile) => {
           const { attachment: att, item } = tile;
-          const thumbUrl = resolveAssetUrl(att.thumb_url || att.content_url);
+          const thumbUrl = authenticatedAssetUrl(att.thumb_url || att.content_url);
           const contentUrl = resolveAssetUrl(att.content_url);
           const hasLocalFile =
             att.storage_mode === "linked" && Boolean(att.linked_path) && fs.existsSync(att.linked_path!);
@@ -274,7 +275,7 @@ export default function MediaGridCommand() {
                     )}
                     <Action.OpenInBrowser
                       title="Open in Browser"
-                      url={contentUrl}
+                      url={authenticatedAssetUrl(att.content_url)}
                       shortcut={{ modifiers: ["cmd"], key: "o" }}
                     />
                     <Action.CopyToClipboard
