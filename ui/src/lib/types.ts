@@ -124,6 +124,7 @@ export interface MatchContext {
   highlights: { start: number; end: number }[];
   attachment_id?: string;
   link_id?: string;
+  url?: string;
   timestamp_ms?: number;
 }
 
@@ -154,6 +155,15 @@ export interface ItemsPage {
   archive_count: number | null;
   has_older: boolean;
   has_newer: boolean;
+}
+
+export type UsageAction = 'drag' | 'copy' | 'download' | 'share' | 'open_with';
+
+export interface AssetUsage {
+  attachment_id?: string;
+  action: UsageAction;
+  source_device: string;
+  used_at: string;
 }
 
 export interface Item {
@@ -188,6 +198,8 @@ export interface Item {
   reply_thread_id?: string | null;
   reply_count?: number;
   match_context?: MatchContext;
+  last_used?: AssetUsage;
+  deleted_at?: string;
   matched_attachment_ids?: string[];
   similarity?: { attachment_id: string; exact: boolean; distance: number };
   // Client-only state for offline capture queue

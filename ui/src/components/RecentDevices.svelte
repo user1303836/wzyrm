@@ -6,6 +6,7 @@
   import { formatRelativeDate, formatTimeExact } from '../lib/format';
   import { openExternalUrl } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
+  import { recordUsage } from '../lib/usage';
   import TransferThumbnail from './TransferThumbnail.svelte';
   import Icon from './Icon.svelte';
 
@@ -25,7 +26,7 @@
     try {
       if (file) { await copyAttachments([file]); return done(); }
       const text = item.body || item.links?.[0]?.url;
-      if (text && await copyTextWithFallback(text)) done();
+      if (text && await copyTextWithFallback(text, item.id)) done();
       else onToast('Could not copy this post');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not copy');
@@ -38,6 +39,7 @@
     if (navigator.share && (url || item.body)) {
       try {
         await navigator.share(payload);
+        recordUsage('share', item.id);
         return;
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;

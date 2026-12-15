@@ -2,7 +2,8 @@
   import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
   import { fetchItem } from '../lib/api';
-  import { itemTitle, rememberUse } from '../lib/quickFind';
+  import { itemTitle } from '../lib/quickFind';
+  import { rememberOpened } from '../lib/exploreMemory';
   import { getStoredLibraryId } from '../lib/offline';
   import type { Attachment, Item } from '../lib/types';
   import type { ChannelIndex } from '../lib/channels';
@@ -25,7 +26,7 @@
   const file = $derived(source.attachments?.find((att) => att.id === selected) ?? attachment);
 
   onMount(() => {
-    rememberUse(getStoredLibraryId(), item.id, selected);
+    rememberOpened(getStoredLibraryId(), item.id, selected);
     const controller = new AbortController();
     if (refresh) {
       void fetchItem(item.id, controller.signal).then((fresh) => {
@@ -52,7 +53,7 @@
     </header>
     {#if error}<div role="status">{error}</div>{/if}
     <AssetPreview item={source} attachment={file} onError={(msg) => error = msg}
-      onSelect={attachment ? undefined : (att) => { selected = att.id; rememberUse(getStoredLibraryId(), source.id, att.id); }} />
+      onSelect={attachment ? undefined : (att) => { selected = att.id; rememberOpened(getStoredLibraryId(), source.id, att.id); }} />
   </div>
 </dialog>
 

@@ -1286,6 +1286,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	raw := q.Get("q")
 	sq := db.ParseSearchQuery(raw)
+	if sq.Usage != nil {
+		channels, ok := usageChannels(w, r)
+		if !ok {
+			return
+		}
+		sq.Usage.ReadChannels = channels
+	}
 	sq.NewestFirst = q.Get("sort") == "newest"
 	sq.OldestFirst = q.Get("sort") == "oldest"
 	if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {

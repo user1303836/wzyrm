@@ -4,6 +4,8 @@
   import { onMount } from 'svelte';
   import { fetchItem, sendToClipboard } from '../lib/api';
   import { createDayShare } from '../lib/assetActions';
+  import { getStoredLibraryId } from '../lib/offline';
+  import { recordFiles, recordUsage } from '../lib/usage';
   import { shareGrants, type ShelfTarget } from '../lib/shelf';
   import type { Item, StatusResponse } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -60,9 +62,13 @@
     if (pending || include || includeBody || preview.length !== 1) return;
     pending = true;
     error = '';
+    const library = getStoredLibraryId();
     try {
       const files = grants.attachment_ids;
-      await sendToClipboard(preview[0].item.id, files.length ? files : undefined);
+      const target = preview[0];
+      await sendToClipboard(target.item.id, files.length ? files : undefined);
+      if (target.files.length) recordFiles('copy', target.files, library);
+      else recordUsage('copy', target.item.id, undefined, library);
       onClose();
       onSent();
     } catch (err) {
@@ -76,10 +82,16 @@
     e.preventDefault();
     if (pending || !shareable) return;
     const done = copyFeedback(e.submitter);
+    const library = getStoredLibraryId();
+    const shared = preview;
     pending = true;
     error = '';
     try {
       const result = await createDayShare({ ...grants, include_body: includeBody || include }, status);
+      for (const { item, files } of shared) {
+        if (files.length) recordFiles('share', files, library);
+        else recordUsage('share', item.id, undefined, library);
+      }
       if (result.copied) { onClose(); done(); onCopied(); }
       else url = result.url;
     } catch (err) {

@@ -646,3 +646,79 @@ test('an open visual search picks up older images as lazy indexing finishes', as
   await qf(page).getByRole('option', { name: 'Legacy art 8.png' }).waitFor();
   assert.equal(await qf(page).getByRole('option').count(), ids.length);
 });
+
+test('clipboard images and tracked URLs find saves without posting, with an exact literal exit', async t => {
+  const page = await workspace(t);
+  const input = await find(page);
+  const before = await api('/items?limit=100');
+  const tracked = 'https://www.example.invalid/dynamics/?utm_source=hn';
+  const paste = png => input.evaluate((el, { png, tracked }) => {
+    const data = new DataTransfer();
+    if (png) data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'image.png', { type: 'image/png' }));
+    data.setData('text/plain', tracked);
+    return !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, { png, tracked });
+  assert.ok(await paste(reference.toString('base64')));
+  await qf(page).getByText('Similar to Clipboard image', { exact: true }).waitFor();
+  await qf(page).getByText('Exact duplicates', { exact: true }).waitFor();
+  await qf(page).getByRole('option', { name: 'Blue Hour final.png' }).waitFor();
+  await button(page, 'Clear query').click();
+  assert.ok(await paste());
+  const result = qf(page).locator('[aria-selected="true"]');
+  await result.getByText('Same page', { exact: true }).waitFor();
+  assert.equal(await result.getAttribute('data-item-id'), article.id);
+  await button(page, 'Search literally').click();
+  assert.equal(await input.inputValue(), tracked);
+  assert.equal(await paste(), false);
+  assert.equal(await page.locator('main textarea').inputValue(), '');
+  assert.equal((await api('/items?limit=100')).length, before.length);
+});
+
+test('full usage history selects and re-drags a specific sibling from days ago', async t => {
+  const data = new FormData();
+  for (const name of ['First.png', 'Second.png']) data.append('files', new Blob([reference]), name);
+  const item = await api('/channels/general/items', data);
+  const target = item.attachments[1];
+  for (const [i, file] of item.attachments.entries()) {
+    await api('/usage', {
+      item_id: item.id, attachment_id: file.id, action: 'drag',
+      used_at: new Date(Date.now() - (4 - i) * 86400000).toISOString(), source_device: 'Studio Mac'
+    });
+  }
+  const page = await workspace(t);
+  const input = await find(page);
+  await button(page, 'More').click();
+  await page.locator('[data-filter-menu]').getByRole('button', { name: 'Recently used', exact: true }).click();
+  await button(page, 'Edit Recently used').waitFor();
+  await button(page, 'More').click();
+  await page.locator('[data-filter-menu]').getByRole('button', { name: 'Last 7 days', exact: true }).click();
+  await button(page, 'More').click();
+  await page.locator('[data-filter-menu]').getByRole('button', { name: 'Dragged', exact: true }).click();
+  await button(page, 'Edit Used in last 7 days').waitFor();
+  await button(page, 'Edit Dragged').waitFor();
+  await input.fill('Second');
+  const result = qf(page).locator('[role="option"][aria-selected="true"]');
+  await result.getByText('Dragged 3d ago', { exact: true }).waitFor();
+  assert.equal(await result.getAttribute('data-attachment-id'), target.id);
+  assert.equal(await qf(page).locator('[data-item-id="' + item.id + '"]').count(), 1);
+  await api('/usage', {
+    item_id: item.id, attachment_id: target.id, action: 'drag',
+    used_at: new Date(Date.now() - 2 * 86400000).toISOString(), source_device: 'Laptop'
+  });
+  await result.getByText('Dragged 2d ago', { exact: true }).waitFor();
+  assert.match(await result.innerText(), /Laptop/);
+  const stored = page.waitForResponse(r => r.url().endsWith('/api/v1/usage') && r.request().method() === 'POST');
+  const id = await result.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+    el.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    return dataTransfer.getData('application/x-wzyrm-attachment');
+  });
+  assert.equal(id, target.id);
+  assert.equal((await stored).status(), 201);
+  assert.equal((await api('/usage?limit=1'))[0].last_used.attachment_id, target.id);
+  await result.hover();
+  assert.equal((await page.request.delete('/api/v1/attachments/' + target.id)).status(), 200);
+  await qf(page).getByText(/No matches/).waitFor();
+  assert.equal(await qf(page).getByRole('option').count(), 0);
+});

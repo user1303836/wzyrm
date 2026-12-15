@@ -28,6 +28,25 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 			parts := splitCSV(val)
 
 			switch key {
+			case "used", "action":
+				value := strings.ToLower(val)
+				action := ValidUsageAction(value)
+				if action || key == "used" && (value == "true" || usageWindow.MatchString(value)) {
+					if q.Usage == nil {
+						q.Usage = &model.UsageFilter{}
+					}
+					if action {
+						q.Usage.Action = value
+					} else if value != "true" {
+						q.Usage.After, _ = ParseFlexibleDate(value, false)
+					}
+					continue
+				}
+			case "url":
+				if pageKey(val) != "" {
+					q.URL = val
+					continue
+				}
 			case "type", "has":
 				for _, p := range parts {
 					q.Types = append(q.Types, normalizeTypeAlias(p))
@@ -111,6 +130,7 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 	return q
 }
 
+var usageWindow = regexp.MustCompile(`^[1-9][0-9]{0,2}d$`)
 var durationPattern = regexp.MustCompile(`^(>=?|<=?|=)?([0-9]+(?:\.[0-9]+)?)(ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?)?$`)
 
 func parseDuration(q *model.SearchQuery, raw string) bool {
@@ -170,12 +190,18 @@ func (d *DB) searchWithMatches(ctx context.Context, q model.SearchQuery, total *
 			matchAttachmentTag(&items[i], q.Tags)
 		}
 	}
+	if err == nil && q.URL != "" {
+		page := pageKey(q.URL)
+		for i := range items {
+			items[i].MatchContext = pageMatch(items[i], q.URL, page)
+		}
+	}
 	return items, err
 }
 
 func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
 	limit := q.Limit
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 || (limit > 200 && (q.Usage == nil || !q.Usage.PerAsset || limit > UsageLimit)) {
 		limit = 60
 	}
 
@@ -185,6 +211,16 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 
 	where = append(where, "i.deleted_at IS NULL")
 
+	if use := q.Usage; use != nil {
+		since := time.Now().Add(-usageAge)
+		if use.After.After(since) {
+			since = use.After
+		}
+		joins = append(joins, usageJoin)
+		args = append(args, formatSortableTime(since), use.Action, use.Action)
+		where = append(where, "(u.attachment_id IS NULL OR a.id IS NOT NULL)")
+	}
+
 	ftsExpr := buildFTSQuery(q.Text)
 	if ftsExpr != "" {
 		joins = append(joins, "JOIN items_fts fts ON fts.item_id = i.id")
@@ -193,19 +229,30 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 	}
 	baseConditions := len(where)
 
-	if len(q.ChannelSlugs) > 0 {
-		ph := make([]string, len(q.ChannelSlugs))
-		for i, s := range q.ChannelSlugs {
+	if q.URL != "" {
+		where = append(where, "i.id IN (SELECT item_id FROM item_urls WHERE page = ?)")
+		args = append(args, pageKey(q.URL))
+	}
+
+	filterChannels := func(slugs []string) {
+		ph := make([]string, len(slugs))
+		for i, s := range slugs {
 			ph[i] = "?"
 			args = append(args, s)
 		}
 		where = append(where, "c.slug IN ("+strings.Join(ph, ",")+")")
 	}
+	if len(q.ChannelSlugs) > 0 {
+		filterChannels(q.ChannelSlugs)
+	}
+	if q.Usage != nil && q.Usage.ReadChannels != nil {
+		filterChannels(q.Usage.ReadChannels)
+	}
 
 	orderBy := "i.id DESC"
 	visual := q.SimilarTo != nil || q.Color != "" || q.Orientation != "" || q.Screenshot || q.MinDurationMs != nil || q.MaxDurationMs != nil
-	fileSearch := visual || len(q.Tags) > 1 || len(q.Tags) > 0 && (len(q.Extensions) > 0 || len(q.Types) > 0)
-	if fileSearch {
+	fileSearch := q.Usage != nil || visual || len(q.Tags) > 1 || len(q.Tags) > 0 && (len(q.Extensions) > 0 || len(q.Types) > 0)
+	if fileSearch && q.Usage == nil {
 		files := "JOIN attachments a"
 		if !visual && len(q.Extensions) == 0 {
 			// A post with no files can still match all tags, including type:note.
@@ -216,6 +263,8 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 			orderBy = "a.item_id DESC"
 		}
 		joins = append(joins, files+" ON a.item_id = i.id AND a.deleted_at IS NULL")
+	}
+	if fileSearch {
 		where = append(where, fileConditions(q, &args)...)
 	}
 	if len(q.Types) > 0 {
@@ -310,7 +359,9 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
 
-	if q.OldestFirst {
+	if q.Usage != nil {
+		orderBy = usageOrder(q)
+	} else if q.OldestFirst {
 		orderBy = "i.id ASC"
 	} else if ftsExpr != "" && !q.NewestFirst {
 		if total == nil && !fileSearch && len(where) == baseConditions && q.Offset == 0 {
@@ -328,7 +379,7 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		WHERE ` + strings.Join(where, " AND ")
 	if fileSearch {
 		items, err := d.searchFiles(ctx, q, from, orderBy, args, limit, total)
-		if !visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
+		if q.Usage == nil && !visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
 			for i := range items {
 				if firstFileTag(items[i].Tags, q.Tags) == "" {
 					items[i].MatchedAttachmentIDs = nil

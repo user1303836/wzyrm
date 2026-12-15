@@ -1,4 +1,5 @@
 import { localDayEndISO, localDayStartISO, shiftDays, shiftMonths, toLocalYMD } from './dateFilter.ts';
+import type { UsageAction } from './types';
 
 export const colorNames = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'brown', 'black', 'white', 'gray'];
 export const orientations = ['portrait', 'landscape', 'square'];
@@ -8,6 +9,9 @@ export const datePresets = ['today', 'yesterday', 'last-week', 'this-week', 'las
 export const typeLabels: Record<string, string> = {
   image: 'Images', audio: 'Audio', video: 'Videos', link: 'Links', file: 'Files',
   media: 'Media', note: 'Notes', document: 'Documents', tab_dump: 'Tab dumps'
+};
+export const usageLabels: Record<UsageAction, string> = {
+  drag: 'Dragged', copy: 'Copied', download: 'Saved', share: 'Shared', open_with: 'Opened'
 };
 const typeAliases: Record<string, string> = {
   img: 'image', images: 'image', pic: 'image', photo: 'image', photos: 'image',
@@ -20,7 +24,7 @@ const aliases: Record<string, string> = {
   has: 'type', channel: 'in', site: 'domain', extension: 'ext', aspect: 'orient', orientation: 'orient', colour: 'color'
 };
 export type FilterKind = 'type' | 'after' | 'before' | 'date' | 'in' | 'tag' | 'ext' | 'domain' |
-  'device' | 'from' | 'pinned' | 'color' | 'orient' | 'is' | 'duration';
+  'device' | 'from' | 'pinned' | 'color' | 'orient' | 'is' | 'duration' | 'url' | 'used' | 'action';
 export interface SearchFilter {
   kind: FilterKind;
   value: string;
@@ -37,6 +41,22 @@ export interface ParsedSearch {
 
 export function capitalize(s: string) {
   return s.slice(0, 1).toUpperCase() + s.slice(1);
+}
+
+export function normalizePageUrl(raw: string, allowBareHost = false): string | null {
+  if (allowBareHost && /^[^/:?#]+\.[^/:?#]+/.test(raw)) raw = 'https://' + raw;
+  if (!/^https?:\/\/[^/\s]/i.test(raw) || /[\s"<>\\]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return null;
+    for (const name of [...url.searchParams.keys()]) {
+      if (/^(?:utm_.*|fbclid|gclid|ref|s|t)$/i.test(name)) url.searchParams.delete(name);
+    }
+    url.searchParams.sort();
+    return url.host.replace(/^www\./, '') + url.pathname.replace(/\/+$/, '') + url.search;
+  } catch {
+    return null;
+  }
 }
 
 export function dateLabel(value: string) {
@@ -99,6 +119,13 @@ function describe(kind: string, value: string): string | null {
     case 'device': case 'from': return 'From ' + value;
     case 'ext': return '.' + value;
     case 'domain': return value === 'youtube.com,youtu.be' ? 'YouTube' : value;
+    case 'url': return normalizePageUrl(value, true);
+    case 'used': {
+      if (value === 'true') return 'Recently used';
+      const days = /^([1-9]\d{0,2})d$/.exec(value)?.[1];
+      return days ? `Used in last ${days} ${days === '1' ? 'day' : 'days'}` : null;
+    }
+    case 'action': return Object.hasOwn(usageLabels, value) ? usageLabels[value as UsageAction] : null;
     case 'pinned': return /^(true|1|yes)$/.test(value) ? 'Pinned' : /^(false|0|no)$/.test(value) ? 'Unpinned' : null;
     case 'is': return value === 'screenshot' ? 'Screenshot' : null;
     case 'color': return colorNames.includes(value) || /^#(?:[\da-f]{3}|[\da-f]{6})$/.test(value) ? capitalize(value) : null;
@@ -128,15 +155,16 @@ function parseToken(token: string, now: Date): SearchFilter[] {
   const match = /^(?:#|([a-z]+):)(.+)$/i.exec(token);
   if (!match) return [];
   const key = match[1]?.toLowerCase() ?? 'tag';
-  const kind = Object.hasOwn(aliases, key) ? aliases[key] : key;
+  let kind = Object.hasOwn(aliases, key) ? aliases[key] : key;
   if (match[2].startsWith('"') && !match[2].endsWith('"')) return [];
   const value = match[2].replace(/^["']|["']$/g, '').trim();
+  if (kind === 'used' && Object.hasOwn(usageLabels, value.toLowerCase())) kind = 'action';
   const csv = ['type', 'in', 'tag', 'ext', 'domain'].includes(kind) && value !== 'youtube.com,youtu.be';
   const parts = csv ? value.split(',') : [value];
   const out: SearchFilter[] = [];
   for (const part of parts) {
     let v = part.trim();
-    if (!['device', 'from', 'date', 'before', 'after'].includes(kind)) v = v.toLowerCase();
+    if (!['device', 'from', 'date', 'before', 'after', 'url'].includes(kind)) v = v.toLowerCase();
     if (kind === 'type' && Object.hasOwn(typeAliases, v)) v = typeAliases[v];
     if (kind === 'tag' || kind === 'in') v = v.replace(/^#/, '');
     if (kind === 'ext') v = v.replace(/^\./, '');
@@ -213,7 +241,7 @@ export type FilterPanel = 'Type' | 'When' | 'Where' | 'Device' | 'Color' | 'Form
 export const panelFor: Record<FilterKind, FilterPanel> = {
   type: 'Type', after: 'When', before: 'When', date: 'When', in: 'Where', tag: 'Where',
   device: 'Device', from: 'Device', color: 'Color', orient: 'Format', is: 'Format', ext: 'Format',
-  domain: 'More', duration: 'More', pinned: 'More'
+  domain: 'More', duration: 'More', pinned: 'More', url: 'More', used: 'More', action: 'More'
 };
 
 export function toggleFilter(search: ParsedSearch, token: string, edit = -1) {

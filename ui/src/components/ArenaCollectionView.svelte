@@ -6,6 +6,7 @@
   import { fetchChannelItems } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { recordTargets } from '../lib/usage';
   import { copyFeedback, type CopySource } from '../lib/copyFeedback';
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
@@ -215,6 +216,7 @@
       } else {
         const text = targets.map((b) => b.links?.[0]?.article_markdown || blockURL(b) || b.body).join('\n\n');
         if (!await copyTextWithFallback(text)) return onToast('Copy failed');
+        recordTargets('copy', targets.map(({ id }) => ({ id })));
       }
       done();
     } catch (err) {

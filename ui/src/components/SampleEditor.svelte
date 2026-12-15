@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { recordFiles } from '../lib/usage';
   import { onMount, untrack } from 'svelte';
   import { fetchItem, savePiece, updateItem } from '../lib/api';
   import { audioEngine, loadSample, type EditorTarget } from '../lib/audioEngine';
@@ -360,7 +361,8 @@
         <option value={24}>24-bit WAV</option>
       </select>
       {#if output && !native}
-        <a class="header-button" download={output.file.filename} href={output.file.content_url} title="Download WAV" aria-label="Download WAV">
+        <a class="header-button" download={output.file.filename} href={output.file.content_url} title="Download WAV" aria-label="Download WAV"
+          onclick={() => recordFiles('download', [file])}>
           <Icon name="download" size={15} />
         </a>
       {/if}

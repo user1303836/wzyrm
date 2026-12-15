@@ -1,34 +1,76 @@
 import { arenaFileTitle } from './arena.ts';
 import { pieceLabel, provenance } from './pieces.ts';
-import { parseSearchFilters } from './searchFilters.ts';
+import { normalizePageUrl, parseSearchFilters, usageLabels } from './searchFilters.ts';
+import { detectDefaultDevice } from './format.ts';
+import { clipboardFiles, isStagedImage } from './stagedFiles.ts';
 import { matchedAttachments, taggedItem } from './tags.ts';
 import { quoteOffsets, quoteRange } from './quoteRange.ts';
-import type { Attachment, Item, MatchContext } from './types';
+import type { AssetUsage, Attachment, Item, LinkEmbed, MatchContext, UsageAction } from './types';
+
+export function clipboardSearch(data: DataTransfer | null, empty: boolean) {
+  if (!data) return null;
+  const file = clipboardFiles(data).find(isStagedImage);
+  if (file) return { kind: 'image' as const, file };
+  if (!empty) return null;
+  const url = data.getData('text/plain').trim() || data.getData('text/uri-list').trim();
+  return normalizePageUrl(url) ? { kind: 'url' as const, url } : null;
+}
 
 export interface UsedTarget {
   id: string;
   attachmentId?: string;
 }
 
+export type LocalUsage = UsedTarget & { lastUsed?: AssetUsage; pending?: boolean };
 const historyKey = (libraryId: string) => `wzyrm_quick_find_used:${libraryId}`;
+export const usageLimit = 500;
+export const usageLifetime = 90 * 86400000;
 
-export function usedTargets(libraryId: string | null): UsedTarget[] {
+export function usageHistory(libraryId: string | null): LocalUsage[] {
   if (!libraryId) return [];
   try {
     const parsed = JSON.parse(localStorage.getItem(historyKey(libraryId)) ?? '[]');
     if (Array.isArray(parsed)) {
-      return parsed.filter((target) => typeof target?.id === 'string').slice(0, 8);
+      const cutoff = Date.now() - usageLifetime;
+      return parsed.filter(entry => {
+        if (!entry?.id || typeof entry.id !== 'string' || entry.id.startsWith('queued-')) return false;
+        if (entry.attachmentId != null && typeof entry.attachmentId !== 'string') return false;
+        const use = entry.lastUsed;
+        return !use || (typeof use.action === 'string' && Object.hasOwn(usageLabels, use.action) &&
+          typeof use.used_at === 'string' && Date.parse(use.used_at) >= cutoff && typeof use.source_device === 'string');
+      }).slice(0, usageLimit);
     }
   } catch {}
   return [];
 }
 
-export function rememberUse(libraryId: string | null, id: string, attachmentId?: string) {
-  if (!libraryId || !id) return;
-  const previous = usedTargets(libraryId).filter((target) => target.id !== id);
+export function usedTargets(libraryId: string | null): UsedTarget[] {
+  const preview = new Map<string, UsedTarget>();
+  for (const { id, attachmentId } of usageHistory(libraryId)) {
+    if (!preview.has(id)) preview.set(id, attachmentId ? { id, attachmentId } : { id });
+    if (preview.size === 8) break;
+  }
+  return [...preview.values()];
+}
+
+export function saveUsageHistory(libraryId: string, entries: LocalUsage[]) {
   try {
-    localStorage.setItem(historyKey(libraryId), JSON.stringify([{ id, attachmentId }, ...previous].slice(0, 8)));
-  } catch {}
+    localStorage.setItem(historyKey(libraryId), JSON.stringify(entries.slice(0, usageLimit)));
+    return true;
+  } catch { return false; }
+}
+
+export function rememberUse(libraryId: string | null, id: string, attachmentId?: string, action: UsageAction = 'copy') {
+  return rememberUses(libraryId, [{ id, attachmentId }], action);
+}
+
+export function rememberUses(libraryId: string | null, targets: UsedTarget[], action: UsageAction) {
+  if (!libraryId) return;
+  const lastUsed = { action, used_at: new Date().toISOString(), source_device: detectDefaultDevice() };
+  const entries = targets.filter(({ id }) => id && !id.startsWith('queued-'))
+    .map(({ id, attachmentId }) => ({ id, attachmentId, lastUsed, pending: true }));
+  if (!entries.length) return;
+  return { entries, saved: saveUsageHistory(libraryId, [...entries, ...usageHistory(libraryId)]) };
 }
 
 function words(value: string) {
@@ -47,11 +89,13 @@ export function searchTerms(query: string) {
 
 // The search API ranks whole items. Resolve the matching file before rendering any actions.
 export function matchingAttachments(item: Item, query: string): Attachment[] {
+  if (item.last_used) return item.attachments?.filter(file => file.id === item.last_used?.attachment_id) ?? [];
   let attachments = matchedAttachments(item);
   const { filters, text } = parseSearchFilters(query, undefined, true);
   const tags = filters.filter(f => f.kind === 'tag').map(f => f.value);
   const kinds = filters.filter(f => f.kind === 'type').map(f => f.value);
   const extensions = filters.filter(f => f.kind === 'ext').map(f => f.value);
+  if (filters.some(f => f.kind === 'url') && !kinds.length && !extensions.length && !item.matched_attachment_ids?.length) return [];
   const matchesKind = (file: Attachment) => kinds.includes(file.kind) ||
     (kinds.includes('media') && ['image', 'video'].includes(file.kind));
   const matchesExtension = (file: Attachment) => extensions.some(ext => file.filename.toLowerCase().endsWith(`.${ext}`));
@@ -94,11 +138,20 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   return scored.filter((entry) => entry.score === best).map((entry) => entry.attachment);
 }
 
+export function matchedLink(item: Item): (Partial<LinkEmbed> & Pick<LinkEmbed, 'url' | 'domain'>) | undefined {
+  const match = item.match_context;
+  if (match?.url && normalizePageUrl(match.url)) {
+    return { url: match.url, domain: new URL(match.url).hostname.replace(/^www\./, '') };
+  }
+  return item.links?.find(link => link.id === match?.link_id) ?? item.links?.[0];
+}
+
 export function itemTitle(item: Item, attachment?: Attachment): string {
-  const piece = provenance(item);
-  if (!attachment && piece) return pieceLabel(piece);
-  const link = item.links?.find(l => l.id === item.match_context?.link_id) ?? item.links?.[0];
   if (attachment) return arenaFileTitle(item, attachment) || attachment.filename;
+  const link = matchedLink(item);
+  if (item.match_context?.url && link) return link.url;
+  const piece = provenance(item);
+  if (piece) return pieceLabel(piece);
   return link?.title || item.body?.trim().split('\n', 1)[0].trim().replace(/\s+/g, ' ') ||
     link?.url || (item.metadata?.kind === 'tab_dump' ? 'Tab dump' : 'Untitled item');
 }

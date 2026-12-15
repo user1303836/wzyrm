@@ -3,6 +3,7 @@
   import { resolveAssetUrl } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
+  import { matchedLink } from '../lib/quickFind';
   import type { Attachment, Item } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
@@ -17,7 +18,7 @@
     onDownload?: (attachment: Attachment) => void;
   } = $props();
 
-  const link = $derived(item.links?.[0]);
+  const link = $derived(matchedLink(item));
   const article = $derived(link?.article_text || link?.article_markdown);
   const native = isTauri();
 

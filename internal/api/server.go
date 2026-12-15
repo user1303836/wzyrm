@@ -405,6 +405,8 @@ func (s *Server) registerRoutes() {
 
 	// Search & Tags
 	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+	s.mux.HandleFunc("GET /api/v1/usage", s.handleListUsage)
+	s.mux.HandleFunc("POST /api/v1/usage", s.handleRecordUsage)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/similar", s.handleSearch)
 	s.mux.HandleFunc("POST /api/v1/search/similar", s.handleSearch)
 	s.mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
