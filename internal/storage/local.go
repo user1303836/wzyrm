@@ -147,7 +147,7 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 			return "", 0, "", ErrVolumeOffline
 		}
 	}
-	if _, err := os.Stat(dst); err == nil {
+	if actual, err := hashFileSHA256(dst); err == nil && actual == hashHex {
 		// Already stored & deduped
 		mode := "managed"
 		if allowCoW {

@@ -314,7 +314,7 @@ func (l *LocalStore) commitPreparedTemp(tmpPath, hashHex string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(dst); err == nil {
+	if actual, err := hashFileSHA256(dst); err == nil && actual == hashHex {
 		_ = os.Remove(tmpPath)
 		return nil
 	}

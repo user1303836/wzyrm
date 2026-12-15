@@ -15,6 +15,43 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 )
 
+func TestReingestRepairsCorruptBlobInsteadOfDeduplicatingIt(t *testing.T) {
+	mgr := migrationStore(t)
+	payload := []byte("fresh take")
+	ctx := t.Context()
+	hash, _, err := mgr.Store.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := mgr.Store.LocalPath(hash)
+	for _, method := range []string{"stream", "upload", "file", "clone"} {
+		t.Run(method, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte("broken mix"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			src := filepath.Join(t.TempDir(), "take.wav")
+			if err := os.WriteFile(src, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch method {
+			case "stream":
+				_, _, err = mgr.Store.Put(ctx, bytes.NewReader(payload))
+			case "upload":
+				_, _, err = mgr.CommitTempFile(ctx, src)
+			default:
+				_, _, _, err = mgr.Store.PutFromFile(ctx, src, method == "clone")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("reported success but stored %q (%v)", got, err)
+			}
+		})
+	}
+}
+
 func TestLocalStoreDedupCoWAndViews(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
