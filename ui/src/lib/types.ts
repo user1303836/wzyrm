@@ -464,10 +464,15 @@ export type NavTarget =
   | { kind: 'tag'; tag: string }
   | { kind: 'view'; view: SavedView };
 
-export type QueuedDropState = 'queued' | 'auth_required' | 'needs_attention';
+export type QueuedDropState = 'queued' | 'auth_required' | 'needs_attention' | 'editing';
 
 export interface QueuedDrop {
   id: string;
+  batchId?: string;
+  uploading?: boolean;
+  draftKey?: string;
+  replyTo?: { id: string; title: string };
+  split?: boolean;
   sentItemId?: string;
   memoryOnly?: string;
   libraryId?: string;

@@ -2,6 +2,7 @@
   import { channelLabel } from '../lib/channels';
   import { escape, focusPanel, overlayDrag } from '../lib/focus';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
+  import { canRetryDrop } from '../lib/offline';
   import type { Channel, QueuedDrop } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -27,17 +28,19 @@
     {#if drops.some(d => d.state === 'auth_required')}
       <button type="button" onclick={() => { onClose(); onSetup(); }}>Hub setup</button>
     {/if}
-    {#if drops.length > 1}
-      <button type="button" disabled={busy} data-outbox-retry-all="true" onclick={onRetryAll}>{busy ? 'Retrying…' : 'Retry all'}</button>
+    {#if drops.filter(drop => canRetryDrop(drop, true)).length > 1}
+      <button type="button" disabled={busy} data-outbox-retry-all="true" onclick={onRetryAll}>Retry all</button>
     {/if}
     <button type="button" class="close" onclick={onClose} aria-label="Close transfers"><Icon name="x" size={14} /></button>
   </header>
   <div class="overflow-y-auto divide-y divide-[var(--border-hairline)]">
     {#each drops as drop (drop.id)}
       {@const fileNames = drop.files.map(f => f.name).join(', ')}
+      {@const editing = drop.state === 'editing'}
+      {@const failed = !drop.uploading && !editing && !drop.sentItemId && !canRetryDrop(drop)}
       <section data-outbox-item={drop.id} class="px-3 py-3 space-y-2">
         <div class="flex items-center gap-2 justify-between">
-          <select aria-label="Change destination" title="Change destination" disabled={busy || !!drop.sentItemId}
+          <select aria-label="Change destination" title="Change destination" disabled={busy || drop.uploading || !!drop.sentItemId}
             value={drop.channelId} onchange={e => onDestination(drop.id, e.currentTarget.value)}>
             {#if !channels.some(c => c.id === drop.channelId)}
               <option value={drop.channelId} disabled>{channelLabel(drop.channelSlug)} (unavailable)</option>
@@ -55,15 +58,27 @@
             <span class="ms-auto text-end shrink-0 font-mono-meta text-[10.5px]">{formatBytes(drop.files.reduce((sum, f) => sum + f.size, 0))}</span>
           </p>
         {/if}
-        <p class="reason" class:failed={drop.state !== 'queued'}>{drop.lastError || 'Waiting for a connection.'}</p>
+        <div class="flex items-center gap-1">
+          <span class="font-medium" class:failed>
+            {drop.uploading ? 'Uploading…' : editing ? 'Editing in composer' : drop.sentItemId ? 'Saved to hub' :
+              failed ? "Couldn't save" : 'Waiting to sync'}
+          </span>
+          {#if canRetryDrop(drop, true)}
+            <span aria-hidden="true">·</span>
+            <button type="button" class="retry" data-outbox-retry={drop.id} disabled={busy} onclick={() => onRetry(drop.id)}>Retry</button>
+          {/if}
+        </div>
+        {#if !drop.uploading && drop.lastError}
+          <p class="reason">{drop.state === 'auth_required' ? 'Sign in to your hub to retry.' : drop.lastError}</p>
+        {/if}
         {#if drop.memoryOnly}<p class="reason">{drop.memoryOnly} Keep this window open until saved.</p>{/if}
         <div class="flex items-center flex-wrap gap-1 pt-0.5">
-          <button type="button" class="discard" data-outbox-discard={drop.id} disabled={busy} onclick={() => onDiscard(drop.id)}>Discard</button>
+          <button type="button" class="discard" data-outbox-discard={drop.id} disabled={busy || drop.uploading} onclick={() => onDiscard(drop.id)}>Discard</button>
           <span class="flex-1"></span>
           {#if !drop.sentItemId}
-            <button type="button" data-outbox-restore={drop.id} disabled={busy} onclick={() => onRestore(drop.id)}>Restore to composer</button>
+            <button type="button" data-outbox-restore={drop.id} disabled={busy || drop.uploading}
+              onclick={() => { onClose(); onRestore(drop.id); }}>{editing ? 'Open in composer' : 'Restore to composer'}</button>
           {/if}
-          <button type="button" class="retry" data-outbox-retry={drop.id} disabled={busy} onclick={() => onRetry(drop.id)}>{busy ? 'Retrying…' : 'Retry'}</button>
         </div>
       </section>
     {/each}
@@ -103,6 +118,6 @@
   .panel .discard:hover { color: var(--status-danger-ink); }
   .panel .retry { background: var(--action-primary-bg); color: var(--action-primary-ink); padding-inline: 12px; }
   .panel .retry:hover { background: var(--action-primary-hover); }
-  .reason { color: var(--status-warn-ink); font-size: 11.5px; overflow-wrap: anywhere; }
-  .reason.failed { color: var(--status-danger-ink); }
+  .reason { color: var(--ink-secondary); font-size: 11.5px; overflow-wrap: anywhere; }
+  .failed { color: var(--status-danger-ink); }
 </style>

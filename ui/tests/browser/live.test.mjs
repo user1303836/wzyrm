@@ -277,7 +277,7 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await preview.waitFor();
   await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
   await composer.press('Enter');
-  await page.getByText('storage_offline', { exact: true }).waitFor();
+  await page.getByText(/Couldn't save/).waitFor();
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await preview.count(), 1);
   await composer.press('Enter');
@@ -300,7 +300,7 @@ test('rejected replies preserve both the original draft and text typed while sen
   const request = await promise;
   await reply.fill('Next thought');
   await request.fulfill({ status: 503, json: { error: 'storage_offline' } });
-  await page.getByText(/Failed to send reply/).waitFor();
+  await page.getByText(/Couldn't save/).waitFor();
   assert.equal(await reply.inputValue(), 'First draft\nNext thought');
 });
 
@@ -325,7 +325,8 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
   await page.route(generalItems, route => route.abort(), { times: 1 });
   await composer.fill('Local only');
   await composer.press('Enter');
-  await page.getByText(/transaction aborted|Saved to offline queue/).first().waitFor();
+  await page.getByText(/Keep this window open until saved/).waitFor();
+  await page.locator('[data-outbox-trigger]').getByText('1 needs attention').waitFor();
   assert.equal(await composer.inputValue(), 'Local only');
   assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
 });
@@ -385,6 +386,181 @@ test('two tabs reconnecting together flush each pending save once', async t => {
   const saves = await (await first.request.get('/api/v1/channels/general/items')).json();
   assert.equal(saves.filter(item => item.body === 'Two windows').length, 1);
 });
+
+test('a reload during upload reuses the committed capture ID after the hub response was lost', async t => {
+  const page = await openPage(t);
+  const text = 'The network lost my receipt';
+  const posted = Promise.withResolvers();
+  const ids = [];
+  await page.context().route(generalItems, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    ids.push(/name="capture_id"\r\n\r\n([^\r]+)/.exec(route.request().postDataBuffer().toString())[1]);
+    if (ids.length > 1) return route.continue();
+    const response = await route.fetch();
+    posted.resolve(await response.json());
+  });
+  await page.locator('main textarea').fill(text);
+  await dropImage(page);
+  await page.locator('main textarea').press('Enter');
+  const original = await posted.promise;
+  await page.locator('[data-outbox-trigger]').click();
+  await page.locator('[data-outbox-popover]').getByText('Uploading…').waitFor();
+  assert.equal(await page.locator('[data-outbox-retry]').count(), 0);
+  assert.equal(await page.evaluate(() => dispatchEvent(new Event('beforeunload', { cancelable: true }))), false);
+  const other = await openPage(t, page.context());
+  await other.locator('[data-outbox-trigger]').getByText('1 uploading').waitFor();
+  assert.equal(ids.length, 1);
+  await other.close();
+  await page.reload();
+  await page.locator(`article[data-item-id="${original.id}"]`).waitFor();
+  await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+  await page.getByText('Saved to #general').waitFor();
+  assert.equal(await page.locator('main textarea').inputValue(), '');
+  assert.deepEqual(ids, [ids[0], ids[0]]);
+  const saved = await (await page.request.get('/api/v1/channels/general/items')).json();
+  assert.equal(saved.filter(item => item.body === text).length, 1);
+  assert.equal(original.attachments[0].filename, 'cover.png');
+});
+
+test('a surviving tab resumes an interrupted upload after its owner disappears', async t => {
+  const first = await openPage(t);
+  await first.context().clock.install();
+  const other = await openPage(t, first.context());
+  const text = 'The first window closed';
+  const started = Promise.withResolvers();
+  await first.route(generalItems, route => started.resolve(route), { times: 1 });
+  await first.locator('main textarea').fill(text);
+  await first.locator('main textarea').press('Enter');
+  await started.promise;
+  const trigger = other.locator('[data-outbox-trigger]');
+  await trigger.getByText('1 uploading').waitFor();
+  await first.close();
+  await other.clock.fastForward(31000);
+  await other.locator('article').getByText(text, { exact: true }).waitFor();
+  await trigger.waitFor({ state: 'detached' });
+});
+
+test('real IndexedDB keeps a large file across an interrupted chunk upload', async t => {
+  const page = await openPage(t);
+  const size = 26 * 1024 * 1024;
+  await page.locator('main textarea').evaluate((input, size) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array(size)], 'large.bin'));
+    input.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  }, size);
+  await page.getByRole('button', { name: 'Remove large.bin' }).waitFor();
+  const started = Promise.withResolvers();
+  await page.route('/api/v1/uploads', route => started.resolve(route), { times: 1 });
+  await page.locator('main textarea').press('Enter');
+  const session = await started.promise;
+  const bytes = await page.evaluate(async () => new Promise((resolve, reject) => {
+    const open = indexedDB.open('wzyrm_cache_v1');
+    open.onsuccess = () => {
+      const db = open.result;
+      const get = db.transaction('outbox').objectStore('outbox').getAll();
+      get.onsuccess = () => resolve(get.result[0]?.files[0]?.blob.size);
+      get.onerror = () => reject(get.error);
+      db.close();
+    };
+    open.onerror = () => reject(open.error);
+  }));
+  assert.equal(bytes, size);
+  await session.abort();
+  await page.locator('[data-outbox-trigger]').getByText('1 waiting').click();
+  const panel = page.locator('[data-outbox-popover]');
+  await panel.getByText('Waiting to sync').waitFor();
+  await panel.getByRole('button', { name: 'Restore to composer' }).click();
+  await page.locator('[data-outbox-trigger]').getByText('1 editing').waitFor();
+  await page.reload();
+  await page.getByRole('button', { name: 'Remove large.bin' }).waitFor();
+});
+
+test('restoring a rejected memo and image survives reload, stays paused and saves once after editing', async t => {
+  const page = await openPage(t);
+  const trigger = page.locator('[data-outbox-trigger]');
+  const panel = page.locator('[data-outbox-popover]');
+  const composer = page.locator('main textarea');
+  let attempts = 0;
+  await page.route(generalItems, route => route.request().method() === 'POST' && ++attempts === 1
+    ? route.fulfill({ status: 503, json: { error: 'Busy' } }) : route.continue());
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'voice-memo.webm', mimeType: 'audio/webm', buffer: Buffer.from('voice')
+  });
+  await dropImage(page);
+  await composer.press('Enter');
+  await trigger.getByText('1 needs attention').click();
+  await panel.getByText("Couldn't save").waitFor();
+  await panel.getByRole('button', { name: 'Restore to composer' }).click();
+  await trigger.getByText('1 editing').waitFor();
+  await page.reload();
+  await trigger.getByText('1 editing').click();
+  await panel.getByText('Editing in composer').waitFor();
+  assert.equal(await panel.getByRole('button', { name: /Retry/ }).count(), 0);
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await panel.getByRole('button', { name: 'Open in composer' }).click();
+  await page.getByRole('button', { name: 'Remove voice-memo.webm' }).waitFor();
+  await page.getByRole('button', { name: 'Remove cover.png' }).waitFor();
+  assert.equal(attempts, 1);
+  const text = 'Caption added after restoring';
+  await composer.fill(text);
+  await composer.press('Enter');
+  await page.locator('article').getByText(text).waitFor();
+  await trigger.waitFor({ state: 'detached' });
+  assert.equal(attempts, 2);
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
+  const post = rows.find(item => item.body === text);
+  assert.deepEqual(post.attachments.map(file => file.filename), ['voice-memo.webm', 'cover.png']);
+  assert.equal(await (await page.request.get(post.attachments[0].content_url)).text(), 'voice');
+});
+
+for (const interruption of ['hidden tab', 'channel switch']) {
+  test(`recording interruption on ${interruption} restores real audio to the original draft`, async t => {
+    const page = await openPage(t);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
+        const audio = new AudioContext();
+        const source = audio.createOscillator();
+        const target = audio.createMediaStreamDestination();
+        source.connect(target);
+        source.start();
+        return target.stream;
+      } } });
+    });
+    await page.getByRole('button', { name: 'Attach files' }).click();
+    await page.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
+    await page.getByRole('button', { name: 'Pause recording' }).waitFor();
+    await delay(500);
+    if (interruption === 'hidden tab') {
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden;
+      });
+    } else {
+      await page.locator('[data-channel-drop-slug="notes"]').click();
+    }
+    await page.getByText(/Voice memo kept in your #general draft/).waitFor();
+    const memo = page.locator('[data-staged-file^="voice-memo-"]');
+    assert.equal(await memo.count(), interruption === 'hidden tab' ? 1 : 0);
+    await page.reload();
+    await page.locator('[data-channel-drop-slug="general"]').click();
+    await memo.waitFor();
+    await page.locator('[data-outbox-trigger]').getByText('1 editing').waitFor();
+    const saved = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+    await page.locator('main textarea').press('Enter');
+    const post = await (await saved).json();
+    assert.ok(post.attachments[0].size_bytes > 0);
+    assert.match(post.attachments[0].mime_type, /^audio\//);
+    const duration = await page.evaluate(async url => {
+      const context = new AudioContext();
+      const audio = await context.decodeAudioData(await (await fetch(url)).arrayBuffer());
+      await context.close();
+      return audio.duration;
+    }, post.attachments[0].content_url);
+    assert.ok(duration > 0);
+    await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
+  });
+}
 
 async function save(page, body, extra = {}) {
   const response = await page.request.post('/api/v1/channels/general/items', { data: { body, ...extra } });
@@ -866,7 +1042,9 @@ test('a library relocation during a chunk shows the handoff and retains the stag
   await page.locator('[data-relocation-banner]').getByText(baseURL + '/new-library').waitFor();
   assert.equal(await composer.inputValue(), 'Move with my file');
   await page.getByRole('button', { name: 'Remove recording.bin' }).waitFor();
-  assert.equal(await page.locator('[data-outbox-trigger]').count(), 0);
+  await page.locator('[data-outbox-trigger]').getByText('1 needs attention').waitFor();
+  await page.locator('[data-outbox-trigger]').click();
+  await page.locator('[data-outbox-popover]').getByText('recording.bin').waitFor();
 });
 
 test('a new window prunes Shelf saves deleted while the app was closed', async t => {
@@ -914,10 +1092,13 @@ test('switching libraries retires the previous inspector and ignores late status
   await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
   await page.route(url => generalItems.test(url.pathname), route => route.fulfill({ json: [] }));
   await page.locator('[data-relocation-switch-btn]').click();
+  await page.getByText(/1 unsent item/).waitFor();
+  await page.locator('[data-relocation-confirm-switch]').click();
   await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
   await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
   await page.waitForURL('**/#channel/kpop');
   assert.equal(await composer.inputValue(), '');
+  await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
   await card.waitFor({ state: 'detached' });
   await drawer.waitFor({ state: 'detached' });
   const oldResponse = page.waitForResponse(response => response.request() === previous.request());
@@ -1389,7 +1570,7 @@ test('a queued image for a deleted channel never follows its reused slug on reco
   await page.locator('main textarea').fill('Offline photo');
   await dropImage(page);
   await page.locator('main textarea').press('Enter');
-  await page.getByText(/Saved to offline queue/).waitFor();
+  await page.locator('[data-wzyrm-part="action-toast"]').getByText('Waiting to sync').waitFor();
   await page.close();
   assert.equal((await context.request.delete('/api/v1/channels/' + first.id)).status(), 200);
   const replacement = await create();
@@ -1879,7 +2060,7 @@ test('external files drop directly on a sidebar channel or an anchored Alt palet
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
   const checkSaved = async slug => {
-    await page.getByText('Saved 2 files to #' + slug, { exact: true }).waitFor();
+    await page.getByText('Saved to #' + slug, { exact: true }).waitFor();
     const [last] = await (await page.request.get('/api/v1/channels/' + slug + '/items')).json();
     assert.deepEqual(last.attachments.map(file => file.filename), ['sketch.txt', 'take.txt']);
     assert.equal(await page.locator('main textarea').inputValue(), 'Still writing');
@@ -1979,7 +2160,7 @@ test('composer retries a partially rejected split without resending the first fi
   await page.route(generalItems, route => ++count === 2
     ? route.fulfill({ status: 503, json: { error: 'storage_offline' } }) : route.continue());
   await stageSplit(page, 'First only #partial', names);
-  await page.getByText('storage_offline').waitFor();
+  await page.getByText(/Couldn't save/).waitFor();
   assert.equal(await page.locator('main textarea').inputValue(), '#partial');
   const files = page.locator('[data-staged-file]');
   assert.deepEqual(await files.evaluateAll(tiles => tiles.map(tile => tile.dataset.stagedFile)), names.slice(1));
@@ -1997,7 +2178,7 @@ test('composer queues the rest of a split in order if the connection drops', asy
   const names = ['queued-a.txt', 'queued-b.txt', 'queued-c.txt'];
   await page.route(generalItems, route => route.abort(), { times: 1 });
   await stageSplit(page, 'First queued #offline', names);
-  await page.getByText(/Saved to offline queue/).waitFor();
+  await page.locator('[data-wzyrm-part="action-toast"]').getByText('Waiting to sync').waitFor();
   await page.locator('[data-outbox-trigger]').waitFor();
   assert.equal(await page.locator('[data-item-id^="queued-"]').count(), names.length);
   await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -2384,7 +2565,7 @@ test('Transfers keeps a rejected file and its note together across reload and de
   await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
   await composer.press('Enter');
   const trigger = page.locator('[data-outbox-trigger]');
-  await trigger.waitFor();
+  await trigger.getByText('1 needs attention').waitFor();
   assert.equal(await composer.inputValue(), text);
   assert.equal(await trigger.innerText(), '1 needs attention');
   await page.reload();

@@ -89,6 +89,7 @@ test('mobile upload tiles pass the full set of native picker hints', () => {
 function microphone(t, options = {}) {
   const events = [];
   const files = [];
+  const preserved = [];
   const messages = [];
   const track = { enabled: true, stop: () => events.push('track stopped') };
   const stream = { getTracks: () => [track] };
@@ -123,7 +124,8 @@ function microphone(t, options = {}) {
     await options.delay;
     return stream;
   };
-  Object.assign(globalThis, { window: globalThis, AudioContext, MediaRecorder });
+  Object.assign(globalThis, { window: new EventTarget(), document: new EventTarget(), AudioContext, MediaRecorder });
+  Object.assign(window, { AudioContext, MediaRecorder });
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
   t.after(() => {
     controller.abort();
@@ -131,12 +133,16 @@ function microphone(t, options = {}) {
     delete globalThis.AudioContext;
     delete globalThis.MediaRecorder;
     delete globalThis.window;
+    delete globalThis.document;
   });
   return {
-    events, track, files, messages,
+    events, track, files, messages, preserved,
     get device() { return device; },
     cancel: () => controller.abort(),
-    start: () => recordVoiceMemo(controller.signal, file => files.push(file), error => messages.push(error))
+    start: () => recordVoiceMemo(controller.signal, (file, keep) => {
+      files.push(file);
+      preserved.push(keep);
+    }, error => messages.push(error))
   };
 }
 
@@ -158,6 +164,7 @@ test('browser-default recording uses the final blob type and waits for data afte
   assert.match(mic.files[0].name, /\.m4a$/);
   assert.equal(mic.files[0].type, 'audio/mp4');
   assert.equal(await mic.files[0].text(), 'memo');
+  assert.deepEqual(mic.preserved, [false]);
   assert.deepEqual(mic.messages, []);
 });
 
@@ -184,11 +191,10 @@ test('permission denial reports an actionable message without keeping the contex
 test('missing media APIs explain insecure connections and unsupported browsers before capture', async t => {
   const mic = microphone(t);
   delete navigator.mediaDevices;
-  t.after(() => { delete globalThis.isSecureContext; });
-  globalThis.isSecureContext = false;
+  window.isSecureContext = false;
   assert.equal(await mic.start(), undefined);
   assert.match(mic.messages[0], /HTTPS/);
-  globalThis.isSecureContext = true;
+  window.isSecureContext = true;
   assert.equal(await mic.start(), undefined);
   assert.match(mic.messages[1], /unavailable in this browser/);
   assert.deepEqual(mic.events, []);
@@ -206,19 +212,39 @@ test('a recorder without type probing or pause can still send its default format
   assert.deepEqual(mic.events, ['track stopped', 'context closed']);
 });
 
-for (const reason of ['abort', 'empty', 'error', 'ended', 'unexpected stop', 'unmount while stopping']) {
+for (const reason of ['hidden', 'draft switch', 'pagehide', 'ended', 'unexpected stop', 'device error']) {
+  test(`a memo interrupted by ${reason} keeps the final audio for its draft without sending`, async t => {
+    const mic = microphone(t, { type: 'audio/webm;codecs=opus' });
+    const session = await mic.start();
+    if (reason === 'hidden') {
+      session.togglePause();
+      document.hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    if (reason === 'draft switch') session.preserve();
+    if (reason === 'pagehide') window.dispatchEvent(new Event('pagehide'));
+    if (reason === 'ended') mic.track.onended();
+    if (reason === 'unexpected stop') mic.device.stop();
+    if (reason === 'device error') mic.device.onerror();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(mic.preserved, [true]);
+    assert.equal(await mic.files[0].text(), 'memo');
+    assert.deepEqual(mic.messages, []);
+    assert.deepEqual(mic.events, ['track stopped', 'context closed']);
+    assert.equal(mic.device.state, 'inactive');
+  });
+}
+
+for (const reason of ['abort', 'empty', 'explicit cancel while stopping']) {
   test(`no file or live capture after ${reason}`, async t => {
     const mic = microphone(t, { type: 'audio/webm;codecs=opus', data: reason === 'empty' ? '' : 'memo' });
     const session = await mic.start();
     assert.equal(mic.device.mimeType, 'audio/webm;codecs=opus');
-    if (reason === 'error') mic.device.onerror();
-    if (reason === 'ended') mic.track.onended();
-    if (reason === 'unexpected stop') mic.device.stop();
-    if (reason === 'empty' || reason === 'unmount while stopping') session.send();
-    if (reason === 'abort' || reason === 'unmount while stopping') mic.cancel();
+    if (reason !== 'abort') session.send();
+    if (reason !== 'empty') mic.cancel();
     await Promise.resolve();
     assert.deepEqual(mic.files, []);
-    assert.equal(mic.messages.length, ['abort', 'unmount while stopping'].includes(reason) ? 0 : 1);
+    assert.equal(mic.messages.length, reason === 'empty' ? 1 : 0);
     assert.deepEqual(mic.events, ['track stopped', 'context closed']);
     assert.equal(mic.device.state, 'inactive');
   });

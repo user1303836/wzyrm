@@ -8,17 +8,19 @@
   import Icon from './Icon.svelte';
 
   let {
-    active = $bindable(false), showMic, attach, offline, disabled, onFinish
+    active = $bindable(false), showMic, attach, offline, disabled, onStart
   }: {
     active: boolean;
     showMic: boolean;
     attach: boolean;
     offline: boolean;
     disabled: boolean;
-    onFinish: (file?: File) => void;
+    onStart: () => (file?: File, preserve?: boolean) => void;
   } = $props();
 
   let controller: AbortController | undefined;
+  let onFinish: ReturnType<typeof onStart>;
+  let destroyed = false;
   let session = $state.raw<VoiceSession>();
   let hold = $state.raw<{ id: number; slide: ReturnType<typeof slideToCancel> }>();
   let progress = $state(0);
@@ -34,27 +36,35 @@
   let history: WaveHistory;
   let lastSample: number;
 
-  function finish(file?: File, message = '') {
-    if (!active) return;
-    controller?.abort();
+  function finish(file?: File, message = '', keep = false) {
+    if (!controller) return;
+    controller.abort();
     controller = undefined;
     session = undefined;
     if (hold && mic?.hasPointerCapture(hold.id)) mic.releasePointerCapture(hold.id);
     hold = undefined;
-    active = false;
-    if (message) {
+    if (!destroyed) active = false;
+    if (!destroyed && message) {
       notice = message;
       noticeTimer = setTimeout(() => notice = '', message === 'Hold to record' ? 1800 : 4500);
     }
-    onFinish(file);
+    onFinish(file, keep || destroyed);
   }
 
-  export function cancel() {
+  function cancel() {
     finish();
+  }
+
+  export function preserve() {
+    if (!controller || finishing) return;
+    if (!session) return finish();
+    finishing = true;
+    session.preserve();
   }
 
   export async function start() {
     if (active || disabled) return;
+    onFinish = onStart();
     active = true;
     progress = seconds = 0;
     paused = finishing = false;
@@ -65,7 +75,7 @@
     controller = new AbortController();
     const { signal } = controller;
     if (!hold) void tick().then(() => cancelButton?.focus({ preventScroll: true }));
-    const memo = await recordVoiceMemo(signal, finish, message => finish(undefined, message));
+    const memo = await recordVoiceMemo(signal, (file, keep) => finish(file, '', keep), message => finish(undefined, message));
     if (!signal.aborted) session = memo;
   }
 
@@ -88,18 +98,14 @@
   }
 
   function lostPointer(event: PointerEvent) {
-    if (hold?.id === event.pointerId && !finishing) cancel();
+    if (hold?.id === event.pointerId) preserve();
   }
 
   function send() {
     if (!session || finishing) return;
     if (session.elapsed() < minMemoMs) return finish(undefined, 'Recording too short. Try again.');
     finishing = true;
-    try {
-      session.send();
-    } catch {
-      finish(undefined, 'Could not finish recording. Try again.');
-    }
+    session.send();
   }
 
   function togglePause() {
@@ -107,7 +113,7 @@
     try {
       paused = session.togglePause();
     } catch {
-      finish(undefined, 'Recording interrupted. Try again.');
+      preserve();
     }
   }
 
@@ -118,22 +124,14 @@
         dismissLayer(e, [cancel]);
       }
     }
-    function visibilityChanged() {
-      if (document.hidden && !finishing) cancel();
-    }
     window.addEventListener('keydown', keydown, true);
-    window.addEventListener('pagehide', cancel);
-    document.addEventListener('visibilitychange', visibilityChanged);
-    return () => {
-      window.removeEventListener('keydown', keydown, true);
-      window.removeEventListener('pagehide', cancel);
-      document.removeEventListener('visibilitychange', visibilityChanged);
-    };
+    return () => window.removeEventListener('keydown', keydown, true);
   });
 
   onDestroy(() => {
+    destroyed = true;
     clearTimeout(noticeTimer);
-    controller?.abort();
+    preserve();
   });
 
   $effect(() => {

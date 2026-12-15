@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { acceptsHandoffs, addArrival, fromOtherDevice, handoffSetting, liveArrival, transfer } from '../src/lib/transfers.ts';
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import { permanentDestination } from '../src/lib/channels.ts';
-import { changeDestination, enqueueOfflineDrop, listOfflineDrops, MAX_OFFLINE_QUEUE_BYTES, removeOfflineDrop,
+import { changeDestination, enqueueOfflineDrop, listOfflineDrops, removeOfflineDrop,
   transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
 import { itemDragFiles, shelfEntry } from '../src/lib/shelf.ts';
 
@@ -111,12 +111,12 @@ test('a failed transaction preserves the original File, note and library in memo
   await removeOfflineDrop(held.id);
 });
 
-test('over-limit files can be restored by name and type without a disk write', async () => {
+test('unavailable storage keeps a plain Blob recoverable by filename and type', async () => {
   const blob = new Blob(['payload']);
   const drop = await enqueueOfflineDrop({ id: 'large', libraryId: 'copy', files: [
-    { blob, name: 'session.mov', type: 'video/quicktime', size: MAX_OFFLINE_QUEUE_BYTES + 1 }
+    { blob, name: 'session.mov', type: 'video/quicktime', size: blob.size }
   ] });
-  assert.match(drop.memoryOnly, /25 MB/);
+  assert.match(drop.memoryOnly, /IndexedDB/);
   const [file] = transferFiles(drop);
   assert.equal(file.type, 'video/quicktime');
   assert.equal(file.name, 'session.mov');
@@ -146,6 +146,17 @@ test('retrying a split in Transfers removes only the retried file and keeps the 
   draft.set({ ...draft.value, body: '#idea\nnew work' });
   held.release('third');
   assert.deepEqual(draft.value, { body: 'new work', files: [], split: false });
+});
+
+test('editing a rejected caption retries the same attachments without claiming another capture', () => {
+  const held = new TransferDrafts();
+  const draft = createDrafts()(null, 'channel');
+  const memo = new File(['voice'], 'memo.webm');
+  held.hold('retry', draft, { body: 'first', files: [memo] });
+  assert.equal(held.find(draft, { body: 'edited', files: [memo] }), 'retry');
+  assert.equal(held.find(draft, { body: 'edited', files: [new File(['second'], 'memo.webm')] }), undefined);
+  held.hold('text', draft, { body: 'note', files: [] });
+  assert.equal(held.find(draft, { body: 'unrelated', files: [] }), undefined);
 });
 
 test('ordinary capture destinations never fall back to a temporary channel', () => {

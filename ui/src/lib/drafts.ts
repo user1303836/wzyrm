@@ -1,5 +1,10 @@
 import { get, writable, type Writable } from 'svelte/store';
+import { captureFiles, newCapture } from './capture.ts';
+import { stageOfflineDrops, transferFiles } from './offline.ts';
 import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
+import type { Channel, QueuedDrop } from './types';
+
+type TransferChanged = (drop: QueuedDrop, keptMemo: boolean) => void;
 
 export const draftLimit = 32;
 export const draftTextLimit = 64 * 1024;
@@ -57,7 +62,10 @@ function combine(before: DraftValue, after: DraftValue): DraftValue {
 
 export class Draft {
   private state: Writable<DraftValue>;
-  private pending: { value: DraftValue; failed: boolean }[] = [];
+  private pending: { value: DraftValue; posts: CapturePost[]; failed: boolean; staged: boolean }[] = [];
+  private editing?: QueuedDrop;
+  private changed = false;
+  private onTransfer?: TransferChanged;
   private queuedPost?: CapturePost;
   private timer?: ReturnType<typeof setTimeout>;
   private stored: string;
@@ -65,9 +73,10 @@ export class Draft {
   private library: string | null;
   private key: string;
 
-  constructor(library: string | null, key: string) {
+  constructor(library: string | null, key: string, onTransfer?: TransferChanged) {
     this.library = library;
     this.key = key;
+    this.onTransfer = onTransfer;
     this.stored = library ? read(library).get(key) ?? '' : '';
     this.state = writable(empty(this.stored));
   }
@@ -87,10 +96,43 @@ export class Draft {
     const { body, files } = this.value;
     return !!body || !!files.length;
   }
-  get hasWork() { return this.hasContent || this.pending.length > 0; }
+  get hasWork() { return this.hasContent || this.pending.length > 0 || !!this.editing; }
+
+  owns(id: string) {
+    return this.editing?.id === id || this.pending.some(entry => entry.posts[0].transferId === id);
+  }
+
+  recover(drop: QueuedDrop) {
+    this.editing = drop;
+    this.state.set({ body: drop.body, files: transferFiles(drop), split: !!drop.split });
+    this.flush();
+  }
+
+  keepMemo(file: File, channel?: Pick<Channel, 'id' | 'slug'>) {
+    if (!this.editing) {
+      this.editing = {
+        ...newCapture({
+          libraryId: this.library, channel: channel ?? { id: '', slug: '' },
+          threadId: this.key.startsWith('thread:') ? this.key.slice(7) : null,
+          replyTo: this.key.startsWith('reply:') ? { id: this.key.slice(6), title: 'Reply thread' } : undefined
+        }, this.value),
+        state: 'editing'
+      };
+    }
+    this.set({ ...this.value, files: [...this.value.files, file] });
+    return this.flush(true);
+  }
+
+  discard(id: string) {
+    if (this.editing?.id !== id) return;
+    this.editing = undefined;
+    this.changed = false;
+    this.state.set(empty());
+    this.flush();
+  }
 
   get canEvict() {
-    if (this.subscribers || this.pending.length) return false;
+    if (this.subscribers || this.pending.length || this.editing) return false;
     const { body, files } = this.value;
     return !files.length && body === this.stored && body.length <= draftTextLimit;
   }
@@ -99,11 +141,12 @@ export class Draft {
   identify(library: string, key: string) {
     const previous = this.key;
     const saved = this.stored;
-    const draft = this.pending.length ? this : new Draft(library, key);
-    if (this.pending.length) {
+    const draft = this.pending.length || this.editing ? this : new Draft(library, key, this.onTransfer);
+    if (draft === this) {
       this.library = library;
       this.key = key;
       this.stored = read(library).get(key) ?? '';
+      if (this.editing) this.changed = true;
     } else {
       clearTimeout(this.timer);
       this.library = null;
@@ -116,6 +159,7 @@ export class Draft {
 
   set(value: DraftValue) {
     this.queuedPost = undefined;
+    this.changed = !!this.editing;
     if (value.files.length < 2) value.split = false;
     this.state.set(value);
     clearTimeout(this.timer);
@@ -126,22 +170,48 @@ export class Draft {
     if (this.pending.length) this.queuedPost ??= post;
   }
 
+  staged(posts: CapturePost[]) {
+    const entry = this.pending.find(entry => entry.posts === posts);
+    if (entry) {
+      entry.staged = true;
+      this.flush();
+    }
+  }
+
   private persistedBody() {
     const { body } = this.value;
     // A second text-only copy after reload could be sent without its queued files.
     if (!this.pending.length && this.queuedPost && body.trim() === this.queuedPost.body) return '';
-    return [...this.pending.map(entry => entry.value.body), body].filter(Boolean).join('\n');
+    const storedWithFiles = this.editing?.draftKey && !this.editing.memoryOnly;
+    return [...this.pending.filter(entry => !entry.staged).map(entry => entry.value.body), storedWithFiles ? '' : body]
+      .filter(Boolean).join('\n');
   }
 
-  flush() {
-    clearTimeout(this.timer);
+  private saveText() {
     const body = this.persistedBody();
     if (this.library && body !== this.stored && write(this.library, this.key, body)) this.stored = body;
   }
 
+  async flush(keptMemo = false) {
+    clearTimeout(this.timer);
+    this.saveText();
+    if (!this.editing || (!this.changed && !this.editing.memoryOnly) || !this.hasContent) return;
+    this.changed = false;
+    const value = this.value;
+    const editing = this.editing;
+    const [next] = await stageOfflineDrops([{
+      ...editing, libraryId: this.library ?? undefined, draftKey: this.key,
+      body: value.body, files: captureFiles(value.files), split: value.split
+    }], editing.draftKey && !editing.memoryOnly ? 'edit' : 'stage');
+    if (this.editing?.id !== editing.id) return;
+    this.editing = next;
+    this.saveText();
+    if (next) this.onTransfer?.(next, keptMemo);
+  }
+
   // A destination with its own unsent work must never have it silently included in this save.
   redirect(target: Draft): Draft {
-    if (target === this || target.library !== this.library) return this;
+    if (target === this || target.library !== this.library || this.editing || target.editing) return this;
     if (!this.hasContent) return target;
     if (target.hasContent || target.pending.length || this.pending.length) return this;
     target.set(this.value);
@@ -157,7 +227,11 @@ export class Draft {
     const posts = planPosts(original.body, original.files, original.split);
     if (!posts.length) return false;
     this.queuedPost = undefined;
-    const entry = { value: original, failed: false };
+    const editing = this.editing;
+    if (editing) posts[0].transferId = editing.id;
+    this.editing = undefined;
+    this.changed = false;
+    const entry = { value: original, posts, failed: false, staged: false };
     this.pending.push(entry);
     this.state.set(empty());
     this.flush();
@@ -169,6 +243,7 @@ export class Draft {
       if (saved === posts.length) {
         this.pending.splice(this.pending.indexOf(entry), 1);
       } else {
+        if (!entry.staged && editing) this.editing = editing;
         entry.failed = true;
         entry.value = saved ? {
           body: posts[saved].body,
@@ -187,9 +262,9 @@ export class Draft {
   }
 }
 
-export function createDrafts() {
+export function createDrafts(onTransfer?: TransferChanged) {
   const session = new Map<string, Draft>();
-  return (library: string | null, key: string, provisional?: string) => {
+  function open(library: string | null, key: string, provisional?: string) {
     const id = JSON.stringify([library, key]);
     let draft = session.get(id);
     if (!draft) {
@@ -197,13 +272,13 @@ export function createDrafts() {
         let previous = JSON.stringify([library, provisional]);
         if (!session.has(previous)) previous = JSON.stringify([null, provisional]);
         draft = session.get(previous);
-        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional);
+        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional, onTransfer);
         if (draft) {
           session.delete(previous);
           draft = draft.identify(library, key);
         }
       }
-      draft ??= new Draft(library, key);
+      draft ??= new Draft(library, key, onTransfer);
       if (session.size >= draftLimit) {
         for (const [key, cached] of session) {
           if (cached.canEvict) session.delete(key);
@@ -213,7 +288,24 @@ export function createDrafts() {
       session.set(id, draft);
     }
     return draft;
-  };
+  }
+  return Object.assign(open, {
+    recover(drop: QueuedDrop) {
+      if (drop.state !== 'editing' || !drop.draftKey) return;
+      for (const draft of session.values()) if (draft.owns(drop.id)) return draft;
+      const library = drop.libraryId ?? null;
+      const primary = open(library, drop.draftKey);
+      const draft = primary.hasWork ? open(library, 'transfer:' + drop.id) : primary;
+      draft.recover(drop);
+      return draft;
+    },
+    discard(id: string) {
+      for (const draft of session.values()) draft.discard(id);
+    },
+    flush(id: string) {
+      for (const draft of session.values()) if (draft.owns(id)) return draft.flush();
+    }
+  });
 }
 
 // A rejection can be retried either in the original draft or in Transfers.
@@ -237,7 +329,7 @@ export class TransferDrafts {
 
   find(draft: Draft, post: CapturePost) {
     for (const [id, held] of this.held) {
-      if (held.draft === draft && held.post.body === post.body &&
+      if (held.draft === draft && (post.files.length || held.post.body === post.body) &&
           held.post.files.length === post.files.length &&
           held.post.files.every((file, i) => file === post.files[i])) return id;
     }
