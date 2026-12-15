@@ -120,6 +120,63 @@ func TestBackToBackRestoresPreserveOriginalSafetyCopy(t *testing.T) {
 	})
 }
 
+func TestRestoreRequiresEveryOriginalBeforeReplacingLibrary(t *testing.T) {
+	source, dest, hash := backupFixture(t)
+	ctx := t.Context()
+	if _, _, err := source.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(ResolveBackupRoot(dest), "blobs", hash[:2], hash[2:4], hash)
+	if err := os.Remove(original); err != nil {
+		t.Fatal(err)
+	}
+	for _, cached := range []bool{false, true} {
+		target := backupHub(t)
+		id, err := target.db.LibraryID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cached {
+			p, err := target.store.Local.BlobPath(hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("damaged recording!"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := target.Restore(ctx, dest, "", true); err == nil {
+			t.Errorf("reported success with missing original (damaged cache %v)", cached)
+		}
+		if got, err := target.db.LibraryID(ctx); err != nil || got != id {
+			t.Errorf("replaced current library with incomplete backup: %s, %v", got, err)
+		}
+	}
+}
+
+func TestRestoreOnlyCopiesFilesInChosenSnapshot(t *testing.T) {
+	source, dest, _ := backupFixture(t)
+	ctx := t.Context()
+	_, manifest, err := source.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(ResolveBackupRoot(dest), "blobs", "aa", "aa", strings.Repeat("a", 64))
+	if err := os.MkdirAll(filepath.Dir(other), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("unrelated broken file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := backupHub(t).Restore(ctx, dest, manifest.LatestSnapshot, true)
+	if err != nil || res.RestoredBlobs != 1 {
+		t.Fatalf("unrelated file affected restore: %+v, %v", res, err)
+	}
+}
+
 func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	ctx := context.Background()
 	srcDir := t.TempDir()

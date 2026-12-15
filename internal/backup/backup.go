@@ -241,7 +241,7 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 	}
 
 	// Incrementally sync all managed blobs with SHA-256 verification.
-	managed, err := m.db.ListManagedBlobs(ctx)
+	managed, err := db.ListSnapshotManagedBlobs(ctx, tmpSnap)
 	if err != nil {
 		return failRun(fmt.Errorf("list managed blobs: %w", err))
 	}
@@ -251,10 +251,10 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 			return failRun(ctx.Err())
 		}
 		h := strings.ToLower(strings.TrimSpace(b.Hash))
-		if len(h) != 64 {
-			continue
+		dst, err := backupBlobPath(blobsDir, h)
+		if err != nil {
+			return failRun(err)
 		}
-		dst := filepath.Join(blobsDir, h[0:2], h[2:4], h)
 		if info, err := os.Stat(dst); err == nil && !info.IsDir() {
 			if actual, herr := fileSHA256(dst); herr == nil && actual == h {
 				protectedBlobs++
@@ -421,36 +421,44 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		return RestoreResult{}, err
 	}
 
+	defer m.store.BeginIngest()()
 	var restoredBlobs int64
 	if copyBlobs {
 		blobsDir := filepath.Join(root, "blobs")
-		var blobErr error
-		_ = filepath.WalkDir(blobsDir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || blobErr != nil {
-				return nil
+		files, err := db.ListSnapshotManagedBlobs(ctx, snapPath)
+		if err != nil {
+			return RestoreResult{}, fmt.Errorf("read snapshot files: %w", err)
+		}
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return RestoreResult{}, err
 			}
-			name := strings.ToLower(d.Name())
-			if len(name) != 64 {
-				return nil
+			hash := strings.ToLower(strings.TrimSpace(file.Hash))
+			p, err := backupBlobPath(blobsDir, hash)
+			if err != nil {
+				return RestoreResult{}, err
 			}
-			if _, ok := m.store.Store.LocalPath(name); ok {
-				restoredBlobs++
-				return nil
+			local, present := m.store.Store.LocalPath(hash)
+			if present {
+				p = local
 			}
-			actual, herr := fileSHA256(p)
-			if herr != nil || actual != name {
-				blobErr = fmt.Errorf("backup blob %s failed integrity check", name[:12])
-				return nil
+			actual, err := fileSHA256(p)
+			if err != nil {
+				return RestoreResult{}, fmt.Errorf("read original %s: %w", hash[:12], err)
 			}
-			if _, _, _, perr := m.store.Store.PutFromFile(ctx, p, false); perr != nil {
-				blobErr = fmt.Errorf("restore blob %s: %w", name[:12], perr)
-				return nil
+			if actual != hash {
+				return RestoreResult{}, fmt.Errorf("original %s failed integrity check", hash[:12])
+			}
+			if !present {
+				got, _, _, err := m.store.Store.PutFromFile(ctx, p, false)
+				if err != nil {
+					return RestoreResult{}, fmt.Errorf("restore blob %s: %w", hash[:12], err)
+				}
+				if got != hash {
+					return RestoreResult{}, fmt.Errorf("original %s changed during restore", hash[:12])
+				}
 			}
 			restoredBlobs++
-			return nil
-		})
-		if blobErr != nil {
-			return RestoreResult{}, blobErr
 		}
 	}
 
@@ -465,7 +473,6 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 	}
 
 	// Rebuild views/ symlinks cleanly for restored attachments.
-	defer m.store.BeginIngest()()
 	if atts, err := m.db.ListAllAttachmentsForViews(ctx); err == nil {
 		for _, a := range atts {
 			m.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
@@ -490,6 +497,13 @@ func (m *Manager) ShouldRunScheduled(ctx context.Context) bool {
 	}
 	interval := time.Duration(max(1, st.IntervalHours)) * time.Hour
 	return time.Since(*st.LastRunAt) >= interval
+}
+
+func backupBlobPath(dir, hash string) (string, error) {
+	if _, err := hex.DecodeString(hash); err != nil || len(hash) != sha256.Size*2 {
+		return "", errors.New("invalid original file hash in snapshot")
+	}
+	return filepath.Join(dir, hash[:2], hash[2:4], hash), nil
 }
 
 func availableName(dir, stem, ext string) (string, error) {
