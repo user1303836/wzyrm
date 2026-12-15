@@ -1,7 +1,9 @@
 import { getPreferenceValues } from "@raycast/api";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 
 export interface Preferences {
   hubUrl: string;
@@ -335,30 +337,34 @@ export async function downloadAttachmentToTemp(att: Attachment): Promise<string>
   const dir = path.join(os.tmpdir(), "wzyrm-raycast", att.id);
   const dest = path.join(dir, safeName);
 
-  if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
-    return dest;
-  }
-
   const url = resolveApiUrl(att.content_url);
   if (!isSameHubOrigin(url)) {
     throw new Error("Refused to download attachment from off-origin URL");
   }
 
-  fs.mkdirSync(dir, { recursive: true });
+  const managed = att.storage_mode !== "linked";
+  const cached = await fs.promises.stat(dest).catch(() => undefined);
+  if (managed && cached?.isFile() && cached.size === att.size_bytes) return dest;
+
+  await fs.promises.mkdir(dir, { recursive: true });
+  const temp = path.join(dir, randomUUID() + ".part");
   const { signal, didTimeout, cleanup } = createRequestSignal(undefined, DOWNLOAD_TIMEOUT_MS);
   try {
-    const resp = await fetch(url, { headers: authHeaders(url), signal });
+    const resp = await fetch(url, { headers: authHeaders(url), signal }).catch(err => {
+      throw formatNetworkError(err, didTimeout());
+    });
     if (!resp.ok) {
       throw formatHttpError(resp.status, `Failed to fetch attachment (HTTP ${resp.status})`);
     }
-    const buf = Buffer.from(await resp.arrayBuffer());
-    fs.writeFileSync(dest, buf);
+    if (!resp.body) throw new Error("Incomplete attachment download");
+    const output = fs.createWriteStream(temp, { flags: "wx", mode: 0o600 });
+    await resp.body.pipeTo(Writable.toWeb(output), { signal });
+    if (managed && output.bytesWritten !== att.size_bytes) throw new Error("Incomplete attachment download");
+    await fs.promises.rename(temp, dest);
     return dest;
   } catch (err) {
-    if (err instanceof Error && (err.message.startsWith("Unauthorized") || err.message.startsWith("Forbidden") || err.message.startsWith("Failed to fetch"))) {
-      throw err;
-    }
-    throw formatNetworkError(err, didTimeout());
+    await fs.promises.unlink(temp).catch(() => {});
+    throw didTimeout() ? formatNetworkError(err, true) : err;
   } finally {
     cleanup();
   }
