@@ -3,6 +3,7 @@
   import { autofocus, escape, focusPanel } from '../lib/focus';
   import { untrack } from 'svelte';
   import type { Channel, Item } from '../lib/types';
+  import { normalizeTabUrl } from '../lib/tabResume';
   import { createTabDump } from '../lib/api';
   import {
     closeBrowserWindow,
@@ -60,7 +61,7 @@
   }
 
   function windowDumpableTabs(w: BrowserWindowTabs): DetectedTab[] {
-    return keepPinned ? w.tabs.filter((t) => !t.pinned) : w.tabs;
+    return w.tabs.filter(t => (!keepPinned || !t.pinned) && normalizeTabUrl(t.url));
   }
 
   function dedupeTabs(winList: BrowserWindowTabs[], excludePinned: boolean): DetectedTab[] {
@@ -69,7 +70,7 @@
     for (const w of winList) {
       for (const t of w.tabs) {
         if (excludePinned && t.pinned) continue;
-        const norm = t.url.trim();
+        const norm = normalizeTabUrl(t.url);
         if (!norm || seen.has(norm)) continue;
         seen.add(norm);
         out.push(t);
@@ -102,7 +103,7 @@
     for (const w of selectedWindows) {
       for (const t of w.tabs) {
         if (!t.pinned) continue;
-        const norm = t.url.trim();
+        const norm = normalizeTabUrl(t.url);
         if (!norm || seen.has(norm)) continue;
         seen.add(norm);
         count++;

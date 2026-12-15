@@ -117,6 +117,7 @@ await test('all JS files pass node --check syntax validation', () => {
     'popup.js',
     'lib/api.js',
     'lib/recovery.js',
+    'lib/saved.js',
     'content/harvest.js',
     'content/snap.js'
   ];

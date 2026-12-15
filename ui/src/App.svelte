@@ -71,7 +71,6 @@
     fetchItem,
     fetchPrefs,
     fetchStatus,
-    fetchTabDump,
     fileLink,
     getAuthToken,
     getEffectiveHubUrl,
@@ -174,7 +173,6 @@
     openFloatWindow,
     openShelfWindow,
     shelfEvents,
-    openUrlsInNewBrowserWindow,
     prewarmDragAttachments,
     revealInFinder,
     saveAttachmentToDownloads,
@@ -200,9 +198,11 @@
   import ItemCard from './components/ItemCard.svelte';
   import { arenaCollections, hasArenaLink, type ArenaCollection } from './lib/arena';
   import type ArenaCollectionView from './components/ArenaCollectionView.svelte';
+  import { tabDumpActions } from './lib/tabActions';
   import TabDumpCard from './components/TabDumpCard.svelte';
   import DragPreview from './components/DragPreview.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
+  import { openWithActions } from './lib/openWith';
   import MediaGrid from './components/MediaGrid.svelte';
   import AudioBrowser from './components/AudioBrowser.svelte';
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
@@ -1514,28 +1514,6 @@
     };
   }
 
-  async function openTabDumpUrlsInWindow(item: Item) {
-    try {
-      const detail = await fetchTabDump(item.id);
-      const urls = detail.tabs
-        .map(
-          (t) =>
-            t.links?.[0]?.canonical_url ||
-            t.links?.[0]?.url ||
-            (typeof t.metadata?.tab_url === 'string' ? t.metadata.tab_url : t.body)
-        )
-        .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
-      if (urls.length === 0) {
-        showToast('No remaining tabs to open');
-        return;
-      }
-      const opened = await openUrlsInNewBrowserWindow(urls);
-      showToast(`Opened ${opened} ${opened === 1 ? 'tab' : 'tabs'} in a new browser window`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to open tabs');
-    }
-  }
-
   async function keepOnShelf(item: Item, att?: Attachment) {
     try {
       await shelf.add([shelfEntry(item, att)]);
@@ -1678,6 +1656,10 @@
       });
     }
     if (tauriActive && !att.source_offline) {
+      if (!item._queued) {
+        const { defaultApp, submenu } = openWithActions(att, showToast);
+        entries.push(defaultApp, submenu);
+      }
       entries.push({
         kind: 'action',
         id: 'reveal',
@@ -1759,13 +1741,7 @@
         icon: 'app-window',
         onSelect: () => openTabDump(item.id)
       });
-      entries.push({
-        kind: 'action',
-        id: 'open-dump-win',
-        label: 'Open Tabs in New Window',
-        icon: 'external-link',
-        onSelect: () => openTabDumpUrlsInWindow(item)
-      });
+      entries.push(...tabDumpActions(item.id, showToast));
     } else {
       if (firstLink) {
         const linkUrl = firstLink.canonical_url || firstLink.url;
@@ -1809,6 +1785,10 @@
       }
       if (firstAtt && !firstAtt.source_offline) entries.push(copyFileAction(item, firstAtt));
       if (firstAtt && tauriActive && !firstAtt.source_offline) {
+        if (!item._queued) {
+          const { defaultApp, submenu } = openWithActions(firstAtt, showToast);
+          entries.push(defaultApp, submenu);
+        }
         entries.push({
           kind: 'action',
           id: 'reveal',
@@ -4731,6 +4711,12 @@
           initialHub === getEffectiveHubUrl() && activeChannel?.id === lastChannel?.id;
         if (warm && !reconcile && !feedRequestSeq) items = [];
         await loadFeed(activeNav, { warm: reconcile, silent: reconcile && !!boot });
+        const linkedItem = /^#channel\/[^/]+\/item\/([a-z0-9_-]+)$/i.exec(initialHash)?.[1];
+        if (linkedItem && atStart && boot && !navControls.canBack) {
+          const library = activeLibraryId;
+          const target = await fetchItem(linkedItem).catch(() => null);
+          if (target && library === activeLibraryId && !navControls.canBack) await jumpToItem(target);
+        }
       }
       if (typeof requestIdleCallback === 'function') {
         warmPanels = requestIdleCallback(loadPanels);

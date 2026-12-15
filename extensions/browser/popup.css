@@ -12,7 +12,7 @@
 
   --ink-primary: #18181b;
   --ink-secondary: #52525b;
-  --ink-muted: #6e6e78;
+  --ink-muted: #666670;
   --ink-faint: #a1a1aa;
 
   --action-primary-bg: #1f1f23;
@@ -365,6 +365,90 @@ body {
 
 .panel[hidden] {
   display: none;
+}
+
+.saved-page,
+.resume-row {
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  font-size: 12px;
+}
+
+.saved-top,
+.saved-meta,
+.resume-row:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.saved-top strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.saved-top a,
+.resume-row button {
+  flex-shrink: 0;
+  margin-left: auto;
+  text-decoration: none;
+}
+
+.saved-meta,
+.saved-tags {
+  margin-top: 4px;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+
+.saved-meta time {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.saved-next:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: -3px -4px -3px auto;
+  padding: 3px 4px;
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.saved-next:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.saved-channel,
+.saved-tags,
+.resume-row span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saved-tags:empty,
+.saved-note:empty {
+  display: none;
+}
+
+.saved-note {
+  max-height: 5.6em;
+  margin-top: 6px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .page-card {
@@ -965,16 +1049,41 @@ body {
 }
 
 .status-msg.ok {
-  color: var(--status-ok);
+  color: color-mix(in srgb, var(--status-ok) 70%, var(--ink-primary));
   font-weight: 500;
 }
 
 .status-msg.err {
-  color: var(--status-danger);
+  color: color-mix(in srgb, var(--status-danger) 70%, var(--ink-primary));
   font-weight: 500;
 }
 
 #retry-clips[hidden] { display: none; }
+
+#retry-clips {
+  position: relative;
+  isolation: isolate;
+  border: 0;
+  padding: 0 11px;
+  background: transparent;
+}
+
+#retry-clips::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  z-index: -1;
+  pointer-events: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+#retry-clips:hover:not(:disabled)::before {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
 
 .footer-right {
   display: flex;

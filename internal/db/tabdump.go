@@ -104,7 +104,7 @@ var appTabHosts = map[string]bool{
 
 func IsDumpableTabURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
+	if err != nil || u.User != nil {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -190,13 +190,11 @@ func (d *DB) CreateTabDump(ctx context.Context, in CreateTabDumpInput) (*TabDump
 
 	for _, raw := range in.Tabs {
 		cleanURL := strings.TrimSpace(raw.URL)
-		if !IsDumpableTabURL(cleanURL) {
+		_, key := webURLKey(cleanURL, browserTab)
+		if _, dup := seenURL[key]; key == "" || dup {
 			continue
 		}
-		if _, dup := seenURL[cleanURL]; dup {
-			continue
-		}
-		seenURL[cleanURL] = struct{}{}
+		seenURL[key] = struct{}{}
 
 		kind, dom := ClassifyTabURL(cleanURL)
 		if kind == "app" {

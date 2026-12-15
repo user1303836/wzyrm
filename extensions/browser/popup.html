@@ -112,6 +112,26 @@
 
     <main class="body">
       <section class="panel" id="panel-page" role="tabpanel" aria-labelledby="tab-page">
+        <section class="saved-page" id="saved-page" aria-label="Already saved" hidden>
+          <div class="saved-top">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4-7 4Z"/><path d="m9 10 2 2 4-4"/>
+            </svg>
+            <strong>Already saved</strong>
+            <a class="link-btn" target="_blank" rel="noopener noreferrer">Open in wzyrm</a>
+          </div>
+          <div class="saved-meta">
+            <span class="saved-channel"></span><time></time>
+            <button type="button" class="saved-next" title="Show next save" hidden>
+              <span></span>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 4 4 4-4 4"/>
+              </svg>
+            </button>
+          </div>
+          <div class="saved-tags"></div>
+          <div class="saved-note"></div>
+        </section>
         <div class="page-card">
           <input class="page-title-input" id="page-title" type="text" placeholder="Page title" aria-label="Page title">
           <div class="page-url mono" id="page-url">Loading tab...</div>
@@ -187,6 +207,10 @@
       </section>
 
       <section class="panel" id="panel-tabs" role="tabpanel" aria-labelledby="tab-tabs" hidden>
+        <div class="resume-row" id="resume-row" hidden>
+          <span id="resume-summary"></span>
+          <button type="button" class="link-btn" id="resume-tabs">Reopen missing</button>
+        </div>
         <div class="tabs-scope-bar" id="tabs-scope-bar" role="group" aria-label="Tab dump scope" hidden>
           <button type="button" class="scope-btn active" data-scope="current" id="btn-scope-current" aria-pressed="true">This window (0)</button>
           <button type="button" class="scope-btn" data-scope="all" id="btn-scope-all" aria-pressed="false">All windows (0)</button>

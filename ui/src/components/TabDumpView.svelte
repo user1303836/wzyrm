@@ -4,7 +4,9 @@
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
   import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
-  import { openUrlsInNewBrowserWindow } from '../lib/native';
+  import { detectOpenTabs, isTauri, openUrlsInNewBrowserWindow } from '../lib/native';
+  import { normalizeTabUrl, tabSession, tabUrl } from '../lib/tabResume';
+  import { openedTabsNotice } from '../lib/tabActions';
   import Icon from './Icon.svelte';
   import TagInput from './TagInput.svelte';
   import { autofocus } from '../lib/focus';
@@ -80,6 +82,8 @@
 
   let autoExtracting = $state(false);
   let openingWindow = $state(false);
+  let openTabs = $state.raw<Set<string> | null>(null);
+  let detection = 0;
   let changingBatch = $state(false);
   let taggingCount = $state(0);
   const busyBatch = $derived(changingBatch || taggingCount > 0);
@@ -120,14 +124,6 @@
     }
     update(options);
     return { update };
-  }
-
-  function tabUrl(it: Item): string {
-    const lk = it.links?.[0];
-    if (lk?.canonical_url) return lk.canonical_url;
-    if (lk?.url) return lk.url;
-    if (typeof it.metadata?.tab_url === 'string' && it.metadata.tab_url) return it.metadata.tab_url;
-    return it.body.trim();
   }
 
   function tabDomain(it: Item): string {
@@ -269,6 +265,8 @@
 
   const visibleOrderIds = $derived(groups.flatMap((g) => g.items.map((it) => it.id)));
   const selectedCount = $derived(selectedIds.size);
+  const targetTabs = $derived(selectedCount ? tabs.filter(tab => selectedIds.has(tab.id)) : filteredTabs);
+  const session = $derived(tabSession(targetTabs, openTabs));
   const allFilteredSelected = $derived(
     filteredTabs.length > 0 && filteredTabs.every((it) => selectedIds.has(it.id))
   );
@@ -458,22 +456,42 @@
     }
   }
 
-  async function handleOpenInWindow(targetTabs?: Item[]) {
+  async function refreshOpenTabs() {
+    const request = ++detection;
+    const keys = await detectOpenTabs();
+    if (request !== detection) return null;
+    openTabs = keys;
+    return keys;
+  }
+
+  $effect(() => {
+    if (!itemId || !isTauri()) return;
+    openTabs = null;
+    void refreshOpenTabs();
+    const refresh = () => { if (!openingWindow) void refreshOpenTabs(); };
+    window.addEventListener('focus', refresh);
+    return () => {
+      detection++;
+      window.removeEventListener('focus', refresh);
+    };
+  });
+
+  async function handleOpenInWindow(source = targetTabs, missingOnly = false) {
     if (openingWindow) return;
-    const source =
-      targetTabs ??
-      (selectedIds.size > 0 ? tabs.filter((t) => selectedIds.has(t.id)) : filteredTabs);
-    const urls = source
-      .map(tabUrl)
-      .filter((u) => /^https?:\/\//i.test(u));
-    if (urls.length === 0) {
-      onToast('No valid http(s) URLs to open');
-      return;
-    }
     openingWindow = true;
+    const id = itemId;
     try {
+      const keys = missingOnly ? await refreshOpenTabs() : openTabs;
+      if (id !== itemId) return;
+      if (missingOnly && !keys) return onToast('Could not check open tabs. Use Open all to continue.');
+      const current = tabSession(source, keys);
+      const urls = missingOnly ? current.missing : current.urls;
+      if (!urls.length) return onToast(missingOnly ? 'All tabs are already open' : 'No remaining tabs to open');
       const opened = await openUrlsInNewBrowserWindow(urls);
-      onToast(`Opened ${opened} ${opened === 1 ? 'tab' : 'tabs'} in a new browser window`);
+      if (id !== itemId) return;
+      if (keys && opened === urls.length) openTabs = new Set([...keys, ...urls.map(normalizeTabUrl)]);
+      else if (isTauri()) void refreshOpenTabs();
+      onToast(openedTabsNotice(opened, urls.length));
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to open tabs');
     } finally {
@@ -618,14 +636,22 @@
   ];
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
+{#snippet openIndicator(url: string)}
+  {#if openTabs?.has(normalizeTabUrl(url))}
+    <span data-tab-open class="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] shrink-0" title="Already open in a browser window">
+      <Icon name="browser-tabs" size={12} /> Open
+    </span>
+  {/if}
+{/snippet}
+
+<div class="dump flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)] relative">
   <!-- Full-canvas header matching App.svelte height + macOS traffic-light clearance -->
   <header
     data-wzyrm-part="header"
     data-tauri-drag-region={tauriMac ? '' : undefined}
     class="workspace-header main-header"
   >
-    <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+    <div class="dump-path flex items-center gap-1.5 min-w-0 overflow-hidden">
       <button
         type="button"
         onclick={onOpenMobileSidebar}
@@ -649,13 +675,14 @@
         type="button"
         onclick={onBack}
         class="h-7 px-2 rounded-md text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+        aria-label={`Back to ${channelLabel(sourceSlug)}`}
         title={`Back to ${channelLabel(sourceSlug)}`}
       >
         <Icon name="arrow-left" size={13} />
-        <span class="font-mono-meta hidden sm:inline">{channelLabel(sourceSlug)}</span>
+        <span class="font-mono-meta hidden @[660px]/toolbar:inline">{channelLabel(sourceSlug)}</span>
       </button>
 
-      <span class="text-[var(--border-strong)] shrink-0">/</span>
+      <span class="hidden @[660px]/toolbar:inline text-[var(--border-strong)] shrink-0">/</span>
 
       <h1 oncontextmenu={(e) => parent && onItemContextMenu(e, parent)} class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
         {dumpTitle}
@@ -666,7 +693,7 @@
       </span>
 
       {#if stats.pending > 0}
-        <span class="hidden md:inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
+        <span class="hidden @[810px]/toolbar:inline-flex items-center gap-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">
           <svg class="w-3 h-3 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
             <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -676,31 +703,38 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="dump-actions flex items-center gap-1.5 shrink-0">
       <button
         type="button"
         disabled={autoExtracting || tabs.length === 0}
         onclick={handleAutoExtract}
         class="h-7 px-2.5 rounded-md bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
+        aria-label="Apply filing rules"
         title="Apply filing rules"
       >
         <Icon name="sliders" size={12} />
-        <span class="hidden sm:inline">{autoExtracting ? 'Extracting…' : 'Auto-Extract (Rules)'}</span>
-        <span class="sm:hidden">Rules</span>
+        <span class="hidden @[735px]/toolbar:inline">{autoExtracting ? 'Extracting…' : 'Auto-Extract (Rules)'}</span>
+        <span class="hidden @[340px]/toolbar:inline @[735px]/toolbar:hidden">Rules</span>
       </button>
 
+      {#if openTabs && session.urls.length}
+        <button type="button" disabled={openingWindow || !session.missing.length}
+          onclick={() => handleOpenInWindow(targetTabs, true)}
+          title="Reopen only tabs missing from your browser windows"
+          class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:text-[var(--ink-muted)] disabled:cursor-default">
+          <Icon name="browser-tabs" size={13} />
+          <span>Reopen missing ({session.missing.length})</span>
+        </button>
+      {/if}
       <button
         type="button"
-        disabled={openingWindow || tabs.length === 0}
+        disabled={openingWindow || !session.urls.length}
         onclick={() => handleOpenInWindow()}
         class="h-7 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
         title={selectedCount > 0 ? `Open ${selectedCount} selected tabs in a new browser window` : 'Open all remaining tabs in a new browser window'}
       >
         <Icon name="external-link" size={12} />
-        <span class="hidden md:inline">
-          {selectedCount > 0 ? `Open ${selectedCount} in Window` : 'Open in New Window'}
-        </span>
-        <span class="md:hidden">Open</span>
+        <span>{selectedCount > 0 ? `Open ${selectedCount}` : 'Open all'}</span>
       </button>
     </div>
   </header>
@@ -724,12 +758,18 @@
         {/each}
       </div>
 
-      <span class="hidden lg:inline font-mono-meta text-[11px] text-[var(--ink-muted)] tabular-nums">
-        {stats.domains} {stats.domains === 1 ? 'site' : 'sites'}
-        {#if stats.app_tabs > 0}
-          · {stats.app_tabs} app {stats.app_tabs === 1 ? 'tab' : 'tabs'}
-        {/if}
-      </span>
+      {#if openTabs && session.urls.length}
+        <span class="text-[11.5px] text-[var(--ink-secondary)] tabular-nums" role="status">
+          {session.missing.length} missing · {session.alreadyOpen} already open
+        </span>
+      {:else}
+        <span class="hidden lg:inline font-mono-meta text-[11px] text-[var(--ink-muted)] tabular-nums">
+          {stats.domains} {stats.domains === 1 ? 'site' : 'sites'}
+          {#if stats.app_tabs > 0}
+            · {stats.app_tabs} app {stats.app_tabs === 1 ? 'tab' : 'tabs'}
+          {/if}
+        </span>
+      {/if}
     </div>
 
     <div class="flex items-center gap-2 min-w-0">
@@ -1042,6 +1082,7 @@
                         </div>
 
                         <div class="flex items-center gap-1 shrink-0">
+                          {@render openIndicator(url)}
                           {#if appTab}
                             <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)]">
                               App tab
@@ -1275,6 +1316,7 @@
                       >
                         {title}
                       </a>
+                      {@render openIndicator(url)}
 
                       {#if appTab}
                         <span class="font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-muted)] shrink-0">
@@ -1480,3 +1522,24 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .dump { container: dump / inline-size; }
+
+  @container dump (max-width: 545px) {
+    .dump header {
+      height: auto;
+      flex-wrap: wrap;
+      row-gap: 0;
+      padding-bottom: 7px;
+    }
+    .dump-path { height: var(--titlebar-height); }
+    .dump-actions { width: 100%; justify-content: flex-end; }
+    .dump-actions button { padding-inline: 6px; white-space: nowrap; }
+  }
+
+  @container toolbar (max-width: 275px) {
+    .dump-actions button span { font-size: 11px; }
+    .dump-actions button:not(:first-child) :global(svg) { display: none; }
+  }
+</style>

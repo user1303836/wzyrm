@@ -1182,6 +1182,41 @@ func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item
 	return &items[0], nil
 }
 
+// WorkspaceItems resolves all targets in one snapshot, without expanding references
+// to posts outside the requested set. IDs must be distinct.
+func (d *DB) WorkspaceItems(ctx context.Context, ids, channels []string) ([]model.Item, error) {
+	filter, args, err := itemIDFilter(ids)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT ` + itemSelectColumns + ` FROM items i JOIN channels c ON i.channel_id=c.id
+		WHERE i.deleted_at IS NULL AND i.id IN ` + filter
+	if channels != nil {
+		allowed, values, err := itemIDFilter(channels)
+		if err != nil {
+			return nil, err
+		}
+		query += " AND c.slug IN " + allowed
+		args = append(args, values...)
+	}
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	items, err := d.queryAndHydrateItemsQ(ctx, tx, query, args, len(ids), false)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) != len(ids) {
+		if channels != nil {
+			return nil, ErrForbidden
+		}
+		return nil, ErrNotFound
+	}
+	return items, nil
+}
+
 type ListItemsFilter struct {
 	ChannelID   string
 	ThreadID    *string
@@ -2532,6 +2567,115 @@ func (d *DB) UpdateAttachmentTranscript(ctx context.Context, attID, text string,
 		return nil, err
 	}
 	return ev, nil
+}
+
+type LinkMatch struct {
+	ItemID      string   `json:"item_id"`
+	ChannelSlug string   `json:"channel_slug"`
+	ChannelName string   `json:"channel_name"`
+	CreatedAt   string   `json:"created_at"`
+	Body        string   `json:"body"`
+	Tags        []string `json:"tags"`
+	Title       string   `json:"title"`
+	URL         string   `json:"url"`
+}
+
+type urlPurpose uint8
+
+const (
+	savedPage urlPurpose = iota
+	browserTab
+)
+
+func webURLKey(raw string, purpose urlPurpose) (host, key string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", ""
+	}
+	host = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	if host == "" {
+		return "", ""
+	}
+	port := u.Port()
+	if u.Scheme == "http" && port == "80" || u.Scheme == "https" && port == "443" {
+		port = ""
+	}
+	query := u.Query()
+	for name := range query {
+		k := strings.ToLower(name)
+		if strings.HasPrefix(k, "utm_") || k == "fbclid" || k == "gclid" || k == "igshid" || (purpose == savedPage && (k == "s" || k == "t")) {
+			query.Del(name)
+		}
+	}
+	key = host + ":" + port + strings.TrimRight(u.EscapedPath(), "/") + "?" + query.Encode()
+	// A browser session can contain distinct application routes on the same page.
+	if purpose == browserTab && (strings.Contains(u.EscapedFragment(), "/") || strings.HasPrefix(u.Fragment, "!") || host == "mail.google.com") {
+		key += "#" + u.EscapedFragment()
+	}
+	return host, key
+}
+
+// LookupLink narrows by host in the existing FTS index, then compares complete
+// URLs. A host match in prose or in an archived article alone is insufficient.
+func (d *DB) LookupLink(ctx context.Context, raw string, channels []string) ([]LinkMatch, error) {
+	host, key := webURLKey(raw, savedPage)
+	if key == "" || len(raw) > 16384 {
+		return nil, fmt.Errorf("%w: expected an HTTP or HTTPS URL", ErrInvalidInput)
+	}
+	query := `SELECT i.id, c.slug, c.name, i.created_at, i.body,
+		(SELECT json_group_array(json_array(url,canonical_url,title)) FROM link_embeds WHERE item_id=i.id),
+		(SELECT json_group_array(t.name ORDER BY t.name) FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id=i.id)
+		FROM items_fts f JOIN items i ON i.id=f.item_id JOIN channels c ON c.id=i.channel_id
+		WHERE i.deleted_at IS NULL AND items_fts MATCH ?`
+	args := []any{`{body link_text} : "` + strings.ReplaceAll(host, `"`, `""`) + `"`}
+	if channels != nil {
+		filter, values, err := itemIDFilter(channels)
+		if err != nil {
+			return nil, err
+		}
+		query += " AND c.slug IN " + filter
+		args = append(args, values...)
+	}
+	rows, err := d.sql.QueryContext(ctx, query+" ORDER BY i.created_at DESC, i.id DESC", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	matches := []LinkMatch{}
+	for len(matches) < 10 && rows.Next() {
+		var m LinkMatch
+		var linksJSON, tagsJSON string
+		if err := rows.Scan(&m.ItemID, &m.ChannelSlug, &m.ChannelName, &m.CreatedAt, &m.Body, &linksJSON, &tagsJSON); err != nil {
+			return nil, err
+		}
+		var links [][3]string
+		if err := json.Unmarshal([]byte(linksJSON), &links); err != nil {
+			return nil, err
+		}
+		for _, link := range links {
+			_, original := webURLKey(link[0], savedPage)
+			_, canonical := webURLKey(link[1], savedPage)
+			if key == original || key == canonical {
+				m.URL, m.Title = link[0], link[2]
+				break
+			}
+		}
+		if m.URL == "" {
+			for _, bodyURL := range ExtractURLs(m.Body) {
+				if _, candidate := webURLKey(bodyURL, savedPage); candidate == key {
+					m.URL = bodyURL
+					break
+				}
+			}
+		}
+		if m.URL != "" {
+			if err := json.Unmarshal([]byte(tagsJSON), &m.Tags); err != nil {
+				return nil, err
+			}
+			matches = append(matches, m)
+		}
+	}
+	return matches, rows.Err()
 }
 
 func (d *DB) ListPendingLinks(ctx context.Context, limit int) ([]model.LinkEmbed, error) {

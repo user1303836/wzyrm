@@ -844,7 +844,7 @@ func (d *DB) writeItemFTSTx(ctx context.Context, tx *sql.Tx, itemID, body, filen
 
 // Conservative inline #tag extractor (ignores URL fragments, hex colors, markdown headings).
 var (
-	urlRegex       = regexp.MustCompile(`https?://[^\s<>()]+`)
+	urlRegex       = regexp.MustCompile(`(?i)https?://[^\s<>()]+`)
 	hexColorRegex  = regexp.MustCompile(`^[0-9a-fA-F]{3}([0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$`)
 	inlineTagRegex = regexp.MustCompile(`(?:^|[\s,(])#([a-zA-Z][a-zA-Z0-9_-]{1,39})\b`)
 )

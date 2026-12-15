@@ -15,6 +15,7 @@
   import ShareDialog from './ShareDialog.svelte';
   import AssetQuickLook from './AssetQuickLook.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
+  import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
 
   let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
@@ -249,6 +250,7 @@
           {/if}
           <button title="Copy" aria-label="Copy shelf" onclick={copy}><Icon name="copy" size={14} /></button>
           <button title="Share" aria-label="Share shelf" onclick={() => sharing = shelfTargets(entries)}><Icon name="share" size={14} /></button>
+          {#if !detached}<WorkspaceExport {entries} {onNotify} />{/if}
           <button title="Save as Reference" aria-label="Save as Reference" onclick={openForm}>
             <Icon name="bookmark" size={14} /><span class="label">Save as Reference</span>
           </button>

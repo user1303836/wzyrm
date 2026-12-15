@@ -12,14 +12,20 @@ Zero-build Manifest V3 companion clipper for `wzyrm`. Works in Chrome, Arc, Brav
 
 ## Modes
 
-- **Save:** Save the active tab URL, title, note, and inline `#tags` to any channel (default `#general`).
+- **Save** captures the active page, title, note and inline `#tags`. **Already saved** shows the most recent match. Hover over the time for the exact date, cycle through earlier saves or choose **Open in wzyrm** to jump to the post. You can still add a new note and save again.
 - **Images:** Discover images on the page (`<img>`, `<picture>`, high-res `srcset`, CSS `background-image`), filter by size and format, multi-select thumbnails, and upload together in one multi-image item with the source URL attached.
 - **Snap:** Hover any DOM element on the page (`Up`/`Down` to walk parent/child, `Esc` to cancel) and click to capture a cropped Retina-accurate PNG straight to your chosen channel.
-- **Tabs:** Dump open web tabs from the current window or across all windows into a single Tab Dump card, keeping pinned tabs open by default and closing tabs only after `wzyrmd` confirms persistence.
+- **Tabs** saves a window or all windows to one Tab Dump. Pinned tabs stay open by default. The extension waits for the hub to confirm the save before closing tabs. **Reopen missing** checks all windows in this browser and opens just the missing pages from this browser’s last dump in a new window.
 - **Context Menu:** Right-click any page, link, image, or text selection to save directly to `#general`. If a clip fails, reopen the popup and click **Retry**. Pending clips stay local to this browser and the original hub.
+
+## Page checks
+
+After you configure a hub, activating a tab or finishing navigation sends the active web address to that hub to check for earlier saves. The toolbar shows `1` for a match. Private tabs, browser pages, addresses containing credentials and the hub itself are excluded. The lookup omits fragments and common tracking parameters. Other query parameters are sent to your hub.
+
+The worker keeps up to 64 results in memory for 30 seconds and clears them on save or connection changes. The popup can also check the local hub when you open it. A scoped token needs read access to see matches. The extension stores only the most recent dump’s hub and item ID for resume.
 
 ## Verify
 
 ```bash
-node test/manifest.test.mjs
+node --test test/*.test.mjs
 ```

@@ -11,6 +11,7 @@
   import { applyTheme, loadSavedTheme } from '../lib/theme';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
+  import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
   import ShelfBar from './ShelfBar.svelte';
 
@@ -117,6 +118,7 @@
   <header data-tauri-drag-region>
     <Icon name="layers" size={15} />
     <span data-tauri-drag-region>Shelf</span>
+    {#if $shelf.entries.length}<WorkspaceExport entries={$shelf.entries} onNotify={notify} />{/if}
     <button aria-label="Close shelf window" title="Close shelf window" onclick={close}><Icon name="x" size={15} /></button>
   </header>
   {#if $shelf.entries.length}

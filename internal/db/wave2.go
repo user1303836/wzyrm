@@ -53,13 +53,18 @@ func renameChannelReferences(ctx context.Context, tx *sql.Tx, oldSlug, newSlug s
 		WHERE key = 'last_channel' AND value_json = json_quote(?)`, newSlug, time.Now().UTC().Format(time.RFC3339Nano), oldSlug); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
+	for _, prefix := range []string{"items:write:", "items:read:", "channels:read:"} {
+		_, err = tx.ExecContext(ctx, `
 		UPDATE api_tokens SET scopes_json = (
 			SELECT json_group_array(CASE WHEN value = ?1 THEN ?2 ELSE value END)
 			FROM json_each(scopes_json)
 		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value = ?1)`,
-		"items:write:"+oldSlug, "items:write:"+newSlug)
-	return err
+			prefix+oldSlug, prefix+newSlug)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *DB) ListSavedViews(ctx context.Context) ([]model.SavedView, error) {

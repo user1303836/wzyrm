@@ -329,6 +329,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/threads/{id}", s.handleDeleteThread)
 
 	// Items
+	s.mux.HandleFunc("GET /api/v1/links/lookup", s.handleLookupLink)
+	s.mux.HandleFunc("POST /api/v1/export/bundle", s.handleExportBundle)
 	s.mux.HandleFunc("GET /api/v1/items", s.handleListGlobalItems)
 	s.mux.HandleFunc("POST /api/v1/items", s.handleCreateItem)
 	s.mux.HandleFunc("POST /api/v1/items/batch", s.handleBatchItems)

@@ -124,6 +124,8 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 ### Dragging Files, Audio Slices & Floating References (Desktop App)
 - **Gather on the shelf.** Right-click a post or file and choose **Add to Shelf**, use **Shelf** in Quick Find, or select several files and choose **Keep on Shelf**. It stays with this library on this device. Click a tile or press Space to preview. Drag within the strip to reorder, or press Alt/Option with Left or Right. **Restore shelf** is available after clearing, including from the composer after the toast disappears.
 - **Use the shelf.** In the desktop app, drag a tile out or grab the count to drag everything. Notes travel as text files. **Detach shelf** keeps it above other apps. Files dropped there are saved to the channel shown at the bottom and added to the shelf. **Save as Reference** posts the chosen files and items in order, with an optional note, to a channel without automatic expiry. References depend on the originals. **Share** previews exactly what the recipient will see for 24 hours.
+- **Export the shelf.** Choose **Export** on either shelf, or in an Are.na collection. A selection takes priority over a filter. Desktop asks where to put the folder and offers to reveal it. The browser downloads a ZIP. Open `INDEX.md` to read notes, follow source links or find an unavailable file. The `files/` folder keeps both copies of a repeated filename.
+- **Open a file in an editor.** Right-click an online attachment on desktop and choose **Open in Default App** or **Open with…**. The Inspector also has **Open with…**. Local linked files open in place. For other files, use **Save As** in the editor to keep your changes outside the app cache.
 - **Single or multi-file drag-out:** Grab any image, audio card, video, or project file directly—or select multiple items with hover checkboxes / `Cmd/Ctrl+Click` / `Shift+Click` and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames. Use the **`⋮⋮`** move grip on any card to move items between channels cleanly.
 - **Waveform slice drag-out:** Hold `Shift` and drag across any audio waveform (or click the **Trim** icon) to select a region, loop-audition it, and drag the **Drag slice** handle straight onto a DAW track (requires `ffmpeg` on the hub; downloads the trimmed clip in browsers).
 - **Trim a video.** Click the filename below a video and choose **Trim**. Drag either end of the filmstrip to see the cut frame, or drag the top edge to move the whole selection. Click the video or press `Space` to loop the cut. **Reset** restores the full timeline. Use **Drag Clip** to export the MP4 or **Save Clip** to keep the range in the channel.
@@ -144,6 +146,7 @@ Clear a cluttered browser window in one move without losing tabs:
 - **Browser Extension (`Tabs` tab):** Click the toolbar icon -> **Tabs**, optionally uncheck tabs or toggle **Keep pinned tabs open** (on by default), and click **Dump & Close Tabs** or **Dump (Keep Open)**. Tabs are only closed after the hub confirms they are safely saved.
 - **macOS desktop.** Choose **Dump browser tabs** from the right rail or **More** in a channel. Review the tabs and choose whether to close them after saving.
 - **Triage Workspace:** Click any collapsed Tab Dump card in your feed to group tabs by **Chronological**, **Site**, **Tag**, or **Type** (Articles, Media, Links, App Tabs), drag tabs into sidebar channels, run **Auto-Extract (Rules)**, or reopen selected tabs in a fresh browser window.
+- **Resume a session.** On macOS, choose **Reopen missing** in a Tab Dump or its menu to skip pages already open in the browsers wzyrm can read. In the extension, **Tabs** can resume its last dump across this browser’s windows. Use **Open all** in the web app. You may need to allow pop-ups for the hub.
 
 ### Local Auto-Tagging & Deterministic Routing Rules
 - **Auto-Tagging:** Lightweight local tagging runs with zero models (capped at 2 tags by default; auto-tags have a dashed outline and can be dismissed in **Edit tags**). Configure or switch to existing-tags-only mode under **Settings -> General**.
@@ -179,7 +182,9 @@ Zero build step—load directly from `extensions/browser/`:
 2. Click **Load unpacked** and select `extensions/browser/`.
 3. Click the **wzyrm** toolbar icon. It connects automatically to `http://127.0.0.1:7433` (click the gear icon to set a Tailscale URL and optional token). For Firefox, open `about:debugging#/runtime/this-firefox` -> **Load Temporary Add-on...** -> `extensions/browser/manifest.json`.
 
-Supports **Save Page**, **Images** (harvest & multi-select high-res images from any page into one drop), **Snap** (hover any DOM element and click for a Retina-cropped PNG), **Tabs** (safe Tab Dump), and right-click context menus.
+A **1** on the toolbar means the configured hub has a matching save. Open the popup to read the note, check tags, or jump to the post with **Open in wzyrm**. [How page checks work](../extensions/browser/README.md#page-checks)
+
+The extension supports **Save Page**, **Images** (harvest & multi-select high-res images from any page into one drop), **Snap** (hover any DOM element and click for a Retina-cropped PNG), **Tabs** (safe Tab Dump), and right-click context menus.
 
 ### macOS Apple Vision OCR Plugin (0 MB On-Device)
 Automatically extracts text from dropped screenshots using macOS `Vision` so captionless screenshots appear in `Cmd/Ctrl+K` search:

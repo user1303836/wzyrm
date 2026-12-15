@@ -290,6 +290,20 @@ async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export async function fetchWorkspaceBundle(title: string, targets: ShelfTarget[]) {
+  const response = await fetch(resolveApiUrl('/api/v1/export/bundle'), {
+    method: 'POST',
+    headers: baseHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ title, targets })
+  });
+  if (!response.ok || !response.headers.get('Content-Type')?.includes('application/zip')) {
+    if (response.status === 403) throw new Error('You don’t have access to every item in this export.');
+    if (response.status === 404) throw new Error('A file or post is no longer available.');
+    throw new Error('Could not export these items. Check your hub connection.');
+  }
+  return response;
+}
+
 export async function testHubConnection(
   hubUrl: string,
   token?: string | null
