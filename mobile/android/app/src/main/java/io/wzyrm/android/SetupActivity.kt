@@ -227,6 +227,12 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
+    private fun connectionToken(hubUrl: String): String? {
+        val token = (application as WzyrmApp).hubConfig.tokenForHub(hubUrl, tokenInput.text.toString())
+        if (token == null) tokenInput.text.clear()
+        return token
+    }
+
     private fun runConnectionTest() {
         val rawUrl = hubUrlInput.text.toString().trim()
         if (rawUrl.isEmpty()) {
@@ -242,7 +248,7 @@ class SetupActivity : AppCompatActivity() {
             showStatus(getString(R.string.setup_error_invalid_url), isError = true)
             return
         }
-        val token = tokenInput.text.toString().trim().ifEmpty { null }
+        val token = connectionToken(normalized)
         val app = application as WzyrmApp
 
         setBusy(true)
@@ -285,7 +291,7 @@ class SetupActivity : AppCompatActivity() {
             return
         }
 
-        val token = tokenInput.text.toString().trim().ifEmpty { null }
+        val token = connectionToken(normalized)
         val app = application as WzyrmApp
         val hadToken = app.hubConfig.getAuthToken() != null
         val knownLibraryId = if (testedHubUrl == normalized) testedLibraryId else null

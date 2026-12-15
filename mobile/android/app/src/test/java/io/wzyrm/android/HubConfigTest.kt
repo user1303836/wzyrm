@@ -33,6 +33,21 @@ class HubConfigTest {
     }
 
     @Test
+    fun changingHubDoesNotForwardThePrefilledToken() {
+        config.save("https://first.test", "private")
+        config.save("https://FIRST.test:443/#/music", config.getAuthToken())
+        assertEquals("private", config.getAuthToken())
+        assertEquals(null, config.tokenForHub("http://first.test", "private"))
+        assertEquals(null, config.tokenForHub("https://first.test:8443", " private "))
+        assertEquals("replacement", config.tokenForHub("second.test", "replacement"))
+        config.save("https://second.test", config.getAuthToken())
+        assertEquals(null, config.getAuthToken())
+        config.save("https://first.test", "private")
+        config.save("https://second.test", "replacement")
+        assertEquals("replacement", config.getAuthToken())
+    }
+
+    @Test
     fun latestFourDistinctChannelsComeFirstAndGeneralStaysAccessible() {
         assertEquals("general", config.shareDestination(channels))
         listOf("inbox", "photos", "ideas", "music", "clips", " music ", "").forEach(config::rememberChannel)

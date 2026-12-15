@@ -53,11 +53,17 @@ class HubConfig internal constructor(private val prefs: SharedPreferences) {
 
     fun isConfigured(): Boolean = HubUrl.isValid(getHubUrl())
 
+    fun tokenForHub(hubUrl: String, input: String?): String? {
+        val token = input?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (token == getAuthToken() && !HubUrl.isSameOrigin(getHubUrl(), HubUrl.normalize(hubUrl))) return null
+        return token
+    }
+
     fun save(hubUrl: String, authToken: String?, libraryId: String? = null) {
         val previousUrl = getHubUrl()
         val previousLibraryId = getLibraryId()
         val normalized = HubUrl.normalize(hubUrl)
-        val cleanedToken = authToken?.trim().orEmpty()
+        val cleanedToken = tokenForHub(normalized, authToken).orEmpty()
         val cleanedLibraryId = libraryId?.trim().orEmpty()
         prefs.edit()
             .putString(KEY_HUB_URL, normalized)
