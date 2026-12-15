@@ -1327,27 +1327,16 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if sq.SimilarTo != nil || sq.Color != "" || sq.Orientation != "" || sq.Screenshot {
 		indexing = s.media.BackfillVisuals(r.Context())
 	}
-	var items []model.Item
-	var err error
-	total := -1
-	if q.Get("page") == "1" {
-		items, total, err = s.db.SearchPage(r.Context(), sq)
-	} else {
-		items, err = s.db.Search(r.Context(), sq)
-	}
+	items, total, err := s.db.SearchPage(r.Context(), sq)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
 	s.markLinkedStatus(items)
+	more := sq.Offset < total-len(items)
 	response := map[string]any{
-		"query":   raw,
-		"results": items,
-	}
-	if total >= 0 {
-		response["total_count"] = total
-		response["has_older"] = sq.Offset+len(items) < total
-		response["has_newer"] = sq.Offset > 0
+		"query": raw, "results": items, "total_count": total,
+		"has_older": more, "has_more": more, "has_newer": sq.Offset > 0,
 	}
 	if r.Method == http.MethodPost {
 		response["signature"] = sq.SimilarTo

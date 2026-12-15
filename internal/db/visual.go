@@ -266,18 +266,13 @@ type fileHit struct {
 	usage *model.AssetUsage
 }
 
-func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order string, args []any, limit int, total *int) ([]model.Item, error) {
-	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
+func searchFileHits(ctx context.Context, tx *sql.Tx, q model.SearchQuery, plan searchSQL, limit int, total *int, pageAfterMatch bool) ([]fileHit, error) {
+	from := plan.from
 	var ref imageFeatures
 	if q.SimilarTo != nil {
 		ref = features(*q.SimilarTo)
-	} else {
-		from += " ORDER BY " + order + ", a.id"
+	} else if plan.order != "" {
+		from += " ORDER BY " + plan.order + ", a.id"
 	}
 	var hit fileHit
 	var hash, name, mime, raw string
@@ -286,15 +281,10 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 	dest := []any{&hit.itemID, &hit.AttachmentID}
 	var action, device, usedAt string
 	perAsset := q.Usage != nil && q.Usage.PerAsset
-	var usageTerms []searchTerm
 	if q.Usage != nil {
-		usageTerms = matchTerms(q.Text)
 		fields += ", u.action, u.source_device, u.used_at"
 		dest = append(dest, &action, &device, &usedAt)
 	}
-	// The bounded ledger can interleave siblings. Page after checking each
-	// file's words and grouping the surviving hits in last-use order.
-	pageAfterMatch := q.Usage != nil && (!perAsset || len(usageTerms) > 0)
 	if q.SimilarTo != nil {
 		fields += ", a.blob_hash"
 		dest = append(dest, &hash)
@@ -307,7 +297,7 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 		fields += ", a.metadata_json"
 		dest = append(dest, &raw)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+fields+" "+from, args...)
+	rows, err := tx.QueryContext(ctx, "SELECT "+fields+" "+from, plan.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -397,6 +387,22 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 			hits = hits[:min(len(hits), limit)]
 		}
 	}
+	return hits, nil
+}
+
+func (d *DB) searchFiles(ctx context.Context, tx *sql.Tx, q model.SearchQuery, plan searchSQL, limit int, total *int) ([]model.Item, error) {
+	perAsset := q.Usage != nil && q.Usage.PerAsset
+	var usageTerms []searchTerm
+	if q.Usage != nil {
+		usageTerms = matchTerms(q.Text)
+	}
+	// The bounded ledger can interleave siblings. Page after checking each
+	// file's words and grouping the surviving hits in last-use order.
+	pageAfterMatch := q.Usage != nil && (!perAsset || len(usageTerms) > 0)
+	hits, err := searchFileHits(ctx, tx, q, plan, limit, total, pageAfterMatch)
+	if err != nil {
+		return nil, err
+	}
 	if len(hits) == 0 {
 		return []model.Item{}, nil
 	}
@@ -440,6 +446,7 @@ func (d *DB) searchFiles(ctx context.Context, q model.SearchQuery, from, order s
 		results = append(results, item)
 	}
 	if pageAfterMatch {
+		offset := max(q.Offset, 0)
 		if total != nil {
 			*total = len(results)
 		}

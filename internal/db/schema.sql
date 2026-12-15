@@ -117,6 +117,33 @@ CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments(item_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_kind ON attachments(kind, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(blob_hash);
 
+CREATE TABLE IF NOT EXISTS file_index (
+    id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    name_key BLOB NOT NULL,
+    type_key TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    saved_at TEXT NOT NULL,
+    posted_at TEXT NOT NULL,
+    bpm REAL,
+    music_key TEXT,
+    audio_text TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_files_item ON file_index(item_id);
+CREATE INDEX IF NOT EXISTS idx_files_ext ON file_index(extension, saved_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_files_date ON file_index(saved_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_files_size ON file_index(size_bytes, id);
+CREATE INDEX IF NOT EXISTS idx_files_name ON file_index(name_key, id);
+CREATE INDEX IF NOT EXISTS idx_files_type ON file_index(type_key, id);
+CREATE INDEX IF NOT EXISTS idx_files_channel ON file_index(channel_id, kind, extension);
+CREATE INDEX IF NOT EXISTS idx_files_kind ON file_index(kind, saved_at DESC, id, extension);
+CREATE INDEX IF NOT EXISTS idx_audio_facets ON file_index(music_key, channel_id, id) WHERE kind='audio';
+CREATE INDEX IF NOT EXISTS idx_audio_bpm ON file_index(bpm, id, channel_id, music_key) WHERE kind='audio';
+
 CREATE TABLE IF NOT EXISTS asset_usage (
     id TEXT PRIMARY KEY,
     item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,

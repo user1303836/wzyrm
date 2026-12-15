@@ -277,7 +277,10 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("clean up orphaned offline pins: %w", err)
 	}
 
-	return d.migrateURLs(ctx)
+	if err := d.migrateURLs(ctx); err != nil {
+		return err
+	}
+	return d.migrateFileIndex(ctx)
 }
 
 func (d *DB) ensureLibraryID(ctx context.Context) error {
@@ -573,6 +576,9 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 	}
 
 	// Rebuild derived search indexes from restored items.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM file_index`); err != nil {
+		return "", fmt.Errorf("clear file index: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM item_urls`); err != nil {
 		return "", fmt.Errorf("clear page index: %w", err)
 	}
@@ -742,6 +748,9 @@ func (d *DB) seedDefaults(ctx context.Context) error {
 }
 
 func (d *DB) deleteItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM file_index WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM item_urls WHERE item_id = ?`, itemID); err != nil {
 		return err
 	}
@@ -783,6 +792,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	}
 
 	var filenames, extracted []string
+	hasFiles := false
 	if sourceName != "" {
 		filenames = append(filenames, sourceName)
 	}
@@ -791,6 +801,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 		return err
 	}
 	for rows.Next() {
+		hasFiles = true
 		var fn, ext string
 		if err := rows.Scan(&fn, &ext); err == nil {
 			if fn != "" {
@@ -802,6 +813,14 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if hasFiles {
+		if err := indexFiles(ctx, tx, "a.item_id = ?", itemID); err != nil {
+			return err
+		}
+	}
 
 	var linkParts, urls []string
 	lrows, err := tx.QueryContext(ctx, `SELECT url, canonical_url, domain, title, description, article_text FROM link_embeds WHERE item_id = ?`, itemID)

@@ -407,6 +407,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /s/{token}/a/{attID}", s.handlePublicShareAttachment)
 
 	// Search & Tags
+	s.mux.HandleFunc("GET /api/v1/files", s.handleFiles)
+	s.mux.HandleFunc("GET /api/v1/audio", s.handleAudio)
+	s.mux.HandleFunc("POST /api/v1/audio", s.handleAudio)
 	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	s.mux.HandleFunc("GET /api/v1/usage", s.handleListUsage)
 	s.mux.HandleFunc("POST /api/v1/usage", s.handleRecordUsage)

@@ -705,6 +705,7 @@ func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
 		}
 		ids = append(ids, it.ID)
 	}
+	live := len(ids)
 	check := func(offset, limit int, expected ...string) {
 		t.Helper()
 		q := ParseSearchQuery("wave")
@@ -713,9 +714,13 @@ func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
 		if err != nil || len(hits) != len(expected) {
 			t.Fatalf("offset %d, limit %d: got %d hits, want %d, err %v", offset, limit, len(hits), len(expected), err)
 		}
+		page, total, err := d.SearchPage(ctx, q)
+		if err != nil || len(page) != len(expected) || total != live {
+			t.Fatalf("offset %d, limit %d: got %d of %d, want %d of %d, err %v", offset, limit, len(page), total, len(expected), live, err)
+		}
 		for i, id := range expected {
-			if hits[i].ID != id {
-				t.Fatalf("hit %d: got %s, want %s", i, hits[i].ID, id)
+			if hits[i].ID != id || page[i].ID != id {
+				t.Fatalf("hit %d: got %s and %s, want %s", i, hits[i].ID, page[i].ID, id)
 			}
 		}
 	}
@@ -728,8 +733,10 @@ func TestFirstTextPageRankingAndStaleRows(t *testing.T) {
 	if _, err := d.sql.Exec("INSERT INTO items_fts(item_id, body) VALUES('missing', 'wave wave wave wave')"); err != nil {
 		t.Fatal(err)
 	}
+	live--
 	check(0, 2, ids[1], ids[0])
 	check(1, 2, ids[0], ids[2])
+	check(3, 2)
 }
 
 func TestRecentFTSRowReuseAndEviction(t *testing.T) {
