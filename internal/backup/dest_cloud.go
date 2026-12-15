@@ -192,13 +192,17 @@ func (c *cloudClient) identify(ctx context.Context) error {
 			ParentReference struct{ DriveID string }
 			CreatedBy       struct{ User struct{ DisplayName string } }
 		}
-		if err := c.getJSON(ctx, c.p.api+"/me/drive/special/approot", &res); err != nil {
+		if err := c.getJSON(ctx, c.p.api+"/me/drive/special/approot?$select=id,parentReference,createdBy", &res); err != nil {
 			return err
 		}
 		if res.ID == "" {
 			return errProvider
 		}
 		id, label = res.ParentReference.DriveID, res.CreatedBy.User.DisplayName
+		// Graph can return an app folder without its parent drive metadata.
+		if id == "" || strings.HasPrefix(c.account.ID, "approot:") {
+			id = "approot:" + res.ID
+		}
 		c.appRoot = url.PathEscape(res.ID)
 	}
 	if id == "" {

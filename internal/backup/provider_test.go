@@ -48,6 +48,7 @@ type mockCloud struct {
 	refreshes                                        int
 	stalled, release                                 chan struct{}
 	stallRead                                        bool
+	minimalAppRoot                                   bool
 }
 
 func newMockCloud(t *testing.T, id string) *mockCloud {
@@ -199,6 +200,14 @@ func (c *mockCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path == "/api/me/drive/special/approot" && c.id == oneDrive {
+		if c.minimalAppRoot {
+			id := "app-root"
+			if c.account != "studio-account" {
+				id = "different-root"
+			}
+			reply(map[string]any{"id": id, "specialFolder": map[string]string{"name": "approot"}})
+			return
+		}
 		reply(map[string]any{"id": "app-root", "parentReference": map[string]string{"driveId": c.account}, "createdBy": map[string]any{"user": map[string]string{"displayName": "Studio"}}})
 		return
 	}
@@ -534,6 +543,26 @@ func TestProviderDisasterRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOneDriveWithMinimalAppFolderMetadata(t *testing.T) {
+	ctx := t.Context()
+	cloud := newMockCloud(t, oneDrive)
+	cloud.change(func() { cloud.minimalAppRoot = true })
+	src, _, _ := backupFixture(t)
+	setup := cloud.configure(src)
+	first, point, err := src.Run(ctx)
+	check(t, err)
+	cloud.change(func() { cloud.account = "another-drive" })
+	failed, _, err := src.Run(ctx)
+	if !errors.Is(err, errAccount) || !failed.LastSuccessAt.Equal(*first.LastSuccessAt) {
+		t.Fatal("silently switched app folders")
+	}
+	cloud.change(func() { cloud.account = "studio-account" })
+	dst := backupHub(t)
+	source := Source{Provider: oneDrive, ConnectionID: cloud.signIn(dst), RecoveryKey: setup.RecoveryKey}
+	_, err = dst.Recover(ctx, RestoreRequest{Source: source, LibraryID: point.LibraryID, Snapshot: point.LatestSnapshot})
+	check(t, err)
 }
 
 func TestProviderResilienceAndRetention(t *testing.T) {
