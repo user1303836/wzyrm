@@ -73,7 +73,7 @@
     onDeleteView?: (view: SavedView) => Promise<void>;
     onDropItemOnChannel: (itemId: string, channelSlug: string) => Promise<void>;
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
-    onDropFilesOnChannel: (files: File[], channelSlug: string) => void;
+    onDropFilesOnChannel: (files: File[], channelId: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
     channelActions: (channel: Channel, startRename: () => void) => ContextMenuEntry[];
     onCloseMobile: () => void;
@@ -323,13 +323,14 @@
     }
   }
 
-  async function handleChannelDrop(e: DragEvent, slug: string) {
+  async function handleChannelDrop(e: DragEvent, channel: Channel) {
     dragOverSlug = null;
     if (e.dataTransfer?.files.length && !shouldIgnoreFileDrop(e)) {
       e.preventDefault();
-      onDropFilesOnChannel(Array.from(e.dataTransfer.files), slug);
+      onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id);
       return;
     }
+    const { slug } = channel;
     const rawMulti = e.dataTransfer?.getData('application/x-wzyrm-items');
     if (rawMulti) {
       e.preventDefault();
@@ -379,7 +380,7 @@
         ondragenter={(e) => handleChannelDragOver(e, ch.slug)}
         ondragover={(e) => handleChannelDragOver(e, ch.slug)}
         ondragleave={leaveChannel}
-        ondrop={(e) => handleChannelDrop(e, ch.slug)}>
+        ondrop={(e) => handleChannelDrop(e, ch)}>
         <Icon name={scratch ? 'inbox' : 'hash'} class="text-[var(--ink-muted)]" />
         <span class="truncate">{name}</span>
         <span class="nav-count font-mono-meta">

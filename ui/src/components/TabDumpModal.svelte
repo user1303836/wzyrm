@@ -17,14 +17,14 @@
   let {
     open,
     channels,
-    defaultChannelSlug,
+    defaultChannelId,
     onClose,
     onCreated,
     onToast
   }: {
     open: boolean;
     channels: Channel[];
-    defaultChannelSlug: string;
+    defaultChannelId?: string;
     onClose: () => void;
     onCreated: (item: Item, tabCount: number) => void;
     onToast?: (msg: string) => void;
@@ -36,7 +36,7 @@
   let windows = $state<BrowserWindowTabs[]>([]);
   let selectedKeys = $state<Set<string>>(new Set());
   let targetId = $state('');
-  const targetSlug = $derived(channels.find((ch) => ch.id === targetId)?.slug ?? '_');
+  const target = $derived(channels.find((ch) => ch.id === targetId));
   let keepPinned = $state(true);
 
   function windowKey(w: BrowserWindowTabs, idx: number): string {
@@ -161,7 +161,7 @@
 
   $effect(() => {
     if (open) {
-      targetId = untrack(() => channels.find((ch) => ch.slug === defaultChannelSlug)?.id ?? channels[0]?.id ?? '');
+      targetId = untrack(() => defaultChannelId ?? '');
       keepPinned = true;
       submitting = null;
       scan();
@@ -169,7 +169,7 @@
   });
 
   async function executeDump(closeAfter: boolean) {
-    if (selectedWindows.length === 0 || tabsToDump.length === 0 || submitting) return;
+    if (!target || selectedWindows.length === 0 || tabsToDump.length === 0 || submitting) return;
     submitting = closeAfter ? 'close' : 'keep';
     errorMsg = null;
 
@@ -177,7 +177,7 @@
     const browserLabel = browsers.join(', ');
 
     try {
-      const res = await createTabDump(targetId || targetSlug, {
+      const res = await createTabDump(target.id, {
         browser: browserLabel,
         tabs: tabsToDump.map((t) => ({
           url: t.url,
@@ -412,8 +412,9 @@
                 bind:value={targetId}
                 class="h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] font-mono-meta text-[var(--ink-primary)] outline-none focus:border-[var(--accent-border)]"
               >
+                {#if !target}<option disabled value={targetId}>Choose a channel</option>{/if}
                 {#each channels as ch (ch.id)}
-                  <option value={ch.id}>{channelLabel(ch.slug)}</option>
+                  <option value={ch.id}>{channelLabel(ch)}</option>
                 {/each}
               </select>
             </label>
@@ -483,7 +484,7 @@
         <div class="px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-frame)] flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
-            disabled={selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
+            disabled={!target || selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
             onclick={() => executeDump(false)}
             class="h-8 px-3 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12px] font-medium text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-40"
           >
@@ -491,7 +492,7 @@
           </button>
           <button
             type="button"
-            disabled={selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
+            disabled={!target || selectedWindows.length === 0 || tabsToDump.length === 0 || Boolean(submitting)}
             onclick={() => executeDump(true)}
             class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[12px] font-medium transition cursor-pointer disabled:opacity-40"
           >

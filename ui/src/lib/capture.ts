@@ -4,6 +4,8 @@ import { enqueueOfflineDrop } from './offline';
 import type { CapturePost } from './stagedFiles';
 import type { Channel, Item, QueuedDrop } from './types';
 
+export const unavailableDestination = 'This channel or thread is unavailable. Choose another channel and try again.';
+
 interface Destination {
   libraryId: string | null;
   channel: Pick<Channel, 'id' | 'slug'>;
@@ -30,7 +32,7 @@ export function channelCapture({ libraryId, channel, threadId, isCurrent, onProg
         if (!isCurrent() || (err instanceof HttpError && err.data?.error === 'library_relocated')) throw err;
         if (err instanceof HttpError) {
           state = err.status === 401 ? 'auth_required' : 'needs_attention';
-          lastError = err.message;
+          lastError = err.status === 404 ? unavailableDestination : err.message;
         } else {
           lastError = 'Could not reach the hub. Waiting for a connection.';
         }

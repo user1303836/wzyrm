@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 
 use crate::hub::{load_hub_config, normalize_hub_url, update_hub_config};
 use crate::tray::{flash_tray_tooltip, sync_double_copy_menu};
-use crate::windows::StashEventPayload;
+use crate::windows::{report_stash_error, StashEventPayload};
 use crate::AppState;
 
 const POLL_INTERVAL_MS: u64 = 150;
@@ -250,7 +250,9 @@ fn spawn_watcher_loop(
                         if let Some(item) = payload {
                             let app_clone = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                let _ = stash_clipboard_payload(&app_clone, item).await;
+                                if let Err(err) = stash_clipboard_payload(&app_clone, item).await {
+                                    report_stash_error(&app_clone, format!("Scratchpad save failed. {err}"));
+                                }
                             });
                         }
                     }

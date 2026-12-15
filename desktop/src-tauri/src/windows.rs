@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,15 @@ pub struct StashEventPayload {
 #[derive(Debug, Deserialize)]
 struct CreatedItemResponse {
     id: Option<String>,
+    channel_slug: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StashChannel {
+    id: String,
+    slug: String,
+    kind: String,
+    default_ttl_sec: Option<i64>,
 }
 
 pub struct WindowManager {
@@ -129,13 +138,40 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn normalize_channel_slug(raw: Option<&str>) -> String {
-    let cleaned = raw.unwrap_or_default().trim().trim_start_matches('#').trim();
-    if cleaned.is_empty() {
-        "general".to_string()
-    } else {
-        cleaned.to_string()
+fn normalize_channel_slug(raw: Option<&str>) -> Option<&str> {
+    let cleaned = raw?.trim().trim_start_matches('#').trim();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+async fn default_stash_channel(
+    client: &reqwest::Client,
+    hub_url: &str,
+    token: Option<&str>,
+) -> Result<StashChannel, String> {
+    let mut req = client.get(format!("{}/api/v1/channels", normalize_hub_url(hub_url)));
+    if let Some(token) = token {
+        req = req.bearer_auth(token);
     }
+    let channels = req
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|_| "Could not load channels. Check your hub connection and access.")?
+        .json::<Vec<StashChannel>>()
+        .await
+        .map_err(|_| "Could not read channels from the hub.")?;
+    permanent_destination(channels)
+        .ok_or_else(|| "Choose a channel in wzyrm or create a permanent channel.".to_string())
+}
+
+fn permanent_destination(channels: Vec<StashChannel>) -> Option<StashChannel> {
+    channels
+        .into_iter()
+        .filter(|ch| {
+            ch.kind != "scratchpad" && ch.slug != "_" && ch.default_ttl_sec.unwrap_or(0) == 0
+        })
+        .min_by_key(|ch| ch.slug != "general")
 }
 
 pub fn cap_float_items(items: Vec<DragAttachment>) -> Result<Vec<DragAttachment>, String> {
@@ -545,7 +581,7 @@ pub async fn post_files_multipart(
     client: &reqwest::Client,
     hub_url: &str,
     token: Option<&str>,
-    channel_slug: &str,
+    channel_slug: Option<&str>,
     paths: &[PathBuf],
     source_device: &str,
 ) -> Result<StashEventPayload, String> {
@@ -553,6 +589,14 @@ pub async fn post_files_multipart(
         return Err("no files provided to stash".to_string());
     }
 
+    let token = token.map(str::trim).filter(|t| !t.is_empty());
+    let (target, slug) = match normalize_channel_slug(channel_slug) {
+        Some(slug) => (slug.to_owned(), slug.to_owned()),
+        None => {
+            let ch = default_stash_channel(client, hub_url, token).await?;
+            (ch.id, ch.slug)
+        }
+    };
     let mut form = Form::new().text("source_device", source_device.to_string());
     let mut attached = 0usize;
 
@@ -563,15 +607,15 @@ pub async fn post_files_multipart(
         if !meta.is_file() {
             continue;
         }
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
             .map(sanitize_filename)
             .unwrap_or_else(|| "attachment".to_string());
-        let part = Part::bytes(bytes).file_name(fname);
+        let part = Part::file(path)
+            .await
+            .map_err(|e| format!("failed to read '{}': {e}", path.display()))?
+            .file_name(fname);
         form = form.part("files", part);
         attached += 1;
     }
@@ -580,16 +624,19 @@ pub async fn post_files_multipart(
         return Err("no regular files found to stash".to_string());
     }
 
-    let url = build_channel_items_url(hub_url, channel_slug)?;
+    let url = build_channel_items_url(hub_url, &target)?;
     let mut req = client.post(&url).multipart(form);
-    if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(tok) = token {
         req = req.bearer_auth(tok);
     }
 
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("failed to upload to hub '{url}': {e}"))?;
+        .map_err(|_| "Could not reach the hub. Check your connection and try again.")?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("Channel unavailable. Choose a channel in wzyrm and try again.".into());
+    }
     if !resp.status().is_success() {
         return Err(format!(
             "hub returned HTTP {} while stashing files",
@@ -599,7 +646,10 @@ pub async fn post_files_multipart(
 
     let created = resp.json::<CreatedItemResponse>().await.ok();
     Ok(StashEventPayload {
-        channel: channel_slug.to_string(),
+        channel: created
+            .as_ref()
+            .and_then(|c| c.channel_slug.clone())
+            .unwrap_or(slug),
         count: attached,
         item_id: created.and_then(|c| c.id),
         kind: "files".to_string(),
@@ -614,13 +664,12 @@ pub async fn upload_files_to_hub(
     source: &str,
 ) -> Result<StashEventPayload, String> {
     let cfg = load_hub_config(app);
-    let channel = normalize_channel_slug(channel_slug.as_deref());
     let state = app.state::<AppState>();
     let mut payload = post_files_multipart(
         &state.http_client,
         &cfg.url,
         cfg.token.as_deref(),
-        &channel,
+        channel_slug.as_deref(),
         &paths,
         &cfg.device_name,
     )
@@ -630,9 +679,29 @@ pub async fn upload_files_to_hub(
     let _ = app.emit("wzyrm://stashed", &payload);
     flash_tray_tooltip(
         app,
-        format!("wzyrm — Stashed {} file(s) to #{channel}", payload.count),
+        format!(
+            "wzyrm — Stashed {} file(s) to #{}",
+            payload.count, payload.channel
+        ),
     );
     Ok(payload)
+}
+
+pub fn report_stash_error(app: &AppHandle, message: String) {
+    let _ = app.emit("wzyrm://stash-error", &message);
+    flash_tray_tooltip(app, format!("wzyrm — {message}"));
+}
+
+pub fn stash_desktop_drop(app: &AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = upload_files_to_hub(&handle, paths, None, "desktop-drop").await {
+            report_stash_error(&handle, format!("Files not saved. {err}"));
+        }
+    });
 }
 
 #[tauri::command]
@@ -666,12 +735,12 @@ mod tests {
     }
 
     #[test]
-    fn normalize_channel_slug_defaults_and_strips_hash() {
-        assert_eq!(normalize_channel_slug(None), "general");
-        assert_eq!(normalize_channel_slug(Some("")), "general");
-        assert_eq!(normalize_channel_slug(Some("#_")), "_");
-        assert_eq!(normalize_channel_slug(Some("#audio")), "audio");
-        assert_eq!(normalize_channel_slug(Some("  inspo  ")), "inspo");
+    fn normalize_channel_slug_keeps_omitted_channel_distinct_from_explicit_general() {
+        assert_eq!(normalize_channel_slug(None), None);
+        assert_eq!(normalize_channel_slug(Some("")), None);
+        assert_eq!(normalize_channel_slug(Some("#general")), Some("general"));
+        assert_eq!(normalize_channel_slug(Some("#_")), Some("_"));
+        assert_eq!(normalize_channel_slug(Some("  inspo  ")), Some("inspo"));
     }
 
     #[test]
@@ -694,15 +763,59 @@ mod tests {
         assert_eq!(capped[7].id, "att_7");
     }
 
+    #[test]
+    fn implicit_stash_prefers_general_and_never_uses_a_temporary_channel() {
+        let channel = |slug: &str, ttl| StashChannel {
+            id: slug.to_string(),
+            slug: slug.to_string(),
+            kind: "stream".to_string(),
+            default_ttl_sec: ttl,
+        };
+        assert!(
+            permanent_destination(vec![channel("_", None), channel("general", Some(60))]).is_none()
+        );
+        let channels = vec![channel("audio", None), channel("general", None)];
+        assert_eq!(permanent_destination(channels).unwrap().slug, "general");
+    }
+
     #[tokio::test]
     async fn post_files_multipart_uploads_with_filename_and_token() {
+        check_file_destination(Some("_"), "_", "_").await;
+        check_file_destination(None, "ch_1", "albums").await;
+    }
+
+    async fn check_file_destination(
+        target: Option<&str>,
+        expected_path: &'static str,
+        expected_slug: &'static str,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
+        let implicit = target.is_none();
         let server = tokio::spawn(async move {
+            if implicit {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                let mut reader = tokio::io::BufReader::new(&mut sock);
+                while !request.ends_with("\r\n\r\n") {
+                    use tokio::io::AsyncBufReadExt;
+                    assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+                }
+                assert!(request.starts_with("GET /api/v1/channels HTTP"));
+                assert!(request
+                    .to_lowercase()
+                    .contains("authorization: bearer drop-tok"));
+                let body = r#"[{"id":"s","slug":"_","kind":"scratchpad"},{"id":"t","slug":"temp","kind":"stream","default_ttl_sec":60},{"id":"ch_1","slug":"kpop","kind":"stream"}]"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                sock.write_all(response.as_bytes()).await.unwrap();
+            }
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -731,7 +844,7 @@ mod tests {
                 }
             }
             let req_text = String::from_utf8_lossy(&buf);
-            assert!(req_text.contains("POST /api/v1/channels/_/items"));
+            assert!(req_text.contains(&format!("POST /api/v1/channels/{expected_path}/items")));
             assert!(
                 req_text.contains("authorization: Bearer drop-tok")
                     || req_text.contains("Authorization: Bearer drop-tok")
@@ -740,7 +853,11 @@ mod tests {
             assert!(req_text.contains("FAKE_AUDIO_BYTES"));
             assert!(req_text.contains("name=\"source_device\"\r\n\r\nMix room"));
 
-            let body = r#"{"id":"item_drop_1"}"#;
+            let body = if implicit {
+                r#"{"id":"item_drop_1","channel_slug":"albums"}"#
+            } else {
+                r#"{"id":"item_drop_1"}"#
+            };
             let resp = format!(
                 "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -760,7 +877,7 @@ mod tests {
             &client,
             &format!("http://{addr}"),
             Some("drop-tok"),
-            "_",
+            target,
             &[sample],
             "Mix room",
         )
@@ -768,7 +885,7 @@ mod tests {
         .unwrap();
         server.await.unwrap();
 
-        assert_eq!(res.channel, "_");
+        assert_eq!(res.channel, expected_slug);
         assert_eq!(res.count, 1);
         assert_eq!(res.item_id.as_deref(), Some("item_drop_1"));
         assert_eq!(res.source, "Mix room");

@@ -2,15 +2,25 @@ import type { Channel, Item, NavTarget, QueuedDrop } from './types';
 
 export type ChannelUpdate = Channel & { old_slug?: string };
 
-export function channelLabel(slug?: string, hash = true): string {
-  if (!slug) return '';
+export function channelLabel(channel?: string | Pick<Channel, 'slug' | 'name'>, hash = true): string {
+  if (!channel) return '';
+  const slug = typeof channel === 'string' ? channel : channel.slug;
   if (slug === '_' || slug === '#_') return 'Scratchpad';
-  return hash ? `#${slug}` : slug;
+  const name = typeof channel === 'string' ? slug : channel.name?.trim().replace(/^#/, '') || slug;
+  return hash ? `#${name}` : name;
+}
+
+export function isPermanentChannel(channel: Channel) {
+  return channel.kind !== 'scratchpad' && channel.slug !== '_' && !channel.default_ttl_sec;
 }
 
 export function permanentDestination(channels: Channel[]) {
-  const permanent = (c: Channel) => c.kind !== 'scratchpad' && c.slug !== '_' && !c.default_ttl_sec;
-  return channels.find(c => c.slug === 'general' && permanent(c)) ?? channels.find(permanent);
+  return channels.find(c => c.slug === 'general' && isPermanentChannel(c)) ?? channels.find(isPermanentChannel);
+}
+
+export function defaultNavigation(channels: Channel[]): NavTarget {
+  const target = permanentDestination(channels);
+  return target ? { kind: 'channel', slug: target.slug } : { kind: 'lens', lens: 'everything' };
 }
 
 export function displayChannels(channels: Channel[]) {
@@ -26,15 +36,21 @@ export function mergeChannel(channels: Channel[], update: ChannelUpdate): Channe
 }
 
 export function channelIndex(channels: Channel[], previous: Channel[] = []) {
-  const byId = new Map(channels.map((ch) => [ch.id, ch.slug]));
+  const byId = new Map(channels.map((ch) => [ch.id, ch]));
+  const bySlug = new Map(channels.map((ch) => [ch.slug, ch]));
   const renamed = new Map<string, string>();
   for (const ch of previous) {
-    const slug = byId.get(ch.id);
+    const slug = byId.get(ch.id)?.slug;
     if (slug && slug !== ch.slug) renamed.set(ch.slug, slug);
   }
 
+  function resolve(id?: string, slug?: string) {
+    if (id) return byId.get(id);
+    return slug ? bySlug.get(renamed.get(slug) ?? slug) : undefined;
+  }
+
   function item(row: Item): Item {
-    const slug = byId.get(row.channel_id) ?? renamed.get(row.channel_slug ?? '');
+    const slug = resolve(row.channel_id, row.channel_slug)?.slug;
     let next = slug && slug !== row.channel_slug ? { ...row, channel_slug: slug } : row;
     if (row.refs?.length) {
       const refs = row.refs.map((ref) => {
@@ -48,10 +64,11 @@ export function channelIndex(channels: Channel[], previous: Channel[] = []) {
   }
 
   function drop(value: QueuedDrop): QueuedDrop {
-    const slug = byId.get(value.channelId) ?? renamed.get(value.channelSlug);
-    if (!slug || slug === value.channelSlug) return value;
-    const id = channels.find((ch) => ch.slug === slug)?.id ?? value.channelId;
-    return { ...value, channelSlug: slug, channelId: id };
+    // Early queues copied the slug into both fields. A real ID must never follow a reused slug.
+    const id = value.channelId === value.channelSlug ? undefined : value.channelId;
+    const channel = resolve(id, value.channelSlug);
+    if (!channel || (channel.slug === value.channelSlug && channel.id === value.channelId)) return value;
+    return { ...value, channelSlug: channel.slug, channelId: channel.id };
   }
 
   function feedKey(key: string) {
@@ -82,7 +99,7 @@ export function channelIndex(channels: Channel[], previous: Channel[] = []) {
     return slug ? { ...target, slug } : target;
   }
 
-  return { renamed, item, drop, feedKey, nav, query };
+  return { renamed, resolve, item, drop, feedKey, nav, query };
 }
 
 export type ChannelIndex = ReturnType<typeof channelIndex>;

@@ -18,7 +18,7 @@
     libraryId: string | null;
     quote: Quote | null;
     highlightQuery?: MatchContext;
-    channel: string;
+    channel?: string;
     onSaved: (item: Item) => void;
     onClose: () => void;
   } = $props();

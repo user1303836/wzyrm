@@ -108,12 +108,7 @@ pub fn run() {
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_file())
                 .collect();
-            if !cli_files.is_empty() {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = windows::upload_files_to_hub(&handle, cli_files, None, "desktop-drop").await;
-                });
-            }
+            windows::stash_desktop_drop(app.handle(), cli_files);
 
             Ok(())
         })
@@ -182,13 +177,7 @@ pub fn run() {
                 .filter_map(|u| u.to_file_path().ok())
                 .filter(|p| p.is_file())
                 .collect();
-            if !paths.is_empty() {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ =
-                        windows::upload_files_to_hub(&handle, paths, None, "desktop-drop").await;
-                });
-            }
+            windows::stash_desktop_drop(app_handle, paths);
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {

@@ -1089,7 +1089,7 @@
         >
           <AudioPlayer
             attachment={aud}
-            channel={item.channel_slug}
+            {item}
             restoreLoop={restoreLoop?.source_attachment_id === aud.id ? restoreLoop : null}
             selected={selectedIds.has(aud.id)}
             {selectionMode}

@@ -1544,17 +1544,23 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetSlug := strings.TrimSpace(r.FormValue("channel"))
-	if targetSlug == "" {
-		targetSlug = "general"
+	var channelID, slug string
+	var err error
+	if target := strings.TrimSpace(r.FormValue("channel")); target != "" {
+		channelID, slug, err = s.db.ResolveChannel(r.Context(), target)
+	} else {
+		channelID, slug, err = s.db.ResolveDefaultChannel(r.Context())
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusConflict, "Choose a channel or create a permanent channel before sharing.")
+			return
+		}
 	}
-	ch, err := s.db.GetChannel(r.Context(), targetSlug)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
 
-	auth, ok := requireScope(w, r, "items:write:"+ch.Slug)
+	auth, ok := requireScope(w, r, "items:write:"+slug)
 	if !ok {
 		return
 	}
@@ -1573,7 +1579,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in := db.CreateItemInput{
-		ChannelID:    ch.ID,
+		ChannelID:    channelID,
 		ActorID:      auth.ActorID,
 		Scopes:       auth.Scopes,
 		SourceDevice: auth.sourceName("mobile-share"),

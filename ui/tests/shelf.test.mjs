@@ -121,9 +121,27 @@ test('channel renames update shelf files, the post destination and undo in this 
   const index = channelIndex([{ id: 'a', slug: 'mixes' }], [{ id: 'a', slug: 'audio' }]);
   const updated = await store.syncChannels(index);
   assert.equal(updated.channel, 'mixes');
+  assert.equal(updated.channelId, 'a');
   assert.equal(updated.lastClearedShelf[0].item.channel_slug, 'mixes');
   const restored = await new ShelfStore('rename').restore();
   assert.deepEqual(restored.entries.map((e) => e.item.channel_slug), ['mixes', 'ideas', 'mixes']);
   assert.deepEqual(shelfTargets(restored.entries).map((e) => e.attachment_id), ['a', undefined, 'b']);
   assert.equal((await other.restore()).entries[0].item.channel_slug, 'audio');
+});
+
+test('a reopened Shelf follows the saved channel ID even when its old slug is reused', async t => {
+  storage(t);
+  const store = new ShelfStore('offline-rename');
+  await store.setChannel('general', 'saved-id');
+  const reopened = new ShelfStore('offline-rename');
+  const other = { id: 'new-id', slug: 'general' };
+  const saved = { id: 'saved-id', slug: 'kpop' };
+  const state = await reopened.syncChannels(channelIndex([other, saved]));
+  assert.equal(state.channel, 'kpop');
+  assert.equal(state.channelId, 'saved-id');
+  const deleted = channelIndex([{ id: 'replacement', slug: 'kpop' }]);
+  const missing = await reopened.syncChannels(deleted);
+  assert.equal(deleted.resolve(missing.channelId, missing.channel), undefined);
+  const empty = await new ShelfStore('fresh').syncChannels(channelIndex([]));
+  assert.equal(empty.channel, '');
 });

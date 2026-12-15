@@ -4,7 +4,7 @@
   import { tick, untrack } from 'svelte';
   import { autofocus, showDialog } from '../lib/focus';
   import { fetchItem, HttpError, postShelfReference } from '../lib/api';
-  import { channelLabel, channelIndex } from '../lib/channels';
+  import { channelLabel, channelIndex, isPermanentChannel, permanentDestination } from '../lib/channels';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
@@ -35,13 +35,13 @@
   const currentChannels = $derived(channelIndex(channels));
   const entries = $derived($shelf.entries);
   const files = $derived(shelfFiles(entries));
-  const destinations = $derived(channels.filter((channel) => !channel.default_ttl_sec));
+  const destinations = $derived(channels.filter(isPermanentChannel));
   const reorderType = 'application/x-wzyrm-shelf-entry';
   let preview = $state.raw<ShelfEntry | null>(null);
   let form = $state(false);
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let destinationId = $state('');
-  const destination = $derived(destinations.find((channel) => channel.id === destinationId)?.slug);
+  const destination = $derived(destinations.find((channel) => channel.id === destinationId));
   let note = $state('');
   let busy = $state(false);
   let preparing = $state(false);
@@ -111,8 +111,8 @@
   function openForm() {
     error = '';
     note = '';
-    destinationId = destinations.find((channel) => channel.slug === $shelf.channel)?.id
-      ?? destinations.find((channel) => channel.slug === 'general')?.id ?? destinations[0]?.id ?? '';
+    const saved = currentChannels.resolve($shelf.channelId, $shelf.channel);
+    destinationId = saved && isPermanentChannel(saved) ? saved.id : permanentDestination(channels)?.id ?? '';
     form = true;
   }
 
@@ -123,9 +123,9 @@
     error = '';
     const library = shelf.libraryId;
     try {
-      const item = await postShelfReference(destination, note.trim(), shelfTargets(entries));
+      const item = await postShelfReference(destination.id, note.trim(), shelfTargets(entries));
       onPosted?.(item, library);
-      onNotify(`Reference saved in ${channelLabel(destination)}`);
+      onNotify(`Reference saved in ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`);
       form = false;
     } catch (err) { report(err); }
     finally { busy = false; }
@@ -303,8 +303,9 @@
     <form onsubmit={submit}>
       <header data-tauri-drag-region>Save as Reference
         <select bind:value={destinationId} aria-label="Destination channel">
+          {#if !destination}<option disabled value={destinationId}>Choose a channel</option>{/if}
           {#each destinations as channel (channel.id)}
-            <option value={channel.id}>{channelLabel(channel.slug)}</option>
+            <option value={channel.id}>{channelLabel(channel)}</option>
           {/each}
         </select>
       </header>

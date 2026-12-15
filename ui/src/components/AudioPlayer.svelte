@@ -5,7 +5,7 @@
   import { recordFiles } from '../lib/usage';
   import { onDestroy, onMount } from 'svelte';
   import { devicePixelRatio } from 'svelte/reactivity/window';
-  import type { Attachment } from '../lib/types';
+  import type { Attachment, Item } from '../lib/types';
   import {
     formatAudioChannels,
     formatBytes,
@@ -24,7 +24,7 @@
 
   let {
     attachment,
-    channel = 'general',
+    item,
     restoreLoop,
     compact = false,
     selected = false,
@@ -39,7 +39,7 @@
     onDragError
   }: {
     attachment: Attachment;
-    channel?: string;
+    item: Item;
     restoreLoop?: Region | null;
     compact?: boolean;
     selected?: boolean;
@@ -90,7 +90,7 @@
     const { startMs, endMs } = sliceRangeMs;
     savingLoop = true;
     try {
-      await savePiece(channel, { ...mediaSource(attachment), derived_kind: 'audio_loop', start_ms: startMs, end_ms: endMs });
+      await savePiece(item.channel_id, { ...mediaSource(attachment), derived_kind: 'audio_loop', start_ms: startMs, end_ms: endMs });
       savedLoop = `${startMs}-${endMs}`;
     } catch (err) {
       onDragError?.(err instanceof Error ? err.message : 'Could not save loop.');
@@ -596,7 +596,7 @@
           <span>{preparingDrag ? 'Trimming...' : 'Drag Slice'}</span>
         </div>
 
-        <button type="button" title={`Save loop in ${channelLabel(channel)}`} disabled={savingLoop || alreadySaved}
+        <button type="button" title={item.channel_slug ? `Save loop in ${channelLabel(item.channel_slug)}` : 'Save loop'} disabled={savingLoop || alreadySaved}
           class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--ink-primary)] hover:bg-[var(--bg-selected)] cursor-pointer"
           onclick={(e) => { e.stopPropagation(); void saveLoop(); }}>
           <Icon name={alreadySaved ? 'check' : 'bookmark'} size={12} />

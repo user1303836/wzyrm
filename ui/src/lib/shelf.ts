@@ -30,6 +30,7 @@ interface ShelfState {
   lastClearedShelf: ShelfEntry[];
   collapsed: boolean;
   channel: string;
+  channelId?: string;
 }
 
 export interface ShelfEvents {
@@ -138,7 +139,8 @@ export class ShelfStore {
       entries: validEntries(data?.entries),
       lastClearedShelf: validEntries(data?.lastClearedShelf),
       collapsed: Boolean(data?.collapsed),
-      channel: typeof data?.channel === 'string' ? data.channel : 'general'
+      channel: typeof data?.channel === 'string' ? data.channel : '',
+      channelId: typeof data?.channelId === 'string' ? data.channelId : undefined
     };
   }
 
@@ -147,7 +149,7 @@ export class ShelfStore {
     try {
       state = this.read();
     } catch {
-      state = { entries: [], lastClearedShelf: [], collapsed: false, channel: 'general' };
+      state = { entries: [], lastClearedShelf: [], collapsed: false, channel: '' };
     }
     for (const run of this.subscribers) run(state);
   };
@@ -196,13 +198,20 @@ export class ShelfStore {
     return navigator.locks ? navigator.locks.request(this.key, write) : write();
   }
 
-  setChannel(channel: string) {
-    return this.update((state) => { state.channel = channel; });
+  setChannel(channel: string, channelId: string) {
+    return this.update((state) => {
+      state.channel = channel;
+      state.channelId = channelId;
+    });
   }
 
   syncChannels(index: ChannelIndex) {
     return this.update((state) => {
-      state.channel = index.renamed.get(state.channel) ?? state.channel;
+      const current = index.resolve(state.channelId, state.channel);
+      if (current) {
+        state.channel = current.slug;
+        state.channelId = current.id;
+      }
       for (const entries of [state.entries, state.lastClearedShelf]) {
         for (const entry of entries) entry.item = index.item(entry.item);
       }

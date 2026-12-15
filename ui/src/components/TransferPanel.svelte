@@ -43,7 +43,7 @@
               <option value={drop.channelId} disabled>{channelLabel(drop.channelSlug)} (unavailable)</option>
             {/if}
             {#each channels as channel (channel.id)}
-              <option value={channel.id}>{channelLabel(channel.slug)}</option>
+              <option value={channel.id}>{channelLabel(channel)}</option>
             {/each}
           </select>
           <time class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]" datetime={drop.createdAt} title={formatTimeExact(drop.createdAt)}>{formatRelativeDate(drop.createdAt)}</time>

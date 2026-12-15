@@ -1,5 +1,5 @@
 import type { Piece } from './pieces';
-import type { ChannelUpdate } from './channels';
+import { mergeChannel, type ChannelUpdate } from './channels.ts';
 import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
@@ -895,6 +895,10 @@ export async function updateCategory(
   });
 }
 
+export function fetchChannels(): Promise<Channel[]> {
+  return reqJSON<Channel[]>('/api/v1/channels');
+}
+
 export async function createChannel(payload: {
   name: string;
   icon?: string;
@@ -1035,7 +1039,8 @@ export async function postItem(
   });
 }
 
-export function savePiece(channel: string, piece: Piece, rendered?: { file: Blob; name: string }): Promise<Item> {
+export function savePiece(channel: string | undefined, piece: Piece, rendered?: { file: Blob; name: string }): Promise<Item> {
+  if (!channel) throw new Error('Choose an available channel before saving.');
   const body = piece.derived_kind === 'article_quote'
     ? `${piece.quote.split('\n').map((line) => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`
     : undefined;
@@ -1046,17 +1051,11 @@ export function savePiece(channel: string, piece: Piece, rendered?: { file: Blob
   });
 }
 
-export function postShelfReference(channel: string, body: string, entries: ShelfTarget[]): Promise<Item> {
-  return reqJSON<Item>('/api/v1/items', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      channel_slug: channel,
-      body,
-      source_device: detectDefaultDevice(),
-      ref_item_ids: [...new Set(entries.map((target) => target.item_id))],
-      metadata: { kind: 'shelf_collection', shelf_entries: entries }
-    })
+export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[]): Promise<Item> {
+  return postItem(channelId, {
+    body,
+    refItemIds: [...new Set(entries.map((target) => target.item_id))],
+    metadata: { kind: 'shelf_collection', shelf_entries: entries }
   });
 }
 
@@ -1386,19 +1385,28 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
   return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;
 }
 
-export function watchChannelUpdates(since: number, onUpdate: (channel: ChannelUpdate) => void) {
+export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels: Channel[]) => void) {
+  let { latest_seq: since, channels } = boot;
   return connectEventSocket({
     getSinceSeq: () => since,
     onStatusChange: () => {},
     onEvent: (ev) => {
       since = Math.max(since, ev.seq || 0);
-      if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) onUpdate(ev.payload);
+      if (ev.type === 'channel.deleted') {
+        channels = channels.filter(c => c.id !== ev.channel_id);
+      } else if (ev.type === 'channel.created' && ev.payload?.id && ev.payload.slug) {
+        if (channels.some(c => c.id === ev.payload.id)) return;
+        channels = [...channels, ev.payload];
+      } else if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload.slug) {
+        channels = mergeChannel(channels, ev.payload);
+      } else return;
+      onChange(channels);
     }
   });
 }
 
 export function connectEventSocket(opts: {
-  getSinceSeq: () => number;
+  getSinceSeq: () => number | undefined;
   onEvent: (ev: WSEvent) => void;
   onStatusChange: (connected: boolean) => void;
 }): () => void {
@@ -1411,7 +1419,7 @@ export function connectEventSocket(opts: {
     if (closed) return;
     const qs = new URLSearchParams();
     const seq = opts.getSinceSeq();
-    if (seq > 0) qs.set('since_seq', String(seq));
+    if (seq !== undefined && seq >= 0) qs.set('since_seq', String(seq));
     const tok = getAuthToken();
     if (tok) qs.set('token', tok);
 

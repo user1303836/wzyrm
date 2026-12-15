@@ -5,8 +5,8 @@
   import { loadSavedTheme, paintTheme } from '../lib/theme';
   import { autofocus, overlayDrag } from '../lib/focus';
   import type { Channel } from '../lib/types';
-  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
-  import { channelLabel, mergeChannel, permanentDestination } from '../lib/channels';
+  import { fetchBootstrap, getEffectiveHubUrl, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
+  import { channelLabel, permanentDestination } from '../lib/channels';
   import { channelCapture } from '../lib/capture';
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, removeOfflineDrop } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
@@ -21,11 +21,12 @@
   import { getHubConfig, hideQuickCapture, isTauri, listenTauriEvent } from '../lib/native';
   import Icon from './Icon.svelte';
 
-  let channels = $state<Channel[]>([]);
+  let channels = $state.raw<Channel[]>([]);
+  let channelHub: string | undefined;
   let libraryId = getStoredLibraryId();
   let held = $state.raw<{ id: string; body: string; files: File[]; channel: string; library: string }>();
   let selectedId = $state('');
-  const selectedSlug = $derived(channels.find((c) => c.id === selectedId)?.slug ?? 'general');
+  const selected = $derived(channels.find((c) => c.id === selectedId));
   let body = $state('');
   let stagedFiles = $state<File[]>([]);
   let previews = $state<Map<File, string>>(new Map());
@@ -34,7 +35,7 @@
   let waiting = $state(false);
   let postedFlash = $state(false);
   let flashTimer: ReturnType<typeof setTimeout>;
-  let hubReady = Promise.resolve();
+  let hubReady: Promise<void> | undefined;
   let refreshId = 0;
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
@@ -49,23 +50,15 @@
   const inTauri = isTauri();
   const channelHotkey = $derived(hotkeys.quick_capture_channel || 'Mod+J');
 
-  const availableChannels = $derived(
-    channels.length > 0
-      ? channels
-      : [
-          {
-            id: 'general',
-            slug: 'general',
-            name: 'general',
-            icon: '',
-            position: 0,
-            kind: 'stream' as const,
-            default_view: 'stream' as const,
-            item_count: 0,
-            created_at: ''
-          }
-        ]
-  );
+  function replaceChannels(next: Channel[]) {
+    channels = next;
+    if (selected) return;
+    if (selectedId && (body || stagedFiles.length || sending)) {
+      errorMsg = 'Choose an available channel';
+      return;
+    }
+    selectedId = permanentDestination(channels)?.id ?? '';
+  }
 
   function fuzzyScore(haystack: string, needle: string): number {
     if (!needle) return 1;
@@ -96,8 +89,8 @@
 
   const filteredChannels = $derived.by(() => {
     const q = pickerQuery.trim().replace(/^#/, '');
-    if (!q) return availableChannels;
-    return availableChannels
+    if (!q) return channels;
+    return channels
       .map((ch) => ({
         ch,
         score: Math.max(fuzzyScore(ch.slug, q), fuzzyScore(channelLabel(ch.slug, false), q), fuzzyScore(ch.name, q))
@@ -147,7 +140,7 @@
 
   function openPicker() {
     pickerQuery = '';
-    const idx = availableChannels.findIndex((c) => c.slug === selectedSlug);
+    const idx = channels.findIndex((c) => c.id === selectedId);
     pickerIndex = idx >= 0 ? idx : 0;
     pickerOpen = true;
   }
@@ -166,14 +159,15 @@
 
   function pickChannel(id: string) {
     selectedId = id;
+    errorMsg = null;
     closePicker(true);
   }
 
   function cycleChannel(delta: number) {
-    if (availableChannels.length <= 1) return;
-    const cur = availableChannels.findIndex((c) => c.slug === selectedSlug);
-    const next = (Math.max(0, cur) + delta + availableChannels.length) % availableChannels.length;
-    selectedId = availableChannels[next].id;
+    if (!channels.length) return;
+    const cur = channels.findIndex((c) => c.id === selectedId);
+    const next = (Math.max(0, cur) + delta + channels.length) % channels.length;
+    pickChannel(channels[next].id);
   }
 
   function addFiles(list: FileList | File[]) {
@@ -191,7 +185,7 @@
 
   async function submit() {
     if (sending) return;
-    const target = selectedId || selectedSlug;
+    const target = selectedId;
     const submittedBody = body;
     const text = submittedBody.trim();
     const files = [...stagedFiles];
@@ -201,21 +195,30 @@
     stagedFiles = [];
     focusInput();
     sending = true;
+    postedFlash = false;
     waiting = false;
     errorMsg = null;
     try {
-      // Reopening the window can supersede a pending lookup of the desktop hub URL.
+      // Reopening the window can supersede a pending bootstrap.
       let ready: Promise<void>;
       do {
-        ready = hubReady;
+        ready = hubReady ??= refreshHubAndChannels();
         await ready;
-      } while (ready !== hubReady);
-      const channel = channels.find(c => c.id === target || c.slug === target);
+      } while (hubReady && ready !== hubReady);
+      if (channelHub !== getEffectiveHubUrl()) {
+        hubReady = undefined;
+        throw new Error('Reconnect to load channels and retry.');
+      }
+      const channel = target ? channels.find(c => c.id === target) : selected;
+      if (!channel) throw new Error('Choose an available channel');
       const library = libraryId;
       const retry = held && held.library === library && held.body === submittedBody &&
         held.files.length === files.length && files.every((f, i) => f === held?.files[i]) ? held : undefined;
-      if (library && channel) {
-        const send = channelCapture({ libraryId: library, channel, threadId: null, isCurrent: () => libraryId === library });
+      if (library) {
+        const send = channelCapture({
+          libraryId: library, channel, threadId: null,
+          isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl()
+        });
         const result = await send({ body: text, files }, retry?.channel === channel.id ? retry.id : undefined);
         if (retry && retry.id !== result.id) {
           held = undefined;
@@ -232,7 +235,7 @@
           return;
         }
       } else {
-        await postItem(target, { body: text, files: files.map(f => ({ file: f, name: f.name, type: f.type })) });
+        await postItem(channel.id, { body: text, files: files.map(f => ({ file: f, name: f.name, type: f.type })) });
       }
       if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
         await hideQuickCapture().catch(() => {});
@@ -378,39 +381,45 @@
     const { signal } = request;
     const current = ++refreshId;
     hotkeys = loadSavedHotkeys();
-    if (inTauri) {
-      hubReady = getHubConfig().then((cfg) => {
-        if (signal.aborted || current !== refreshId || !cfg?.url) return;
-        setHubBaseUrl(cfg.url);
-        setAuthToken(cfg.token ?? null);
-      });
-      await hubReady;
-      if (signal.aborted || current !== refreshId) return;
-    }
     try {
+      if (inTauri) {
+        const cfg = await getHubConfig();
+        if (signal.aborted || current !== refreshId) return;
+        if (cfg?.url) {
+          setHubBaseUrl(cfg.url);
+          setAuthToken(cfg.token ?? null);
+        }
+      }
+      const hub = getEffectiveHubUrl();
       const boot = await fetchBootstrap(signal);
-      if (signal.aborted || current !== refreshId) return;
+      if (signal.aborted || current !== refreshId || hub !== getEffectiveHubUrl()) return;
       disconnect?.();
+      channelHub = hub;
       libraryId = boot.server_info?.library_id || boot.status?.hub?.library_id || null;
-      channels = boot.channels;
-      disconnect = watchChannelUpdates(boot.latest_seq, (update) => {
-        channels = mergeChannel(channels, update);
-      });
+      replaceChannels(boot.channels);
+      disconnect = watchChannelUpdates(boot, replaceChannels);
       if (boot.prefs?.hotkeys && typeof boot.prefs.hotkeys === 'object') {
         hotkeys = mergeHotkeys(boot.prefs.hotkeys);
       }
-      selectedId = channels.find((c) => c.id === selectedId)?.id ?? permanentDestination(channels)?.id ?? '';
-    } catch {}
+    } catch {
+      if (signal.aborted || current !== refreshId) return;
+      if (channelHub !== getEffectiveHubUrl()) {
+        disconnect?.();
+        hubReady = undefined;
+        channels = [];
+        errorMsg = 'Reconnect to load channels';
+      } else replaceChannels(channels);
+    }
   }
 
   onMount(() => {
     focusInput();
-    void refreshHubAndChannels();
+    hubReady = refreshHubAndChannels();
     const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
       paintTheme(loadSavedTheme());
       if (!body && !stagedFiles.length) { errorMsg = null; selectedId = ''; }
       closePicker();
-      void refreshHubAndChannels();
+      hubReady = refreshHubAndChannels();
     });
 
     const onWinFocus = () => {
@@ -488,7 +497,7 @@
             : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-hairline)] text-[var(--ink-primary)]'
         }`}
       >
-        <span class="truncate max-w-[180px]">{channelLabel(selectedSlug)}</span>
+        <span class="truncate max-w-[180px]">{channelLabel(selected) || 'Choose channel'}</span>
         <Icon name="chevron-down" size={11} class="text-[var(--ink-muted)]" />
       </button>
 
@@ -525,7 +534,7 @@
             {:else}
               {#each filteredChannels as ch, idx (ch.id)}
                 {@const active = idx === pickerIndex}
-                {@const current = ch.slug === selectedSlug}
+                {@const current = ch.id === selectedId}
                 <button
                   type="button"
                   role="option"
@@ -538,11 +547,11 @@
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <span class="font-mono-meta truncate">{channelLabel(ch.slug)}</span>
+                  <span class="font-mono-meta truncate">{channelLabel(ch)}</span>
                   {#if current}
                     <Icon name="check" size={12} class="text-[var(--accent)]" />
                   {:else if ch.slug !== '_' && ch.name && ch.name.toLowerCase() !== ch.slug.toLowerCase()}
-                    <span class="text-[10.5px] text-[var(--ink-muted)] truncate">{ch.name}</span>
+                    <span class="text-[10.5px] text-[var(--ink-muted)] truncate">{channelLabel(ch.slug)}</span>
                   {/if}
                 </button>
               {/each}
@@ -614,7 +623,7 @@
       bind:value={body}
       onkeydown={handleTextareaKeydown}
       onpaste={handlePaste}
-      placeholder={`Drop into ${channelLabel(selectedSlug)}…`}
+      placeholder={selected ? `Drop into ${channelLabel(selected)}…` : 'Drop anything...'}
       class="flex-1 w-full bg-transparent resize-none outline-none text-[13.5px] leading-[1.55] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
     ></textarea>
   </div>
@@ -653,7 +662,7 @@
       class="h-6 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
     >
       <Icon name="arrow-up" size={12} />
-      <span>{sending ? 'Saving...' : errorMsg && held ? 'Retry' : 'Drop'}</span>
+      <span>{sending ? 'Saving...' : errorMsg && !waiting ? 'Retry' : 'Drop'}</span>
     </button>
   </div>
 </div>

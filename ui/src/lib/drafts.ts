@@ -3,6 +3,8 @@ import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
 
 export const draftLimit = 32;
 export const draftTextLimit = 64 * 1024;
+// v0.3.0 stored work typed before bootstrap under this key, even on renamed hubs.
+export const pendingDefaultDraft = 'pending:general';
 const libraryTextLimit = 256 * 1024;
 
 interface DraftValue {
@@ -85,6 +87,7 @@ export class Draft {
     const { body, files } = this.value;
     return !!body || !!files.length;
   }
+  get hasWork() { return this.hasContent || this.pending.length > 0; }
 
   get canEvict() {
     if (this.subscribers || this.pending.length) return false;
@@ -194,7 +197,7 @@ export function createDrafts() {
         let previous = JSON.stringify([library, provisional]);
         if (!session.has(previous)) previous = JSON.stringify([null, provisional]);
         draft = session.get(previous);
-        if (!draft && read(library).has(provisional)) draft = new Draft(library, provisional);
+        if (!draft && provisional !== key && read(library).has(provisional)) draft = new Draft(library, provisional);
         if (draft) {
           session.delete(previous);
           draft = draft.identify(library, key);
@@ -219,6 +222,17 @@ export class TransferDrafts {
 
   hold(id: string, draft: Draft, post: CapturePost) {
     this.held.set(id, { draft, post });
+  }
+
+  redirect(from: Draft, to: Draft) {
+    const moving = from.hasContent;
+    const draft = from.redirect(to);
+    if (moving && draft !== from) {
+      for (const held of this.held.values()) {
+        if (held.draft === from) held.draft = draft;
+      }
+    }
+    return draft;
   }
 
   find(draft: Draft, post: CapturePost) {
