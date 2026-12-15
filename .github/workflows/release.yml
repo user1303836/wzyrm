@@ -66,11 +66,13 @@ jobs:
           fi
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
-          echo "date=$DATE" >> "$GITHUB_OUTPUT"
-          echo "android_version_code=$ANDROID_CODE" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "commit=$COMMIT"
+            echo "date=$DATE"
+            echo "android_version_code=$ANDROID_CODE"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Extract changelog & ensure draft GitHub Release
         env:
@@ -184,14 +186,16 @@ jobs:
             goos: darwin
             goarch: arm64
             sidecar: wzyrmd-aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
+            mac_arch: aarch64
           - name: macos-x64
             os: macos-15
             rust_target: x86_64-apple-darwin
             goos: darwin
             goarch: amd64
             sidecar: wzyrmd-x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
+            mac_arch: x64
           - name: windows-x64
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
@@ -269,7 +273,12 @@ jobs:
           workspaces: desktop/src-tauri -> target
           shared-key: desktop-${{ matrix.name }}
 
+      - name: Install desktop CLI
+        working-directory: desktop
+        run: pnpm install
+
       - name: Build Tauri desktop bundle
+        id: bundle
         shell: bash
         working-directory: desktop
         env:
@@ -289,25 +298,47 @@ jobs:
           for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!v:-}" ]; then unset "$v"; fi
           done
-          pnpm install
-          pnpm exec tauri build --target "$RUST_TARGET" --bundles "$BUNDLES" --config src-tauri/tauri.release.conf.json
+          config=(--config src-tauri/tauri.release.conf.json)
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            config+=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+            echo "Updater signing is disabled for this build."
+          fi
+          pnpm exec tauri build --ci --target "$RUST_TARGET" --bundles "$BUNDLES" "${config[@]}"
 
       - name: Collect desktop artifacts
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.rust_target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MAC_ARCH: ${{ matrix.mac_arch }}
+          SIGNED: ${{ steps.bundle.outputs.signed }}
         run: |
           mkdir -p release-assets
           BUNDLE_DIR="desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
-          shopt -s nullglob
-          for f in \
-            "${BUNDLE_DIR}"/dmg/*.dmg \
-            "${BUNDLE_DIR}"/nsis/*.exe \
-            "${BUNDLE_DIR}"/msi/*.msi \
-            "${BUNDLE_DIR}"/deb/*.deb \
-            "${BUNDLE_DIR}"/appimage/*.AppImage; do
-            cp "$f" release-assets/
-          done
+          case "$RUNNER_OS" in
+            macOS)
+              cp "$BUNDLE_DIR"/dmg/*.dmg release-assets/
+              if [ "$SIGNED" = true ]; then
+                name="release-assets/wzyrm_${VERSION}_${MAC_ARCH}.app.tar.gz"
+                cp "$BUNDLE_DIR"/macos/*.app.tar.gz "$name"
+                cp "$BUNDLE_DIR"/macos/*.app.tar.gz.sig "$name.sig"
+              fi
+              ;;
+            Windows)
+              cp "$BUNDLE_DIR"/nsis/*-setup.exe "$BUNDLE_DIR"/msi/*.msi release-assets/
+              if [ "$SIGNED" = true ]; then
+                cp "$BUNDLE_DIR"/nsis/*-setup.exe.sig "$BUNDLE_DIR"/msi/*.msi.sig release-assets/
+              fi
+              ;;
+            Linux)
+              cp "$BUNDLE_DIR"/deb/*.deb "$BUNDLE_DIR"/appimage/*.AppImage release-assets/
+              if [ "$SIGNED" = true ]; then
+                cp "$BUNDLE_DIR"/appimage/*.AppImage.sig release-assets/
+              fi
+              ;;
+          esac
           ls -la release-assets/
 
       - uses: actions/upload-artifact@v4
@@ -468,6 +499,21 @@ jobs:
           path: all-assets
           merge-multiple: true
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate signed update manifest
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          node --test scripts/test-updater-manifest.mjs
+          ./scripts/extract-changelog.sh "$TAG" > final-notes.md
+          node scripts/generate-updater-manifest.mjs --tag "$TAG" --repo "$REPO" \
+            --assets-dir all-assets --notes-file final-notes.md --pub-date "$DATE" --out all-assets/latest.json
+
       - name: Generate SHA256SUMS.txt & publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -475,7 +521,6 @@ jobs:
         run: |
           (cd all-assets && LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt)
           mv SHA256SUMS.txt all-assets/SHA256SUMS.txt
-          ./scripts/extract-changelog.sh "$TAG" > final-notes.md
           cat <<'EOF' >> final-notes.md
 
           ---
@@ -488,4 +533,6 @@ jobs:
           - **Verify checksums:** `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS).
           EOF
           gh release upload "$TAG" all-assets/* --clobber
-          gh release edit "$TAG" --draft=false --title "wzyrm ${TAG}" --notes-file final-notes.md
+          prerelease=false
+          if [[ "$TAG" == *-* ]]; then prerelease=true; fi
+          gh release edit "$TAG" --draft=false --prerelease="$prerelease" --title "wzyrm ${TAG}" --notes-file final-notes.md
