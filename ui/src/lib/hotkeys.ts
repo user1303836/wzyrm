@@ -6,6 +6,7 @@ export type HotkeyActionId =
   | 'toggle_view'
   | 'toggle_pinned'
   | 'toggle_sidebar'
+  | 'toggle_quiet'
   | 'focus_composer'
   | 'quick_capture_channel'
   | 'open_settings'
@@ -82,6 +83,14 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
     description: 'Show or collapse the channel sidebar rail',
     category: 'Workspace',
     defaultCombo: 'Mod+\\',
+    allowInInput: true
+  },
+  {
+    id: 'toggle_quiet',
+    label: 'Quiet Mode',
+    description: 'Hide or restore the workspace controls',
+    category: 'Workspace',
+    defaultCombo: 'Mod+Shift+.',
     allowInInput: true
   },
   {
@@ -208,8 +217,12 @@ export function normalizeComboString(raw: string): string {
   return out.join('+');
 }
 
+function eventKey(e: KeyboardEvent) {
+  return e.shiftKey && (e.code === 'Period' || e.key === '>') ? '.' : e.key;
+}
+
 export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
-  const k = e.key;
+  const k = eventKey(e);
   if (k === 'Meta' || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Dead') {
     return null;
   }
@@ -217,8 +230,7 @@ export function comboFromKeyboardEvent(e: KeyboardEvent): string | null {
   if (e.metaKey || e.ctrlKey) parts.push('Mod');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) {
-    // Keep Shift explicit for letters, arrows, function keys, and '?'
-    if (/[a-zA-Z]/.test(k) || k === '?' || k.length > 1) {
+    if (/[a-zA-Z]/.test(k) || k === '?' || k === '.' || k.length > 1) {
       parts.push('Shift');
     }
   }
@@ -256,7 +268,7 @@ export function matchesHotkey(e: KeyboardEvent, combo: string, allowInInput = fa
     if (e.key !== '?') return false;
   } else {
     if (wantShift !== e.shiftKey) return false;
-    if (canonicalKeyName(e.key) !== wantKey) return false;
+    if (canonicalKeyName(eventKey(e)) !== wantKey) return false;
   }
 
   if (wantKey !== 'Escape' && isEditing(e)) {

@@ -174,7 +174,7 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 * **macOS Tauri Overlay Titlebar** reserves the first `44pt` above the sidebar brand as a drag region. When the main header or Lightbox reaches the left window edge, leave `88pt` clear for the traffic lights. Keep the controls centered at `22pt` as the webview zoom changes. Tao 0.35.3 adds the configured `y` to the native button frame height. On macOS 27, `y = 24` gives a `22pt` center. Recheck the button frames when updating Tao.
 * **Main and drawer headers** share a `44px` row at default zoom with a `1px` bottom rule in `--border-hairline`. Compact the toolbar according to the remaining column width.
 * **Workspace header** keeps the sidebar toggle, title, nonzero count, Filter and view switch on one line. Files adds List to Stream and Grid. Show Quick Find when the sidebar is hidden. Let active type, date and tag chips wrap below it. Keep Save view and Clear in the same visible strip, including on phones.
-* **Right utility rail** uses `42px` of `--bg-sidebar` with a left hairline. At `48rem` and above, show Pinned items, Filter by date, New thread and Dump browser tabs in channels, Inspector, and Plugin actions when available. Each `16px` icon shows an immediate label and any shortcut to its left on hover or keyboard focus. Narrow windows offer the same actions in More.
+* **Right utility rail** uses `42px` of `--bg-sidebar` with a left hairline. At `48rem` and above, show Pinned items, Filter by date, New thread and Dump browser tabs in channels, Quiet Mode, Inspector, and Plugin actions when available. Each `16px` icon shows an immediate label and any shortcut to its left on hover or keyboard focus. Narrow windows offer the same actions in More.
 * **Right drawers** for Inspector, Pinned, Thread and Saved around this time sit immediately left of the rail. Show one at a time. Preserve the first visible item and its offset when a drawer opens or closes. Below `720px` of available workspace width, the drawer covers the feed.
 * **Bottom status strip:** `26px`–`28px` full-width footer sitting in `--bg-frame`, separated by `1px` `--border-hairline` on top.
 
@@ -238,8 +238,11 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * Keep Add a device and Settings at the bottom.
 
 ### 4.2 Stream, contact sheet and Files list
-* **Grid** sizes thumbnails against the available canvas, keeping the focused or central photo in place as the canvas changes. Square tiles and justified rows use `4px` or `12px` gaps. Keep the controls in a quiet strip above collapsible days and the date scrubber along the right edge. Shift-drag adds to the selection. Dragging from a gap starts a new selection.
-* **Files** defaults to List. Keep Name, Kind and right-aligned Size visible as the canvas narrows. Hide Channel first, then Saved. Show extension filters only when there are multiple extensions. Expand one preview directly below its row.
+* **Grid** sizes thumbnails against the available canvas, keeping the focused photo in place or preserving the top of the sheet. Square tiles and justified rows use `4px` or `12px` gaps. **Group by date** controls collapsible days and the date scrubber along the right edge. Shift-drag adds to the selection. Dragging from a gap starts a new selection.
+* **Stack similar** starts off. When enabled, show the stack count in the toolbar and the number of images on each stack. Keep the leading image available for preview. Its count or Enter expands the group inline for individual picks, Select all and Compare.
+* **Files** defaults to List. Keep Name, Kind and right-aligned Size visible as the canvas narrows. Reserve `2ch` for units after the last digit. Hide Channel first, then Saved. Show extension filters only when there are multiple extensions. Expand one preview directly below its row. Hold Space over an image or video row for a temporary Lightbox preview.
+* **Save view** and Quick Find's **Pin view** store the display mode, sort, filters, thumbnail layout and grouping. Opening a saved view preserves the device's library preferences.
+* Unframed bitmaps get a pointer-transparent `1px` inner stroke using `--wzyrm-thumbnail-edge` or 10% primary ink on light surfaces and 14% on dark surfaces. Keep selection inside the photo to preserve the full gutter. Center favicon-only images on `--favicon-mat` at 16px or smaller.
 * On return, paint the last channel from a local snapshot scoped to the hub URL and library. Keep up to 40 recent items and reconcile them in place as live data arrives.
 * Keep the focused or first visible item in view across Stream and Grid. Follow new items only at the latest end of the feed. While reading history, offer a clickable count of arrivals.
 * Reserve thumbnail dimensions before decoding. Keep the initial aspect ratio through metadata updates, using 4:3 for unknown images and 16:9 for unknown videos.
@@ -249,7 +252,7 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * Tagging a selection affects only those files. Multi-file posts also have **Tag entire post** in the hover toolbar. Show file tags on their tiles, omit inherited duplicates and reveal removal on hover or focus. Keep untagged tiles clear. Inspector separates **This file** and **Post**. In filtered results, show matching files and offer **Show all** in Stream to reveal siblings.
 * **Multi-image posts in Stream**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
-    * **1 image:** Single natural-aspect container, `max-w-[440px]`, `max-h-[380px]`, `rounded-lg`, `1px` `--border-subtle`.
+    * **1 image** uses a natural-aspect container up to 440px wide and 380px tall with the standard thumbnail edge.
     * **2 images:** `grid-cols-2`, `gap-1`, `max-w-[500px]`, `aspect-[4/3]` or `h-52`.
     * **3 images:** `grid-cols-2`, `gap-1`, `max-w-[500px]` (first tile spans 2 rows or 2 cols so there is never a ragged empty cell).
     * **4 images:** **`grid-cols-2` (`2×2` balanced square/4:3 mosaic), `gap-1` (`4px`), `max-w-[480px]`** — reads as one cohesive visual block (fixes v0.1's awkward 3+1 orphan row).
@@ -352,6 +355,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 * **Footer bar:** Quiet single-line keycap legend (`↵ Jump · ⌘C Copy · ⌘D Save · Esc Close`).
 
 ### 4.9 Hotkeys, Settings & Radical-Ease Onboarding
+* **Quiet Mode** (`Mod+Shift+.`) hides the surrounding controls while keeping the current content, draft and sidebar state. Reveal **Exit Quiet Mode** at the top-right corner or by keyboard focus. Keep it visible for touch. Escape closes the innermost preview or panel first, then restores the workspace and its previous scroll position.
 * Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
 * Hold Alt or Option to reveal alternate menu actions in place. Confirm successful copies with a checkmark beside the pointer or focused control for about 900ms.
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:

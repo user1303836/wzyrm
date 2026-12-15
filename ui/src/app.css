@@ -17,6 +17,9 @@
   --media-grid: rgb(0 0 0 / 24%);
   --media-control-bg: rgb(0 0 0 / 56%);
   --media-control-border: #ffffff;
+  --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  --favicon-mat: var(--bg-canvas);
+  --sample-edge: color-mix(in srgb, var(--ink-primary) 22%, transparent);
   --crop-line: #ffffff;
   --crop-outline: #151619;
   --crop-mask: rgba(0, 0, 0, 0.54);
@@ -261,6 +264,11 @@
   --scrollbar-thumb-hover: rgba(236, 234, 226, 0.26);
 }
 
+:where(:root[data-theme="dark"], :root[data-theme="charcoal"]) {
+  --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 14%, transparent);
+  --favicon-mat: color-mix(in srgb, var(--ink-primary) 86%, var(--bg-canvas));
+}
+
 * {
   box-sizing: border-box;
 }
@@ -283,6 +291,41 @@ body,
   background: var(--accent-soft-hover);
   color: var(--ink-primary);
 }
+
+.thumbnail-edge::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--wzyrm-thumbnail-edge, var(--thumbnail-edge));
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+img.favicon {
+  max-width: 16px;
+  max-height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+  background: var(--favicon-mat);
+}
+
+.tag-remove {
+  position: relative;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+}
+.tag-remove::before {
+  content: '';
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  width: 1px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+.tag-remove:hover { background: var(--bg-hover); color: var(--status-danger); }
 
 /* Keep the ring inside cropped media, flush rows and full-bleed panels. */
 :focus-visible {
@@ -341,7 +384,7 @@ body,
 }
 
 @media (hover: none), (width < 48rem) {
-  [data-wzyrm-part="card"], [data-grid-date-group], [data-wzyrm-part="pinned-drawer"] article,
+  [data-wzyrm-part="card"], [data-sheet-cell], [data-wzyrm-part="pinned-drawer"] article,
   [data-wzyrm-part="rail"] .destination {
     -webkit-touch-callout: none;
   }
@@ -362,6 +405,60 @@ body,
 }
 
 .workspace > main { container: feed / inline-size; }
+
+/* Keep the live canvas available for pointer capture while its controls fade. */
+:root:active-view-transition-type(quiet) { view-transition-name: none; }
+:root:active-view-transition-type(quiet) :is([data-wzyrm-part="rail"], [data-wzyrm-part="utility-rail"],
+    [data-wzyrm-part="header"], [data-wzyrm-part="active-filters"], [data-wzyrm-part="contact-sheet-toolbar"],
+    .compose-area, .workspace-drawer, [data-wzyrm-part="status-strip"]) {
+  view-transition-name: match-element;
+}
+:root:active-view-transition-type(quiet)::view-transition { pointer-events: none; }
+:root:active-view-transition-type(quiet)::view-transition-group(*),
+:root:active-view-transition-type(quiet)::view-transition-old(*),
+:root:active-view-transition-type(quiet)::view-transition-new(*) {
+  animation-duration: 100ms;
+  pointer-events: none;
+}
+
+.quiet-mode :is([data-wzyrm-part="rail"], [data-wzyrm-part="utility-rail"], [data-wzyrm-part="header"],
+    [data-wzyrm-part="active-filters"], .compose-area, [data-wzyrm-part="status-strip"]),
+.quiet-drawer .workspace-drawer {
+  display: none;
+}
+.quiet-drawer .workspace > main { visibility: visible; }
+.quiet-drag-region { flex: 0 0 var(--titlebar-height); }
+
+.exit-quiet {
+  position: fixed;
+  z-index: 30;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding-inline: 10px;
+  color: var(--ink-primary);
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  box-shadow: var(--shadow-toolbar);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 100ms;
+}
+@media (hover: hover) {
+  .exit-quiet:not(:hover, :focus-visible) { opacity: 0; pointer-events: none; }
+  .exit-quiet::before {
+    content: '';
+    position: absolute;
+    inset: -12px -14px -4px auto;
+    width: 52px;
+    pointer-events: auto;
+  }
+}
 
 .workspace-header {
   display: flex;

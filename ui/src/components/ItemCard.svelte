@@ -631,7 +631,7 @@
                 <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
                   <span class="flex items-center gap-1.5 min-w-0">
                     {#if lk.favicon_url}
-                      <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
+                      <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="favicon w-3.5 h-3.5 shrink-0" />
                     {:else}
                       <Icon name="globe" size={12} />
                     {/if}
@@ -828,11 +828,8 @@
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, img, item, openTagEditor);
           }}
-          class={`group/img relative rounded-lg overflow-hidden border bg-[var(--bg-subtle)] transition select-none ${tileBoxClass} ${
-            isSel
-              ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
-              : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
-          }`}
+          class={`photo group/img relative overflow-hidden bg-[var(--bg-subtle)] select-none ${tileBoxClass}`}
+          class:selected={isSel}
         >
           {#if !storageAvailable && failedMediaIds.has(img.id)}
             <div
@@ -873,6 +870,7 @@
             <button
               type="button"
               data-preview-id={img.id}
+              class:thumbnail-edge={!isSel}
               onclick={(e) => handleImageTileClick(e, img)}
               class="absolute inset-0 w-full h-full block text-left cursor-zoom-in"
             >
@@ -1247,7 +1245,7 @@
             else onItemContextMenu?.(e, original);
           }}
         >
-          <AssetThumbnail item={target} attachment={file} size={38} />
+          <AssetThumbnail item={target} attachment={file} size={38} edge />
           <span class="min-w-0 max-w-40">
             <span class="block text-xs truncate">{itemTitle(target, file)}</span>
             <span class="block text-[11px] text-[var(--ink-muted)] truncate">{channelLabel(target.channel_slug)}{files.length > 1 ? ` · ${files.length} files` : ''}</span>
@@ -1334,7 +1332,7 @@
                 }
               }}
               onclick={() => { onRemoveTag(item, tg.name); tagInput?.focus(); }}
-              class="text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+              class="tag-remove grid place-items-center self-stretch -my-0.5 -mr-1.5 w-[18px] text-[var(--ink-muted)] cursor-pointer"
               aria-label={isAuto ? `Dismiss auto-tag ${tg.name}` : `Remove tag ${tg.name}`}
             >
               <Icon name="x" size={10} />
@@ -1363,6 +1361,16 @@
 </article>
 
 <style>
+  .photo { border-radius: var(--radius-card); }
+  .photo > [data-preview-id] { border-radius: inherit; }
+  .photo.selected::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--accent);
+    border-radius: inherit;
+    pointer-events: none;
+  }
   .card-actions {
     position: absolute;
     top: 2px;

@@ -5,15 +5,17 @@
   import { dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
   import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
-    createNavHistory, navFromHash, sameWorkspace, workspaceQuery, workspaceState,
+    createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
     type NavSnapshot, type QuickFindState, type WorkspaceState
   } from './lib/navHistory';
+  import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
+  import { filesStorageKey, type FileSort } from './lib/filesView';
   import { rememberOpened } from './lib/exploreMemory';
   import { matchedAttachments, taggedItem } from './lib/tags';
   import type {
@@ -272,19 +274,26 @@
   let sidebarCollapsed = $state<boolean>(false);
 
   let activeNav = $state<NavTarget>(startNav);
-  let viewMode = $state<WorkspaceState['viewMode']>(warm ? lastChannel!.default_view : 'stream');
+  const initialWorkspace = workspaceState(startNav, warm ? lastChannel!.default_view : 'stream', initialLibraryId);
+  let viewMode = $state<WorkspaceState['viewMode']>(initialWorkspace.viewMode);
   const viewModes = $derived<WorkspaceState['viewMode'][]>(
-    activeNav.kind === 'lens' && activeNav.lens === 'file' ? ['stream', 'grid', 'list'] : ['stream', 'grid']
+    (activeNav.kind === 'lens' && activeNav.lens === 'file') ||
+    (activeNav.kind === 'view' && activeNav.view.view_state?.view_mode === 'list')
+      ? ['stream', 'grid', 'list'] : ['stream', 'grid']
   );
   let browseRef = $state<{
+    escapeLayer: () => (() => void) | undefined;
     handleKey: (e: KeyboardEvent) => boolean;
     focusedFile: () => Attachment | undefined;
     count: () => number;
   }>();
-  let typeFilter = $state<TypeFilter>('all');
-  let dateFilter = $state<DateFilterValue | null>(null);
-  let sort = $state<WorkspaceState['sort']>('newest');
-  let gridDensity = $state<WorkspaceState['gridDensity']>('standard');
+  let typeFilter = $state<TypeFilter>(initialWorkspace.typeFilter);
+  let dateFilter = $state<DateFilterValue | null>(initialWorkspace.dateFilter);
+  let sort = $state<WorkspaceState['sort']>(initialWorkspace.sort);
+  let gridDensity = $state<WorkspaceState['gridDensity']>(initialWorkspace.gridDensity);
+  let sheet = $state.raw(initialWorkspace.sheet);
+  let filesSort = $state.raw(initialWorkspace.filesSort);
+  const currentWorkspace = $derived({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort });
   let navControls = $state({ canBack: false, canForward: false });
   const navigation = createNavHistory(captureNavigation, restoreNavigation, (controls) => navControls = controls);
   let overlayRequest: AbortController | undefined;
@@ -471,7 +480,7 @@
     fallbackItem?: Item | null;
     edit?: { field: 'tag' | 'note' };
   } | null>(null);
-  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean };
+  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string };
   let lightboxEntry = $state<Preview | null>(null);
   const spacePreview = createSpacePreview<Preview>(({ att, item }, peek) => {
     if (isEditableTarget(document.activeElement) || document.querySelector('dialog[open]') || lightboxEntry || readerLink) return;
@@ -675,6 +684,7 @@
     pinned: pinnedDrawerOpen || (activeNav.kind === 'lens' && activeNav.lens === 'pinned'),
     pinCount: activeChannelPinnedCount,
     pinShortcut: formatComboDisplay(hotkeys.toggle_pinned),
+    quietShortcut: formatComboDisplay(hotkeys.toggle_quiet),
     dateOpen: !!dateTarget,
     filteredByDate: !!resolvedDateFilter,
     threadOpen: showNewThread,
@@ -725,6 +735,42 @@
 
   const drawer = $derived(pinnedDrawerOpen && activeChannel ? 'pinned' : activeReplyParent ? 'thread'
     : panels && inspectedItem ? 'inspector' : aroundAnchor ? 'around' : null);
+  let quietSession = $state.raw<{
+    position: ReturnType<typeof quietPosition>;
+    focus: Element | null;
+    drawer: typeof drawer;
+  }>();
+  const quietMode = $derived(!!quietSession);
+  const hiddenDrawer = $derived(!!drawer && quietSession?.drawer === drawer);
+
+  function toggleQuietMode() {
+    if (document.startViewTransition && CSS.supports('view-transition-name: match-element') &&
+        CSS.supports('selector(:active-view-transition-type(quiet))') &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition({ types: ['quiet'], update: changeQuietMode });
+    } else void changeQuietMode();
+  }
+
+  async function changeQuietMode() {
+    if (quietSession) {
+      const { position, focus } = quietSession;
+      quietSession = undefined;
+      await tick();
+      if (quietSession || position.viewport !== feedViewportEl || position.scroll !== feedScroll) return;
+      position.restore();
+      if (focus instanceof HTMLElement && focus.isConnected && document.activeElement === document.body) {
+        focus.focus({ preventScroll: true });
+      }
+    } else if (feedViewportEl) {
+      const following = !!streamEl && !feedScroll.reading && atEnd(feedViewportEl);
+      const position = quietPosition(feedViewportEl, feedScroll, following);
+      const session = { position, focus: document.activeElement, drawer } as const;
+      quietSession = session;
+      await tick();
+      if (quietSession === session && position.scroll === feedScroll) position.enter();
+    }
+  }
+
   $effect.pre(() => {
     void drawer;
     void sidebarCollapsed;
@@ -973,8 +1019,12 @@
   }
 
   function openLightbox(att: Attachment, item: Item, piece?: MediaPiece, match?: MatchContext) {
+    showLightbox({ att, item, piece, match });
+  }
+
+  function showLightbox(preview: Preview) {
     const before = captureNavigation();
-    lightboxEntry = { att, item, piece, match };
+    lightboxEntry = preview;
     navigation.push(before);
   }
 
@@ -1178,6 +1228,7 @@
   }
 
   function toggleSidebar() {
+    if (quietMode) return toggleQuietMode();
     if (narrowSidebar.current) {
       mobileSidebarOpen = !mobileSidebarOpen;
       return;
@@ -1364,7 +1415,7 @@
       if (entry.activeNav.kind !== 'view') return entry;
       const view = byId.get(entry.activeNav.view.id);
       if (view) return { ...entry, activeNav: { kind: 'view', view } };
-      return { ...workspaceState(fallback), activeNav: fallback, quickFind: entry.quickFind, scrollTop: 0, focusedItemId: null };
+      return { ...workspaceState(fallback, 'stream', activeLibraryId), activeNav: fallback, quickFind: entry.quickFind, scrollTop: 0, focusedItemId: null };
     });
     if (activeNav.kind !== 'view') return;
     const previous = activeNav.view;
@@ -1383,19 +1434,24 @@
     if (library === activeLibraryId) replaceSavedViews([...savedViews, created]);
   }
 
+  function draftView() {
+    viewDraft = {
+      name: [
+        activeNav.kind === 'tag' ? `#${activeNav.tag}` : headerTitle,
+        typeFilter === 'all' ? '' : filterChip,
+        resolvedDateFilter?.label
+      ].filter(Boolean).join(' · '),
+      query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr) || workspaceQuery(activeNav)
+    };
+  }
+
   async function saveFilter(e: SubmitEvent) {
     e.preventDefault();
     if (savingFilter || !viewDraft?.name.trim() || !viewDraft.query.trim()) return;
     savingFilter = true;
     const name = viewDraft.name.trim();
     try {
-      await handlePinView(name, viewDraft.query.trim(), {
-        view_mode: viewMode === 'list' ? 'stream' : viewMode,
-        type_filter: typeFilter,
-        date_filter: dateFilter ?? undefined,
-        sort,
-        grid_density: gridDensity
-      });
+      await handlePinView(name, viewDraft.query.trim(), savedViewState(currentWorkspace));
       showToast(`Saved view "${name}"`);
       viewDraft = null;
     } catch {
@@ -1998,6 +2054,7 @@
     const prev = activeLibraryId;
     if (prev !== clean) {
       if (prev) {
+        quietSession = undefined;
         resetRecovery();
         connectionRevision++;
         activeArena = null;
@@ -2027,7 +2084,7 @@
         noteMatch = undefined;
         overlayRequest?.abort();
         activeNav = { kind: 'channel', slug: 'general' };
-        applyWorkspace(workspaceState(activeNav));
+        applyWorkspace(workspaceState(activeNav, 'stream', clean));
         navigation.reset();
         aroundAnchor = null;
         pairedDevice = firstDrop = null;
@@ -2784,6 +2841,9 @@
       kind: 'action', id: 'date', icon: 'calendar', label: 'Filter by date',
       onSelect: () => showCalendar(button)
     });
+    if (!hasFilters && workspaceQuery(activeNav)) entries.push({
+      kind: 'action', id: 'save-view', icon: 'bookmark', label: 'Save view', onSelect: draftView
+    });
     openButtonMenu(button, entries);
   }
 
@@ -2834,6 +2894,7 @@
         tabDumpModalOpen = true;
         break;
       case 'inspector': toggleInspector(); break;
+      case 'quiet': toggleQuietMode(); break;
       case 'plugins': openButtonMenu(button, pluginMenu(), 'left'); break;
     }
   }
@@ -2884,6 +2945,20 @@
     items = [];
     void loadFeed(activeNav);
     navigation.push(before);
+  }
+
+  function changeSheet(next: SheetPreferences) {
+    sheet = next;
+    if (activeNav.kind !== 'view') {
+      try { localStorage.setItem(sheetStorageKey(activeLibraryId), JSON.stringify(next)); } catch {}
+    }
+  }
+
+  function changeFilesSort(next: FileSort) {
+    filesSort = next;
+    if (activeNav.kind !== 'view') {
+      try { localStorage.setItem(filesStorageKey(activeLibraryId), JSON.stringify(next)); } catch {}
+    }
   }
 
   function changeViewMode(mode: typeof viewMode) {
@@ -3098,7 +3173,7 @@
     const viewport = feedReady && feedViewportEl;
     return {
       activeNav: $state.snapshot(activeNav),
-      viewMode, typeFilter, dateFilter: $state.snapshot(dateFilter), sort, gridDensity,
+      ...currentWorkspace, dateFilter: $state.snapshot(dateFilter),
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
       anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') && (hasNewer || items.length > 100 && awayFromLatest)
         ? visibleAnchor(viewport) : undefined,
@@ -3108,6 +3183,7 @@
       readerLinkId: readerLink?.id,
       readerQuote: readerQuote ?? undefined,
       lightboxAttachmentId: lightboxEntry?.att.id,
+      compareId: lightboxEntry?.compareId,
       piece: $state.snapshot(lightboxEntry?.piece),
       overlayItemId: lightboxEntry?.item.id ?? readerLink?.item_id,
       activeTabDumpId: activeTabDumpId ?? undefined,
@@ -3119,7 +3195,7 @@
   }
 
   function applyWorkspace(state: WorkspaceState) {
-    ({ viewMode, typeFilter, dateFilter, sort, gridDensity } = state);
+    ({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort } = state);
   }
 
   async function restoreNavigation(state: NavSnapshot) {
@@ -3172,7 +3248,7 @@
       if (request.signal.aborted || navigation.current !== state) return;
       const att = item?.attachments?.find((file) => file.id === state.lightboxAttachmentId);
       const link = item?.links?.find((entry) => entry.id === state.readerLinkId);
-      if (item && att) lightboxEntry = { att, item, piece: state.piece };
+      if (item && att) lightboxEntry = { att, item, piece: state.piece, compareId: state.compareId };
       else if (link) {
         readerQuote = state.readerQuote ?? null;
         readerLink = link;
@@ -3183,7 +3259,7 @@
   async function selectNav(nav: NavTarget, jump?: Item, restore?: NavSnapshot) {
     const before = restore ? null : captureNavigation();
     const channel = nav.kind === 'channel' && channels.find((c) => c.slug === nav.slug);
-    const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream');
+    const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId);
     if (before && !jump && !before.quickFind && !activeArena && !activeTabDumpId && !readerLink && !lightboxEntry &&
         sameWorkspace(before, { ...before, ...workspace, activeNav: nav })) return;
     overlayRequest?.abort();
@@ -3611,13 +3687,13 @@
     navigation.rewrite((entry) => {
       if (!removedNav(entry.activeNav)) return entry;
       const nav = fallback(entry.activeNav);
-      return { ...workspaceState(nav), activeNav: nav, quickFind: entry.quickFind, scrollTop: 0, focusedItemId: null };
+      return { ...workspaceState(nav, 'stream', activeLibraryId), activeNav: nav, quickFind: entry.quickFind, scrollTop: 0, focusedItemId: null };
     });
     if (removedNav(activeNav)) {
       pinnedDrawerOpen = false;
       pinnedRequestSeq++;
       activeNav = fallback(activeNav);
-      applyWorkspace(workspaceState(activeNav));
+      applyWorkspace(workspaceState(activeNav, 'stream', activeLibraryId));
       items = [];
       void loadFeed(activeNav);
     }
@@ -4237,9 +4313,11 @@
       onboardingOpen && (() => { onboardingOpen = autoOpenedOnboarding = false; }),
       settingsOpen && (() => { settingsOpen = false; storageInitialAction = 'none'; }),
       (quickFind || lightboxEntry || readerLink) && goBack,
-      mobileSidebarOpen && (() => mobileSidebarOpen = false),
-      showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
-      (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
+      !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
+      !quietMode && showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
+      !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
+      browseRef?.escapeLayer(),
+      quietMode && toggleQuietMode,
       selectedAttachments.length > 0 && clearSelection,
       !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
       activeArena && (() => { if (!arenaViewRef?.clearSelection()) goBack(); }),
@@ -4304,23 +4382,22 @@
       return;
     }
 
-    if (browseRef && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
+    const fileControl = e.target instanceof HTMLElement && e.target.closest('[data-file-row] button');
+    const tile = e.key === ' ' && !e.shiftKey && !fileControl && feedViewportEl
+      ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
+        feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
+      : null;
+    if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
       const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
-      const browsing = e.key === 'Escape'
-        ? !inspectedTarget && !pinnedDrawerOpen && !mobileSidebarOpen
-        : e.target.matches('body, [data-browse-target]') ||
-          (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
+      const browsing = e.target.matches('body, [data-browse-target]') ||
+        (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
       if (browsing && browseRef.handleKey(e)) {
         e.preventDefault();
         return;
       }
     }
 
-    const tile = e.key === ' ' && feedViewportEl
-      ? (pointToPreview && feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:hover')) ||
-        feedViewportEl.querySelector<HTMLElement>('[data-preview-id]:focus')
-      : null;
     if (
       e.key === ' ' &&
       !e.metaKey &&
@@ -4438,9 +4515,15 @@
         case 'toggle_sidebar':
           toggleSidebar();
           return;
+        case 'toggle_quiet':
+          if (!e.repeat) toggleQuietMode();
+          return;
         case 'focus_composer':
-          if (activeReplyParent) threadDrawerRef?.focus();
-          else composerRef?.focus();
+          if (quietMode) void changeQuietMode();
+          void tick().then(() => {
+            if (activeReplyParent) threadDrawerRef?.focus();
+            else composerRef?.focus();
+          });
           return;
         case 'open_settings':
           openSettings('general');
@@ -4534,6 +4617,7 @@
     const windowFiles = files.length && (e.target === window || e.target === document) &&
       document.activeElement?.matches('[data-wzyrm-part="composer"] textarea');
     if (isEditing(e) && !windowFiles) return;
+    if (quietMode && (files.length || dt.types.includes('text/plain'))) void changeQuietMode();
 
     const inThreadDrawer =
       activeReplyParent !== null &&
@@ -4563,6 +4647,7 @@
   }
 
   function stageDrop(files: File[], reply: boolean) {
+    if (quietMode) void changeQuietMode();
     if (reply) threadDrawerRef?.pasteFiles(files);
     else if (composerRef) composerRef.appendFiles(files);
     else {
@@ -4723,7 +4808,7 @@
       if (atStart) {
         const initial = navFromHash(initialHash, savedViews);
         if (initial?.kind === 'view') activeNav = initial;
-        applyWorkspace(workspaceState(activeNav, activeChannel?.default_view));
+        applyWorkspace(workspaceState(activeNav, activeChannel?.default_view, activeLibraryId));
         navigation.reset();
       }
       if (atStart || !feedRequestSeq) {
@@ -4850,7 +4935,12 @@
   <FloatBoardView />
 {:else}
   <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
-    class:mac={tauriMac} style:--window-zoom={uiZoom}>
+    class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} style:--window-zoom={uiZoom}>
+    {#if quietMode}
+      <button class="exit-quiet" type="button" onclick={toggleQuietMode}>
+        <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode
+      </button>
+    {/if}
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <Sidebar
         {categories}
@@ -4862,7 +4952,7 @@
         {activeNav}
         collapsed={sidebarCollapsed}
         mobile={narrowSidebar.current}
-        mobileOpen={mobileSidebarOpen}
+        mobileOpen={mobileSidebarOpen && !quietMode}
         {tauriMac}
         quickFindCombo={hotkeys.quick_find}
         settingsCombo={hotkeys.open_settings}
@@ -4914,6 +5004,9 @@
 
       <div class="workspace" class:with-sidebar={!sidebarCollapsed}>
       <main class="flex-1 min-w-0 flex flex-col h-full relative overflow-hidden bg-[var(--bg-canvas)]">
+        {#if quietMode && tauriMac}
+          <div class="quiet-drag-region" data-tauri-drag-region></div>
+        {/if}
         {#if activeArena && panels}
           {#key activeArena.parent.id + activeArena.collection.slug}
             <panels.ArenaCollectionView
@@ -5070,14 +5163,7 @@
               {/if}
             </div>
             <div class="filter-actions">
-              <button type="button" aria-haspopup="dialog" onclick={() => viewDraft = {
-                name: [
-                  activeNav.kind === 'tag' ? `#${activeNav.tag}` : headerTitle,
-                  typeFilter === 'all' ? '' : filterChip,
-                  resolvedDateFilter?.label
-                ].filter(Boolean).join(' · '),
-                query: filterQuery(activeNav, typeFilter, resolvedDateFilter?.searchExpr)
-              }}><Icon name="bookmark" size={13} />Save view</button>
+              <button type="button" aria-haspopup="dialog" onclick={draftView}><Icon name="bookmark" size={13} />Save view</button>
               <button type="button" onclick={clearFilters}>Clear</button>
             </div>
           </div>
@@ -5098,7 +5184,7 @@
           </dialog>
         {/if}
 
-        {#if showNewThread && activeChannel}
+        {#if showNewThread && activeChannel && !quietMode}
           <form
             use:restoreFocus
             use:escape={() => { showNewThread = false; newThreadTitle = ''; }}
@@ -5358,8 +5444,11 @@
               {@const Browser = viewMode === 'list' ? FilesListView : MediaGrid}
               <Browser
                   bind:this={browseRef}
-                  libraryId={activeLibraryId}
-                  {gridDensity}
+                  preferences={sheet}
+                  {quietMode}
+                  onPreferences={changeSheet}
+                  sort={filesSort}
+                  onSort={changeFilesSort}
                   {typeFilter}
                   onFocusItem={(item) => focusedItemId = item.id}
                   onSelectFiles={selectFiles}
@@ -5372,6 +5461,7 @@
                   {storageVolumeLabel}
                   onReconnectStorage={handleReconnectStorage}
                   onOpenLightbox={openLightbox}
+                  onCompare={(att, item, reference) => showLightbox({ att, item, compareId: reference.id })}
                   onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
                   onOpenArena={openArena}
@@ -5502,7 +5592,7 @@
 
         {/if}
 
-        <div class="flex flex-col shrink-0" bind:clientHeight={composeHeight}>
+        <div class="compose-area flex flex-col shrink-0" bind:clientHeight={composeHeight}>
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             onCleared={(restore) => offerUndo('Shelf cleared', restore, 'shelf', 'Restore')}
@@ -5677,7 +5767,7 @@
     </div>
 
     {#key connectionRevision}
-      <PersistentAudioDock hidden={!!audioBrowser} onJump={jumpToResult} />
+      <PersistentAudioDock hidden={!!audioBrowser || quietMode} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
         bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
@@ -5725,7 +5815,7 @@
         initialQuery={quickFind.query}
         initialState={quickFind}
         initialImage={quickFindImage}
-        workspace={{ query: workspaceQuery(activeNav), title: headerTitle, viewMode, sort, gridDensity, typeFilter, dateFilter }}
+        workspace={{ ...currentWorkspace, query: workspaceQuery(activeNav), title: headerTitle }}
         channels={displayChannels(channels)}
         {tags}
         libraryId={activeLibraryId}

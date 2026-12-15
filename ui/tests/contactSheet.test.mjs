@@ -97,6 +97,8 @@ test('anchor prefers visible focus, falling back to a tile near the viewport cen
   assert.equal(sheetAnchor(cells, cells[1], viewport), cells[4]);
   assert.equal(sheetAnchor(cells, undefined, viewport), cells[4]);
   assert.equal(sheetAnchor([], undefined, viewport), undefined);
+  assert.equal(sheetAnchor(cells, undefined, { ...viewport, y: 0 }), undefined);
+  assert.equal(sheetAnchor(cells, cells[1], { ...viewport, y: 0 }), cells[1]);
 });
 
 test('marquee intersection works in either direction, ignoring edges, gutters and non-attachments', () => {
@@ -140,12 +142,23 @@ test('collapsed days keep their header and count but leave keyboard and marquee 
 
 test('library preferences validate values, respect saved density defaults and clamp size', () => {
   assert.notEqual(sheetStorageKey('first'), sheetStorageKey('second'));
-  for (const raw of ['null', '{', '{"size":"200","layout":"masonry","spacing":1}']) {
+  for (const raw of ['null', '{', '{"size":"200","layout":"masonry","spacing":1,"groupByDate":0,"stackDuplicates":"true"}']) {
     assert.deepEqual(sheetPreferences(raw), square);
   }
   assert.ok(sheetPreferences(null, 'compact').size < square.size);
   assert.ok(sheetPreferences(null, 'large').size > square.size);
   assert.equal(sheetPreferences('{"size":-1}').size, 110);
   assert.deepEqual(sheetPreferences('{"size":1000,"spacing":"comfortable","layout":"justified"}'),
-    { size: 340, layout: 'justified', spacing: 'comfortable' });
+    { size: 340, layout: 'justified', spacing: 'comfortable', groupByDate: true, stackDuplicates: false });
+});
+
+test('a continuous sheet reserves no header or collapsed day and saved flags override local choices', () => {
+  const prefs = sheetPreferences('{"groupByDate":true,"stackDuplicates":true,"size":312}', 'compact',
+    { group_by_date: false, stack_duplicates: false, tile_size: 240 });
+  assert.deepEqual(prefs, { ...square, size: 240, groupByDate: false, stackDuplicates: false });
+  const tiles = photos.map((att, id) => ({ key: String(id), att }));
+  const sheet = layoutDays([{ key: 'all', label: '', tiles }], new Set(['all']), 740, prefs);
+  assert.equal(sheet.cells[0].y, 0);
+  assert.deepEqual(sheet.cells.map(cell => cell.tile), tiles);
+  assert.equal(sheet.cells[3].y, sheet.cells[0].height + 4);
 });

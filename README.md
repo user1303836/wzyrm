@@ -129,9 +129,10 @@ make test-extensions # Browser extension MV3 manifest + script tests
 - **Recent** shows the latest saves from your other devices. Drag, copy, add to the Shelf or jump to a new arrival from any channel. On Android, choose **Copy to computer clipboard** when sharing to paste directly on your computer. Turn off automatic receipt in **Settings → General**.
 - **Shelf** gathers files and posts from different channels and searches. Drag the group into another app, detach the shelf to collect files, or save an ordered reference post without copying the originals. The shelf stays on this device for the current library.
 - **Saved around this time** opens a timeline across every channel from an item’s menu, Inspector, or Quick Find Actions. Start with the hour on either side of a save, then narrow to 15 minutes or widen to a day or week.
-- **Media** opens a contact sheet. Choose square or natural proportions, resize thumbnails, jump by date, and Shift-drag across photos to select them.
-- **Files** opens a list with sortable columns and extension filters. Press Space to preview a file, or drag selected rows into another app on desktop. Stream and Grid are also available.
-- **Workspace tools.** Filter by type and date, save filtered views, and favorite channels and views in the resizable sidebar. Hover over the right rail for shortcuts or open **More** in narrow windows.
+- **Media** opens a contact sheet. Choose square or natural proportions, resize thumbnails, group by date and Shift-drag to select. Turn on **Stack similar** to group duplicate photos. Open a stack to compare the first two images or select individual copies. Every original stays in Stream.
+- **Files** opens a sortable list with extension filters. Hold Space over an image or video to peek. Drag selected rows into another app on desktop.
+- **Save view** in **Filter** or **Pin view** in Quick Find keeps your search, Stream, Grid or List layout, thumbnail settings, grouping and sort order together in the sidebar.
+- **Quiet Mode** (`Cmd/Ctrl+Shift+.`) hides the workspace controls. Press Escape or move to the top-right corner and choose **Exit Quiet Mode** to return to your previous position.
 - **File tags.** Select files and use **Tag selected files**, or right-click one file in a group and choose **Tag file**. **Tag entire post** applies to every file. Open a tag to see matching files in Grid or Stream. **Show all** reveals the rest of the post.
 - **Inspector** (`I`) shows media metadata, file locations, native file icons, color swatches and extension filters. Use **More** on a post to edit tags, reply, share or archive it in `#archive`.
 

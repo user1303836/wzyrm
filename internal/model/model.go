@@ -247,12 +247,23 @@ type ViewDateFilter struct {
 	Preset string `json:"preset,omitempty"`
 }
 
+type ViewFileSort struct {
+	Key string `json:"key"`
+	Dir string `json:"dir"`
+}
+
 type SavedViewState struct {
-	ViewMode    string          `json:"view_mode,omitempty"`
-	TypeFilter  string          `json:"type_filter,omitempty"`
-	DateFilter  *ViewDateFilter `json:"date_filter,omitempty"`
-	Sort        string          `json:"sort,omitempty"`
-	GridDensity string          `json:"grid_density,omitempty"`
+	ViewMode        string          `json:"view_mode,omitempty"`
+	TypeFilter      string          `json:"type_filter,omitempty"`
+	DateFilter      *ViewDateFilter `json:"date_filter,omitempty"`
+	Sort            string          `json:"sort,omitempty"`
+	GridDensity     string          `json:"grid_density,omitempty"`
+	ContactLayout   string          `json:"contact_layout,omitempty"`
+	ContactSpacing  string          `json:"contact_spacing,omitempty"`
+	TileSize        *int            `json:"tile_size,omitempty"`
+	GroupByDate     *bool           `json:"group_by_date,omitempty"`
+	StackDuplicates *bool           `json:"stack_duplicates,omitempty"`
+	FilesSort       *ViewFileSort   `json:"files_sort,omitempty"`
 }
 
 type SavedView struct {

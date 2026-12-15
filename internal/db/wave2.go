@@ -98,11 +98,18 @@ func saveViewState(ctx context.Context, tx *sql.Tx, id string, state *model.Save
 	if state == nil {
 		return nil
 	}
-	if !slices.Contains([]string{"", "stream", "grid"}, state.ViewMode) ||
+	if !slices.Contains([]string{"", "stream", "grid", "list"}, state.ViewMode) ||
 		!slices.Contains([]string{"", "all", "image", "video", "audio", "link", "file", "tab_dump", "note"}, state.TypeFilter) ||
 		!slices.Contains([]string{"", "newest", "oldest", "relevance"}, state.Sort) ||
-		!slices.Contains([]string{"", "compact", "standard", "large"}, state.GridDensity) {
+		!slices.Contains([]string{"", "compact", "standard", "large"}, state.GridDensity) ||
+		!slices.Contains([]string{"", "square", "justified"}, state.ContactLayout) ||
+		!slices.Contains([]string{"", "tight", "comfortable"}, state.ContactSpacing) ||
+		(state.TileSize != nil && (*state.TileSize < 110 || *state.TileSize > 340)) {
 		return fmt.Errorf("%w: invalid saved view options", ErrInvalidInput)
+	}
+	if sort := state.FilesSort; sort != nil && (!slices.Contains([]string{"name", "kind", "size", "channel", "saved"}, sort.Key) ||
+		!slices.Contains([]string{"asc", "desc"}, sort.Dir)) {
+		return fmt.Errorf("%w: invalid saved file sort", ErrInvalidInput)
 	}
 	if f := state.DateFilter; f != nil {
 		validDay := func(day string) bool {

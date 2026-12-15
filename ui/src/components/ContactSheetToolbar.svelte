@@ -2,8 +2,9 @@
   import { minSize, maxSize, type SheetPreferences } from '../lib/contactSheet';
   import Icon from './Icon.svelte';
 
-  let { preferences, onChange }: {
+  let { preferences, stackCount, onChange }: {
     preferences: SheetPreferences;
+    stackCount: number;
     onChange: (change: Partial<SheetPreferences>) => void;
   } = $props();
 </script>
@@ -29,6 +30,20 @@
       <Icon name="comfortable" size={15} /><span>Comfortable</span>
     </button>
   </div>
+  <div role="group" aria-label="Grouping" class="grouping">
+    <button type="button" aria-pressed={preferences.groupByDate} aria-label="Group by date" title="Group by date"
+      onclick={() => onChange({ groupByDate: !preferences.groupByDate })}>
+      <Icon name="calendar" size={15} /><span>Group by date</span>
+    </button>
+    <button type="button" class="stacks" aria-pressed={preferences.stackDuplicates} aria-label="Stack similar"
+      title={preferences.stackDuplicates ? `Stack similar · ${stackCount} ${stackCount === 1 ? 'stack' : 'stacks'}` : 'Stack similar images'}
+      onclick={() => onChange({ stackDuplicates: !preferences.stackDuplicates })}>
+      <Icon name="layers" size={15} /><span>Stack similar</span>
+      {#if preferences.stackDuplicates}
+        <output class="font-mono-meta" aria-label="Stacks">{stackCount}</output>
+      {/if}
+    </button>
+  </div>
   <label>
     <Icon name="image" size={13} />
     <input type="range" aria-label="Thumbnail size" min={minSize} max={maxSize} value={preferences.size}
@@ -50,7 +65,7 @@
     user-select: none;
   }
   [role="group"] { gap: 2px; }
-  .spacing { padding-left: 12px; border-left: 1px solid var(--border-hairline); }
+  .spacing, .grouping { padding-left: 12px; border-left: 1px solid var(--border-hairline); }
   button {
     height: 26px;
     gap: 6px;
@@ -64,6 +79,20 @@
   }
   button:hover { background: var(--bg-hover); }
   button[aria-pressed="true"] { color: var(--ink-primary); background: var(--bg-selected); }
+  .grouping { gap: 5px; }
+  .grouping button { border-radius: 999px; }
+  .grouping button[aria-pressed="true"] { background: var(--bg-subtle); }
+  .grouping .stacks[aria-pressed="true"] { background: var(--accent-soft); }
+  output {
+    min-width: 17px;
+    padding-inline: 4px;
+    line-height: 17px;
+    font-size: 11px;
+    text-align: center;
+    border-radius: 999px;
+    background: var(--action-primary-bg);
+    color: var(--action-primary-ink);
+  }
   :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   label { margin-left: auto; gap: 8px; min-width: 0; color: var(--ink-muted); }
   input {
@@ -85,14 +114,22 @@
     background: var(--action-primary-bg);
   }
   input::-moz-range-thumb { width: 13px; height: 13px; border: none; border-radius: 50%; background: var(--action-primary-bg); }
-  @container feed (width < 620px) {
+  @container feed (width < 940px) {
     .spacing span { display: none; }
   }
-  @container feed (width < 460px) {
-    span { display: none; }
+  @container feed (width < 770px) {
+    [role="group"]:first-child span, .grouping button:first-child span { display: none; }
+  }
+  @container feed (width < 560px) {
+    .stacks span { display: none; }
     button { padding-inline: 6px; }
     .tools { gap: 6px; padding-inline: 10px; }
-    .spacing { padding-left: 6px; }
+    .spacing, .grouping { padding-left: 6px; }
     label { gap: 5px; }
+  }
+  @container feed (width < 385px) {
+    label :global(svg) { display: none; }
+    .tools { padding-inline: 6px; }
+    button { padding-inline: 5px; gap: 3px; }
   }
 </style>

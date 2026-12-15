@@ -101,7 +101,7 @@ test('desktop rail tooltips and the narrow More menu expose the same tools', asy
   const page = await openPage(t);
   const rail = page.locator('[data-wzyrm-part="utility-rail"]');
   const actions = await rail.locator('button').all();
-  assert.equal(actions.length, 5);
+  assert.equal(actions.length, 6);
   const labels = [];
   for (const action of actions) {
     const label = await action.getAttribute('aria-label');
@@ -1737,4 +1737,127 @@ test('removing one file and deleting a post can be reversed by Undo or Recently 
     await middle.waitFor();
     await noteCard.waitFor();
   }
+});
+
+test('image stacks keep all captures and reopen with the saved contact sheet layout', async t => {
+  const page = await openPage(t);
+  const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+  const { post } = await uploadImages(page, ['coast-1.png', 'coast-2.png', 'coast-3.png']);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Media' }).click();
+  const cells = page.locator(`[data-sheet-cell][data-item-id="${post.id}"]`);
+  await cells.nth(2).waitFor();
+  await button('Justified').click();
+  await button('Tight').click();
+  const slider = page.getByRole('slider', { name: 'Thumbnail size' });
+  await slider.evaluate(input => {
+    input.value = '240';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await button('Group by date').click();
+  await button('Stack similar').click();
+  const badge = cells.locator('[data-stack-size]');
+  await badge.waitFor();
+  assert.equal(await cells.count(), 1);
+  assert.equal(await page.locator('[data-wzyrm-part="feed"]').evaluate(el => el.scrollTop), 0);
+  await badge.click();
+  const files = cells.locator('[data-attachment-id]');
+  assert.deepEqual(await files.evaluateAll(els => els.map(el => el.dataset.attachmentId)), post.attachments.map(a => a.id));
+  await button('Select all in stack').click();
+  assert.equal(await cells.locator('.check[aria-pressed="true"]').count(), 3);
+  await button('Deselect stack').click();
+  await files.first().press('Enter');
+  assert.equal(await cells.count(), 1);
+  await button('Filter').click();
+  await page.getByRole('menuitem', { name: 'Save view' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save view' });
+  await dialog.getByLabel('Name').fill('Coastal proofs');
+  await button('Save', dialog).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await button('Square').click();
+  await button('Comfortable').click();
+  await slider.press('Home');
+  await button('Group by date').click();
+  await button('Stack similar').click();
+  await button('Stream').click();
+  const photos = page.locator(`article[data-item-id="${post.id}"] [data-preview-id]`);
+  await photos.nth(2).waitFor();
+  await button('Coastal proofs').click();
+  await badge.waitFor();
+  await page.reload();
+  await badge.waitFor();
+  assert.equal(await slider.inputValue(), '240');
+  for (const name of ['Justified', 'Tight', 'Stack similar']) {
+    assert.equal(await button(name).getAttribute('aria-pressed'), 'true');
+  }
+  assert.equal(await button('Group by date').getAttribute('aria-pressed'), 'false');
+  assert.equal(await cells.count(), 1);
+});
+
+test('Quiet Mode gives Lightbox Escape priority and restores the sidebar and scroll offset', async t => {
+  const page = await openPage(t);
+  const { post } = await uploadImages(page, Array.from({ length: 25 }, (_, i) => `quiet-${i}.png`));
+  const part = key => page.locator(`[data-wzyrm-part="${key}"]`);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Media' }).click();
+  const target = page.locator(`[data-sheet-cell][data-item-id="${post.id}"] [data-attachment-id]`).nth(12);
+  await target.waitFor();
+  const viewport = part('feed');
+  const scroll = await viewport.evaluate(el => { el.scrollTop = 182; return el.scrollTop; });
+  assert.ok(scroll > 0);
+  await page.keyboard.press('Control+Shift+Period');
+  const exit = page.getByRole('button', { name: 'Exit Quiet Mode' });
+  await exit.waitFor();
+  for (const key of ['rail', 'utility-rail', 'header', 'composer', 'status-strip', 'contact-sheet-toolbar']) {
+    assert.equal(await part(key).isVisible(), false, key);
+  }
+  assert.deepEqual(await viewport.boundingBox(), { x: 0, y: 0, ...page.viewportSize() });
+  await target.click();
+  await part('lightbox').waitFor();
+  await page.keyboard.press('Escape');
+  await part('lightbox').waitFor({ state: 'detached' });
+  await viewport.evaluate(el => el.scrollTop = 0);
+  await page.keyboard.press('Escape');
+  await exit.waitFor({ state: 'detached' });
+  await part('rail').waitFor();
+  assert.equal(await viewport.evaluate(el => el.scrollTop), scroll);
+  const sidebar = page.getByRole('button', { name: 'Toggle sidebar' });
+  await sidebar.click();
+  await page.locator('[data-utility="quiet"]').click();
+  await page.mouse.move(page.viewportSize().width - 2, 2);
+  await exit.click();
+  await exit.waitFor({ state: 'detached' });
+  assert.equal(await sidebar.getAttribute('aria-expanded'), 'false');
+  await sidebar.click();
+  await part('rail').waitFor();
+});
+
+test('Files peeks at individual images and Quick Find pins the sorted List', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('files', new Blob(['Draft'], { type: 'text/plain' }), 'draft.txt');
+  form.append('files', await (await fetch(baseURL + '/icon-512.png')).blob(), 'draft-preview.png');
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const file = post.attachments.find(a => a.kind === 'image');
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  const table = page.getByRole('grid', { name: 'Files' });
+  const row = table.locator(`[data-file-row="${file.id}"][data-preview-id]`);
+  await row.focus();
+  await page.keyboard.down('Space');
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  await box.getByText('Peek', { exact: true }).waitFor();
+  assert.equal(await box.getAttribute('aria-label'), file.filename);
+  await page.keyboard.up('Space');
+  await box.waitFor({ state: 'detached' });
+  await table.getByRole('button', { name: 'Name', exact: true }).click();
+  await page.keyboard.press('Control+k');
+  await page.getByRole('button', { name: 'Pin view', exact: true }).click();
+  assert.equal(await page.getByLabel('View layout').inputValue(), 'list');
+  await page.getByLabel('View name').fill('Proofs by name');
+  await page.getByRole('button', { name: 'Pin View', exact: true }).click();
+  await page.getByLabel('View name').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await table.getByRole('button', { name: 'Size', exact: true }).click();
+  await page.getByRole('button', { name: 'Stream', exact: true }).click();
+  await page.getByRole('button', { name: 'Proofs by name', exact: true }).click();
+  await row.waitFor();
+  await table.locator('th[aria-sort="ascending"]').getByText('Name').waitFor();
 });
