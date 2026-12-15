@@ -165,7 +165,7 @@ func TestPhaseCVolumesMigrationCleanupOfflinePinsAndBackupRestore(t *testing.T) 
 		t.Fatalf("POST /offline-pins = %d %s", pinRec.Code, pinRec.Body.String())
 	}
 	var pinResp struct {
-		OK          bool `json:"ok"`
+		OK          bool  `json:"ok"`
 		CachedBlobs int64 `json:"cached_blobs"`
 		CachedBytes int64 `json:"cached_bytes"`
 	}
@@ -208,13 +208,21 @@ func TestPhaseCVolumesMigrationCleanupOfflinePinsAndBackupRestore(t *testing.T) 
 	}
 
 	// 7. Backup & Restore over HTTP API into a second fresh hub!
-	backupDir := filepath.Join(t.TempDir(), "BackupDrive")
-	bCfgBody, _ := json.Marshal(backup.BackupConfig{
+	backupDir := t.TempDir()
+	keyRec := doReq(h, http.MethodPost, "/api/v1/backups/key", nil, nil)
+	var key struct {
+		Key string `json:"recovery_key"`
+	}
+	if json.Unmarshal(keyRec.Body.Bytes(), &key) != nil || key.Key == "" || keyRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("could not generate a private recovery key")
+	}
+	bCfgBody, _ := json.Marshal(backup.Setup{RecoveryKey: key.Key, KeySaved: true, BackupConfig: backup.BackupConfig{
+		Provider:      "folder",
 		Destination:   backupDir,
 		Label:         "Backup Drive",
 		Enabled:       true,
 		IntervalHours: 24,
-	})
+	}})
 	if rec := doReq(h, http.MethodPut, "/api/v1/backups/config", bytes.NewReader(bCfgBody), map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
 		t.Fatalf("PUT /backups/config = %d %s", rec.Code, rec.Body.String())
 	}
@@ -231,7 +239,7 @@ func TestPhaseCVolumesMigrationCleanupOfflinePinsAndBackupRestore(t *testing.T) 
 	freshSub := freshSrv.bus.Subscribe(nil, 16)
 	defer freshSrv.bus.Unsubscribe(freshSub)
 
-	bInspBody, _ := json.Marshal(map[string]string{"path": backupDir})
+	bInspBody, _ := json.Marshal(map[string]string{"path": backupDir, "recovery_key": key.Key})
 	bInspRec := doReq(freshH, http.MethodPost, "/api/v1/backups/inspect", bytes.NewReader(bInspBody), map[string]string{"Content-Type": "application/json"})
 	var bInsp backup.InspectResult
 	_ = json.Unmarshal(bInspRec.Body.Bytes(), &bInsp)
@@ -239,7 +247,7 @@ func TestPhaseCVolumesMigrationCleanupOfflinePinsAndBackupRestore(t *testing.T) 
 		t.Fatalf("POST /backups/inspect = %+v", bInsp)
 	}
 
-	restBody, _ := json.Marshal(map[string]any{"path": backupDir, "copy_blobs": true})
+	restBody, _ := json.Marshal(map[string]any{"path": backupDir, "recovery_key": key.Key, "library_id": origLibID, "snapshot": bInsp.Snapshots[0].Filename})
 	restRec := doReq(freshH, http.MethodPost, "/api/v1/backups/restore", bytes.NewReader(restBody), map[string]string{"Content-Type": "application/json"})
 	if restRec.Code != http.StatusOK {
 		t.Fatalf("POST /backups/restore = %d %s", restRec.Code, restRec.Body.String())

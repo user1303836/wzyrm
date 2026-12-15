@@ -265,11 +265,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/offline-pins", s.handleListOfflinePins)
 	s.mux.HandleFunc("POST /api/v1/offline-pins", s.handleCreateOfflinePin)
 	s.mux.HandleFunc("DELETE /api/v1/offline-pins/{kind}/{id}", s.handleDeleteOfflinePin)
-	s.mux.HandleFunc("GET /api/v1/backups/status", s.handleGetBackupStatus)
-	s.mux.HandleFunc("PUT /api/v1/backups/config", s.handleUpdateBackupConfig)
-	s.mux.HandleFunc("POST /api/v1/backups/run", s.handleRunBackup)
-	s.mux.HandleFunc("POST /api/v1/backups/inspect", s.handleInspectBackup)
-	s.mux.HandleFunc("POST /api/v1/backups/restore", s.handleRestoreBackup)
+	s.registerBackups()
 	s.mux.HandleFunc("GET /api/v1/prefs", s.handleGetPrefs)
 	s.mux.HandleFunc("PUT /api/v1/prefs", s.handleUpdatePrefs)
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
@@ -518,7 +514,8 @@ func isPublicAPIPath(method, cleanPath string) bool {
 	switch cleanPath {
 	case "/api/v1/pairing/request", "/api/v1/pairing/nearby-request", "/api/v1/pairing/claim":
 		return method == http.MethodPost
-	case "/api/v1/pairing/poll":
+	case "/api/v1/pairing/poll", "/api/v1/backups/oauth/gdrive/callback",
+		"/api/v1/backups/oauth/dropbox/callback", "/api/v1/backups/oauth/onedrive/callback":
 		return method == http.MethodGet
 	}
 	return false

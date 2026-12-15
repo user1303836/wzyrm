@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
@@ -186,6 +187,9 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		case ev, open := <-sub.C:
 			if !open || ctx.Err() != nil {
 				return
+			}
+			if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
+				continue
 			}
 			if ev.Seq > 0 && ev.Seq <= lastSentSeq {
 				continue

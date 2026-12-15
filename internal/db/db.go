@@ -430,6 +430,7 @@ var restoreTables = []string{
 	"upload_sessions",
 	"user_prefs",
 	"saved_views",
+	"saved_view_states",
 	"routing_rules",
 	"shares",
 	"watched_files",
@@ -442,7 +443,7 @@ var restoreTables = []string{
 // CheckSnapshotIntegrity verifies that snapPath is a valid, uncorrupted wzyrm SQLite database
 // and returns its library_id (if present).
 func CheckSnapshotIntegrity(ctx context.Context, snapPath string) (string, error) {
-	dsn := sqliteFileURI(snapPath) + "?mode=ro"
+	dsn := sqliteFileURI(snapPath) + "?mode=ro&immutable=1"
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return "", fmt.Errorf("open snapshot: %w", err)
@@ -467,20 +468,49 @@ func CheckSnapshotIntegrity(ctx context.Context, snapPath string) (string, error
 	return strings.TrimSpace(libID), nil
 }
 
-// RestoreFromSnapshot verifies snapPath, writes a pre-restore safety snapshot to safetyPath (if non-empty),
-// and atomically replaces all database tables on the live connection (zero connection swap, race-safe).
+// ImportHandoff transfers device access along with the live hub. Recovery never imports access.
+func (d *DB) ImportHandoff(ctx context.Context, snapPath, safetyPath string) (string, error) {
+	return d.replaceLibrary(ctx, snapPath, safetyPath, nil)
+}
+
+// RestoreFromSnapshot is for trusted internal snapshots. User-initiated restores use RecoverLibrary.
 func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath string) (string, error) {
+	id, err := CheckSnapshotIntegrity(ctx, snapPath)
+	if err != nil {
+		return "", err
+	}
+	target, err := d.RecoveryTarget(ctx)
+	if err != nil {
+		return "", err
+	}
+	return d.replaceLibrary(ctx, snapPath, safetyPath, &RecoveryPolicy{SourceLibraryID: id, Backend: "local", ConfirmReplace: true, Target: target})
+}
+
+func (d *DB) RecoverLibrary(ctx context.Context, snapPath, safetyPath string, policy RecoveryPolicy) (string, error) {
+	if safetyPath == "" {
+		return "", ErrInvalidInput
+	}
+	return d.replaceLibrary(ctx, snapPath, safetyPath, &policy)
+}
+
+func (d *DB) replaceLibrary(ctx context.Context, snapPath, safetyPath string, recovery *RecoveryPolicy) (string, error) {
 	if _, err := CheckSnapshotIntegrity(ctx, snapPath); err != nil {
 		return "", err
 	}
+
+	// Keep the confirmation check, safety copy and transaction under one writer lock.
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if recovery != nil {
+		if err := d.checkRecovery(ctx, *recovery); err != nil {
+			return "", err
+		}
+	}
 	if safetyPath != "" {
-		if err := d.VacuumInto(ctx, safetyPath); err != nil {
+		if err := privateSnapshot(ctx, d.sql, safetyPath); err != nil {
 			return "", fmt.Errorf("create pre-restore safety backup: %w", err)
 		}
 	}
-
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
 
 	conn, err := d.sql.Conn(ctx)
 	if err != nil {
@@ -493,7 +523,7 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`) }()
 
-	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS restore_src`, snapPath); err != nil {
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS restore_src`, sqliteFileURI(snapPath)+"?mode=ro&immutable=1"); err != nil {
 		return "", fmt.Errorf("attach snapshot: %w", err)
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), `DETACH DATABASE restore_src`) }()
@@ -505,11 +535,16 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 	}
 	for trows.Next() {
 		var name string
-		if err := trows.Scan(&name); err == nil {
-			srcTables[name] = true
+		if err := trows.Scan(&name); err != nil {
+			trows.Close()
+			return "", err
 		}
+		srcTables[name] = true
 	}
 	trows.Close()
+	if err := trows.Err(); err != nil {
+		return "", err
+	}
 
 	tableColList := func(schema, table string) ([]string, map[string]bool, error) {
 		rows, err := conn.QueryContext(ctx, `PRAGMA `+schema+`.table_info(`+table+`)`)
@@ -539,8 +574,20 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 	defer tx.Rollback()
 
 	for _, tbl := range restoreTables {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM main.`+tbl); err != nil {
+		filter := ""
+		if recovery != nil {
+			switch tbl {
+			case "api_tokens", "devices":
+				continue
+			case "user_prefs":
+				filter = " WHERE key != 'require_device_pairing'"
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM main.`+tbl+filter); err != nil {
 			return "", fmt.Errorf("clear %s: %w", tbl, err)
+		}
+		if recovery != nil && hubOnlyTable(tbl) {
+			continue
 		}
 		if !srcTables[tbl] {
 			continue
@@ -563,11 +610,19 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 			continue
 		}
 		colSQL := strings.Join(common, ", ")
-		if _, err := tx.ExecContext(ctx, `INSERT INTO main.`+tbl+` (`+colSQL+`) SELECT `+colSQL+` FROM restore_src.`+tbl); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO main.`+tbl+` (`+colSQL+`) SELECT `+colSQL+` FROM restore_src.`+tbl+filter); err != nil {
 			return "", fmt.Errorf("copy %s: %w", tbl, err)
 		}
 	}
 
+	if _, err := tx.ExecContext(ctx, "DELETE FROM main.meta WHERE key LIKE 'backup.%'"); err != nil {
+		return "", err
+	}
+	if recovery != nil {
+		if err := finishRecovery(ctx, tx, *recovery); err != nil {
+			return "", err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, pruneOfflinePins); err != nil {
 		return "", fmt.Errorf("clean up restored offline pins: %w", err)
 	}
@@ -590,14 +645,19 @@ func (d *DB) RestoreFromSnapshot(ctx context.Context, snapPath, safetyPath strin
 	}
 	for irows.Next() {
 		var id string
-		if err := irows.Scan(&id); err == nil {
-			itemIDs = append(itemIDs, id)
+		if err := irows.Scan(&id); err != nil {
+			irows.Close()
+			return "", err
 		}
+		itemIDs = append(itemIDs, id)
 	}
 	irows.Close()
+	if err := irows.Err(); err != nil {
+		return "", err
+	}
 
 	for _, id := range itemIDs {
-		if err := d.reindexItemTx(ctx, tx, id); err != nil {
+		if err := d.insertItemFTSTx(ctx, tx, id); err != nil {
 			return "", fmt.Errorf("reindex restored item %s: %w", id, err)
 		}
 	}
