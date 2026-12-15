@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,6 +48,10 @@ type DB struct {
 	ftsNext int
 }
 
+func sqliteFileURI(path string) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath()
+}
+
 func Open(path string) (*DB, error) {
 	if path != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -56,7 +61,7 @@ func Open(path string) (*DB, error) {
 
 	dsn := path
 	if path != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", path)
+		dsn = sqliteFileURI(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
 	}
 
 	conn, err := sql.Open("sqlite", dsn)
@@ -437,7 +442,7 @@ var restoreTables = []string{
 // CheckSnapshotIntegrity verifies that snapPath is a valid, uncorrupted wzyrm SQLite database
 // and returns its library_id (if present).
 func CheckSnapshotIntegrity(ctx context.Context, snapPath string) (string, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro", snapPath)
+	dsn := sqliteFileURI(snapPath) + "?mode=ro"
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return "", fmt.Errorf("open snapshot: %w", err)

@@ -39,7 +39,7 @@ func (d *DB) ListManagedBlobs(ctx context.Context) ([]ManagedBlobInfo, error) {
 }
 
 func ListSnapshotManagedBlobs(ctx context.Context, path string) ([]ManagedBlobInfo, error) {
-	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	conn, err := sql.Open("sqlite", sqliteFileURI(path)+"?mode=ro")
 	if err != nil {
 		return nil, err
 	}
