@@ -279,6 +279,7 @@ export interface ShareLink {
   attachment_ids?: string[];
   include_post?: boolean;
   include_body?: boolean;
+  live: boolean;
   title?: string;
   created_by?: string;
   expires_at: string;
@@ -315,6 +316,8 @@ export interface TailscaleStatus {
   serve_active: boolean;
   serve_verified?: boolean;
   serve_url?: string;
+  funnel_active?: boolean;
+  share_url?: string;
   auth_url?: string;
   embedded_active?: boolean;
 }
@@ -359,6 +362,9 @@ export interface HubRuntimeStatus {
   version: string;
   library_id?: string;
   listen: string;
+  share_base_url?: string;
+  lan_url?: string;
+  share_snapshots?: boolean;
   data_dir?: string;
   uptime_sec: number;
   ffmpeg_enabled: boolean;
@@ -397,6 +403,11 @@ export interface StatusResponse {
   storage: StorageStatus;
   hub: HubRuntimeStatus;
   media?: MediaDownloaderStatus;
+}
+
+export interface ShareStatus {
+  tailscale: TailscaleStatus;
+  hub: Pick<HubRuntimeStatus, 'listen' | 'lan_url' | 'server_role' | 'share_base_url' | 'share_snapshots'>;
 }
 
 export interface UserPrefs {

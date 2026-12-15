@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -445,6 +444,26 @@ func (s *Server) handleRetryItemMedia(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) shareBaseURL() string {
+	for _, raw := range []string{s.cfg.Server.ShareBaseURL, s.cfg.Server.BaseURL} {
+		base := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(raw), "/"), "/s")
+		if origin, ok := pairingOrigin(base); ok {
+			return origin.String()
+		}
+	}
+	return ""
+}
+
+func (s *Server) hubNetworkStatus() model.HubNetworkStatus {
+	return model.HubNetworkStatus{
+		ServerRole:     s.cfg.Server.Role,
+		Listen:         s.cfg.Server.Listen,
+		ShareBaseURL:   s.shareBaseURL(),
+		LANURL:         s.localLANURL(),
+		ShareSnapshots: true,
+	}
+}
+
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
@@ -453,6 +472,10 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		mapDBError(w, err)
 		return
+	}
+	base := s.shareBaseURL()
+	for i := range shares {
+		shares[i].URL = base + shares[i].URL
 	}
 	writeJSON(w, http.StatusOK, shares)
 }
@@ -463,13 +486,10 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ItemIDs       []string `json:"item_ids"`
-		AttachmentIDs []string `json:"attachment_ids"`
-		AttachmentID  string   `json:"attachment_id"`
-		IncludeBody   bool     `json:"include_body"`
-		IncludePost   bool     `json:"include_post"`
-		TTLSec        *int64   `json:"ttl_sec"`
-		Title         string   `json:"title"`
+		db.ShareSelection
+		AttachmentID string `json:"attachment_id"`
+		TTLSec       *int64 `json:"ttl_sec"`
+		Title        string `json:"title"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -494,11 +514,16 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sh, err := s.db.CreateSelectionShare(r.Context(), req.ItemIDs, req.AttachmentIDs, req.IncludePost, req.IncludeBody, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
+	sh, err := s.db.CreateSelectionShare(r.Context(), req.ShareSelection, req.Title, auth.ActorID, time.Duration(ttlSec)*time.Second)
+	if errors.Is(err, storage.ErrSourceOffline) || errors.Is(err, storage.ErrBlobNotFound) {
+		writeError(w, http.StatusUnprocessableEntity, "A linked file changed or is unavailable. Reconnect the drive or save the file again before sharing.")
+		return
+	}
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
+	sh.URL = s.shareBaseURL() + sh.URL
 	writeJSON(w, http.StatusCreated, sh)
 }
 
@@ -571,7 +596,7 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		vm.Title = "Shared from wzyrm"
 	}
 
-	render := func(it *model.Item) {
+	render := func(it *model.SharedItem) {
 		ivm := shareItemVM{
 			Body:      it.Body,
 			CreatedAt: it.CreatedAt.UTC().Format("Jan 2, 2006 · 15:04 UTC"),
@@ -609,6 +634,10 @@ func (s *Server) handlePublicSharePage(w http.ResponseWriter, r *http.Request) {
 		writeShareStatusHTML(w, http.StatusInternalServerError, "Could not load shared files.")
 		return
 	}
+	if len(items) == 0 {
+		writeShareStatusHTML(w, http.StatusNotFound, "Shared content is no longer available.")
+		return
+	}
 	for i := range items {
 		render(&items[i])
 	}
@@ -627,18 +656,18 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("attID"))
+	att, err := s.db.SharedAttachment(r.Context(), sh, r.PathValue("attID"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 
-	if !slices.Contains(sh.AttachmentIDs, att.ID) && !slices.Contains(sh.ItemIDs, att.ItemID) {
-		http.NotFound(w, r)
-		return
+	var rsc storage.ReadSeekCloser
+	if !sh.Live && att.StorageMode == "linked" {
+		rsc, err = storage.OpenLinkedSnapshot(r.Context(), att.LinkedPath, att.SizeBytes, att.BlobHash)
+	} else {
+		rsc, _, err = s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	}
-
-	rsc, _, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	if err != nil {
 		if errors.Is(err, storage.ErrSourceOffline) {
 			http.Error(w, "attachment source offline", http.StatusServiceUnavailable)
@@ -648,6 +677,17 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer rsc.Close()
+	if !sh.Live && att.StorageMode == "linked" {
+		// A large source can take long enough to verify for the owner to revoke or delete it.
+		active, ok := s.resolveActiveShare(w, r)
+		if !ok {
+			return
+		}
+		if _, err := s.db.SharedAttachment(r.Context(), active, att.ID); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
 
 	w.Header().Set("Content-Type", att.MimeType)
 	w.Header().Set("Cache-Control", "no-store")

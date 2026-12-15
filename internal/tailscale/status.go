@@ -100,15 +100,13 @@ func ProbeCLI(ctx context.Context, mode, listenAddr string) model.TailscaleStatu
 		return st
 	}
 
-	serveActive, serveURL, err := ParseServeStatusJSON(serveOut, listenAddr)
-	if err == nil && serveActive && serveURL != "" {
+	routes, err := parseServeStatus(serveOut, listenAddr)
+	if err == nil && routes.hub != "" {
 		st.ServeActive = true
 		st.ServeVerified = true
-		st.ServeURL = serveURL
-	} else {
-		st.ServeActive = false
-		st.ServeVerified = false
-		st.ServeURL = ""
+		st.ServeURL = routes.hub
+		st.FunnelActive = routes.funnel
+		st.ShareURL = &routes.shares
 	}
 	return st
 }
@@ -234,44 +232,109 @@ type cliServeWeb struct {
 }
 
 type cliServePayload struct {
-	TCP        map[string]*cliServeTCP     `json:"TCP"`
-	Web        map[string]*cliServeWeb     `json:"Web"`
-	Foreground map[string]*cliServePayload `json:"Foreground"`
+	AllowFunnel map[string]bool             `json:"AllowFunnel"`
+	TCP         map[string]*cliServeTCP     `json:"TCP"`
+	Web         map[string]*cliServeWeb     `json:"Web"`
+	Foreground  map[string]*cliServePayload `json:"Foreground"`
 }
 
 // ParseServeStatusJSON parses output of `tailscale serve status --json` and detects whether
 // any active HTTPS/HTTP serve handler proxies to listenAddr's port.
 func ParseServeStatusJSON(raw []byte, listenAddr string) (serveActive bool, serveURL string, err error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
-		return false, "", nil
+	routes, err := parseServeStatus(raw, listenAddr)
+	return routes.hub != "", routes.hub, err
+}
+
+type serveRoutes struct {
+	hub, shares string
+	funnel      bool
+}
+
+func parseServeStatus(raw []byte, listenAddr string) (serveRoutes, error) {
+	var routes serveRoutes
+	if strings.TrimSpace(string(raw)) == "" {
+		return routes, nil
 	}
 	var p cliServePayload
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return false, "", err
+		return routes, err
 	}
 
-	targetPort := extractPort(listenAddr)
-	if u, ok := findServeMatch(&p, targetPort); ok {
-		return true, u, nil
+	configs := []*cliServePayload{&p}
+	keys := make([]string, 0, len(p.Foreground))
+	for k := range p.Foreground {
+		keys = append(keys, k)
 	}
-
-	// Check foreground serve sessions deterministically if no background config matched.
-	if len(p.Foreground) > 0 {
-		fgKeys := make([]string, 0, len(p.Foreground))
-		for k := range p.Foreground {
-			fgKeys = append(fgKeys, k)
+	sort.Strings(keys)
+	for _, k := range keys {
+		if fg := p.Foreground[k]; fg != nil {
+			configs = append(configs, fg)
 		}
-		sort.Strings(fgKeys)
-		for _, k := range fgKeys {
-			if fg := p.Foreground[k]; fg != nil {
-				if u, ok := findServeMatch(fg, targetPort); ok {
-					return true, u, nil
-				}
+	}
+	allowed := make(map[string]bool)
+	for _, cfg := range configs {
+		for hp, on := range cfg.AllowFunnel {
+			if on {
+				allowed[hp] = true
 			}
 		}
 	}
-	return false, "", nil
+	best := -1
+	for _, cfg := range configs {
+		if routes.hub == "" {
+			routes.hub, _ = findServeMatch(cfg, extractPort(listenAddr))
+		}
+		for hp, web := range cfg.Web {
+			if web == nil || !servesShares(web, listenAddr) {
+				continue
+			}
+			origin, https, _ := buildServeURL(hp, "/", cfg.TCP)
+			public := https && allowed[hp]
+			priority := 0
+			if public {
+				priority = 2
+			} else if https {
+				priority = 1
+			}
+			if priority > best || priority == best && origin < routes.shares {
+				routes.shares, routes.funnel, best = origin, public, priority
+			}
+		}
+	}
+	return routes, nil
+}
+
+// A more specific /s handler overrides the root proxy on the same host and port.
+func servesShares(web *cliServeWeb, listenAddr string) bool {
+	target, err := url.Parse(NormalizeServeTarget(listenAddr))
+	if err != nil {
+		return false
+	}
+	for _, mount := range []string{"/s/", "/s", "/", ""} {
+		handler, ok := web.Handlers[mount]
+		if !ok {
+			continue
+		}
+		if handler == nil {
+			return false
+		}
+		raw := strings.TrimSpace(handler.Proxy)
+		if raw == target.Port() {
+			raw = "127.0.0.1:" + raw
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		proxy, err := url.Parse(raw)
+		if err != nil || proxy.Port() != target.Port() || proxy.Scheme != target.Scheme ||
+			strings.TrimSuffix(proxy.Path, "/") != strings.TrimSuffix(mount, "/") {
+			return false
+		}
+		host, listen := proxy.Hostname(), target.Hostname()
+		return host == listen || host == "localhost" && net.ParseIP(listen).IsLoopback() ||
+			listen == "localhost" && net.ParseIP(host).IsLoopback()
+	}
+	return false
 }
 
 func findServeMatch(p *cliServePayload, targetPort string) (string, bool) {

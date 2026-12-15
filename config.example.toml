@@ -8,6 +8,8 @@ data_dir = "~/.wzyrm"
 listen = "127.0.0.1:7433"
 # Optional public/tailnet base URL for link generation
 base_url = ""
+# Optional origin for read-only /s/ links, e.g. https://share.example.com
+share_base_url = ""
 # Max single-request multipart upload size (chunked uploads have no hard cap)
 max_direct_upload_mb = 64
 

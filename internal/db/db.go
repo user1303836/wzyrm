@@ -262,6 +262,12 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.ensureColumn(ctx, "shares", shareCols, "include_body", `ALTER TABLE shares ADD COLUMN include_body INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
+	if err := d.ensureColumn(ctx, "shares", shareCols, "snapshot_json", `ALTER TABLE shares ADD COLUMN snapshot_json TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "shares", shareCols, "is_live", `ALTER TABLE shares ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
 	if _, err := d.sql.ExecContext(ctx, `
 		CREATE INDEX IF NOT EXISTS idx_attachments_trash ON attachments(deleted_at DESC) WHERE deleted_at IS NOT NULL;
 		CREATE INDEX IF NOT EXISTS idx_items_trash ON items(deleted_at DESC) WHERE deleted_at IS NOT NULL;
@@ -280,7 +286,11 @@ func (d *DB) migrate(ctx context.Context) error {
 	if err := d.migrateURLs(ctx); err != nil {
 		return err
 	}
-	return d.migrateFileIndex(ctx)
+	if err := d.migrateFileIndex(ctx); err != nil {
+		return err
+	}
+	_, err = d.sql.ExecContext(ctx, `UPDATE meta SET value='8' WHERE key='schema_version' AND value='7'`)
+	return err
 }
 
 func (d *DB) ensureLibraryID(ctx context.Context) error {

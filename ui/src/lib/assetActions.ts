@@ -1,8 +1,10 @@
-import { createShare, fileLink, fetchAttachmentLocation, getDownloadUrl, getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
-import { copyNativeAttachments, copyNativePng, copyNativeText, isTauri, revealAttachmentInFileManager } from './native';
+import { createShare, deleteShare, fileLink, fetchAttachmentLocation, getDownloadUrl, resolveApiUrl, sameOriginAuthHeaders } from './api';
+import { copyNativeAttachments, copyNativePng, copyNativeText, downloadAttachments, exportWorkspaceFolder, isTauri, revealAttachmentInFileManager } from './native';
 import { getStoredLibraryId } from './offline';
 import { recordFiles, recordUsage } from './usage';
-import type { Attachment, StatusResponse } from './types';
+import { shareLinkUrl, type ShareReachability } from './shareReachability';
+import { previewText, type ShareApproval, type SharePreview } from './sharePreview';
+import type { Attachment } from './types';
 
 export async function copyTextWithFallback(text: string, itemId?: string, attachmentId?: string): Promise<boolean> {
   const library = getStoredLibraryId();
@@ -21,7 +23,7 @@ async function writeText(text: string): Promise<boolean> {
   const input = document.createElement('textarea');
   input.value = text;
   input.style.cssText = 'position:fixed;opacity:0';
-  document.body.appendChild(input);
+  (previous?.closest('dialog[open]') ?? document.querySelector('dialog[open]') ?? document.body).appendChild(input);
   try {
     input.select();
     return document.execCommand('copy');
@@ -109,13 +111,45 @@ export async function createDayShare(selection: {
   item_ids: string[];
   attachment_ids: string[];
   include_post: boolean;
-  include_body?: boolean;
-}, status?: StatusResponse | null) {
-  const created = await createShare({ ...selection, ttl_sec: 86400 });
-  const base = status?.tailscale?.serve_active && status.tailscale.serve_url
-    ? status.tailscale.serve_url
-    : getEffectiveHubUrl();
-  const path = created.url || `/s/${created.token}`;
-  const url = path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
-  return { url, copied: await copyTextWithFallback(url) };
+  include_body: boolean;
+  live: boolean;
+  preview: ShareApproval[];
+  expires_at: string;
+}, reach: ShareReachability) {
+  if (!reach.canCreateLink) throw new Error(reach.audience);
+  const created = await createShare(selection);
+  const url = shareLinkUrl(reach, created);
+  if (!url || created.live !== selection.live || Date.parse(created.expires_at) !== Date.parse(selection.expires_at)) {
+    if (created.id) await deleteShare(created.id).catch(() => {});
+    throw new Error('Could not confirm this link. Check Tokens & Shares in Settings.');
+  }
+  return { url, expiresAt: created.expires_at, copied: await copyTextWithFallback(url) };
+}
+
+export async function exportShareSelection(preview: SharePreview) {
+  const files = preview.flatMap(row => row.files);
+  if (files.some(file => file.source_offline)) throw new Error('Reconnect the source drive to export these files.');
+  if (isTauri()) {
+    const result = await exportWorkspaceFolder('Shared selection', preview.map(row => ({
+      title: '', channel_slug: 'selection', created_at: row.approval.created_at, tags: [], urls: [],
+      body: previewText([row]), attachments: row.files
+    })));
+    if (!result) return '';
+    if (result.skipped_count) throw new Error(`Skipped ${result.skipped_count} unavailable files.`);
+    recordFiles('download', files);
+    return 'Selection exported';
+  }
+  const text = previewText(preview);
+  if (text) {
+    const link = document.createElement('a');
+    link.download = 'Shared selection.txt';
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    try {
+      link.click();
+    } finally {
+      URL.revokeObjectURL(link.href);
+    }
+  }
+  await downloadAttachments(files);
+  return 'Download started';
 }
