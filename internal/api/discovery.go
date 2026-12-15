@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -11,14 +10,13 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/discovery"
-	"github.com/user1303836/wzyrm/internal/model"
 )
 
 func (s *Server) SetDiscoveryService(svc *discovery.Service) {
 	s.discovery = svc
 }
 
-func (s *Server) isLANDiscoveryEnabled(ctx context.Context) bool {
+func (s *Server) savedLANPreference(ctx context.Context) bool {
 	if raw, ok, err := s.db.GetMeta(ctx, "discovery.lan_enabled"); err == nil && ok {
 		return raw == "true"
 	}
@@ -28,33 +26,7 @@ func (s *Server) isLANDiscoveryEnabled(ctx context.Context) bool {
 			return b
 		}
 	}
-	if s.discovery != nil {
-		return s.discovery.Enabled()
-	}
 	return s.cfg.LANDiscoveryDefault()
-}
-
-func (s *Server) localLANURL() string {
-	ip := discovery.LocalLANIP()
-	if ip == "" {
-		return ""
-	}
-	_, port, err := net.SplitHostPort(s.cfg.Server.Listen)
-	if err != nil || port == "" {
-		port = "7433"
-	}
-	return fmt.Sprintf("http://%s", net.JoinHostPort(ip, port))
-}
-
-func (s *Server) listenPort() int {
-	_, portStr, err := net.SplitHostPort(s.cfg.Server.Listen)
-	if err != nil {
-		return 7433
-	}
-	if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
-		return p
-	}
-	return 7433
 }
 
 func isPrivateLANAddr(remoteAddr string) bool {
@@ -69,10 +41,7 @@ func isPrivateLANAddr(remoteAddr string) bool {
 	if ip.IsLoopback() {
 		return true
 	}
-	if isTailscaleAddr(remoteAddr) {
-		return false
-	}
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	return ip.To4().IsPrivate()
 }
 
 func (s *Server) handleDiscoverNearby(w http.ResponseWriter, r *http.Request) {
@@ -91,14 +60,17 @@ func (s *Server) handleDiscoverNearby(w http.ResponseWriter, r *http.Request) {
 		hubs = []discovery.DiscoveredHub{}
 	}
 
-	resp := map[string]any{
-		"hubs":                  hubs,
-		"lan_discovery_enabled": s.isLANDiscoveryEnabled(r.Context()),
-	}
+	resp := s.discoveryConfig()
+	resp["hubs"] = hubs
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) discoveryConfig() map[string]any {
+	resp := map[string]any{"lan_discovery_enabled": s.lan.enabled.Load()}
 	if lanURL := s.localLANURL(); lanURL != "" {
 		resp["local_lan_url"] = lanURL
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 func (s *Server) handleDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
@@ -106,36 +78,35 @@ func (s *Server) handleDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, s.discoveryConfig())
 		return
 	}
-	val := "false"
-	if req.Enabled {
-		val = "true"
+	var req struct {
+		Enabled *bool `json:"enabled"`
 	}
-	if err := s.db.SetMeta(r.Context(), "discovery.lan_enabled", val); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled must be true or false")
+		return
+	}
+	enabled := *req.Enabled
+	s.lan.mu.Lock()
+	if err := s.db.SetMeta(r.Context(), "discovery.lan_enabled", strconv.FormatBool(enabled)); err != nil {
+		s.lan.mu.Unlock()
 		mapDBError(w, err)
 		return
 	}
 	if _, ev, err := s.db.UpdateUserPrefs(r.Context(), map[string]any{
-		"lan_discovery_enabled": req.Enabled,
+		"lan_discovery_enabled": enabled,
 	}, auth.ActorID); err == nil && ev != nil && s.bus != nil {
 		s.bus.Publish(ev)
 	}
-	if s.discovery != nil {
-		s.discovery.SetEnabled(req.Enabled)
-	}
-	resp := map[string]any{
-		"ok":                    true,
-		"lan_discovery_enabled": req.Enabled,
-	}
-	if lanURL := s.localLANURL(); lanURL != "" {
-		resp["local_lan_url"] = lanURL
-	}
+	s.lan.enabled.Store(enabled)
+	s.refreshLANLocked()
+	resp := s.discoveryConfig()
+	s.lan.mu.Unlock()
+	resp["ok"] = true
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -144,7 +115,7 @@ func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusTooManyRequests, "too many pairing requests")
 		return
 	}
-	if !s.isLANDiscoveryEnabled(r.Context()) && !isPrivateLANAddr(r.RemoteAddr) {
+	if !s.lan.enabled.Load() || !isPrivateLANAddr(r.RemoteAddr) || forwardedRequest(r) {
 		writeError(w, http.StatusForbidden, "lan_discovery_disabled")
 		return
 	}
@@ -153,7 +124,7 @@ func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Reque
 		DeviceKind     string `json:"device_kind"`
 		DevicePlatform string `json:"device_platform"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
@@ -162,29 +133,6 @@ func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Reque
 		mapDBError(w, err)
 		return
 	}
-	libID, _ := s.db.LibraryID(r.Context())
-	if s.bus != nil {
-		s.bus.Publish(&model.Event{
-			Type:      "pairing.requested",
-			ActorID:   "pairing:" + sess.ID,
-			Timestamp: time.Now().UTC(),
-			Payload: map[string]any{
-				"id":              sess.ID,
-				"verify_code":     sess.VerifyCode,
-				"device_name":     sess.DeviceName,
-				"device_kind":     sess.DeviceKind,
-				"device_platform": sess.DevicePlatform,
-				"expires_at":      sess.ExpiresAt,
-			},
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":          sess.ID,
-		"pair_token":  pairToken,
-		"verify_code": sess.VerifyCode,
-		"status":      sess.Status,
-		"library_id":  libID,
-		"hub_name":    hubDisplayName(),
-		"expires_at":  sess.ExpiresAt,
-	})
+	s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil)
+	s.writePairingRequest(w, r, sess, pairToken)
 }

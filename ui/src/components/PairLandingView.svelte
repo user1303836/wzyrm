@@ -1,18 +1,13 @@
 <script lang="ts">
   import PairingCode from './PairingCode.svelte';
   import { onDestroy, onMount } from 'svelte';
-  import {
-    claimPairingSession,
-    isSameHubOrigin,
-    pollPairingSession,
-    renameDevice,
-    requestPairing,
-    setAuthToken
-  } from '../lib/api';
+  import { renameDevice, setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { parsePairingLink } from '../lib/pairing';
+  import { joinPairing } from '../lib/pairingClient';
   import { setStoredLibraryId } from '../lib/offline';
   import Icon from './Icon.svelte';
 
-  type PairPhase = 'submitting' | 'waiting' | 'claiming' | 'done' | 'denied' | 'expired' | 'error';
+  type PairPhase = 'submitting' | 'waiting' | 'claiming' | 'done' | 'error';
 
   function detectDeviceDefaults(): { name: string; kind: string; platform: string } {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -26,137 +21,56 @@
   }
 
   const defaults = detectDeviceDefaults();
-  const initialToken =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('p')?.trim() || '' : '';
-
+  const link = parsePairingLink(window.location.href);
   let deviceName = $state(defaults.name);
-  let submittedName = $state(defaults.name);
-  let phase = $state<PairPhase>(initialToken ? 'submitting' : 'error');
-  let sessionId = $state<string | null>(null);
+  let phase = $state<PairPhase>(link ? 'submitting' : 'error');
   let verifyCode = $state('');
   let hubName = $state('');
-  let errorMsg = $state<string | null>(initialToken ? null : 'Missing pairing token in link.');
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  let claimingLock = false;
-
-  function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
+  let errorMsg = $state<string | null>(link ? null : 'Scan a complete pairing code to connect.');
+  let controller: AbortController | undefined;
 
   async function submitPairingRequest() {
-    if (!initialToken) {
-      phase = 'error';
-      errorMsg = 'Missing pairing token in link.';
-      return;
-    }
-    stopPolling();
+    if (!link) return;
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
     phase = 'submitting';
     errorMsg = null;
-    const chosenName = deviceName.trim() || defaults.name;
-    submittedName = chosenName;
-
+    const submittedName = deviceName.trim() || defaults.name;
     try {
-      const res = await requestPairing({
-        pair_token: initialToken,
-        device_name: chosenName,
+      const claimed = await joinPairing(link, {
+        device_name: submittedName,
         device_kind: defaults.kind,
         device_platform: defaults.platform
+      }, signal, (step) => {
+        phase = step.approved ? 'claiming' : 'waiting';
+        verifyCode = step.code;
+        hubName = step.name;
       });
-      sessionId = res.id;
-      verifyCode = res.verify_code;
-      hubName = res.hub_name || '';
-      if (res.library_id) setStoredLibraryId(res.library_id);
-      if (res.status === 'approved') {
-        await completeClaim(res.id);
-      } else if (res.status === 'denied') {
-        phase = 'denied';
-      } else if (res.status === 'expired') {
-        phase = 'expired';
-      } else {
-        phase = 'waiting';
-        startPolling(res.id);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not start pairing';
-      if (/expired/i.test(msg)) {
-        phase = 'expired';
-      } else {
-        phase = 'error';
-        errorMsg = msg;
-      }
-    }
-  }
-
-  function startPolling(id: string) {
-    stopPolling();
-    pollTimer = setInterval(async () => {
-      if (phase !== 'waiting') return;
-      try {
-        const res = await pollPairingSession(id, initialToken);
-        if (res.verify_code) verifyCode = res.verify_code;
-        if (res.status === 'approved') {
-          stopPolling();
-          await completeClaim(id);
-        } else if (res.status === 'denied') {
-          stopPolling();
-          phase = 'denied';
-        } else if (res.status === 'expired') {
-          stopPolling();
-          phase = 'expired';
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (/expired|404|410/i.test(msg)) {
-          stopPolling();
-          phase = 'expired';
-        }
-      }
-    }, 1200);
-  }
-
-  async function completeClaim(id: string) {
-    if (claimingLock) return;
-    claimingLock = true;
-    phase = 'claiming';
-    try {
-      const claimed = await claimPairingSession(id, initialToken);
-      if (claimed.library_id) {
-        setStoredLibraryId(claimed.library_id);
-      }
-      // Same-origin browser/PWA uses the HttpOnly wzyrm_session cookie set by /api/v1/pairing/claim.
-      if (typeof window !== 'undefined' && isSameHubOrigin(window.location.href)) {
-        setAuthToken(null);
-      } else if (claimed.session_token) {
-        setAuthToken(claimed.session_token);
-      }
-
+      if (signal.aborted) return;
+      // The landing page always claims its own origin's HttpOnly cookie.
+      setHubBaseUrl('');
+      setAuthToken(null);
+      if (claimed.library_id) setStoredLibraryId(claimed.library_id);
       const desiredName = deviceName.trim();
-      if (desiredName && desiredName !== submittedName && claimed.device?.id) {
+      if (desiredName && desiredName !== submittedName) {
         await renameDevice(claimed.device.id, desiredName).catch(() => {});
       }
-
+      if (signal.aborted) return;
       phase = 'done';
       window.location.replace('/');
     } catch (err) {
+      if (signal.aborted) return;
       phase = 'error';
-      errorMsg = err instanceof Error ? err.message : 'Could not finish pairing';
-    } finally {
-      claimingLock = false;
+      errorMsg = err instanceof Error ? err.message : 'Could not finish pairing.';
     }
   }
 
   onMount(() => {
-    if (initialToken) {
-      void submitPairingRequest();
-    }
+    if (link) void submitPairingRequest();
   });
 
-  onDestroy(() => {
-    stopPolling();
-  });
+  onDestroy(() => controller?.abort());
 </script>
 
 <main
@@ -181,23 +95,20 @@
 
     {#if phase === 'submitting'}
       <div class="py-8 flex flex-col items-center gap-2.5 text-center">
-        <svg class="w-4 h-4 wzyrm-spin text-[var(--ink-muted)]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
-          <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-        </svg>
+        <Icon name="clock" size={16} />
         <div class="text-xs text-[var(--ink-muted)]">Requesting pairing…</div>
       </div>
     {:else if phase === 'waiting' || phase === 'claiming' || phase === 'done'}
-      <div class="space-y-4">
-        <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-5 text-center space-y-2">
+      <div class="space-y-4" aria-live="polite">
+        <div class="rounded-lg bg-[var(--bg-subtle)] p-5 text-center space-y-2">
           <div class="text-xs text-[var(--ink-secondary)]">
             {phase === 'claiming' || phase === 'done'
-              ? 'Approved! Opening your library…'
-              : 'Confirm this code on your wzyrm hub'}
+              ? 'Approved. Opening your library…'
+              : 'Check this code on the computer with your library.'}
           </div>
           <div
             data-pair-verify-code="true"
-            class="text-[30px] font-semibold text-[var(--ink-primary)]"
+            class="text-[30px] font-mono-meta text-[var(--ink-primary)]"
           >
             <PairingCode code={verifyCode} />
           </div>
@@ -222,24 +133,10 @@
           />
         </label>
       </div>
-    {:else if phase === 'denied'}
-      <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 text-center space-y-1.5">
-        <div class="text-[13.5px] font-medium text-[var(--status-danger-ink)]">Pairing denied</div>
-        <p class="text-xs text-[var(--ink-secondary)]">
-          Scan a new code to try again.
-        </p>
-      </div>
-    {:else if phase === 'expired'}
-      <div class="rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] p-4 text-center space-y-1.5">
-        <div class="text-[13.5px] font-medium text-[var(--status-warn-ink)]">Pairing link expired</div>
-        <p class="text-xs text-[var(--ink-secondary)]">
-          Open Add a device on your hub for a new code.
-        </p>
-      </div>
     {:else}
       <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 space-y-2.5">
         <div class="text-xs font-medium text-[var(--status-danger-ink)]">{errorMsg || 'Unable to pair'}</div>
-        {#if initialToken}
+        {#if link}
           <button
             type="button"
             onclick={submitPairingRequest}

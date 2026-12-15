@@ -445,35 +445,30 @@ func sanitizeHostLabel(s string) string {
 	return res
 }
 
-// LocalLANIP returns the best private LAN IPv4 address for advertising/connecting on local Wi-Fi,
-// avoiding loopback, link-local, and Tailscale CGNAT (100.64.0.0/10) interfaces.
+// LocalLANIP only offers an active private IPv4 interface, never a public or tailnet address.
 func LocalLANIP() string {
-	addrs, err := net.InterfaceAddrs()
+	interfaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
-	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
-	var fallback string
-	for _, a := range addrs {
-		ipNet, ok := a.(*net.IPNet)
-		if !ok {
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
 			continue
 		}
-		ip := ipNet.IP.To4()
-		if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		name := strings.ToLower(iface.Name)
+		if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "veth") ||
+			strings.HasPrefix(name, "vmnet") || strings.HasPrefix(name, "tailscale") ||
+			strings.HasPrefix(name, "br-") || strings.HasPrefix(name, "virbr") {
 			continue
 		}
-		if cgnat != nil && cgnat.Contains(ip) {
-			continue
-		}
-		if ip.IsPrivate() {
-			return ip.String()
-		}
-		if fallback == "" {
-			fallback = ip.String()
+		addrs, _ := iface.Addrs()
+		for _, addr := range addrs {
+			if ip, ok := addr.(*net.IPNet); ok && ip.IP.To4().IsPrivate() {
+				return ip.IP.String()
+			}
 		}
 	}
-	return fallback
+	return ""
 }
 
 type cachedHub struct {
@@ -582,9 +577,7 @@ func (s *Service) Start(ctx context.Context) {
 			if src != nil && src.IP != nil {
 				fallbackIP = src.IP.String()
 			}
-			if hubs := ParseHubsFromRecords(records, fallbackIP); len(hubs) > 0 {
-				s.cachePeers(hubs)
-			}
+			s.observe(records, fallbackIP)
 
 			wantReply := false
 			for _, q := range questions {
@@ -598,6 +591,24 @@ func (s *Service) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func (s *Service) observe(records []DNSRecord, source string) {
+	for _, r := range records {
+		if r.TTL != 0 || r.Type != typeTXT || !strings.HasSuffix(strings.ToLower(r.Name), "."+ServiceType) {
+			continue
+		}
+		// A delayed goodbye from an old Wi-Fi address must not hide its replacement.
+		id := r.TXT["id"]
+		s.mu.Lock()
+		if cached, ok := s.peers[id]; ok && cached.hub.IP == source {
+			delete(s.peers, id)
+		}
+		s.mu.Unlock()
+	}
+	if hubs := ParseHubsFromRecords(records, source); len(hubs) > 0 {
+		s.cachePeers(hubs)
+	}
 }
 
 func (s *Service) cachePeers(hubs []DiscoveredHub) {
@@ -627,19 +638,9 @@ func (s *Service) Scan(ctx context.Context, timeout time.Duration, selfLibraryID
 		if key == "" {
 			key = h.URL
 		}
-		found[key] = h
-	}
-
-	// Include any recently heard passive peers.
-	if s != nil {
-		now := time.Now()
-		s.mu.RLock()
-		for _, p := range s.peers {
-			if now.Before(p.expiresAt) {
-				addHub(p.hub)
-			}
+		if _, ok := found[key]; !ok {
+			found[key] = h
 		}
-		s.mu.RUnlock()
 	}
 
 	mcast, err := net.ResolveUDPAddr("udp4", MulticastAddr)
@@ -673,6 +674,18 @@ func (s *Service) Scan(ctx context.Context, timeout time.Duration, selfLibraryID
 				}
 			}
 		}
+	}
+
+	// Multicast replies reach the responder socket during the scan.
+	if s != nil {
+		now := time.Now()
+		s.mu.RLock()
+		for _, p := range s.peers {
+			if now.Before(p.expiresAt) {
+				addHub(p.hub)
+			}
+		}
+		s.mu.RUnlock()
 	}
 
 	out := make([]DiscoveredHub, 0, len(found))

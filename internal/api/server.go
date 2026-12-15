@@ -83,10 +83,11 @@ type Server struct {
 	tsDisableServeFn  func(ctx context.Context) (string, error)
 	tsStartEmbeddedFn func(ctx context.Context) error
 	tsStopEmbeddedFn  func() error
-	pairMu            sync.Mutex
-	pairSecrets       map[string]pendingClaimSecret
+	pairMu            sync.Mutex // Order pairing transitions and their live events.
+	pairingTransport  http.RoundTripper
 	pairRateMu        sync.Mutex
 	pairRate          map[string][]time.Time
+	lan               lanListener
 	discovery         *discovery.Service
 	discoveryScanFn   func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
 	handoffMu         sync.Mutex
@@ -290,6 +291,7 @@ func (s *Server) registerRoutes() {
 
 	// LAN mDNS Discovery
 	s.mux.HandleFunc("GET /api/v1/discovery/nearby", s.handleDiscoverNearby)
+	s.mux.HandleFunc("GET /api/v1/discovery/config", s.handleDiscoveryConfig)
 	s.mux.HandleFunc("POST /api/v1/discovery/config", s.handleDiscoveryConfig)
 
 	// In-Place Library Relocation Handoff (Target + Source)
@@ -461,8 +463,14 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 		}
 
 		if !isAPI {
+			if cleanPath == "/pair" {
+				w.Header().Set("Referrer-Policy", "no-referrer")
+			}
 			next.ServeHTTP(w, r)
 			return
+		}
+		if cleanPath == "/api/v1/pairing" || strings.HasPrefix(cleanPath, "/api/v1/pairing/") {
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		if isPublicAPIPath(r.Method, cleanPath) {
 			next.ServeHTTP(w, r)
@@ -698,54 +706,45 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 		}, "", true
 	}
 
-	isLoopback := isLoopbackAddr(r.RemoteAddr)
-	hasTailscaleProxyHeader := isLoopback && s.cfg.Tailscale.TrustServeHeaders &&
-		(strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) != "" ||
-			strings.TrimSpace(r.Header.Get("Tailscale-User-Name")) != "")
-
-	// 3. Genuine local loopback (desktop app / localhost browser / CLI) is instant local owner.
-	if isLoopback && !hasTailscaleProxyHeader {
-		direct := r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" &&
-			r.Header.Get("X-Forwarded-Host") == "" && r.Header.Get("X-Forwarded-Proto") == "" &&
-			r.Header.Get("Tailscale-User-Login") == "" && r.Header.Get("Tailscale-User-Name") == ""
-		return AuthInfo{ActorID: "local-owner", LocalOwner: direct, Scopes: []string{"*"}}, "", true
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
+	if loopback && !forwardedRequest(r) {
+		return AuthInfo{ActorID: "local-owner", LocalOwner: true, Scopes: []string{"*"}}, "", true
 	}
 
-	// 4. Remote requests without a paired device session or API token when pairing is required.
-	if s.db.RequireDevicePairing(r.Context()) {
-		return AuthInfo{}, "pairing_required", false
-	}
-
-	// 5. Embedded tsnet WhoIs resolver (when pairing enforcement is off)
-	if s.resolver != nil {
-		if actor, ok := s.resolver(r); ok {
-			return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, "", true
+	if !s.requireDevicePairing(r.Context()) {
+		if loopback && s.cfg.Tailscale.TrustServeHeaders {
+			if login := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); login != "" {
+				return AuthInfo{ActorID: login, Scopes: []string{"*"}}, "", true
+			}
+		}
+		if !loopback && s.resolver != nil {
+			if actor, ok := s.resolver(r); ok {
+				return AuthInfo{ActorID: actor, Scopes: []string{"*"}}, "", true
+			}
 		}
 	}
+	return AuthInfo{}, "pairing_required", false
+}
 
-	// 6. Trusted Tailscale Serve headers on loopback
-	if hasTailscaleProxyHeader {
-		if tsUser := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); tsUser != "" {
-			return AuthInfo{ActorID: tsUser, Scopes: []string{"*"}}, "", true
-		}
-	}
+func (s *Server) requireDevicePairing(ctx context.Context) bool {
+	host, _, _ := net.SplitHostPort(s.cfg.Server.Listen)
+	// An explicit network bind is protected even when discovery is off.
+	return s.lan.enabled.Load() || s.lan.bound.Load() != nil ||
+		(!isLoopbackAddr(s.cfg.Server.Listen) && !strings.EqualFold(host, "localhost")) || s.db.RequireDevicePairing(ctx)
+}
 
-	// 7. Plain-LAN single-user default or tailnet peer when pairing not enforced
-	if s.cfg.Tailscale.Mode == "none" {
-		return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}, "", true
-	}
-	if isTailscaleAddr(r.RemoteAddr) {
-		return AuthInfo{ActorID: "tailnet-owner", Scopes: []string{"*"}}, "", true
-	}
-
-	return AuthInfo{}, "unauthorized", false
+func forwardedRequest(r *http.Request) bool {
+	return r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-Proto") != "" ||
+		r.Header.Get("Tailscale-User-Login") != "" || r.Header.Get("Tailscale-User-Name") != ""
 }
 
 func authFromCtx(ctx context.Context) AuthInfo {
 	if a, ok := ctx.Value(authCtxKey).(AuthInfo); ok {
 		return a
 	}
-	return AuthInfo{ActorID: "local-owner", Scopes: []string{"*"}}
+	return AuthInfo{}
 }
 
 func requireScope(w http.ResponseWriter, r *http.Request, scope string) (AuthInfo, bool) {
@@ -789,20 +788,6 @@ func isLoopbackAddr(remoteAddr string) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
-}
-
-var tsNet = func() *net.IPNet {
-	_, n, _ := net.ParseCIDR("100.64.0.0/10")
-	return n
-}()
-
-func isTailscaleAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && tsNet != nil && tsNet.Contains(ip)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

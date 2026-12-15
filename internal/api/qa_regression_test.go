@@ -506,11 +506,12 @@ func TestRevokeClosesExistingEventStreams(t *testing.T) {
 	if _, err = d.RequestPairing(ctx, pair, "Phone", "android", "Android"); err != nil {
 		t.Fatal(err)
 	}
-	_, dev, secret, err := d.ApprovePairingSession(ctx, session.ID)
+	_, dev, err := d.ApprovePairingSession(ctx, session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.ClaimPairingSession(ctx, session.ID, pair); err != nil {
+	_, _, secret, err := d.ClaimPairingSession(ctx, session.ID, pair)
+	if err != nil {
 		t.Fatal(err)
 	}
 	token, meta, err := d.CreateAPIToken(ctx, "watch", []string{"channels:read"}, "test")

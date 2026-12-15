@@ -160,11 +160,12 @@ func TestTwoServerInPlaceNASHandoffAndSingleWriterRelocation(t *testing.T) {
 	if _, err := dbA.RequestPairing(context.Background(), pt, "Studio Phone", "ios", "iOS 18"); err != nil {
 		t.Fatal(err)
 	}
-	_, _, devSecret, err := dbA.ApprovePairingSession(context.Background(), sess.ID)
+	_, _, err = dbA.ApprovePairingSession(context.Background(), sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := dbA.ClaimPairingSession(context.Background(), sess.ID, pt); err != nil {
+	_, _, devSecret, err := dbA.ClaimPairingSession(context.Background(), sess.ID, pt)
+	if err != nil {
 		t.Fatal(err)
 	}
 	origLibID, _ := dbA.LibraryID(context.Background())

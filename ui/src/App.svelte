@@ -1,6 +1,7 @@
 <script lang="ts">
   import { preserveSuffix } from './lib/filename';
   import PairingCode from './components/PairingCode.svelte';
+  import { pairingArrival } from './lib/pairing';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
@@ -3946,8 +3947,8 @@
     if (ev.type === 'item.created' && liveArrival(ev, device, clientId) && ev.item_id === ev.payload.id) {
       const item = ev.payload as Item;
       incoming?.arrive(item);
-      if (pairedDevice && !firstDrop && ev.actor_id === 'device:' + pairedDevice.id) firstDrop = item;
     }
+    if (pairedDevice && !firstDrop) firstDrop = pairingArrival(ev, pairedDevice.id, clientId);
 
     if (ev.type === 'status.updated' || ev.type === 'storage.updated') {
       refreshStatus(false);
@@ -4020,10 +4021,15 @@
       return;
     }
 
+    if (ev.type === 'pairing.approved' || ev.type === 'pairing.denied') {
+      if (pendingPairingRequest?.id === ev.payload?.pairing_id) pendingPairingRequest = null;
+      return;
+    }
+
     if (ev.type === 'device.paired' || ev.type === 'device.revoked') {
       devicesRefreshNonce += 1;
       if (ev.type === 'device.paired') {
-        if (!ev.replayed && ev.payload?.device) {
+        if (!ev.replayed && ev.payload?.state === 'connected' && ev.payload.device?.id && pairedDevice?.id !== ev.payload.device.id) {
           pairedDevice = ev.payload.device;
           firstDrop = null;
         }
@@ -4291,9 +4297,8 @@
     globalPairingBusy = true;
     try {
       const res = await approvePairingSession(req.id);
-      pendingPairingRequest = null;
-      devicesRefreshNonce += 1;
-      showToast(`${res?.device?.name || req.device_name} connected`);
+      pendingPairingRequest = { ...req, approved_device: res.device };
+      addDeviceOpen = true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not approve pairing');
     } finally {
@@ -6108,7 +6113,9 @@
       {pairedDevice} {firstDrop} onShow={showIncoming}
       onClose={() => (addDeviceOpen = false)}
       onRefreshStatus={refreshStatus}
-      onPaired={() => {
+      onPaired={(device) => {
+        pairedDevice = device;
+        firstDrop = null;
         devicesRefreshNonce += 1;
       }}
       onDismissPendingRequest={(id) => {

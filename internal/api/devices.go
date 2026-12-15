@@ -1,8 +1,8 @@
 package api
 
 import (
-	"errors"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,11 +13,6 @@ import (
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 )
-
-type pendingClaimSecret struct {
-	secret    string
-	expiresAt time.Time
-}
 
 const (
 	pairingRateLimitMax    = 90
@@ -55,66 +50,6 @@ func (s *Server) allowPairingPublicRequest(r *http.Request) bool {
 	return true
 }
 
-func (s *Server) storePendingClaimSecret(pairingID, secret string, expiresAt time.Time) {
-	now := time.Now().UTC()
-	s.pairMu.Lock()
-	defer s.pairMu.Unlock()
-	if s.pairSecrets == nil {
-		s.pairSecrets = make(map[string]pendingClaimSecret)
-	}
-	for k, v := range s.pairSecrets {
-		if now.After(v.expiresAt) {
-			delete(s.pairSecrets, k)
-		}
-	}
-	s.pairSecrets[pairingID] = pendingClaimSecret{secret: secret, expiresAt: expiresAt}
-}
-
-func (s *Server) takePendingClaimSecret(pairingID string) (string, bool) {
-	now := time.Now().UTC()
-	s.pairMu.Lock()
-	defer s.pairMu.Unlock()
-	entry, ok := s.pairSecrets[pairingID]
-	delete(s.pairSecrets, pairingID)
-	if !ok || entry.secret == "" || now.After(entry.expiresAt) {
-		return "", false
-	}
-	return entry.secret, true
-}
-
-func (s *Server) deletePendingClaimSecret(pairingID string) {
-	s.pairMu.Lock()
-	delete(s.pairSecrets, pairingID)
-	s.pairMu.Unlock()
-}
-
-func (s *Server) pairingBaseURL(r *http.Request) string {
-	ts := s.probeTailscale(r.Context(), false)
-	if ts.ServeActive && ts.ServeURL != "" {
-		return strings.TrimRight(ts.ServeURL, "/")
-	}
-	if base := strings.TrimRight(strings.TrimSpace(s.cfg.Server.BaseURL), "/"); base != "" {
-		return base
-	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	host := strings.TrimSpace(r.Host)
-	if isLoopbackAddr(r.RemoteAddr) && s.cfg.Tailscale.TrustServeHeaders {
-		if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
-			host = fwd
-		}
-	}
-	if host == "" {
-		host = s.cfg.Server.Listen
-		if strings.HasPrefix(host, ":") {
-			host = "127.0.0.1" + host
-		}
-	}
-	return scheme + "://" + host
-}
-
 func hubDisplayName() string {
 	if h, err := os.Hostname(); err == nil {
 		h = strings.TrimSuffix(strings.TrimSpace(h), ".local")
@@ -138,17 +73,36 @@ func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireOwnerOrAdmin(w, r); !ok {
 		return
 	}
+	var req map[string]json.RawMessage
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	if err := decoder.Decode(&req); err != io.EOF && (err != nil || req == nil || decoder.Decode(new(any)) != io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var selected string
+	if raw, ok := req["method"]; ok && (json.Unmarshal(raw, &selected) != nil || (selected != "lan" && selected != "tailscale")) {
+		writeError(w, http.StatusBadRequest, "Choose lan or tailscale")
+		return
+	}
+	base, method, problem := s.pairingEndpoint(r.Context(), selected)
+	if problem != nil {
+		writeJSON(w, http.StatusConflict, problem)
+		return
+	}
 	pairToken, sess, err := s.db.CreatePairingSession(r.Context(), db.DefaultPairingTTL)
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	pairURL := s.pairingBaseURL(r) + "/pair?p=" + url.QueryEscape(pairToken)
+	pairURL := base + "/pair?p=" + url.QueryEscape(pairToken)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":          sess.ID,
 		"pair_token":  pairToken,
 		"verify_code": sess.VerifyCode,
 		"pair_url":    pairURL,
+		"method":      method,
+		"status":      sess.Status,
+		"state":       sess.State(),
 		"expires_at":  sess.ExpiresAt,
 	})
 }
@@ -159,44 +113,70 @@ func (s *Server) handleRequestPairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		ID             string `json:"id"`
 		PairToken      string `json:"pair_token"`
 		DeviceName     string `json:"device_name"`
 		DeviceKind     string `json:"device_kind"`
 		DevicePlatform string `json:"device_platform"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if req.ID != "" {
+		if _, err := s.db.GetPairingSessionByToken(r.Context(), req.ID, req.PairToken); err != nil {
+			mapDBError(w, err)
+			return
+		}
+	}
+	s.pairMu.Lock()
 	sess, err := s.db.RequestPairing(r.Context(), req.PairToken, req.DeviceName, req.DeviceKind, req.DevicePlatform)
+	if err == nil && sess.Status == "requested" {
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil)
+	}
+	s.pairMu.Unlock()
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	libID, _ := s.db.LibraryID(r.Context())
-	if s.bus != nil {
-		s.bus.Publish(&model.Event{
-			Type:      "pairing.requested",
-			ActorID:   "pairing:" + sess.ID,
-			Timestamp: time.Now().UTC(),
-			Payload: map[string]any{
-				"id":              sess.ID,
-				"verify_code":     sess.VerifyCode,
-				"device_name":     sess.DeviceName,
-				"device_kind":     sess.DeviceKind,
-				"device_platform": sess.DevicePlatform,
-				"expires_at":      sess.ExpiresAt,
-			},
-		})
+	s.writePairingRequest(w, r, sess, "")
+}
+
+func (s *Server) publishPairingEvent(kind, actor string, sess *model.PairingSession, device *model.Device) {
+	if s.bus == nil {
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
+		"id": sess.ID, "pairing_id": sess.ID, "state": sess.State(), "status": sess.Status,
+		"expires_at": sess.ExpiresAt,
+	}
+	if sess.Status == "requested" {
+		payload["verify_code"] = sess.VerifyCode
+		payload["device_name"] = sess.DeviceName
+		payload["device_kind"] = sess.DeviceKind
+		payload["device_platform"] = sess.DevicePlatform
+	}
+	if device != nil {
+		payload["device"] = device
+	}
+	s.bus.Publish(&model.Event{Type: kind, ActorID: actor, Timestamp: time.Now().UTC(), Payload: payload})
+}
+
+func (s *Server) writePairingRequest(w http.ResponseWriter, r *http.Request, sess *model.PairingSession, token string) {
+	libID, _ := s.db.LibraryID(r.Context())
+	resp := map[string]any{
 		"id":          sess.ID,
 		"verify_code": sess.VerifyCode,
 		"status":      sess.Status,
+		"state":       sess.State(),
 		"library_id":  libID,
 		"hub_name":    hubDisplayName(),
 		"expires_at":  sess.ExpiresAt,
-	})
+	}
+	if token != "" {
+		resp["pair_token"] = token
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetPairing(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +188,10 @@ func (s *Server) handleGetPairing(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(w, http.StatusOK, struct {
+		*model.PairingSession
+		State string `json:"state"`
+	}{sess, sess.State()})
 }
 
 func (s *Server) handlePollPairing(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +213,7 @@ func (s *Server) handlePollPairing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":          sess.ID,
 		"status":      sess.Status,
+		"state":       sess.State(),
 		"verify_code": sess.VerifyCode,
 		"device_name": sess.DeviceName,
 		"device_kind": sess.DeviceKind,
@@ -242,44 +226,42 @@ func (s *Server) handleApprovePairing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sess, dev, secret, err := s.db.ApprovePairingSession(r.Context(), r.PathValue("id"))
+	s.pairMu.Lock()
+	sess, dev, err := s.db.ApprovePairingSession(r.Context(), r.PathValue("id"))
+	if err == nil {
+		s.publishPairingEvent("pairing.approved", auth.ActorID, sess, dev)
+	}
+	s.pairMu.Unlock()
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.storePendingClaimSecret(sess.ID, secret, sess.ExpiresAt)
-	if s.bus != nil {
-		s.bus.Publish(&model.Event{
-			Type:      "device.paired",
-			ActorID:   auth.ActorID,
-			Timestamp: time.Now().UTC(),
-			Payload: map[string]any{
-				"pairing_id": sess.ID,
-				"device":     dev,
-			},
-		})
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":          sess.ID,
 		"status":      sess.Status,
+		"state":       sess.State(),
 		"verify_code": sess.VerifyCode,
 		"device":      dev,
 	})
 }
 
 func (s *Server) handleDenyPairing(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireOwnerOrAdmin(w, r); !ok {
+	auth, ok := requireOwnerOrAdmin(w, r)
+	if !ok {
 		return
 	}
+	s.pairMu.Lock()
 	sess, err := s.db.DenyPairingSession(r.Context(), r.PathValue("id"))
+	if err == nil {
+		s.publishPairingEvent("pairing.denied", auth.ActorID, sess, nil)
+	}
+	s.pairMu.Unlock()
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.deletePendingClaimSecret(sess.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":     sess.ID,
-		"status": sess.Status,
+		"id": sess.ID, "status": sess.Status, "state": sess.State(),
 	})
 }
 
@@ -292,21 +274,18 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 		ID        string `json:"id"`
 		PairToken string `json:"pair_token"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	sess, dev, err := s.db.ClaimPairingSession(r.Context(), req.ID, req.PairToken)
-	if err != nil {
-		if errors.Is(err, db.ErrPairingExpired) {
-			s.deletePendingClaimSecret(req.ID)
-		}
-		mapDBError(w, err)
-		return
+	s.pairMu.Lock()
+	sess, dev, secret, err := s.db.ClaimPairingSession(r.Context(), req.ID, req.PairToken)
+	if err == nil {
+		s.publishPairingEvent("device.paired", "device:"+dev.ID, sess, dev)
 	}
-	secret, ok := s.takePendingClaimSecret(sess.ID)
-	if !ok {
-		writeError(w, http.StatusGone, "pairing_expired")
+	s.pairMu.Unlock()
+	if err != nil {
+		mapDBError(w, err)
 		return
 	}
 
@@ -323,6 +302,8 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 	libID, _ := s.db.LibraryID(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device":        dev,
+		"status":        sess.Status,
+		"state":         sess.State(),
 		"session_token": secret,
 		"library_id":    libID,
 	})
@@ -339,7 +320,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"devices":                devices,
-		"require_device_pairing": s.db.RequireDevicePairing(r.Context()),
+		"require_device_pairing": s.requireDevicePairing(r.Context()),
 	})
 }
 
