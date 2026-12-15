@@ -36,6 +36,7 @@ object UploadNotifications {
 
     fun buildProgress(
         context: Context,
+        uploadId: String,
         channelSlug: String,
         filename: String?,
         fileIndex: Int,
@@ -45,6 +46,7 @@ object UploadNotifications {
     ): Notification {
         ensureChannel(context)
         val title = when {
+            channelSlug.isBlank() -> context.getString(R.string.waiting_to_sync)
             fileCount > 1 -> context.getString(R.string.notif_uploading_file_count, fileIndex + 1, fileCount, channelSlug)
             fileCount == 1 -> context.getString(R.string.notif_uploading_title, channelSlug)
             else -> context.getString(R.string.notif_saving_title, channelSlug)
@@ -66,12 +68,13 @@ object UploadNotifications {
 
         val cancelIntent = Intent(context, UploadService::class.java).apply {
             action = UploadService.ACTION_CANCEL
+            identifier = uploadId
         }
         val cancelPending = PendingIntent.getService(
             context,
             101,
             cancelIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(context, CHANNEL_ID)
@@ -101,14 +104,14 @@ object UploadNotifications {
         manager.notify(nextId(), notif)
     }
 
-    fun postFailed(context: Context, message: String, retry: Intent? = null) {
+    fun postFailed(context: Context, message: String, retry: Intent? = null, title: Int = R.string.notif_failed_title) {
         if (!canPostNotifications(context)) return
         ensureChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val id = nextId()
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_upload)
-            .setContentTitle(context.getString(R.string.notif_failed_title))
+            .setContentTitle(context.getString(title))
             .apply {
                 if (retry != null) {
                     val action = PendingIntent.getForegroundService(context, id, retry,

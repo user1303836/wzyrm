@@ -1,6 +1,5 @@
 package io.wzyrm.android
 
-import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -24,6 +23,7 @@ import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,7 +112,7 @@ class ShareActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         userSelectedChannel = false
-        submitting = false
+        setSubmitting(false)
         noteInput.text.clear()
         tagsInput.text.clear()
         copyToComputer.isChecked = false
@@ -290,6 +290,7 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun selectChannel(slug: String) {
+        if (submitting) return
         selectedSlug = slug
         userSelectedChannel = true
         updateChipSelection()
@@ -302,6 +303,12 @@ class ShareActivity : AppCompatActivity() {
             val child = channelChipContainer.getChildAt(i)
             child.isSelected = child.tag == selectedSlug
         }
+    }
+
+    private fun setSubmitting(busy: Boolean) {
+        submitting = busy
+        listOf(quickSave, dropButton, noteInput, tagsInput, copyToComputer).forEach { it.isEnabled = !busy }
+        if (busy) quickSave.setText(R.string.share_staging) else updateChipSelection()
     }
 
     private fun submitShare() {
@@ -325,39 +332,42 @@ class ShareActivity : AppCompatActivity() {
         }
 
         val tags = HubUrl.parseTags(tagsInput.text.toString())
-        val serviceIntent = Intent(this, UploadService::class.java).apply {
-            action = UploadService.ACTION_ENQUEUE
-            putExtra(UploadService.EXTRA_CHANNEL_SLUG, selectedSlug)
-            putExtra(UploadService.EXTRA_CHANNEL_ID, channels.firstOrNull { it.slug == selectedSlug }?.id)
-            putExtra(UploadService.EXTRA_SEND_TO_CLIPBOARD, copyToComputer.isChecked)
-            putExtra(UploadService.EXTRA_BODY, combinedBody)
-            putStringArrayListExtra(UploadService.EXTRA_TAGS, ArrayList(tags))
-            putExtra(UploadService.EXTRA_FALLBACK_MIME, fallbackMime)
-            if (sharedUris.isNotEmpty()) {
-                putParcelableArrayListExtra(UploadService.EXTRA_URIS, ArrayList(sharedUris))
-                // Forwarding URIs in ClipData with FLAG_GRANT_READ_URI_PERMISSION keeps content://
-                // read access alive in UploadService after ShareActivity finishes.
-                val clip = ClipData.newRawUri("wzyrm_share", sharedUris.first())
-                for (i in 1 until sharedUris.size) {
-                    clip.addItem(ClipData.Item(sharedUris[i]))
+        val original = intent
+        val hub = app.hubConfig.getHubUrl()
+        val library = app.hubConfig.getLibraryId()
+        val channel = selectedSlug
+        val channelId = channels.firstOrNull { it.slug == channel }?.id
+        val uris = sharedUris
+        val mime = fallbackMime
+        val clipboard = copyToComputer.isChecked
+        setSubmitting(true)
+        lifecycleScope.launch {
+            val id = try {
+                withContext(Dispatchers.IO) {
+                    val sources = uris.map {
+                        ContentResolverByteSource(contentResolver, ContentResolverReader.inspect(contentResolver, it, mime))
+                    }
+                    PendingShare(channel, combinedBody, tags, clipboard, sources, channelId, library)
+                        .stage(noBackupFilesDir, hub)
                 }
-                clipData = clip
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (intent === original) {
+                    setSubmitting(false)
+                    refreshConfigurationState()
+                }
+                Toast.makeText(this@ShareActivity, R.string.share_queue_failed, Toast.LENGTH_LONG).show()
+                return@launch
             }
+            val started = hub == app.hubConfig.getHubUrl() && runCatching {
+                ContextCompat.startForegroundService(this@ShareActivity, UploadService.retryIntent(this@ShareActivity, id, channel))
+            }.getOrNull() != null
+            if (started) app.hubConfig.rememberChannel(channel)
+            val message = if (started) getString(R.string.share_enqueued, channel) else getString(R.string.share_retry_later)
+            Toast.makeText(this@ShareActivity, message, Toast.LENGTH_SHORT).show()
+            if (intent === original) finish()
         }
-
-        submitting = true
-        try {
-            ContextCompat.startForegroundService(this, serviceIntent)
-        } catch (_: RuntimeException) {
-            submitting = false
-            Toast.makeText(this, R.string.share_queue_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        app.hubConfig.rememberChannel(selectedSlug)
-        val toastRes = if (sharedUris.isNotEmpty()) R.string.share_enqueued else R.string.share_dropped_text
-        Toast.makeText(this, getString(toastRes, selectedSlug), Toast.LENGTH_SHORT).show()
-        finish()
     }
 
     private fun iconForMime(mime: String?): Int {

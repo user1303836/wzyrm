@@ -37,7 +37,12 @@
     <string name="share_general">#general</string>
     <string name="share_quick_save">Quick Save to #%1$s</string>
     <string name="share_copy_computer">Copy to computer clipboard</string>
-    <string name="share_queue_failed">Could not start the upload. Try again.</string>
+    <string name="share_queue_failed">Couldn\'t save on this phone. Check file access and free space, then retry.</string>
+    <string name="share_staging">Saving on this phone…</string>
+    <string name="waiting_to_sync">Waiting to sync</string>
+    <string name="notif_timeout">Android paused uploads. Open wzyrm to resume.</string>
+    <string name="share_retry_later">Waiting to sync. Open wzyrm to retry.</string>
+    <string name="retry_all">Retry all</string>
     <string name="share_title">Drop to wzyrm</string>
     <string name="share_channel_label">Channel</string>
     <string name="share_note_hint">Add a note (optional)</string>
@@ -46,8 +51,7 @@
     <string name="share_close_desc">Close</string>
     <string name="share_setup_needed">Connect your wzyrm hub to share items from Android.</string>
     <string name="share_setup_button">Connect Hub</string>
-    <string name="share_enqueued">Uploading to #%1$s…</string>
-    <string name="share_dropped_text">Dropping to #%1$s…</string>
+    <string name="share_enqueued">Waiting to sync to #%1$s</string>
     <string name="share_nothing_to_send">Nothing to drop.</string>
 
     <string name="notif_channel_uploads">Uploads</string>
@@ -55,8 +59,8 @@
     <string name="notif_uploading_title">Uploading to #%1$s</string>
     <string name="notif_uploading_file_count">Uploading %1$d of %2$d to #%3$s</string>
     <string name="notif_saving_title">Saving to #%1$s</string>
-    <string name="notif_done_title">Dropped to #%1$s</string>
-    <string name="notif_failed_title">Upload failed</string>
+    <string name="notif_done_title">Saved to #%1$s</string>
+    <string name="notif_failed_title">Couldn\'t save</string>
     <string name="notif_cancelled_title">Upload cancelled</string>
     <string name="notif_action_cancel">Cancel</string>
 
