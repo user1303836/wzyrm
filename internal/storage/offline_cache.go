@@ -33,7 +33,11 @@ func (m *Manager) HydrateOfflineBlobs(ctx context.Context, hashes []string) (int
 				continue
 			}
 		}
-		rsc, _, err := m.Store.Open(ctx, hash)
+		// The read router would return the damaged pin we are trying to replace.
+		m.mu.RLock()
+		store := m.activeStore
+		m.mu.RUnlock()
+		rsc, _, err := store.Open(ctx, hash)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err

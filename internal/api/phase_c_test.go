@@ -16,6 +16,43 @@ import (
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
+func TestOfflinePinOnlySucceedsWithAVerifiedCopy(t *testing.T) {
+	srv, database := newTestServer(t)
+	h := srv.Handler()
+	item := selectionFixture(t, h, "recording", "take.wav")
+	att := item.Attachments[0]
+	body, _ := json.Marshal(map[string]string{"target_kind": "attachment", "target_id": att.ID})
+	pin := func() int {
+		return doReq(h, "POST", "/api/v1/offline-pins", bytes.NewReader(body), nil).Code
+	}
+	original, _ := srv.store.Store.LocalPath(att.BlobHash)
+	if err := os.Rename(original, original+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if code := pin(); code < 400 {
+		t.Error("reported offline availability for a missing recording")
+	}
+	if pins, err := database.ListOfflinePins(t.Context()); err != nil || len(pins) != 0 {
+		t.Errorf("failed download left active pin: %v, %v", pins, err)
+	}
+	if err := os.Rename(original+".offline", original); err != nil {
+		t.Fatal(err)
+	}
+	if code := pin(); code != 200 {
+		t.Fatalf("pin returned %d", code)
+	}
+	cached, _ := srv.store.OfflineCache.LocalPath(att.BlobHash)
+	if err := os.WriteFile(cached, []byte("bad copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := pin(); code != 200 {
+		t.Fatalf("repair returned %d", code)
+	}
+	if got, err := os.ReadFile(cached); err != nil || string(got) != "take.wav" {
+		t.Fatalf("pin retained corrupt content: %q, %v", got, err)
+	}
+}
+
 func TestPhaseCVolumesMigrationCleanupOfflinePinsAndBackupRestore(t *testing.T) {
 	srv, database := newTestServer(t)
 	h := srv.Handler()
