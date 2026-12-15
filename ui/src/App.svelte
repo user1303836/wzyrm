@@ -5055,7 +5055,7 @@
       const id = payload.item_id;
       const item = id && (items.find(it => it.id === id) ?? await fetchItem(id, stashReads.signal).catch(() => null));
       if (revision !== connectionRevision || stashReads.signal.aborted) return;
-      if (id) confirmedCapture(wasEmpty, item ?? { id });
+      if (id) confirmedCapture(wasEmpty, item || { id });
       if (item) return acceptSaved(item);
       const channel = currentChannels.resolve(undefined, payload.channel) ?? payload.channel;
       showToast(`Saved to ${channelLabel(channel)}`, id ? {
