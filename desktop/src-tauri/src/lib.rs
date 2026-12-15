@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod clipboard;
+mod backup_key;
 mod clipboard_write;
 pub mod drag;
 pub mod drag_preview;
@@ -139,6 +140,7 @@ pub fn run() {
             hub::get_host_settings,
             hub::set_host_settings,
             files::pick_folder,
+            backup_key::save_backup_key,
             export::export_workspace_folder,
             open_with::list_open_with_apps,
             open_with::open_attachment_with,

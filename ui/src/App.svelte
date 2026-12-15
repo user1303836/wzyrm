@@ -239,6 +239,7 @@
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
   import Lightbox from './components/Lightbox.svelte';
+  import BackupReminder from './components/BackupReminder.svelte';
   import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
@@ -5449,6 +5450,12 @@
           </div>
         {/if}
 
+        {#if activeLibraryId && totalLibraryItems >= 100 && !quietMode && !relocatedTargetUrl}
+          {#key activeLibraryId}
+            <BackupReminder libraryId={activeLibraryId} {liveBackupStatus} onSetup={() => openSettings('backups')} />
+          {/key}
+        {/if}
+
         {#if relocatedTargetUrl}
           <div
             data-relocation-banner="true"
@@ -5635,7 +5642,7 @@
                         data-welcome-restore-backup="true"
                         onclick={() => {
                           storageInitialAction = 'restore';
-                          openSettings('storage');
+                          openSettings('backups');
                         }}
                         class="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline transition cursor-pointer"
                       >

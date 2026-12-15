@@ -3,8 +3,6 @@
   import { autofocus, escape, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount } from 'svelte';
   import type {
-    BackupInspectResponse,
-    BackupStatus,
     HandoffInspectResponse,
     HandoffState,
     NearbyHub,
@@ -17,54 +15,43 @@
     cancelStorageMigration,
     cleanupStorageMigration,
     discoverNearbyHubs,
-    getBackupStatus,
     getLibraryHandoffStatus,
     getStorageMigration,
-    inspectBackup,
     inspectLibraryHandoff,
     inspectStorageDestination,
     listStorageVolumes,
-    restoreBackup,
-    runBackupNow,
     startLibraryHandoff,
-    startStorageMigration,
-    updateBackupConfig
+    startStorageMigration
   } from '../lib/api';
-  import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
+  import { formatBytes } from '../lib/format';
   import { isTauri, pickFolder } from '../lib/native';
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
     status,
     migration = null,
-    liveBackupStatus = null,
     liveHandoff = null,
     reconnectingStorage = false,
     offlineCachedBlobs = 0,
     offlineCachedBytes = 0,
-    initialAction = 'none',
     onRefreshStatus,
     onReconnectStorage,
     onMigrationChange,
     onHandoffChange,
     onSwitchToHub,
-    onLibraryRestored,
     onToast
   }: {
     status: StatusResponse | null;
     migration?: StorageMigrationState | null;
-    liveBackupStatus?: BackupStatus | null;
     liveHandoff?: HandoffState | null;
     reconnectingStorage?: boolean;
     offlineCachedBlobs?: number;
     offlineCachedBytes?: number;
-    initialAction?: 'none' | 'restore';
     onRefreshStatus?: (force?: boolean) => Promise<void> | void;
     onReconnectStorage?: () => Promise<void> | void;
     onMigrationChange?: (next: StorageMigrationState | null) => void;
     onHandoffChange?: (next: HandoffState | null) => void;
     onSwitchToHub?: (targetUrl: string, token?: string | null) => Promise<void> | void;
-    onLibraryRestored?: () => Promise<void> | void;
     onToast?: (msg: string) => void;
   } = $props();
 
@@ -83,24 +70,6 @@
   let cancellingMigration = $state(false);
   let cleaningUp = $state(false);
   let cleanupDismissed = $state(false);
-
-  let backupStatus = $state<BackupStatus | null>(null);
-  let loadingBackup = $state(false);
-  let editingBackupDest = $state(false);
-  let backupDestPath = $state('');
-  let backupDestLabel = $state('');
-  let savingBackupConfig = $state(false);
-  let runningBackup = $state(false);
-  let backupError = $state<string | null>(null);
-
-  let restoreOpen = $state(false);
-  let restorePath = $state('');
-  let inspectingRestore = $state(false);
-  let restoreInspect = $state<BackupInspectResponse | null>(null);
-  let selectedSnapshot = $state('');
-  let restoreCopyBlobs = $state(true);
-  let restoring = $state(false);
-  let restoreError = $state<string | null>(null);
 
   const DOCKER_SNIPPET = `docker run -d --name wzyrm --restart unless-stopped \\
   -p 7433:7433 -v ./wzyrm-data:/data \\
@@ -349,12 +318,10 @@
 
   async function refreshAll() {
     loadingVolumes = true;
-    loadingBackup = true;
     try {
-      const [vols, mig, bkp, hnd] = await Promise.all([
+      const [vols, mig, hnd] = await Promise.all([
         listStorageVolumes().catch(() => [] as StorageVolume[]),
         getStorageMigration().catch(() => null),
-        getBackupStatus().catch(() => null),
         getLibraryHandoffStatus().catch(() => null)
       ]);
       volumes = vols;
@@ -373,41 +340,12 @@
           handoffOpen = true;
         }
       }
-      if (bkp) {
-        backupStatus = bkp;
-        if (!backupDestPath && bkp.destination) {
-          backupDestPath = bkp.destination;
-          backupDestLabel = bkp.label || '';
-        }
-      }
     } finally {
       loadingVolumes = false;
-      loadingBackup = false;
     }
   }
 
-  onMount(() => {
-    if (initialAction === 'restore') {
-      restoreOpen = true;
-    }
-    void refreshAll();
-  });
-
-  $effect(() => {
-    if (initialAction === 'restore') {
-      restoreOpen = true;
-    }
-  });
-
-  $effect(() => {
-    if (liveBackupStatus) {
-      backupStatus = liveBackupStatus;
-      if (!editingBackupDest && liveBackupStatus.destination) {
-        backupDestPath = liveBackupStatus.destination;
-        backupDestLabel = liveBackupStatus.label || '';
-      }
-    }
-  });
+  onMount(() => { void refreshAll(); });
 
   async function handleInspectTarget(path: string, suggestedLabel?: string) {
     const clean = path.trim();
@@ -494,140 +432,9 @@
       cleaningUp = false;
     }
   }
-
-  async function handleToggleAutoBackup() {
-    if (!backupStatus || savingBackupConfig) return;
-    if (!backupStatus.enabled && !backupStatus.destination) {
-      editingBackupDest = true;
-      return;
-    }
-    savingBackupConfig = true;
-    backupError = null;
-    try {
-      backupStatus = await updateBackupConfig({
-        destination: backupStatus.destination,
-        label: backupStatus.label || undefined,
-        enabled: !backupStatus.enabled,
-        interval_hours: backupStatus.interval_hours || 24
-      });
-    } catch (err) {
-      backupError = err instanceof Error ? err.message : 'Could not update backup setting';
-    } finally {
-      savingBackupConfig = false;
-    }
-  }
-
-  async function handleSaveBackupDestination(path: string, label?: string) {
-    const clean = path.trim();
-    if (!clean || savingBackupConfig) return;
-    savingBackupConfig = true;
-    backupError = null;
-    try {
-      const next = await updateBackupConfig({
-        destination: clean,
-        label: label?.trim() || undefined,
-        enabled: true,
-        interval_hours: backupStatus?.interval_hours || 24
-      });
-      backupStatus = next;
-      backupDestPath = next.destination;
-      backupDestLabel = next.label || '';
-      editingBackupDest = false;
-      onToast?.('Backup location saved');
-    } catch (err) {
-      backupError = err instanceof Error ? err.message : 'Could not save backup location';
-    } finally {
-      savingBackupConfig = false;
-    }
-  }
-
-  async function handleBrowseBackupFolder() {
-    const picked = await pickFolder('Choose automatic backup folder');
-    if (picked) {
-      backupDestPath = picked;
-      await handleSaveBackupDestination(picked);
-    }
-  }
-
-  async function handleRunBackupNow() {
-    if (runningBackup) return;
-    if (!backupStatus?.destination) {
-      editingBackupDest = true;
-      return;
-    }
-    runningBackup = true;
-    backupError = null;
-    try {
-      const res = await runBackupNow();
-      backupStatus = res.status;
-      if (!res.ok || res.error) {
-        backupError = res.error || 'Backup failed';
-      } else {
-        onToast?.(`Backup complete · ${formatBytes(res.status.protected_bytes)} protected`);
-      }
-    } catch (err) {
-      backupError = err instanceof Error ? err.message : 'Backup failed';
-    } finally {
-      runningBackup = false;
-    }
-  }
-
-  async function handleInspectBackup(path: string) {
-    const clean = path.trim();
-    if (!clean) return;
-    restorePath = clean;
-    inspectingRestore = true;
-    restoreError = null;
-    restoreInspect = null;
-    try {
-      const res = await inspectBackup(clean);
-      restoreInspect = res;
-      if (!res.found) {
-        restoreError = res.error || 'No wzyrm backup found in that folder';
-      } else {
-        selectedSnapshot = res.snapshots?.[0]?.filename || '';
-      }
-    } catch (err) {
-      restoreError = err instanceof Error ? err.message : 'Could not inspect backup';
-    } finally {
-      inspectingRestore = false;
-    }
-  }
-
-  async function handleBrowseRestoreFolder() {
-    const picked = await pickFolder('Select wzyrm backup folder');
-    if (picked) {
-      await handleInspectBackup(picked);
-    }
-  }
-
-  async function handleConfirmRestore() {
-    if (!restoreInspect?.found || restoring) return;
-    restoring = true;
-    restoreError = null;
-    try {
-      const res = await restoreBackup({
-        path: restorePath.trim(),
-        snapshot: selectedSnapshot || undefined,
-        copy_blobs: restoreCopyBlobs
-      });
-      if (!res.ok) {
-        restoreError = res.error || 'Restore failed';
-        return;
-      }
-      restoreOpen = false;
-      restoreInspect = null;
-      await onLibraryRestored?.();
-      onToast?.(`Library restored (${res.restored_blobs} files verified)`);
-    } catch (err) {
-      restoreError = err instanceof Error ? err.message : 'Restore failed';
-    } finally {
-      restoring = false;
-    }
-  }
 </script>
 
-<div class="space-y-4" data-storage-backups-panel="true">
+<div class="space-y-4" data-storage-panel="true">
   <!-- 1. Library Location Overview -->
   <div
     data-storage-overview="true"
@@ -983,255 +790,7 @@
     {/if}
   </div>
 
-  <!-- 4. Automatic Backups & 1-Click Restore -->
-  <div
-    data-backups-section="true"
-    class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-3"
-  >
-    <div class="flex items-start justify-between gap-3">
-      <div>
-        <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Automatic backups</div>
-        <p class="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-          Daily snapshots and verified file backups.
-        </p>
-      </div>
-      <label class="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)] cursor-pointer shrink-0">
-        <input
-          type="checkbox"
-          data-backup-auto-toggle="true"
-          disabled={savingBackupConfig || loadingBackup}
-          checked={Boolean(backupStatus?.enabled)}
-          onchange={handleToggleAutoBackup}
-          class="accent-[var(--accent)] cursor-pointer"
-        />
-        <span>Back up automatically</span>
-      </label>
-    </div>
-
-    <div class="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-3 py-2 flex items-center justify-between gap-2">
-      <div class="min-w-0">
-        <div class="text-[11px] text-[var(--ink-muted)]">Backup folder</div>
-        <div class="font-mono-meta text-[11px] text-[var(--ink-primary)] truncate">
-          {backupStatus?.destination || 'Not chosen yet'}
-        </div>
-      </div>
-      <button
-        type="button"
-        onclick={() => (editingBackupDest = !editingBackupDest)}
-        class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer shrink-0"
-      >
-        {editingBackupDest ? 'Cancel' : backupStatus?.destination ? 'Change' : 'Choose folder'}
-      </button>
-    </div>
-
-    {#if editingBackupDest}
-      <div use:restoreFocus use:escape={() => editingBackupDest = false} class="space-y-2 pt-1">
-        {#if inTauri}
-          <button
-            type="button"
-            onclick={handleBrowseBackupFolder}
-            class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Icon name="folder-open" size={12} />
-            <span>Browse for a folder…</span>
-          </button>
-        {/if}
-        <form
-          onsubmit={(e) => {
-            e.preventDefault();
-            void handleSaveBackupDestination(backupDestPath, backupDestLabel);
-          }}
-          class="flex items-center gap-2"
-        >
-          <input
-            type="text"
-            data-backup-dest-input="true" use:autofocus={'select'}
-            bind:value={backupDestPath}
-            placeholder="/Volumes/Backup Drive/wzyrm-backups"
-            class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!backupDestPath.trim() || savingBackupConfig}
-            class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium cursor-pointer disabled:opacity-45 shrink-0"
-          >
-            Save
-          </button>
-        </form>
-      </div>
-    {/if}
-
-    {#if backupStatus?.same_volume_as_storage}
-      <div class="px-2.5 py-2 rounded-md bg-[var(--status-warn-soft)] border border-[var(--status-warn)]/30 text-[11px] text-[var(--status-warn-ink)]">
-        This backup folder is on the same drive as your library. Pick a separate drive or folder for protection against drive failure.
-      </div>
-    {/if}
-
-    {#if backupStatus?.last_run_at}
-      <div class="font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
-        Last successful backup <time datetime={backupStatus.last_run_at} title={formatTimeExact(backupStatus.last_run_at)}>{formatRelativeDate(backupStatus.last_run_at)}</time> · {formatBytes(backupStatus.protected_bytes)} protected ({backupStatus.protected_blobs} {backupStatus.protected_blobs === 1 ? 'file' : 'files'}, {backupStatus.snapshots_count} {backupStatus.snapshots_count === 1 ? 'snapshot' : 'snapshots'})
-      </div>
-    {:else if backupStatus?.destination}
-      <div class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
-        Ready — no backup run yet.
-      </div>
-    {/if}
-
-    {#if backupError}
-      <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
-        {backupError}
-      </div>
-    {/if}
-
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        data-backup-run-btn="true"
-        disabled={runningBackup || Boolean(backupStatus?.running)}
-        onclick={handleRunBackupNow}
-        class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11.5px] font-medium transition cursor-pointer disabled:opacity-50"
-      >
-        {runningBackup || backupStatus?.running ? 'Backing up…' : 'Back up now'}
-      </button>
-
-      <button
-        type="button"
-        data-backup-restore-toggle="true"
-        onclick={() => {
-          restoreOpen = !restoreOpen;
-          restoreError = null;
-        }}
-        class="h-7 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11.5px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
-      >
-        {restoreOpen ? 'Close restore' : 'Restore a backup'}
-      </button>
-    </div>
-
-    {#if restoreOpen}
-      <div
-        data-restore-panel="true"
-        use:restoreFocus
-        use:escape={() => { if (restoreInspect) restoreInspect = null; else restoreOpen = false; }}
-        class="pt-3 border-t border-[var(--border-hairline)] space-y-2.5"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-medium text-[var(--ink-primary)]">Restore from a backup folder</span>
-          {#if inTauri}
-            <button
-              type="button"
-              onclick={handleBrowseRestoreFolder}
-              class="h-7 px-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Icon name="folder-open" size={12} />
-              <span>Browse…</span>
-            </button>
-          {/if}
-        </div>
-
-        {#if volumes.some((v) => v.has_backup)}
-          <div class="flex flex-wrap gap-1.5">
-            {#each volumes.filter((v) => v.has_backup) as vol (vol.path)}
-              <button
-                type="button"
-                onclick={() => handleInspectBackup(vol.path)}
-                class="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Icon name="hard-drive" size={11} />
-                <span>{vol.label}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-
-        <form
-          onsubmit={(e) => {
-            e.preventDefault();
-            void handleInspectBackup(restorePath);
-          }}
-          class="flex items-center gap-2"
-        >
-          <input
-            type="text"
-            data-restore-path-input="true" use:autofocus={'select'}
-            bind:value={restorePath}
-            placeholder="Path to backup folder (e.g. /Volumes/Backup)"
-            class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!restorePath.trim() || inspectingRestore}
-            class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer disabled:opacity-45 shrink-0"
-          >
-            {inspectingRestore ? 'Checking…' : 'Inspect'}
-          </button>
-        </form>
-
-        {#if restoreInspect?.found}
-          <div
-            data-restore-summary="true"
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3 space-y-2.5"
-          >
-            <div class="text-xs font-medium text-[var(--ink-primary)]">
-              Backup verified · {restoreInspect.blob_count} {restoreInspect.blob_count === 1 ? 'file' : 'files'} ({formatBytes(restoreInspect.total_bytes)})
-            </div>
-            {#if restoreInspect.library_id}
-              <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
-                Library ID: {restoreInspect.library_id}
-              </div>
-            {/if}
-
-            {#if restoreInspect.snapshots.length > 0}
-              <label class="block space-y-1">
-                <span class="text-[10.5px] text-[var(--ink-muted)]">Snapshot</span>
-                <select
-                  bind:value={selectedSnapshot}
-                  class="w-full h-7 px-2 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono-meta text-[11px] text-[var(--ink-primary)] outline-none"
-                >
-                  {#each restoreInspect.snapshots as snap (snap.filename)}
-                    <option value={snap.filename}>
-                      {snap.filename} ({formatBytes(snap.size_bytes)})
-                    </option>
-                  {/each}
-                </select>
-              </label>
-            {/if}
-
-            <label class="flex items-center gap-2 text-[11.5px] text-[var(--ink-secondary)] cursor-pointer">
-              <input type="checkbox" bind:checked={restoreCopyBlobs} class="accent-[var(--accent)]" />
-              <span>Copy files into local storage</span>
-            </label>
-
-            <div class="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onclick={() => (restoreInspect = null)}
-                class="h-7 px-2.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                data-confirm-restore-btn="true"
-                disabled={restoring}
-                onclick={handleConfirmRestore}
-                class="h-7 px-3.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer disabled:opacity-50"
-              >
-                {restoring ? 'Restoring…' : 'Restore library'}
-              </button>
-            </div>
-          </div>
-        {/if}
-
-        {#if restoreError}
-          <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11px] text-[var(--status-danger-ink)]">
-            {restoreError}
-          </div>
-        {/if}
-      </div>
-    {/if}
-  </div>
-
-  <!-- 5. Move wzyrm to another computer or NAS -->
+  <!-- 4. Move wzyrm to another computer or NAS -->
   <div
     data-handoff-section="true"
     class="rounded-lg border border-[var(--border-subtle)] p-3.5 space-y-3"
