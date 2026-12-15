@@ -1264,6 +1264,8 @@ func appendItemTypeFilter(kind string, where *[]string) {
 		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind = 'video')`)
 	case "audio":
 		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind = 'audio')`)
+	case "files":
+		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL)`)
 	case "file", "document":
 		*where = append(*where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind IN ('document','file'))`)
 	case "link":
@@ -1963,6 +1965,10 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 		if err := d.reindexItemTx(ctx, tx, id); err != nil {
 			return nil, nil, err
 		}
+	} else if moving || in.Metadata != nil || in.MetadataPatch != nil {
+		if err := indexFiles(ctx, tx, "a.item_id = ?", id); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	updated, err := d.getItemQ(ctx, tx, id)
@@ -2466,6 +2472,9 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 	if err != nil {
 		return nil, err
 	}
+	if err := indexFiles(ctx, tx, "a.id = ?", attID); err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC()
 	seq, err := d.nextSeqTx(ctx, tx)
@@ -2503,13 +2512,19 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	metaJSON := "{}"
 	if len(u.Metadata) > 0 {
 		if b, err := json.Marshal(u.Metadata); err == nil {
 			metaJSON = string(b)
 		}
 	}
-	res, err := d.sql.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE attachments
 		SET width = COALESCE(?, width),
 		    height = COALESCE(?, height),
@@ -2527,7 +2542,10 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := indexFiles(ctx, tx, "a.id = ?", attID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) UpdateAttachmentExtractedText(ctx context.Context, attID, text, actorID string) (*model.Event, error) {

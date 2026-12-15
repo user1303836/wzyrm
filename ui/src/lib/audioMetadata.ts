@@ -1,5 +1,5 @@
 import type { Attachment, Item } from './types.ts';
-import { matchedAttachments } from './tags.ts';
+import { libraryRows, type LibraryPage } from './library.ts';
 import { regionAttachment, type Region } from './pieces.ts';
 
 export type MusicInfo = { bpm?: number; key?: string };
@@ -82,22 +82,15 @@ export function regionFile(file: Attachment, region: NamedRegion): Attachment {
   return { ...slice, filename: stem + ' - ' + name + '.' + ext, mime_type: ext === 'wav' ? 'audio/wav' : file.mime_type };
 }
 
-export function audioRows(items: Item[], analyses: Record<string, Analysis> = {}): AudioRow[] {
-  return items.flatMap(item => matchedAttachments(item).filter(file => file.kind === 'audio').map(file => ({
-    item, file, regions: namedRegions(item, file), ...musicInfo(file, analyses[file.id])
-  })));
+export function audioRows(page: LibraryPage | null): AudioRow[] {
+  return libraryRows(page).map(({ item, file, bpm, key }) => ({
+    item, file, bpm, key, regions: namedRegions(item, file)
+  }));
 }
 
-export function filterRows(rows: AudioRow[], search: string, min?: number, max?: number, key = '') {
-  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return rows.filter(row => {
-    if (min && (!row.bpm || row.bpm < min) || max && (!row.bpm || row.bpm > max) || key && key !== row.key) return false;
-    if (!words.length) return true;
-    const { item, file } = row;
-    const text = [file.filename, item.body, '#' + item.channel_slug, row.key, row.bpm,
-      ...row.regions.map(r => r.name), ...[...item.tags ?? [], ...file.tags ?? []].map(t => t.name)].join(' ').toLowerCase();
-    return words.every(word => text.includes(word));
-  });
+export function audioEstimates(analyses: Record<string, Analysis>): Record<string, MusicInfo> {
+  return Object.fromEntries(Object.entries(analyses).filter(([, value]) => value.bpm || value.key)
+    .map(([id, { bpm, key }]) => [id, { bpm, key }]));
 }
 
 export function measureLevels(left: Float32Array, right?: Float32Array): Levels {

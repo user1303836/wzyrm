@@ -2,11 +2,11 @@ import { writable } from 'svelte/store';
 import { resolveApiUrl, sameOriginAuthHeaders } from './api';
 import type { Attachment, Item } from './types';
 import type { SampleSource, SamplerPatch } from './sampler/types';
-import { loudnessGain, measureLevels, type Analysis, type Levels, type NamedRegion } from './audioMetadata';
+import { loudnessGain, measureLevels, type Analysis, type Levels, type MusicInfo, type NamedRegion } from './audioMetadata';
 import AnalysisWorker from './audioAnalysis.worker?worker&inline';
 
 export type AudioTarget = { item: Item; file: Attachment };
-export type EditorTarget = { file: Attachment; item?: Item; patch?: SamplerPatch };
+export type EditorTarget = MusicInfo & { file: Attachment; item?: Item; patch?: SamplerPatch };
 export const sampleEditor = writable<EditorTarget | null>(null);
 export const audioPosition = writable(0);
 export const audioAnalyses = writable<Record<string, Analysis>>({});

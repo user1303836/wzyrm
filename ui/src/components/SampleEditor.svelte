@@ -60,7 +60,10 @@
   const rate = $derived(source?.sampleRate ?? 48000);
   const p = $derived(compilePatch(patch, frames, rate));
   const level = $derived(p.sustain ? (20 * Math.log10(p.sustain)).toFixed(1) + ' dB' : 'Mute');
-  const music = $derived(musicInfo(file));
+  const music = $derived.by(() => {
+    const fallback = musicInfo(file);
+    return { bpm: target.bpm ?? fallback.bpm, key: target.key ?? fallback.key };
+  });
   const regions = $derived(item ? namedRegions(item, file) : []);
   const piece = $derived({ ...mediaSource(file), derived_kind: 'audio_edit' as const, patch });
   const filename = $derived(sampleFilename(file, name));

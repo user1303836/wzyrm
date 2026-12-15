@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  audioRows, filenameMusic, filterRows, loudnessGain, measureLevels, musicalKey,
+  audioEstimates, audioRows, filenameMusic, loudnessGain, measureLevels, musicalKey,
   musicInfo, namedRegions, regionFile, regionPatch
 } from '../src/lib/audioMetadata.ts';
 import { analyzeAudio } from '../src/lib/audioAnalysis.ts';
+import { libraryParams } from '../src/lib/library.ts';
 
 const acid = { id: 'a', item_id: 'one', filename: 'acid_loop_128_Am.wav', kind: 'audio', duration_ms: 4000 };
 const snare = { ...acid, id: 'b', filename: 'snare_room.wav' };
@@ -26,13 +27,27 @@ test('tempo and key tokens are conservative and tags take precedence over filena
   assert.equal(musicalKey('bad'), undefined);
 });
 
-test('one selectable row per matched file, stable drop order, combined BPM, channel, name and key filters', () => {
-  const rows = audioRows([one, two]);
-  assert.deepEqual(rows.map(r => r.file.id), ['a', 'b', 'c']);
-  assert.deepEqual(audioRows([{ ...one, matched_attachment_ids: ['b'] }]).map(r => r.file), [snare]);
-  assert.deepEqual(filterRows(rows, 'acid #audio', 128, 130, 'Am'), [rows[0]]);
-  assert.deepEqual(filterRows(rows, '', 120, 128), [rows[0], rows[2]]);
-  assert.equal(filterRows(rows, '', 121, 127).length, 0);
+test('one selectable row per matching audio file in library order, using the server’s resolved tempo and key', () => {
+  const rows = audioRows({ items: [one, two], rows: [
+    { attachment_id: 'c', bpm: 130, key: 'F#m' }, { attachment_id: 'b' }
+  ] });
+  assert.deepEqual(rows.map(r => r.file), [bass, snare]);
+  assert.equal(rows[0].item, two);
+  assert.equal(rows[0].bpm, 130);
+  assert.equal(rows[0].key, 'F#m');
+  assert.equal(rows[1].bpm, undefined);
+  assert.deepEqual(audioRows(null), []);
+});
+
+test('paging sends all audio filters together, preserving sharps and omitting local loudness data', () => {
+  const query = { lens: 'audio', sort: 'date_desc', scope: { kind: 'all' }, channel: 'studio',
+    text: '  marimba #studio ', minimum: 125, maximum: 130, key: 'F#m' };
+  assert.deepEqual(Object.fromEntries(libraryParams(query, 100, 100)), {
+    sort: 'date_desc', limit: '100', offset: '100', channel: 'studio', q: 'marimba #studio',
+    bpm_min: '125', bpm_max: '130', key: 'F#m'
+  });
+  const levels = { rms: 0.2, peak: 0.85 };
+  assert.deepEqual(audioEstimates({ a: { ...levels, bpm: 120, key: 'D' }, b: levels }), { a: { bpm: 120, key: 'D' } });
 });
 
 test('RMS compensation uses both channels, a peak ceiling and finite silence', () => {
@@ -55,7 +70,7 @@ test('named regions are scoped by file, filtered, ordered and safe to drag', () 
   const file = regionFile(acid, regions[1]);
   assert.equal(file.filename, 'acid_loop_128_Am - Intro _ Fill.wav');
   assert.equal(file.content_url, '/api/v1/attachments/a/slice?start_ms=1000&end_ms=2200');
-  assert.equal(filterRows(audioRows([item]), 'intro fill').length, 1);
+  assert.deepEqual(audioRows({ items: [item], rows: [{ attachment_id: 'a' }] })[0].regions, regions);
 });
 
 test('local onset and tonal analysis estimates an A minor chord at 120 BPM and rejects silence', () => {

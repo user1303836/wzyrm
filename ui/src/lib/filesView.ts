@@ -1,6 +1,6 @@
-import { matchedAttachments } from './tags.ts';
+import { libraryRows, type LibraryPage } from './library.ts';
 import { channelLabel } from './channels.ts';
-import type { Attachment, Item, SavedViewState, TypeFilter } from './types';
+import type { Attachment, SavedViewState } from './types';
 
 export const fileColumns = ['Name', 'Kind', 'Size', 'Channel', 'Saved'] as const;
 export type FileColumn = typeof fileColumns[number];
@@ -24,45 +24,33 @@ export function nextFileSort(sort: FileSort, column: FileColumn): FileSort {
   return { column, direction: descending ? 'desc' : 'asc' };
 }
 
-export function fileRows(items: Item[], type: TypeFilter = 'all') {
-  return items.flatMap(item => matchedAttachments(item).filter(file =>
-    type === 'all' || type === 'link' || type === 'tab_dump' || type === file.kind ||
-    (type === 'file' && file.kind === 'document')
-  ).map(file => {
+const sortKeys = { Name: 'name', Saved: 'date', Size: 'size', Channel: 'channel', Kind: 'type' } as const;
+
+export function fileOrder(sort: FileSort) {
+  return sortKeys[sort.column] + '_' + sort.direction;
+}
+
+export function fileRows(page: LibraryPage | null) {
+  return libraryRows(page).map(({ item, file }) => {
     const base = file.filename.trim().split(/[\\/]/).pop() ?? '';
     const dot = base.lastIndexOf('.');
     const extension = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
-    const saved = file.created_at || item.created_at;
     return {
       item, file, extension, kind: extension.toUpperCase() || file.metadata?.friendly_type || 'File',
-      channel: channelLabel(item.channel_slug), saved, time: Date.parse(saved) || 0
+      channel: channelLabel(item.channel_slug), saved: file.created_at || item.created_at
     };
-  }));
+  });
 }
 export type FileRow = ReturnType<typeof fileRows>[number];
 
 const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-export function sortFileRows(rows: FileRow[], { column, direction }: FileSort) {
-  function compare(a: FileRow, b: FileRow) {
-    switch (column) {
-      case 'Name': return natural.compare(a.file.filename, b.file.filename);
-      case 'Kind': return natural.compare(a.kind, b.kind);
-      case 'Size': return a.file.size_bytes - b.file.size_bytes;
-      case 'Channel': return natural.compare(a.channel, b.channel);
-      case 'Saved': return a.time - b.time;
-    }
-  }
-  const sign = direction === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => sign * compare(a, b));
-}
-
-export function extensionFilters(rows: FileRow[]) {
-  const counts = new Map<string, number>();
-  for (const { extension } of rows) counts.set(extension, (counts.get(extension) ?? 0) + 1);
-  if (counts.size < 2) return [];
+export function extensionFilters(page: LibraryPage | null, selected: string | null) {
+  const counts = new Map(Object.entries(page?.extensions ?? {}));
+  if (selected !== null && !counts.has(selected)) counts.set(selected, 0);
+  if (counts.size < 2 && selected === null) return [];
   return [
-    { extension: null, label: 'All', count: rows.length },
+    { extension: null, label: 'All', count: page?.total_files ?? 0 },
     ...[...counts].sort(([a], [b]) => natural.compare(a, b)).map(([extension, count]) => ({
       extension, label: extension ? '.' + extension : 'No extension', count
     }))

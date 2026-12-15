@@ -17,7 +17,7 @@
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isMacPlatform } from '../lib/hotkeys';
-  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
+  import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import { isStagedImage } from '../lib/stagedFiles';
@@ -88,6 +88,12 @@
   let searches = $state.raw<string[]>([]);
   let memoryRevision = $state(0);
   let results = $state.raw<Item[]>([]);
+  let total = $state<number>();
+  let hasMore = $state(false);
+  let loadingMore = $state(false);
+  let moreError = $state(false);
+  let wanted = untrack(() => Math.max(initialState?.resultCount ?? 0, quickFindPageSize));
+  let loadMore: () => void = () => {};
   let loading = $state(false);
   let indexing = $state(false);
   let recentError = $state(false);
@@ -201,13 +207,20 @@
     return () => controller.abort();
   });
 
-  $effect(() => {
+  $effect.pre(() => {
     void search;
     void visual;
+    void libraryId;
+    loading = searching;
     held = undefined;
     enterAfterSearch = false;
     results = [];
-    if (!firstSearch) selected = null;
+    total = undefined;
+    hasMore = loadingMore = moreError = false;
+    if (!firstSearch) {
+      selected = null;
+      wanted = quickFindPageSize;
+    }
     firstSearch = false;
     overrides = {};
     menu = false;
@@ -222,6 +235,7 @@
     const library = libraryId;
     if (usage) void memoryRevision;
     searchError = '';
+    loadingMore = moreError = false;
     loading = Boolean(q || seed);
     indexing = false;
     const initialDelay = immediate ? 0 : 90;
@@ -231,31 +245,54 @@
     const controller = new AbortController();
     const { signal } = controller;
     let delay = 400;
-    async function refresh() {
+    let running = false;
+    async function refresh(append = false) {
+      if (running || signal.aborted) return;
+      running = true;
+      if (append) {
+        loadingMore = true;
+        moreError = false;
+      }
       try {
         if (usage) {
           const items = await loadUsage(library, q, [...recentItems, ...(recents ?? [])], signal);
-          if (!signal.aborted) results = items;
+          if (!signal.aborted) {
+            results = items;
+            total = items.length;
+          }
           return;
         }
-        const response = seed ? await searchSimilar(seed.source, q, signal) : await searchPage(q, 40, signal);
+        const count = append ? results.length + quickFindPageSize : wanted;
+        const page = await quickFindResults(async (offset, limit) => {
+          const response = seed ? await searchSimilar(seed.source, q, signal, offset, limit)
+            : await searchPage(q, limit, signal, undefined, offset);
+          if (!signal.aborted && seed && response.signature) seed.source = response.signature;
+          return response;
+        }, signal, count, append ? results : [], append ? total : undefined);
         if (signal.aborted) return;
-        if (seed && response.signature) seed.source = response.signature;
-        results = response.results ?? [];
-        indexing = Boolean(response.indexing);
+        wanted = count;
+        results = page.results;
+        total = page.total;
+        hasMore = page.more;
+        indexing = page.indexing;
         if (indexing) {
           timer = setTimeout(refresh, delay);
           delay = Math.min(4000, delay * 2);
         }
       } catch (error) {
         if (!signal.aborted) {
+          if (append) {
+            moreError = true;
+            return;
+          }
           if (usage) results = [];
           indexing = false;
           searchError = seed && error instanceof Error ? error.message : 'Couldn’t reach the hub. Showing available items.';
         }
       } finally {
+        running = false;
         if (!signal.aborted) {
-          loading = false;
+          loading = loadingMore = false;
           if (enterAfterSearch && (!indexing || results.length)) {
             enterAfterSearch = false;
             void perform(() => jump(active, currentChannel));
@@ -264,6 +301,13 @@
       }
     }
     let timer = setTimeout(refresh, initialDelay);
+    loadMore = () => {
+      if (running || loading || !hasMore || signal.aborted) return;
+      clearTimeout(timer);
+      held = undefined;
+      input.focus({ preventScroll: true });
+      void refresh(true);
+    };
     return () => { clearTimeout(timer); controller.abort(); };
   });
 
@@ -331,6 +375,7 @@
 
   const groups = $derived.by(() => {
     if (!held) return liveGroups;
+    if (searching && !loading && !searchError && !liveGroups.length) return liveGroups;
     if (!term || visual || !liveGroups.length) {
       if (usageSearch) return liveGroups;
       if (!term && held.groups.some(group => group.strip)) {
@@ -345,7 +390,7 @@
     const stable = (held.groups[0]?.hits ?? []).flatMap(hit => {
       const match = fresh.get(key(hit));
       fresh.delete(key(hit));
-      if (usageSearch && !match) return [];
+      if (!match && (usageSearch || (!loading && !searchError))) return [];
       return [match?.key === hit.key ? match : hit];
     });
     return [{ ...liveGroups[0], start: channelHits.length, hits: [...stable, ...fresh.values()] }];
@@ -376,7 +421,7 @@
     const id = currentChannel ? `channel:${currentChannel.id}` : active?.item.id;
     const pending = waiting && selected?.id !== id ? selected : null;
     return {
-      open: true, query, scope, grid,
+      open: true, query, scope, grid, resultCount: results.length,
       highlightedId: pending?.id ?? id ?? null,
       attachmentId: pending ? pending.attachmentId : target?.id
     };
@@ -673,9 +718,12 @@
     list.querySelector<HTMLElement>(`[data-qf-idx="${next}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
+  let revealed = '';
   $effect(() => {
     const next = index;
-    if (!held && selected && (selected.id === active?.item.id || selected.id === keys[next])) showResult(next);
+    const key = keys[next];
+    if (!held && selected && key !== revealed && (selected.id === active?.item.id || selected.id === key)) showResult(next);
+    revealed = key;
   });
 
   function point(e: PointerEvent, next: number) {
@@ -844,6 +892,9 @@
         held = undefined;
         pick(index + dir, true);
       }
+    } else if (command && e.key === 'Enter' && hasMore) {
+      handled();
+      loadMore();
     } else if (e.key === 'Enter' && (e.target === input || e.target === document.body)) {
       handled();
       if (canWiden) searchEverywhere();
@@ -1035,7 +1086,7 @@
       </div>
     {/if}
     <div class="workspace">
-      <div id="qf-results" bind:this={list} role="listbox" tabindex="-1" aria-label="Quick Find results" class="results" aria-busy={waiting}
+      <div id="qf-results" bind:this={list} role="listbox" tabindex="-1" aria-label="Quick Find results" class="results" aria-busy={waiting || loadingMore}
         onpointerleave={() => { held = undefined; pointer = undefined; }} onwheel={() => held = undefined}>
         {#if channelHits.length}
           <h3>Channels</h3>
@@ -1126,6 +1177,23 @@
           <p class="empty" role="status">{waiting ? 'Searching…' : visual ? 'No similar images found.' : term ? 'No matches. Try a filename or a #tag.' : 'No recent items.'}</p>
         {/if}
       </div>
+      {#if searching && !searchError && (keys.length || total)}
+        <div class="result-page">
+          <span role="status">
+            {#if waiting}Searching…
+            {:else if moreError}Couldn’t load more results.
+            {:else if total != null}
+              Showing {results.length.toLocaleString()} of {total.toLocaleString()} {total === 1 ? 'result' : 'results'}
+            {:else}{results.length.toLocaleString()} results{/if}
+          </span>
+          {#if hasMore && !waiting}
+            <button type="button" aria-controls="qf-results" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={loadingMore}
+              title={`Show more results (${mod}Enter)`} onclick={() => loadMore()}>
+              {loadingMore ? 'Loading…' : moreError ? 'Retry' : 'Show more results'}
+            </button>
+          {/if}
+        </div>
+      {/if}
       <div class="preview" role="group" aria-label="Preview"
         oncontextmenu={(e) => { if (e.target instanceof HTMLImageElement && !e.target.closest('button')) imageActions(e, active); }}>
         {#if active && !aroundAnchor}
@@ -1306,7 +1374,15 @@
   .pin button[type="submit"], .widen { background: var(--action-primary-bg); color: var(--action-primary-ink); }
   .widen { margin-top: 12px; padding: 7px 10px; font-size: 12.5px; }
   .widen:hover, .pin button[type="submit"]:hover { background: var(--action-primary-hover); }
-  .workspace { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; flex: 1; min-height: 0; }
+  .workspace > .preview { grid-row: 1 / 3; grid-column: 2; }
+  .result-page {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;
+    border-top: 1px solid var(--border-hairline); padding: 4px 8px 4px 14px; min-height: 35px;
+    color: var(--ink-secondary); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  }
+  .result-page button { color: var(--accent); font-weight: 500; padding: 5px 6px; }
+  .result-page button:hover { background: var(--bg-hover); }
   .results { padding: 0 6px 8px; overflow: auto; min-width: 0; scrollbar-gutter: stable; }
   .results h3 { color: var(--ink-muted); font-weight: 500; font-size: 11.5px; padding: 10px 9px 5px; }
   .all-uses { margin-left: 8px; color: var(--accent); }
@@ -1386,7 +1462,8 @@
   @media (max-width: 700px) {
     .overlay { padding: 6px; }
     .quick-find { height: 92dvh; }
-    .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 40%); }
+    .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto minmax(0, 40%); }
+    .workspace > .preview { grid-column: 1; grid-row: 3; }
     .preview { border-left: 0; border-top: 1px solid var(--border-hairline); }
     .searchbar { padding: 7px; gap: 0; flex-wrap: wrap; }
     .query { min-width: 120px; }

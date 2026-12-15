@@ -1,6 +1,7 @@
 import { buildPresetDateFilter, type DateFilterValue } from './dateFilter.ts';
 import { sheetPreferences, sheetStorageKey, type SheetPreferences } from './contactSheet.ts';
 import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from './filesView.ts';
+import { fileLensTypes } from './workspace.ts';
 import type { MediaPiece, Quote } from './pieces';
 import type { GlobalLens, GridDensity, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
 
@@ -11,6 +12,7 @@ export interface QuickFindState {
   highlightedId: string | null;
   attachmentId?: string;
   grid?: boolean;
+  resultCount?: number;
 }
 
 export interface WorkspaceState {
@@ -81,7 +83,7 @@ export function workspaceQuery(nav: NavTarget): string {
     case 'tag': return `tag:${nav.tag}`;
     case 'view': return nav.view.query;
     case 'lens': return {
-      everything: '*', recent: '', pinned: 'pinned:true', file: 'type:file,document',
+      everything: '*', recent: '', pinned: 'pinned:true', file: 'type:' + fileLensTypes,
       media: 'type:media', link: 'type:link', audio: 'type:audio'
     }[nav.lens];
   }

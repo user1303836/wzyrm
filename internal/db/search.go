@@ -199,12 +199,13 @@ func (d *DB) searchWithMatches(ctx context.Context, q model.SearchQuery, total *
 	return items, err
 }
 
-func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
-	limit := q.Limit
-	if limit <= 0 || (limit > 200 && (q.Usage == nil || !q.Usage.PerAsset || limit > UsageLimit)) {
-		limit = 60
-	}
+type searchSQL struct {
+	from, order, plainText string
+	args                   []any
+	files, visual          bool
+}
 
+func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	var joins []string
 	var where []string
 	var args []any
@@ -251,13 +252,15 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 
 	orderBy := "i.id DESC"
 	visual := q.SimilarTo != nil || q.Color != "" || q.Orientation != "" || q.Screenshot || q.MinDurationMs != nil || q.MaxDurationMs != nil
-	fileSearch := q.Usage != nil || visual || len(q.Tags) > 1 || len(q.Tags) > 0 && (len(q.Extensions) > 0 || len(q.Types) > 0)
+	fileSearch := requireFile || q.Usage != nil || visual || len(q.Tags) > 1 ||
+		len(q.Tags) > 0 && (len(q.Extensions) > 0 || len(q.Types) > 0) ||
+		len(q.Extensions) > 0 && len(q.Types) > 0
 	if fileSearch && q.Usage == nil {
 		files := "JOIN attachments a"
-		if !visual && len(q.Extensions) == 0 {
+		if !requireFile && !visual && len(q.Extensions) == 0 {
 			// A post with no files can still match all tags, including type:note.
 			files = "LEFT JOIN attachments a"
-		} else if q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
+		} else if !requireFile && q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
 			// Walk newest items first so the first page doesn't require sorting every image.
 			files += " INDEXED BY idx_attachments_item"
 			orderBy = "a.item_id DESC"
@@ -358,16 +361,19 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		where = append(where, "julianday(i.created_at) <= julianday(?)")
 		args = append(args, q.Before.UTC().Format(time.RFC3339Nano))
 	}
+	if requireFile && len(where) == 1 {
+		// The library index already excludes deleted posts and files.
+		return searchSQL{}
+	}
 
+	var plainText string
 	if q.Usage != nil {
 		orderBy = usageOrder(q)
 	} else if q.OldestFirst {
 		orderBy = "i.id ASC"
 	} else if ftsExpr != "" && !q.NewestFirst {
-		if total == nil && !fileSearch && len(where) == baseConditions && q.Offset == 0 {
-			if hits, complete, err := d.firstTextPage(ctx, ftsExpr, limit); err != nil || complete {
-				return hits, err
-			}
+		if !fileSearch && len(where) == baseConditions {
+			plainText = ftsExpr
 		}
 		orderBy = "bm25(items_fts), i.id DESC"
 	}
@@ -377,9 +383,28 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		JOIN channels c ON c.id = i.channel_id
 		` + strings.Join(joins, " ") + `
 		WHERE ` + strings.Join(where, " AND ")
-	if fileSearch {
-		items, err := d.searchFiles(ctx, q, from, orderBy, args, limit, total)
-		if q.Usage == nil && !visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
+	return searchSQL{from: from, order: orderBy, args: args, files: fileSearch, visual: visual, plainText: plainText}
+}
+
+func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
+	limit := q.Limit
+	if limit <= 0 || (limit > 200 && (q.Usage == nil || !q.Usage.PerAsset || limit > UsageLimit)) {
+		limit = 60
+	}
+	plan := buildSearchSQL(q, false)
+	if plan.plainText != "" && (total != nil || q.Offset == 0) {
+		if hits, complete, err := d.textPage(ctx, plan.plainText, limit, q.Offset, total); err != nil || complete {
+			return hits, err
+		}
+	}
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if plan.files {
+		items, err := d.searchFiles(ctx, tx, q, plan, limit, total)
+		if q.Usage == nil && !plan.visual && len(q.Extensions) == 0 && len(q.Types) == 0 {
 			for i := range items {
 				if firstFileTag(items[i].Tags, q.Tags) == "" {
 					items[i].MatchedAttachmentIDs = nil
@@ -388,18 +413,13 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		}
 		return items, err
 	}
-	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
 	if total != nil {
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(total); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+plan.from, plan.args...).Scan(total); err != nil {
 			return nil, err
 		}
 	}
-	args = append(args, limit, q.Offset)
-	sqlQuery := "SELECT " + itemSelectColumns + from + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
+	args := append(plan.args, limit, q.Offset)
+	sqlQuery := "SELECT " + itemSelectColumns + plan.from + " ORDER BY " + plan.order + " LIMIT ? OFFSET ?"
 	items, err := d.queryAndHydrateItemsQ(ctx, tx, sqlQuery, args, limit, true)
 	if err == nil && len(q.Tags) == 1 {
 		matchSingleTag(items, q.Tags[0])
@@ -407,7 +427,7 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 	return items, err
 }
 
-func (d *DB) firstTextPage(ctx context.Context, expr string, limit int) ([]model.Item, bool, error) {
+func (d *DB) textPage(ctx context.Context, expr string, limit, offset int, total *int) ([]model.Item, bool, error) {
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, false, err
@@ -416,11 +436,24 @@ func (d *DB) firstTextPage(ctx context.Context, expr string, limit int) ([]model
 
 	var ids string
 	var count int
-	err = tx.QueryRowContext(ctx, `
-		SELECT json_group_array(item_id), count(*) FROM (
-			SELECT item_id FROM items_fts WHERE items_fts MATCH ?
-			ORDER BY bm25(items_fts), item_id DESC LIMIT ?
-		)`, expr, limit).Scan(&ids, &count)
+	if total != nil {
+		// Count and rank the same live IDs in one FTS pass, hydrating only the page.
+		err = tx.QueryRowContext(ctx, `
+			WITH matches AS MATERIALIZED (
+				SELECT item_id, bm25(items_fts) AS score FROM items_fts
+				JOIN items i INDEXED BY idx_items_active_date ON i.id=items_fts.item_id
+				WHERE i.deleted_at IS NULL AND items_fts MATCH ?
+			)
+			SELECT (SELECT count(*) FROM matches), json_group_array(item_id), count(*) FROM (
+				SELECT item_id FROM matches ORDER BY score, item_id DESC LIMIT ? OFFSET ?
+			)`, expr, limit, offset).Scan(total, &ids, &count)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			SELECT json_group_array(item_id), count(*) FROM (
+				SELECT item_id FROM items_fts WHERE items_fts MATCH ?
+				ORDER BY bm25(items_fts), item_id DESC LIMIT ?
+			)`, expr, limit).Scan(&ids, &count)
+	}
 	if err != nil {
 		return nil, false, err
 	}

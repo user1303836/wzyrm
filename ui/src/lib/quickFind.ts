@@ -6,6 +6,41 @@ import { clipboardFiles, isStagedImage } from './stagedFiles.ts';
 import { matchedAttachments, taggedItem } from './tags.ts';
 import { quoteOffsets, quoteRange } from './quoteRange.ts';
 import type { AssetUsage, Attachment, Item, LinkEmbed, MatchContext, UsageAction } from './types';
+import type { SearchPage } from './api';
+
+export const quickFindPageSize = 40;
+
+export async function quickFindResults(
+  read: (offset: number, limit: number) => Promise<SearchPage>,
+  signal: AbortSignal, wanted: number, previous: Item[] = [], previousTotal?: number
+) {
+  let results = previous;
+  let total = previousTotal;
+  let restarted = false;
+  const id = (item: Item) => item.similarity?.attachment_id ?? item.id;
+  while (true) {
+    const offset = results.length;
+    const limit = Math.min(200, wanted - offset);
+    const page = await read(offset, limit);
+    signal.throwIfAborted();
+    const incoming = page.results ?? [];
+    const ids = new Set(incoming.map(id));
+    if (offset && ((total != null && page.total_count != null && total !== page.total_count)
+      || results.some(item => ids.has(id(item))))) {
+      if (restarted) throw new Error('Search results changed. Try again.');
+      restarted = true;
+      results = [];
+      continue;
+    }
+    results = [...results, ...incoming];
+    total = page.total_count;
+    const more = page.has_more ?? page.has_older ?? (total != null ? results.length < total : incoming.length === limit);
+    if (more && !incoming.length) throw new Error('Could not load more results.');
+    if (!more || results.length >= wanted) {
+      return { results, total: total ?? (more ? undefined : results.length), more, indexing: !!page.indexing };
+    }
+  }
+}
 
 export function clipboardSearch(data: DataTransfer | null, empty: boolean) {
   if (!data) return null;
