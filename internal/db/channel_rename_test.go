@@ -23,7 +23,7 @@ func TestRenameChannelUpdatesOnlyChannelReferences(t *testing.T) {
 	if _, _, err := d.UpdateUserPrefs(ctx, map[string]any{"last_channel": "notes", "label": "notes"}, "me"); err != nil {
 		t.Fatal(err)
 	}
-	token, _, err := d.CreateAPIToken(ctx, "agent", []string{"items:write:notes", "items:write:notes-extra", "channels:read", "items:read:notes"}, "me")
+	token, _, err := d.CreateAPIToken(ctx, "agent", []string{"items:write:notes", "items:write:notes-extra", "channels:read", "items:read:notes", "channels:read:notes"}, "me")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestRenameChannelUpdatesOnlyChannelReferences(t *testing.T) {
 	if prefs, err := d.GetUserPrefs(ctx); err != nil || prefs["last_channel"] != name || prefs["label"] != "notes" {
 		t.Errorf("prefs = %v, %v", prefs, err)
 	}
-	wantScopes := []string{"items:write:random-files", "items:write:notes-extra", "channels:read", "items:read:random-files"}
+	wantScopes := []string{"items:write:random-files", "items:write:notes-extra", "channels:read", "items:read:random-files", "channels:read:random-files"}
 	if tok, err := d.AuthenticateToken(ctx, token); err != nil || !slices.Equal(tok.Scopes, wantScopes) {
 		t.Errorf("scopes = %+v, %v", tok, err)
 	}

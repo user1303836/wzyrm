@@ -8,6 +8,9 @@ import {
   defaultTabDumpTitle,
   detectBrowserName,
   fetchChannels,
+  fetchDumpTabs,
+  lookupLink,
+  missingUrls,
   filterDumpableTabs,
   hostLabel,
   inferImageFilename,
@@ -18,6 +21,7 @@ import {
   saveConfig,
   scopeDumpableTabs
 } from './lib/api.js';
+import { renderSavedPage } from './lib/saved.js';
 import { retryClip, saveClip, unsentClips } from './lib/recovery.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
@@ -74,6 +78,10 @@ const els = {
     snap: document.getElementById('panel-snap'),
     tabs: document.getElementById('panel-tabs')
   },
+  savedPage: document.getElementById('saved-page'),
+  resumeRow: document.getElementById('resume-row'),
+  resumeSummary: document.getElementById('resume-summary'),
+  resumeTabs: document.getElementById('resume-tabs'),
   pageTitle: document.getElementById('page-title'),
   pageUrl: document.getElementById('page-url'),
   pageNote: document.getElementById('page-note'),
@@ -186,12 +194,31 @@ async function refreshRetries() {
   return clips;
 }
 
+let lookupGeneration = 0;
+
+async function refreshSavedPage() {
+  const generation = ++lookupGeneration;
+  const { config, activeTab } = state;
+  els.savedPage.hidden = true;
+  if ((!config.configured && !state.connected) || !activeTab?.url || activeTab.incognito) return;
+  const data = await lookupLink(config, activeTab.url).catch(() => null);
+  if (generation === lookupGeneration && data?.saved) {
+    renderSavedPage(els.savedPage, config, data.matches);
+  }
+}
+
+function clipSaved() {
+  void ext.runtime.sendMessage({ type: 'wzyrm:clip-saved' }).catch(() => {});
+  void refreshSavedPage();
+}
+
 async function sendFromPopup(channel, { body, files = [] }) {
   const clips = await unsentClips(state.config);
   const pending = !files.length && clips.find(c => c.channel === channel && c.body === body && !c.files.length);
   try {
     if (pending) await retryClip(state.config, pending);
     else await saveClip(state.config, channel, { body, files });
+    clipSaved();
   } finally {
     await refreshRetries();
   }
@@ -200,10 +227,12 @@ async function sendFromPopup(channel, { body, files = [] }) {
 async function retryUnsent() {
   els.retryClips.disabled = true;
   try {
-    for (const clip of await unsentClips(state.config)) await retryClip(state.config, clip);
+    for (const clip of await unsentClips(state.config)) {
+      await retryClip(state.config, clip);
+      clipSaved();
+    }
     markHubReachable();
     setStatus('Saved pending clips', 'ok');
-    await ext.action.setBadgeText({ text: '' });
   } catch (err) {
     syncHubError(err);
     setStatus(err?.message || 'Retry failed', 'err');
@@ -214,12 +243,14 @@ async function retryUnsent() {
 }
 
 async function refreshConnection() {
+  void refreshSavedPage();
   void refreshRetries();
   updateConnectionHeader('warn', 'Connecting...');
   setStatus('Connecting to hub...');
   try {
     const channels = await fetchChannels(state.config);
     state.connected = true;
+    if (!state.config.configured) void refreshSavedPage();
     state.channels = channels;
     populateChannels(channels);
     updateConnectionHeader('ok');
@@ -242,6 +273,7 @@ async function loadActiveTab() {
   }
 
   if (state.activeTab) {
+    void refreshSavedPage();
     els.pageTitle.value = state.activeTab.title || '';
     els.pageUrl.textContent = state.activeTab.url || '';
     els.pageUrl.title = state.activeTab.url || '';
@@ -880,6 +912,38 @@ function applyTabsScope(nextScope) {
   renderTabsList();
 }
 
+let resumeUrls = [];
+
+async function refreshResume() {
+  els.resumeRow.hidden = true;
+  resumeUrls = [];
+  if (!ext.windows?.create) return;
+  const { config } = state;
+  const { lastDump } = await ext.storage.local.get('lastDump').catch(() => ({}));
+  if (lastDump?.hub !== config.hubUrl || !lastDump.id) return;
+  const tabs = await fetchDumpTabs(config, lastDump.id).catch(() => []);
+  if (config !== state.config) return;
+  resumeUrls = missingUrls(tabs.map(tab => tab.metadata?.tab_url || tab.links?.[0]?.url || tab.body), []);
+  if (!resumeUrls.length) return;
+  const missing = missingUrls(resumeUrls, state.allWindowTabs);
+  els.resumeSummary.textContent = `Last dump · ${resumeUrls.length - missing.length} already open`;
+  els.resumeTabs.textContent = `Reopen missing (${missing.length})`;
+  els.resumeTabs.disabled = !missing.length;
+  els.resumeRow.hidden = false;
+}
+
+async function reopenMissing() {
+  els.resumeTabs.disabled = true;
+  try {
+    const missing = missingUrls(resumeUrls, await ext.tabs.query({}));
+    if (missing.length) await ext.windows.create({ url: missing });
+    await loadWindowTabs();
+  } catch {
+    setStatus('Could not reopen tabs', 'err');
+    els.resumeTabs.disabled = false;
+  }
+}
+
 async function loadWindowTabs() {
   state.tabsScanned = true;
   els.tabsTitle.placeholder = defaultTabDumpTitle();
@@ -891,7 +955,9 @@ async function loadWindowTabs() {
     ]);
     state.currentWindowId = rawCurrentTabs?.[0]?.windowId ?? state.activeTab?.windowId ?? null;
     state.allWindowTabs = filterDumpableTabs(rawAllTabs, state.config.hubUrl);
+    void refreshResume();
   } catch (err) {
+    els.resumeRow.hidden = true;
     state.allWindowTabs = [];
     state.currentWindowId = null;
     els.tabsSummary.textContent = 'Unable to read window tabs';
@@ -928,6 +994,11 @@ async function handleDumpTabs({ closeAfter }) {
     });
     markHubReachable();
     const savedCount = Number(res?.tab_count) || payloadTabs.length;
+    clipSaved();
+    if (res?.item?.id) {
+      await ext.storage.local.set({ lastDump: { hub: state.config.hubUrl, id: res.item.id } }).catch(() => {});
+      if (!closeAfter) void refreshResume();
+    }
 
     // Never close tabs until wzyrmd confirms persistence with a 2xx response.
     if (closeAfter && tabIdsToClose.length > 0) {
@@ -982,10 +1053,12 @@ async function handleResetSettings() {
   els.inputHubUrl.value = state.config.hubUrl;
   els.inputApiToken.value = '';
   await refreshConnection();
+  if (state.tabsScanned) await loadWindowTabs();
 }
 
 function bindEvents() {
   els.retryClips.addEventListener('click', () => void retryUnsent());
+  els.resumeTabs.addEventListener('click', () => void reopenMissing());
   els.btnSettings.addEventListener('click', () => toggleSettings());
   els.btnOpenSettingsInline.addEventListener('click', () => toggleSettings(true));
   els.btnSaveSettings.addEventListener('click', () => void handleSaveSettings());

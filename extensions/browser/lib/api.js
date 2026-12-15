@@ -92,14 +92,18 @@ export async function loadConfig() {
   }
 
   let hubUrl = DEFAULT_HUB_URL;
+  let configured = false;
   try {
-    hubUrl = normalizeHubUrl(localData.hubUrl || syncData.hubUrl || DEFAULT_HUB_URL);
+    const stored = localData.hubUrl || syncData.hubUrl;
+    hubUrl = normalizeHubUrl(stored);
+    configured = !!stored?.trim();
   } catch {
     hubUrl = DEFAULT_HUB_URL;
   }
 
   return {
     hubUrl,
+    configured,
     apiToken: String(localData.apiToken ?? '').trim(),
     lastChannel: String(localData.lastChannel || syncData.lastChannel || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL
   };
@@ -109,6 +113,7 @@ export async function saveConfig(partial) {
   const ext = getExtApi();
   const current = await loadConfig();
   const next = {
+    configured: partial.hubUrl !== undefined || current.configured,
     hubUrl: partial.hubUrl !== undefined ? normalizeHubUrl(partial.hubUrl) : current.hubUrl,
     apiToken: partial.apiToken !== undefined ? String(partial.apiToken).trim() : current.apiToken,
     lastChannel: partial.lastChannel !== undefined
@@ -118,7 +123,7 @@ export async function saveConfig(partial) {
 
   if (ext?.storage?.local) {
     await ext.storage.local.set({
-      hubUrl: next.hubUrl,
+      ...(next.configured && { hubUrl: next.hubUrl }),
       apiToken: next.apiToken,
       lastChannel: next.lastChannel
     });
@@ -126,7 +131,7 @@ export async function saveConfig(partial) {
   if (ext?.storage?.sync) {
     try {
       await ext.storage.sync.set({
-        hubUrl: next.hubUrl,
+        ...(next.configured && { hubUrl: next.hubUrl }),
         lastChannel: next.lastChannel
       });
     } catch {}
@@ -175,6 +180,37 @@ async function parseErrorResponse(res) {
   const err = new Error(msg);
   err.status = res.status;
   return err;
+}
+
+export function pageLookupUrl(raw, hubUrl) {
+  if (!hubUrl || !isDumpableTabUrl(raw, hubUrl)) return '';
+  const url = new URL(raw);
+  url.hash = '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(utm_.*|fbclid|gclid|igshid|s|t)$/i.test(key)) url.searchParams.delete(key);
+  }
+  return url.href;
+}
+
+export async function lookupLink(config, pageUrl) {
+  const url = pageLookupUrl(pageUrl, config.hubUrl);
+  if (!url) return null;
+  const res = await fetchWithTimeout(
+    `${normalizeHubUrl(config.hubUrl)}/api/v1/links/lookup?url=${encodeURIComponent(url)}`,
+    { headers: buildHeaders(config.apiToken), cache: 'no-store', redirect: 'error' },
+    3500
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return res.json();
+}
+
+export async function fetchDumpTabs(config, id) {
+  const res = await fetchWithTimeout(
+    `${normalizeHubUrl(config.hubUrl)}/api/v1/tab-dumps/${encodeURIComponent(id)}`,
+    { headers: buildHeaders(config.apiToken) }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()).tabs || [];
 }
 
 export async function fetchChannels(config, timeoutMs = 5000) {
@@ -254,7 +290,7 @@ export function isDumpableTabUrl(rawUrl, hubUrl = '') {
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
     return false;
   }
   if (hubUrl) {
@@ -264,6 +300,31 @@ export function isDumpableTabUrl(rawUrl, hubUrl = '') {
     } catch {}
   }
   return true;
+}
+
+export function normalizeTabUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return '';
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_.*|fbclid|gclid|igshid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    const route = url.hash.includes('/') || url.hash.startsWith('#!') || url.hostname === 'mail.google.com' ? url.hash : '';
+    return url.host.replace(/^www\./, '') + url.pathname.replace(/\/+$/, '') + url.search + route;
+  } catch {
+    return '';
+  }
+}
+
+export function missingUrls(urls, tabs) {
+  const seen = new Set(tabs.map(tab => normalizeTabUrl(tab.url)));
+  return urls.filter(url => {
+    const key = normalizeTabUrl(url);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function filterDumpableTabs(rawTabs, hubUrl = '') {
@@ -341,7 +402,9 @@ export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTab
 
   for (const tab of selectedTabs) {
     if (!tab?.url) continue;
-    const existing = byUrl.get(tab.url);
+    const key = normalizeTabUrl(tab.url);
+    if (!key) continue;
+    const existing = byUrl.get(key);
     if (existing) {
       if (tab.pinned) existing.pinned = true;
       if (!existing.title && tab.title) existing.title = tab.title;
@@ -353,7 +416,7 @@ export function buildTabDumpPayload(selectedTabs, { keepPinned = true, activeTab
         pinned: Boolean(tab.pinned)
       };
       if (tab.favicon_url) entry.favicon_url = tab.favicon_url;
-      byUrl.set(tab.url, entry);
+      byUrl.set(key, entry);
       deduped.push(entry);
     }
     if (tab.id != null && !(keepPinned && tab.pinned)) {

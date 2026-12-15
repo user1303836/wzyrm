@@ -12,6 +12,8 @@
   import { shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
   import { isEditableTarget } from '../lib/hotkeys';
   import AssetThumbnail from './AssetThumbnail.svelte';
+  import type { ExportNotice } from '../lib/workspaceExport';
+  import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -33,7 +35,7 @@
     onOpenReader: (link: LinkEmbed) => void;
     onInspect: (item: Item, attachmentId?: string) => void;
     onMove: (ids: string[], slug: string) => Promise<void>;
-    onToast: (msg: string) => void;
+    onToast: ExportNotice;
     onItemContextMenu: (e: MouseEvent, item: Item, edit: () => void) => void;
     onAttachmentContextMenu: (e: MouseEvent, file: Attachment, item: Item, edit: () => void) => void;
     onRetry: (item: Item) => void;
@@ -298,6 +300,9 @@
       <Icon name="search" size={13} />
       <input type="search" placeholder="Filter blocks" aria-label="Filter blocks" bind:value={query} oninput={clearSelection} />
     </label>
+    <WorkspaceExport title={collection.title || collection.slug} onNotify={onToast}
+      label={selected.length ? 'Export selection' : visible.length < blocks.length ? 'Export filtered blocks' : 'Export collection'}
+      entries={(selected.length ? selected : visible).map(block => shelfEntry(block))} />
     <button type="button" class="all" disabled={!visible.length} onclick={toggleAll}>
       {allSelected ? 'Deselect all' : 'Select all'}
     </button>

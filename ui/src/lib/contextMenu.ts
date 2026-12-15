@@ -7,6 +7,8 @@ export interface ContextMenuAction {
   label: string;
   icon?: IconName;
   shortcut?: string;
+  hint?: string;
+  load?: () => Promise<ContextMenuAction[]>;
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
@@ -34,6 +36,10 @@ export function resolveAction(action: ContextMenuAction, alternate: boolean): Co
   if (!alternate || !action.alt) return action;
   const { label, icon = action.icon, onSelect, danger } = action.alt;
   return { ...action, label, icon, onSelect, danger, shortcut: undefined };
+}
+
+export function loadingAction(id: string, label: string, load: () => Promise<ContextMenuAction[]>): ContextMenuAction {
+  return { kind: 'action', id, label, load, disabled: true, onSelect: () => {} };
 }
 
 export function moreLikeThisAction(onSelect: ContextMenuAction['onSelect']): ContextMenuAction {

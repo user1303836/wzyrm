@@ -1,4 +1,6 @@
 import type { ShelfEvents } from './shelf';
+import { normalizeTabUrl, openTabKeys } from './tabResume';
+import type { WorkspaceEntry } from './workspaceExport';
 import type { Attachment, MatchContext } from './types';
 import { getStoredLibraryId } from './offline';
 import { recordFiles } from './usage';
@@ -20,6 +22,19 @@ export interface DragAttachment {
   kind?: string;
   thumb_url?: string | null;
   size_bytes?: number;
+}
+
+export interface InstalledApp {
+  name: string;
+  path: string;
+  bundle_id?: string | null;
+  is_default: boolean;
+}
+
+export interface WorkspaceExportResult {
+  folder_path: string;
+  file_count: number;
+  skipped_count: number;
 }
 
 export interface HubConfig {
@@ -583,6 +598,35 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
   );
 }
 
+function originalAttachment(att: Attachment) {
+  return {
+    ...toDragAttachment(att),
+    mime_type: att.mime_type,
+    storage_mode: att.storage_mode,
+    source_offline: !!att.source_offline
+  };
+}
+
+export function listOpenWithApps(att: Attachment) {
+  const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl());
+  return invokeTauri<InstalledApp[]>('list_open_with_apps', {
+    filename: att.filename,
+    mimeType: att.mime_type,
+    localPath: local && att.storage_mode === 'linked' ? att.linked_path ?? null : null
+  });
+}
+
+export function openAttachmentWith(att: Attachment, appPath: string | null = null) {
+  return invokeTauri<void>('open_attachment_with', { attachment: originalAttachment(att), appPath });
+}
+
+export function exportWorkspaceFolder(title: string, entries: WorkspaceEntry[]) {
+  return invokeTauri<WorkspaceExportResult | null>('export_workspace_folder', {
+    title,
+    entries: entries.map(entry => ({ ...entry, attachments: entry.attachments.map(originalAttachment) }))
+  });
+}
+
 export async function revealInFinder(path: string): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('reveal_in_finder', { path });
@@ -822,15 +866,22 @@ export async function openExternalUrl(url: string): Promise<boolean> {
 }
 
 export async function openUrlsInNewBrowserWindow(urls: string[]): Promise<number> {
-  const valid = urls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 200);
+  const valid = urls.filter(normalizeTabUrl).slice(0, 200);
   if (valid.length === 0) return 0;
   if (isTauri()) {
     return invokeTauri<number>('open_urls_in_new_browser_window', { urls: valid });
   }
   let opened = 0;
   for (const u of valid) {
-    const w = window.open(u, '_blank', 'noopener,noreferrer');
-    if (w) opened++;
+    // Opening the destination with noopener directly returns null even on success.
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) break;
+    tab.opener = null;
+    const link = tab.document.createElement('a');
+    link.rel = 'noreferrer';
+    link.href = u;
+    link.click();
+    opened++;
   }
   return opened;
 }
@@ -838,6 +889,21 @@ export async function openUrlsInNewBrowserWindow(urls: string[]): Promise<number
 export async function detectBrowserTabs(): Promise<BrowserWindowTabs[]> {
   if (!isTauri()) return [];
   return invokeTauri<BrowserWindowTabs[]>('detect_browser_tabs');
+}
+
+export async function detectOpenTabs() {
+  if (!isTauri()) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<BrowserWindowTabs[]>(resolve => {
+      timer = setTimeout(() => resolve([]), 5000);
+    });
+    return openTabKeys(await Promise.race([detectBrowserTabs(), timeout]));
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function closeBrowserWindow(params: CloseBrowserWindowParams): Promise<number> {

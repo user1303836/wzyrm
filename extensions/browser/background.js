@@ -7,6 +7,7 @@ import {
   loadConfig,
   makeSnapFilename
 } from './lib/api.js';
+import { createPageBadges } from './lib/saved.js';
 import { saveClip } from './lib/recovery.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
@@ -18,28 +19,7 @@ const MENU_ITEMS = [
   { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm #general', contexts: ['selection'] }
 ];
 
-let badgeTimer = null;
-
-function setBadge(text, color, clearAfterMs = 0) {
-  if (!ext?.action) return;
-  if (badgeTimer) {
-    clearTimeout(badgeTimer);
-    badgeTimer = null;
-  }
-  try {
-    ext.action.setBadgeBackgroundColor({ color });
-    if (typeof ext.action.setBadgeTextColor === 'function') {
-      ext.action.setBadgeTextColor({ color: '#ffffff' });
-    }
-    ext.action.setBadgeText({ text });
-    if (clearAfterMs > 0) {
-      badgeTimer = setTimeout(() => {
-        ext.action.setBadgeText({ text: '' });
-        badgeTimer = null;
-      }, clearAfterMs);
-    }
-  } catch {}
-}
+const badges = createPageBadges(ext);
 
 function registerContextMenus() {
   if (!ext?.contextMenus) return;
@@ -119,7 +99,7 @@ async function handleContextMenuClick(info, tab) {
   const config = await loadConfig();
   const pageUrl = info.pageUrl || tab?.url || '';
   const pageTitle = tab?.title || '';
-  setBadge('...', '#52525b');
+  badges.feedback(tab?.id, '...', '#52525b');
 
   try {
     if (info.menuItemId === 'wzyrm-save-page') {
@@ -149,9 +129,9 @@ async function handleContextMenuClick(info, tab) {
         await saveClip(config, DEFAULT_CHANNEL, { body });
       }
     }
-    setBadge('OK', '#16a34a', 2000);
+    badges.feedback(tab?.id, 'OK', '#16a34a');
   } catch {
-    setBadge('ERR', '#dc2626');
+    badges.feedback(tab?.id, 'ERR', '#dc2626');
   }
 }
 
@@ -223,7 +203,7 @@ async function handleSnapCapture(msg, sender) {
     return { ok: false, error: 'Tab window unavailable' };
   }
 
-  setBadge('...', '#52525b');
+  badges.feedback(sender.tab.id, '...', '#52525b');
   try {
     const screenshotUrl = await ext.tabs.captureVisibleTab(windowId, { format: 'png' });
     const croppedBlob = await cropCapturedPng(
@@ -246,10 +226,10 @@ async function handleSnapCapture(msg, sender) {
       body,
       files: [{ blob: croppedBlob, filename }]
     });
-    setBadge('OK', '#16a34a', 2000);
+    badges.feedback(sender.tab.id, 'OK', '#16a34a');
     return { ok: true, channel, item };
   } catch (err) {
-    setBadge('ERR', '#dc2626');
+    badges.feedback(sender.tab.id, 'ERR', '#dc2626');
     return { ok: false, error: err?.message || 'Snap upload failed' };
   }
 }
@@ -257,6 +237,11 @@ async function handleSnapCapture(msg, sender) {
 // Return true synchronously so Chrome MV3 keeps the response channel open across awaits.
 ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
+
+  if (msg.type === 'wzyrm:clip-saved') {
+    badges.invalidate().then(() => sendResponse({ ok: true }));
+    return true;
+  }
 
   if (msg.type === 'wzyrm:begin-snap') {
     handleBeginSnap(msg)

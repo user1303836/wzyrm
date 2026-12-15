@@ -322,7 +322,7 @@ pub fn normalize_os_path(path: PathBuf) -> PathBuf {
     path
 }
 
-fn drag_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn drag_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
     let cache_base = app
         .path()
         .app_cache_dir()
@@ -352,6 +352,151 @@ fn cached_attachment_path(cache_root: &Path, att: &DragAttachment) -> PathBuf {
     cache_root
         .join(dir_name)
         .join(sanitize_filename(&att.filename))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OriginalAttachment {
+    #[serde(flatten)]
+    pub file: DragAttachment,
+    pub mime_type: Option<String>,
+    pub storage_mode: String,
+    #[serde(default)]
+    pub source_offline: bool,
+}
+
+impl OriginalAttachment {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.file.id.is_empty()
+            || sanitize_id(&self.file.id) != self.file.id
+            || self.file.content_url != format!("/api/v1/attachments/{}/content", self.file.id)
+        {
+            return Err("Invalid attachment reference.".into());
+        }
+        Ok(())
+    }
+
+    async fn linked_path(
+        &self,
+        client: &reqwest::Client,
+        hub: &crate::hub::HubConfig,
+    ) -> Option<PathBuf> {
+        #[derive(Deserialize)]
+        struct Location {
+            kind: String,
+            local_path: String,
+        }
+        // A path on a remote hub may point to an unrelated file on this computer.
+        if !crate::hub::is_loopback_url(&hub.url) {
+            return None;
+        }
+        let route = format!("/api/v1/attachments/{}/location", self.file.id);
+        let url = resolve_attachment_url(&hub.url, &route).ok()?;
+        let mut request = client.get(&url).timeout(Duration::from_secs(5));
+        if let Some(token) = auth_token_for_url(&hub.url, &url, hub.token.as_deref()) {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.ok()?.error_for_status().ok()?;
+        if response.url().as_str() != url {
+            return None;
+        }
+        let location = response.json::<Location>().await.ok()?;
+        let path = PathBuf::from(location.local_path);
+        if location.kind != "linked"
+            || !path.is_absolute()
+            || !tokio::fs::metadata(&path).await.ok()?.is_file()
+        {
+            return None;
+        }
+        Some(normalize_os_path(path))
+    }
+
+    pub(crate) async fn materialize(
+        &self,
+        client: &reqwest::Client,
+        hub: &crate::hub::HubConfig,
+        cache: &Path,
+        export_to: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        self.validate()?;
+        if self.source_offline {
+            return Err("This file is offline.".into());
+        }
+        let linked = self.storage_mode == "linked";
+        let source = if linked {
+            self.linked_path(client, hub).await
+        } else {
+            let cached = cached_attachment_path(cache, &self.file);
+            tokio::fs::symlink_metadata(&cached)
+                .await
+                .ok()
+                .filter(|m| m.is_file() && self.file.size_bytes.is_none_or(|size| m.len() == size))
+                .map(|_| cached)
+        };
+
+        // Editors may write in place. Keep their working copies separate from
+        // immutable drag originals, while opening local linked files directly.
+        let dest = if let Some(dest) = export_to {
+            dest.to_owned()
+        } else {
+            if let (true, Some(local)) = (linked, &source) {
+                return Ok(local.clone());
+            }
+            let dir = cache.with_file_name("open-cache").join(&self.file.id);
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !tokio::fs::symlink_metadata(&dir)
+                .await
+                .is_ok_and(|m| m.is_dir())
+            {
+                return Err("Could not prepare the editor folder.".into());
+            }
+            dir.join(sanitize_filename(&self.file.filename))
+        };
+        match tokio::fs::symlink_metadata(&dest).await {
+            Ok(m) if export_to.is_none() && m.is_file() => return Ok(normalize_os_path(dest)),
+            Ok(_) => return Err("This file name is already in use.".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+
+        if let Some(source) = source {
+            let mut input = tokio::fs::File::open(source)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut output = tokio::fs::File::create_new(&dest)
+                .await
+                .map_err(|e| e.to_string())?;
+            let copied = async {
+                tokio::io::copy(&mut input, &mut output).await?;
+                output.flush().await
+            }
+            .await;
+            if let Err(err) = copied {
+                drop(output);
+                let _ = tokio::fs::remove_file(&dest).await;
+                return Err(err.to_string());
+            }
+        } else {
+            let url = resolve_attachment_url(&hub.url, &self.file.content_url)?;
+            let token = auth_token_for_url(&hub.url, &url, hub.token.as_deref());
+            download_to_path(client, &url, token, &dest).await?;
+        }
+        if !linked {
+            if let Some(expected) = self.file.size_bytes {
+                if tokio::fs::metadata(&dest)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    != expected
+                {
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return Err("The downloaded file is incomplete.".into());
+                }
+            }
+        }
+        Ok(normalize_os_path(dest))
+    }
 }
 
 fn ensure_fallback_drag_icon_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -459,10 +604,10 @@ async fn download_to_path(
     );
     let part_path = dest.with_file_name(part_name);
 
+    let file = tokio::fs::File::create_new(&part_path)
+        .await
+        .map_err(|e| format!("failed to create temp file: {e}"))?;
     let write_res: Result<(), String> = async {
-        let file = tokio::fs::File::create(&part_path)
-            .await
-            .map_err(|e| format!("failed to create temp file: {e}"))?;
         let capacity = resp.content_length().unwrap_or(u64::MAX).min(128 * 1024) as usize;
         let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();

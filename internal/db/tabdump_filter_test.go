@@ -111,3 +111,30 @@ func TestTabDumpTypeFilterAndSearch(t *testing.T) {
 		t.Fatalf("expected FTS5 hit for article_text term, got %d err=%v", len(hits), err)
 	}
 }
+
+func TestTabDumpDedupePreservesPageIdentity(t *testing.T) {
+	d := openTestDB(t)
+	channel, err := d.GetChannel(t.Context(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabs := []TabDumpTabInput{
+		{URL: "https://example.org/watch/?lang=en&v=one&utm_source=mail#top"},
+		{URL: "http://www.example.org/watch?v=one&lang=en&gclid=track"},
+		{URL: "https://example.org/watch?lang=en&v=two"},
+		{URL: "https://example.org/?s=art"},
+		{URL: "https://example.org/?s=print"},
+		{URL: "https://example.org/#/project/1"},
+		{URL: "https://example.org/#/project/2"},
+		{URL: "https://mail.google.com/mail/u/0/#inbox"},
+		{URL: "https://mail.google.com/mail/u/0/#sent"},
+		{URL: "https://user:password@example.org/"},
+	}
+	result, err := d.CreateTabDump(t.Context(), CreateTabDumpInput{ChannelID: channel.ID, Tabs: tabs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TabCount != 8 {
+		t.Fatalf("retained %d tabs, want 8", result.TabCount)
+	}
+}

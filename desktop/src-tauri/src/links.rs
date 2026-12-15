@@ -30,6 +30,33 @@ pub fn is_internal_app_url(url: &Url) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+    // ShellExecuteW bypasses cmd.exe so query chars like '&' and '|' cannot trigger shell injection.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if (rc as isize) <= 32 {
+        return Err(format!(
+            "ShellExecuteW failed to open target (code {})",
+            rc as isize
+        ));
+    }
+    Ok(())
+}
+
 pub fn open_url_in_browser(raw: &str) -> Result<(), String> {
     let url = validate_http_url(raw)?;
 
@@ -42,31 +69,7 @@ pub fn open_url_in_browser(raw: &str) -> Result<(), String> {
     }
 
     #[cfg(target_os = "windows")]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-
-        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
-        let target: Vec<u16> = OsStr::new(url.as_str())
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        // ShellExecuteW bypasses cmd.exe so query chars like '&' and '|' cannot trigger shell injection.
-        let rc = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if (rc as isize) <= 32 {
-            return Err(format!("ShellExecuteW failed to open URL (code {})", rc as isize));
-        }
-    }
+    shell_open(std::ffi::OsStr::new(url.as_str()))?;
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {

@@ -64,14 +64,50 @@ pub fn validate_browser_name(raw: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("unsupported browser '{raw}'"))
 }
 
+// Comparison only. Opening (and especially closing) still uses the original URL.
+fn tab_key(url: &Url) -> String {
+    let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let mut params: Vec<_> = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            let k = key.to_ascii_lowercase();
+            !k.starts_with("utm_") && !matches!(k.as_str(), "fbclid" | "gclid" | "igshid")
+        })
+        .collect();
+    params.sort_by(|a, b| a.0.cmp(&b.0));
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params)
+        .finish();
+    let mut key = format!("{}{}", host, url.path().trim_end_matches('/'));
+    if !query.is_empty() {
+        key.push('?');
+        key.push_str(&query);
+    }
+    if let Some(route) = url
+        .fragment()
+        .filter(|s| s.contains('/') || s.starts_with('!') || host == "mail.google.com")
+    {
+        key.push('#');
+        key.push_str(route);
+    }
+    key
+}
+
 pub fn validate_open_urls(urls: Vec<String>) -> Result<Vec<String>, String> {
     let mut valid = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for raw in urls {
         if valid.len() >= MAX_OPEN_URLS {
             break;
         }
         if let Ok(parsed) = validate_http_url(&raw) {
-            valid.push(parsed.to_string());
+            if parsed.username().is_empty()
+                && parsed.password().is_none()
+                && seen.insert(tab_key(&parsed))
+            {
+                valid.push(parsed.to_string());
+            }
         }
     }
     if valid.is_empty() {
@@ -84,6 +120,10 @@ pub fn is_dumpable_tab_url(raw: &str, hub_url: Option<&str>) -> bool {
     let Ok(parsed) = validate_http_url(raw) else {
         return false;
     };
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
 
     if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
         && matches!(parsed.port(), Some(7433 | 5173))
@@ -602,6 +642,23 @@ mod tests {
         assert_eq!(validate_browser_name("Arc").unwrap(), "Arc");
         assert!(validate_browser_name("Terminal").is_err());
         assert!(validate_browser_name("Google Chrome\"; do shell script \"id").is_err());
+    }
+
+    #[test]
+    fn resume_keeps_routes_and_video_ids_but_ignores_tracking_and_anchors() {
+        let input = [
+            "https://example.org/watch/?v=one&lang=en&utm_source=mail#chapter",
+            "http://www.example.org/watch?lang=en&gclid=q&v=one",
+            "https://example.org/watch?v=two&lang=en",
+            "https://example.org/#/projects/1",
+            "https://example.org/#/projects/2",
+            "https://user:pass@example.org/",
+        ];
+        assert!(!is_dumpable_tab_url(input[5], None));
+        assert_eq!(
+            validate_open_urls(input.map(String::from).into()).unwrap(),
+            [input[0], input[2], input[3], input[4]]
+        );
     }
 
     #[test]

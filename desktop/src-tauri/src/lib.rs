@@ -3,10 +3,12 @@ pub mod clipboard;
 mod clipboard_write;
 pub mod drag;
 pub mod drag_preview;
+pub mod export;
 pub mod files;
 pub mod hub;
 pub mod icons;
 pub mod links;
+pub mod open_with;
 pub mod tabs;
 pub mod tray;
 pub mod windows;
@@ -135,6 +137,9 @@ pub fn run() {
             hub::get_host_settings,
             hub::set_host_settings,
             files::pick_folder,
+            export::export_workspace_folder,
+            open_with::list_open_with_apps,
+            open_with::open_attachment_with,
             icons::get_file_type_icon,
             windows::show_quick_capture,
             windows::hide_quick_capture,

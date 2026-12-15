@@ -218,6 +218,25 @@
     }
   }
 
+  async function populate(current: ContextMenuState, action: ContextMenuAction, parent?: ContextMenuSubmenu) {
+    if (!action.load) return;
+    const loaded = await action.load().catch(() => []);
+    if (menu !== current || !menu.open) return;
+    const entries = parent?.items ?? menu.entries;
+    const index = entries.indexOf(action);
+    if (index < 0) return;
+    entries.splice(index, 1, ...loaded);
+    if (!parent) {
+      if (index < activeIdx) activeIdx += loaded.length - 1;
+      if (activeIdx < 0) activeIdx = stepIndex(entries, -1, 1);
+      await clampMainPosition(menu.x, menu.y);
+    } else if (openSubmenuId === parent.id) {
+      const row = menuEl?.querySelector<HTMLElement>(`[data-cm-idx="${activeIdx}"]`) ?? null;
+      if (row?.matches(':focus-visible')) subActiveIdx = stepIndex(entries, -1, 1);
+      await positionSubmenuForRow(row);
+    }
+  }
+
   onMount(() => {
     let previous: Element | null = null;
     let beforeClick: Element | null = null;
@@ -239,6 +258,14 @@
       activeIdx = stepIndex(next.entries, -1, 1);
       if (next.open) {
         clampMainPosition(next.x, next.y);
+        for (const entry of menu.entries) {
+          if (entry.kind === 'action' && entry.load) void populate(menu, entry);
+          if (entry.kind === 'submenu') {
+            for (const child of entry.items) {
+              if (child.kind === 'action' && child.load) void populate(menu, child, entry);
+            }
+          }
+        }
       }
     });
 
@@ -371,6 +398,8 @@
             </span>
             {#if entry.checked}
               <Icon name="check" size={14} class="text-[var(--accent)]" />
+            {:else if action.hint}
+              <span class="text-[11px] text-[var(--ink-muted)]">{action.hint}</span>
             {:else if action.shortcut}
               <kbd aria-hidden="true" class="shrink-0">
                 {action.shortcut}
@@ -420,9 +449,10 @@
               {#if action.icon}
                 <Icon name={action.icon} size={13} class="text-[var(--ink-muted)]" />
               {/if}
-              <span class="font-mono-meta text-[12px] min-w-0" class:danger={action.danger}>
+              <span class={openSubmenu.id === 'open-with' ? 'text-[12.5px] min-w-0' : 'font-mono-meta text-[12px] min-w-0'} class:danger={action.danger}>
                 {@render actionLabel(sub, action)}
               </span>
+              {#if action.hint}<span class="ml-auto text-[11px] text-[var(--ink-muted)]">{action.hint}</span>{/if}
               {#if sub.alt}{@render modifier()}{/if}
             </button>
           {/if}

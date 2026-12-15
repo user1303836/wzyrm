@@ -18,6 +18,8 @@
   import { copyTextWithFallback } from '../lib/assetActions';
   import { extractNormalizedExt } from '../lib/fileIcons';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact } from '../lib/format';
+  import { openButtonMenu } from '../lib/contextMenu';
+  import { openWithActions } from '../lib/openWith';
   import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
@@ -355,6 +357,13 @@
         {/if}
         {#if effectiveAtt && !effectiveAtt.source_offline}
           {#if tauriActive}
+            {#if !item._queued}
+              <button type="button" aria-label="Open with…" aria-haspopup="menu" data-tip
+                onclick={(e) => openButtonMenu(e.currentTarget, [openWithActions(effectiveAtt, onToast).editors])}
+                class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+                <Icon name="app-window" size={14} />
+              </button>
+            {/if}
             <button
               type="button"
               onclick={() => onRevealAttachment(effectiveAtt)}

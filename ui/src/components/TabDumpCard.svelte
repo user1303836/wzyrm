@@ -3,8 +3,7 @@
   import type { Item } from '../lib/types';
   import { channelLabel } from '../lib/channels';
   import { formatTimeExact, formatTimeShort } from '../lib/format';
-  import { fetchTabDump } from '../lib/api';
-  import { openUrlsInNewBrowserWindow } from '../lib/native';
+  import { openDumpInWindow } from '../lib/tabActions';
   import Icon from './Icon.svelte';
 
   let {
@@ -66,18 +65,7 @@
     if (openingWindow) return;
     openingWindow = true;
     try {
-      const detail = await fetchTabDump(item.id);
-      const urls = detail.tabs
-        .map((t) => t.links?.[0]?.canonical_url || t.links?.[0]?.url || (typeof t.metadata?.tab_url === 'string' ? t.metadata.tab_url : t.body))
-        .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
-      if (urls.length === 0) {
-        onToast?.('No remaining tabs to open');
-        return;
-      }
-      const opened = await openUrlsInNewBrowserWindow(urls);
-      onToast?.(`Opened ${opened} ${opened === 1 ? 'tab' : 'tabs'} in a new browser window`);
-    } catch (err) {
-      onToast?.(err instanceof Error ? err.message : 'Failed to open tabs');
+      await openDumpInWindow(item.id, false, onToast);
     } finally {
       openingWindow = false;
     }
@@ -164,7 +152,7 @@
           onclick={handleQuickOpenWindow}
           disabled={openingWindow}
           class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-40"
-          title="Open remaining tabs in a new browser window"
+          title="Open all remaining tabs in a new browser window"
           aria-label="Open tabs in a new browser window"
         >
           <Icon name="external-link" size={13} />
