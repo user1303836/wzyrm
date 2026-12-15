@@ -1,5 +1,8 @@
 package io.wzyrm.android
 
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -32,6 +35,31 @@ class PendingShareTest {
         assertEquals(listOf("clip.wav", "clip.wav"), restored.files.map { it.filename })
         assertEquals("dio", restored.files.first().openStream(2).bufferedReader().use { it.readText() })
         assertEquals(5L, restored.files.last().sizeBytes)
+    }
+
+    @Test
+    fun retryRetainsLibraryIdentityAcrossAHubReplacement() = runTest {
+        val dir = temp.newFolder("original-library")
+        File(dir, "share.json").writeText(
+            """{"channel":"general","library_id":"desk","body":"note","tags":[],"clipboard":false,"files":[]}"""
+        )
+        val retry = File(temp.root, "retry")
+        PendingShare.read(dir).retain(retry)
+        val data = org.json.JSONObject(File(retry, "share.json").readText())
+        assertEquals("desk", data.optString("library_id"))
+        val saved = PendingShare.read(retry)
+        MockWebServer().use { server ->
+            val client = WzyrmApiClient()
+            val url = server.url("/").toString()
+            server.enqueue(MockResponse().setBody("""{"library_id":"other"}"""))
+            val failure = runCatching { saved.verifyRetryLibrary(client, url) }.exceptionOrNull()
+            assertEquals("Reconnect to the original library to retry this share.", failure?.message)
+            val request = server.takeRequest()
+            assertEquals("/api/v1/health", request.path)
+            assertEquals(null, request.getHeader("Authorization"))
+            server.enqueue(MockResponse().setBody("""{"library_id":"desk"}"""))
+            saved.verifyRetryLibrary(client, url)
+        }
     }
 
     @Test

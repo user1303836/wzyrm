@@ -35,7 +35,8 @@ class UploadService : Service() {
         val uris: List<Uri>,
         val fallbackMime: String?,
         val sendToClipboard: Boolean,
-        val channelId: String?
+        val channelId: String?,
+        val libraryId: String?
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -98,7 +99,8 @@ class UploadService : Service() {
                 queue.add(UploadTask(
                     intent.getStringExtra(EXTRA_RETRY_ID), config.getHubUrl(), config.getAuthToken(), channelSlug, body, tags, uris, fallbackMime,
                     sendToClipboard = intent.getBooleanExtra(EXTRA_SEND_TO_CLIPBOARD, false),
-                    channelId = intent.getStringExtra(EXTRA_CHANNEL_ID)?.takeIf { it.isNotBlank() }
+                    channelId = intent.getStringExtra(EXTRA_CHANNEL_ID)?.takeIf { it.isNotBlank() },
+                    libraryId = config.getLibraryId()
                 ))
                 drainQueue()
             }
@@ -169,10 +171,11 @@ class UploadService : Service() {
                 task.channelSlug, task.body, task.tags, task.sendToClipboard, task.uris.map { uri ->
                     val meta = ContentResolverReader.inspect(contentResolver, uri, task.fallbackMime)
                     ContentResolverByteSource(contentResolver, meta)
-                }, task.channelId
+                }, task.channelId, task.libraryId
             )
             pending = share
             check(HubUrl.isValid(hubUrl)) { "Hub URL is not configured." }
+            if (task.retryId != null) share.verifyRetryLibrary(app.apiClient, hubUrl)
             val uploadIds = ArrayList<String>(share.files.size)
             for ((index, source) in share.files.withIndex()) {
                 var lastNotifTime = 0L
