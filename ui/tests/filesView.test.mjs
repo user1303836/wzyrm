@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  extensionFilters, fileRows, filesStorageKey, nextFileSort, previewBlob, previewKind, readFileSort, selectVisible, sortFileRows
+  extensionFilters, fileOrder, fileRows, filesStorageKey, nextFileSort, previewBlob, previewKind, readFileSort, selectVisible
 } from '../src/lib/filesView.ts';
+import { libraryParams } from '../src/lib/library.ts';
 import { sameWorkspace, workspaceState } from '../src/lib/navHistory.ts';
 
 function file(filename, size_bytes = 10, kind = 'file') {
@@ -18,8 +19,10 @@ const items = [
   ] },
   { channel_slug: 'music', created_at: '2026-09-30T12:10:00Z', attachments: [file('Guide.txt', 45)] }
 ];
-const rows = fileRows(items);
-const sorted = (column, direction = 'asc') => sortFileRows(rows, { column, direction });
+function page(items, files = items.flatMap(item => item.attachments)) {
+  return { items, rows: files.map(file => ({ attachment_id: file.id })) };
+}
+const rows = fileRows(page(items));
 
 test('only Files opens in List, and List differs from Grid and Stream in history', () => {
   const activeNav = { kind: 'lens', lens: 'file' };
@@ -30,20 +33,20 @@ test('only Files opens in List, and List differs from Grid and Stream in history
   for (const viewMode of ['stream', 'grid']) assert.equal(sameWorkspace(state, { ...state, viewMode }), false);
 });
 
-test('natural filename ordering ignores case, handles embedded numbers and leaves input untouched', () => {
-  const names = ['Bounce.xrns', 'cover 2.psd', 'Cover 10.PSD', 'Guide.txt', 'Notes 2.pdf', 'Notes.PDF', 'Pack.zip'];
-  assert.deepEqual(sorted('Name').map(row => row.file.filename), names);
-  assert.deepEqual(sorted('Name', 'desc').map(row => row.file.filename), names.reverse());
-  assert.equal(rows[0].file.filename, 'Cover 10.PSD');
+test('every sort column and direction selects the corresponding library order', () => {
+  for (const [column, key] of Object.entries({ Name: 'name', Kind: 'type', Size: 'size', Channel: 'channel', Saved: 'date' })) {
+    for (const direction of ['asc', 'desc']) assert.equal(fileOrder({ column, direction }), key + '_' + direction);
+  }
 });
 
-test('Kind, byte size, channel and saved time sort the underlying values, preserving ties', () => {
-  assert.deepEqual(sorted('Kind').map(row => row.kind), ['PDF', 'PDF', 'PSD', 'PSD', 'TXT', 'XRNS', 'ZIP']);
-  assert.deepEqual(sorted('Size').map(row => row.file.size_bytes), [0, 45, 80, 900, 4096, 8400, 1024 ** 3]);
-  assert.deepEqual(sorted('Channel', 'desc').map(row => row.channel),
-    ['#music', '#design', '#design', '#design', '#audio', '#audio', '#audio']);
-  assert.deepEqual(sorted('Saved', 'desc'), [...rows.slice(3, 6), ...rows.slice(0, 3), rows[6]]);
-  assert.deepEqual(sorted('Saved').slice(1, 4), rows.slice(0, 3));
+test('Files queries apply the saved search, kind, dates, name and even an empty extension before paging', () => {
+  const scope = { kind: 'document', after: '2026-01-01', before: '2026-03-01', search: 'in:#design tag:work' };
+  const query = { lens: 'files', scope, filename: '  Memo  ', extension: '', sort: 'size_desc' };
+  assert.deepEqual(Object.fromEntries(libraryParams(query, 100, 50)), {
+    sort: 'size_desc', limit: '50', offset: '100', kind: 'document', after: scope.after, before: scope.before,
+    q: scope.search, filename: 'Memo', ext: ''
+  });
+  assert.equal(libraryParams({ ...query, extension: null }, 0, 100).has('ext'), false);
 });
 
 test('sort direction toggles, invalid storage falls back and libraries do not share state', () => {
@@ -60,25 +63,28 @@ test('sort direction toggles, invalid storage falls back and libraries do not sh
   assert.equal(nextFileSort(readFileSort(null), 'Saved').direction, 'asc');
 });
 
-test('filter pill counts are based on all matched attachments and ignore extension case', () => {
-  assert.deepEqual(extensionFilters(rows).map(({ label, count }) => [label, count]),
-    [['All', 7], ['.pdf', 2], ['.psd', 2], ['.txt', 1], ['.xrns', 1], ['.zip', 1]]);
-  assert.deepEqual(extensionFilters([]), []);
-  assert.deepEqual(extensionFilters(rows.filter(row => row.extension === 'psd')), []);
-  const mixed = fileRows([{ attachments: ['.gitignore', 'README', 'out.', 'archive.tar.gz', 'a.longextension'].map(n => file(n)) }]);
-  assert.deepEqual(extensionFilters(mixed).map(({ label, count }) => [label, count]),
-    [['All', 5], ['No extension', 3], ['.gz', 1], ['.longextension', 1]]);
+test('extension counts include off-page files and a selected zero-count filter can be cleared', () => {
+  const first = { ...page([items[0]]), total_files: 105, extensions: { pdf: 42, psd: 59, zip: 1, '': 3 } };
+  assert.deepEqual(extensionFilters(first, null).map(({ label, count }) => [label, count]),
+    [['All', 105], ['No extension', 3], ['.pdf', 42], ['.psd', 59], ['.zip', 1]]);
+  assert.deepEqual(extensionFilters(null, null), []);
+  assert.deepEqual(extensionFilters({ extensions: { psd: 1 } }, null), []);
+  assert.deepEqual(extensionFilters({ total_files: 0 }, 'zip').map(({ label, count }) => [label, count]),
+    [['All', 0], ['.zip', 0]]);
+  const mixed = fileRows(page([{ attachments: ['.gitignore', 'README', 'out.', 'archive.tar.gz', 'a.longextension'].map(n => file(n)) }]));
+  assert.deepEqual(mixed.map(row => row.extension), ['', '', '', 'gz', 'longextension']);
 });
 
-test('mixed captures and partial tag matches keep the file IDs and the correct owner', () => {
-  const item = { ...items[0], matched_attachment_ids: ['Notes.PDF'] };
-  const matches = fileRows([item, { body: 'text' }]);
-  assert.equal(matches.length, 1);
-  assert.equal(matches[0].item, item);
-  assert.equal(matches[0].file, item.attachments[2]);
-  const mixed = { ...items[0], attachments: [...items[0].attachments, file('img.png', 5, 'image')] };
-  assert.equal(fileRows([mixed], 'file').length, 3);
-  assert.equal(fileRows([mixed], 'image')[0].file.filename, 'img.png');
+test('rows preserve result order and exact owners without leaking unmatched siblings', () => {
+  const files = [items[1].attachments[1], items[0].attachments[2], items[1].attachments[0]];
+  const matches = fileRows(page(items, files));
+  assert.deepEqual(matches.map(row => row.file), files);
+  assert.deepEqual(matches.map(row => row.kind), ['ZIP', 'PDF', 'XRNS']);
+  assert.deepEqual(matches.map(row => row.channel), ['#audio', '#design', '#audio']);
+  assert.equal(matches[1].item, items[0]);
+  assert.equal(matches[1].file, items[0].attachments[2]);
+  assert.equal(matches[1].saved, items[0].created_at);
+  assert.deepEqual(fileRows(null), []);
 });
 
 test('selecting or clearing filtered rows preserves other selections without duplicates', () => {
@@ -91,7 +97,7 @@ test('selecting or clearing filtered rows preserves other selections without dup
 });
 
 test('preview routing handles code, PDFs, media, linked files and unsupported binaries', () => {
-  const kind = file => previewKind(fileRows([{ attachments: [file] }])[0]);
+  const kind = file => previewKind(fileRows(page([{ attachments: [file] }]))[0]);
   assert.equal(kind(file('a.ts')), 'text');
   assert.equal(kind({ ...file('README'), mime_type: 'text/plain; charset=utf-8' }), 'text');
   assert.equal(kind(file('plan.PDF')), 'pdf');

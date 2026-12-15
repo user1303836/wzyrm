@@ -1,4 +1,5 @@
 import type { Piece } from './pieces';
+import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
 import { mergeChannel, type ChannelUpdate } from './channels.ts';
 import type { ShelfTarget } from './shelf';
 import type {
@@ -707,6 +708,14 @@ export interface PageCursor {
   offset?: number;
 }
 
+export function fetchLibraryPage(query: LibraryQuery, offset: number, limit: number, signal: AbortSignal) {
+  const params = libraryParams(query, offset, limit);
+  const estimates = query.lens === 'audio' && query.estimates && Object.keys(query.estimates).length;
+  return reqJSON<LibraryPage>(`/api/v1/${query.lens}?${params}`, estimates ? {
+    signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(query.estimates)
+  } : { signal });
+}
+
 export async function fetchItemsPage(opts: {
   channel?: string;
   threadId?: string | null;
@@ -734,7 +743,7 @@ export async function fetchItemsPage(opts: {
   }
   const path = opts.channel ? `/api/v1/channels/${encodeURIComponent(opts.channel)}/items` : '/api/v1/items';
   if (opts.threadId) p.set('thread_id', opts.threadId);
-  if (opts.lens && opts.lens !== 'everything') p.set('lens', opts.lens);
+  if (opts.lens && opts.lens !== 'everything') p.set('lens', opts.lens === 'file' ? 'files' : opts.lens);
   if (opts.lens === 'recent') p.set('device', detectDefaultDevice());
   if (opts.type) p.set('type', opts.type);
   if (opts.date?.after) p.set('after', opts.date.after);
@@ -819,10 +828,18 @@ export function fetchItemsAround(id: string, windowSec = 3600, limit = 80, signa
   return reqJSON<ItemsAround>(`/api/v1/items/${encodeURIComponent(id)}/around?${params}`, { signal });
 }
 
-type SearchPage = { query: string; results: Item[]; signature?: ImageSignature; indexing?: boolean };
+export type SearchPage = {
+  query: string;
+  results: Item[];
+  total_count?: number;
+  has_older?: boolean;
+  has_more?: boolean;
+  signature?: ImageSignature;
+  indexing?: boolean;
+};
 
 export function searchPage(query: string, limit = 60, signal?: AbortSignal, sort?: SearchSort, offset = 0) {
-  const p = new URLSearchParams({ q: query, limit: String(limit) });
+  const p = new URLSearchParams({ page: '1', q: query, limit: String(limit) });
   if (offset) p.set('offset', String(offset));
   if (sort) p.set('sort', sort === 'oldest' ? 'newest' : sort);
   return reqJSON<SearchPage>(`/api/v1/search?${p}`, { signal });
@@ -864,8 +881,8 @@ export async function searchItems(query: string, limit = 60, signal?: AbortSigna
   return previous.concat(tail).slice(-limit).reverse();
 }
 
-export function searchSimilar(source: string | File | ImageSignature, query: string, signal: AbortSignal) {
-  const params = new URLSearchParams({ q: query, limit: '40' });
+export function searchSimilar(source: string | File | ImageSignature, query: string, signal: AbortSignal, offset = 0, limit = 40) {
+  const params = new URLSearchParams({ page: '1', q: query, limit: String(limit), offset: String(offset) });
   if (typeof source === 'string') {
     return reqJSON<SearchPage>(`/api/v1/attachments/${encodeURIComponent(source)}/similar?${params}`, { signal });
   }

@@ -234,7 +234,7 @@ test('legacy views retain chronological defaults, saved presets are relative on 
   assert.equal(sameWorkspace(next, { ...next, scrollTop: 8, focusedItemId: 'x' }), true);
   assert.equal(workspaceQuery(nav), 'in:#music');
   assert.equal(workspaceQuery(channel('music')), 'in:#music');
-  assert.equal(workspaceQuery({ kind: 'lens', lens: 'file' }), 'type:file,document');
+  assert.equal(workspaceQuery({ kind: 'lens', lens: 'file' }), 'type:file,document,image,audio,video');
   assert.equal(workspaceQuery({ kind: 'tag', tag: 'mix' }), 'tag:mix');
 });
 

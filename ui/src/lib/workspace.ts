@@ -1,6 +1,8 @@
 import type { IconName } from '../components/Icon.svelte';
 import type { Item, NavTarget } from './types';
 
+export const fileLensTypes = 'file,document,image,audio,video';
+
 export const typeFilters = [
   { id: 'all', label: 'All', chip: 'All', icon: 'layers' },
   { id: 'image', label: 'Image', chip: 'Images', icon: 'image' },
@@ -30,7 +32,9 @@ export function filterQuery(nav: NavTarget, type: TypeFilter, date?: string) {
   if (nav.kind === 'view') terms.push(nav.view.query);
   if (nav.kind === 'lens') {
     if (nav.lens === 'pinned') terms.push('pinned:true');
-    if (type === 'all' && ['media', 'audio', 'link', 'file'].includes(nav.lens)) kind = nav.lens;
+    if (type === 'all' && ['media', 'audio', 'link', 'file'].includes(nav.lens)) {
+      kind = nav.lens === 'file' ? fileLensTypes : nav.lens;
+    }
   }
   if (kind !== 'all') terms.push(`type:${kind === 'file' ? 'file,document' : kind}`);
   if (date) terms.push(date);

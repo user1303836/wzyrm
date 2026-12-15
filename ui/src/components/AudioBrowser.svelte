@@ -1,18 +1,22 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import type { Attachment, Item } from '../lib/types';
+  import { fetchLibraryPage } from '../lib/api';
+  import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { audioAnalyses, audioEngine, analyzeFile, sampleEditor, type AudioTarget } from '../lib/audioEngine';
-  import { audioRows, filterRows, type AudioRow } from '../lib/audioMetadata';
+  import { audioEstimates, audioRows, type AudioRow } from '../lib/audioMetadata';
   import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { channelLabel } from '../lib/channels';
   import { formatDurationPrecise } from '../lib/format';
   import AudioVolume from './AudioVolume.svelte';
   import AudioWave from './AudioWave.svelte';
   import Icon from './Icon.svelte';
+  import LibraryStatus from './LibraryStatus.svelte';
   import RegionChip from './RegionChip.svelte';
 
-  let { items, selectedIds, selectedAttachments, onSelect, onRange, onFocus, onJump, onMenu, onToast }: {
-    items: Item[];
+  let { libraryScope, onLibraryPage, selectedIds, selectedAttachments, onSelect, onRange, onFocus, onJump, onMenu, onToast }: {
+    libraryScope: LibraryScope;
+    onLibraryPage: PageChanged;
     selectedIds: Set<string>;
     selectedAttachments: Attachment[];
     onSelect: (file: Attachment) => void;
@@ -24,20 +28,28 @@
   } = $props();
 
   const native = isTauri();
+  const pager = createLibraryPager(fetchLibraryPage, page => onLibraryPage(page));
   let container: HTMLElement;
+  let headerHeight = $state(0);
   let query = $state('');
   let minimum = $state<number>();
   let maximum = $state<number>();
   let key = $state('');
+  let channel = $state('');
+  let sort = $state('date_desc');
   let focused = $state<string>();
   let analyzing = $state('');
   let analysis: AbortController | undefined;
-  const all = $derived(audioRows(items, $audioAnalyses));
-  const keys = $derived([...new Set(all.flatMap(row => row.key ? [row.key] : []))].sort());
-  const rows = $derived(filterRows(all, query, minimum, maximum, key));
+  const estimates = $derived(audioEstimates($audioAnalyses));
+  const keys = $derived(Object.keys($pager.page?.keys ?? {}).sort());
+  const channels = $derived(Object.keys($pager.page?.channels ?? {}).sort());
+  const rows = $derived(audioRows($pager.page));
+  const filtered = $derived(query || key || channel || minimum != null || maximum != null);
   const activeId = $derived($audioEngine.current?.file.id);
   const cursor = $derived(focused ?? activeId);
   const slots = ['a', 'b'] as const;
+
+  $effect.pre(() => pager.open({ lens: 'audio', scope: libraryScope, text: query, sort, minimum, maximum, key, channel, estimates }));
 
   onDestroy(() => analysis?.abort());
 
@@ -75,6 +87,7 @@
 
   export function handleKey(e: KeyboardEvent): boolean {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
+    if (e.target instanceof Element && e.target.closest('[data-library-status]')) return false;
     const k = e.key.toLowerCase();
     if (k === 'l') {
       if (!e.repeat) audioEngine.setOption('loop');
@@ -124,8 +137,9 @@
   }
 </script>
 
-<section class="audio-browser" data-wzyrm-part="audio-browser" aria-label="Audio samples" bind:this={container}>
-  <div class="browser-top">
+<section class="audio-browser" data-wzyrm-part="audio-browser" aria-label="Audio samples" bind:this={container}
+  style:--header-height={headerHeight + 'px'}>
+  <div class="browser-top" bind:clientHeight={headerHeight}>
     <div class="tools">
       <label class="search field">
         <Icon name="search" size={14} />
@@ -133,7 +147,9 @@
           onkeydown={e => {
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
-              handleKey(e);
+              pager.whenReady(() => {
+                if (document.activeElement === e.target) handleKey(e);
+              });
             }
           }} />
       </label>
@@ -145,7 +161,20 @@
       </div>
       <select class="field" aria-label="Filter by key" bind:value={key}>
         <option value="">Key</option>
-        {#each keys as name}<option value={name}>{name}</option>{/each}
+        {#if key && !keys.includes(key)}<option value={key}>{key}</option>{/if}
+        {#each keys as name}<option value={name}>{name} ({$pager.page?.keys?.[name]})</option>{/each}
+      </select>
+      <select class="field" aria-label="Filter by channel" bind:value={channel}>
+        <option value="">Channel</option>
+        {#if channel && !channels.includes(channel)}<option value={channel}>{channelLabel(channel)}</option>{/if}
+        {#each channels as slug}<option value={slug}>{channelLabel(slug)} ({$pager.page?.channels?.[slug]})</option>{/each}
+      </select>
+      <select class="field" aria-label="Sort audio" bind:value={sort}>
+        <option value="date_desc">Newest</option>
+        <option value="date_asc">Oldest</option>
+        <option value="name_asc">Name</option>
+        <option value="bpm_asc">BPM</option>
+        <option value="key_asc">Key</option>
       </select>
       <div class="transport">
         <button type="button" class="header-button" class:active={$audioEngine.match} aria-pressed={$audioEngine.match}
@@ -264,15 +293,19 @@
         </div>
       {/if}
     </div>
-  {:else}
+  {/each}
+  {#if !$pager.loading && !$pager.error && !rows.length}
     <div class="empty">
       <Icon name="waveform" size={18} />
-      {#if all.length}
-        <span>No matching samples</span>
-        <button type="button" class="header-button" onclick={() => { query = key = ''; minimum = maximum = undefined; }}>Clear filters</button>
-      {:else}<span>No audio files yet</span>{/if}
+      {#if filtered || libraryScope.kind !== 'all' || libraryScope.after || libraryScope.before}
+        <span role="status">No matching samples</span>
+        {#if filtered}
+          <button type="button" class="header-button" onclick={() => { query = key = channel = ''; minimum = maximum = undefined; }}>Clear filters</button>
+        {/if}
+      {:else}<span role="status">No audio files yet</span>{/if}
     </div>
-  {/each}
+  {/if}
+  <LibraryStatus {pager} label="audio" />
 </section>
 
 <style>
@@ -302,7 +335,7 @@
   input[type=number] { width: 29px; text-align: center; appearance: textfield; font: 11px var(--font-mono); }
   input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { appearance: none; margin: 0; }
   .dash { height: 1px; width: 7px; background: var(--ink-faint); }
-  select { cursor: pointer; min-width: 58px; }
+  select { cursor: pointer; min-width: 58px; max-width: min(100%, 150px); }
   .transport { margin-left: auto; gap: 8px; flex-wrap: wrap; }
   .preview { margin-left: 3px; }
   .switch { width: 23px; height: 14px; background: var(--ink-muted); padding: 2px; border-radius: 8px; }
@@ -335,7 +368,7 @@
     color: var(--ink-secondary);
     border-block: 1px solid var(--border-hairline);
   }
-  .sample { border-bottom: 1px solid var(--border-hairline); }
+  .sample { border-bottom: 1px solid var(--border-hairline); scroll-margin-top: var(--header-height); }
   .sample:hover { background: var(--bg-subtle); }
   .sample.focused { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
   .sample.selected { outline: 2px solid var(--accent); outline-offset: -2px; }

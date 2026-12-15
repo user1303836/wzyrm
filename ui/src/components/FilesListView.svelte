@@ -1,31 +1,33 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { resolveApiUrl, sameOriginAuthHeaders } from '../lib/api';
+  import { fetchLibraryPage, resolveApiUrl, sameOriginAuthHeaders } from '../lib/api';
+  import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import {
-    extensionFilters, fileColumns, fileRows, nextFileSort, previewBlob, previewKind,
-    selectVisible, sortFileRows, type FileColumn, type FileRow, type FileSort
+    extensionFilters, fileColumns, fileOrder, fileRows, nextFileSort, previewBlob, previewKind,
+    selectVisible, type FileColumn, type FileRow, type FileSort
   } from '../lib/filesView';
   import {
     beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import type { Attachment, Item, TypeFilter } from '../lib/types';
+  import type { Attachment, Item } from '../lib/types';
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import LibraryStatus from './LibraryStatus.svelte';
 
   let {
-    items, quietMode, sort, onSort, typeFilter, scrollContainer, selectedAttachments, selectedIds, onFocusItem, onSelectFiles,
+    libraryScope, onLibraryPage, quietMode, sort, onSort, scrollContainer, selectedAttachments, selectedIds, onFocusItem, onSelectFiles,
     onToggleSelectAttachment, onRangeSelectAttachment, onInspectAttachment, onDownloadAttachment,
     onAttachmentContextMenu, onJumpChannel, onClickTag, onRemoveAttachmentTag, onDragError
   }: {
-    items: Item[];
+    libraryScope: LibraryScope;
+    onLibraryPage: PageChanged;
     quietMode: boolean;
     sort: FileSort;
     onSort: (next: FileSort) => void;
-    typeFilter: TypeFilter;
     scrollContainer: HTMLElement | null;
     selectedAttachments: Attachment[];
     selectedIds: Set<string>;
@@ -44,22 +46,32 @@
 
   const native = isTauri();
   let table: HTMLTableElement;
+  const pager = createLibraryPager(fetchLibraryPage, page => onLibraryPage(page));
+  let filename = $state('');
   let extension = $state<string | null>(null);
   let focused = $state('');
   let expanded = $state('');
   let anchor = '';
   let rangeBase: Attachment[] | undefined;
   let dragged = false;
-  const all = $derived(fileRows(items, typeFilter));
-  const filters = $derived(extensionFilters(all));
-  const rows = $derived(sortFileRows(extension === null ? all : all.filter(row => row.extension === extension), sort));
+  const filters = $derived($pager.page ? extensionFilters($pager.page, extension) : []);
+  const rows = $derived(fileRows($pager.page));
   const visible = $derived(rows.map(row => row.file));
   const checked = $derived(visible.filter(file => selectedIds.has(file.id)).length);
   const preview = $derived(rows.find(row => row.file.id === expanded));
+  const previewFile = $derived(preview?.file);
+  const previewType = $derived(preview && previewKind(preview));
   const focusIndex = $derived(rows.findIndex(row => row.file.id === focused));
+  const source = $derived(libraryScope.source);
+
+  $effect.pre(() => {
+    void source;
+    filename = '';
+    extension = null;
+  });
+  $effect.pre(() => pager.open({ lens: 'files', scope: libraryScope, filename, extension, sort: fileOrder(sort) }));
 
   $effect(() => {
-    if (extension !== null && !filters.some(filter => filter.extension === extension)) extension = null;
     if (expanded && !preview) expanded = '';
   });
 
@@ -85,7 +97,7 @@
   }
 
   export function count() {
-    return rows.length;
+    return $pager.page?.total_count ?? 0;
   }
 
   function reveal(file: Attachment) {
@@ -177,12 +189,10 @@
   let pdf = $state('');
   let message = $state('');
   $effect(() => {
-    const row = preview;
+    const kind = previewType;
     text = pdf = message = '';
-    if (!row) return;
-    const kind = previewKind(row);
-    if (kind !== 'pdf' && kind !== 'text') return;
-    const { file } = row;
+    if (!previewFile || (kind !== 'pdf' && kind !== 'text')) return;
+    const file = previewFile;
     const limit = kind === 'pdf' ? 16 * 1024 * 1024 : textLimit;
     if (file.size_bytes === 0) {
       message = 'Empty file';
@@ -229,19 +239,35 @@
 <svelte:window onkeyup={e => { if (e.key === 'Shift') rangeBase = undefined; }}
   onblur={() => rangeBase = undefined} />
 
-<div class="files" data-wzyrm-part="files-list" class:filtered={!quietMode && filters.length > 0}>
-  {#if !quietMode && filters.length}
-    <div role="group" aria-label="File extensions" class="extensions" data-browse-nav>
-      {#each filters as filter (filter.extension)}
-        <button type="button" aria-pressed={extension === filter.extension}
-          onclick={() => filterBy(filter.extension)}>
-          <span>{filter.label}</span><span class="font-mono-meta">{filter.count}</span>
-        </button>
-      {/each}
+<div class="files" data-wzyrm-part="files-list" class:filtered={!quietMode}>
+  {#if !quietMode}
+    <div class="tools" data-browse-nav>
+      <label class="search">
+        <Icon name="search" size={14} />
+        <input type="search" aria-label="Search filenames" placeholder="Search filenames" bind:value={filename}
+          onkeydown={e => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              pager.whenReady(() => {
+                if (document.activeElement === e.target && rows.length) reveal(rows[0].file);
+              });
+            }
+          }} />
+      </label>
+      {#if filters.length}
+        <div role="group" aria-label="File extensions" class="extensions">
+          {#each filters as filter (filter.extension)}
+            <button type="button" aria-pressed={extension === filter.extension}
+              onclick={() => filterBy(filter.extension)}>
+              <span>{filter.label}</span><span class="font-mono-meta">{filter.count.toLocaleString()}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 
-  <table bind:this={table} role="grid" aria-label="Files" aria-multiselectable="true">
+  <table bind:this={table} role="grid" aria-label="Files" aria-multiselectable="true" aria-busy={$pager.loading}>
     <thead data-browse-nav>
       <tr>
         <th class="check" scope="col">
@@ -368,6 +394,16 @@
       {/each}
     </tbody>
   </table>
+  {#if !$pager.loading && !$pager.error && !rows.length}
+    <div class="empty">
+      <Icon name="file" size={18} />
+      <span role="status">No matching files</span>
+      {#if filename || extension !== null}
+        <button type="button" class="header-button" onclick={() => { filename = ''; filterBy(null); }}>Clear filters</button>
+      {/if}
+    </div>
+  {/if}
+  <LibraryStatus {pager} label="files" />
 </div>
 
 <style>
@@ -376,22 +412,37 @@
   button, input { cursor: pointer; }
   button { display: inline-flex; align-items: center; gap: 5px; border-radius: var(--radius-control); }
   :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .extensions, thead {
+  .tools, thead {
     position: sticky;
     background: var(--bg-canvas);
     z-index: 2;
     user-select: none;
   }
-  .extensions {
+  .tools {
     top: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 10px;
     height: var(--filters);
     padding: 0 14px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .search {
+    display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 28px;
+    flex: 0 0 clamp(120px, 28cqi, 220px); min-width: 0;
+    border: 1px solid var(--border-subtle); border-radius: var(--radius-control);
+    color: var(--ink-secondary); font-size: 12px;
+  }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { width: 100%; min-width: 0; cursor: text; outline: none; color: var(--ink-primary); }
+  .search input::placeholder { color: var(--ink-muted); }
+  .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12vh; font-size: 12px; color: var(--ink-secondary); }
+  .extensions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
-    border-bottom: 1px solid var(--border-hairline);
   }
   .extensions::-webkit-scrollbar { display: none; }
   .extensions button, .actions button {
@@ -495,7 +546,7 @@
     .preview { padding: 8px 12px 12px; }
     .kind { width: 65px; }
     .size { width: 78px; padding-right: 10px; }
-    .extensions { padding: 0 8px; }
+    .tools { padding: 0 8px; }
   }
   @container feed (width < 395px) {
     .icon { display: none; }

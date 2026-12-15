@@ -1,6 +1,46 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemTitle, matchParts, matchingAttachments, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+import { itemTitle, matchParts, matchingAttachments, quickFindResults, rememberUse, resultSwatches, searchTerms, splitByDevice, usedTargets, youtubeAt } from '../src/lib/quickFind.ts';
+
+test('Show more uses the next offset, keeps the original selection and stops at 60 distinct results', async () => {
+  const items = Array.from({ length: 60 }, (_, i) => ({ id: 'post-' + i }));
+  const calls = [];
+  const read = async (offset, limit) => {
+    calls.push([offset, limit]);
+    return { results: items.slice(offset, offset + limit), total_count: items.length, has_older: offset + limit < items.length };
+  };
+  const { signal } = new AbortController();
+  const first = await quickFindResults(read, signal, 40);
+  assert.deepEqual([first.results.length, first.total, first.more], [40, 60, true]);
+  const next = await quickFindResults(read, signal, 80, first.results, first.total);
+  assert.deepEqual(calls, [[0, 40], [40, 40]]);
+  assert.equal(next.results[39], first.results[39]);
+  assert.deepEqual(next.results, items);
+  assert.equal(next.more, false);
+  assert.equal(first.results.length, 40);
+});
+
+test('Quick Find restores long searches in bounded pages and preserves visual hits from the same post', async () => {
+  const items = Array.from({ length: 241 }, (_, i) => ({ id: 'album', similarity: { attachment_id: 'image-' + i } }));
+  const calls = [];
+  const restored = await quickFindResults(async (offset, limit) => {
+    calls.push([offset, limit]);
+    return { results: items.slice(offset, offset + limit), total_count: 241, has_more: offset + limit < 241 };
+  }, new AbortController().signal, 240);
+  assert.deepEqual(calls, [[0, 200], [200, 40]]);
+  assert.deepEqual(restored.results, items.slice(0, 240));
+  assert.equal(restored.more, true);
+});
+
+test('Quick Find repairs a shifted page boundary and discards aborted results', async () => {
+  const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' };
+  const controller = new AbortController();
+  const read = async offset => ({ results: [c, a, b].slice(offset), total_count: 3, has_more: false });
+  const next = await quickFindResults(read, controller.signal, 3, [a, b], 3);
+  assert.deepEqual(next.results, [c, a, b]);
+  controller.abort();
+  await assert.rejects(quickFindResults(read, controller.signal, 40), { name: 'AbortError' });
+});
 
 const item = { attachments: [
   { id: 'a', kind: 'image', filename: 'cover.png' },

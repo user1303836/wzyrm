@@ -18,6 +18,7 @@
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
   import { filesStorageKey, type FileSort } from './lib/filesView';
+  import type { LibraryPage, LibraryScope } from './lib/library';
   import { rememberOpened } from './lib/exploreMemory';
   import { matchedAttachments, taggedItem } from './lib/tags';
   import type {
@@ -699,9 +700,23 @@
 
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
   const audioLens = $derived(activeNav.kind === 'lens' && activeNav.lens === 'audio');
+  const libraryView = $derived(audioLens || viewMode === 'list');
+  let libraryRevision = $state(0);
+  const libraryScope = $derived<LibraryScope>({
+    source: [activeLibraryId, connectionRevision, activeNav.kind === 'view' ? activeNav.view.id : ''].join(':'),
+    revision: recentRevision + libraryRevision,
+    kind: typeFilter, after: resolvedDateFilter?.after, before: resolvedDateFilter?.before,
+    search: activeNav.kind === 'view' ? activeNav.view.query : undefined
+  });
+
+  function onLibraryPage(page: LibraryPage | null) {
+    items = page?.items ?? [];
+    archiveCount = feedCount = page?.total_count ?? null;
+  }
+
   let audioBrowser = $state<ReturnType<typeof AudioBrowser>>();
   const headAtTop = $derived(viewMode !== 'stream' || recentView || sort !== 'newest');
-  const feedReady = $derived(!loadingFeed || items.length > 0);
+  const feedReady = $derived(libraryView ? feedCount !== null : !loadingFeed || items.length > 0);
   function atEnd(el: HTMLElement) {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
   }
@@ -2695,6 +2710,7 @@
   }
 
   function scheduleFeedCount() {
+    if (libraryView) { libraryRevision++; return; }
     clearTimeout(countTimer);
     countRequest?.abort();
     countTimer = setTimeout(async () => {
@@ -2711,7 +2727,7 @@
 
   function checkFeedPosition() {
     const viewport = feedViewportEl;
-    if (!viewport || loadingFeed || feedError || !items.length) return;
+    if (libraryView || !viewport || loadingFeed || feedError || !items.length) return;
     const edges = feedEdges(viewport, headAtTop);
     awayFromLatest = edges.away;
     if (pendingFeedChanges || historyRequest || historyError) return;
@@ -2800,6 +2816,13 @@
     clearTimeout(countTimer);
     countRequest?.abort();
     historyError = false;
+    if (libraryView) {
+      pendingFeedChanges = null;
+      loadingFeed = false;
+      feedError = null;
+      libraryRevision++;
+      return;
+    }
     const request = feedSearch = new AbortController();
     const serverType = typeFilter === 'all' ? undefined : typeFilter;
     const dateParams = resolvedDateFilter;
@@ -3074,7 +3097,10 @@
     const refocus = viewport?.contains(document.activeElement);
     if (focusedItemId && focusedItemId !== anchor?.id) focusedItemId = null;
     viewMode = mode;
-    resetFeedScroll();
+    if (mode === 'list' || before.viewMode === 'list') {
+      items = [];
+      void loadFeed(activeNav);
+    } else resetFeedScroll();
     const scroll = feedScroll;
     void tick().then(checkFeedPosition);
     navigation.push(before);
@@ -3699,7 +3725,7 @@
       case 'pinned': return it.pinned ? it : null;
       case 'media': return it.attachments?.some((a) => a.kind === 'image' || a.kind === 'video') ? it : null;
       case 'audio': return it.attachments?.some((a) => a.kind === 'audio') ? it : null;
-      case 'file': return it.attachments?.some((a) => a.kind === 'file' || a.kind === 'document') ? it : null;
+      case 'file': return it.attachments?.length ? it : null;
       case 'link': return it.links?.length ? it : null;
     }
   }
@@ -5321,16 +5347,12 @@
                   {formatTTL(activeChannel.default_ttl_sec)}
                 </span>
               {/if}
-              {#if !loadingFeed && !feedError && (audioLens ? filteredItems.length > 0 : feedCount !== null ? (feedCount > 0 || hasFilters) : filteredItems.length > 0)}
+              {#if !loadingFeed && !feedError && (feedCount !== null ? (feedCount > 0 || hasFilters || libraryView) : !libraryView && filteredItems.length > 0)}
                 <span data-tauri-drag-region data-feed-count class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5"
-                  title={hasFilters ? 'Matching posts in this archive' : 'Total posts'}>
-                  {audioLens
-                    ? filteredItems.reduce((n, item) => n + matchedAttachments(item).filter(f => f.kind === 'audio').length, 0).toLocaleString()
-                    : viewMode === 'list' && browseRef
-                      ? browseRef.count().toLocaleString()
-                      : feedCount !== null
-                        ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
-                        : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
+                  title={libraryView ? 'Matching files' : hasFilters ? 'Matching posts in this archive' : 'Total posts'}>
+                  {feedCount !== null
+                    ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
+                    : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
                 </span>
               {/if}
             </div>
@@ -5566,7 +5588,7 @@
                 </div>
               </div>
             {:else if audioLens}
-              <AudioBrowser bind:this={audioBrowser} items={filteredItems} {selectedIds} {selectedAttachments}
+              <AudioBrowser bind:this={audioBrowser} {libraryScope} {onLibraryPage} {selectedIds} {selectedAttachments}
                 onFocus={(item) => focusedItemId = item.id} onJump={jumpToResult} onMenu={openAttachmentContextMenu}
                 onSelect={toggleSelectAttachment} onRange={rangeSelectAttachment} onToast={showToast} />
             {:else if isFreshEmptyWelcome}
@@ -5645,7 +5667,7 @@
                   </div>
                 </div>
               </div>
-            {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all' && !resolvedDateFilter}
+            {:else if !libraryView && !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all' && !resolvedDateFilter}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
                   <Icon name="inbox" size={18} />
@@ -5662,7 +5684,7 @@
                 }}
                 onDownload={handleDownloadSingleAttachment} onSend={sendClipboard} onToast={showToast}
                 onConnect={() => { refreshStatus(true); addDeviceOpen = true; }} />
-            {:else if filteredItems.length === 0}
+            {:else if !libraryView && filteredItems.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="text-[13.5px] font-medium text-[var(--ink-primary)]">
                   No matching items
@@ -5672,12 +5694,13 @@
               {@const Browser = viewMode === 'list' ? FilesListView : MediaGrid}
               <Browser
                   bind:this={browseRef}
+                  {libraryScope}
+                  {onLibraryPage}
                   preferences={sheet}
                   {quietMode}
                   onPreferences={changeSheet}
                   sort={filesSort}
                   onSort={changeFilesSort}
-                  {typeFilter}
                   onFocusItem={(item) => focusedItemId = item.id}
                   onSelectFiles={selectFiles}
                   items={filteredItems}

@@ -2354,6 +2354,7 @@ test('Files ranges and outbound drags follow the filtered list in natural sort o
   const table = page.getByRole('grid', { name: 'Files' });
   await table.getByRole('button', { name: 'Name', exact: true }).click();
   const rows = table.locator('[data-file-row]');
+  await rows.first().waitFor();
   assert.deepEqual(await rows.locator('.filename').allTextContents(), ['Session 2.xrns', 'Session 10.xrns']);
   await page.keyboard.press('ArrowDown');
   assert.ok(await rows.first().evaluate(el => el === document.activeElement));
@@ -2639,4 +2640,106 @@ test('Files peeks at individual images and Quick Find pins the sorted List', asy
   await page.getByRole('button', { name: 'Proofs by name', exact: true }).click();
   await row.waitFor();
   await table.locator('th[aria-sort="ascending"]').getByText('Name').waitFor();
+});
+
+test('large library finds old files and samples and keeps the Quick Find cursor across pages', { timeout: 30000 }, async t => {
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const wav = renderWav({ left: new Float32Array(240), sampleRate: 24000 }, defaultPatch(0.01), 16);
+  const sample = new Blob([wav], { type: 'audio/wav' });
+  for (let i = 102; i > 0; i--) {
+    const form = new FormData();
+    if (i <= 60) form.append('body', 'seventhreerecall ' + i);
+    if (i === 101) form.append('files', new Blob([new Uint8Array(wav.byteLength + 1)]), 'recallpack.zip');
+    else {
+      const name = i === 102 ? 'recallpack_marimba_128bpm.wav' : 'recallpack_' + i + '_90bpm_Am.wav';
+      form.append('files', sample, name);
+    }
+    assert.equal((await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).status, 201);
+  }
+  const page = await openPage(t);
+  const views = page.getByRole('navigation', { name: 'Views' });
+  const count = page.locator('[data-feed-count]');
+  const trigger = page.locator('[data-library-status]');
+  const more = async (selector, expected) => {
+    await trigger.getByText(/^100 of /).waitFor();
+    assert.equal(await page.locator(selector).count(), 100);
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.waitFor({ state: 'detached' });
+    assert.equal(await page.locator(selector).count(), expected);
+  };
+  await views.getByRole('button', { name: 'Files', exact: true }).click();
+  const files = page.getByRole('grid', { name: 'Files' });
+  const filename = page.getByLabel('Search filenames');
+  await filename.fill('recallpack');
+  await count.getByText('102', { exact: true }).waitFor();
+  assert.equal(await files.locator('[data-file-row]').count(), 100);
+  assert.equal(await files.getByText('recallpack.zip').count(), 0);
+  await page.getByRole('button', { name: /^\.zip\s*1$/ }).waitFor();
+  await files.getByRole('button', { name: 'Size', exact: true }).click();
+  await files.locator('[data-file-row]').first().getByText('recallpack.zip').waitFor();
+  await page.getByRole('button', { name: /^\.zip\s*1$/ }).click();
+  await count.getByText('1', { exact: true }).waitFor();
+  assert.deepEqual(await files.locator('.filename').allTextContents(), ['recallpack.zip']);
+  await page.getByRole('button', { name: /^All\s*102$/ }).click();
+  await more('[data-file-row]', 102);
+  await views.getByRole('button', { name: 'Audio', exact: true }).click();
+  const audio = page.getByLabel('Search audio');
+  const marimba = page.getByRole('group', { name: 'recallpack_marimba_128bpm.wav' });
+  await audio.fill('recallpack');
+  await count.getByText('101', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-audio-row]').count(), 100);
+  assert.equal(await marimba.count(), 0);
+  await audio.fill('marimba');
+  await audio.press('ArrowDown');
+  await marimba.locator('.sample-name:focus').waitFor();
+  await audio.fill('recallpack');
+  await page.getByLabel('Minimum BPM').fill('125');
+  await page.getByLabel('Maximum BPM').fill('130');
+  await count.getByText('1', { exact: true }).waitFor();
+  await marimba.waitFor();
+  await page.getByLabel('Minimum BPM').clear();
+  await page.getByLabel('Maximum BPM').clear();
+  await more('[data-audio-row]', 101);
+
+  const input = await find(page, 'seventhreerecall');
+  const results = page.locator('#qf-results');
+  await page.getByText('Showing 40 of 60 results').waitFor();
+  for (let n = 0; n < 12; n++) await input.press('ArrowDown');
+  const cursor = () => results.evaluate(el => [el.querySelector('[aria-selected=true]').dataset.itemId, el.scrollTop]);
+  const before = await cursor();
+  assert.ok(before[0] && before[1] > 0);
+  await input.press('Control+Enter');
+  await page.getByText('Showing 60 of 60 results').waitFor();
+  assert.deepEqual(await cursor(), before);
+  const ids = await results.getByRole('option').evaluateAll(rows => rows.map(row => row.dataset.itemId));
+  assert.equal(ids.length, 60);
+  assert.equal(new Set(ids).size, 60);
+  assert.equal(await page.getByRole('button', { name: 'Show more results' }).count(), 0);
+});
+
+test('Files, Audio and Quick Find wait for the hub before declaring no matches', async t => {
+  const page = await openPage(t);
+  const views = page.getByRole('navigation', { name: 'Views' });
+  for (const [name, field, url, empty] of [
+    ['Files', 'Search filenames', /\/files\?.*absentquery/, 'No matching files'],
+    ['Audio', 'Search audio', /\/audio\?.*absentquery/, 'No matching samples'],
+    ['Quick Find', 'Quick Find', /\/search\?.*absentquery/, /No matches/]
+  ]) {
+    const find = name === 'Quick Find';
+    await (find ? page : views).getByRole('button', { name, exact: true }).click();
+    const response = Promise.withResolvers();
+    await page.route(url, async route => { await response.promise; await route.continue(); }, { times: 1 });
+    const requested = page.waitForRequest(url);
+    await page.getByRole(find ? 'combobox' : 'searchbox', { name: field }).fill('absentquery');
+    await requested;
+    const target = find ? page.getByRole('dialog', { name }) : page.locator('[data-wzyrm-part="feed"]');
+    try {
+      await target.getByText(find ? 'Searching…' : 'Loading…', { exact: true }).waitFor();
+      assert.equal(await target.getByText(empty).count(), 0);
+    } finally {
+      response.resolve();
+    }
+    await target.getByText(empty).waitFor();
+  }
 });
