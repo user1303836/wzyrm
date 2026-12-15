@@ -99,6 +99,8 @@ function isLocalHost(hostWithoutPort: string): boolean {
   if (h.endsWith(".local") || h.endsWith(".lan")) return true;
   if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
   if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const tailnet = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (tailnet && Number(tailnet[1]) >= 64 && Number(tailnet[1]) <= 127) return true;
   const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
   if (m172) {
     const second = Number(m172[1]);
@@ -108,7 +110,7 @@ function isLocalHost(hostWithoutPort: string): boolean {
 }
 
 export function normalizeHubUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.split(/[?#]/, 1)[0].trim().replace(/\/+$/, "");
   if (!trimmed) return "http://127.0.0.1:7433";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
 

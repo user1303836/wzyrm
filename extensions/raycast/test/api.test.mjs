@@ -16,6 +16,14 @@ const hooks = registerHooks({
 const api = await import('../src/lib/api.ts');
 hooks.deregister();
 
+test('pasted hub links and bare Tailnet IPs resolve to usable base URLs', () => {
+  assert.equal(api.normalizeHubUrl('https://desk.test/base/?token=private#channel/music'), 'https://desk.test/base');
+  assert.equal(api.normalizeHubUrl('100.64.0.1:7433'), 'http://100.64.0.1:7433');
+  assert.equal(api.normalizeHubUrl('100.127.10.2:7433/'), 'http://100.127.10.2:7433');
+  assert.equal(api.normalizeHubUrl('100.128.0.1:7433'), 'https://100.128.0.1:7433');
+  assert.equal(api.normalizeHubUrl('https://100.100.0.1:7433'), 'https://100.100.0.1:7433');
+});
+
 test('URLs copied from attachment actions exclude the token and preserve other parameters', () => {
   const path = '/api/v1/attachments/file/content';
   assert.equal(api.resolveAssetUrl(path), 'https://hub.test' + path);
