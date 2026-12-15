@@ -133,6 +133,25 @@ test('dismissing a dialog restores a live opener without undoing deliberate focu
   assert.equal(document.activeElement, body);
 });
 
+test('backdrop dismissal waits for a primary click, leaving the press available for window dragging', () => {
+  const dialog = Object.assign(new Control(), { showModal() {}, close() {} });
+  let closed = 0;
+  const action = showDialog(dialog, () => closed++);
+  const press = button => dialog.dispatchEvent(Object.assign(new Event('pointerdown'), { button }));
+  const click = () => dialog.dispatchEvent(new Event('click'));
+  click();
+  press(2);
+  click();
+  press(0);
+  assert.equal(closed, 0);
+  click();
+  assert.equal(closed, 1);
+  action.destroy();
+  press(0);
+  click();
+  assert.equal(closed, 1);
+});
+
 test('global hotkeys respect editable targets, active editors, composition and local handlers', () => {
   const key = { key: 'k', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, target: body };
   body.focus();

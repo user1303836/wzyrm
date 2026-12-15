@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { autofocus, escape, focusPanel, restoreFocus, rovingList, showDialog } from '../lib/focus';
+  import { autofocus, escape, focusPanel, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
   import {
@@ -445,6 +445,7 @@
 {#if mobileOpen}
   <button
     type="button"
+    use:overlayDrag
     aria-label="Close sidebar"
     onclick={onCloseMobile}
     class="fixed inset-0 bg-[var(--bg-overlay)] z-30 md:hidden"
@@ -494,11 +495,10 @@
   </div>
 
   {#if configuring}
-    <dialog class="lens-settings" use:showDialog use:positionSettings aria-label="Configure lenses"
-      oncancel={() => configuring = false}
-      onpointerdown={(e) => { if (e.target === e.currentTarget) configuring = false; }}>
+    <dialog class="lens-settings" use:showDialog={() => configuring = false} use:positionSettings aria-label="Configure lenses"
+      oncancel={() => configuring = false}>
       <div class="p-2">
-        <div class="flex items-center justify-between px-1.5 mb-1">
+        <div data-tauri-drag-region class="flex items-center justify-between px-1.5 mb-1">
           <h2 class="font-medium">Lenses</h2>
           <button aria-label="Close lens settings" onclick={() => configuring = false}><Icon name="x" size={14} /></button>
         </div>

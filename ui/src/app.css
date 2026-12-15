@@ -28,6 +28,7 @@
   --media-control-border: #ffffff;
   --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 10%, transparent);
   --favicon-mat: var(--bg-canvas);
+  --sample-track: color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas));
   --sample-edge: color-mix(in srgb, var(--ink-primary) 22%, transparent);
   --crop-line: #ffffff;
   --crop-outline: #151619;
@@ -468,7 +469,11 @@ img.favicon {
 :is(.transition-colors, .transition):focus-visible {
   transition-property: background-color, border-color, color, opacity, transform;
 }
-:is(dialog, [tabindex="-1"]:not([data-item-id]), [role="option"], [role="menuitem"], [role="menuitemradio"],
+dialog:focus, dialog:focus-visible,
+:is([role="dialog"], [role="dialog"] > [data-wzyrm-part])[tabindex="-1"]:focus {
+  outline: none !important;
+}
+:is([tabindex="-1"]:not([data-item-id]), [role="option"], [role="menuitem"], [role="menuitemradio"],
     [data-attachment-id] > button, [data-wzyrm-part="lightbox"] video, .view-switch button):focus-visible {
   --focus-offset: -3px;
 }

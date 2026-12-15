@@ -1,4 +1,5 @@
 import type { ShelfEvents } from './shelf';
+import { getTauriInvoke, isTauri } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
 import type { WorkspaceEntry } from './workspaceExport';
 import type { Attachment, MatchContext } from './types';
@@ -12,6 +13,8 @@ import {
   stopDragPreview,
   type DragPreviewThumb
 } from './dragPreview';
+
+export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
 
 export const EAGER_PREWARM_MAX_BYTES = 25 * 1024 * 1024; // Skip >25 MiB on hover prewarm
 
@@ -110,21 +113,10 @@ export interface RevealAttachmentParams {
   localPath?: string | null;
 }
 
-type TauriInvokeFn = <T>(cmd: string, args?: Record<string, unknown> | Uint8Array,
-  options?: { headers: Record<string, string> }) => Promise<T>;
 type TauriListenFn = <T>(
   event: string,
   handler: (ev: { payload: T }) => void
 ) => Promise<() => void>;
-
-function getTauriInvoke(): TauriInvokeFn | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    __TAURI__?: { core?: { invoke?: TauriInvokeFn } };
-    __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
-  };
-  return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke ?? null;
-}
 
 function getTauriListen(): TauriListenFn | null {
   if (typeof window === 'undefined') return null;
@@ -132,15 +124,6 @@ function getTauriListen(): TauriListenFn | null {
     __TAURI__?: { event?: { listen?: TauriListenFn } };
   };
   return w.__TAURI__?.event?.listen ?? null;
-}
-
-export function isTauri(): boolean {
-  return getTauriInvoke() !== null;
-}
-
-export function isTauriMacOS(): boolean {
-  if (!isTauri() || typeof navigator === 'undefined') return false;
-  return /Mac/i.test(navigator.platform || navigator.userAgent || '');
 }
 
 export function fileManagerRevealLabel(): string {

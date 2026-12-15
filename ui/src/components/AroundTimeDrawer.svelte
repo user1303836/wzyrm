@@ -160,9 +160,8 @@
     {@render timeline()}
   </aside>
 {:else}
-  <dialog bind:this={dialog} use:showDialog class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
-    oncancel={(e) => { e.preventDefault(); onClose(); }}
-    onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
+  <dialog bind:this={dialog} use:showDialog={onClose} class:floating data-wzyrm-part="around-time" aria-labelledby="around-title"
+    oncancel={(e) => { e.preventDefault(); onClose(); }}>
     {@render timeline()}
   </dialog>
 {/if}

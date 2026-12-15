@@ -1,6 +1,6 @@
 <script lang="ts">
   import { copyFeedback } from '../lib/copyFeedback';
-  import { autofocus, focusPanel, gridNeighbor } from '../lib/focus';
+  import { autofocus, focusPanel, gridNeighbor, overlayDrag } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
@@ -885,7 +885,7 @@
 </script>
 
 <div class="overlay" class:floating role="dialog" aria-label="Quick Find" aria-modal="true">
-  {#if !floating}<button class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
+  {#if !floating}<button use:overlayDrag class="backdrop" aria-label="Dismiss Quick Find" onclick={onClose}></button>{/if}
   <div data-wzyrm-part="quick-find" bind:this={dialog} class="quick-find" tabindex="-1" use:focusPanel>
     <div class="searchbar" data-tauri-drag-region>
       <Icon name="search" size={17}/>
@@ -1159,7 +1159,7 @@
       {/if}
     </div>
     {#if menu && active}
-      <button class="backdrop" aria-label="Close actions" onclick={toggleActions}></button>
+      <button use:overlayDrag class="backdrop" aria-label="Close actions" onclick={toggleActions}></button>
       <div class="menu" role="menu" aria-label="Item actions">
         {#each actions as action, n (action.label)}
           <button role="menuitem" tabindex="-1" id={`qf-action-${n}`} data-action={n}

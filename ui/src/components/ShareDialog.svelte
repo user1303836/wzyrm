@@ -19,7 +19,6 @@
     onSent: () => void;
   } = $props();
 
-  let dialog: HTMLDialogElement;
   let include = $state(false);
   let includeBody = $state(false);
   let pending = $state(false);
@@ -102,11 +101,10 @@
   }
 </script>
 
-<dialog bind:this={dialog} use:showDialog aria-label="Share for 24 hours"
-  oncancel={(e) => { if (pending) e.preventDefault(); else onClose(); }}
-  onpointerdown={(e) => { if (e.target === dialog && !pending) onClose(); }}>
+<dialog use:showDialog={() => { if (!pending) onClose(); }} aria-label="Share for 24 hours"
+  oncancel={(e) => { if (pending) e.preventDefault(); else onClose(); }}>
   <form onsubmit={submit}>
-    <header><Icon name="share" size={16} /> Share for 24 hours</header>
+    <header data-tauri-drag-region><Icon name="share" size={16} /> Share for 24 hours</header>
     <p>Recipient preview</p>
     <div class="preview">
       {#each preview as {item, whole, files} (item.id)}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
-  import { autofocus, escape, focusPanel, restoreFocus } from '../lib/focus';
+  import { autofocus, escape, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { parseTags } from '../lib/tags';
   import type {
@@ -722,7 +722,7 @@
     aria-modal="true"
     aria-label="Settings"
   >
-    <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
+    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>
 
     <div
       data-wzyrm-part="modal"
@@ -731,7 +731,7 @@
       class="relative z-10 w-full max-w-[620px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div class="h-12 px-4 pt-px border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+      <div data-tauri-drag-region class="h-12 px-4 pt-px border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
         <span class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">Settings</span>
         <button
           type="button"

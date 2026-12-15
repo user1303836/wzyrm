@@ -1,5 +1,8 @@
 import { dismissLayer } from './layerStack.ts';
 import { isEditableTarget } from './hotkeys.ts';
+import { overlayDrag } from './nativeWindow.ts';
+
+export { overlayDrag };
 
 export function focusNearest(row: HTMLElement) {
   const target = row.matches('button, a[href], [tabindex]') ? row
@@ -104,12 +107,28 @@ export function restoreFocus(node: HTMLElement) {
 }
 
 // Svelte can detach a dialog before close() gets a chance to restore its opener.
-export function showDialog(node: HTMLDialogElement) {
+export function showDialog(node: HTMLDialogElement, onBackdrop?: () => void) {
   const restore = restoreFocus(node);
+  const drag = overlayDrag(node);
+  let outside = false;
+  function down(e: PointerEvent) {
+    outside = e.target === node && e.button === 0;
+  }
+  function click(e: MouseEvent) {
+    if (outside && e.target === node) onBackdrop?.();
+    outside = false;
+  }
+  if (onBackdrop) {
+    node.addEventListener('pointerdown', down);
+    node.addEventListener('click', click);
+  }
   node.showModal();
   node.focus({ preventScroll: true });
   return {
     destroy() {
+      drag?.destroy();
+      node.removeEventListener('pointerdown', down);
+      node.removeEventListener('click', click);
       node.close();
       restore.destroy();
     }
@@ -118,6 +137,7 @@ export function showDialog(node: HTMLDialogElement) {
 
 export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal') {
   const overlay = mode === 'drawer' ? window.matchMedia('(width < 40rem)') : null;
+  const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
   if ((!overlay || overlay.matches) && !node.contains(document.activeElement)) node.focus({ preventScroll: true });
   function keydown(e: KeyboardEvent) {
@@ -136,6 +156,7 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   node.addEventListener('keydown', keydown);
   return {
     destroy() {
+      drag?.destroy();
       node.removeEventListener('keydown', keydown);
       restore.destroy();
     }

@@ -3,7 +3,7 @@
   import { preserveSuffix } from '../lib/filename';
   import { onDestroy, onMount } from 'svelte';
   import { loadSavedTheme, paintTheme } from '../lib/theme';
-  import { autofocus } from '../lib/focus';
+  import { autofocus, overlayDrag } from '../lib/focus';
   import type { Channel } from '../lib/types';
   import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { channelLabel, mergeChannel, permanentDestination } from '../lib/channels';
@@ -495,6 +495,7 @@
       {#if pickerOpen}
         <button
           type="button"
+          use:overlayDrag
           aria-label="Close channel picker"
           onclick={() => closePicker(true)}
           class="fixed inset-0 z-20 cursor-default"

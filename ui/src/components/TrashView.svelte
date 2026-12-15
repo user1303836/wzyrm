@@ -38,14 +38,13 @@
   }
 </script>
 
-<dialog use:showDialog data-wzyrm-part="trash" aria-label="Recently Deleted"
+<dialog use:showDialog={() => { if (!busy && !confirm) onClose(); }} data-wzyrm-part="trash" aria-label="Recently Deleted"
   oncancel={(event) => {
     if (busy || confirm) { event.preventDefault(); confirm = null; }
     else onClose();
-  }}
-  onpointerdown={(e) => { if (e.target === e.currentTarget && !busy && !confirm) onClose(); }}>
+  }}>
   <div class="contents">
-    <header>
+    <header data-tauri-drag-region>
       <Icon name="trash" size={16} />
       <h2>Recently Deleted</h2>
       {#if entries?.length}<span class="font-mono-meta">{entries.length}</span>{/if}

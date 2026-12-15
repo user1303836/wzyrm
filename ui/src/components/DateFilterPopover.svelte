@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showDialog } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { untrack } from 'svelte';
   import {
@@ -203,7 +204,6 @@
       dialog.style.left = `${Math.max(left, Math.min(x, maxLeft))}px`;
       dialog.style.top = `${Math.max(top, Math.min(y, maxTop))}px`;
     }
-    dialog.showModal();
     place();
     void calendar?.focusDay();
     const observer = new ResizeObserver(place);
@@ -218,17 +218,15 @@
         window.removeEventListener('resize', place);
         viewport?.removeEventListener('resize', place);
         viewport?.removeEventListener('scroll', place);
-        dialog.close();
         trigger?.focus({ preventScroll: true });
       }
     };
   }
 </script>
 
-<dialog use:position data-date-filter-popover aria-label="Date filter" oncancel={cancel} onkeydown={keydown}
-  onpointerdown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+<dialog use:showDialog={onClose} use:position data-date-filter-popover aria-label="Date filter" oncancel={cancel} onkeydown={keydown}>
   <form onsubmit={(e) => { e.preventDefault(); if (draft) apply(draft); }}>
-    <div class="modes" role="group" aria-label="Filter mode">
+    <div class="modes" data-tauri-drag-region role="group" aria-label="Filter mode">
       {#each modes as option (option)}
         <button type="button" aria-pressed={mode === option} onclick={() => changeMode(option)}>
           {option[0].toUpperCase() + option.slice(1)}
