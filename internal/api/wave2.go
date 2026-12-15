@@ -697,7 +697,8 @@ const shareHead = `<!doctype html>
 var shareErrorTemplate = template.Must(template.New("share_err").Parse(shareHead + `
 <title>{{.Code}} · wzyrm</title>
 <style>
-body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Inter",sans-serif;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;min-height:100vh;padding:24px;overflow-wrap:anywhere}
 .box{background:#fff;border:1px solid #dfdfe6;border-radius:10px;padding:24px 28px;max-width:420px;width:100%}
 h1{margin:0 0 8px;font-size:16px;font-weight:600}
 p{margin:0;color:#52525b}
@@ -712,11 +713,11 @@ body{margin:0;background:#f4f4f6;color:#18181b;font:14px/1.6 -apple-system,Blink
 header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #eaeaef}
 header h1{display:flex;align-items:center;gap:8px;margin:0;font-size:17px;font-weight:600;letter-spacing:-0.01em;overflow-wrap:anywhere}
 header img{flex:none}
-header .exp{font-size:12px;color:#666670;white-space:nowrap}
+header .exp{font-size:12px;color:#666670}
 .card{background:#fff;border:1px solid #dfdfe6;border-radius:10px;padding:18px 20px;margin-bottom:14px}
 .meta{font-size:12px;color:#666670;margin-bottom:10px}
 .body{white-space:pre-wrap;word-break:break-word;margin:0 0 12px}
-.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px}
+.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin-top:10px}
 .att{border:1px solid #eaeaef;border-radius:8px;overflow:hidden;background:#fafafa}
 .att img,.att video{display:block;width:100%;max-height:420px;object-fit:contain;background:#f2f2f5}
 .att audio{width:100%;display:block;padding:10px}
@@ -724,7 +725,7 @@ header .exp{font-size:12px;color:#666670;white-space:nowrap}
 .att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#18181b;font-weight:500}
 .att-dl{color:#2b4bf2;text-decoration:none;white-space:nowrap;font-weight:500}
 .att-dl:hover{text-decoration:underline}
-.link{display:block;border:1px solid #eaeaef;border-radius:8px;padding:10px 12px;margin-top:10px;text-decoration:none;color:inherit;background:#fafafa}
+.link{display:block;overflow-wrap:anywhere;border:1px solid #eaeaef;border-radius:8px;padding:10px 12px;margin-top:10px;text-decoration:none;color:inherit;background:#fafafa}
 .link:hover{border-color:#ccccd6;background:#f2f2f5}
 .link-dom{font-size:11px;color:#666670;margin-bottom:2px}
 .link-title{font-weight:500;color:#18181b}

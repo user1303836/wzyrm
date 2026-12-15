@@ -18,6 +18,8 @@
   let subMenuEl: HTMLDivElement | undefined = $state();
   let posX = $state(0);
   let posY = $state(0);
+  let origin = $state('left top');
+  let subOrigin = $state('left center');
   let activeIdx = $state(-1);
   let alternate = $state(false);
 
@@ -65,6 +67,8 @@
     const y = Math.max(pad, menu.placement !== 'left' && rawY + rect.height > vh - pad ? above - rect.height : rawY);
     posX = Math.min(x, Math.max(pad, vw - rect.width - pad));
     posY = Math.min(y, Math.max(pad, vh - rect.height - pad));
+    origin = (rawX > posX + rect.width / 2 ? 'right' : 'left') +
+      (rawY > posY + rect.height / 2 ? ' bottom' : ' top');
   }
 
   async function positionSubmenuForRow(rowEl: HTMLElement | null) {
@@ -87,6 +91,9 @@
     }
     subX = Math.max(pad, left);
     subY = Math.max(pad, top);
+    const rowCenter = rowRect.top + rowRect.height / 2 - subY;
+    subOrigin = (subX < parentRect.left ? 'right ' : 'left ') +
+      Math.max(0, Math.min(rowCenter, subRect.height)) + 'px';
   }
 
   function triggerAction(action: ContextMenuAction, event: MouseEvent | KeyboardEvent) {
@@ -284,95 +291,97 @@
     data-wzyrm-context-menu
     role="menu"
     aria-label={menu.label ?? 'Context actions'}
-    style={`left: ${posX}px; top: ${posY}px; box-shadow: var(--shadow-popover);`}
-    class="fixed z-[950] min-w-[212px] max-w-[min(300px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-y-auto py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
+    style:left={posX + 'px'} style:top={posY + 'px'} style:--menu-origin={origin}
+    class="menu-surface fixed z-[950] min-w-[212px] max-w-[min(300px,calc(100vw-16px))] text-[13px] select-none"
   >
-    {#each menu.entries as entry, idx (entry.kind === 'divider' ? `div-${idx}` : entry.id)}
-      {#if entry.kind === 'divider'}
-        <div role="separator" class="my-1 h-px bg-[var(--border-hairline)]"></div>
-      {:else if entry.kind === 'submenu'}
-        {@const isActive = activeIdx === idx || openSubmenuId === entry.id}
-        <button
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={openSubmenuId === entry.id}
-          disabled={entry.disabled}
-          data-cm-idx={idx}
-          onpointermove={(e) => {
-            if (entry.disabled || openSubmenuId === entry.id) return;
-            activeIdx = idx;
-            showSubmenu(entry, e.currentTarget, false);
-          }}
-          onclick={(e) => {
-            e.stopPropagation();
-            showSubmenu(entry, e.currentTarget, true);
-          }}
-          class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 rounded-[5px] flex items-center justify-between gap-2.5 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-            isActive
-              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
-              : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span class="flex items-center gap-2 min-w-0">
-            {#if entry.icon}
-              <Icon name={entry.icon} size={14} class="text-[var(--ink-secondary)]" />
-            {/if}
-            <span class="truncate">{entry.label}</span>
-          </span>
-          <Icon name="chevron-right" size={13} class="text-[var(--ink-muted)]" />
-        </button>
-      {:else}
-        {@const isActive = activeIdx === idx}
-        {@const action = resolveAction(entry, alternate)}
-        <button
-          type="button"
-          role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
-          aria-checked={entry.checked}
-          disabled={entry.disabled}
-          data-cm-idx={idx}
-          onpointermove={() => {
-            if (entry.disabled) return;
-            activeIdx = idx;
-            openSubmenuId = null;
-            subActiveIdx = -1;
-          }}
-          onclick={(e) => {
-            e.stopPropagation();
-            triggerAction(entry, e);
-          }}
-          class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 rounded-[5px] flex items-center justify-between gap-3 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-            action.danger
-              ? isActive
-                ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
-                : 'text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]'
-              : isActive
+    <div class="max-h-[calc(100dvh-18px)] overflow-y-auto py-1">
+      {#each menu.entries as entry, idx (entry.kind === 'divider' ? `div-${idx}` : entry.id)}
+        {#if entry.kind === 'divider'}
+          <div role="separator" class="my-1 mx-3 h-px bg-[var(--border-hairline)]"></div>
+        {:else if entry.kind === 'submenu'}
+          {@const isActive = activeIdx === idx || openSubmenuId === entry.id}
+          <button
+            type="button"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={openSubmenuId === entry.id}
+            disabled={entry.disabled}
+            data-cm-idx={idx}
+            onpointermove={(e) => {
+              if (entry.disabled || openSubmenuId === entry.id) return;
+              activeIdx = idx;
+              showSubmenu(entry, e.currentTarget, false);
+            }}
+            onclick={(e) => {
+              e.stopPropagation();
+              showSubmenu(entry, e.currentTarget, true);
+            }}
+            class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 flex items-center justify-between gap-2.5 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              isActive
                 ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span class="flex items-center gap-2 min-w-0">
-            {#if action.icon}
-              <Icon
-                name={action.icon}
-                size={14}
-                class={action.danger ? 'text-[var(--status-danger)]' : 'text-[var(--ink-secondary)]'}
-              />
+            }`}
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              {#if entry.icon}
+                <Icon name={entry.icon} size={14} class="text-[var(--ink-secondary)]" />
+              {/if}
+              <span class="truncate">{entry.label}</span>
+            </span>
+            <Icon name="chevron-right" size={13} class="text-[var(--ink-muted)]" />
+          </button>
+        {:else}
+          {@const isActive = activeIdx === idx}
+          {@const action = resolveAction(entry, alternate)}
+          <button
+            type="button"
+            role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            aria-checked={entry.checked}
+            disabled={entry.disabled}
+            data-cm-idx={idx}
+            onpointermove={() => {
+              if (entry.disabled) return;
+              activeIdx = idx;
+              openSubmenuId = null;
+              subActiveIdx = -1;
+            }}
+            onclick={(e) => {
+              e.stopPropagation();
+              triggerAction(entry, e);
+            }}
+            class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 flex items-center justify-between gap-3 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              action.danger
+                ? isActive
+                  ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)]'
+                  : 'text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)]'
+                : isActive
+                  ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              {#if action.icon}
+                <Icon
+                  name={action.icon}
+                  size={14}
+                  class={action.danger ? 'text-[var(--status-danger-ink)]' : 'text-[var(--ink-secondary)]'}
+                />
+              {/if}
+              {@render actionLabel(entry, action)}
+            </span>
+            {#if entry.checked}
+              <Icon name="check" size={14} class="text-[var(--accent)]" />
+            {:else if action.shortcut}
+              <kbd aria-hidden="true" class="shrink-0">
+                {action.shortcut}
+              </kbd>
+            {:else if entry.alt}
+              {@render modifier()}
             {/if}
-            {@render actionLabel(entry, action)}
-          </span>
-          {#if entry.checked}
-            <Icon name="check" size={14} class="text-[var(--accent)]" />
-          {:else if action.shortcut}
-            <kbd aria-hidden="true" class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] rounded-sm px-1 shrink-0">
-              {action.shortcut}
-            </kbd>
-          {:else if entry.alt}
-            {@render modifier()}
-          {/if}
-        </button>
-      {/if}
-    {/each}
+          </button>
+        {/if}
+      {/each}
+    </div>
   </div>
 
   {#if openSubmenu}
@@ -382,41 +391,43 @@
       data-wzyrm-context-submenu={openSubmenu.id}
       role="menu"
       aria-label={openSubmenu.label}
-      style={`left: ${subX}px; top: ${subY}px; box-shadow: var(--shadow-popover);`}
-      class="fixed z-[951] min-w-[180px] max-w-[240px] max-h-[260px] overflow-y-auto py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[13px] select-none animate-item-in"
+      style:left={subX + 'px'} style:top={subY + 'px'} style:--menu-origin={subOrigin}
+      class="menu-surface fixed z-[951] min-w-[180px] max-w-[240px] text-[13px] select-none"
     >
-      {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
-        {#if sub.kind === 'divider'}
-          <div role="separator" class="my-1 h-px bg-[var(--border-hairline)]"></div>
-        {:else}
-          {@const sActive = subActiveIdx === sIdx}
-          {@const action = resolveAction(sub, alternate)}
-          <button
-            type="button"
-            role="menuitem"
-            disabled={sub.disabled}
-            data-cm-idx={sIdx}
-            onpointermove={() => { if (!sub.disabled) subActiveIdx = sIdx; }}
-            onclick={(e) => {
-              e.stopPropagation();
-              triggerAction(sub, e);
-            }}
-            class={`w-[calc(100%-8px)] mx-1 h-[28px] px-2 rounded-[5px] flex items-center gap-2 text-left transition cursor-pointer disabled:opacity-40 ${
-              sActive
-                ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            {#if action.icon}
-              <Icon name={action.icon} size={13} class="text-[var(--ink-muted)]" />
-            {/if}
-            <span class="font-mono-meta text-[12px] min-w-0" class:danger={action.danger}>
-              {@render actionLabel(sub, action)}
-            </span>
-            {#if sub.alt}{@render modifier()}{/if}
-          </button>
-        {/if}
-      {/each}
+      <div class="max-h-[258px] overflow-y-auto py-1">
+        {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
+          {#if sub.kind === 'divider'}
+            <div role="separator" class="my-1 mx-3 h-px bg-[var(--border-hairline)]"></div>
+          {:else}
+            {@const sActive = subActiveIdx === sIdx}
+            {@const action = resolveAction(sub, alternate)}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={sub.disabled}
+              data-cm-idx={sIdx}
+              onpointermove={() => { if (!sub.disabled) subActiveIdx = sIdx; }}
+              onclick={(e) => {
+                e.stopPropagation();
+                triggerAction(sub, e);
+              }}
+              class={`w-[calc(100%-8px)] mx-1 h-[28px] px-2 flex items-center gap-2 text-left transition cursor-pointer disabled:opacity-40 ${
+                sActive
+                  ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {#if action.icon}
+                <Icon name={action.icon} size={13} class="text-[var(--ink-muted)]" />
+              {/if}
+              <span class="font-mono-meta text-[12px] min-w-0" class:danger={action.danger}>
+                {@render actionLabel(sub, action)}
+              </span>
+              {#if sub.alt}{@render modifier()}{/if}
+            </button>
+          {/if}
+        {/each}
+      </div>
     </div>
   {/if}
 {/if}
@@ -431,11 +442,12 @@
 {/snippet}
 
 {#snippet modifier()}
-  <kbd aria-hidden="true" class:invisible={!alternate} class="ml-auto shrink-0 font-mono-meta text-[11px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] rounded-sm px-1">
+  <kbd aria-hidden="true" class:invisible={!alternate} class="ml-auto shrink-0">
     {isMacPlatform ? '⌥' : 'Alt'}
   </kbd>
 {/snippet}
 
 <style>
-  .danger { color: var(--status-danger); }
+  [data-cm-idx] { border-radius: max(0px, calc(var(--radius-card) - 5px)); }
+  .danger { color: var(--status-danger-ink); }
 </style>

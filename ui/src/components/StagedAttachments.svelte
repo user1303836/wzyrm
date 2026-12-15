@@ -79,7 +79,7 @@
     </div>
   {/if}
   <div role="grid" aria-label="Staged files">
-    <div class="strip" role="row" tabindex="-1" bind:this={strip}
+    <div class="strip" data-staged-strip role="row" tabindex="-1" bind:this={strip}
       ondragover={drag} ondrop={drag} ondragleave={(e) => {
         if (!(e.relatedTarget instanceof Node && strip.contains(e.relatedTarget))) gap = -1;
       }}>
@@ -126,7 +126,12 @@
   .tile { position: relative; flex: none; border-radius: var(--radius-card); }
   .tile[draggable="true"] { cursor: grab; user-select: none; }
   .tile:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .moving { opacity: 0.5; }
+  .moving :global(img) { opacity: .64; }
+  .moving :global(> div:not(:has(img))) {
+    background: var(--bg-selected);
+    outline: 1px dashed var(--ink-muted);
+    outline-offset: -1px;
+  }
   .before::before, .after::after {
     content: '';
     position: absolute;

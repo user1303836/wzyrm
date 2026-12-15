@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preserveSuffix } from '../lib/filename';
   import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
   import { fetchItem } from '../lib/api';
@@ -24,6 +25,7 @@
   let error = $state('');
   const source = $derived(currentChannels.item(current ?? item));
   const file = $derived(source.attachments?.find((att) => att.id === selected) ?? attachment);
+  const title = $derived(itemTitle(source, file));
 
   onMount(() => {
     rememberOpened(getStoredLibraryId(), item.id, selected);
@@ -48,7 +50,7 @@
   onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
   <div class="look">
     <header>
-      <span>{itemTitle(source, file)}</span>
+      <span use:preserveSuffix={title === file?.filename ? title : ''}>{title}</span>
       <button type="button" aria-label="Close preview" title="Close preview" onclick={onClose}><Icon name="x" /></button>
     </header>
     {#if error}<div role="status">{error}</div>{/if}

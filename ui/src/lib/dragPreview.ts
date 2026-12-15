@@ -24,6 +24,23 @@ export interface DragPreviewState extends DragPreviewPayload {
   y: number;
 }
 
+export function advanceDragPreview(
+  pose: { x: number; y: number; rotation: number },
+  target: { x: number; y: number },
+  elapsedMs: number
+) {
+  const frames = Math.max(0, elapsedMs) / (1000 / 60);
+  const travel = 1 - 0.72 ** frames;
+  const tilt = 1 - 0.74 ** frames;
+  const dx = target.x - pose.x;
+  const targetRotation = Math.max(-4, Math.min(4, dx * 0.16));
+  return {
+    x: pose.x + dx * travel,
+    y: pose.y + (target.y - pose.y) * travel,
+    rotation: pose.rotation + (targetRotation - pose.rotation) * tilt
+  };
+}
+
 export interface ChannelMoveDragState {
   active: boolean;
   sourceChannelSlug: string | null;

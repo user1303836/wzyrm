@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { stripFade } from '../lib/stripFade';
   import { resolveAssetUrl } from '../lib/api';
   import { matchedLink } from '../lib/quickFind';
   import type { Attachment, Item } from '../lib/types';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
 
-  let { item, attachment, size = 36, fill = false, edge = false }: {
+  let { item, attachment, size = 36, fill = false, edge }: {
     item: Item;
     attachment?: Attachment;
     size?: number;
@@ -18,13 +19,13 @@
     ? attachment.thumb_url || (attachment.kind === 'image' && !attachment.source_offline ? attachment.content_url : '')
     : link?.image_url || link?.favicon_url);
   let failed = $state('');
-  const favicon = $derived(!attachment && !item.links?.[0]?.image_url && !!item.links?.[0]?.favicon_url);
+  const favicon = $derived(!attachment && !link?.image_url && !!link?.favicon_url);
   const bitmap = $derived(!!image && image !== failed && !favicon);
 </script>
 
-<span class="asset-thumbnail" class:fill class:thumbnail-edge={bitmap && edge} style:--size={`${size}px`}>
+<span class="asset-thumbnail" class:photo={bitmap && edge === undefined} class:thumbnail-edge={bitmap && edge === true} class:fill style:--size={`${size}px`}>
   {#if image && image !== failed}
-    <img class:favicon src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
+    <img class:favicon use:stripFade src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
   {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
     <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
   {:else}
@@ -52,6 +53,7 @@
     overflow: hidden;
     pointer-events: none;
   }
+  .asset-thumbnail:not(:has(> img)) { background: var(--thumb-ground, var(--bg-subtle)); }
   .fill { width: 100%; height: 100%; border-radius: var(--radius-card); }
   img { width: 100%; height: 100%; min-height: 0; }
   img:not(.favicon) { object-fit: cover; }

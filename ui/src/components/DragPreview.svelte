@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import {
+    advanceDragPreview,
     subscribeDragPreview,
     type DragPreviewState,
     type DragPreviewThumb
@@ -15,14 +16,7 @@
     y: 0
   });
 
-  let cardEl: HTMLDivElement | undefined = $state();
-  let targetX = 0;
-  let targetY = 0;
-  let curX = 0;
-  let curY = 0;
-  let rot = 0;
-  let rafId = 0;
-  let wasActive = false;
+  let pose = $state.raw({ x: 0, y: 0, rotation: 0 });
 
   const iconName = $derived.by((): IconName => {
     if (preview.icon) return preview.icon;
@@ -84,87 +78,52 @@
 
   const subtitleClass = $derived(
     preview.subtitleTone === 'accent'
-      ? 'text-[var(--accent)] font-medium'
+      ? 'text-[var(--accent-hover)] font-medium'
       : preview.subtitleTone === 'muted'
-        ? 'text-[var(--ink-faint)]'
-        : 'text-[var(--ink-muted)]'
+        ? 'text-[var(--ink-muted)]'
+        : 'text-[var(--ink-secondary)]'
   );
 
-  function prefersReducedMotion(): boolean {
-    return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-
-  function step() {
-    if (!preview.active) {
-      rafId = 0;
-      return;
-    }
-
-    if (prefersReducedMotion()) {
-      curX = targetX;
-      curY = targetY;
-      rot = 0;
-    } else {
-      const dx = targetX - curX;
-      const dy = targetY - curY;
-      curX += dx * 0.28;
-      curY += dy * 0.28;
-      const targetRot = Math.max(-4, Math.min(4, dx * 0.16));
-      rot += (targetRot - rot) * 0.26;
-    }
-
-    if (cardEl) {
-      cardEl.style.transform = `translate3d(${(curX + 14).toFixed(1)}px, ${(curY + 14).toFixed(1)}px, 0) rotate(${rot.toFixed(2)}deg)`;
-    }
-
-    rafId = requestAnimationFrame(step);
-  }
-
-  function ensureLoop() {
-    if (!rafId && preview.active) {
-      rafId = requestAnimationFrame(step);
-    }
-  }
-
   onMount(() => {
-    const unsub = subscribeDragPreview((next) => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let frame = 0;
+    let last = 0;
+
+    function step(now: number) {
+      pose = advanceDragPreview(pose, preview, now - last);
+      last = Math.max(last, now);
+      frame = requestAnimationFrame(step);
+    }
+
+    function reset() {
+      cancelAnimationFrame(frame);
+      if (!preview.active) return;
+      pose = { x: preview.x, y: preview.y, rotation: 0 };
+      last = performance.now();
+      if (!reduced.matches) frame = requestAnimationFrame(step);
+    }
+
+    const unsubscribe = subscribeDragPreview((next) => {
+      const changed = next.active !== preview.active;
       preview = next;
-      targetX = next.x;
-      targetY = next.y;
-      if (next.active && !wasActive) {
-        curX = next.x;
-        curY = next.y;
-        rot = 0;
-        wasActive = true;
-        ensureLoop();
-      } else if (!next.active) {
-        wasActive = false;
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      }
+      if (changed || reduced.matches) reset();
     });
-
+    reduced.addEventListener('change', reset);
     return () => {
-      unsub();
-      if (rafId) cancelAnimationFrame(rafId);
+      unsubscribe();
+      reduced.removeEventListener('change', reset);
+      cancelAnimationFrame(frame);
     };
-  });
-
-  onDestroy(() => {
-    if (rafId) cancelAnimationFrame(rafId);
   });
 </script>
 
 {#if preview.active}
   <div
-    bind:this={cardEl}
     data-drag-preview="true"
     data-drag-preview-mode={displayMode}
     aria-hidden="true"
     class="pointer-events-none fixed top-0 left-0 z-[999] will-change-transform select-none"
-    style={`transform: translate3d(${preview.x + 14}px, ${preview.y + 14}px, 0);`}
+    style={`transform: translate3d(${(pose.x + 14).toFixed(1)}px, ${(pose.y + 14).toFixed(1)}px, 0) rotate(${pose.rotation.toFixed(2)}deg);`}
   >
     {#if displayMode === 'clump'}
       <div class="flex flex-col items-start gap-1.5">
@@ -203,7 +162,7 @@
         </div>
 
         <div
-          class="rounded-md bg-[var(--bg-elevated)]/95 border border-[var(--border-strong)] px-2 py-1 max-w-[210px]"
+          class="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-2 py-1 max-w-[210px]"
           style="box-shadow: var(--shadow-toolbar);"
         >
           <div class="text-[11px] font-medium text-[var(--ink-primary)] truncate leading-tight">

@@ -128,18 +128,22 @@
     width: min(252px, 100vw - 108px);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
+    border-top-color: var(--wzyrm-popover-top-edge, var(--popover-top-edge));
     border-radius: var(--radius-overlay);
     box-shadow: var(--shadow-popover);
     overflow: hidden;
     font-size: 13px;
   }
-  .filter, .options button { display: flex; align-items: center; gap: 8px; }
-  .filter { padding: 0 12px; height: 38px; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); }
+  .filter, .options button { align-items: center; gap: 8px; }
+  .filter { display: flex; padding: 0 12px; height: 38px; color: var(--ink-secondary); border-bottom: 1px solid var(--border-hairline); }
   input { flex: 1; min-width: 0; color: var(--ink-primary); outline: none; }
   input::placeholder, p { color: var(--ink-secondary); }
   p { padding: 8px; }
   .options { max-height: min(244px, 46vh, 100dvh - 142px); overflow-y: auto; padding: 5px; }
   .options button {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) 14px;
+    text-align: start;
     height: 32px;
     width: 100%;
     padding: 0 8px;

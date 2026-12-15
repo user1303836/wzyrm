@@ -8,7 +8,6 @@
   } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { shelfEntry, ShelfStore } from '../lib/shelf';
-  import { applyTheme, loadSavedTheme } from '../lib/theme';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
   import Icon from './Icon.svelte';
@@ -52,7 +51,6 @@
         setHubBaseUrl(cfg.url);
         setAuthToken(cfg.token);
       }
-      applyTheme(loadSavedTheme());
       const boot = await fetchBootstrap(signal).catch(() => null);
       if (signal.aborted) return;
       channels = boot?.channels ?? [];
@@ -69,7 +67,6 @@
     }
     function storage(e: StorageEvent) {
       if (e.key === 'wzyrm_library_id' && libraryId && getStoredLibraryId() !== libraryId) close();
-      if (e.key === 'wzyrm_theme') applyTheme(loadSavedTheme());
     }
     window.addEventListener('storage', storage);
     void connect();
@@ -114,7 +111,7 @@
   onkeydown={(e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) close(); }} />
 
 <div class="window" class:dragOver data-wzyrm-part="shelf-window">
-  <header data-tauri-drag-region>
+  <header class="detached-title" data-tauri-drag-region>
     <Icon name="layers" size={15} />
     <span data-tauri-drag-region>Shelf</span>
     <button aria-label="Close shelf window" title="Close shelf window" onclick={close}><Icon name="x" size={15} /></button>
@@ -141,7 +138,7 @@
 <style>
   .window { height: 100dvh; display: flex; flex-direction: column; padding: 0 10px; overflow: hidden; background: var(--bg-elevated); color: var(--ink-primary); font-size: 12px; border: 1px solid var(--border-subtle); user-select: none; }
   header, footer, .empty, button { display: flex; align-items: center; gap: 7px; }
-  header { height: 34px; flex: none; font-weight: 500; cursor: move; border-bottom: 1px solid var(--border-hairline); margin-bottom: 5px; }
+  header { height: 34px; flex: none; font-weight: 500; cursor: move; margin-bottom: 5px; }
   header span { flex: 1; }
   header :global(svg) { pointer-events: none; }
   button { border-radius: var(--radius-control); padding: 5px; cursor: pointer; }

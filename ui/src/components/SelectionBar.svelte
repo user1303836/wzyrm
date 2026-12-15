@@ -64,7 +64,7 @@
 
 {#if selected.length > 0}
   <div
-    class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-xl bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
+    class="selection absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-max max-w-[calc(100%-24px)] overflow-x-auto rounded-[var(--radius-overlay)] bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1 text-xs select-none animate-item-in"
     style="box-shadow: var(--shadow-popover);"
     bind:clientHeight={actionsHeight}
     role="region"
@@ -75,7 +75,7 @@
         role="button"
         tabindex="0"
         onpointerdown={handlePointerDown}
-        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
+        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
         title="Drag selected files"
       >
         <Icon name="grip" size={13} />
@@ -90,7 +90,7 @@
         tabindex="0"
         draggable="true"
         ondragstart={handleBrowserDragStart}
-        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 font-medium cursor-grab active:cursor-grabbing transition whitespace-nowrap"
+        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
         title="Drag file"
       >
         <Icon name="grip" size={13} />
@@ -106,7 +106,7 @@
 
     <button
       type="button" onclick={onKeepOnShelf} title="Keep on Shelf" aria-label="Keep on Shelf"
-      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap"
+      class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>
     </button>
@@ -114,7 +114,7 @@
       <button
         type="button"
         onclick={() => onFloatImages(selectedImages)}
-        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+        class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
         title="Float selected images"
         aria-label="Float selected images"
       >
@@ -127,19 +127,19 @@
       <TagInput variant="selection" onAdd={onTagSelected} onClose={() => tagging = false} />
     {:else}
       <button type="button" onclick={() => tagging = true} title="Tag selected files" aria-label="Tag selected files"
-        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
+        class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
         <Icon name="tag" size={14} /><span class="hidden @[480px]/feed:inline">Tag</span>
       </button>
     {/if}
     <button type="button" onclick={onCopySelected} aria-label="Copy selected files" data-tip
-      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-current/10 cursor-pointer whitespace-nowrap">
+      class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
       <Icon name="copy" size={14} /><span class="hidden @[680px]/feed:inline">Copy</span>
     </button>
     {#if onShareSelected}
       <button
         type="button"
         onclick={onShareSelected}
-        class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+        class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
         title="Share a read-only link for 24 hours" aria-label="Share selected files"
       >
         <Icon name="share" size={13} />
@@ -150,7 +150,7 @@
     <button
       type="button"
       onclick={onDownloadAll}
-      class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+      class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
       title={selected.length === 1 ? 'Download file' : `Download ${selected.length} files`}
       aria-label="Download selected files"
     >
@@ -161,7 +161,7 @@
     <button
       type="button"
       onclick={onClear}
-      class="inline-flex items-center gap-1 px-2 py-1 rounded-lg opacity-80 hover:opacity-100 hover:bg-white/10 transition cursor-pointer whitespace-nowrap"
+      class="inline-flex items-center gap-1 px-2 py-1 cursor-pointer whitespace-nowrap"
       data-shortcut="Esc" aria-label="Clear selection"
     >
       <Icon name="x" size={13} />
@@ -171,6 +171,12 @@
 {/if}
 
 <style>
+  .selection > :is(button, [role="button"]) {
+    border-radius: var(--radius-control);
+    color: var(--action-primary-ink);
+    transition: background-color 90ms;
+  }
+  .selection > :is(button, [role="button"]):hover { background: var(--action-primary-hover); }
   @container feed (width < 410px) {
     .selection > div:first-child { width: 100%; justify-content: center; }
     .divider { display: none; }

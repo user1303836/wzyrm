@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { preserveSuffix } from './lib/filename';
+  import PairingCode from './components/PairingCode.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, restoreFocus, showDialog } from './lib/focus';
@@ -142,7 +144,9 @@
     clearCachedCustomThemeCss,
     isCustomThemeMode,
     isValidThemeMode,
-    loadAndApplyCustomTheme,
+    loadCustomThemeCss,
+    paintTheme,
+    watchSavedTheme,
     loadSavedTheme,
     watchSystemTheme,
     type BuiltinThemeId,
@@ -241,6 +245,19 @@
 
   const inTauri = isTauri();
   const tauriMac = isTauriMacOS();
+  let inactive = $state(false);
+
+  onMount(() => {
+    if (!tauriMac || auxiliaryWindow || isPairRoute) return;
+    const syncFocus = () => { inactive = !document.hasFocus(); };
+    syncFocus();
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', syncFocus);
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', syncFocus);
+    };
+  });
 
   const initialLibraryId = getStoredLibraryId();
   const initialHub = getEffectiveHubUrl();
@@ -266,7 +283,7 @@
 
   const initialTheme = loadSavedTheme();
   let themeMode = $state<ThemeMode>(initialTheme);
-  let resolvedTheme = $state<BuiltinThemeId>(applyTheme(initialTheme));
+  let resolvedTheme = $state<BuiltinThemeId>(auxiliaryWindow ? paintTheme(initialTheme) : applyTheme(initialTheme));
   let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
   let autoDownloadMedia = $state<boolean>(true);
   let mediaPlatforms = $state<Record<string, boolean>>({});
@@ -484,6 +501,12 @@
   } | null>(null);
   type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string };
   let lightboxEntry = $state<Preview | null>(null);
+  $effect(() => {
+    const name = lightboxEntry?.att.filename;
+    if (!name) return;
+    const label = document.querySelector<HTMLElement>('[data-wzyrm-part="lightbox"] > header strong[title]');
+    if (label) return preserveSuffix(label, name).destroy;
+  });
   const spacePreview = createSpacePreview<Preview>(({ att, item }, peek) => {
     if (isEditableTarget(document.activeElement) || document.querySelector('dialog[open]') || lightboxEntry || readerLink) return;
     if (peek) lightboxEntry = { att, item, peek };
@@ -1085,7 +1108,8 @@
     if (!isCustomThemeMode(mode)) return;
     const slug = mode.slice(7);
     const meta = customThemes.find((t) => t.id === slug) ?? null;
-    resolvedTheme = await loadAndApplyCustomTheme(slug, meta, cacheBust);
+    const customCss = await loadCustomThemeCss(slug, meta, cacheBust);
+    if (themeMode === mode) resolvedTheme = applyTheme(mode, { customAppearance: meta?.appearance, customCss });
   }
 
   function applyPrefsObject(prefs?: UserPrefs | null) {
@@ -4701,10 +4725,15 @@
     }
 
     if (auxiliaryWindow || isPairRoute) {
+      const stopPaletteSync = auxiliaryWindow && watchSavedTheme((mode, resolved) => {
+        themeMode = mode;
+        resolvedTheme = resolved;
+      });
       if (isCustomThemeMode(themeMode)) {
         syncCustomThemeIfActive(themeMode, false);
       }
       return () => {
+        if (stopPaletteSync) stopPaletteSync();
         unwatchTheme();
         if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       };
@@ -4951,7 +4980,7 @@
   <FloatBoardView />
 {:else}
   <div class="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
-    class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} style:--window-zoom={uiZoom}>
+    class:mac={tauriMac} class:quiet-mode={quietMode} class:quiet-drawer={hiddenDrawer} data-inactive={inactive || undefined} style:--window-zoom={uiZoom}>
     {#if quietMode}
       <button class="exit-quiet" type="button" onclick={toggleQuietMode}>
         <Icon name="exit-fullscreen" size={14} />Exit Quiet Mode
@@ -5243,7 +5272,7 @@
             class="px-4 py-2 border-b border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
           >
             <div class="flex items-center gap-2 min-w-0 text-[var(--ink-primary)]">
-              <Icon name="server" size={13} class="text-[var(--status-warn)] shrink-0" />
+              <Icon name="server" size={13} class="text-[var(--status-warn-ink)] shrink-0" />
               <span class="truncate">
                 This library has moved to <span class="font-mono-meta font-medium">{relocatedTargetUrl}</span>.
               </span>
@@ -5251,7 +5280,7 @@
 
             {#if confirmSwitchWithOutbox && offlineDrops.length > 0}
               <div class="flex items-center gap-2 shrink-0">
-                <span class="text-[11px] text-[var(--status-warn)]">
+                <span class="text-[11px] text-[var(--status-warn-ink)]">
                   {offlineDrops.length} unsent {offlineDrops.length === 1 ? 'item' : 'items'} in Outbox — switch anyway?
                 </span>
                 <button
@@ -5363,7 +5392,7 @@
                   data-welcome-card="true"
                   class="w-full max-w-[360px] py-6 space-y-4"
                 >
-                  <img src="/icon.svg" alt="" width="32" height="32" draggable="false" class="mx-auto" />
+                  <span class="brand-mark size-8 mx-auto" aria-hidden="true"></span>
                   <div>
                     <div class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
                       Save to #general
@@ -5436,7 +5465,7 @@
             {:else if !loadingFeed && !feedError && items.length === 0 && typeFilter === 'all' && !resolvedDateFilter}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">
                 <div class="w-10 h-10 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-muted)] mb-3">
-                  <Icon name="inbox" size={19} />
+                  <Icon name="inbox" size={18} />
                 </div>
                 <div class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
                   Nothing here yet
@@ -5582,7 +5611,7 @@
               {#if newItemCount && !latestAtTop}
                 <button type="button" class="jump-latest" data-wzyrm-part="new-items" aria-live="polite" onclick={() => hasNewer ? void jumpLatest() : showLatest()}>
                   {newItemCount} new {newItemCount === 1 ? 'item' : 'items'}
-                  <Icon name="chevron-down" size={14} />
+                  <Icon name="arrow-up" size={14} class="rotate-180" />
                 </button>
               {:else if hasNewer || awayFromLatest}
                 <button type="button" class="jump-latest" onclick={jumpLatest}>
@@ -5655,14 +5684,14 @@
                   toast = null;
                   fn?.();
                 }}
-                class="px-2 py-0.5 rounded-sm bg-white/15 hover:bg-white/25 font-medium cursor-pointer shrink-0"
+                class="px-2 py-0.5 rounded-[var(--radius-control)] bg-[color-mix(in_srgb,var(--action-primary-ink)_7%,transparent)] hover:bg-[var(--action-primary-hover)] font-medium cursor-pointer shrink-0"
               >
                 {toast.actionLabel}
               </button>
               <button
                 type="button"
                 onclick={() => (toast = null)}
-                class="p-0.5 rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer shrink-0"
+                class="p-0.5 rounded-[var(--radius-control)] hover:bg-[var(--action-primary-hover)] cursor-pointer shrink-0"
                 aria-label="Dismiss"
               >
                 <Icon name="x" size={12} />
@@ -6053,7 +6082,7 @@
             type="button"
             disabled={deletingChannel}
             onclick={confirmDeleteChannel}
-            class="h-8 px-3 rounded-md bg-[var(--status-danger)] text-white text-xs font-medium hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+            class="h-8 px-3 rounded-md danger-action text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             {deletingChannel ? 'Deleting…' : 'Delete Channel'}
           </button>
@@ -6089,8 +6118,8 @@
         </button>
       </div>
 
-      <div class="py-1.5 text-center rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[18px] font-semibold tracking-[0.12em] text-[var(--ink-primary)] tabular-nums">
-        {pendingPairingRequest.verify_code}
+      <div class="py-1.5 text-center rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[18px] font-semibold text-[var(--ink-primary)]">
+        <PairingCode code={pendingPairingRequest.verify_code} />
       </div>
 
       <div class="flex items-center justify-end gap-1.5">
@@ -6130,6 +6159,9 @@
     z-index: 25;
     left: 50%;
     transform: translateX(-50%);
+  }
+  [data-wzyrm-part="new-items"] {
+    pointer-events: auto;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -6146,8 +6178,8 @@
     box-shadow: var(--shadow-toolbar);
     cursor: pointer;
   }
-  .new-items:hover { background: var(--bg-hover); }
-  .jump-latest {
+  [data-wzyrm-part="new-items"]:hover { background: var(--bg-hover); }
+  .jump-latest:not([data-wzyrm-part]) {
     pointer-events: auto;
     display: inline-flex;
     align-items: center;
@@ -6160,7 +6192,7 @@
     color: var(--ink-secondary);
     font-size: 12px;
     font-weight: 500;
-    box-shadow: var(--shadow-popover);
+    box-shadow: var(--shadow-toolbar);
   }
   .jump-latest:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .history-button {

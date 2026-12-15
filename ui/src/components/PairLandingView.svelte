@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairingCode from './PairingCode.svelte';
   import { onDestroy, onMount } from 'svelte';
   import {
     claimPairingSession,
@@ -167,7 +168,7 @@
     style="box-shadow: var(--shadow-popover);"
   >
     <div class="flex items-center gap-2.5">
-      <img src="/icon.svg" alt="" width="32" height="32" draggable="false" class="shrink-0" />
+      <span class="brand-mark size-8" aria-hidden="true"></span>
       <div class="min-w-0">
         <h1 class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] truncate">
           Pair with wzyrm
@@ -196,9 +197,9 @@
           </div>
           <div
             data-pair-verify-code="true"
-            class="font-mono-meta text-[30px] font-semibold tracking-[0.14em] text-[var(--ink-primary)] tabular-nums"
+            class="text-[30px] font-semibold text-[var(--ink-primary)]"
           >
-            {verifyCode}
+            <PairingCode code={verifyCode} />
           </div>
           <div class="text-[11px] text-[var(--ink-muted)]">
             {#if phase === 'waiting'}
@@ -223,21 +224,21 @@
       </div>
     {:else if phase === 'denied'}
       <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 text-center space-y-1.5">
-        <div class="text-[13.5px] font-medium text-[var(--status-danger)]">Pairing denied</div>
+        <div class="text-[13.5px] font-medium text-[var(--status-danger-ink)]">Pairing denied</div>
         <p class="text-xs text-[var(--ink-secondary)]">
           Scan a new code to try again.
         </p>
       </div>
     {:else if phase === 'expired'}
       <div class="rounded-lg border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] p-4 text-center space-y-1.5">
-        <div class="text-[13.5px] font-medium text-[var(--status-warn)]">Pairing link expired</div>
+        <div class="text-[13.5px] font-medium text-[var(--status-warn-ink)]">Pairing link expired</div>
         <p class="text-xs text-[var(--ink-secondary)]">
           Open Add a device on your hub for a new code.
         </p>
       </div>
     {:else}
       <div class="rounded-lg border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] p-4 space-y-2.5">
-        <div class="text-xs font-medium text-[var(--status-danger)]">{errorMsg || 'Unable to pair'}</div>
+        <div class="text-xs font-medium text-[var(--status-danger-ink)]">{errorMsg || 'Unable to pair'}</div>
         {#if initialToken}
           <button
             type="button"

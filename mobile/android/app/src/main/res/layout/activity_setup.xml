@@ -167,7 +167,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:fontFamily="monospace"
-                android:letterSpacing="0.14"
+                android:letterSpacing="0.12"
+                android:fontFeatureSettings="'tnum', 'zero', 'liga' 0, 'calt' 0"
                 android:textColor="@color/ink_primary"
                 android:textSize="28sp" />
 

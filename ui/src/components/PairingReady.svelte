@@ -32,7 +32,7 @@
   h3, .arrival { display: flex; align-items: center; gap: 8px; }
   h3 { font-size: 14px; font-weight: 550; letter-spacing: -0.015em; color: var(--ink-primary); overflow-wrap: anywhere; }
   .arrival { font-size: 13px; margin-top: 8px; line-height: 1.45; color: var(--ink-secondary); }
-  .arrival { background: var(--bg-subtle); border-radius: var(--radius-card); padding: 10px; gap: 10px; }
+  .arrival { --thumb-ground: var(--bg-canvas); background: var(--bg-subtle); border-radius: var(--radius-card); padding: 10px; gap: 10px; }
   .details { flex: 1; min-width: 0; }
   strong, span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   strong { color: var(--ink-primary); font-weight: 500; }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preserveSuffix } from '../lib/filename';
   import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
   import { audioEngine, sampleEditor } from '../lib/audioEngine';
@@ -402,7 +403,7 @@
                   : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              {att.filename}
+              <span class="block truncate" use:preserveSuffix={att.filename}>{att.filename}</span>
             </button>
           {/each}
         </div>
@@ -483,9 +484,8 @@
                 <Icon name={audioPlaying ? 'pause' : 'play'} size={14} />
               </button>
               <div class="min-w-0 flex-1">
-                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
-                  {effectiveAtt.filename}
-                </div>
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate"
+                  use:preserveSuffix={effectiveAtt.filename}>{effectiveAtt.filename}</div>
                 <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] mt-0.5">
                   {#if effectiveAtt.duration_ms}{formatDuration(effectiveAtt.duration_ms)} · {/if}
                   {effectiveMeta.audio_codec || fileExtension(effectiveAtt.filename)}
@@ -582,7 +582,7 @@
             {#if savingNote}
               <span class="font-mono-meta text-[10px] text-[var(--ink-muted)]">Saving…</span>
             {:else if noteSavedFlash}
-              <span class="font-mono-meta text-[10px] text-[var(--status-ok)]">Saved</span>
+              <span class="font-mono-meta text-[10px] text-[var(--status-ok-ink)]">Saved</span>
             {/if}
           </div>
           <textarea
@@ -618,10 +618,10 @@
         <div class="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2 text-[var(--ink-secondary)]">
           {#if effectiveAtt}
             <button type="button" title={`Remove ${effectiveAtt.filename}`}
-              class="py-1 hover:text-[var(--status-danger)] cursor-pointer"
+              class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
               onclick={() => onRemoveFile(effectiveAtt)}>Remove file</button>
           {/if}
-          <button type="button" class="py-1 hover:text-[var(--status-danger)] cursor-pointer"
+          <button type="button" class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
             onclick={() => onDeletePost(item)}>Delete entire post</button>
         </div>
       {/if}
@@ -645,7 +645,7 @@
               type="button"
               data-inspector-ext-pill={attExt}
               onclick={() => onSearchExtension(attExt)}
-              class="font-mono-meta text-[11px] px-2 py-0.5 rounded-sm bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] text-[var(--accent)] border border-[var(--accent-border)] transition cursor-pointer"
+              class="font-mono-meta text-[11px] px-2 py-0.5 rounded-sm bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] text-[var(--accent)] hover:text-[var(--accent-hover-ink)] border border-[var(--accent-border)] transition cursor-pointer"
               title={`Find all .${attExt} files across all channels`}
             >
               .{attExt}
@@ -674,12 +674,12 @@
                     {#if !item._queued}
                       {#if shared && effectiveAtt}
                         <button type="button" onclick={() => onRemoveAttachmentTag(item, effectiveAtt, tg.name)}
-                          class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                          class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] cursor-pointer"
                           aria-label={`Remove #${tg.name} from this file`}>File<Icon name="x" size={12} /></button>
                       {/if}
                       <button type="button"
                         onclick={() => file ? onRemoveAttachmentTag(item, file, tg.name) : onRemoveTag(item, tg.name)}
-                        class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger)] cursor-pointer"
+                        class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] cursor-pointer"
                         aria-label={`Remove #${tg.name} from ${file ? 'this file' : 'post'}`}>
                         {#if shared}Post{/if}<Icon name="x" size={12} />
                       </button>
@@ -774,8 +774,8 @@
             {#if loadingMeta}
               <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] text-[var(--ink-muted)] wzyrm-loading-delayed">
                 <svg class="w-2.5 h-2.5 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
-                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.8" />
+                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
                 </svg>
                 <span>Reading…</span>
               </span>
@@ -957,7 +957,7 @@
                   {#if activeAttOfflinePinned}
                     <span
                       data-inspector-offline-pinned="true"
-                      class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
+                      class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]"
                     >
                       <Icon name="check" size={10} strokeWidth={2.2} />
                       <span>Available offline</span>
@@ -998,12 +998,12 @@
             {/if}
 
             {#if effectiveAtt.blob_hash}
-              <div class="px-2.5 py-1.5 flex items-center justify-between gap-3">
+              <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
                 <span class="text-[var(--ink-muted)] shrink-0">SHA-256</span>
                 <button
                   type="button"
                   onclick={(e) => copyVal(e, effectiveAtt.blob_hash!)}
-                  class="inline-flex items-center gap-1 font-mono-meta text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                  class="inline-flex items-center gap-1 machine-id text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
                   title={`Copy full SHA-256 (${effectiveAtt.blob_hash})`}
                 >
                   <span>{effectiveAtt.blob_hash.slice(0, 10)}…{effectiveAtt.blob_hash.slice(-6)}</span>

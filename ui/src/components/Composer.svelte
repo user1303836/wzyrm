@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { stripFade } from '../lib/stripFade';
+  import { preserveSuffix } from '../lib/filename';
+  import ProgressFill from './ProgressFill.svelte';
   import { onDestroy, tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import type { UploadProgress } from '../lib/api';
@@ -383,24 +386,22 @@
   class="bg-[var(--bg-canvas)] px-3 sm:px-5 pb-3 pt-1.5 shrink-0"
 >
   {#if progress}
+    {@const percent = progress.total > 0 ? Math.round((progress.loaded / progress.total) * 100) : 0}
     <div class="mb-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs">
       <span class="truncate text-[var(--ink-primary)]">Uploading {progress.filename}</span>
       <div class="flex items-center gap-2 shrink-0">
         <div class="w-28 h-1.5 rounded-full bg-[var(--bg-selected)] overflow-hidden">
-          <div
-            class="h-full bg-[var(--accent)] transition-[width] duration-100"
-            style={`width: ${progress.total > 0 ? Math.round((progress.loaded / progress.total) * 100) : 0}%`}
-          ></div>
+          {#key progress.filename}<ProgressFill {percent} />{/key}
         </div>
-        <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
-          {progress.total > 0 ? Math.round((progress.loaded / progress.total) * 100) : 0}%
+        <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] w-[4ch] text-end">
+          {percent}%
         </span>
       </div>
     </div>
   {/if}
 
   <div
-    class={`rounded-xl border transition ${
+    class={`composer-face border transition ${
       offline
         ? 'bg-[var(--status-warn-soft)] border-[var(--status-warn)]/40'
         : 'bg-[var(--bg-canvas)] border-[var(--border-subtle)] focus-within:border-[var(--accent-border)]'
@@ -415,7 +416,7 @@
               class="group/prev relative w-16 h-16 rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0"
               title={`${f.name} (${formatBytes(f.size)})`}
             >
-              <img src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover" />
+              <img use:stripFade src={meta.objectUrl} alt={f.name} draggable="false" class="w-full h-full object-cover" />
               <div class="absolute inset-x-0 bottom-0 px-1 py-0.5 bg-black/65 text-[9px] font-mono-meta text-white/95 truncate opacity-0 group-hover/prev:opacity-100 transition">
                 {f.name}
               </div>
@@ -434,7 +435,7 @@
               title={`${f.name} (${formatBytes(f.size)})`}
             >
               {#if meta.videoThumb}
-                <img src={meta.videoThumb} alt={f.name} draggable="false" class="w-full h-full object-cover" />
+                <img use:stripFade src={meta.videoThumb} alt={f.name} draggable="false" class="w-full h-full object-cover" />
               {:else}
                 <div class="w-full h-full flex flex-col items-center justify-center text-[var(--ink-muted)] px-1.5">
                   <Icon name="video" size={16} />
@@ -443,7 +444,7 @@
               {/if}
               <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <span class="w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center">
-                  <Icon name="play" size={10} class="ml-0.5" />
+                  <Icon name="play" size={10} />
                 </span>
               </div>
               <span class="pointer-events-none absolute bottom-1 left-1 px-1 py-0.2 rounded-sm bg-black/70 font-mono-meta text-[9px] text-white">
@@ -467,7 +468,7 @@
                 <Icon name={meta?.kind === 'audio' ? 'music' : 'file'} size={15} />
               </div>
               <div class="min-w-0">
-                <div class="text-xs font-medium text-[var(--ink-primary)] truncate">{f.name}</div>
+                <div class="text-xs font-medium text-[var(--ink-primary)] truncate" use:preserveSuffix={f.name}>{f.name}</div>
                 <div class="font-mono-meta text-[10px] text-[var(--ink-muted)] mt-0.5">
                   {fileExtension(f.name)} · {formatBytes(f.size)}
                 </div>
@@ -520,7 +521,7 @@
           {#if mobile.current && MobileAttachSheet}
             <MobileAttachSheet onClose={closeAttachments} onChoose={pickFiles} />
           {:else if !mobile.current}
-            <div bind:this={menu} use:escape={closeAttachments} class="attach-menu animate-item-in"
+            <div bind:this={menu} use:escape={closeAttachments} class="attach-menu menu-surface"
               data-wzyrm-context-menu role="menu" aria-label="Attachments" tabindex="-1" onkeydown={menuKeydown}>
               <button type="button" role="menuitem" tabindex="-1" onclick={() => pickFiles()}>
                 <Icon name="upload" /> Upload a File
@@ -593,6 +594,7 @@
   }
   .composer-row button:disabled { opacity: .4; cursor: default; }
   .composer-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .composer-face { border-radius: var(--wzyrm-composer-radius, var(--radius-overlay)); }
   .attach { width: 32px; color: var(--ink-secondary); }
   .attach:hover, .attach[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-primary); }
   .attach-menu {
@@ -602,10 +604,8 @@
     padding: 4px;
     min-width: 204px;
     z-index: 30;
-    border: 1px solid var(--border-subtle);
+    --menu-origin: left bottom;
     border-radius: var(--radius-overlay);
-    background: var(--bg-elevated);
-    box-shadow: var(--shadow-popover);
   }
   .attach-menu button {
     justify-content: flex-start;

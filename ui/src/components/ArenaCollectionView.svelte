@@ -440,8 +440,11 @@
   button:disabled { color: var(--ink-muted); cursor: default; background: none; }
   button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   header, .toolbar, .notice { flex: none; padding: 0 16px; border-bottom: 1px solid var(--border-hairline); }
-  header { height: 44px; white-space: nowrap; }
-  header.inset { padding-left: 76px; }
+  header { height: var(--titlebar-height); border-top: 1px solid transparent; white-space: nowrap; }
+  header.inset { padding-left: var(--traffic-light-inset); }
+  @media (width < 48rem) {
+    header[data-tauri-drag-region] { padding-left: var(--traffic-light-inset); }
+  }
   .mobile { display: none; }
   .back { max-width: 18%; }
   .divider { width: 1px; height: 15px; margin: 0 6px; background: var(--border-subtle); }
@@ -449,7 +452,7 @@
   .owner { max-width: 16%; color: var(--ink-secondary); }
   .count { color: var(--ink-muted); font-size: 11px; margin-left: 4px; }
   .modes { margin-left: auto; padding: 2px; background: var(--bg-subtle); border-radius: var(--radius-control); gap: 2px; }
-  .modes button { height: 24px; border-radius: 4px; }
+  .modes button { height: 24px; border-radius: max(0px, calc(var(--radius-control) - 2px)); }
   .modes [aria-pressed='true'] { background: var(--bg-canvas); color: var(--ink-primary); font-weight: 500; }
   .toolbar { padding-block: 8px; flex-wrap: wrap; }
   .filters { gap: 2px; max-width: 100%; overflow-x: auto; }

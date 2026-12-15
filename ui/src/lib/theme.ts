@@ -94,11 +94,8 @@ export function isValidThemeMode(v: unknown): v is ThemeMode {
 }
 
 export function loadSavedTheme(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (isValidThemeMode(raw)) return raw;
-  } catch {}
-  return 'light';
+  const raw = stored(STORAGE_KEY);
+  return isValidThemeMode(raw) ? raw : 'light';
 }
 
 export function resolveBuiltinTheme(
@@ -125,7 +122,7 @@ function setCustomStyleContent(css: string | null) {
     el.id = CUSTOM_STYLE_ID;
     document.head.appendChild(el);
   }
-  el.textContent = css;
+  if (el.textContent !== css) el.textContent = css;
 }
 
 function dispatchThemeChanged(mode: ThemeMode, resolved: BuiltinThemeId) {
@@ -133,69 +130,118 @@ function dispatchThemeChanged(mode: ThemeMode, resolved: BuiltinThemeId) {
   window.dispatchEvent(new CustomEvent('wzyrm-theme-changed', { detail: { mode, resolved } }));
 }
 
-export function applyTheme(
-  mode: ThemeMode,
-  opts?: { customAppearance?: 'light' | 'dark'; customCss?: string }
-): BuiltinThemeId {
-  let appearance = opts?.customAppearance;
-  if (!appearance && isCustomThemeMode(mode)) {
-    try {
-      const saved = localStorage.getItem(CUSTOM_APPEARANCE_KEY);
-      if (saved === 'dark' || saved === 'light') appearance = saved;
-    } catch {}
-  }
+type ThemeOptions = { customAppearance?: 'light' | 'dark'; customCss?: string };
 
-  const resolved = resolveBuiltinTheme(mode, appearance ?? 'light');
-  const isDark = resolved === 'dark' || resolved === 'charcoal';
+function stored(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function luminance(rgb: Uint8ClampedArray) {
+  const [r, g, b] = Array.from(rgb, (v) => {
+    const c = v / 255;
+    return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+
+// Resolve CSS mixes and translucent tints in sRGB once per custom palette.
+function customChrome(root: HTMLElement) {
+  const style = getComputedStyle(root);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  const paint = (token: string) => {
+    ctx.fillStyle = 'transparent';
+    ctx.fillStyle = style.getPropertyValue(token).trim();
+    ctx.fillRect(0, 0, 1, 1);
+    return ctx.getImageData(0, 0, 1, 1).data;
+  };
+  const [r, g, b, a] = paint('--bg-frame');
+  const frame = a === 255 ? '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('') : undefined;
+  const lowContrast = [
+    ['--bg-canvas', '--accent-soft-hover'],
+    ['--bg-frame', '--accent-soft-hover'],
+    ['--bg-selected', '--accent-soft']
+  ].some(([base, tint]) => {
+    ctx.clearRect(0, 0, 1, 1);
+    paint(base);
+    const bg = luminance(paint(tint));
+    const fg = luminance(paint('--accent-hover'));
+    return (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05) < 4.5;
+  });
+  return { frame, lowContrast };
+}
+
+let painted: { mode: ThemeMode; resolved: BuiltinThemeId; css: string | null } | undefined;
+
+export function paintTheme(mode: ThemeMode, opts?: ThemeOptions): BuiltinThemeId {
+  const custom = isCustomThemeMode(mode);
+  const appearance = opts?.customAppearance ?? (custom && stored(CUSTOM_APPEARANCE_KEY) === 'dark' ? 'dark' : 'light');
+  const resolved = resolveBuiltinTheme(mode, appearance);
+  const slug = custom ? mode.slice(7) : '';
+  const css = custom ? opts?.customCss ?? stored(CUSTOM_CSS_PREFIX + slug) : null;
+  if (painted?.mode === mode && painted.resolved === resolved && painted.css === css) return resolved;
 
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
+    const isDark = resolved === 'dark' || resolved === 'charcoal';
     root.dataset.theme = resolved;
     root.classList.toggle('dark', isDark);
     root.style.colorScheme = isDark ? 'dark' : 'light';
+    if (custom) root.dataset.customTheme = slug;
+    else delete root.dataset.customTheme;
+    setCustomStyleContent(css);
 
-    if (isCustomThemeMode(mode)) {
-      const slug = mode.slice(7);
-      root.dataset.customTheme = slug;
-      if (opts?.customCss !== undefined) {
-        setCustomStyleContent(opts.customCss);
-      } else {
-        try {
-          const cached = localStorage.getItem(`${CUSTOM_CSS_PREFIX}${slug}`);
-          if (cached) setCustomStyleContent(cached);
-        } catch {}
-      }
-    } else {
-      delete root.dataset.customTheme;
-      setCustomStyleContent(null);
-    }
-
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', THEME_COLOR_MAP[resolved]);
-    }
+    const chrome = css ? customChrome(root) : undefined;
+    root.toggleAttribute('data-low-contrast-hover', !!chrome?.lowContrast);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', chrome?.frame ?? THEME_COLOR_MAP[resolved]);
+    painted = { mode, resolved, css };
   }
-
-  try {
-    localStorage.setItem(STORAGE_KEY, mode);
-    if (isCustomThemeMode(mode)) {
-      localStorage.setItem(CUSTOM_APPEARANCE_KEY, appearance ?? 'light');
-      if (opts?.customCss !== undefined) {
-        localStorage.setItem(`${CUSTOM_CSS_PREFIX}${mode.slice(7)}`, opts.customCss);
-      }
-    }
-  } catch {}
 
   dispatchThemeChanged(mode, resolved);
   return resolved;
 }
 
-export async function loadAndApplyCustomTheme(
+export function applyTheme(mode: ThemeMode, opts?: ThemeOptions): BuiltinThemeId {
+  const resolved = paintTheme(mode, opts);
+  function save(key: string, value: string) {
+    if (stored(key) !== value) localStorage.setItem(key, value);
+  }
+  try {
+    save(STORAGE_KEY, mode);
+    if (isCustomThemeMode(mode)) {
+      save(CUSTOM_APPEARANCE_KEY, resolved);
+      if (opts?.customCss !== undefined) save(CUSTOM_CSS_PREFIX + mode.slice(7), opts.customCss);
+    }
+  } catch {}
+  return resolved;
+}
+
+export function watchSavedTheme(update: (mode: ThemeMode, resolved: BuiltinThemeId) => void) {
+  function refresh() {
+    const mode = loadSavedTheme();
+    update(mode, paintTheme(mode));
+  }
+  function onStorage({ key }: StorageEvent) {
+    if (!key || key === STORAGE_KEY || key === CUSTOM_APPEARANCE_KEY) refresh();
+    else if (key.startsWith(CUSTOM_CSS_PREFIX) && loadSavedTheme() === 'custom:' + key.slice(CUSTOM_CSS_PREFIX.length)) refresh();
+  }
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('focus', refresh);
+  document.addEventListener('visibilitychange', refresh);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('focus', refresh);
+    document.removeEventListener('visibilitychange', refresh);
+  };
+}
+
+export async function loadCustomThemeCss(
   slug: string,
   meta?: CustomThemeMeta | null,
   cacheBust = false
-): Promise<BuiltinThemeId> {
-  const appearance: 'light' | 'dark' = meta?.appearance === 'dark' ? 'dark' : 'light';
+): Promise<string | undefined> {
   const cssPath = meta?.css_url || `/api/v1/themes/${encodeURIComponent(slug)}.css`;
   const url = resolveApiUrl(cacheBust ? `${cssPath}?t=${Date.now()}` : cssPath);
 
@@ -204,13 +250,8 @@ export async function loadAndApplyCustomTheme(
       cache: 'no-store',
       headers: sameOriginAuthHeaders(url)
     });
-    if (resp.ok) {
-      const css = await resp.text();
-      return applyTheme(`custom:${slug}`, { customAppearance: appearance, customCss: css });
-    }
+    if (resp.ok) return await resp.text();
   } catch {}
-
-  return applyTheme(`custom:${slug}`, { customAppearance: appearance });
 }
 
 export function clearCachedCustomThemeCss(slug: string): void {
@@ -227,7 +268,7 @@ export function watchSystemTheme(
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const listener = () => {
     if (getMode() === 'system') {
-      const resolved = applyTheme('system');
+      const resolved = paintTheme('system');
       onChange?.(resolved);
     }
   };
@@ -245,13 +286,16 @@ export const CUSTOM_THEME_STARTER_TEMPLATE = `/* @wzyrm-theme
 
 :root {
   --bg-frame: #eef2f6;
-  --bg-sidebar: rgba(244, 247, 251, 0.88);
+  --bg-sidebar: #f4f7fb;
   --bg-canvas: #ffffff;
   --bg-subtle: #f1f4f8;
   --bg-hover: #e7ecf2;
   --bg-selected: #dde5ef;
   --accent: #1d4ed8;
+  --accent-fg: #ffffff;
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, var(--ink-primary));
   --accent-soft: rgba(29, 78, 216, 0.1);
+  --accent-soft-hover: color-mix(in srgb, var(--accent) 15%, transparent);
   --accent-border: rgba(29, 78, 216, 0.34);
   --wave-idle: #cfd7e3;
   --wave-hover: #7aa2f7;
@@ -259,24 +303,22 @@ export const CUSTOM_THEME_STARTER_TEMPLATE = `/* @wzyrm-theme
 }
 
 /* Stable layout hooks: rail, header, feed, card, composer, status-strip,
-   pinned-drawer, thread-drawer, quick-find, quick-capture, float-board, reader, modal */
-[data-wzyrm-part="rail"],
-[data-wzyrm-part="header"] {
-  backdrop-filter: blur(12px);
+   pinned-drawer, thread-drawer, quick-find, quick-capture, float-board, reader,
+   modal, contact-sheet, files-list, shelf, staged-attachments */
+
+@supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
+  @media (width < 48rem) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+    [data-wzyrm-part="rail"] {
+      --bg-sidebar: rgba(244, 247, 251, 0.88);
+      -webkit-backdrop-filter: blur(8px);
+      backdrop-filter: blur(8px);
+    }
+  }
 }
 
-@keyframes subtleCardIn {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-[data-wzyrm-part="card"] {
-  animation: subtleCardIn 160ms ease-out;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-wzyrm-part="card"] {
-    animation: none;
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  [data-wzyrm-part="card"]:hover {
+    transition: background-color 90ms ease-out;
   }
 }
 `;

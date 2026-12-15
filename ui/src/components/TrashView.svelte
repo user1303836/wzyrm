@@ -95,7 +95,7 @@
 <style>
   dialog { margin: auto; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-popover); }
   dialog::backdrop { background: var(--bg-overlay); }
-  .contents { display: flex; flex-direction: column; width: min(660px, 92vw); max-height: 78dvh; font-size: 13px; }
+  .contents { display: flex; flex-direction: column; width: min(660px, 92vw); max-width: 100%; max-height: 78dvh; font-size: 13px; }
   header, footer, li, .meta { display: flex; align-items: center; gap: 10px; }
   header, footer { padding: 11px 16px; }
   header { border-bottom: 1px solid var(--border-hairline); }
@@ -108,14 +108,16 @@
   .detail { min-width: 0; flex: 1; }
   strong, footer span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   strong { color: var(--ink-primary); font-weight: 500; }
-  .meta { margin-top: 3px; gap: 3px 12px; flex-wrap: wrap; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .meta { margin-top: 3px; gap: 3px 12px; flex-wrap: wrap; align-items: baseline; font-size: 11.5px; }
+  .meta span { overflow-wrap: anywhere; }
+  time { font: 11px/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }
   p { padding: 20px; }
   .empty { padding: 48px; text-align: center; }
   button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--ink-secondary); cursor: pointer; padding: 6px 8px; font-size: 12px; border-radius: var(--radius-control); }
   button:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .restore { background: var(--bg-subtle); color: var(--ink-primary); }
   button:disabled { cursor: default; color: var(--ink-muted); }
-  .danger:hover, footer .danger { color: var(--status-danger); }
+  .danger:hover, footer .danger { color: var(--status-danger-ink); }
   footer { justify-content: flex-end; border-top: 1px solid var(--border-subtle); gap: 6px; }
   footer span { margin-right: auto; }
   @media (max-width: 560px) {

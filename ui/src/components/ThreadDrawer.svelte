@@ -197,7 +197,7 @@
         {:else if error && replies.length === 0}
           <div class="py-10 px-4 flex flex-col items-center justify-center text-center">
             <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Couldn't load replies</div>
-            <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1">{error}</p>
+            <p class="font-mono-meta text-[11px] text-[var(--ink-muted)] mt-1 min-w-0 [max-inline-size:min(100%,42ch)] [overflow-wrap:anywhere] leading-[1.45]">{error}</p>
             {#if onRetry}
               <button
                 type="button"

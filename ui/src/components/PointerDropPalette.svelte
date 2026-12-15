@@ -138,13 +138,15 @@
     max-height: calc(100vh - 16px);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
+    border-top-color: var(--wzyrm-popover-top-edge, var(--popover-top-edge));
     border-radius: var(--radius-overlay);
     box-shadow: var(--shadow-popover);
     overflow: hidden;
     user-select: none;
   }
-  .heading, li { display: flex; gap: 9px; align-items: center; }
+  .heading, li { gap: 9px; align-items: center; }
   .heading {
+    display: flex;
     padding: 10px 15px;
     border-bottom: 1px solid var(--border-hairline);
     color: var(--ink-secondary);
@@ -154,6 +156,8 @@
   }
   ul { padding: 5px; overflow-y: auto; }
   li {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 15px;
     position: relative;
     height: 36px;
     padding: 0 9px;

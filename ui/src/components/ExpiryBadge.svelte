@@ -18,7 +18,20 @@
 </script>
 
 <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-  <time class="font-mono-meta" datetime={item.expires_at} title={formatTimeExact(item.expires_at!)}>Expires in {remaining}</time>
+  <time class="font-mono-meta" datetime={item.expires_at} title={formatTimeExact(item.expires_at!)}>Expires in <span>{remaining}</span></time>
   <button type="button" class="font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline cursor-pointer"
     onclick={(event) => { event.stopPropagation(); onKeep(item); }}>Keep</button>
 </span>
+
+<style>
+  time { display: inline-flex; align-items: baseline; gap: 1ch; }
+  time span {
+    inline-size: 3ch;
+    inline-size: round(up, 3ch, 1px);
+    min-inline-size: max-content;
+    text-align: end;
+  }
+  @container meta (width < 15rem) {
+    time span { inline-size: auto; }
+  }
+</style>

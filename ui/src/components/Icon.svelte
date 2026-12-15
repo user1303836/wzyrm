@@ -97,6 +97,8 @@
     | 'shield'
     | 'laptop';
 
+  const minusPath = 'M5 12h14';
+
   let {
     name,
     size = 16,
@@ -111,6 +113,7 @@
 </script>
 
 <svg
+  data-icon={name}
   width={size}
   height={size}
   viewBox="0 0 24 24"
@@ -126,7 +129,7 @@
     <circle cx="11" cy="11" r="7" />
     <path d="M20 20l-3.5-3.5" />
   {:else if name === 'minus'}
-    <path d="M5 12h14" />
+    <path d={minusPath} />
   {:else if name === 'filmstrip'}
     <rect x="2.5" y="4" width="19" height="16" rx="2" />
     <path d="M3 8h18M3 16h18M7 4v4m0 8v4M17 4v4m0 8v4M12 4v4m0 8v4" />
@@ -212,7 +215,7 @@
   {:else if name === 'folder-open'}
     <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
   {:else if name === 'plus'}
-    <path d="M5 12h14" />
+    <path d={minusPath} />
     <path d="M12 5v14" />
   {:else if name === 'hash'}
     <line x1="4" x2="20" y1="9" y2="9" />
@@ -231,7 +234,8 @@
     <path d="M18 6 6 18" />
     <path d="m6 6 12 12" />
   {:else if name === 'check'}
-    <path d="M20 6 9 17l-5-5" />
+    <path class="tick" d="M20 6 9 17l-5-5" />
+    {#if size === 10 && strokeWidth === 2.4}<path class="partial" display="none" d={minusPath} />{/if}
   {:else if name === 'copy'}
     <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
     <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
@@ -250,26 +254,24 @@
     <polyline points="17 8 12 3 7 8" />
     <line x1="12" x2="12" y1="3" y2="15" />
   {:else if name === 'play'}
-    <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
+    <polygon points="7 4 21 12 7 20" fill="currentColor" stroke="none" />
   {:else if name === 'stop'}
     <rect x="5" y="5" width="14" height="14" rx="1" fill="currentColor" stroke="none" />
   {:else if name === 'pause'}
     <rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
     <rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
   {:else if name === 'grip'}
-    <circle cx="9" cy="6" r="1" fill="currentColor" stroke="none" />
-    <circle cx="15" cy="6" r="1" fill="currentColor" stroke="none" />
-    <circle cx="9" cy="12" r="1" fill="currentColor" stroke="none" />
-    <circle cx="15" cy="12" r="1" fill="currentColor" stroke="none" />
-    <circle cx="9" cy="18" r="1" fill="currentColor" stroke="none" />
-    <circle cx="15" cy="18" r="1" fill="currentColor" stroke="none" />
+    <g fill="currentColor" stroke="none">
+      {#each [6, 12, 18] as y}
+        <circle cx="9" cy={y} r={Math.max(1, 15 / size)} />
+        <circle cx="15" cy={y} r={Math.max(1, 15 / size)} />
+      {/each}
+    </g>
   {:else if name === 'list'}
-    <line x1="8" x2="21" y1="6" y2="6" />
-    <line x1="8" x2="21" y1="12" y2="12" />
-    <line x1="8" x2="21" y1="18" y2="18" />
-    <line x1="3" x2="3.01" y1="6" y2="6" />
-    <line x1="3" x2="3.01" y1="12" y2="12" />
-    <line x1="3" x2="3.01" y1="18" y2="18" />
+    {#each [6, 12, 18] as y}
+      <line x1="8" x2="21" y1={y} y2={y} />
+      <circle cx="3" cy={y} r={Math.max(1, 15 / size)} fill="currentColor" stroke="none" />
+    {/each}
   {:else if name === 'table'}
     <rect width="18" height="18" x="3" y="3" rx="2" />
     <path d="M3 9h18M3 15h18M14 3v18" />
@@ -381,7 +383,7 @@
     <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
     <path d="M12 18h.01" />
   {:else if name === 'arrow-right'}
-    <path d="M5 12h14" />
+    <path d={minusPath} />
     <path d="m12 5 7 7-7 7" />
   {:else if name === 'arrow-left'}
     <path d="M19 12H5" />

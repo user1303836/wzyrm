@@ -3,6 +3,7 @@
   import { channelLabel } from '../lib/channels';
   import { onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
+  import { MediaQuery } from 'svelte/reactivity';
   import type { Item } from '../lib/types';
   import type { ChannelIndex } from '../lib/channels';
   import { fetchItem } from '../lib/api';
@@ -14,6 +15,7 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
+  const reduced = new MediaQuery('(prefers-reduced-motion: reduce)');
   let { shelf, currentChannels, accept, onShow, bottomSpace }: {
     shelf: ShelfStore;
     currentChannels: ChannelIndex;
@@ -180,7 +182,7 @@
 {#if current}
   {@const entry = current}
   <section style:bottom={`calc(${bottomSpace + 38}px + env(safe-area-inset-bottom))`}
-    transition:fade={{ duration: 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
+    transition:fade={{ duration: reduced.current ? 0 : 110 }} data-wzyrm-part="incoming" data-item-id-arrived={entry.item.id}
     aria-label="From another device" onpointerenter={(e) => hover = e.pointerType !== 'touch'} onpointerleave={() => hover = false}
     onfocusin={(e) => focus = (e.target as HTMLElement).matches(':focus-visible')} onfocusout={() => focus = false}>
     <button class="thumb" draggable={!native} onpointerdown={pointer} ondragstart={browserDrag}
@@ -243,7 +245,25 @@
   .dismiss { color: var(--ink-secondary); margin: -5px -2px 0 -7px; }
   kbd { font-family: var(--font-mono); color: var(--ink-primary); }
   @media (max-width: 520px) {
-    section { right: 8px; width: calc(100vw - 16px); }
+    section {
+      right: 8px;
+      width: calc(100vw - 16px);
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    section::before {
+      content: "";
+      position: absolute;
+      inset: -1px 3px;
+      z-index: -1;
+      pointer-events: none;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-top-color: var(--wzyrm-popover-top-edge, var(--popover-top-edge));
+      border-radius: inherit;
+      box-shadow: var(--shadow-popover);
+    }
     button { min-height: 40px; }
     .actions { gap: 0; }
     .drag, .paste-hint { display: none; }

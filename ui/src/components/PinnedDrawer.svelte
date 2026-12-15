@@ -164,7 +164,7 @@
                 <button
                   type="button"
                   onclick={() => onUnpin(it)}
-                  class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
+                  class="p-1 rounded-sm text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-soft)] transition cursor-pointer"
                   data-tip
                   aria-label="Unpin item"
                 >
@@ -229,8 +229,8 @@
                           isSel
                             ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-fg)] opacity-100'
                             : selectionMode
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-100'
-                              : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/patt:opacity-100 focus:opacity-100'
+                              ? 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] text-transparent opacity-100'
+                              : 'border-[var(--ink-muted)] bg-[var(--bg-canvas)] text-transparent opacity-0 group-hover/patt:opacity-100 focus:opacity-100'
                         }`}
                         aria-label={isSel ? `Deselect ${att.filename}` : `Select ${att.filename}`}
                       >

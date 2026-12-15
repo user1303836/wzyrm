@@ -294,6 +294,7 @@
     background: var(--bg-elevated);
     color: var(--ink-primary);
     border: 1px solid var(--border-subtle);
+    border-top-color: var(--wzyrm-popover-top-edge, var(--popover-top-edge));
     border-radius: var(--radius-overlay);
     box-shadow: var(--shadow-popover);
     font-size: 12px;
@@ -305,11 +306,12 @@
   .modes {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    padding: 3px;
+    --mode-inset: 3px;
+    padding: var(--mode-inset);
     border-radius: var(--radius-card);
     background: var(--bg-hover);
   }
-  .modes button { color: var(--ink-secondary); height: 26px; }
+  .modes button { border-radius: max(0px, calc(var(--radius-card) - var(--mode-inset))); color: var(--ink-secondary); height: 26px; }
   .modes button:hover { color: var(--ink-primary); }
   .modes button[aria-pressed="true"], footer button[type="submit"] {
     color: var(--action-primary-ink);
@@ -360,7 +362,7 @@
     font: 400 11.5px var(--font-mono);
     outline: none;
   }
-  label.invalid, footer .invalid { color: var(--status-danger); border-color: var(--status-danger); }
+  label.invalid, footer .invalid { color: var(--status-danger-ink); border-color: var(--status-danger); }
   footer {
     position: sticky;
     bottom: 0;
@@ -391,7 +393,7 @@
   }
   @media (max-height: 500px) {
     form { gap: 6px; --pad: 8px; }
-    .modes { padding: 2px; }
+    .modes { --mode-inset: 2px; }
     .modes button { height: 24px; }
     .fields { margin-bottom: 0; }
     footer { padding-block: 5px; }
@@ -402,7 +404,7 @@
   }
   @media (max-height: 358px) {
     form { gap: 2px; padding-top: 4px; }
-    .modes { padding: 1px; }
+    .modes { --mode-inset: 1px; }
     footer { padding-block: 2px; }
     footer button { height: 24px; }
   }

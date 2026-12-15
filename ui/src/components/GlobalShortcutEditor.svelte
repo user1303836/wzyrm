@@ -63,7 +63,7 @@
       type="button"
       disabled={saving}
       aria-label={`Change ${label} shortcut`}
-      class="font-mono-meta rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11.5px] cursor-pointer focus-visible:border-[var(--accent)]"
+      class="shortcut-recorder font-mono-meta rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11.5px] cursor-pointer focus-visible:border-[var(--accent)]"
       onclick={(e) => { e.currentTarget.focus(); error = ''; recording = true; }}
       onblur={() => recording = false}
       onkeydown={record}
@@ -73,5 +73,5 @@
     <button type="button" disabled={!binding || saving} onclick={() => apply('')} class="cursor-pointer text-[11.5px] text-[var(--ink-secondary)] disabled:invisible">Disable</button>
     <button type="button" disabled={saving} onclick={() => apply(defaultCombo)} class="cursor-pointer text-[11.5px] text-[var(--ink-secondary)]">Reset</button>
   </div>
-  {#if error}<p class="text-[11.5px] text-[var(--status-danger)]" role="alert">{error}</p>{/if}
+  {#if error}<p class="text-[11.5px] text-[var(--status-danger-ink)]" role="alert">{error}</p>{/if}
 </div>
