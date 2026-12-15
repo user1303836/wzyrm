@@ -38,6 +38,7 @@ export interface Channel {
 }
 
 export interface AttachmentMetadata {
+  dhash?: string;
   bpm?: number;
   key?: string;
   extension?: string;
@@ -220,11 +221,17 @@ export type SearchSort = 'newest' | 'oldest' | 'relevance';
 export type GridDensity = 'compact' | 'standard' | 'large';
 
 export interface SavedViewState {
-  view_mode?: 'stream' | 'grid';
+  view_mode?: 'stream' | 'grid' | 'list';
   type_filter?: TypeFilter;
   date_filter?: DateFilterValue | null;
   sort?: SearchSort;
   grid_density?: GridDensity;
+  contact_layout?: 'square' | 'justified';
+  contact_spacing?: 'tight' | 'comfortable';
+  tile_size?: number;
+  group_by_date?: boolean;
+  stack_duplicates?: boolean;
+  files_sort?: { key: 'name' | 'kind' | 'size' | 'channel' | 'saved'; dir: 'asc' | 'desc' };
 }
 
 export interface SavedView {

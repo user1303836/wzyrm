@@ -5,21 +5,22 @@ import { filterQuery, matchesType, typeFilters, utilityActions } from '../src/li
 const base = {
   channel: true, pinned: false, pinCount: 0, pinShortcut: 'Ctrl+P', dateOpen: false,
   filteredByDate: false, threadOpen: false, tabsOpen: false, inspecting: false,
-  plugins: false, pluginsOpen: false
+  plugins: false, pluginsOpen: false, quietShortcut: 'Ctrl+Shift+.'
 };
 
 test('rail tooltips and overflow actions share labels, distinct icons and configured shortcuts', () => {
   const actions = utilityActions(base);
-  assert.deepEqual(actions.map(({ id }) => id), ['pinned', 'date', 'thread', 'tabs', 'inspector']);
+  assert.deepEqual(actions.map(({ id }) => id), ['pinned', 'date', 'thread', 'tabs', 'quiet', 'inspector']);
   assert.deepEqual(actions.map(({ label }) => label), [
-    'Pinned items', 'Filter by date', 'New thread', 'Dump browser tabs', 'Inspector'
+    'Pinned items', 'Filter by date', 'New thread', 'Dump browser tabs', 'Quiet Mode', 'Inspector'
   ]);
   assert.equal(new Set(actions.map(({ icon }) => icon)).size, actions.length);
   assert.equal(actions[0].shortcut, 'Ctrl+P');
+  assert.equal(actions.find(a => a.id === 'quiet').shortcut, base.quietShortcut);
   assert.equal(actions.at(-1).shortcut, 'I');
   assert.ok(actions.every(({ active, indicator }) => !active && !indicator));
   assert.deepEqual(utilityActions({ ...base, channel: false, plugins: true }).map(({ id }) => id),
-    ['pinned', 'date', 'inspector', 'plugins']);
+    ['pinned', 'date', 'quiet', 'inspector', 'plugins']);
 });
 
 test('drawer highlights and pin and date indicators reflect independent state', () => {

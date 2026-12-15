@@ -37,7 +37,7 @@ export function filterQuery(nav: NavTarget, type: TypeFilter, date?: string) {
   return terms.join(' ');
 }
 
-export type UtilityId = 'pinned' | 'date' | 'thread' | 'tabs' | 'inspector' | 'plugins';
+export type UtilityId = 'pinned' | 'date' | 'thread' | 'tabs' | 'quiet' | 'inspector' | 'plugins';
 
 export interface UtilityAction {
   id: UtilityId;
@@ -55,6 +55,7 @@ export function utilityActions(state: {
   pinned: boolean;
   pinCount: number;
   pinShortcut: string;
+  quietShortcut: string;
   dateOpen: boolean;
   filteredByDate: boolean;
   threadOpen: boolean;
@@ -73,7 +74,10 @@ export function utilityActions(state: {
     { id: 'thread', label: 'New thread', icon: 'message-square-plus', active: state.threadOpen },
     { id: 'tabs', label: 'Dump browser tabs', icon: 'browser-tabs', popup: 'dialog', active: state.tabsOpen }
   );
-  actions.push({ id: 'inspector', label: 'Inspector', icon: 'info', active: state.inspecting, shortcut: 'I' });
+  actions.push(
+    { id: 'quiet', label: 'Quiet Mode', icon: 'fullscreen', active: false, shortcut: state.quietShortcut },
+    { id: 'inspector', label: 'Inspector', icon: 'info', active: state.inspecting, shortcut: 'I' }
+  );
   if (state.plugins) actions.push({
     id: 'plugins', label: 'Plugin actions', icon: 'plug', popup: 'menu', active: state.pluginsOpen
   });

@@ -550,7 +550,7 @@
           <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
             <span class="flex items-center gap-1.5 min-w-0">
               {#if firstLink.favicon_url}
-                <img src={resolveAssetUrl(firstLink.favicon_url)} alt="" class="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
+                <img src={resolveAssetUrl(firstLink.favicon_url)} alt="" class="favicon w-3.5 h-3.5 shrink-0" />
               {:else}
                 <Icon name="globe" size={12} />
               {/if}
@@ -809,7 +809,7 @@
                 </div>
               {/if}
               {#if dominantColors.length > 0}
-                <div class="px-2.5 py-2 flex items-center justify-between gap-3">
+                <div class="color-row px-2.5 py-2 flex items-center justify-between gap-3" style:--sample={dominantColors[0]}>
                   <span class="text-[var(--ink-muted)] shrink-0">Colors</span>
                   <div class="flex items-center gap-1.5 flex-wrap justify-end" data-inspector-colors>
                     {#each dominantColors as hex (hex)}
@@ -823,7 +823,7 @@
                         }}
                         title={`Find images with ${hex}. Right-click to copy.`}
                         aria-label={`Find images with ${hex}`}
-                        class="w-5 h-5 rounded-sm border border-[var(--border-strong)] cursor-pointer hover:ring-1 hover:ring-[var(--ink-primary)]"
+                        class="w-5 h-5 rounded-sm border border-[var(--sample-edge)] bg-clip-border cursor-pointer hover:ring-1 hover:ring-[var(--ink-primary)]"
                         style:background-color={hex}
                       ></button>
                     {/each}
@@ -1057,3 +1057,17 @@
     </div>
   </aside>
 {/if}
+
+<style>
+  @media (forced-colors: none) {
+    .color-row { position: relative; }
+    :global(:root:not([data-theme="mono"], [data-custom-theme])) .color-row:not(:first-child)::before {
+      content: '';
+      position: absolute;
+      inset: -1px 0 auto;
+      height: 1px;
+      background: color-mix(in srgb, var(--sample) 5%, transparent);
+      pointer-events: none;
+    }
+  }
+</style>

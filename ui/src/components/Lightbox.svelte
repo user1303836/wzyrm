@@ -27,7 +27,7 @@
     initialShowText = false, highlightQuery, initialTimestampMs,
     onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
   }: {
-    entry: Entry & { piece?: MediaPiece; peek?: boolean };
+    entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string };
     items: Entry[];
     selectedIds: Set<string>;
     initialShowText?: boolean;
@@ -85,10 +85,10 @@
   let option = $state(false);
   let flickKey = $state(false);
   let flickButton = $state(false);
-  let compareId = $state(untrack(() =>
+  let compareId = $state(untrack(() => entry.compareId ?? (
     isImage && !entry.peek && !initial && !initialShowText && selectedIds.has(att.id)
       ? alternatives.find(file => selectedIds.has(file.att.id))?.att.id : undefined
-  ));
+  )));
   const reference = $derived(compareId ? alternatives.find(file => file.att.id === compareId) : undefined);
   const secondary = $derived(reference && new PreviewMedia(reference.att));
   const flick = $derived(!!secondary?.image && (flickKey || flickButton));
@@ -668,7 +668,7 @@
     position: absolute; top: 14px; max-width: 95%; padding: 7px 12px; gap: 8px;
     border-radius: var(--radius-card); box-shadow: var(--shadow-toolbar); pointer-events: none;
   }
-  .notice i, .backdrops i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border-strong); }
+  .notice i, .backdrops i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--sample-edge); background-clip: border-box; }
   .offline, .document { padding: 20px; border-radius: var(--radius-overlay); max-width: min(360px, 85%); text-align: center; }
   .document { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(660px, 88%); max-height: 90%; }
   .document strong { max-width: 100%; white-space: nowrap; }
@@ -686,7 +686,6 @@
   .tools-left button { padding-inline: 7px; }
   .backdrops, .zoom { gap: 1px; }
   .backdrops button, .zoom button { padding: 0; width: 26px; }
-  .backdrops i { border-color: var(--border-strong); }
   .backdrops button[aria-pressed="true"] { background: transparent; }
   .backdrops button[aria-pressed="true"] i { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dark { background: var(--bg-media); }

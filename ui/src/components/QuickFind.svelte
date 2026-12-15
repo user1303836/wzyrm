@@ -4,7 +4,8 @@
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
   import type { Attachment, Channel, GridDensity, ImageSignature, Item, SavedViewState, SearchSort, StatusResponse, Tag } from '../lib/types';
-  import type { QuickFindState, WorkspaceState } from '../lib/navHistory';
+  import { savedViewState, workspaceState, type QuickFindState, type WorkspaceState } from '../lib/navHistory';
+  import { sheetPreferences } from '../lib/contactSheet';
   import {
     clearRecentSearches, recallItems, recentSearches, rememberOpened, rememberSearch, selectedResult, withoutChannelScope,
     type FindSelection, type RecallHit as Hit
@@ -91,7 +92,7 @@
   let filters = $state(true);
   let pinning = $state(false);
   let pinName = $state('');
-  let pinMode = $state<'stream' | 'grid'>('stream');
+  let pinMode = $state<WorkspaceState['viewMode']>('stream');
   let pinSort = $state<SearchSort>('newest');
   let pinDensity = $state<GridDensity>('standard');
   let includeFilters = $state(false);
@@ -373,7 +374,7 @@
     if (!pinning) return input.focus();
     const defaultLabel = [...chips.map(f => f.label), parsed.text.trim()].filter(Boolean).join(' ');
     pinName = (defaultLabel || term).slice(0, 28) || workspace?.title || '';
-    pinMode = (search ? grid : workspace?.viewMode === 'grid') ? 'grid' : 'stream';
+    pinMode = search ? (grid ? 'grid' : 'stream') : workspace?.viewMode ?? 'stream';
     pinSort = search ? 'relevance' : workspace?.sort ?? 'newest';
     pinDensity = workspace?.gridDensity ?? 'standard';
     includeFilters = !search;
@@ -386,11 +387,14 @@
     const executed = rememberedQuery || search;
     busy = true;
     try {
-      await onPinView(name, pinQuery, {
-        view_mode: pinMode, sort: pinSort, grid_density: pinDensity,
-        type_filter: includeFilters ? workspace?.typeFilter : 'all',
-        date_filter: includeFilters ? workspace?.dateFilter : null
-      });
+      const base = workspace ?? workspaceState({ kind: 'lens', lens: 'everything' }, 'stream', libraryId);
+      const sheet = pinDensity === base.gridDensity ? base.sheet
+        : { ...base.sheet, size: sheetPreferences(null, pinDensity).size };
+      await onPinView(name, pinQuery, savedViewState({
+        sheet, filesSort: base.filesSort, viewMode: pinMode, sort: pinSort, gridDensity: pinDensity,
+        typeFilter: includeFilters ? base.typeFilter : 'all',
+        dateFilter: includeFilters ? base.dateFilter : null
+      }));
       rememberSearch(libraryId, executed);
       if (disposed) return;
       pinning = false;
@@ -928,6 +932,7 @@
         <select aria-label="View layout" bind:value={pinMode}>
           <option value="stream">Stream</option>
           <option value="grid">Grid</option>
+          <option value="list">List</option>
         </select>
         <select aria-label="Sort view" bind:value={pinSort}>
           <option value="newest">Newest</option>
@@ -1185,7 +1190,7 @@
   .filter-row button[aria-pressed="true"], .tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
   .swatches { grid-column: 2; grid-row: 2; padding: 1px 2px; }
   .swatches button { padding: 4px; }
-  .dot { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--border-strong); flex: none; }
+  .dot { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--sample-edge); background-clip: border-box; flex: none; }
   .chip .dot { width: 12px; height: 12px; }
   .swatches button:hover .dot, .swatches button[aria-pressed="true"] .dot { outline: 1px solid var(--accent); outline-offset: 2px; }
   .drop-zone {

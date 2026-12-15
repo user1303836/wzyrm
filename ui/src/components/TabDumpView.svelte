@@ -1024,7 +1024,7 @@
                                 onerror={() => {
                                   brokenFavicons = new Set([...brokenFavicons, tab.id]);
                                 }}
-                                class="w-4 h-4 rounded-[3px] object-contain"
+                                class="favicon w-4 h-4"
                               />
                             {:else}
                               <Icon name="globe" size={12} class="text-[var(--ink-muted)]" />

@@ -166,7 +166,7 @@
   button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
   button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .colors button { display: flex; align-items: center; gap: 8px; }
-  .colors span { width: 13px; height: 13px; border: 1px solid var(--border-strong); border-radius: 50%; }
+  .colors span { width: 13px; height: 13px; border: 1px solid var(--sample-edge); background-clip: border-box; border-radius: 50%; }
   form { margin-top: 7px; flex-wrap: nowrap; }
   input, select { background: var(--bg-canvas); border: 1px solid var(--border-subtle); color: var(--ink-primary); }
   input { flex: 1; font-variant-numeric: tabular-nums; }

@@ -3,25 +3,28 @@
   import { resolveApiUrl, sameOriginAuthHeaders } from '../lib/api';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import {
-    extensionFilters, fileColumns, fileRows, filesStorageKey, nextFileSort, previewBlob, previewKind,
-    readFileSort, selectVisible, sortFileRows, type FileColumn, type FileRow
+    extensionFilters, fileColumns, fileRows, nextFileSort, previewBlob, previewKind,
+    selectVisible, sortFileRows, type FileColumn, type FileRow, type FileSort
   } from '../lib/filesView';
   import {
     beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import type { Attachment, Item, TypeFilter } from '../lib/types';
   import AssetPreview from './AssetPreview.svelte';
+  import AssetThumbnail from './AssetThumbnail.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
 
   let {
-    items, libraryId, typeFilter, scrollContainer, selectedAttachments, selectedIds, onFocusItem, onSelectFiles,
+    items, quietMode, sort, onSort, typeFilter, scrollContainer, selectedAttachments, selectedIds, onFocusItem, onSelectFiles,
     onToggleSelectAttachment, onRangeSelectAttachment, onInspectAttachment, onDownloadAttachment,
     onAttachmentContextMenu, onJumpChannel, onClickTag, onRemoveAttachmentTag, onDragError
   }: {
     items: Item[];
-    libraryId: string | null;
+    quietMode: boolean;
+    sort: FileSort;
+    onSort: (next: FileSort) => void;
     typeFilter: TypeFilter;
     scrollContainer: HTMLElement | null;
     selectedAttachments: Attachment[];
@@ -41,14 +44,12 @@
 
   const native = isTauri();
   let table: HTMLTableElement;
-  let sort = $state.raw(readFileSort(null));
   let extension = $state<string | null>(null);
   let focused = $state('');
   let expanded = $state('');
   let anchor = '';
   let rangeBase: Attachment[] | undefined;
   let dragged = false;
-  const key = $derived(filesStorageKey(libraryId));
   const all = $derived(fileRows(items, typeFilter));
   const filters = $derived(extensionFilters(all));
   const rows = $derived(sortFileRows(extension === null ? all : all.filter(row => row.extension === extension), sort));
@@ -58,21 +59,14 @@
   const focusIndex = $derived(rows.findIndex(row => row.file.id === focused));
 
   $effect(() => {
-    const storageKey = key;
-    try { sort = readFileSort(localStorage.getItem(storageKey)); }
-    catch { sort = readFileSort(null); }
-  });
-
-  $effect(() => {
     if (extension !== null && !filters.some(filter => filter.extension === extension)) extension = null;
     if (expanded && !preview) expanded = '';
   });
 
   function sortBy(column: FileColumn) {
-    sort = nextFileSort(sort, column);
+    onSort(nextFileSort(sort, column));
     focused = anchor = '';
     scrollContainer?.scrollTo({ top: 0 });
-    try { localStorage.setItem(key, JSON.stringify(sort)); } catch {}
   }
 
   function filterBy(ext: string | null) {
@@ -123,11 +117,11 @@
     }
   }
 
+  export function escapeLayer() {
+    return expanded && !selectedIds.size ? () => { expanded = ''; } : undefined;
+  }
+
   export function handleKey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && expanded && !selectedIds.size) {
-      expanded = '';
-      return true;
-    }
     const row = rows[focusIndex];
     if (row && (e.key === ' ' || e.key === 'x' || e.key === 'Enter')) {
       if (!e.repeat) {
@@ -235,8 +229,8 @@
 <svelte:window onkeyup={e => { if (e.key === 'Shift') rangeBase = undefined; }}
   onblur={() => rangeBase = undefined} />
 
-<div class="files" data-wzyrm-part="files-list" class:filtered={filters.length > 0}>
-  {#if filters.length}
+<div class="files" data-wzyrm-part="files-list" class:filtered={!quietMode && filters.length > 0}>
+  {#if !quietMode && filters.length}
     <div role="group" aria-label="File extensions" class="extensions" data-browse-nav>
       {#each filters as filter (filter.extension)}
         <button type="button" aria-pressed={extension === filter.extension}
@@ -273,7 +267,10 @@
       {#each rows as row, i (row.file.id)}
         {@const { file, item } = row}
         {@const open = preview === row}
+        {@const visual = !file.source_offline && (file.kind === 'image' || file.kind === 'video')}
+        {@const [amount, unit] = formatBytes(file.size_bytes).split(' ')}
         <tr class="file" data-file-row={file.id} data-item-id={item.id} data-browse-target
+          data-preview-id={visual ? file.id : undefined}
           tabindex={i === Math.max(0, focusIndex) ? 0 : -1}
           aria-selected={selectedIds.has(file.id)} aria-expanded={open}
           draggable={!native && !file.source_offline}
@@ -293,16 +290,24 @@
           <td class="name">
             <div class="identity">
               <button type="button" class="disclosure" aria-label={`Preview ${file.filename}`} aria-expanded={open}
-                title="Preview (Space)" onclick={() => togglePreview(file)}>
+                title={visual ? 'Inline preview' : 'Preview (Space)'} onclick={() => togglePreview(file)}>
                 <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14} />
               </button>
-              <div class="icon"><FileTypeIcon filename={file.filename} localPath={file.linked_path} size={22} compact /></div>
+              <div class="icon">
+                {#if visual}
+                  <AssetThumbnail {item} attachment={file} size={22} edge={!selectedIds.has(file.id)} />
+                {:else}
+                  <FileTypeIcon filename={file.filename} localPath={file.linked_path} size={22} compact />
+                {/if}
+              </div>
               <span class="filename" title={file.filename}>{file.filename}</span>
               <AttachmentTags {item} {file} {onClickTag} {onInspectAttachment} {onRemoveAttachmentTag} />
             </div>
           </td>
           <td class="kind"><span title={file.metadata?.friendly_type || file.mime_type}>{row.kind}</span></td>
-          <td class="size font-mono-meta" title={`${file.size_bytes.toLocaleString()} bytes`}>{formatBytes(file.size_bytes)}</td>
+          <td class="size font-mono-meta" title={`${file.size_bytes.toLocaleString()} bytes`}>
+            {amount}{' '}<span>{unit}</span>
+          </td>
           <td class="channel">
             {#if item.channel_slug}
               <button type="button" onclick={() => onJumpChannel(item.channel_slug!)}>{row.channel}</button>
@@ -446,6 +451,13 @@
     background: var(--bg-subtle);
   }
   td.size, td.saved { color: var(--ink-secondary); font-size: 11.5px; }
+  td.size span {
+    display: inline-block;
+    width: min(2ch, 100% - 5ch);
+    min-width: min-content;
+    text-align: start;
+  }
+  .file[aria-selected="false"]:is(:hover, [aria-expanded="true"]) td.kind span { background: var(--bg-canvas); }
   .file[aria-selected="false"] td.saved { color: var(--ink-muted); }
   td.channel button { display: block; max-width: 100%; font-size: 12.5px; color: var(--ink-secondary); }
   td.channel button:hover { text-decoration: underline; color: var(--accent-hover); }

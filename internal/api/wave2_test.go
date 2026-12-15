@@ -55,9 +55,12 @@ func TestSavedViewStateRoundTrip(t *testing.T) {
 	var created model.SavedView
 	request("POST", "views", `{"name":"Studies","query":"in:#general","view_state":{
 		"view_mode":"grid","type_filter":"image","date_filter":{"mode":"range","from":"2026-02-01","to":"2026-02-07","preset":"7d"},
-		"sort":"oldest","grid_density":"compact"}}`, 201, &created)
+		"sort":"oldest","grid_density":"compact","contact_layout":"justified","contact_spacing":"tight",
+		"tile_size":240,"group_by_date":false,"stack_duplicates":true,"files_sort":{"key":"name","dir":"asc"}}}`, 201, &created)
 	want := &model.SavedViewState{
 		ViewMode: "grid", TypeFilter: "image", Sort: "oldest", GridDensity: "compact",
+		ContactLayout: "justified", ContactSpacing: "tight", TileSize: new(240),
+		GroupByDate: new(false), StackDuplicates: new(true), FilesSort: &model.ViewFileSort{Key: "name", Dir: "asc"},
 		DateFilter: &model.ViewDateFilter{Mode: "range", From: "2026-02-01", To: "2026-02-07", Preset: "7d"},
 	}
 	check := func(view model.SavedView) {
@@ -89,12 +92,25 @@ func TestSavedViewStateRoundTrip(t *testing.T) {
 	}
 	check(boot.Views[0])
 
+	var list model.SavedView
+	request("PATCH", path, `{"view_state":{"view_mode":"list","sort":"newest","contact_layout":"square",
+		"contact_spacing":"comfortable","tile_size":110,"group_by_date":true,"stack_duplicates":false,
+		"files_sort":{"key":"size","dir":"desc"}}}`, 200, &list)
+	want = &model.SavedViewState{
+		ViewMode: "list", Sort: "newest", ContactLayout: "square", ContactSpacing: "comfortable", TileSize: new(110),
+		GroupByDate: new(true), StackDuplicates: new(false), FilesSort: &model.ViewFileSort{Key: "size", Dir: "desc"},
+	}
+	check(list)
+
 	var updated model.SavedView
 	request("PATCH", path, `{"view_state":{"view_mode":"stream","sort":"relevance","date_filter":{"mode":"before","to":"2026-03-01"}}}`, 200, &updated)
 	want = &model.SavedViewState{ViewMode: "stream", Sort: "relevance", DateFilter: &model.ViewDateFilter{Mode: "before", To: "2026-03-01"}}
 	check(updated)
 	for _, invalid := range []string{
 		`{"view_mode":"free"}`, `{"type_filter":"other"}`, `{"sort":"random"}`, `{"grid_density":"giant"}`,
+		`{"contact_layout":"masonry"}`, `{"contact_spacing":"roomy"}`, `{"group_by_date":1}`, `{"stack_duplicates":"true"}`,
+		`{"tile_size":0}`, `{"tile_size":109}`, `{"tile_size":341}`, `{"tile_size":240.5}`,
+		`{"files_sort":{}}`, `{"files_sort":{"key":"date","dir":"asc"}}`, `{"files_sort":{"key":"kind","dir":"up"}}`,
 		`{"date_filter":{"mode":"exact","from":"2026-02-29"}}`,
 		`{"date_filter":{"mode":"range","from":"2026-04-02","to":"2026-04-01"}}`,
 	} {

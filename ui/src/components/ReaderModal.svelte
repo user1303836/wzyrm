@@ -299,7 +299,7 @@
       <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           {#if link.favicon_url}
-            <img src={resolveAssetUrl(link.favicon_url)} alt="" class="w-4 h-4 rounded-xs object-contain shrink-0" />
+            <img src={resolveAssetUrl(link.favicon_url)} alt="" class="favicon w-4 h-4 shrink-0" />
           {:else}
             <Icon name="book-open" size={14} class="text-[var(--ink-muted)]" />
           {/if}

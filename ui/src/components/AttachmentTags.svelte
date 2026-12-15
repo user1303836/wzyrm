@@ -28,7 +28,7 @@
           onpointerdown={(e) => e.stopPropagation()}
           onclick={(e) => { e.stopPropagation(); onClickTag(tag.name); }}>#{tag.name}</button>
         {#if !item._queued}
-          <button type="button" class="remove" aria-label={`Remove #${tag.name} from ${file.filename}`}
+          <button type="button" class="tag-remove" aria-label={`Remove #${tag.name} from ${file.filename}`}
             onpointerdown={(e) => e.stopPropagation()}
             onclick={(e) => { e.stopPropagation(); onRemoveAttachmentTag(item, file, tag.name); }}>
             <Icon name="x" size={12} />
@@ -79,13 +79,19 @@
   .overlay span.pill { flex-direction: row-reverse; }
   .more { flex: none; padding: 0 4px; font-variant-numeric: tabular-nums; }
   .more:hover { text-decoration: underline; }
-  button { cursor: pointer; border-radius: inherit; }
+  button { cursor: pointer; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .name { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name { border-radius: inherit; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .name:hover { text-decoration: underline; }
-  .remove { display: grid; place-items: center; height: 20px; width: 18px; flex: none; }
-  .remove:hover { color: var(--status-danger); background: var(--bg-hover); }
+  .tag-remove { display: grid; place-items: center; height: 20px; width: 18px; flex: none; }
+  .overlay .tag-remove {
+    border-start-start-radius: 4px;
+    border-end-start-radius: 4px;
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .overlay .tag-remove::before { inset-inline: auto 0; }
   @media (hover: hover) {
-    .pill:not(:hover, :focus-within) .remove { width: 0; overflow: hidden; }
+    .pill:not(:hover, :focus-within) .tag-remove { width: 0; overflow: hidden; }
   }
 </style>

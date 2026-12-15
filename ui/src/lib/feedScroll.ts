@@ -4,8 +4,12 @@ type Anchor = 'bottom' | HTMLElement | (() => HTMLElement | null) | null;
 
 export interface FeedAnchor {
   id: string;
-  attachment?: string;
+  rowKey?: string;
   offset: number;
+}
+
+function rowKey({ dataset }: HTMLElement) {
+  return dataset.sheetCell ?? dataset.fileRow ?? dataset.audioRow ?? dataset.attachmentId;
 }
 
 export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null): FeedAnchor | undefined {
@@ -14,7 +18,7 @@ export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null
   const preferred = active && viewport.contains(active) ? active
     : focused && viewport.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(focused)}"]`);
   function measure(row: HTMLElement): FeedAnchor {
-    return { id: row.dataset.itemId!, attachment: row.dataset.attachmentId, offset: row.getBoundingClientRect().top - bounds.top };
+    return { id: row.dataset.itemId!, rowKey: rowKey(row), offset: row.getBoundingClientRect().top - bounds.top };
   }
   if (preferred) {
     const rect = preferred.getBoundingClientRect();
@@ -28,7 +32,7 @@ export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null
 
 export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, switching = false) {
   const selector = `[data-item-id="${CSS.escape(anchor.id)}"]`;
-  const row = (anchor.attachment && viewport.querySelector<HTMLElement>(`${selector}[data-attachment-id="${CSS.escape(anchor.attachment)}"]`))
+  const row = (anchor.rowKey && Array.from(viewport.querySelectorAll<HTMLElement>(selector)).find(el => rowKey(el) === anchor.rowKey))
     || viewport.querySelector<HTMLElement>(selector);
   if (!row) return;
   const rect = row.getBoundingClientRect();
@@ -43,6 +47,25 @@ export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, swi
 
 export function nearBottom(viewport: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>) {
   return viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 24;
+}
+
+export function quietPosition(viewport: HTMLElement, scroll: ReturnType<typeof createFeedScroll>, following: boolean) {
+  const top = viewport.scrollTop;
+  const first = top > 0 && !following ? captureFeedAnchor(viewport) : undefined;
+  return {
+    viewport, scroll,
+    enter() {
+      if (following) scroll.pin();
+      else if (first) restoreFeedAnchor(viewport, first);
+    },
+    restore() {
+      if (following) scroll.pin();
+      else {
+        scroll.release();
+        viewport.scrollTop = top;
+      }
+    }
+  };
 }
 
 export function createFeedScroll(jumpId?: string) {

@@ -1,6 +1,8 @@
 import { buildPresetDateFilter, type DateFilterValue } from './dateFilter.ts';
+import { sheetPreferences, sheetStorageKey, type SheetPreferences } from './contactSheet.ts';
+import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from './filesView.ts';
 import type { MediaPiece, Quote } from './pieces';
-import type { GlobalLens, GridDensity, NavTarget, SavedView, SearchSort, TypeFilter } from './types';
+import type { GlobalLens, GridDensity, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
 
 export interface QuickFindState {
   open: true;
@@ -17,6 +19,8 @@ export interface WorkspaceState {
   dateFilter: DateFilterValue | null;
   sort: SearchSort;
   gridDensity: GridDensity;
+  sheet: SheetPreferences;
+  filesSort: FileSort;
 }
 
 export interface NavSnapshot extends WorkspaceState {
@@ -28,6 +32,7 @@ export interface NavSnapshot extends WorkspaceState {
   quickFind?: QuickFindState;
   readerLinkId?: string;
   lightboxAttachmentId?: string;
+  compareId?: string;
   overlayItemId?: string;
   readerQuote?: Quote;
   piece?: MediaPiece;
@@ -38,16 +43,35 @@ export interface NavSnapshot extends WorkspaceState {
   arenaFocusId?: string;
 }
 
-export function workspaceState(nav: NavTarget, defaultMode: WorkspaceState['viewMode'] = 'stream'): WorkspaceState {
+export function workspaceState(nav: NavTarget, defaultMode: WorkspaceState['viewMode'] = 'stream', library?: string | null): WorkspaceState {
   const saved = nav.kind === 'view' ? nav.view.view_state : undefined;
   const date = saved?.date_filter;
   const lens = nav.kind === 'lens' ? nav.lens : null;
+  const gridDensity = saved?.grid_density ?? 'standard';
+  let sheet = null, files = null;
+  if (library !== undefined) {
+    try {
+      sheet = localStorage.getItem(sheetStorageKey(library));
+      files = localStorage.getItem(filesStorageKey(library));
+    } catch {}
+  }
   return {
     viewMode: saved?.view_mode ?? (lens === 'media' ? 'grid' : lens === 'file' ? 'list' : defaultMode),
     typeFilter: saved?.type_filter ?? 'all',
     dateFilter: date?.preset ? buildPresetDateFilter(date.preset) : date ?? null,
     sort: saved?.sort ?? 'newest',
-    gridDensity: saved?.grid_density ?? 'standard'
+    gridDensity,
+    sheet: sheetPreferences(sheet, gridDensity, saved),
+    filesSort: readFileSort(files, saved?.files_sort)
+  };
+}
+
+export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort }: WorkspaceState): SavedViewState {
+  return {
+    view_mode: viewMode, type_filter: typeFilter, date_filter: dateFilter ?? undefined, sort, grid_density: gridDensity,
+    contact_layout: sheet.layout, contact_spacing: sheet.spacing, tile_size: sheet.size,
+    group_by_date: sheet.groupByDate, stack_duplicates: sheet.stackDuplicates,
+    files_sort: { key: filesSort.column.toLowerCase() as Lowercase<FileColumn>, dir: filesSort.direction }
   };
 }
 
@@ -93,12 +117,15 @@ export function sameWorkspace(a: NavSnapshot, b: NavSnapshot) {
   const x = a.dateFilter, y = b.dateFilter;
   return navHash(a.activeNav) === navHash(b.activeNav) && a.viewMode === b.viewMode &&
     a.typeFilter === b.typeFilter && a.sort === b.sort && a.gridDensity === b.gridDensity &&
+    a.sheet.layout === b.sheet.layout && a.sheet.spacing === b.sheet.spacing && a.sheet.size === b.sheet.size &&
+    a.sheet.groupByDate === b.sheet.groupByDate && a.sheet.stackDuplicates === b.sheet.stackDuplicates &&
+    a.filesSort.column === b.filesSort.column && a.filesSort.direction === b.filesSort.direction &&
     x?.mode === y?.mode && x?.from === y?.from && x?.to === y?.to && x?.preset === y?.preset;
 }
 
 function sameDestination(a: NavSnapshot, b: NavSnapshot) {
   return sameWorkspace(a, b) && a.focusedItemId === b.focusedItemId &&
-    a.readerLinkId === b.readerLinkId && a.lightboxAttachmentId === b.lightboxAttachmentId &&
+    a.readerLinkId === b.readerLinkId && a.lightboxAttachmentId === b.lightboxAttachmentId && a.compareId === b.compareId &&
     a.activeTabDumpId === b.activeTabDumpId && a.activeArenaItemId === b.activeArenaItemId &&
     a.arenaSlug === b.arenaSlug && a.arenaFocusId === b.arenaFocusId &&
     a.quickFind?.query === b.quickFind?.query && a.quickFind?.scope === b.quickFind?.scope &&

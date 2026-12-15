@@ -1,24 +1,29 @@
-import type { Attachment, GridDensity } from './types';
+import type { Attachment, GridDensity, SavedViewState } from './types';
 
 export interface SheetPreferences {
   layout: 'square' | 'justified';
   spacing: 'tight' | 'comfortable';
   size: number;
+  groupByDate: boolean;
+  stackDuplicates: boolean;
 }
 
 export const minSize = 110;
 export const maxSize = 340;
 export const sheetStorageKey = (library: string | null) => `wzyrm_contact_sheet_v1:${library ?? 'local'}`;
 
-export function sheetPreferences(raw: string | null, density: GridDensity = 'standard'): SheetPreferences {
-  let saved: Partial<SheetPreferences> = {};
-  try { saved = JSON.parse(raw || '{}') ?? {}; } catch {}
+export function sheetPreferences(raw: string | null, density: GridDensity = 'standard', view?: SavedViewState): SheetPreferences {
+  let local: Partial<SheetPreferences> = {};
+  try { local = JSON.parse(raw || '{}') ?? {}; } catch {}
   const fallback = { compact: 130, standard: 200, large: 270 }[density];
+  const size = view?.tile_size ?? local.size;
   return {
-    layout: saved.layout === 'justified' ? 'justified' : 'square',
-    spacing: saved.spacing === 'comfortable' ? 'comfortable' : 'tight',
-    size: typeof saved.size === 'number' && Number.isFinite(saved.size)
-      ? Math.min(maxSize, Math.max(minSize, Math.round(saved.size))) : fallback
+    layout: (view?.contact_layout ?? local.layout) === 'justified' ? 'justified' : 'square',
+    spacing: (view?.contact_spacing ?? local.spacing) === 'comfortable' ? 'comfortable' : 'tight',
+    size: typeof size === 'number' && Number.isFinite(size)
+      ? Math.min(maxSize, Math.max(minSize, Math.round(size))) : fallback,
+    groupByDate: (view?.group_by_date ?? local.groupByDate) !== false,
+    stackDuplicates: (view?.stack_duplicates ?? local.stackDuplicates) === true
   };
 }
 
@@ -88,19 +93,19 @@ export function packSheet(files: Dimensions[], width: number, prefs: SheetPrefer
 export const dayHeaderHeight = 40;
 
 export function layoutDays<T extends { key: string; att?: Attachment }>(
-  days: { key: string; label: string; tiles: T[] }[], collapsed: Set<string>, width: number, prefs: SheetPreferences
+  days: { key: string; label: string; tiles: T[]; count?: number }[], collapsed: Set<string>, width: number, prefs: SheetPreferences
 ) {
   let top = 0;
   const groups = days.map(day => {
     const start = top;
-    top += dayHeaderHeight;
-    const boxes = collapsed.has(day.key) ? [] : packSheet(day.tiles.map(tile => tile.att), width, prefs);
+    if (prefs.groupByDate) top += dayHeaderHeight;
+    const boxes = prefs.groupByDate && collapsed.has(day.key) ? [] : packSheet(day.tiles.map(tile => tile.att), width, prefs);
     const cells = boxes.map((box, index) => ({
       ...box, y: top + box.y, tile: day.tiles[index], file: day.tiles[index].att
     }));
     const last = cells.at(-1);
     if (last) top = last.y + last.height + 8;
-    return { ...day, top: start, height: top - start, cells };
+    return { ...day, count: day.count ?? day.tiles.length, top: start, height: top - start, cells };
   });
   return { groups, cells: groups.flatMap(group => group.cells), height: top };
 }
@@ -135,6 +140,7 @@ export function moveInSheet(cells: Rect[], index: number, key: string) {
 
 export function sheetAnchor<T extends Rect>(cells: T[], focused: T | undefined, viewport: Rect) {
   if (focused && intersects(focused, viewport)) return focused;
+  if (viewport.y <= 0) return;
   const x = viewport.x + viewport.width / 2;
   const y = viewport.y + viewport.height / 2;
   let best: T | undefined, distance = Infinity;

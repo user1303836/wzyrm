@@ -1,13 +1,15 @@
 import { matchedAttachments } from './tags.ts';
 import { channelLabel } from './channels.ts';
-import type { Attachment, Item, TypeFilter } from './types';
+import type { Attachment, Item, SavedViewState, TypeFilter } from './types';
 
 export const fileColumns = ['Name', 'Kind', 'Size', 'Channel', 'Saved'] as const;
 export type FileColumn = typeof fileColumns[number];
 export type FileSort = { column: FileColumn; direction: 'asc' | 'desc' };
 export const filesStorageKey = (library: string | null) => `wzyrm_files_sort_v1:${library ?? 'local'}`;
 
-export function readFileSort(raw: string | null): FileSort {
+export function readFileSort(raw: string | null, saved?: SavedViewState['files_sort']): FileSort {
+  const column = saved && fileColumns.find(name => name.toLowerCase() === saved.key);
+  if (column && (saved.dir === 'asc' || saved.dir === 'desc')) return { column, direction: saved.dir };
   try {
     const sort = JSON.parse(raw || '{}');
     if (fileColumns.includes(sort.column) && (sort.direction === 'asc' || sort.direction === 'desc')) {

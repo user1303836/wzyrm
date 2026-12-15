@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNavHistory, navFromHash, navHash, sameWorkspace, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
-import { defaultHotkeyMap, historyDirection, mergeHotkeys } from '../src/lib/hotkeys.ts';
+import { createNavHistory, navFromHash, navHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState } from '../src/lib/navHistory.ts';
+import { comboFromKeyboardEvent, defaultHotkeyMap, historyDirection, matchesHotkey, mergeHotkeys } from '../src/lib/hotkeys.ts';
+import { quietPosition } from '../src/lib/feedScroll.ts';
+import { dismissLayer } from '../src/lib/layerStack.ts';
 import { buildPresetDateFilter } from '../src/lib/dateFilter.ts';
 
 const channel = (slug, threadId = null) => ({ kind: 'channel', slug, threadId });
@@ -213,7 +215,9 @@ test('navigation hashes round trip supported targets and tolerate missing views 
 test('legacy views retain chronological defaults, saved presets are relative on reopening', () => {
   const nav = { kind: 'view', view: { id: 'v', query: 'in:#music' } };
   assert.deepEqual(workspaceState(nav), {
-    viewMode: 'stream', typeFilter: 'all', sort: 'newest', dateFilter: null, gridDensity: 'standard'
+    viewMode: 'stream', typeFilter: 'all', sort: 'newest', dateFilter: null, gridDensity: 'standard',
+    sheet: { layout: 'square', spacing: 'tight', size: 200, groupByDate: true, stackDuplicates: false },
+    filesSort: { column: 'Saved', direction: 'desc' }
   });
   const before = workspace(nav);
   nav.view.view_state = {
@@ -225,12 +229,52 @@ test('legacy views retain chronological defaults, saved presets are relative on 
   assert.equal(next.typeFilter, 'audio');
   assert.equal(next.sort, 'oldest');
   assert.equal(next.gridDensity, 'compact');
+  assert.equal(next.sheet.size, 130);
   assert.equal(sameWorkspace(before, next), false);
   assert.equal(sameWorkspace(next, { ...next, scrollTop: 8, focusedItemId: 'x' }), true);
   assert.equal(workspaceQuery(nav), 'in:#music');
   assert.equal(workspaceQuery(channel('music')), 'in:#music');
   assert.equal(workspaceQuery({ kind: 'lens', lens: 'file' }), 'type:file,document');
   assert.equal(workspaceQuery({ kind: 'tag', tag: 'mix' }), 'tag:mix');
+});
+
+test('full saved layouts survive JSON, including List, both false flags and every Files column', () => {
+  for (const [i, key] of ['name', 'kind', 'size', 'channel', 'saved'].entries()) {
+    const view_state = {
+      view_mode: ['grid', 'list', 'stream'][i % 3], type_filter: 'image',
+      date_filter: { mode: 'after', from: '2026-01-01' }, sort: ['oldest', 'newest', 'relevance'][i % 3],
+      grid_density: 'large', contact_layout: 'justified', contact_spacing: i ? 'comfortable' : 'tight',
+      tile_size: [240, 110, 340, 178, 225][i], group_by_date: i > 0, stack_duplicates: i < 3,
+      files_sort: { key, dir: i % 2 ? 'asc' : 'desc' }
+    };
+    const nav = { kind: 'view', view: { id: 'proofs', query: 'type:media', view_state } };
+    const state = workspaceState(nav);
+    assert.equal(state.viewMode, view_state.view_mode);
+    assert.equal(state.filesSort.column.toLowerCase(), key);
+    assert.deepEqual(JSON.parse(JSON.stringify(savedViewState(state))), view_state);
+  }
+});
+
+test('layout, date grouping, stacks and file sort belong to each history entry', () => {
+  const app = harness();
+  const nav = { kind: 'lens', lens: 'media' };
+  const current = workspace(nav);
+  app.visit(current);
+  for (const [key, value] of Object.entries({
+    layout: 'justified', spacing: 'comfortable', size: 240, groupByDate: false, stackDuplicates: true
+  })) {
+    const changed = { ...current, sheet: { ...current.sheet, [key]: value } };
+    assert.equal(sameWorkspace(current, changed), false);
+    app.visit(changed);
+    app.history.go(-1);
+    assert.deepEqual(app.state, current);
+    app.history.go(1);
+    assert.deepEqual(app.state, changed);
+    app.history.go(-1);
+  }
+  for (const filesSort of [{ column: 'Size', direction: 'desc' }, { column: 'Saved', direction: 'asc' }]) {
+    assert.equal(sameWorkspace(current, { ...current, filesSort }), false);
+  }
 });
 
 test('history key bindings respect custom keys, composition and modifiers', () => {
@@ -245,4 +289,72 @@ test('history key bindings respect custom keys, composition and modifiers', () =
   const custom = mergeHotkeys({ history_back: 'Mod+B' });
   assert.equal(historyDirection(event('ArrowLeft', { altKey: true }), custom), null);
   assert.equal(historyDirection(event('b', { ctrlKey: true }), custom), -1);
+});
+
+test('Quiet Mode records and matches shifted period on both platforms, with custom overrides', () => {
+  const keys = defaultHotkeyMap();
+  assert.equal(keys.toggle_quiet, 'Mod+Shift+.');
+  const event = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: true };
+  for (const mod of ['metaKey', 'ctrlKey']) {
+    for (const key of ['.', '>']) {
+      const e = { ...event, [mod]: true, key, code: 'Period' };
+      assert.equal(comboFromKeyboardEvent(e), keys.toggle_quiet);
+      assert.ok(matchesHotkey(e, keys.toggle_quiet));
+      for (const extra of [{ shiftKey: false }, { isComposing: true }, { defaultPrevented: true }, { altKey: true }]) {
+        assert.equal(matchesHotkey({ ...e, ...extra }, keys.toggle_quiet), false);
+      }
+      const custom = mergeHotkeys({ toggle_quiet: 'Cmd+Shift+U' });
+      assert.equal(matchesHotkey(e, custom.toggle_quiet), false);
+      assert.ok(matchesHotkey({ ...e, key: 'U', code: 'KeyU' }, custom.toggle_quiet));
+    }
+  }
+});
+
+test('Quiet Mode preserves the previous scroll position through nested Escape layers and key repeat', () => {
+  const viewport = { scrollTop: 412.5, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0, bottom: 720 }) };
+  const calls = [];
+  const scroll = { release: () => calls.push('release'), pin: () => calls.push('pin') };
+  let quiet = quietPosition(viewport, scroll, false);
+  quiet.enter();
+  viewport.scrollTop = 80;
+  let lightbox = true;
+  const escape = (repeat = false) => dismissLayer({
+    key: 'Escape', repeat, preventDefault() {}, stopImmediatePropagation() {}
+  }, [lightbox && (() => lightbox = false), quiet && (() => { quiet.restore(); quiet = null; })]);
+  assert.ok(escape());
+  assert.equal(lightbox, false);
+  assert.ok(escape(true));
+  assert.equal(viewport.scrollTop, 80);
+  assert.ok(escape());
+  assert.equal(quiet, null);
+  assert.equal(viewport.scrollTop, 412.5);
+  assert.equal(escape(), false);
+  const atEnd = quietPosition(viewport, scroll, true);
+  atEnd.enter();
+  atEnd.restore();
+  assert.deepEqual(calls, ['release', 'pin', 'pin']);
+});
+
+test('Quiet Mode follows the first visible file within a multi-file capture during reflow', t => {
+  const css = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  Object.defineProperty(globalThis, 'CSS', { configurable: true, value: { escape: id => id } });
+  t.after(() => css ? Object.defineProperty(globalThis, 'CSS', css) : delete globalThis.CSS);
+  for (const key of ['sheetCell', 'fileRow', 'audioRow']) {
+    let y = -40;
+    const row = (id, offset) => ({
+      dataset: { itemId: 'post', [key]: id },
+      getBoundingClientRect: () => ({ top: y + offset, bottom: y + offset + 90, height: 90 })
+    });
+    const files = [row('a', -100), row('b', 0)];
+    const viewport = {
+      scrollTop: 480, getBoundingClientRect: () => ({ top: 0, bottom: 500 }),
+      querySelectorAll: () => files, querySelector: () => files[0]
+    };
+    const quiet = quietPosition(viewport, { release() {} }, false);
+    y -= 120;
+    quiet.enter();
+    assert.equal(viewport.scrollTop, 360);
+    quiet.restore();
+    assert.equal(viewport.scrollTop, 480);
+  }
 });

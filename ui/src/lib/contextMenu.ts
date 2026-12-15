@@ -148,7 +148,7 @@ export function closeContextMenu(): void {
   emit();
 }
 
-const pressTargets = '[data-wzyrm-part="card"], [data-grid-date-group] [data-item-id], [data-wzyrm-part="pinned-drawer"] article, [data-wzyrm-part="rail"] .destination';
+const pressTargets = '[data-wzyrm-part="card"], [data-sheet-cell], [data-wzyrm-part="pinned-drawer"] article, [data-wzyrm-part="rail"] .destination';
 
 export function installLongPress() {
   let press: { id: number; x: number; y: number; target: Element } | undefined;

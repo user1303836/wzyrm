@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import { timelineIndex } from '../lib/contactSheet';
 
   let { groups, scroller, height }: {
@@ -13,6 +14,8 @@
   let scrollTop = $state(0);
   const tops = $derived(groups.map(group => group.top));
   const extent = $derived(tops.at(-1) || 1);
+  const railHeight = $derived(height - 32);
+  const ratio = $derived(devicePixelRatio.current || 1);
   const active = $derived(scrollTop > 0 && scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1
     ? groups.length - 1 : tops.reduce((i, top, j) => top <= scrollTop + 1 ? j : i, 0));
   const index = $derived(cursor === null ? active : timelineIndex(tops, cursor));
@@ -58,7 +61,7 @@
   }
 </script>
 
-<div class="rail" bind:this={rail} style:height={`${height - 32}px`} data-sheet-timeline
+<div class="rail" bind:this={rail} style:height={`${railHeight}px`} data-sheet-timeline
   role="slider" tabindex="0" aria-label="Browse by date" aria-orientation="vertical"
   aria-valuemin="1" aria-valuemax={groups.length} aria-valuenow={index + 1} aria-valuetext={groups[index].label}
   onkeydown={keydown}
@@ -78,7 +81,7 @@
   }}>
   {#each groups as group, i (group.key)}
     <span class="tick" class:month={group.key.slice(0, 7) !== groups[i-1]?.key.slice(0, 7)}
-      class:current={index === i} style:top={`${group.top / extent * 100}%`}></span>
+      class:current={index === i} style:--position={`${Math.round(group.top / extent * railHeight * ratio) / ratio}px`}></span>
   {/each}
   <span class="date" class:visible={cursor !== null} aria-hidden="true" data-grid-scroll-date-pill
     style:top={`${(cursor ?? tops[index] / extent) * 100}%`}>{groups[index].label}</span>
@@ -103,15 +106,17 @@
   }
   .rail:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .tick {
+    --thickness: 1px;
     position: absolute;
+    top: clamp(0px, var(--position), 100% - var(--thickness));
     right: 7px;
     width: 5px;
-    height: 1px;
+    height: var(--thickness);
     background: var(--ink-muted);
     pointer-events: none;
   }
   .tick.month { width: 9px; }
-  .tick.current { width: 11px; height: 2px; background: var(--ink-primary); }
+  .tick.current { width: 11px; --thickness: 2px; background: var(--ink-primary); z-index: 1; }
   .date {
     position: absolute;
     right: 24px;
