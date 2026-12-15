@@ -10,7 +10,7 @@ async function openPopup(t, channels, lastChannel) {
     if (!inputs.has(id)) inputs.set(id, {
       value: id === 'channel-select' ? '_' : '',
       addEventListener(event, listener) { this[event] = listener; },
-      appendChild() {}, focus() {}
+      appendChild() {}, focus() {}, setAttribute() {}
     });
     return inputs.get(id);
   };
@@ -25,7 +25,7 @@ async function openPopup(t, channels, lastChannel) {
     delete globalThis.chrome;
   });
   t.mock.method(globalThis, 'fetch', async url => {
-    if (url.endsWith('/channels')) return Response.json(typeof channels === 'function' ? channels() : channels);
+    if (url.endsWith('/channels')) return Response.json(typeof channels === 'function' ? await channels(url) : channels);
     requests.push(url);
     if (requests.length === 1) throw new TypeError('offline');
     return Response.json({ id: 'saved' });
@@ -34,6 +34,20 @@ async function openPopup(t, channels, lastChannel) {
   await setImmediate();
   return { element, local, requests };
 }
+
+test('a late channel response cannot restore the previous hub after switching settings', async t => {
+  let finish;
+  const old = new Promise(resolve => { finish = resolve; });
+  const { element } = await openPopup(t, url => url.startsWith('https://popup.test/')
+    ? old : [{ id: 'new', slug: 'studio' }], 'general');
+  element('input-hub-url').value = 'https://other.test';
+  element('btn-save-settings').click();
+  await setImmediate();
+  assert.equal(element('channel-select').value, 'studio');
+  finish([{ id: 'old', slug: 'general' }]);
+  await setImmediate();
+  assert.equal(element('channel-select').value, 'studio');
+});
 
 test('a temporary popup selection does not become the next automatic destination', async t => {
   const channels = [

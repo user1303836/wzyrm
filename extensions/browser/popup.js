@@ -266,13 +266,20 @@ async function retryUnsent() {
   }
 }
 
+let channelGeneration = 0;
+
 async function refreshConnection() {
+  const generation = ++channelGeneration;
+  state.channels = [];
+  els.channelSelect.value = '';
+  els.channelSelect.disabled = true;
   void refreshSavedPage();
   void refreshRetries();
   updateConnectionHeader('warn', 'Connecting...');
   setStatus('Connecting to hub...');
   try {
     const channels = await fetchChannels(state.config);
+    if (generation !== channelGeneration) return;
     state.connected = true;
     if (!state.config.configured) void refreshSavedPage();
     state.channels = channels;
@@ -280,12 +287,14 @@ async function refreshConnection() {
     updateConnectionHeader('ok');
     setStatus('Connected');
   } catch (err) {
+    if (generation !== channelGeneration) return;
     state.connected = false;
-    state.channels = [];
     populateChannels([]);
     const tone = err?.status === 401 || err?.status === 403 ? 'warn' : 'err';
     updateConnectionHeader(tone, err?.message || `Cannot reach ${hostLabel(state.config.hubUrl)}`);
     setStatus(err?.message || 'Hub unreachable', 'err');
+  } finally {
+    if (generation === channelGeneration) els.channelSelect.disabled = false;
   }
 }
 
@@ -336,9 +345,11 @@ function markHubReachable() {
   const wasOffline = !state.connected;
   state.connected = true;
   updateConnectionHeader('ok');
-  if (wasOffline && state.channels.length === 0) {
+  if (wasOffline && state.channels.length === 0 && !els.channelSelect.disabled) {
+    const generation = ++channelGeneration;
     void fetchChannels(state.config)
       .then((channels) => {
+        if (generation !== channelGeneration) return;
         state.channels = channels;
         populateChannels(channels);
       })
@@ -756,6 +767,7 @@ async function handleStartSnap() {
     const res = await ext.runtime.sendMessage({
       type: 'wzyrm:begin-snap',
       tabId: state.activeTab.id,
+      hubUrl: state.config.hubUrl,
       channel: selectedChannel()?.slug || null,
       channelId: selectedChannel()?.id,
       note: els.snapNote.value.trim()

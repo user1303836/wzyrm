@@ -184,7 +184,7 @@ async function handleBeginSnap(msg) {
 
   await ext.scripting.executeScript({
     target: { tabId },
-    args: [{ channel: msg.channel ?? null, channelId: msg.channelId, note: msg.note || '' }],
+    args: [{ hubUrl: msg.hubUrl, channel: msg.channel ?? null, channelId: msg.channelId, note: msg.note || '' }],
     func: (cfg) => {
       window.__wzyrmSnapConfig = cfg;
     }
@@ -204,6 +204,8 @@ async function handleSnapCapture(msg, sender) {
 
   badges.feedback(sender.tab.id, '...', '#52525b');
   try {
+    const config = await loadConfig();
+    if (msg.hubUrl && msg.hubUrl !== config.hubUrl) throw new Error('Hub changed. Start Snap again.');
     // captureVisibleTab targets a window, even if the initiating tab is now hidden.
     async function checkVisiblePage() {
       const tab = await ext.tabs.get(sender.tab.id);
@@ -222,7 +224,6 @@ async function handleSnapCapture(msg, sender) {
       msg.viewport,
       msg.clientViewport
     );
-    const config = await loadConfig();
     const channel = msg.channel ?? null;
     const filename = makeSnapFilename(msg.pageUrl || sender?.tab?.url || '', msg.elementHint || '');
     const cleanNote = String(msg.note || '').trim();

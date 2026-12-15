@@ -302,6 +302,7 @@
     try {
       const response = await ext.runtime.sendMessage({
         type: 'wzyrm:snap-capture',
+        hubUrl: config.hubUrl,
         rect,
         dpr: window.devicePixelRatio || 1,
         viewport: { width: window.innerWidth, height: window.innerHeight },
