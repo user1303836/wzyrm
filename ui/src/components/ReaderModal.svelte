@@ -1,6 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
-  import { autofocus, escape, focusPanel } from '../lib/focus';
+  import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import type { Item, LinkEmbed, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
   import { resolveAssetUrl, savePiece } from '../lib/api';
@@ -286,7 +286,7 @@
     aria-modal="true"
     aria-label={link.title || link.domain}
   >
-    <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
+    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>
 
     <div
       data-wzyrm-part="reader"
@@ -296,7 +296,7 @@
       class="relative z-10 w-full max-w-[740px] max-h-[86vh] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col overflow-hidden animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
+      <div data-tauri-drag-region class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           {#if link.favicon_url}
             <img src={resolveAssetUrl(link.favicon_url)} alt="" class="favicon w-4 h-4 shrink-0" />

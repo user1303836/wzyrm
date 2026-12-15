@@ -10,6 +10,7 @@
   import { beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { mediaSource, sampleFilename } from '../lib/pieces';
   import type { Item } from '../lib/types';
+  import { envelopePoints } from '../lib/sampler/controlGraphics';
   import { timeStretchAlgorithms } from '../lib/sampler/dsp/registry';
   import type { PcmDepth } from '../lib/sampler/dsp/renderWav';
   import { editorSession } from '../lib/sampler/session';
@@ -18,6 +19,7 @@
   import Icon from './Icon.svelte';
   import RegionChip from './RegionChip.svelte';
   import SampleControl from './SampleControl.svelte';
+  import SampleEngine from './SampleEngine.svelte';
   import SampleWaveform from './SampleWaveform.svelte';
 
   let { target, onSaved, onClose }: {
@@ -57,6 +59,7 @@
   const frames = $derived(source?.left.length ?? 1);
   const rate = $derived(source?.sampleRate ?? 48000);
   const p = $derived(compilePatch(patch, frames, rate));
+  const level = $derived(p.sustain ? (20 * Math.log10(p.sustain)).toFixed(1) + ' dB' : 'Mute');
   const music = $derived(musicInfo(file));
   const regions = $derived(item ? namedRegions(item, file) : []);
   const channel = $derived(item?.channel_slug || 'general');
@@ -171,7 +174,7 @@
 
   function keydown(e: KeyboardEvent) {
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-    if (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range')) return;
+    if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
     const key = e.key.toLowerCase();
     if (![' ', 'l', 'z'].includes(key)) return;
     e.preventDefault();
@@ -232,7 +235,7 @@
 
 <dialog data-wzyrm-part="sample-editor" data-engine={mode} use:showDialog aria-label="Sample Editor"
   oncancel={e => { e.preventDefault(); if (adding) adding = false; else onClose(); }}>
-  <header>
+  <header data-tauri-drag-region>
     <div class="identity">
       <Icon name="waveform" size={19} />
       <div class="file">
@@ -310,73 +313,78 @@
       <section class="trim">
         <h3>Trim &amp; fades</h3>
         <div class="pairs">
-          <SampleControl label="Start" value={patch.startSec} defaultValue={0} max={patch.endSec - 1 / rate}
+          <SampleControl kind="start" label="Start" value={patch.startSec} defaultValue={0} max={patch.endSec - 1 / rate}
             step={1 / rate} wheelStep={0.01} precision={5} unit="s"
             onChange={startSec => change({ ...patch, startSec })} />
-          <SampleControl label="End" value={patch.endSec} defaultValue={frames / rate} min={patch.startSec + 1 / rate} max={frames / rate}
+          <SampleControl kind="end" label="End" value={patch.endSec} defaultValue={frames / rate} min={patch.startSec + 1 / rate} max={frames / rate}
             step={1 / rate} wheelStep={0.01} precision={5} unit="s"
             onChange={endSec => change({ ...patch, endSec })} />
-          <SampleControl label="Fade in" value={patch.fadeInSec * 1000} defaultValue={0} max={p.duration * 1000}
+          <SampleControl kind="fadeIn" scale="time" label="Fade in" value={patch.fadeInSec * 1000} defaultValue={0} max={p.duration * 1000}
             step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => change({ ...patch, fadeInSec: ms / 1000 })} />
-          <SampleControl label="Fade out" value={patch.fadeOutSec * 1000} defaultValue={0} max={p.duration * 1000}
+          <SampleControl kind="fadeOut" scale="time" label="Fade out" value={patch.fadeOutSec * 1000} defaultValue={0} max={p.duration * 1000}
             step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => change({ ...patch, fadeOutSec: ms / 1000 })} />
         </div>
       </section>
       <section class="envelope">
-        <h3>Amplitude envelope</h3>
+        <h3>Amplitude envelope
+          <svg viewBox="-1 -1 102 18" aria-hidden="true">
+            <polyline points={envelopePoints(p)} stroke="currentColor" fill="none" stroke-width="1.5" stroke-linejoin="round" />
+          </svg>
+        </h3>
         <div class="stages">
-          <SampleControl label="Attack" value={p.attackSec * 1000} defaultValue={0} max={(p.duration - p.decaySec - p.releaseSec) * 1000}
+          <SampleControl kind="fader" scale="time" label="Attack" value={p.attackSec * 1000} defaultValue={0} max={(p.duration - p.decaySec - p.releaseSec) * 1000}
             step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ attackSec: ms / 1000 })} />
-          <SampleControl label="Decay" value={p.decaySec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.releaseSec) * 1000}
+          <SampleControl kind="fader" scale="time" label="Decay" value={p.decaySec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.releaseSec) * 1000}
             step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ decaySec: ms / 1000 })} />
-          <SampleControl label="Sustain" value={p.sustain * 100} defaultValue={100} max={100} step={1} unit="%"
+          <SampleControl kind="fader" label="Sustain" value={p.sustain * 100} defaultValue={100} max={100} step={1} wheelStep={5} unit="%"
             onChange={percent => adsr({ sustain: percent / 100 })} />
-          <SampleControl label="Release" value={p.releaseSec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.decaySec) * 1000}
+          <SampleControl kind="fader" scale="time" label="Release" value={p.releaseSec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.decaySec) * 1000}
             step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ releaseSec: ms / 1000 })} />
         </div>
         <div class="curves">
-          {#each [['Attack curve', 'attackCurve'], ['Decay curve', 'decayCurve'], ['Release curve', 'releaseCurve']] as const as pair}
-            <SampleControl label={pair[0]} value={p[pair[1]]} defaultValue={0} min={-1} max={1} step={0.01} wheelStep={0.05} precision={2}
-              onChange={value => adsr({ [pair[1]]: value })} />
+          {#each [['Attack curve', 'attackCurve'], ['Decay curve', 'decayCurve'], ['Release curve', 'releaseCurve']] as const as [label, field]}
+            {#if field === 'releaseCurve'}<span class="level" title="Sustain level">{level}</span>{/if}
+            <SampleControl kind={field === 'attackCurve' ? 'rise' : 'fall'} scale="bipolar" {label}
+              value={p[field]} defaultValue={0} min={-1} max={1} step={0.01} wheelStep={0.05} precision={2}
+              onChange={value => adsr({ [field]: value })} />
           {/each}
         </div>
       </section>
       <section class="tune">
         <h3>Pitch &amp; level <span>{p.pitchRatio.toFixed(3)}×</span></h3>
         <div class="pairs">
-          <SampleControl label="Transpose" value={patch.transposeSemitones} defaultValue={0} min={-24} max={24} step={1} unit="st"
+          <SampleControl scale="bipolar" label="Transpose" value={patch.transposeSemitones} defaultValue={0} min={-24} max={24} step={0.1} wheelStep={1} dragStep={1} precision={1} unit="st"
             onChange={transposeSemitones => change({ ...patch, transposeSemitones })} />
-          <SampleControl label="Detune" value={patch.detuneCents} defaultValue={0} min={-100} max={100} step={1} unit="ct"
+          <SampleControl scale="bipolar" label="Detune" value={patch.detuneCents} defaultValue={0} min={-100} max={100} step={1} wheelStep={5} unit="ct"
             onChange={detuneCents => change({ ...patch, detuneCents })} />
-          <div class="volume">
-            <SampleControl label="Volume" value={patch.volumeDb} defaultValue={0} min={-48} max={12} step={0.1} wheelStep={0.5} precision={1} unit="dB"
-              onChange={volumeDb => change({ ...patch, volumeDb })} />
-          </div>
+          <SampleControl scale="bipolar" label="Volume" value={patch.volumeDb} defaultValue={0} min={-48} max={12} step={0.1} wheelStep={0.5} precision={1} unit="dB"
+            onChange={volumeDb => change({ ...patch, volumeDb })} />
         </div>
       </section>
     </div>
 
     <div class="stretch">
-      <div class="algorithm">
-        <button type="button" class="header-button" class:active={p.stretch} aria-pressed={p.stretch}
-          onclick={() => stretch({ enabled: !p.stretch })}>
-          <span class="switch"></span>Time stretch
-        </button>
-        {#if algorithms.length === 1}
-          <span>{algorithms[0].name}</span>
-        {:else}
-          <div class="picker">
-            <select aria-label="Time stretch algorithm" value={patch.timestretch.algorithm}
-              onchange={e => stretch({ algorithm: e.currentTarget.value })}>
-              {#each algorithms as option}<option value={option.id}>{option.name}</option>{/each}
-            </select>
-            <Icon name="chevron-down" size={14} />
+      <div class="engine">
+        <div class="algorithm">
+          <button type="button" class="header-button" class:active={p.stretch} aria-pressed={p.stretch}
+            onclick={() => stretch({ enabled: !p.stretch })}>
+            <span class="switch"></span>Time stretch
+          </button>
+          <div class="modes" role="radiogroup" aria-label="Time stretch algorithm">
+            {#each algorithms as option (option.id)}
+              <label title={option.name} class:selected={patch.timestretch.algorithm === option.id}>
+                <input type="radio" name="stretch-algorithm" value={option.id} checked={patch.timestretch.algorithm === option.id}
+                  onchange={() => stretch({ algorithm: option.id })} />
+                {option.id === 'akai-s950' ? 'Akai S950' : option.id === 'grain-texture' ? 'Grain' : option.name}
+              </label>
+            {/each}
           </div>
-        {/if}
+        </div>
+        <div class="diagram"><SampleEngine settings={p} /></div>
       </div>
       <div class="ratio">
-        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} defaultValue={100}
-          min={25} max={400} reference={100} unit="%" step={1} wheelStep={5}
+        <SampleControl kind="compact" scale="ratio" label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} defaultValue={100}
+          min={25} max={400} unit="%" step={1} wheelStep={5}
           disabled={!p.stretch} onChange={value => stretch({ stretchRatio: value / 100 })} />
         <div class="multipliers">
           <button type="button" aria-label="Halve stretch" disabled={!p.stretch || p.stretchRatio <= 0.25}
@@ -385,17 +393,19 @@
             onclick={() => stretch({ stretchRatio: p.stretchRatio * 2 })}>2×</button>
         </div>
       </div>
-      {#if patch.timestretch.algorithm === 'grain-texture'}
-        <SampleControl label="Grain size" value={p.grainSizeMs} defaultValue={65} min={5} max={260} reference={65}
-          step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={grainSizeMs => stretch({ grainSizeMs })} />
-        <SampleControl label="Flux" value={p.flux * 100} defaultValue={25} max={100} reference={25}
-          step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ flux: percent / 100 })} />
-      {:else}
-        <SampleControl label="Cycle" value={p.cycleMs} defaultValue={35} min={5} max={100} reference={35}
-          step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={cycleMs => stretch({ cycleMs })} />
-        <SampleControl label="Crossfade" value={p.crossfadeRatio * 100} defaultValue={25} min={5} max={50} reference={25}
-          step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ crossfadeRatio: percent / 100 })} />
-      {/if}
+      <div class="texture">
+        {#if patch.timestretch.algorithm === 'grain-texture'}
+          <SampleControl kind="compact" label="Grain size" value={p.grainSizeMs} defaultValue={65} min={5} max={260}
+            step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={grainSizeMs => stretch({ grainSizeMs })} />
+          <SampleControl kind="compact" label="Flux" value={p.flux * 100} defaultValue={25} max={100} wheelStep={5}
+            step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ flux: percent / 100 })} />
+        {:else}
+          <SampleControl kind="compact" label="Cycle" value={p.cycleMs} defaultValue={35} min={5} max={100}
+            step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={cycleMs => stretch({ cycleMs })} />
+          <SampleControl kind="compact" label="Crossfade" value={p.crossfadeRatio * 100} defaultValue={25} min={5} max={50} wheelStep={5}
+            step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ crossfadeRatio: percent / 100 })} />
+        {/if}
+      </div>
       <div class="length">Output <strong>{p.duration.toFixed(3)} s</strong></div>
     </div>
 
@@ -497,31 +507,42 @@
   input::placeholder { color: var(--ink-muted); }
   .chips { gap: 5px; overflow-x: auto; min-width: 0; scrollbar-width: thin; }
   .selection { margin-left: auto; color: var(--ink-muted); font: 11px var(--font-mono); flex: none; }
-  .parameters { display: grid; grid-template-columns: 1.04fr 1.75fr 1fr; }
-  section { padding: 13px 19px 14px; min-width: 0; }
+  .parameters { display: grid; grid-template-columns: 1.08fr 1.5fr 1fr; }
+  section { padding: 14px 20px 16px; min-width: 0; display: grid; grid-template-rows: auto 1fr; }
   section + section { border-left: 1px solid var(--border-hairline); }
-  h3 { font-size: 12.5px; letter-spacing: -0.015em; font-weight: 600; margin-bottom: 10px; }
-  h3 span { float: right; color: var(--ink-muted); font: 11px var(--font-mono); }
-  .pairs, .stages, .curves { display: grid; column-gap: clamp(12px, 1.6vw, 22px); row-gap: 8px; }
-  .pairs { grid-template-columns: 1fr 1fr; }
-  .stages { grid-template-columns: repeat(4, 1fr); }
-  .curves { grid-template-columns: repeat(3, 1fr); margin-top: 8px; }
-  .volume { grid-column: 1 / -1; }
-  .stretch {
-    display: grid; grid-template-columns: 153px 1.6fr 1fr 1fr auto; gap: clamp(12px, 3vw, 45px); align-items: center;
-    padding: 9px 21px; background: var(--bg-sidebar); border-block: 1px solid var(--border-hairline);
+  h3 {
+    display: flex; justify-content: space-between; align-items: center; height: 20px;
+    font-size: 12.5px; letter-spacing: -0.015em; font-weight: 600; margin-bottom: 10px;
   }
-  .algorithm { display: grid; gap: 3px; justify-items: start; min-width: 0; }
-  .algorithm > span { color: var(--ink-secondary); font-size: 11px; }
-  .algorithm .picker { width: 100%; max-width: 160px; }
-  .algorithm select { width: 100%; height: 26px; color: var(--ink-primary); }
+  h3 span, .level { color: var(--ink-muted); font: 11px var(--font-mono); }
+  h3 svg { width: 96px; color: var(--ink-secondary); }
+  .pairs, .stages, .curves { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .trim .pairs { grid-template-columns: 1fr 1fr; column-gap: 14px; row-gap: 10px; }
+  .tune .pairs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .curves { align-items: center; margin-top: 6px; }
+  .level { text-align: center; }
+  .stretch {
+    display: grid; grid-template-columns: 1.38fr 1.23fr 1.72fr auto; gap: clamp(12px, 3vw, 42px); align-items: center;
+    padding: 12px 20px; background: var(--bg-sidebar); border-block: 1px solid var(--border-hairline);
+  }
+  .engine, .ratio { display: flex; align-items: center; gap: clamp(10px, 1.6vw, 24px); min-width: 0; }
+  .texture { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: inherit; }
+  .diagram { width: min(95px, 100%); }
+  .algorithm { display: grid; gap: 6px; justify-items: start; flex: none; }
   .algorithm button { padding: 0; height: 21px; color: var(--ink-primary); background: none; }
   .algorithm button:hover { color: var(--accent); }
+  .modes { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-control); background: var(--bg-selected); }
+  .modes label {
+    position: relative; cursor: pointer; padding: 4px 11px; border-radius: 4px; font-size: 11.5px;
+    font-weight: 500; line-height: 16px; color: var(--ink-secondary); white-space: nowrap;
+  }
+  .modes input { position: absolute; inset: 0; appearance: none; cursor: pointer; width: 100%; border-radius: inherit; }
+  .modes label:not(.selected):hover { color: var(--ink-primary); }
+  .modes .selected { background: var(--action-primary-bg); color: var(--action-primary-ink); }
   .switch { width: 23px; height: 14px; background: var(--ink-muted); padding: 2px; border-radius: 8px; }
   .switch::after { display: block; content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--bg-canvas); transition: transform 100ms; }
   .active .switch { background: var(--accent); }
   .active .switch::after { background: var(--accent-fg); transform: translateX(9px); }
-  .ratio { display: grid; grid-template-columns: 1fr auto; gap: 11px; min-width: 0; }
   .multipliers { border: 1px solid var(--border-strong); border-radius: var(--radius-control); }
   .multipliers button {
     font: 11px var(--font-mono); cursor: pointer; padding: 5px 7px; white-space: nowrap;
@@ -530,52 +551,82 @@
   .multipliers button + button { border-left: 1px solid var(--border-strong); }
   .multipliers button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-primary); }
   .length { text-align: right; font-size: 11px; color: var(--ink-secondary); }
-  .length strong { display: block; color: var(--ink-primary); font: 13px var(--font-mono); }
+  .length strong { display: block; white-space: nowrap; margin-top: 3px; color: var(--ink-primary); font: 14px var(--font-mono); }
   footer { gap: 8px; padding: 11px 16px; }
   .picker { position: relative; color: var(--ink-secondary); }
   .picker :global(svg) { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); pointer-events: none; }
   select { cursor: pointer; color: inherit; background: var(--bg-canvas); font-size: 11.5px; appearance: none; padding-right: 24px; }
   select:hover { border-color: var(--border-strong); }
-  .notice { color: var(--ink-secondary); font-size: 11.5px; flex: 1; }
+  .notice { min-width: 0; color: var(--ink-secondary); font-size: 11.5px; flex: 1; }
   .drag, .save { border-radius: var(--radius-control); height: 30px; font-size: 12px; font-weight: 500; white-space: nowrap; }
   .drag { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px 0 7px; border: 1px solid var(--border-strong); cursor: grab; }
   .drag:active { cursor: grabbing; }
   .drag:hover { background: var(--bg-hover); }
   .save { padding-inline: 13px; color: var(--action-primary-ink); background: var(--action-primary-bg); cursor: pointer; max-width: 34%; }
   .play:hover, .save:hover { background: var(--action-primary-hover); }
-  button:disabled { opacity: 0.48; cursor: default; }
+  button:disabled { color: var(--ink-muted); cursor: default; }
+  .play:disabled, .save:disabled { color: var(--action-primary-ink); background: var(--ink-secondary); }
   .error { gap: 6px; padding: 10px 20px; }
   .loading { display: grid; place-items: center; height: 42vh; color: var(--ink-secondary); }
   @media (max-width: 1150px) {
     section { padding-inline: 13px; }
-    .pairs, .stages, .curves { column-gap: 13px; }
-    .stretch { grid-template-columns: 148px 1.75fr 1fr 1fr auto; gap: 19px; }
+    .parameters { grid-template-columns: 1.07fr 1.38fr 1fr; }
+    .stretch { gap: 15px; padding-inline: 14px; }
   }
-  @media (max-width: 920px) {
-    .parameters { grid-template-columns: 1fr 1fr; }
-    .envelope { order: 2; grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border-hairline); }
-    .stretch { grid-template-columns: 1fr 1.5fr; gap: 10px 20px; }
-    .length { display: none; }
+  @media (max-height: 800px), (min-width: 640px) and (max-width: 980px) {
+    section { padding-block: 10px; }
+    h3 { margin-bottom: 6px; }
+    .stretch { padding-block: 9px; }
+    footer { padding-block: 9px; }
+  }
+  @media (max-width: 980px) {
+    .parameters { grid-template-columns: 1.35fr 1fr; }
+    .trim { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; }
+    .trim h3 { margin: 0; }
+    .trim .pairs { flex: 1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .envelope, .tune { border-top: 1px solid var(--border-hairline); }
+    .envelope { border-left: 0; }
+    .stretch { grid-template-columns: 1.3fr 1fr 1fr; gap: 8px 18px; }
+    .engine { grid-column: 1 / 3; }
+    .algorithm { display: flex; align-items: center; gap: 15px; }
+    .diagram { width: 78px; }
+    .length { grid-column: 3; grid-row: 1; }
+    .texture { grid-column: 2 / 4; }
     .metadata span:nth-child(n+4) { display: none; }
   }
-  @media (max-width: 680px) {
-    header { padding: 10px; flex-wrap: wrap; gap: 8px; }
+  @media (max-width: 740px) {
+    header { padding: 10px; gap: 8px; }
+    .trim { gap: 10px; }
+    .stretch { gap: 8px 10px; }
+    .ratio { gap: 6px; }
+    .multipliers button { padding-inline: 5px; }
+  }
+  @media (max-width: 639px) {
+    header { flex-wrap: wrap; }
     .transport { order: 1; flex-basis: 100%; }
     .time { margin-left: auto; }
     .selection { display: none; }
-    .parameters { display: block; }
-    section + section { border-left: 0; border-top: 1px solid var(--border-hairline); }
-    .stages, .curves { grid-template-columns: 1fr 1fr; }
-    .stretch { grid-template-columns: minmax(144px, 1fr) 1fr; padding: 10px; gap: 10px 12px; }
-    .ratio { grid-template-columns: 1fr; gap: 3px; }
-    .multipliers { justify-self: start; }
-    footer { gap: 5px; flex-wrap: wrap; padding: 9px; }
-    .notice { order: 2; flex-basis: 100%; }
     .region-bar { flex-wrap: wrap; padding-inline: 8px; }
     .chips:empty { display: none; }
-    .save { max-width: 100%; }
+    .parameters { display: block; }
+    section + section { border-left: 0; }
+    .trim { display: grid; gap: 8px; }
+    .trim .pairs { grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+    .stretch { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 10px; }
+    .engine, .texture { grid-column: 1 / -1; }
+    .algorithm { display: grid; gap: 6px; }
+    .diagram { margin-left: auto; width: 92px; }
+    .length { grid-column: 2; grid-row: 2; }
+    .ratio { gap: 12px; }
+    footer { gap: 5px; padding: 9px; }
+  }
+  @media (max-width: 510px) {
+    footer { flex-wrap: wrap; gap: 8px; }
+    .drag, .save { max-width: none; flex: 1 1 calc(50% - 4px); justify-content: center; }
   }
   @media (max-width: 365px) {
+    .multipliers { flex-direction: column; }
+    .multipliers button + button { border-left: none; border-top: 1px solid var(--border-strong); }
     .transport { gap: 3px; }
     .transport kbd { display: none; }
     .time { white-space: nowrap; font-size: 10.5px; }

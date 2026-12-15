@@ -1,5 +1,6 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
+  import { isTauri } from '../lib/native';
   import { attachmentChoices } from '../lib/voiceMemo';
   import Icon from './Icon.svelte';
 
@@ -13,11 +14,8 @@
   let offset = $state(0);
 
   function pointerDown(e: PointerEvent) {
-    if (!e.isPrimary || e.button !== 0) return;
-    if (e.target === dialog) {
-      onClose();
-      return;
-    }
+    if (!e.isPrimary || e.button !== 0 || e.target === dialog) return;
+    if (e.pointerType === 'mouse' && isTauri() && e.target instanceof Element && e.target.closest('header')) return;
     drag = { id: e.pointerId, start: e.clientY };
   }
 
@@ -36,14 +34,14 @@
   }
 </script>
 
-<dialog use:showDialog bind:this={dialog} aria-label="Add attachments"
+<dialog use:showDialog={onClose} bind:this={dialog} aria-label="Add attachments"
   class:dragging={!!drag} style:transform={`translateY(${offset}px)`}
   oncancel={e => { e.preventDefault(); onClose(); }}
   onpointerdown={pointerDown} onpointermove={pointerMove}
   onpointerup={endDrag} onpointercancel={endDrag}>
   <div class="sheet" data-wzyrm-part="attachment-sheet">
     <div class="grip"></div>
-    <header>
+    <header data-tauri-drag-region>
       <h2>Add attachments</h2>
       <button type="button" aria-label="Close attachments" onclick={onClose}><Icon name="x" size={18} /></button>
     </header>

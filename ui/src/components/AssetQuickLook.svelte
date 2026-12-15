@@ -20,7 +20,6 @@
     onClose: () => void;
   } = $props();
 
-  let dialog: HTMLDialogElement;
   let current = $state.raw<Item | null>(null);
   let selected = $state(untrack(() => attachment?.id || item.attachments?.[0]?.id));
   let error = $state('');
@@ -48,10 +47,9 @@
   });
 </script>
 
-<dialog bind:this={dialog} use:showDialog aria-label="Quick preview" oncancel={onClose}
-  onpointerdown={(e) => { if (e.target === dialog) onClose(); }}>
+<dialog use:showDialog={onClose} aria-label="Quick preview" oncancel={onClose}>
   <div class="look">
-    <header>
+    <header data-tauri-drag-region>
       <span use:preserveSuffix={title === file?.filename ? title : ''}>{title}</span>
       <button type="button" aria-label="Close preview" title="Close preview" onclick={onClose}><Icon name="x" /></button>
     </header>

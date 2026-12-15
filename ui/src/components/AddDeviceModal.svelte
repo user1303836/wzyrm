@@ -1,6 +1,6 @@
 <script lang="ts">
   import PairingCode from './PairingCode.svelte';
-  import { escape, focusPanel } from '../lib/focus';
+  import { escape, focusPanel, overlayDrag } from '../lib/focus';
   import PairingReady from './PairingReady.svelte';
   import type { Item, PairedDevice } from '../lib/types';
   import { onDestroy } from 'svelte';
@@ -422,7 +422,7 @@
     aria-modal="true"
     aria-label="Add a device"
   >
-    <button type="button" aria-label="Close" onclick={onClose} class="fixed inset-0 cursor-default"></button>
+    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>
 
     <div
       data-wzyrm-part="modal"
@@ -433,7 +433,7 @@
       class="relative z-10 w-full max-w-[468px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[90vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div class="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
+      <div data-tauri-drag-region class="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
         <div>
           <h2 class="text-[16.5px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
             Add a device

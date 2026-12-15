@@ -1,6 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
-  import { escape, focusPanel } from '../lib/focus';
+  import { escape, focusPanel, overlayDrag } from '../lib/focus';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import type { Channel, QueuedDrop } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -19,10 +19,10 @@
   } = $props();
 </script>
 
-<button type="button" class="fixed inset-0 z-30 cursor-default" aria-label="Close transfers" onclick={onClose}></button>
+<button type="button" use:overlayDrag class="fixed inset-0 z-30 cursor-default" aria-label="Close transfers" onclick={onClose}></button>
 <div data-outbox-popover="true" role="dialog" aria-label="Transfers" tabindex="-1" use:focusPanel use:escape={onClose}
   class="panel fixed bottom-[34px] left-3 z-40 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden text-xs">
-  <header class="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-hairline)]">
+  <header data-tauri-drag-region class="flex items-center gap-2 px-3 py-2 border-b border-[var(--border-hairline)]">
     <h2 class="font-medium text-[13px] tracking-tight flex-1">Transfers</h2>
     {#if drops.some(d => d.state === 'auth_required')}
       <button type="button" onclick={() => { onClose(); onSetup(); }}>Hub setup</button>

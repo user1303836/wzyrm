@@ -97,6 +97,20 @@ test('a fresh hub opens persistent general and keeps Scratchpad distinct', async
   }
 });
 
+test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
+  const page = await openPage(t);
+  const opener = page.getByRole('button', { name: 'Settings', exact: true });
+  await opener.press('Enter');
+  const panel = page.getByRole('dialog', { name: 'Settings' }).locator('[data-wzyrm-part="modal"]');
+  await panel.waitFor();
+  assert.deepEqual(await panel.evaluate(el => [el === document.activeElement, getComputedStyle(el).outlineStyle]), [true, 'none']);
+  await page.keyboard.press('Tab');
+  assert.ok(await panel.evaluate(el => el.contains(document.activeElement) && getComputedStyle(document.activeElement).outlineStyle === 'solid'));
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
+  assert.ok(await opener.evaluate(el => el === document.activeElement));
+});
+
 test('status labels clear 4.97:1 on their composited fills in all five themes', async t => {
   const page = await openPage(t);
   const ratios = await page.evaluate(() => {
@@ -1587,14 +1601,64 @@ test('Audio auditions siblings, keeps the dock playing and saves a reversible sa
   await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
 });
 
-test('Grain auditions in the worklet and a rename reuses the WAV for drag, download and save', { timeout: 20000 }, async t => {
+async function uploadStudioPad(filename) {
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
-  const sampleRate = 48000, filename = 'Studio Pad.wav';
+  const sampleRate = 48000;
   const left = Float32Array.from({ length: sampleRate }, (_, i) => 0.6 * Math.sin(Math.PI * 880 * i / sampleRate));
   const body = new FormData();
   body.append('files', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' }), filename);
   const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
+  return { source, sampleRate };
+}
+
+test('Sample Editor keeps keyboard focus on the controls and captures vertical drags beyond a dial', async t => {
+  await uploadStudioPad('Encoder.wav');
+  const page = await openPage(t);
+  const opener = page.getByRole('button', { name: 'Open Sample Editor for Encoder.wav' });
+  await opener.press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const dial = editor.getByRole('slider', { name: 'Transpose slider' });
+  const value = editor.getByRole('spinbutton', { name: 'Transpose' });
+  await dial.waitFor();
+  assert.deepEqual(await editor.evaluate(el => [el.matches(':focus-visible'), getComputedStyle(el).outlineStyle]), [true, 'none']);
+  await dial.press('ArrowUp');
+  assert.equal(await dial.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+  assert.equal(Number(await value.inputValue()), 1);
+  await value.click();
+  await page.keyboard.type('-7');
+  await value.press('Escape');
+  assert.equal(Number(await value.inputValue()), 1);
+  await dial.dblclick();
+  const { x, y, width, height } = await dial.boundingBox();
+  for (const fine of [false, true]) {
+    if (fine) await page.keyboard.down('Shift');
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2, y + height / 2 - 48, { steps: 4 });
+    await page.mouse.up();
+    if (fine) await page.keyboard.up('Shift');
+    assert.equal(Number(await value.inputValue()), fine ? 1.3 : 13);
+    await dial.dblclick();
+    assert.equal(Number(await dial.getAttribute('aria-valuenow')), 0);
+  }
+  await editor.getByRole('button', { name: 'Time stretch', exact: true }).click();
+  const ratio = editor.getByRole('spinbutton', { name: 'Stretch ratio' });
+  await ratio.fill('67.5');
+  await ratio.press('Enter');
+  await editor.getByRole('button', { name: 'Double stretch' }).click();
+  assert.equal(Number(await ratio.inputValue()), 135);
+  await editor.getByRole('button', { name: 'Halve stretch' }).click();
+  assert.equal(Number(await ratio.inputValue()), 67.5);
+  await page.keyboard.press('Escape');
+  await editor.waitFor({ state: 'detached' });
+  assert.ok(await opener.evaluate(el => el === document.activeElement));
+});
+
+test('Grain auditions in the worklet and a rename reuses the WAV for drag, download and save', { timeout: 20000 }, async t => {
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const filename = 'Studio Pad.wav';
+  const { source, sampleRate } = await uploadStudioPad(filename);
   const page = await openPage(t);
   await page.evaluate(() => {
     const connected = new Set();
@@ -1615,8 +1679,10 @@ test('Grain auditions in the worklet and a rename reuses the WAV for drag, downl
   assert.doesNotMatch(await editor.innerText(), /Scroll to zoom/);
   await button('Time stretch').click();
   await button('Double stretch').click();
-  const algorithm = editor.getByLabel('Time stretch algorithm');
-  await algorithm.selectOption('grain-texture');
+  const algorithm = editor.getByRole('radiogroup', { name: 'Time stretch algorithm' });
+  const grain = algorithm.getByRole('radio', { name: 'Grain' });
+  await grain.check();
+  assert.ok(await grain.isChecked());
   assert.equal(await control('Cycle').count(), 0);
   assert.equal(Number(await control('Grain size').inputValue()), 65);
   assert.equal(Number(await control('Flux').inputValue()), 25);
@@ -1674,8 +1740,7 @@ test('Grain auditions in the worklet and a rename reuses the WAV for drag, downl
   await control('Cycle').waitFor();
   await algorithm.evaluate(el => {
     for (const id of ['grain-texture', 'akai-s950', 'grain-texture']) {
-      el.value = id;
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.querySelector('input[value="' + id + '"]').click();
     }
   });
   await download.waitFor();

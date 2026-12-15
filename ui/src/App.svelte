@@ -3,7 +3,7 @@
   import PairingCode from './components/PairingCode.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, restoreFocus, showDialog } from './lib/focus';
+  import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
   import { dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
@@ -5224,10 +5224,10 @@
         {/if}
 
         {#if viewDraft}
-          <dialog class="save-filter" use:showDialog aria-label="Save view"
-            oncancel={() => viewDraft = null} onpointerdown={(e) => { if (e.target === e.currentTarget) viewDraft = null; }}>
+          <dialog class="save-filter" use:showDialog={() => viewDraft = null} aria-label="Save view"
+            oncancel={() => viewDraft = null}>
             <form onsubmit={saveFilter}>
-              <h2 class="text-[15px] font-semibold tracking-[-0.015em]">Save view</h2>
+              <h2 data-tauri-drag-region class="text-[15px] font-semibold tracking-[-0.015em]">Save view</h2>
               <label>Name<input use:autofocus={'select'} bind:value={viewDraft.name} required /></label>
               <label>Query<input class="font-mono-meta" bind:value={viewDraft.query} required /></label>
               <div class="flex items-center justify-end gap-2">
@@ -6061,7 +6061,7 @@
         type="button"
         aria-label="Cancel"
         onclick={() => !deletingChannel && (pendingDeleteChannel = null)}
-        class="fixed inset-0 cursor-default"
+        use:overlayDrag class="fixed inset-0 cursor-default"
       ></button>
       <div
         data-wzyrm-part="modal"
@@ -6071,7 +6071,7 @@
         class="relative z-10 w-full max-w-[380px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3 animate-item-in"
         style="box-shadow: var(--shadow-popover);"
       >
-        <div class="text-[14px] font-semibold text-[var(--ink-primary)]">
+        <div data-tauri-drag-region class="text-[14px] font-semibold text-[var(--ink-primary)]">
           Delete #{pendingDeleteChannel.slug}?
         </div>
         <p class="text-xs text-[var(--ink-muted)] leading-relaxed">
@@ -6103,12 +6103,13 @@
   {#if pendingPairingRequest && !addDeviceOpen}
     <div
       data-global-pairing-approval="true"
+      use:overlayDrag
       class="fixed bottom-10 right-4 z-50 w-[308px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--accent-border)] p-3.5 space-y-2.5 animate-item-in"
       style="box-shadow: var(--shadow-popover);"
       role="dialog"
       aria-label={`Allow ${pendingPairingRequest.device_name}?`}
     >
-      <div class="flex items-start justify-between gap-2">
+      <div data-tauri-drag-region class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <div class="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
             Allow {pendingPairingRequest.device_name}?

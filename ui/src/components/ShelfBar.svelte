@@ -40,7 +40,6 @@
   let preview = $state.raw<ShelfEntry | null>(null);
   let form = $state(false);
   let sharing = $state.raw<ShelfTarget[] | null>(null);
-  let dialog = $state<HTMLDialogElement>();
   let destinationId = $state('');
   const destination = $derived(destinations.find((channel) => channel.id === destinationId)?.slug);
   let note = $state('');
@@ -299,17 +298,16 @@
 {/if}
 
 {#if form}
-  <dialog bind:this={dialog} use:showDialog aria-label="Save as Reference"
-    oncancel={(e) => { if (busy) e.preventDefault(); else form = false; }}
-    onpointerdown={(e) => { if (e.target === dialog && !busy) { form = false; } }}>
+  <dialog use:showDialog={() => { if (!busy) form = false; }} aria-label="Save as Reference"
+    oncancel={(e) => { if (busy) e.preventDefault(); else form = false; }}>
     <form onsubmit={submit}>
-      <label>Save as Reference
+      <header data-tauri-drag-region>Save as Reference
         <select bind:value={destinationId} aria-label="Destination channel">
           {#each destinations as channel (channel.id)}
             <option value={channel.id}>{channelLabel(channel.slug)}</option>
           {/each}
         </select>
-      </label>
+      </header>
       <input use:autofocus aria-label="Optional note" placeholder="Optional note" bind:value={note} />
       {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
       {#if error}<p role="alert">{error}</p>{/if}
@@ -327,7 +325,7 @@
   .shelf { container-type: inline-size; flex: none; user-select: none; }
   .strip, .pill { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-toolbar); }
   .strip { display: flex; flex-direction: column; padding: 5px 7px 2px; }
-  .toolbar, .controls, label, button { display: flex; align-items: center; gap: 5px; }
+  .toolbar, .controls, header, button { display: flex; align-items: center; gap: 5px; }
   .toolbar { gap: 2px; }
   .spacer { flex: 1; }
   button { cursor: pointer; color: var(--ink-secondary); border-radius: var(--radius-control); padding: 6px 7px; white-space: nowrap; font-size: 12px; line-height: 16px; }
@@ -363,9 +361,8 @@
   dialog { margin: auto; max-width: 96vw; max-height: 96vh; border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-popover); }
   dialog::backdrop { background: var(--bg-overlay); }
   form { display: grid; gap: 12px; width: min(350px, 94vw); padding: 16px; font-size: 13px; }
-  label { font-weight: 500; }
+  header { gap: 12px; font-weight: 500; }
   select, input { flex: 1; min-width: 0; padding: 6px 8px; font-weight: 400; border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
-  label { gap: 12px; }
   p { color: var(--ink-secondary); font-size: 12px; }
   .controls { justify-content: flex-end; }
   .controls button { padding: 6px 12px; }

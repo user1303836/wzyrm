@@ -1,6 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
-  import { autofocus, escape, focusPanel } from '../lib/focus';
+  import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import { untrack } from 'svelte';
   import type { Channel, Item } from '../lib/types';
   import { normalizeTabUrl } from '../lib/tabResume';
@@ -232,7 +232,7 @@
       type="button"
       aria-label="Close"
       onclick={() => !submitting && onClose()}
-      class="fixed inset-0 cursor-default"
+      use:overlayDrag class="fixed inset-0 cursor-default"
     ></button>
 
     <div
@@ -243,7 +243,7 @@
       class="relative z-10 w-full max-w-[520px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[86vh] animate-item-in"
       style="box-shadow: var(--shadow-popover);"
     >
-      <div class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
+      <div data-tauri-drag-region class="h-12 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <Icon name="browser-tabs" size={15} class="text-[var(--ink-secondary)]" />
           <span class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
