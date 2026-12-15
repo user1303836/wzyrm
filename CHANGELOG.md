@@ -6,9 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Added
+## [0.3.2] - 2026-12-15
 
-- Check for updates in Settings or the desktop tray. Install signed desktop updates after confirming a restart, or open release notes and copy Docker instructions from a NAS hub in the browser.
+In-app signed desktop updates release — check for updates quietly in the background or on demand from Settings and the system tray, download and install Minisign-verified updates with live progress, and cleanly restart both the desktop app and bundled local `wzyrmd` hub.
+
+### Highlights
+
+- **1-Click Signed Desktop Updates (macOS, Windows, Linux AppImage):** Powered by Tauri v2's updater with Ed25519/Minisign signature and signed-version verification (`requireSignedVersion: true`). Checks GitHub Releases (`latest.json`) quietly at most every 12 hours (opt-outable in Settings), shows a dismissible status-strip reminder when a newer version is available, streams download/verify/install progress, and confirms before restarting (blocking restarts during active voice recordings, transfers, or memory-only drops).
+- **Graceful Local Hub Handoff:** Stops the desktop app's managed local `wzyrmd` child cleanly (`SIGTERM` + SQLite WAL flush wait) right before applying the update and relaunching so the updated bundled hub comes up cleanly without disturbing external or remote hubs.
+- **Browser, Remote Hub & NAS Update Awareness:** In-app update checks also work in browser/PWA/Linux `.deb`/dev sessions, displaying differing remote hub versions, release notes, a direct GitHub Release link, and a copyable `docker compose pull && docker compose up -d` command for NAS hubs.
+- **Verified Signed Release Pipeline:** GitHub Actions publishes arch-distinct macOS updater bundles (`aarch64` / `x64`), Windows NSIS & MSI updater artifacts, Linux AppImage signatures, and cryptographically verified `latest.json` alongside `SHA256SUMS.txt`.
 
 ## [0.3.1] - 2026-12-15
 
@@ -59,7 +66,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/user1303836/wzyrm/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/user1303836/wzyrm/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/user1303836/wzyrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/user1303836/wzyrm/compare/v0.1.0...v0.2.0
