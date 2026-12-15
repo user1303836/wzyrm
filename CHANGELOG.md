@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Check for updates in Settings or the desktop tray. Install signed desktop updates after confirming a restart, or open release notes and copy Docker instructions from a NAS hub in the browser.
+
 ## [0.3.1] - 2026-12-15
 
 Reliability, data-integrity, and cross-device hardening release — automatic exponential-backoff reconnects, ID-bound capture destinations across channel renames, and 45 storage, backup, desktop, sampler, and companion-client bug fixes.

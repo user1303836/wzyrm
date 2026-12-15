@@ -1,3 +1,9 @@
+<script module lang="ts">
+  import { writable } from 'svelte/store';
+
+  export const activeRecordings = writable(0);
+</script>
+
 <script lang="ts">
   import { stripFade } from '../lib/stripFade';
   import { preserveSuffix } from '../lib/filename';
@@ -63,6 +69,11 @@
   const hasDraft = $derived(!!body.trim() || stagedFiles.length > 0);
   let choosing = $state(false);
   let recording = $state(false);
+  $effect(() => {
+    if (!recording) return;
+    activeRecordings.update(count => count + 1);
+    return () => activeRecordings.update(count => count - 1);
+  });
   type Recorder = typeof import('./VoiceMemoRecorder.svelte').default;
   let VoiceMemoRecorder = $state.raw<Recorder>();
   let MobileAttachSheet = $state.raw<typeof import('./MobileAttachSheet.svelte').default>();

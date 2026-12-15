@@ -22,6 +22,14 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine (or click **Connect to your existing library** / **Restore from backup** on a second machine). The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
 3. Drop anything into **`#general`** on a new hub. Paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops. Choose **Keep** beside the expiry to keep a drop in Scratchpad permanently, or move it to a permanent channel.
 
+### Updates
+
+Open **Settings → General → Updates** or choose **Check for Updates…** from the desktop tray. By default, this device checks GitHub every 12 hours. You can turn that off or hide the reminder for one release.
+
+On macOS, Windows or Linux AppImage, save staged files and finish recordings before choosing **Download & Install** and **Install & Restart**. This updates the desktop app and its bundled hub. A separate hub stays running.
+
+The browser checks the connected hub version. Open the release page to update it, or copy the Docker Compose command for a NAS. For a Linux `.deb` installation, use your package manager or download the new package.
+
 ### Save without leaving your place
 
 Use the channel name beside **Save** to send one capture elsewhere. Type to filter the list, use the arrow keys to choose a channel, and press `Enter`. Press `Esc` to cancel. In a reply thread, **Reply** keeps your message in that thread.

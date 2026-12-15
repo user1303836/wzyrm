@@ -1,4 +1,5 @@
 import type { ShelfEvents } from './shelf';
+import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
 import { getTauriInvoke, isTauri } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
 import type { WorkspaceEntry } from './workspaceExport';
@@ -752,6 +753,12 @@ export async function stopLocalHub(): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('stop_local_hub');
 }
+
+export const nativeUpdater: NativeUpdater = {
+  getUpdaterInfo: () => invokeTauri<UpdaterInfo>('get_updater_info'),
+  checkForUpdate: () => invokeTauri<UpdateCheck>('check_for_update'),
+  installUpdate: (updateId) => invokeTauri<void>('install_update', { updateId })
+};
 
 export async function showQuickCapture(): Promise<void> {
   if (!isTauri()) return;

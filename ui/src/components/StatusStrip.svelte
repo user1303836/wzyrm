@@ -8,6 +8,10 @@
   import Icon from './Icon.svelte';
 
   let {
+    appVersion,
+    updateVersion,
+    updating,
+    onOpenUpdates,
     wsConnected,
     isOffline,
     offlineDrops = [],
@@ -28,6 +32,10 @@
     onChangeOutboxDestination,
     channels
   }: {
+    appVersion?: string;
+    updateVersion: string;
+    updating: boolean;
+    onOpenUpdates: () => void;
     wsConnected: boolean;
     isOffline: boolean;
     offlineDrops?: QueuedDrop[];
@@ -169,7 +177,8 @@
   const outboxBadge = $derived(offlineDrops.length ? transferSummary(offlineDrops) : null);
 
   const versionLabel = $derived.by(() => {
-    const v = status?.hub?.version || serverInfo?.version || APP_VERSION;
+    const v = appVersion ?? (status?.hub?.version || serverInfo?.version || APP_VERSION);
+    if (!v) return `v${APP_VERSION}`;
     return v.startsWith('v') ? v : `v${v}`;
   });
 </script>
@@ -285,9 +294,17 @@
   </div>
 
   <div class="flex items-center gap-1.5 shrink-0">
-    <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
+    <span class:hidden={!!(updateVersion || updating) && !!outboxBadge}
+      class="sm:inline font-mono-meta text-[10.5px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
       # {versionLabel}
     </span>
+    {#if updateVersion || updating}
+      <button type="button" onclick={onOpenUpdates} title="View updates in Settings"
+        class="inline-flex items-center gap-1 max-w-[40vw] px-1.5 py-0.5 rounded-sm bg-[var(--bg-selected)] text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+        <Icon name="download" size={12} />
+        <span class="truncate font-mono-meta text-[10.5px]">{updating ? 'Updating…' : `Update · v${updateVersion}`}</span>
+      </button>
+    {/if}
 
     <button
       type="button"

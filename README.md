@@ -60,6 +60,8 @@ Grab an installer from **[GitHub Releases](https://github.com/user1303836/wzyrm/
 2. Drop screenshots, links, `.wav` bounces, videos, or notes into `#general` (or **Scratchpad** `#_` for 14-day temporary drops).
 3. Click **Add a device** in the sidebar to pair your phone or second computer in one tap—over encrypted **Tailscale** (using your existing Tailscale or built-in `tsnet`) or **Local Wi-Fi** (zero Tailscale required), with QR + 6-digit approval and revocable device sessions in **Settings → Devices**.
 
+**[Updates](./docs/GETTING_STARTED.md#updates)** appear beside the version in the status strip. Open **Settings → General → Updates** to check now or turn off automatic GitHub checks. Installation always requires confirmation.
+
 > **macOS unsigned preview:** Clear Gatekeeper once after moving `wzyrm.app` to `/Applications`: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`
 
 <details>
