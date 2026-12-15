@@ -149,6 +149,7 @@ class ShareActivity : AppCompatActivity() {
             selectedSlug = app.hubConfig.shareDestination(channels)
         }
         if (allowQuickSave && app.hubConfig.quickSaveOnShare &&
+            channels.any { it.slug == selectedSlug && !it.temporary } &&
             (sharedUris.isNotEmpty() || sharedText.isNotBlank())) {
             submitShare()
             if (submitting) return

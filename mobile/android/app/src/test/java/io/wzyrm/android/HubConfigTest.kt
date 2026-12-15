@@ -1,6 +1,9 @@
 package io.wzyrm.android
 
 import android.content.SharedPreferences
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +43,30 @@ class HubConfigTest {
             listOf("music", "clips", "ideas", "photos", "general", "inbox", "_"),
             HubConfig.orderChannelsForShare(channels, reopened.recentChannels()).map { it.slug }
         )
+    }
+
+    @Test
+    fun quickSaveSkipsExpiringChannelsAfterRefreshAndReopen() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""
+                [{"id":"a","slug":"music","default_ttl_sec":600},
+                 {"id":"b","slug":"general","default_ttl_sec":60},
+                 {"id":"c","slug":"ideas"}]
+            """.trimIndent()))
+            val channels = WzyrmApiClient().listChannels(server.url("/").toString(), null)
+            assertEquals("ideas", HubConfig.pickDefaultChannelSlug(channels))
+            config.rememberChannel("music")
+            config.saveCachedChannels(channels)
+            val reopened = HubConfig(prefs)
+            assertEquals("ideas", reopened.shareDestination(reopened.getCachedChannels()))
+        }
+    }
+
+    @Test
+    fun temporaryShareDoesNotReplaceTheLastPermanentDestination() {
+        config.rememberChannel("music")
+        config.rememberChannel("_")
+        assertEquals("music", config.shareDestination(channels))
     }
 
     @Test
