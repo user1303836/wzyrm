@@ -97,3 +97,31 @@ func TestNormalizeServeTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestShareFunnelScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+		public             bool
+	}{
+		{"private", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7433"}}}}}`, "https://studio.ts.net", false},
+		{"prefer HTTPS", `{"Web":{"studio.ts.net:80":{"Handlers":{"/":{"Proxy":"7433"}}},"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"7433"}}}}}`, "https://studio.ts.net", false},
+		{"other port", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7433"}}}},"AllowFunnel":{"studio.ts.net:8443":true}}`, "https://studio.ts.net", false},
+		{"other host", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7433"}}}},"AllowFunnel":{"other.ts.net:443":true}}`, "https://studio.ts.net", false},
+		{"other proxy", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7433"},"/s/":{"Proxy":"http://127.0.0.1:8888/s"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "", false},
+		{"other service", `{"Web":{"studio.ts.net:443":{"Handlers":{"/other":{"Proxy":"http://127.0.0.1:7433"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "", false},
+		{"different machine", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://192.168.0.5:7433"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "", false},
+		{"other loopback service", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.2:7433"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "", false},
+		{"port shorthand", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"7433"}}}}}`, "https://studio.ts.net", false},
+		{"disabled", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7433"}}}},"AllowFunnel":{"studio.ts.net:443":false}}`, "https://studio.ts.net", false},
+		{"root", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://localhost:7433"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "https://studio.ts.net", true},
+		{"only shares", `{"Web":{"studio.ts.net:443":{"Handlers":{"/s":{"Proxy":"http://127.0.0.1:7433/s"}}}},"AllowFunnel":{"studio.ts.net:443":true}}`, "https://studio.ts.net", true},
+		{"foreground", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://localhost:7433"}}}},"Foreground":{"session":{"TCP":{"8443":{"HTTPS":true}},"Web":{"studio.ts.net:8443":{"Handlers":{"/s/":{"Proxy":"http://127.0.0.1:7433/s/"}}}},"AllowFunnel":{"studio.ts.net:8443":true}}}}`, "https://studio.ts.net:8443", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes, err := parseServeStatus([]byte(tc.config), "127.0.0.1:7433")
+			if err != nil || routes.shares != tc.want || routes.funnel != tc.public {
+				t.Fatalf("got %+v, %v, want shares at %q, public %v", routes, err, tc.want, tc.public)
+			}
+		})
+	}
+}

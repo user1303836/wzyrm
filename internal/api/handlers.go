@@ -101,9 +101,8 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 		Hub: model.HubStatus{
 			Version:               version.Normalized(),
 			LibraryID:             libID,
-			ServerRole:            s.cfg.Server.Role,
+			HubNetworkStatus:      s.hubNetworkStatus(),
 			RelocatedTo:           s.db.RelocatedTo(ctx),
-			Listen:                s.cfg.Server.Listen,
 			DataDir:               s.cfg.DataDir,
 			UptimeSec:             uptime,
 			FFmpegEnabled:         s.media.HasFFmpeg(),
@@ -133,6 +132,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	if r.URL.Query().Get("view") == "sharing" {
+		writeJSON(w, http.StatusOK, map[string]any{"hub": s.hubNetworkStatus(), "tailscale": s.probeTailscale(r.Context(), refresh)})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.buildSystemStatus(r.Context(), refresh))
 }
 

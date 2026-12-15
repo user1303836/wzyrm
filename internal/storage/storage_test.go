@@ -15,6 +15,40 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 )
 
+func TestLinkedSnapshotReadsOnlyVerifiedBytes(t *testing.T) {
+	ctx := t.Context()
+	base := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, base)
+	}
+	path := filepath.Join(base, "linked.txt")
+	if err := os.WriteFile(path, []byte("public"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := HashLinkedFile(ctx, path, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := OpenLinkedSnapshot(ctx, path, 6, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("secret"), 0600); err != nil {
+		verified.Close()
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(verified)
+	if closeErr := verified.Close(); err != nil || closeErr != nil || string(got) != "public" {
+		t.Fatal(string(got), err, closeErr)
+	}
+	if file, err := OpenLinkedSnapshot(ctx, path, 6, hash); err != ErrBlobNotFound || file != nil {
+		t.Fatal("source changed", file, err)
+	}
+	if files, err := os.ReadDir(base); err != nil || len(files) != 1 || files[0].Name() != "linked.txt" {
+		t.Fatal("snapshot left temporary data", files, err)
+	}
+}
+
 func TestFileImportHashesTheBytesItActuallyStores(t *testing.T) {
 	// A pipe makes the source change between reads deterministically.
 	r, w, err := os.Pipe()

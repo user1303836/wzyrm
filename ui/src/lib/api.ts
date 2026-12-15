@@ -2,6 +2,7 @@ import type { Piece } from './pieces';
 import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
 import { mergeChannel, type ChannelUpdate } from './channels.ts';
 import type { ShelfTarget } from './shelf';
+import type { ShareApproval } from './sharePreview';
 import type {
   APIToken,
   AssetUsage,
@@ -49,6 +50,7 @@ import type {
   SavedViewState,
   SearchSort,
   ShareLink,
+  ShareStatus,
   StatusResponse,
   StorageInspectResponse,
   StorageMigrationCleanupResponse,
@@ -362,6 +364,10 @@ export function sendToClipboard(itemId: string, files?: string | string[]): Prom
 
 export async function fetchStatus(refresh = false): Promise<StatusResponse> {
   return reqJSON<StatusResponse>(refresh ? '/api/v1/status?refresh=1' : '/api/v1/status');
+}
+
+export function fetchShareStatus(signal: AbortSignal) {
+  return reqJSON<ShareStatus>('/api/v1/status?view=sharing', { signal, cache: 'no-store' });
 }
 
 export async function reconnectStorage(): Promise<StorageReconnectResponse> {
@@ -1194,6 +1200,9 @@ export async function createShare(payload: {
   attachment_ids?: string[];
   include_post?: boolean;
   include_body?: boolean;
+  live?: boolean;
+  preview?: ShareApproval[];
+  expires_at?: string;
   ttl_sec?: number;
   title?: string;
 }): Promise<ShareLink> {

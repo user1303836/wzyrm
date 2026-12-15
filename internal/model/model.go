@@ -310,18 +310,48 @@ type RoutingRule struct {
 }
 
 type Share struct {
-	ID            string     `json:"id"`
-	Token         string     `json:"token"`
-	URL           string     `json:"url"`
-	ItemIDs       []string   `json:"item_ids"`
-	AttachmentIDs []string   `json:"attachment_ids"`
-	IncludePost   bool       `json:"include_post"`
-	IncludeBody   bool       `json:"include_body"`
-	Title         string     `json:"title"`
-	CreatedBy     string     `json:"created_by,omitempty"`
-	ExpiresAt     time.Time  `json:"expires_at"`
-	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID            string       `json:"id"`
+	Token         string       `json:"token"`
+	URL           string       `json:"url"`
+	ItemIDs       []string     `json:"item_ids"`
+	AttachmentIDs []string     `json:"attachment_ids"`
+	IncludePost   bool         `json:"include_post"`
+	IncludeBody   bool         `json:"include_body"`
+	Live          bool         `json:"live"`
+	Snapshot      []SharedItem `json:"-"`
+	Title         string       `json:"title"`
+	CreatedBy     string       `json:"created_by,omitempty"`
+	ExpiresAt     time.Time    `json:"expires_at"`
+	RevokedAt     *time.Time   `json:"revoked_at,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+}
+
+// Only recipient-visible fields and file identities belong in a snapshot.
+type SharedItem struct {
+	ID          string             `json:"id"`
+	Body        string             `json:"body"`
+	CreatedAt   time.Time          `json:"created_at"`
+	Attachments []SharedAttachment `json:"attachments,omitempty"`
+	Links       []SharedLink       `json:"links,omitempty"`
+}
+
+type SharedAttachment struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Filename   string    `json:"filename"`
+	MimeType   string    `json:"mime_type"`
+	SizeBytes  int64     `json:"size_bytes"`
+	BlobHash   string    `json:"blob_hash,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	LinkedPath string    `json:"-"`
+	LinkedHash string    `json:"linked_hash,omitempty"`
+}
+
+type SharedLink struct {
+	URL         string `json:"url"`
+	Domain      string `json:"domain"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type PlatformInfo struct {
@@ -410,16 +440,18 @@ func (p PairingSession) State() string {
 }
 
 type TailscaleStatus struct {
-	Mode           string `json:"mode"`
-	Installed      bool   `json:"installed"`
-	Connected      bool   `json:"connected"`
-	DNSName        string `json:"dns_name"`
-	TailnetName    string `json:"tailnet_name"`
-	ServeActive    bool   `json:"serve_active"`
-	ServeVerified  bool   `json:"serve_verified"`
-	ServeURL       string `json:"serve_url"`
-	AuthURL        string `json:"auth_url,omitempty"`
-	EmbeddedActive bool   `json:"embedded_active,omitempty"`
+	Mode           string  `json:"mode"`
+	Installed      bool    `json:"installed"`
+	Connected      bool    `json:"connected"`
+	DNSName        string  `json:"dns_name"`
+	TailnetName    string  `json:"tailnet_name"`
+	ServeActive    bool    `json:"serve_active"`
+	ServeVerified  bool    `json:"serve_verified"`
+	ServeURL       string  `json:"serve_url"`
+	FunnelActive   bool    `json:"funnel_active"`
+	ShareURL       *string `json:"share_url,omitempty"`
+	AuthURL        string  `json:"auth_url,omitempty"`
+	EmbeddedActive bool    `json:"embedded_active,omitempty"`
 }
 
 type StorageStatus struct {
@@ -438,12 +470,19 @@ type StorageStatus struct {
 	CoWEnabled    bool   `json:"cow_enabled"`
 }
 
+type HubNetworkStatus struct {
+	ServerRole     string `json:"server_role,omitempty"`
+	Listen         string `json:"listen"`
+	ShareBaseURL   string `json:"share_base_url,omitempty"`
+	LANURL         string `json:"lan_url,omitempty"`
+	ShareSnapshots bool   `json:"share_snapshots"`
+}
+
 type HubStatus struct {
+	HubNetworkStatus
 	Version               string          `json:"version"`
 	LibraryID             string          `json:"library_id"`
-	ServerRole            string          `json:"server_role,omitempty"`
 	RelocatedTo           string          `json:"relocated_to,omitempty"`
-	Listen                string          `json:"listen"`
 	DataDir            string          `json:"data_dir"`
 	UptimeSec          int64           `json:"uptime_sec"`
 	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`

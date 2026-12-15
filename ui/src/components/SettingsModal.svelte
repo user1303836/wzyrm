@@ -3,6 +3,7 @@
   import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { parseTags } from '../lib/tags';
+  import { formatShareExpiry, shareLinkUrl, shareReachability } from '../lib/shareReachability';
   import type {
     APIToken,
     BackupStatus,
@@ -385,7 +386,7 @@
         .then((t) => (tokens = t))
         .catch(() => {});
       listShares()
-        .then((s) => (shares = s))
+        .then((s) => (shares = s.filter(link => !link.revoked_at && Date.parse(link.expires_at) > Date.now())))
         .catch(() => {});
       listRoutingRules()
         .then((r) => {
@@ -673,11 +674,7 @@
     return `${conds.length ? conds.join(' · ') : 'any drop'} → ${acts.join(' + ')}`;
   }
 
-  function fullShareUrl(s: ShareLink): string {
-    const base = remoteShareUrl || getEffectiveHubUrl();
-    const path = s.url || `/s/${s.token}`;
-    return path.startsWith('http') ? path : `${base.replace(/\/+$/, '')}${path}`;
-  }
+  const shareAccess = $derived(shareReachability(status, getEffectiveHubUrl()));
 
   async function handleRevokeShare(id: string) {
     try {
@@ -1876,21 +1873,25 @@
             {:else}
               <div class="space-y-1.5">
                 {#each shares as s (s.id)}
-                  {@const url = fullShareUrl(s)}
+                  {@const url = shareLinkUrl(shareAccess, s)}
                   <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
                     <div class="min-w-0">
                       <div class="font-medium text-[var(--ink-primary)] truncate">
                         {s.title || (s.attachment_ids?.length && !s.include_post ? `${s.attachment_ids.length} shared ${s.attachment_ids.length === 1 ? 'file' : 'files'}${s.item_ids.length ? ' and posts' : ''}` : `${s.item_ids.length} shared ${s.item_ids.length === 1 ? 'item' : 'items'}`)}
+                        <span class="font-mono-meta text-[11px] text-[var(--ink-muted)]" title={`Created ${formatTimeExact(s.created_at)}`}>/s/{s.token.slice(0, 10)}…</span>
                       </div>
                       <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-                        /s/{s.token.slice(0, 10)}… · created <time datetime={s.created_at} title={formatTimeExact(s.created_at)}>{formatRelativeDate(s.created_at)}</time>
+                        {s.live === false ? 'Snapshot' : 'Live'} · Expires <time datetime={s.expires_at} title={formatTimeExact(s.expires_at)}>{formatShareExpiry(new Date(s.expires_at))}</time>
                       </div>
+                      <div class="text-[11.5px] text-[var(--ink-secondary)]">{shareAccess.audience}</div>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        disabled={!url}
+                        title={shareAccess.audience}
                         onclick={() => copyText(url, `share-${s.id}`)}
-                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--ink-primary)] cursor-pointer"
+                        class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--ink-primary)] cursor-pointer disabled:cursor-default disabled:opacity-60"
                       >
                         {copiedKey === `share-${s.id}` ? 'Copied' : 'Copy'}
                       </button>

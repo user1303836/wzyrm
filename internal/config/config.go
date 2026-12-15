@@ -31,6 +31,7 @@ type WatchConfig struct {
 type ServerConfig struct {
 	Listen            string `toml:"listen"`
 	BaseURL           string `toml:"base_url"`
+	ShareBaseURL      string `toml:"share_base_url"`
 	MaxDirectUploadMB int64  `toml:"max_direct_upload_mb"`
 	Role              string `toml:"role"`          // "desktop" | "nas"
 	LANDiscovery      *bool  `toml:"lan_discovery"` // nil defaults to true on "nas", false on "desktop"
@@ -161,6 +162,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("WZYRM_BASE_URL"); v != "" {
 		cfg.Server.BaseURL = v
+	}
+	if v := os.Getenv("WZYRM_SHARE_BASE_URL"); v != "" {
+		cfg.Server.ShareBaseURL = v
 	}
 	if v := strings.TrimSpace(strings.ToLower(os.Getenv("WZYRM_SERVER_ROLE"))); v != "" {
 		cfg.Server.Role = v

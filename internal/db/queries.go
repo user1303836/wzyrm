@@ -2112,7 +2112,7 @@ func (d *DB) softDeleteItemTx(ctx context.Context, tx *sql.Tx, id, actorID strin
 	return ev, nil
 }
 
-// SweepExpired soft-deletes unpinned items past expires_at and returns emitted events.
+// SweepExpired discards expired share snapshots and soft-deletes expired, unpinned items.
 func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
 	// A move or pin must not invalidate the selection between the scan and deletion.
 	d.writeMu.Lock()
@@ -2123,6 +2123,12 @@ func (d *DB) SweepExpired(ctx context.Context) ([]*model.Event, error) {
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE shares SET snapshot_json='[]'
+		WHERE unixepoch(expires_at) < unixepoch(?) AND snapshot_json NOT IN ('', '[]')
+	`, now); err != nil {
+		return nil, err
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id FROM items
 		WHERE expires_at IS NOT NULL AND expires_at <= ? AND pinned = 0 AND deleted_at IS NULL

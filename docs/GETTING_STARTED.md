@@ -180,9 +180,11 @@ interval_seconds = 5
 ```
 
 ### Expiring 24h Read-Only Share Links
-Choose **Share** on a post, selected files or the Shelf. Review the preview before creating a link. To share the rest of a selected file’s post, turn on **Include original post note & sibling files**. Manage or revoke links in **Settings → Tokens & Shares**.
+Choose **Share** on a post, selected files or the Shelf. Check who can open the link, when it expires and what the recipient will see. Keep the computer or server with your library online. If only this computer can open links, copy or export the selection, or choose **Add a device** to set up Wi-Fi or Tailscale.
 
-> **Sharing outside your Tailnet:** By default, `/s/<token>` links work for devices on your Tailscale network (or LAN). If you want to send a 24-hour share link to someone outside your tailnet, expose only your hub's `/s/` path via Tailscale Funnel (e.g. `tailscale funnel --bg --set-path /s http://127.0.0.1:7433/s`) or a reverse proxy restricted strictly to `/s/*`.
+**Snapshot** freezes the preview. Later edits and new attachments stay private. For selected files, **Include post note** adds just the text. **Include entire post and all files** adds the rest. Turn on **Update link when I edit this post** only if you want a live link. Older links remain live. Check or revoke them in **Settings → Tokens & Shares**.
+
+Wi-Fi links work on your local network. Private Tailscale links require access to your Tailscale network. For public sharing, expose only `/s/` through Tailscale Funnel or a reverse proxy. Set `share_base_url` under `[server]` to the proxy origin, for example `https://share.example.org`. This setting alone does not open network access.
 
 ---
 

@@ -284,6 +284,8 @@ CREATE TABLE IF NOT EXISTS shares (
     attachment_ids_json TEXT NOT NULL DEFAULT '[]',
     include_post INTEGER NOT NULL DEFAULT 0,
     include_body INTEGER NOT NULL DEFAULT 0,
+    snapshot_json TEXT NOT NULL DEFAULT '',
+    is_live INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL,
