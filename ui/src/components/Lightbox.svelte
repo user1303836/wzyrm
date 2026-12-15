@@ -34,7 +34,7 @@
     initialShowText?: boolean;
     highlightQuery?: MatchContext;
     initialTimestampMs?: number;
-    channel: string;
+    channel?: string;
     tauriMac: boolean;
     storageAvailable: boolean;
     storageVolumeLabel: string;

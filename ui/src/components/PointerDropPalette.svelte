@@ -13,14 +13,15 @@
     libraryId: string | null;
     destination: string;
     onStage: (files: File[], reply: boolean) => void;
-    onSave: (files: File[], slug: string) => void;
+    onSave: (files: File[], channelId: string) => void;
   } = $props();
 
   let overSidebar = $state(false);
   let pointer: { x: number; y: number } | null = null;
   let count = $state(0);
   let anchor = $state<{ x: number; y: number } | null>(null);
-  let rows = $state.raw<Channel[]>([]);
+  let rowIds = $state.raw<string[]>([]);
+  const byId = $derived(new Map(channels.map(ch => [ch.id, ch])));
   let hover = $state('');
   let width = $state(0);
   let height = $state(0);
@@ -35,6 +36,7 @@
     draggingFiles = false;
     overSidebar = false;
     anchor = null;
+    rowIds = [];
     hover = '';
     count = 0;
   }
@@ -43,7 +45,7 @@
     if (!pointer || anchor) return;
     // Keep the dock still once opened so its rows can be reached.
     anchor = pointer;
-    rows = paletteChannels(channels, libraryId);
+    rowIds = paletteChannels(channels, libraryId).map(ch => ch.id);
   }
 
   function over(e: DragEvent) {
@@ -71,12 +73,12 @@
       return;
     }
     showPalette();
-    hover = target?.closest<HTMLElement>('[data-palette-channel]')?.dataset.paletteChannel ?? '';
+    hover = target?.closest<HTMLElement>('[data-palette-id]')?.dataset.paletteId ?? '';
   }
 
   function drop(e: DragEvent) {
     const target = e.target instanceof Element ? e.target : null;
-    const slug = anchor && e.altKey && target?.closest<HTMLElement>('[data-palette-channel]')?.dataset.paletteChannel;
+    const id = anchor && e.altKey && target?.closest<HTMLElement>('[data-palette-id]')?.dataset.paletteId;
     reset();
     if (e.defaultPrevented) return;
     if (shouldIgnoreFileDrop(e)) {
@@ -86,7 +88,7 @@
     if (!e.dataTransfer?.files.length) return;
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files);
-    if (slug) onSave(files, slug);
+    if (id) onSave(files, id);
     else onStage(files, !!target?.closest('[data-wzyrm-part="thread-drawer"]'));
   }
 </script>
@@ -101,7 +103,7 @@
   }}
   onkeyup={(e) => { if (e.key === 'Alt') { anchor = null; hover = ''; } }} />
 
-{#if position && rows.length}
+{#if position && rowIds.length}
   <div class="palette" data-wzyrm-part="drop-palette" bind:offsetWidth={width} bind:offsetHeight={height}
     style:left={position.left + 'px'} style:top={position.top + 'px'}>
     <div class="heading">
@@ -109,13 +111,14 @@
       {count ? `Drop ${count} ${count === 1 ? 'file' : 'files'} into...` : 'Drop files into...'}
     </div>
     <ul>
-      {#each rows as channel (channel.id)}
-        {@const scratch = channel.kind === 'scratchpad'}
-        <li data-palette-channel={channel.slug} class:active={hover === channel.slug} class:scratch
-          title={channelLabel(channel.slug)}>
+      {#each rowIds as id (id)}
+        {@const channel = byId.get(id)}
+        {@const scratch = channel?.kind === 'scratchpad'}
+        <li data-palette-id={id} data-palette-channel={channel?.slug} class:active={hover === id} class:scratch
+          title={channelLabel(channel)}>
           <Icon name={scratch ? 'inbox' : 'hash'} size={16} />
-          <span class="truncate">{channelLabel(channel.slug, false)}</span>
-          {#if hover === channel.slug}<Icon name="arrow-right" size={15} class="ml-auto" />{/if}
+          <span class="truncate">{channel ? channelLabel(channel, false) : 'Channel unavailable'}</span>
+          {#if hover === id && channel}<Icon name="arrow-right" size={15} class="ml-auto" />{/if}
         </li>
       {/each}
     </ul>
@@ -123,7 +126,7 @@
 {:else if draggingFiles && !overSidebar}
   <div data-wzyrm-part="file-drop" class="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/95 flex flex-col items-center justify-center gap-1">
     <Icon name="upload" size={20} class="text-[var(--accent)] mb-1.5" />
-    <div class="text-sm font-medium text-[var(--ink-primary)]">Drop into {destination}</div>
+    <div class="text-sm font-medium text-[var(--ink-primary)]">{destination ? `Drop into ${destination}` : 'Add to draft'}</div>
     <div class="text-xs text-[var(--ink-secondary)]">Hold {isMacPlatform ? '⌥' : 'Alt'} to choose channel</div>
   </div>
 {/if}

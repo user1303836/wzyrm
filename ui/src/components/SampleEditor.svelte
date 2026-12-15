@@ -62,7 +62,6 @@
   const level = $derived(p.sustain ? (20 * Math.log10(p.sustain)).toFixed(1) + ' dB' : 'Mute');
   const music = $derived(musicInfo(file));
   const regions = $derived(item ? namedRegions(item, file) : []);
-  const channel = $derived(item?.channel_slug || 'general');
   const piece = $derived({ ...mediaSource(file), derived_kind: 'audio_edit' as const, patch });
   const filename = $derived(sampleFilename(file, name));
   const output = $derived(wav && { result: wav.result, file: {
@@ -189,10 +188,10 @@
     const rendered = output, savedPiece = piece;
     saving = true;
     try {
-      const post = await savePiece(channel, savedPiece, { file: rendered.result.wav, name: rendered.file.filename });
+      const post = await savePiece(item.channel_id, savedPiece, { file: rendered.result.wav, name: rendered.file.filename });
       if (!disposed) {
         onSaved(post);
-        notice = 'Saved ' + rendered.file.filename + ' to ' + channelLabel(channel);
+        notice = 'Saved ' + rendered.file.filename + ' to ' + channelLabel(post.channel_slug);
       }
     } catch (e) {
       if (!disposed) fail(e instanceof Error ? e.message : 'Could not save this WAV.');
@@ -448,7 +447,7 @@
         <Icon name="grip" size={14} />{preparingDrag ? 'Preparing…' : 'Drag WAV'}
       </button>
       <button type="button" class="save" disabled={saving || !output || !item} onclick={save}>
-        {saving ? 'Saving…' : 'Save to ' + channelLabel(channel)}
+        {saving ? 'Saving…' : item?.channel_slug ? 'Save to ' + channelLabel(item.channel_slug) : 'Save WAV'}
       </button>
     </footer>
   {:else if !error}

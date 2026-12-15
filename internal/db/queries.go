@@ -208,6 +208,20 @@ func (d *DB) ResolveChannel(ctx context.Context, idOrSlug string) (id, slug stri
 	return
 }
 
+// ResolveDefaultChannel uses the same permanent destinations and order as the composer.
+func (d *DB) ResolveDefaultChannel(ctx context.Context) (id, slug string, err error) {
+	err = d.sql.QueryRowContext(ctx, `
+		SELECT id, slug FROM channels
+		WHERE kind <> 'scratchpad' AND slug <> '_' AND COALESCE(default_ttl_sec, 0) = 0
+		ORDER BY (slug = 'general') DESC, position, created_at
+		LIMIT 1
+	`).Scan(&id, &slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
 func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, error) {
 	return d.getChannelQ(ctx, d.sql, idOrSlug)
 }

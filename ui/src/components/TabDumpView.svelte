@@ -527,7 +527,7 @@
     const tab_ids = tabs.filter((tab) => selectedIds.has(tab.id)).map((tab) => tab.id);
     changingBatch = true;
     try {
-      const post = await savePiece(bulkMoveSlug, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
+      const post = await savePiece(bulkMoveId, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
       clearSelection();
       onToast(`Reference collection saved in ${channelLabel(post.channel_slug)}`);
       onMutated();
@@ -1454,7 +1454,7 @@
           class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
         >
           {#each channels as ch (ch.id)}
-            <option value={ch.id}>{channelLabel(ch.slug)}</option>
+            <option value={ch.id}>{channelLabel(ch)}</option>
           {/each}
         </select>
         <button

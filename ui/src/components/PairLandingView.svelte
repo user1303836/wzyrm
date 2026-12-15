@@ -139,7 +139,7 @@
       }
 
       phase = 'done';
-      window.location.replace('/#channel/general');
+      window.location.replace('/');
     } catch (err) {
       phase = 'error';
       errorMsg = err instanceof Error ? err.message : 'Could not finish pairing';

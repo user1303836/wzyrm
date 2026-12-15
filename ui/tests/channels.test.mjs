@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { channelIndex, mergeChannel } from '../src/lib/channels.ts';
+import { channelIndex, channelLabel, defaultNavigation, mergeChannel } from '../src/lib/channels.ts';
 
 const notes = { id: 'n', slug: 'notes', name: 'random-files', threads: [{ id: 'thread' }] };
 const other = { id: 'o', slug: 'other', name: 'Other' };
 const change = { id: 'n', old_slug: 'notes', slug: 'random-files', name: 'random-files' };
+
+test('initial navigation follows a renamed permanent channel or opens Everything', () => {
+  const temporary = [{ slug: '_' }, { slug: 'general', default_ttl_sec: 60 }];
+  assert.deepEqual(defaultNavigation(temporary), { kind: 'lens', lens: 'everything' });
+  assert.deepEqual(defaultNavigation([...temporary, { slug: 'kpop' }, other]), { kind: 'channel', slug: 'kpop' });
+});
+
+test('capture labels follow display-only renames without changing the address', () => {
+  const legacy = { id: 'g', name: 'kpop', slug: 'general' };
+  assert.equal(channelLabel(legacy), '#kpop');
+  assert.equal(channelLabel(legacy, false), 'kpop');
+  assert.equal(channelLabel(legacy.slug), '#general');
+  assert.equal(channelLabel({ ...legacy, name: '#Photos' }), '#Photos');
+  assert.equal(channelLabel({ slug: '_', name: '_' }), 'Scratchpad');
+});
 
 test('the response and live event preserve threads and change only the renamed channel', () => {
   const channels = [notes, other];
@@ -57,4 +72,22 @@ test('rename keeps filtered feed and thread keys distinct and repairs legacy out
   assert.equal(index.feedKey('tag:notes'), 'tag:notes');
   const queued = { channelId: 'notes', channelSlug: 'notes', files: [{}] };
   assert.deepEqual(index.drop(queued), { ...queued, channelId: 'n', channelSlug: 'random-files' });
+});
+
+test('outbox resolves legacy slugs on bootstrap but never redirects a deleted ID to a reused slug', () => {
+  const renamed = { ...notes, name: 'kpop', slug: 'kpop' };
+  const index = channelIndex([renamed], [notes]);
+  const file = new File(['photo'], 'cover.png');
+  const drop = { channelId: 'deleted', channelSlug: 'notes', files: [file] };
+  assert.equal(index.drop(drop), drop);
+  assert.equal(index.resolve('deleted', 'kpop'), undefined);
+  assert.equal(index.resolve('n', 'notes'), renamed);
+  assert.equal(index.resolve(undefined, 'notes'), renamed);
+  const fresh = channelIndex([renamed]);
+  for (const channelId of ['kpop', '', undefined]) {
+    const repaired = fresh.drop({ ...drop, channelId, channelSlug: 'kpop' });
+    assert.equal(repaired.channelId, 'n');
+    assert.equal(repaired.files[0], file);
+  }
+  assert.equal(fresh.resolve(undefined, 'general'), undefined);
 });

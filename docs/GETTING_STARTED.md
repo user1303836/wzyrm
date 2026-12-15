@@ -20,13 +20,15 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 1. Download the desktop installer for macOS, Windows, or Linux from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles `wzyrmd` inside itself so no extra setup is required. *(macOS preview builds: run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once after installing. Prefer building from source? Run `make build-desktop` or `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).)*
 2. On **Connect Your Hub**, pick **Use This Computer** on your primary machine (or click **Connect to your existing library** / **Restore from backup** on a second machine). The desktop app starts your local hub (`wzyrmd`) automatically on `http://127.0.0.1:7433`.
-3. Drop anything into **`#general`** (your permanent default channel): paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops. Choose **Keep** beside the expiry to keep a drop in Scratchpad permanently, or move it to a permanent channel. Global views like Media and Audio save to `#general` by default.
+3. Drop anything into **`#general`** on a new hub. Paste (`Cmd/Ctrl+V`), drag files in with instant image/video previews, add inline `#tags`, or use **`#_`** (`14d` Scratchpad) for temporary drops. Choose **Keep** beside the expiry to keep a drop in Scratchpad permanently, or move it to a permanent channel.
 
 ### Save without leaving your place
 
 Use the channel name beside **Save** to send one capture elsewhere. Type to filter the list, use the arrow keys to choose a channel, and press `Enter`. Press `Esc` to cancel. In a reply thread, **Reply** keeps your message in that thread.
 
-Each channel and thread keeps its own text draft on this device. Staged files stay with the draft while you switch views, until you reload or close the window.
+Global views like Media and Audio, Quick Capture, Dock drops and PWA shares default to `#general` when it exists and has no expiry. Otherwise they use the first permanent channel on the hub. If none exists, choose a destination in the app.
+
+Each channel and thread keeps its own text draft on this device. Renaming a channel updates the name beside **Save** and keeps the draft together. If the destination disappears, choose another channel. Staged files stay with the draft while you switch views, until you reload or close the window.
 
 Paste screenshots one after another. Drag the previews into order or focus a preview and press `Alt/Option` with the left or right arrow. **One post** keeps them together. **Split** saves each file separately in order, with your note on the first post and your `#tags` on every post.
 
@@ -35,7 +37,7 @@ To skip the composer, drop files directly onto a sidebar channel. Or hold `Optio
 ### Global Quick-Capture, Dock Drop & Double-`Cmd+C` (Desktop)
 
 - **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.
-- **Menu-Bar / Dock Drop:** Drag files directly onto the `wzyrm` macOS Dock icon (or open via tray) to save them in `#general`.
+- Drag files onto the **wzyrm Dock icon** on macOS to save them in the default permanent channel.
 - **Opt-In Double-`Cmd+C` Silent Stash:** Disabled by default. Enable it anytime from the menu-bar/tray icon or **Settings -> General**. When enabled, pressing `Cmd+C` twice quickly on text, a URL, or an image in any app silently stashes it into `#_` with zero Accessibility permission prompts.
 
 ### Automatic Media Downloads & Readable Articles

@@ -11,26 +11,44 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-let browser, daemon, home, baseURL, generalItems;
+let browser, closeHub, home, baseURL, generalItems;
 
-before(async () => {
+async function startHub() {
   const binary = resolve(process.env.WZYRM_TEST_DAEMON);
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const listen = '127.0.0.1:' + socket.address().port;
   await new Promise(done => socket.close(done));
-  baseURL = 'http://' + listen;
-  home = await mkdtemp(join(tmpdir(), 'wzyrm-bughunt-'));
-  daemon = spawn(binary, ['--data-dir', home, '--listen', listen, '--ts-mode', 'none'], {
+  const baseURL = 'http://' + listen;
+  const home = await mkdtemp(join(tmpdir(), 'wzyrm-bughunt-'));
+  const daemon = spawn(binary, ['--data-dir', home, '--listen', listen, '--ts-mode', 'none'], {
     env: { HOME: home, WZYRM_DATA_DIR: home, WZYRM_LAN_DISCOVERY: 'false', WZYRM_AUTO_DOWNLOAD_MEDIA: 'false' },
     stdio: 'inherit'
   });
-  await once(daemon, 'spawn');
-  for (let i = 0; i < 100; ++i) {
-    if (daemon.exitCode !== null) throw new Error('Test hub exited');
-    if (await fetch(baseURL).then(r => r.ok).catch(() => false)) break;
-    await delay(50);
+  async function close() {
+    if (daemon.pid && daemon.exitCode === null) {
+      const exited = once(daemon, 'exit');
+      daemon.kill();
+      await exited;
+    }
+    await rm(home, { recursive: true, force: true });
   }
+  try {
+    await once(daemon, 'spawn');
+    for (let i = 0; i < 100; ++i) {
+      if (daemon.exitCode !== null) throw new Error('Test hub exited');
+      if (await fetch(baseURL).then(r => r.ok).catch(() => false)) return { baseURL, home, close };
+      await delay(50);
+    }
+    throw new Error('Test hub did not start');
+  } catch (err) {
+    await close();
+    throw err;
+  }
+}
+
+before(async () => {
+  ({ home, baseURL, close: closeHub } = await startHub());
   const general = await (await fetch(baseURL + '/api/v1/channels/general')).json();
   generalItems = new RegExp(`/api/v1/channels/(?:general|${general.id})/items$`);
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -38,12 +56,7 @@ before(async () => {
 
 after(async () => {
   await browser?.close();
-  if (daemon?.pid && daemon.exitCode === null) {
-    const exited = once(daemon, 'exit');
-    daemon.kill();
-    await exited;
-  }
-  if (home) await rm(home, { recursive: true, force: true });
+  await closeHub?.();
 });
 
 async function openPage(t, sharedContext) {
@@ -65,6 +78,22 @@ async function cardAction(page, card, name) {
   await card.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('menuitem', { name, exact: true }).click();
 }
+
+test('a rename between the first empty bootstrap and socket connection is replayed', async t => {
+  const general = await renameableGeneral(t);
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.route('/api/v1/bootstrap', async route => {
+    const response = await route.fetch();
+    const boot = await response.json();
+    assert.equal(boot.latest_seq, 0);
+    await general.update('kpop');
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const page = await openPage(t, context);
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  await page.waitForURL('**/#channel/kpop');
+});
 
 test('a fresh hub opens persistent general and keeps Scratchpad distinct', async t => {
   const page = await openPage(t);
@@ -878,12 +907,17 @@ test('switching libraries retires the previous inspector and ignores late status
   const boot = await (await page.request.get('/api/v1/bootstrap')).json();
   const status = await (await page.request.get('/api/v1/status')).json();
   boot.server_info.library_id = status.hub.library_id = 'second-library';
+  const destination = boot.channels.find(channel => channel.slug === 'general');
+  destination.slug = destination.name = 'kpop';
   boot.status = status;
   await page.route('/api/v1/bootstrap', route => route.fulfill({ json: boot }));
   await page.route('**/api/v1/status*', route => route.fulfill({ json: status }));
   await page.route(url => generalItems.test(url.pathname), route => route.fulfill({ json: [] }));
   await page.locator('[data-relocation-switch-btn]').click();
   await page.waitForFunction(() => localStorage.wzyrm_library_id === 'second-library');
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  await page.waitForURL('**/#channel/kpop');
+  assert.equal(await composer.inputValue(), '');
   await card.waitFor({ state: 'detached' });
   await drawer.waitFor({ state: 'detached' });
   const oldResponse = page.waitForResponse(response => response.request() === previous.request());
@@ -913,9 +947,11 @@ test('browser Shelf drag reorders the saved references even after pointer cancel
     document.querySelector('[data-wzyrm-part="shelf"] [data-key]')?.dataset.key === 'item:' + id, entries[1]);
   await shelf.getByRole('button', { name: 'Save as Reference' }).click();
   const form = page.getByRole('dialog', { name: 'Save as Reference' });
-  const posted = page.waitForResponse(r => r.url().endsWith('/api/v1/items') && r.request().method() === 'POST');
+  const channelId = await form.getByLabel('Destination channel').inputValue();
+  const posted = page.waitForResponse(r => r.url().endsWith('/api/v1/channels/' + channelId + '/items') && r.request().method() === 'POST');
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   const result = await (await posted).json();
+  assert.equal(result.channel_id, channelId);
   assert.deepEqual(result.metadata.shelf_entries.map(e => e.item_id), [entries[1], entries[2], entries[0]]);
 });
 
@@ -1247,6 +1283,413 @@ test('type filters find captures older than the current channel page', { timeout
   await page.locator('article').getByText('Later note 101', { exact: true }).waitFor();
 });
 
+async function renameableGeneral(t) {
+  const { id } = await (await fetch(baseURL + '/api/v1/channels/general')).json();
+  const update = async (name, slug) => {
+    const response = await fetch(baseURL + '/api/v1/channels/' + id, {
+      method: 'PATCH', body: JSON.stringify({ name, slug })
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  t.after(() => update('general'));
+  return { id, update };
+}
+
+async function dropImage(page, target = 'main textarea', options = {}) {
+  await page.locator(target).evaluate(async (element, { type = 'drop', altKey = false }) => {
+    const dataTransfer = new DataTransfer();
+    const blob = await (await fetch('/icon-512.png')).blob();
+    dataTransfer.items.add(new File([blob], 'cover.png', { type: 'image/png' }));
+    element.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true, altKey }));
+  }, options);
+}
+
+async function submitImage(page, id) {
+  const saving = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+  await page.locator('main textarea').press('Enter');
+  const response = await saving;
+  assert.equal(new URL(response.url()).pathname, '/api/v1/channels/' + id + '/items');
+  assert.equal(response.status(), 201);
+  const post = await response.json();
+  assert.equal(post.channel_id, id);
+  assert.deepEqual(post.attachments.map(file => file.filename), ['cover.png']);
+  return post;
+}
+
+test('renamed general keeps staged captures on the local, live and fresh clients', async t => {
+  const general = await renameableGeneral(t);
+  const local = await openPage(t);
+  const remote = await openPage(t);
+  for (const page of [local, remote]) {
+    await page.locator('main textarea').fill('Before rename');
+    await dropImage(page);
+  }
+  await local.locator('[data-channel-drop-slug="general"]').click({ button: 'right' });
+  await local.getByRole('menuitem', { name: 'Rename Channel' }).click();
+  const rename = local.getByLabel('Rename #general');
+  await rename.fill('kpop');
+  await rename.press('Enter');
+  await remote.waitForURL('**/#channel/kpop');
+  const fresh = await openPage(t);
+  await dropImage(fresh);
+  for (const page of [local, remote, fresh]) {
+    await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+    assert.equal(await page.locator('main h1').textContent(), 'kpop');
+    const post = await submitImage(page, general.id);
+    assert.equal(post.body, page === fresh ? '' : 'Before rename');
+    assert.equal(post.channel_slug, 'kpop');
+    await page.locator(`main article[data-item-id="${post.id}"]`).waitFor();
+  }
+});
+
+test('a legacy display-only rename shows the same destination as the sidebar and posts by ID', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop', 'general');
+  const page = await openPage(t);
+  assert.equal(await page.locator('main h1').textContent(), 'kpop');
+  await dropImage(page);
+  assert.equal(await page.locator('main [aria-label^="Destination "]').innerText(), '#kpop');
+  await submitImage(page, general.id);
+});
+
+test('a reopened draft and a global paste from Everything follow the same renamed channel', async t => {
+  const general = await renameableGeneral(t);
+  const first = await openPage(t);
+  await first.locator('main textarea').fill('Draft saved before rename');
+  await first.waitForFunction(() => localStorage['wzyrm_drafts_v1:' + localStorage.wzyrm_library_id]?.includes('Draft saved before rename'));
+  const context = first.context();
+  await first.close();
+  await general.update('kpop');
+  const next = await openPage(t, context);
+  await next.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  assert.equal(await next.locator('main textarea').inputValue(), 'Draft saved before rename');
+  await next.getByRole('button', { name: 'Everything', exact: true }).click();
+  await next.evaluate(async () => {
+    const clipboardData = new DataTransfer();
+    const blob = await (await fetch('/icon-512.png')).blob();
+    clipboardData.items.add(new File([blob], 'cover.png', { type: 'image/png' }));
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData, cancelable: true }));
+  });
+  await general.update('live-shows');
+  await next.getByRole('button', { name: 'Destination #live-shows' }).waitFor();
+  const post = await submitImage(next, general.id);
+  assert.equal(post.body, 'Draft saved before rename');
+  assert.equal(post.channel_slug, 'live-shows');
+  assert.ok(next.url().endsWith('#lens/everything'));
+});
+
+test('a queued image for a deleted channel never follows its reused slug on reconnect', async t => {
+  const page = await openPage(t);
+  const context = page.context();
+  const create = async () => (await context.request.post('/api/v1/channels', { data: { name: 'reused' } })).json();
+  const first = await create();
+  await page.locator('[data-channel-drop-slug="reused"]').click();
+  await page.route('/api/v1/channels/' + first.id + '/items', route => route.abort(), { times: 1 });
+  await page.locator('main textarea').fill('Offline photo');
+  await dropImage(page);
+  await page.locator('main textarea').press('Enter');
+  await page.getByText(/Saved to offline queue/).waitFor();
+  await page.close();
+  assert.equal((await context.request.delete('/api/v1/channels/' + first.id)).status(), 200);
+  const replacement = await create();
+  assert.notEqual(first.id, replacement.id);
+  const next = await openPage(t, context);
+  const trigger = next.locator('[data-outbox-trigger]');
+  await trigger.getByText('1 needs attention').waitFor();
+  await trigger.click();
+  const panel = next.locator('[data-outbox-popover]');
+  await panel.getByText(/unavailable.*choose/i).waitFor();
+  assert.deepEqual(await (await context.request.get('/api/v1/channels/reused/items')).json(), []);
+  await panel.getByLabel('Change destination').selectOption(replacement.id);
+  await panel.getByText(/Destination changed/).waitFor();
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await trigger.waitFor({ state: 'detached' });
+  const saved = await (await context.request.get('/api/v1/channels/reused/items')).json();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].body, 'Offline photo');
+  assert.equal(saved[0].attachments[0].filename, 'cover.png');
+  await context.request.delete('/api/v1/channels/' + replacement.id);
+});
+
+test('switching to a library without general completes bootstrap and receives subsequent renames', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.addInitScript(() => {
+    localStorage.wzyrm_library_id = 'previous-library';
+    localStorage['wzyrm_drafts_v1:previous-library'] = JSON.stringify([['pending:general', 'Other library']]);
+  });
+  const page = await openPage(t, context);
+  await page.waitForURL('**/#channel/kpop');
+  assert.equal(await page.locator('main textarea').inputValue(), '');
+  await general.update('pop');
+  await page.getByRole('button', { name: 'Destination #pop', exact: true }).waitFor();
+  await dropImage(page);
+  await submitImage(page, general.id);
+});
+
+test('connecting two libraries copies complete items to the renamed channel and reports unavailable files', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const local = await startHub();
+  t.after(local.close);
+  const context = await browser.newContext({ baseURL: local.baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.route('**/api/v1/discovery/**', route => route.fulfill({ json: { hubs: [] } }));
+  await context.request.post('/api/v1/channels/general/items', { data: { body: 'Bring this note' } });
+  const image = await (await context.request.get('/icon-512.png')).body();
+  const source = await context.request.post('/api/v1/channels/general/items', { multipart: {
+    body: 'Keep this with the image', files: { name: 'important.png', mimeType: 'image/png', buffer: image }
+  } });
+  const original = await source.json();
+  await context.route(original.attachments[0].content_url, route => route.fulfill({ status: 503 }));
+  const page = await openPage(t, context);
+  const posts = [];
+  page.on('response', r => {
+    if (r.request().method() === 'POST' && r.url().endsWith('/items')) posts.push(r);
+  });
+  await page.getByTitle('Hub connection & Tailscale setup').click();
+  await page.getByText('Connect Existing Hub', { exact: true }).click();
+  await page.getByPlaceholder('https://mac-mini.your-tailnet.ts.net').fill(baseURL);
+  await page.locator('[data-bring-local-items]').check();
+  await page.getByRole('button', { name: 'Test & Connect' }).click();
+  await page.getByText(/Copied 1 item\. 1 could not be copied/).waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url(), baseURL + '/api/v1/channels/' + general.id + '/items');
+  assert.equal((await posts[0].json()).body, 'Bring this note');
+  assert.equal((await context.request.get('/api/v1/items/' + original.id)).status(), 200);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  await general.update('albums');
+  await page.getByRole('button', { name: 'Destination #albums' }).waitFor();
+  await dropImage(page);
+  await submitImage(page, general.id);
+});
+
+test('a pending v0.3.0 draft reopens under the renamed default in the same library', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const boot = await (await fetch(baseURL + '/api/v1/bootstrap')).json();
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.addInitScript(library => {
+    localStorage.wzyrm_library_id = library;
+    localStorage['wzyrm_drafts_v1:' + library] = JSON.stringify([['pending:general', 'Note from before the rename']]);
+  }, boot.server_info.library_id);
+  const page = await openPage(t, context);
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  assert.equal(await page.locator('main textarea').inputValue(), 'Note from before the rename');
+  await dropImage(page);
+  const post = await submitImage(page, general.id);
+  assert.equal(post.body, 'Note from before the rename');
+});
+
+test('with no permanent channel an early drop waits for an explicit destination', async t => {
+  const page = await browser.newPage({ baseURL, serviceWorkers: 'block' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(4000);
+  const pending = Promise.withResolvers();
+  await page.route('/api/v1/bootstrap', route => pending.resolve(route), { times: 1 });
+  await page.goto('/');
+  const route = await pending.promise;
+  const boot = await (await route.fetch()).json();
+  const scratch = boot.channels.find(channel => channel.slug === '_');
+  await dropImage(page);
+  await route.fulfill({ json: { ...boot, channels: [scratch] } });
+  await page.locator('[data-channel-drop-slug="_"]').waitFor();
+  await page.locator('main textarea').press('Enter');
+  await page.getByText('Choose an available channel', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Destination Choose channel' }).click();
+  await page.getByRole('option', { name: 'Scratchpad' }).click();
+  const post = await submitImage(page, scratch.id);
+  assert.ok(post.expires_at);
+});
+
+test('a cached desktop window waits for its hub configuration before sending', async t => {
+  const general = await renameableGeneral(t);
+  const first = await openPage(t);
+  await first.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith('wzyrm_start_v1:')));
+  const context = first.context();
+  await first.close();
+  await general.update('kpop');
+  await context.addInitScript(() => {
+    localStorage.wzyrm_hub_url = location.origin;
+    const config = Promise.withResolvers();
+    window.finishConfig = () => config.resolve({ url: location.origin, library_id: localStorage.wzyrm_library_id });
+    window.__TAURI__ = { core: { invoke: async name => name === 'get_hub_config' ? config.promise : null } };
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const posts = [];
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().endsWith('/items')) posts.push(r.url());
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Destination #general' }).waitFor();
+  await dropImage(page);
+  await page.locator('main textarea').press('Enter');
+  await page.getByText(/Checking your hub connection/).waitFor();
+  assert.deepEqual(posts, []);
+  await page.evaluate(() => window.finishConfig());
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  await submitImage(page, general.id);
+});
+
+test('a hub URL change cannot send an old draft before the destination is verified', async t => {
+  const page = await openPage(t);
+  const text = page.locator('main textarea');
+  await text.fill('Stay in this library');
+  await dropImage(page);
+  let posts = 0;
+  await page.route('**/unverified-hub/**', route => {
+    if (route.request().method() === 'POST') posts++;
+    return route.abort();
+  });
+  await page.evaluate(() => { localStorage.wzyrm_hub_url = location.origin + '/unverified-hub'; });
+  await text.press('Enter');
+  await page.getByText(/Reconnect.*before saving/i).waitFor();
+  assert.equal(posts, 0);
+  assert.equal(await text.inputValue(), 'Stay in this library');
+  assert.equal(await page.locator('[data-staged-file]').count(), 1);
+});
+
+test('an early drop survives a delayed bootstrap without general and Enter gives feedback', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const pending = Promise.withResolvers();
+  await page.route('/api/v1/bootstrap', route => pending.resolve(route), { times: 1 });
+  await page.goto('/#channel/general');
+  const bootstrap = await pending.promise;
+  await page.keyboard.press('Control+f');
+  await page.getByRole('button', { name: 'Edit channel #kpop' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-wzyrm-part="quick-find"]').waitFor({ state: 'detached' });
+  const text = page.locator('main textarea');
+  await text.fill('While connecting');
+  await dropImage(page);
+  await text.press('Enter');
+  await page.getByText('Choose an available channel', { exact: true }).waitFor();
+  await bootstrap.continue();
+  await page.getByRole('button', { name: 'Destination #kpop' }).waitFor();
+  assert.equal(await text.inputValue(), 'While connecting');
+  const post = await submitImage(page, general.id);
+  assert.equal(post.body, 'While connecting');
+});
+
+test('a chosen destination survives both renames and a deleted target requires an explicit choice', async t => {
+  const general = await renameableGeneral(t);
+  const page = await openPage(t);
+  const result = await page.request.post('/api/v1/channels', { data: { name: 'concerts' } });
+  const target = await result.json();
+  await page.locator('[data-channel-drop-slug="concerts"]').waitFor();
+  const text = page.locator('main textarea');
+  const choose = async name => {
+    await page.locator('main [aria-label^="Destination "]').click();
+    const search = page.getByRole('combobox', { name: 'Find a channel' });
+    await search.fill(name);
+    await search.press('Enter');
+  };
+  await text.fill('My photo');
+  await dropImage(page);
+  await choose('concerts');
+  await page.request.patch('/api/v1/channels/' + target.id, { data: { name: 'live' } });
+  await page.getByRole('button', { name: 'Destination #live' }).waitFor();
+  await general.update('kpop');
+  await page.waitForURL('**/#channel/kpop');
+  assert.equal(await text.inputValue(), 'My photo');
+  assert.equal(await page.locator('main [aria-label^="Destination "]').innerText(), '#live');
+  assert.equal((await page.request.delete('/api/v1/channels/' + target.id)).status(), 200);
+  await page.getByRole('button', { name: 'Destination Choose channel' }).waitFor();
+  await text.press('Enter');
+  await page.getByText('Choose an available channel', { exact: true }).waitFor();
+  await choose('kpop');
+  const post = await submitImage(page, general.id);
+  assert.equal(post.body, 'My photo');
+});
+
+test('a rejected destination keeps the file and note for a single retry in another channel', async t => {
+  const page = await openPage(t);
+  const notes = await (await page.request.get('/api/v1/channels/notes')).json();
+  const text = page.locator('main textarea');
+  await text.fill('Retry this capture');
+  await dropImage(page);
+  await page.route(generalItems, route => route.fulfill({ status: 404, json: { error: 'not found' } }), { times: 1 });
+  await text.press('Enter');
+  await page.getByText(/channel.*unavailable.*choose/i).waitFor();
+  const transfers = page.locator('[data-outbox-trigger]');
+  await transfers.waitFor();
+  assert.equal(await text.inputValue(), 'Retry this capture');
+  await page.getByRole('button', { name: 'Destination #general' }).click();
+  const search = page.getByRole('combobox', { name: 'Find a channel' });
+  await search.fill('notes');
+  await search.press('Enter');
+  const post = await submitImage(page, notes.id);
+  assert.equal(post.body, 'Retry this capture');
+  await transfers.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Destination #general' }).waitFor();
+});
+
+test('Quick Capture can retry a failed initial channel lookup without losing a staged image', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const page = await browser.newPage({ baseURL, serviceWorkers: 'block' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(4000);
+  await page.route('/api/v1/bootstrap', route => route.abort(), { times: 1 });
+  await page.goto('/?mode=quick-capture');
+  await page.getByText(/Reconnect to load channels/).waitFor();
+  await dropImage(page, 'textarea');
+  const saving = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+  await page.locator('textarea').press('Enter');
+  const response = await saving;
+  assert.equal(response.status(), 201);
+  const post = await response.json();
+  assert.equal(post.channel_id, general.id);
+  assert.equal(post.attachments[0].filename, 'cover.png');
+});
+
+test('Quick Capture waits for a real destination and follows live renames and deletions', async t => {
+  const general = await renameableGeneral(t);
+  await general.update('kpop');
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const pending = Promise.withResolvers();
+  await page.route('/api/v1/bootstrap', route => pending.resolve(route), { times: 1 });
+  await page.goto('/?mode=quick-capture');
+  const bootstrap = await pending.promise;
+  const text = page.locator('textarea');
+  const picker = page.getByRole('button', { name: 'Switch target channel' });
+  await text.fill('Quick capture');
+  await dropImage(page, 'textarea');
+  const saving = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+  await text.press('Enter');
+  await bootstrap.continue();
+  const response = await saving;
+  assert.equal(new URL(response.url()).pathname, '/api/v1/channels/' + general.id + '/items');
+  assert.equal(response.status(), 201);
+  assert.equal((await response.json()).attachments[0].filename, 'cover.png');
+  await general.update('pop');
+  await picker.getByText('#pop', { exact: true }).waitFor();
+  const created = await page.request.post('/api/v1/channels', { data: { name: 'temporary-room' } });
+  const target = await created.json();
+  await picker.click();
+  await page.getByRole('option', { name: '#temporary-room' }).click();
+  await text.fill('Still here');
+  await page.request.delete('/api/v1/channels/' + target.id);
+  await picker.getByText('Choose channel').waitFor();
+  await text.press('Enter');
+  await page.getByText(/choose an available channel/i).waitFor();
+  assert.equal(await text.inputValue(), 'Still here');
+});
+
 test('composer restores each draft and redirects one capture without switching views', async t => {
   const page = await openPage(t);
   const composer = page.locator('main [data-wzyrm-part="composer"]');
@@ -1397,6 +1840,30 @@ test('composer appends global and local clipboard images, reorders them and spli
   await text.press('Enter');
   const item = await (await grouped).json();
   assert.deepEqual(item.attachments.map(file => file.filename), ['image-2.png', 'image.png']);
+});
+
+test('the open drop palette and sidebar follow a renamed favorite by ID during a drag', async t => {
+  const general = await renameableGeneral(t);
+  const page = await openPage(t);
+  await page.locator('[data-channel-drop-slug="general"]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Add to Favorites' }).click();
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.locator('main textarea').fill('Leave this draft here');
+  await dropImage(page, 'main', { type: 'dragover', altKey: true });
+  const first = page.locator('[data-palette-channel]').first();
+  assert.equal(await first.getAttribute('data-palette-channel'), 'general');
+  await general.update('kpop');
+  await page.getByRole('region', { name: 'Favorites' }).getByText('kpop').waitFor();
+  assert.equal(await first.getAttribute('data-palette-channel'), 'kpop');
+  for (const target of ['[data-palette-channel="kpop"]', '[aria-label="Favorites"] [data-channel-drop-slug="kpop"]']) {
+    const sending = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/items'));
+    await dropImage(page, target, { altKey: true });
+    const response = await sending;
+    assert.equal(new URL(response.url()).pathname, '/api/v1/channels/' + general.id + '/items');
+    assert.equal(response.status(), 201);
+    assert.equal((await response.json()).channel_id, general.id);
+    assert.equal(await page.locator('main textarea').inputValue(), 'Leave this draft here');
+  }
 });
 
 test('external files drop directly on a sidebar channel or an anchored Alt palette row', async t => {

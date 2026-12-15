@@ -339,7 +339,6 @@
   }
 
   async function handleSubmit() {
-    if (!reply && !channel) return;
     textareaEl?.focus();
     await draft.submit(onSubmit, true);
   }
@@ -559,7 +558,7 @@
           <ChannelDestPicker {channels} {channel} onPick={(ch) => { onPick(ch); void tick().then(focus); }} />
         {/if}
         {#if !mobile.current || hasDraft}
-          <button type="button" class="send" disabled={!hasDraft || (!reply && !channel)} onclick={handleSubmit}
+          <button type="button" class="send" disabled={!hasDraft} onclick={handleSubmit}
             data-tip={offline && !reply ? 'Save to Outbox' : action} data-shortcut="Enter" aria-label={action} aria-busy={sending && !hasDraft}>
             {action}
           </button>

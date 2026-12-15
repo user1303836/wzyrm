@@ -69,6 +69,7 @@
     discoverNearbyHubs,
     fetchAttachmentLocation,
     fetchBootstrap,
+    fetchChannels,
     fetchChannelItems,
     fetchItemsPage,
     type PageCursor,
@@ -132,9 +133,9 @@
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
   import { updateDownloads, type DownloadState } from './lib/downloads';
-  import { channelIndex, channelLabel, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
-  import { channelCapture } from './lib/capture';
-  import { createDrafts, TransferDrafts, type Draft } from './lib/drafts';
+  import { channelIndex, channelLabel, defaultNavigation, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
+  import { channelCapture, unavailableDestination } from './lib/capture';
+  import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
   import { rememberChannel } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
@@ -269,12 +270,15 @@
   const initialHub = getEffectiveHubUrl();
   const cached = auxiliaryWindow || isPairRoute ? null : loadLocalCache(initialHub, initialLibraryId);
   const lastChannel = cached?.channels.find(c => c.id === cached.channelId);
-  const startNav: NavTarget = navFromHash(location.hash, cached?.savedViews) ??
-    { kind: 'channel', slug: lastChannel?.slug ?? 'general', threadId: null };
+  const requestedNav = navFromHash(location.hash, cached?.savedViews);
+  let openingDefault = !requestedNav && !lastChannel;
+  const startNav: NavTarget = requestedNav ?? (lastChannel
+    ? { kind: 'channel', slug: lastChannel.slug } : defaultNavigation(cached?.channels ?? []));
   const warm = startNav.kind === 'channel' && !startNav.threadId && startNav.slug === lastChannel?.slug;
 
   let categories = $state<Category[]>(cached?.categories ?? []);
   let channels = $state<Channel[]>(cached?.channels ?? []);
+  let channelHub = inTauri ? undefined : initialHub;
   const currentChannels = $derived(channelIndex(channels));
   let channelRevision = 0;
   let tags = $state<Tag[]>(cached?.tags ?? []);
@@ -411,6 +415,7 @@
   let composeHeight = $state(0);
   let toastHeight = $state(0);
   let connectionRevision = $state(0);
+  let connectionAttempt = 0;
   let recentRevision = $state(0);
   let pairedDevice = $state.raw<PairedDevice | null>(null);
   let firstDrop = $state.raw<Item | null>(null);
@@ -459,7 +464,7 @@
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
   let tabDumpModalOpen = $state(false);
-  let tabDumpModalChannelSlug = $state<string | null>(null);
+  let tabDumpModalChannelId = $state<string | null>(null);
   let pendingDeleteChannel = $state<Channel | null>(null);
   let deletingChannel = $state(false);
   let uiZoom = $state<number>(1.0);
@@ -619,19 +624,14 @@
     return items.filter((it) => it.pinned).length;
   });
 
-  const composeChannelSlug = $derived(
-    activeNav.kind === 'channel'
-      ? activeNav.slug
-      : permanentDestination(channels)?.slug ?? 'general'
-  );
-
-  const homeChannelId = $derived(channels.find(ch => ch.slug === composeChannelSlug)?.id);
+  const homeChannel = $derived(activeNav.kind === 'channel' ? activeChannel : permanentDestination(channels));
+  const homeChannelId = $derived(homeChannel?.id);
+  const pendingDraft = $derived(activeNav.kind === 'channel' ? `pending:${activeNav.slug}` : pendingDefaultDraft);
   const defaultCapture = $derived.by(() => {
     const threadId = activeNav.kind === 'channel' ? activeNav.threadId ?? null : null;
-    const provisional = `pending:${composeChannelSlug}`;
     const draft = threadId ? draftFor(activeLibraryId, `thread:${threadId}`)
-      : homeChannelId ? draftFor(activeLibraryId, `channel:${homeChannelId}`, provisional)
-      : draftFor(activeLibraryId, provisional);
+      : homeChannelId ? draftFor(activeLibraryId, `channel:${homeChannelId}`, pendingDraft)
+      : draftFor(activeLibraryId, pendingDraft, pendingDraft);
     return { channelId: homeChannelId, threadId, draft };
   });
   const replyDraft = $derived.by(() => {
@@ -640,20 +640,21 @@
     return activeReplyThreadId ? draftFor(activeLibraryId, `thread:${activeReplyThreadId}`, provisional)
       : draftFor(activeLibraryId, provisional);
   });
-  let capture = $derived(defaultCapture);
-  const destination = $derived(channels.find(ch => ch.id === capture.channelId));
+  let pickedCapture = $state.raw<typeof defaultCapture>();
+  const capture = $derived(pickedCapture ?? defaultCapture);
+  const destination = $derived(currentChannels.resolve(capture.channelId));
 
   function pickDestination(channel: Channel) {
     const target = channel.id === homeChannelId ? defaultCapture : {
       channelId: channel.id, threadId: null, draft: draftFor(activeLibraryId, `channel:${channel.id}`)
     };
-    capture = { ...target, draft: capture.draft.redirect(target.draft) };
+    pickedCapture = { ...target, draft: transferDrafts.redirect(capture.draft, target.draft) };
   }
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
   $effect(() => {
-    if (!auxiliaryWindow && !isPairRoute && activeLibraryId && channels.length) {
-      void shelf.setChannel(composeChannelSlug).catch(() => {});
+    if (!auxiliaryWindow && !isPairRoute && activeLibraryId && homeChannel) {
+      void shelf.setChannel(homeChannel.slug, homeChannel.id).catch(() => {});
     }
   });
 
@@ -670,7 +671,7 @@
       typeFilter === 'all' &&
       !resolvedDateFilter &&
       activeNav.kind === 'channel' &&
-      activeNav.slug === 'general' &&
+      !!activeChannel && activeChannel.id === permanentDestination(channels)?.id &&
       !activeNav.threadId &&
       totalLibraryItems === 0 &&
       offlineDrops.length === 0
@@ -1961,7 +1962,7 @@
         label: 'Dump Browser Tabs Here',
         icon: 'app-window',
         onSelect: () => {
-          tabDumpModalChannelSlug = ch.slug;
+          tabDumpModalChannelId = ch.id;
           tabDumpModalOpen = true;
         }
       });
@@ -2010,9 +2011,30 @@
 
   function replaceChannels(next: Channel[]) {
     const index = channelIndex(next, channels);
+    const nav = index.nav(activeNav);
+    const missing = nav.kind === 'channel' && !next.some(c => c.slug === nav.slug);
+    if (channels.length && currentChannels.resolve(capture.channelId) && !index.resolve(capture.channelId)) {
+      pickedCapture = capture.draft.hasWork ? capture : undefined;
+      if (pickedCapture) showToast('That channel is unavailable. Choose a channel to save your draft.');
+    } else if (nav.kind !== 'channel' && homeChannelId && homeChannelId !== permanentDestination(next)?.id &&
+        !pickedCapture && capture.draft.hasWork) {
+      pickedCapture = capture;
+    }
+    if ((openingDefault || missing) && !homeChannelId && activeLibraryId) {
+      const channel = permanentDestination(next);
+      draftFor(activeLibraryId, channel ? `channel:${channel.id}` : pendingDefaultDraft, pendingDraft);
+    }
     channels = next;
+    activeNav = openingDefault || missing ? defaultNavigation(next) : nav;
+    if (openingDefault) {
+      openingDefault = false;
+      navigation.rewrite(state => ({ ...state, activeNav }));
+    } else if (missing) {
+      items = [];
+      navigation.rewrite(state => state.activeNav.kind === 'channel' && state.activeNav.slug === nav.slug
+        ? { ...state, activeNav } : state);
+    }
     if (!index.renamed.size) return;
-    activeNav = index.nav(activeNav);
     replaceSavedViews(savedViews.map((view) => ({ ...view, query: index.query(view.query) })));
     const renameSearch = (state?: QuickFindState) => state && {
       ...state, query: index.query(state.query), scope: index.renamed.get(state.scope ?? '') ?? state.scope
@@ -2021,7 +2043,6 @@
     navigation.rewrite((state) => ({
       ...state, activeNav: index.nav(state.activeNav), quickFind: renameSearch(state.quickFind)
     }));
-    if (tabDumpModalChannelSlug) tabDumpModalChannelSlug = index.renamed.get(tabDumpModalChannelSlug) ?? tabDumpModalChannelSlug;
     if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
 
     items = items.map(index.item);
@@ -2057,7 +2078,7 @@
     try {
       const updated = await updateChannel(ch.id, { name: newName });
       applyChannelUpdate(updated);
-      showToast(`Renamed to #${channels.find((c) => c.id === ch.id)?.slug ?? updated.slug}`);
+      showToast(`Renamed to ${channelLabel(channels.find((c) => c.id === ch.id) ?? updated)}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Rename failed');
     }
@@ -2068,15 +2089,13 @@
     if (!ch || deletingChannel) return;
     deletingChannel = true;
     try {
-      await deleteChannel(ch.slug);
+      await deleteChannel(ch.id);
       pendingDeleteChannel = null;
-      await refreshBootstrap();
-      if (activeNav.kind === 'channel' && activeNav.slug === ch.slug) {
-        const fallbackSlug =
-          permanentDestination(channels)?.slug ?? 'general';
-        await selectNav({ kind: 'channel', slug: fallbackSlug });
+      if (channels.some(c => c.id === ch.id)) {
+        handleContainerRemoved({ type: 'channel.deleted', channel_id: ch.id });
       }
-      showToast(`Deleted #${ch.slug}`);
+      await refreshBootstrap();
+      showToast(`Deleted ${channelLabel(ch)}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Delete channel failed');
     } finally {
@@ -2093,6 +2112,9 @@
         quietSession = undefined;
         resetRecovery();
         connectionRevision++;
+        latestSeq = 0;
+        pickedCapture = undefined;
+        channels = [];
         activeArena = null;
         cancelLiveRefresh();
         feedRequestSeq++;
@@ -2119,7 +2141,8 @@
         readerMatch = undefined;
         noteMatch = undefined;
         overlayRequest?.abort();
-        activeNav = { kind: 'channel', slug: 'general' };
+        openingDefault = true;
+        activeNav = defaultNavigation(channels);
         applyWorkspace(workspaceState(activeNav, 'stream', clean));
         navigation.reset();
         aroundAnchor = null;
@@ -2318,67 +2341,78 @@
     sourceBaseUrl: string;
     sourceToken: string | null;
   }): Promise<number> {
+    const revision = connectionRevision;
+    if (!channelsAreCurrent() || !channels.length) throw new Error('Reconnect before copying local items.');
     const srcBase = opts.sourceBaseUrl.replace(/\/+$/, '');
     const srcHeaders: Record<string, string> = {};
     if (opts.sourceToken) srcHeaders['Authorization'] = `Bearer ${opts.sourceToken}`;
 
     const listResp = await fetch(`${srcBase}/api/v1/items?limit=50`, { headers: srcHeaders });
-    if (!listResp.ok) return 0;
+    if (!listResp.ok) throw new Error('Could not read the local items.');
     const rawItems = (await listResp.json()) as Item[];
     if (!Array.isArray(rawItems) || rawItems.length === 0) return 0;
 
-    let targetChannels: Set<string> = new Set(['general', '_']);
-    try {
-      const targetBoot = await fetchBootstrap();
-      targetChannels = new Set(targetBoot.channels.map((c) => c.slug));
-    } catch {}
-
     let transferred = 0;
+    let failed = 0;
     const ordered = [...rawItems].reverse();
     for (const srcItem of ordered) {
       if (srcItem.metadata?.kind === 'tab_dump') continue;
-      const slug =
-        srcItem.channel_slug && targetChannels.has(srcItem.channel_slug)
-          ? srcItem.channel_slug
-          : targetChannels.has('general')
-            ? 'general'
-            : [...targetChannels][0] || 'general';
+      const destination = currentChannels.resolve(undefined, srcItem.channel_slug) ?? permanentDestination(channels);
+      if (!destination) {
+        failed++;
+        continue;
+      }
 
       const files: { file: Blob; name: string; type: string }[] = [];
       for (const att of srcItem.attachments ?? []) {
-        if (att.source_offline || !att.content_url) continue;
+        if (att.source_offline || !att.content_url) break;
         try {
           const attUrl = att.content_url.startsWith('http')
             ? att.content_url
             : `${srcBase}${att.content_url.startsWith('/') ? '' : '/'}${att.content_url}`;
           const fResp = await fetch(attUrl, { headers: srcHeaders });
-          if (fResp.ok) {
-            const blob = await fResp.blob();
-            files.push({
-              file: blob,
-              name: att.filename,
-              type: att.mime_type || blob.type || 'application/octet-stream'
-            });
-          }
-        } catch {}
+          if (!fResp.ok) break;
+          const blob = await fResp.blob();
+          files.push({
+            file: blob,
+            name: att.filename,
+            type: att.mime_type || blob.type || 'application/octet-stream'
+          });
+        } catch {
+          break;
+        }
       }
 
+      if (files.length !== (srcItem.attachments?.length ?? 0)) {
+        failed++;
+        continue;
+      }
       if (!srcItem.body?.trim() && files.length === 0) continue;
+      if (revision !== connectionRevision || !channelsAreCurrent()) throw new Error('Library changed. Copy stopped.');
       try {
-        await postItem(slug, { body: srcItem.body, files });
+        await postItem(destination.id, { body: srcItem.body, files });
         transferred++;
-      } catch {}
+      } catch {
+        failed++;
+      }
     }
+    if (failed) throw new Error(`Copied ${transferred} ${transferred === 1 ? 'item' : 'items'}. ${failed} could not be copied. The originals are still on this computer.`);
     return transferred;
   }
 
   async function refreshStatus(forceRefresh = false) {
     const revision = connectionRevision;
+    const hub = getEffectiveHubUrl();
     try {
       const status = await fetchStatus(forceRefresh);
-      if (revision !== connectionRevision) return;
+      if (revision !== connectionRevision || hub !== getEffectiveHubUrl() || hub !== channelHub) return;
+      const library = status.hub?.library_id;
+      if (library && activeLibraryId && activeLibraryId !== library) {
+        void handleHubReconnected();
+        return;
+      }
       statusInfo = status;
-      adoptLibraryIdentity(statusInfo.hub?.library_id);
+      adoptLibraryIdentity(library);
       const effEnabled =
         statusInfo.media?.enabled ??
         statusInfo.hub?.auto_download_media ??
@@ -2425,8 +2459,11 @@
     signal?: AbortSignal,
     retryDelays?: readonly number[]
   ): Promise<BootstrapResponse | null> {
+    const hub = getEffectiveHubUrl();
     const chRev = channelRevision;
-    const connRev = connectionRevision;
+    let connRev = connectionRevision;
+    const current = () => !signal?.aborted && hub === getEffectiveHubUrl() &&
+      chRev === channelRevision && connRev === connectionRevision;
     try {
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
@@ -2434,11 +2471,11 @@
         ? await retryTransient(() => fetchBootstrap(signal), {
             delaysMs: retryDelays,
             signal,
-            shouldRetry: (err) => isRetryableConnectError(err) && chRev === channelRevision && connRev === connectionRevision,
-            shouldContinue: () => chRev === channelRevision && connRev === connectionRevision
+            shouldRetry: (err) => isRetryableConnectError(err) && current(),
+            shouldContinue: current
           })
         : await fetchBootstrap(signal);
-      if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
+      if (!current()) return null;
       const name = boot.device_name || detectDefaultDevice();
       if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
       categories = boot.categories;
@@ -2446,6 +2483,8 @@
       const library = boot.server_info?.library_id ?? boot.status?.hub?.library_id;
       const initial = !channels.length || activeLibraryId !== library;
       adoptLibraryIdentity(library);
+      connRev = connectionRevision;
+      channelHub = hub;
       if (initial || !trashRequest) scheduleTrashRefresh();
       replaceChannels(boot.channels);
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
@@ -2454,22 +2493,10 @@
       serverInfo = boot.server_info;
       if (boot.custom_themes) {
         await reconcileCustomThemes(boot.custom_themes, false);
-        if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
+        if (!current()) return null;
       }
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
-
-      if (activeNav.kind === 'channel' && boot.channels.length) {
-        const navSlug = activeNav.slug;
-        if (
-          !boot.channels.some((c) => c.slug === navSlug) &&
-          (initial || navSlug === 'general' || navSlug === lastChannel?.slug)
-        ) {
-          const fallback = permanentDestination(boot.channels);
-          items = [];
-          if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
-        }
-      }
 
       const effEnabled =
         boot.status?.media?.enabled ??
@@ -2495,10 +2522,10 @@
       if (boot.prefs) applyPrefsObject(boot.prefs);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
-      void saveCachedBootstrap(boot, library ?? activeLibraryId, getEffectiveHubUrl());
+      void saveCachedBootstrap(boot, library ?? activeLibraryId, hub);
       return boot;
     } catch {
-      if (!signal?.aborted && connRev === connectionRevision) isOffline = true;
+      if (current()) isOffline = true;
       return null;
     }
   }
@@ -2948,7 +2975,7 @@
         showNewThread = !showNewThread;
         break;
       case 'tabs':
-        tabDumpModalChannelSlug = null;
+        tabDumpModalChannelId = null;
         tabDumpModalOpen = true;
         break;
       case 'inspector': toggleInspector(); break;
@@ -3042,7 +3069,8 @@
 
   function queuedInFeed(drop: QueuedDrop, nav: NavTarget) {
     return drop.state !== 'needs_attention' && ((nav.kind === 'lens' && nav.lens === 'everything') ||
-      (nav.kind === 'channel' && nav.slug === drop.channelSlug && (nav.threadId ?? null) === (drop.threadId ?? null)));
+      (nav.kind === 'channel' && currentChannels.resolve(drop.channelId)?.slug === nav.slug &&
+        (nav.threadId ?? null) === (drop.threadId ?? null)));
   }
 
   async function mergeQueuedItems(nav: NavTarget, serverItems: Item[]): Promise<Item[]> {
@@ -3061,9 +3089,17 @@
     items = [...queued, ...items.filter(it => !it._queued)];
   }
 
+  function channelsAreCurrent() {
+    return channelHub === getEffectiveHubUrl() && (getStoredLibraryId() ?? activeLibraryId) === activeLibraryId;
+  }
+
   async function flushOfflineQueue(opts?: { includeFailed?: boolean; targetId?: string }) {
     const library = activeLibraryId;
     if (flushingQueue || changingDrop || !library) return;
+    if (!channels.length || !channelsAreCurrent()) {
+      if (opts) showToast('Reconnect to your library before saving.');
+      return;
+    }
     const revision = connectionRevision;
     flushingQueue = true;
     try {
@@ -3090,11 +3126,13 @@
       let sentAny = false;
       let routed = false;
       for (const drop of candidates) {
-        if (revision !== connectionRevision || library !== activeLibraryId) return;
+        if (revision !== connectionRevision || library !== activeLibraryId || !channelsAreCurrent()) return;
         let sentItemId = drop.sentItemId;
         try {
           if (!sentItemId) {
-            const saved = await postItem(drop.channelId || drop.channelSlug, {
+            const target = currentChannels.resolve(drop.channelId);
+            if (!target) throw new HttpError(404, unavailableDestination);
+            const saved = await postItem(target.id, {
               captureId: drop.id,
               body: drop.body,
               threadId: drop.threadId,
@@ -3131,13 +3169,14 @@
             break;
           }
           if (err instanceof HttpError) {
+            const lastError = err.status === 404 ? unavailableDestination : err.message || `Rejected (HTTP ${err.status})`;
             await updateOfflineDrop({
               ...drop,
               state: 'needs_attention',
-              lastError: err.message || `Rejected (HTTP ${err.status})`,
+              lastError,
               attempts
             }).catch(() => {});
-            showToast(`Queued item needs attention: ${err.message}`);
+            showToast(`Queued item needs attention. ${lastError}`);
             continue;
           }
           await updateOfflineDrop({
@@ -3179,15 +3218,17 @@
     async function edit() {
       const drop = (await readOutbox(library)).find(d => d.id === id);
       if (!drop || revision !== connectionRevision) return;
-      const channel = channels.find(c => c.id === (target ?? drop.channelId)) ?? permanentDestination(channels);
+      const channel = currentChannels.resolve(target ?? drop.channelId);
       if (action === 'change') {
-        if (!channel || channel.id !== target || drop.sentItemId) return;
+        if (drop.sentItemId) return;
+        if (!channel || channel.id !== target) return showToast('Choose an available channel in Transfers.');
         await updateOfflineDrop(changeDestination(drop, channel));
         transferDrafts.release(id);
         return;
       }
       if (action === 'restore') {
-        if (!channel || drop.sentItemId) return;
+        if (drop.sentItemId) return;
+        if (!channel) return showToast('Choose an available channel in Transfers.');
         const threadId = channel.id === drop.channelId ? drop.threadId ?? null : null;
         const draft = draftFor(library, threadId ? `thread:${threadId}` : `channel:${channel.id}`);
         const files = transferFiles(drop);
@@ -3204,7 +3245,7 @@
         }
         if (revision !== connectionRevision) return;
         void selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId });
-        capture = { channelId: channel.id, threadId, draft };
+        pickedCapture = { channelId: channel.id, threadId, draft };
         await tick();
         composerRef?.focus();
         return;
@@ -3315,6 +3356,7 @@
   }
 
   async function selectNav(nav: NavTarget, jump?: Item, restore?: NavSnapshot) {
+    openingDefault = false;
     const before = restore ? null : captureNavigation();
     const channel = nav.kind === 'channel' && channels.find((c) => c.slug === nav.slug);
     const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId);
@@ -3324,6 +3366,7 @@
     restoreLoop = null;
     quickFind = undefined;
     readerLink = lightboxEntry = null;
+    pickedCapture = undefined;
     activeNav = nav;
     revealFeed();
     aroundAnchor = null;
@@ -3475,22 +3518,32 @@
   async function handleSendDrop(posts: CapturePost[]) {
     const target = capture;
     const saved = await saveToChannel(posts, destination, target.threadId, false, target.draft);
-    if (saved === posts.length && capture === target && !target.draft.hasContent) capture = defaultCapture;
+    if (saved === posts.length && capture === target && !target.draft.hasContent) pickedCapture = undefined;
     return saved;
   }
 
-  function dropOnChannel(files: File[], slug: string) {
-    void saveToChannel([{ body: '', files }], channels.find(ch => ch.slug === slug), null, true);
+  function dropOnChannel(files: File[], channelId: string) {
+    const channel = currentChannels.resolve(channelId);
+    if (!channel || !channelsAreCurrent()) {
+      stageDrop(files, false);
+      showToast('Channel unavailable. Files added to your draft.');
+      return;
+    }
+    void saveToChannel([{ body: '', files }], channel, null, true);
   }
 
   async function saveToChannel(posts: CapturePost[], channel: Channel | undefined, threadId: string | null, direct = false, draft?: Draft) {
+    if (!channelsAreCurrent()) {
+      showToast(channelHub ? 'Reconnect to your library before saving.' : 'Checking your hub connection. Try again in a moment.');
+      return 0;
+    }
     if (!channel) {
       showToast('Choose an available channel');
       return 0;
     }
     const revision = connectionRevision;
     const scroll = feedScroll;
-    const isCurrent = () => revision === connectionRevision;
+    const isCurrent = () => revision === connectionRevision && channelsAreCurrent();
     const save = channelCapture({
       libraryId: activeLibraryId, channel, threadId, isCurrent,
       onProgress: p => { if (isCurrent()) uploadProgress = p; }
@@ -3542,7 +3595,11 @@
       if (scroll === feedScroll && (sameChannel || (!direct && activeNav.kind !== 'channel'))) scroll.pin();
       const jump = sameChannel ? undefined : {
         actionLabel: 'Jump',
-        onAction: () => selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId })
+        onAction: () => {
+          const latest = currentChannels.resolve(channel.id);
+          if (latest) void selectAndFocusComposer({ kind: 'channel', slug: latest.slug, threadId });
+          else showToast('Channel unavailable');
+        }
       };
       if (queued) {
         if (queued.memoryOnly) showToast(`${queued.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
@@ -3552,14 +3609,17 @@
       } else if (!routed && (direct || channel.id !== homeChannelId)) {
         const count = posts[0].files.length;
         const what = direct ? ` ${count} ${count === 1 ? 'file' : 'files'}` : '';
-        showToast(`Saved${what} to ${channelLabel(channel.slug)}`, jump);
+        showToast(`Saved${what} to ${channelLabel(currentChannels.resolve(channel.id) ?? channel)}`, jump);
       }
     } catch (err) {
-      if (isCurrent()) showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
+      if (isCurrent()) {
+        if (direct && !saved && !queued) stageDrop(posts[0].files, false);
+        showToast(err instanceof Error ? err.message : 'Could not save capture', { durationMs: 5000 });
+      }
     } finally {
       if (isCurrent()) {
         if (queued || retried) void refreshOfflineDrops();
-        if (saved) refreshLive(null);
+        if (saved || queued?.lastError === unavailableDestination) refreshLive(null);
       }
       saving--;
       if (!saving) uploadProgress = null;
@@ -3712,7 +3772,7 @@
     }
   }
 
-  function handleContainerRemoved(ev: WSEvent) {
+  function handleContainerRemoved(ev: Pick<WSEvent, 'type' | 'channel_id' | 'thread_id' | 'payload'>) {
     const channel = ev.type === 'channel.deleted';
     const removed = (row: Item) => channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
     const visible = [
@@ -3737,24 +3797,28 @@
       threadReplies = [];
     }
     recentRevision++;
-    const deletedSlug = ev.payload?.slug ?? channels.find((ch) => ch.id === ev.channel_id)?.slug;
+    const deletedSlug = channels.find((ch) => ch.id === ev.channel_id)?.slug ?? ev.payload?.slug;
     const removedNav = (nav: NavTarget) => nav.kind === 'channel' &&
       (channel ? nav.slug === deletedSlug : !!ev.thread_id && nav.threadId === ev.thread_id);
     const remaining = channels.filter((c) => c.id !== ev.channel_id);
-    const next = permanentDestination(remaining);
     function fallback(nav: NavTarget): NavTarget {
       if (!channel && nav.kind === 'channel') return { kind: 'channel', slug: nav.slug };
-      return next ? { kind: 'channel', slug: next.slug } : { kind: 'lens', lens: 'everything' };
+      return defaultNavigation(remaining);
     }
     navigation.rewrite((entry) => {
       if (!removedNav(entry.activeNav)) return entry;
       const nav = fallback(entry.activeNav);
       return { ...workspaceState(nav, 'stream', activeLibraryId), activeNav: nav, quickFind: entry.quickFind, scrollTop: 0, focusedItemId: null };
     });
-    if (removedNav(activeNav)) {
+    const removedActive = removedNav(activeNav);
+    if (channel) {
+      channelRevision++;
+      replaceChannels(remaining);
+    }
+    if (removedActive) {
       pinnedDrawerOpen = false;
       pinnedRequestSeq++;
-      activeNav = fallback(activeNav);
+      if (!channel) activeNav = fallback(activeNav);
       applyWorkspace(workspaceState(activeNav, 'stream', activeLibraryId));
       items = [];
       void loadFeed(activeNav);
@@ -4068,7 +4132,7 @@
       applyChannelUpdate(ev.payload);
       if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId &&
           channels.some((c) => c.id === ev.payload.id && c.slug === ev.payload.slug)) {
-        showToast(`Renamed to #${ev.payload.slug}`);
+        showToast(`Renamed to ${channelLabel(ev.payload)}`);
       }
       return;
     }
@@ -4178,8 +4242,9 @@
     if (item.reply_thread_id) {
       activeReplyThreadId = item.reply_thread_id;
       loadingReplies = true;
-      const channel = item.channel_id || item.channel_slug || activeChannel?.id || '_';
+      const channel = item.channel_id || item.channel_slug;
       try {
+        if (!channel) throw new Error('This channel is unavailable.');
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
         // Replies can arrive via POST or WebSocket before the initial page returns.
@@ -4208,7 +4273,11 @@
     let saved = 0;
     sendingReplies++;
     try {
-      const channel = parent.channel_id || parent.channel_slug || activeChannel?.id || '_';
+      const channel = currentChannels.resolve(parent.channel_id, parent.channel_slug)?.id;
+      if (!channel || !channelsAreCurrent()) {
+        showToast('Failed to send reply. The original channel is unavailable.');
+        return 0;
+      }
       let tid = activeReplyThreadId;
       if (!tid) {
         const key = `${revision}:${parentId}`;
@@ -4236,8 +4305,10 @@
         upsertLocalItem(created);
         refreshLive(parentId);
       }
-    } catch {
-      showToast('Failed to send reply (hub unreachable)');
+    } catch (err) {
+      if (revision === connectionRevision) showToast(err instanceof HttpError && err.status === 404
+        ? 'Failed to send reply. This channel or thread is unavailable.'
+        : 'Failed to send reply. Your draft is still here.');
     } finally {
       sendingReplies--;
     }
@@ -4247,11 +4318,19 @@
   async function handleCreateStandaloneThread(e: SubmitEvent) {
     e.preventDefault();
     if (!activeChannel || !newThreadTitle.trim()) return;
-    const th = await createThread(activeChannel.slug, { title: newThreadTitle.trim() });
-    newThreadTitle = '';
-    showNewThread = false;
-    await refreshBootstrap();
-    await selectAndFocusComposer({ kind: 'channel', slug: activeChannel.slug, threadId: th.id });
+    const channelId = activeChannel.id;
+    if (!channelsAreCurrent()) return showToast('Reconnect to your library before saving.');
+    try {
+      const th = await createThread(channelId, { title: newThreadTitle.trim() });
+      newThreadTitle = '';
+      showNewThread = false;
+      await refreshBootstrap();
+      const channel = currentChannels.resolve(channelId);
+      if (channel) await selectAndFocusComposer({ kind: 'channel', slug: channel.slug, threadId: th.id });
+      else showToast('The original channel is unavailable.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not create the thread.');
+    }
   }
 
   async function handleGlobalApprovePairing() {
@@ -4310,6 +4389,19 @@
     quickFindImage = image;
     quickFind = { open: true, scope: scopeSlug, query: initialQuery, highlightedId: null };
     navigation.push(before);
+  }
+
+  async function openChannelFind() {
+    openQuickFind(activeChannel?.slug);
+    if (channels.length || (!openingDefault && activeNav.kind !== 'channel')) return;
+    const search = quickFind;
+    const hub = getEffectiveHubUrl();
+    const list = await fetchChannels().catch(() => []);
+    if (!search || quickFind !== search || hub !== getEffectiveHubUrl()) return;
+    const nav = activeNav;
+    const available = channels.length ? channels : list;
+    const channel = (nav.kind === 'channel' && available.find(c => c.slug === nav.slug)) || permanentDestination(available);
+    if (channel) quickFind = { ...(quickFindRef?.snapshot() ?? search), scope: channel.slug };
   }
 
   function goBack() {
@@ -4572,7 +4664,7 @@
           openQuickFind(null);
           return;
         case 'channel_find':
-          openQuickFind(activeNav.kind === 'channel' ? activeNav.slug : null);
+          void openChannelFind();
           return;
         case 'toggle_view':
           if (activeArena) return arenaViewRef?.toggleView();
@@ -4610,7 +4702,7 @@
       disconnectWS = null;
     }
     disconnectWS = connectEventSocket({
-      getSinceSeq: () => latestSeq,
+      getSinceSeq: () => serverInfo ? latestSeq : undefined,
       onEvent: handleWSEvent,
       onStatusChange: (connected) => {
         const wasOfflineOrEmpty = isOffline || channels.length === 0 || Boolean(feedError);
@@ -4622,15 +4714,17 @@
             onboardingOpen = false;
             autoOpenedOnboarding = false;
           }
-          flushOfflineQueue();
-          refreshStatus();
           if (wasOfflineOrEmpty) {
             refreshBootstrap().then((boot) => {
               if (boot) {
+                void flushOfflineQueue();
                 loadFeed(activeNav, { silent: items.length > 0 });
                 if (!boot.prefs) fetchPrefs().then(applyPrefsObject).catch(() => {});
               }
             });
+          } else {
+            void flushOfflineQueue();
+            void refreshStatus();
           }
         }
       }
@@ -4642,7 +4736,8 @@
     disconnectWS?.();
     disconnectWS = null;
     wsConnected = false;
-    const rev = ++connectionRevision;
+    const attempt = ++connectionAttempt;
+    connectionRevision++;
     pairedDevice = firstDrop = null;
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -4654,7 +4749,8 @@
     loadingFeed = true;
     feedError = null;
     const boot = await refreshBootstrap(undefined, CONNECT_RETRY_DELAYS_MS);
-    if (rev !== connectionRevision) return;
+    if (attempt !== connectionAttempt) return;
+    const rev = connectionRevision;
     if (boot) {
       await refreshOfflineDrops();
       if (rev !== connectionRevision) return;
@@ -4807,7 +4903,7 @@
       if (offline && !serverInfo && activeLibraryId === initialLibraryId && getEffectiveHubUrl() === initialHub) {
         if (!cached) {
           categories = offline.categories;
-          channels = offline.channels;
+          replaceChannels(offline.channels);
           tags = offline.tags;
           if (!viewRevision) savedViews = offline.saved_views ?? offline.views ?? [];
         }
@@ -4833,8 +4929,15 @@
       }
     });
     let warmPanels: number | undefined;
-    let unlistenStash: (() => void) | null = null;
-    let unlistenOutboundDrag: (() => void) | null = null;
+    const unlistenStashError = listenTauriEvent<string>('wzyrm://stash-error', (message) => {
+      showToast(message, { durationMs: 7000 });
+    });
+    const unlistenStash = listenTauriEvent<StashEventPayload>('wzyrm://stashed', (payload) => {
+      const channel = currentChannels.resolve(undefined, payload.channel) ?? payload.channel;
+      const count = payload.count > 1 ? ` ${payload.count} files` : '';
+      showToast(`Stashed${count} to ${channelLabel(channel)}`);
+    });
+    const unlistenOutboundDrag = subscribeNativeOutboundDragEvents();
 
     (async () => {
       let tauriAutostart = false;
@@ -4867,25 +4970,18 @@
         if (cfg?.library_id) {
           adoptLibraryIdentity(cfg.library_id);
         }
+        if (getEffectiveHubUrl() === initialHub) channelHub = initialHub;
         tauriAutostart = Boolean(cfg?.autostart_local);
-
-        unlistenStash = await listenTauriEvent<StashEventPayload>('wzyrm://stashed', (payload) => {
-          const label =
-            payload.count > 1
-              ? `Stashed ${payload.count} files to ${channelLabel(payload.channel)}`
-              : `Stashed to ${channelLabel(payload.channel)}`;
-          showToast(label);
-        });
-        unlistenOutboundDrag = await subscribeNativeOutboundDragEvents();
       }
 
-      const mountConnRev = connectionRevision;
+      const attempt = connectionAttempt;
       const isLocalHub = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl());
       const bootRetryDelays = inTauri && tauriAutostart && isLocalHub
         ? LOCAL_BIND_RETRY_DELAYS_MS
         : CONNECT_RETRY_DELAYS_MS;
       const boot = await refreshBootstrap(undefined, bootRetryDelays);
-      if (mountConnRev !== connectionRevision) return;
+      if (attempt !== connectionAttempt) return;
+      const mountConnRev = connectionRevision;
 
       const atStart = !navControls.canBack && !navControls.canForward;
       if (atStart) {
@@ -4981,13 +5077,13 @@
       setOfflineStorageErrorHandler(null);
       setLibraryRelocatedHandler(null);
       unwatchTheme();
-      void unlistenFind.then((remove) => remove());
+      for (const subscription of [unlistenFind, unlistenStash, unlistenStashError, unlistenOutboundDrag]) {
+        void subscription.then((remove) => remove());
+      }
       clearTimeout(highlightTimer);
       if (toastTimer) clearTimeout(toastTimer);
       clearTimeout(trashTimer);
       trashRequest?.abort();
-      unlistenStash?.();
-      unlistenOutboundDrag?.();
       if (warmPanels !== undefined) cancelIdleCallback(warmPanels);
       if (inTauri) document.removeEventListener('click', onExternalLinkClick, true);
       if (tabDumpRefreshTimer) clearTimeout(tabDumpRefreshTimer);
@@ -5446,7 +5542,7 @@
                   <span class="brand-mark size-8 mx-auto" aria-hidden="true"></span>
                   <div>
                     <div class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                      Save to #general
+                      {destination ? `Save to ${channelLabel(destination)}` : 'Choose a channel to save'}
                     </div>
                     <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed">
                       Paste, drop a file, or write a note.
@@ -5714,7 +5810,7 @@
         </div>
 
         <PointerDropPalette {channels} bind:draggingFiles libraryId={activeLibraryId}
-          destination={channelLabel(destination?.slug ?? composeChannelSlug)}
+          destination={channelLabel(destination)}
           onStage={stageDrop} onSave={dropOnChannel} />
 
         {#if toast}
@@ -5955,13 +6051,13 @@
         openInspector(target, att.id);
       }}
       onDownload={handleDownloadSingleAttachment}
-      channel={activeArena?.parent.channel_slug || composeChannelSlug}
+      channel={activeArena?.parent.channel_id || homeChannelId}
       onSaved={upsertLocalItem}
     />
   {/if}
 
   {#if panels}
-    <panels.ReaderModal libraryId={activeLibraryId} link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_slug || composeChannelSlug}
+    <panels.ReaderModal libraryId={activeLibraryId} link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_id || homeChannelId}
       onSaved={upsertLocalItem} onClose={goBack} />
 
     <panels.SettingsModal
@@ -6074,15 +6170,15 @@
     <panels.TabDumpModal
       open={tabDumpModalOpen}
       {channels}
-      defaultChannelSlug={tabDumpModalChannelSlug || composeChannelSlug}
+      defaultChannelId={tabDumpModalChannelId || homeChannelId}
       onClose={() => {
         tabDumpModalOpen = false;
-        tabDumpModalChannelSlug = null;
+        tabDumpModalChannelId = null;
       }}
       onCreated={(created, tabCount) => {
         upsertLocalItem(created);
         refreshBootstrap();
-        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into ${channelLabel(created.channel_slug || composeChannelSlug)}`, {
+        showToast(`Dumped ${tabCount} ${tabCount === 1 ? 'tab' : 'tabs'} into ${channelLabel(currentChannels.resolve(created.channel_id) ?? created.channel_slug)}`, {
           actionLabel: 'Open',
           onAction: () => openTabDump(created.id),
           durationMs: 5000

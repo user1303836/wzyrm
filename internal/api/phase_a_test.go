@@ -93,7 +93,7 @@ func TestLibraryIDAcrossHealthStatusBootstrapAndVerifiedTailscaleURL(t *testing.
 }
 
 func TestShareTargetDefaultsToGeneralAndHonorsExplicitScratchpad(t *testing.T) {
-	srv, _ := newTestServer(t)
+	srv, database := newTestServer(t)
 	h := srv.Handler()
 
 	postShare := func(channel, text string) *http.Response {
@@ -134,6 +134,31 @@ func TestShareTargetDefaultsToGeneralAndHonorsExplicitScratchpad(t *testing.T) {
 	_ = json.Unmarshal(scratchRec.Body.Bytes(), &scratchItems)
 	if len(scratchItems) != 1 || scratchItems[0].Body != "explicit scratchpad share" {
 		t.Fatalf("expected explicit _ share in #_, got %+v", scratchItems)
+	}
+
+	renamed := patchChannel(t, h, genItems[0].ChannelID, `{"name":"kpop"}`, http.StatusOK)
+	resp := postShare("", "after rename")
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/#channel/kpop" {
+		t.Fatalf("share after rename: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if got := postShare("general", "stale explicit destination").StatusCode; got != http.StatusNotFound {
+		t.Fatalf("explicit missing share destination: got %d, want 404", got)
+	}
+	patchChannel(t, h, renamed.ID, `{"default_ttl_sec":60}`, http.StatusOK)
+	if got := postShare("", "skip expiring channels").Header.Get("Location"); got != "/#channel/audio" {
+		t.Fatalf("implicit share after expiry was enabled: got %q, want audio", got)
+	}
+	channels, err := database.ListChannels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range channels {
+		if ch.DefaultTTLSec == nil {
+			patchChannel(t, h, ch.ID, `{"default_ttl_sec":60}`, http.StatusOK)
+		}
+	}
+	if got := postShare("", "no permanent destination").StatusCode; got != http.StatusConflict {
+		t.Fatalf("implicit share with no permanent destination: got %d, want 409", got)
 	}
 }
 

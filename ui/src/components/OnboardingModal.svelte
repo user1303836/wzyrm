@@ -99,6 +99,7 @@
     verifyCode: string;
   } | null>(null);
   let nearbyPollTimer: ReturnType<typeof setInterval> | null = null;
+  let closeTimer: ReturnType<typeof setTimeout>;
 
   function stopNearbyPoll() {
     if (nearbyPollTimer) {
@@ -109,6 +110,7 @@
 
   onDestroy(() => {
     stopNearbyPoll();
+    clearTimeout(closeTimer);
   });
 
   function detectClientPlatform(): string {
@@ -130,6 +132,21 @@
       nearbyHubs = [];
     } finally {
       scanningNearby = false;
+    }
+  }
+
+  async function finishRemoteConnection(sourceBaseUrl: string, sourceToken: string | null, differentLibrary: boolean, hubName?: string) {
+    const transfer = bringLocalItems && canBringLocalItems && differentLibrary ? onTransferLocalItems : undefined;
+    await onConnected();
+    const connected = hubName ? `Connected to ${hubName}` : 'Connected';
+    try {
+      const count = await transfer?.({ sourceBaseUrl, sourceToken });
+      successMsg = count
+        ? `${connected} and brought ${count} local ${count === 1 ? 'item' : 'items'} along.`
+        : `${connected}.`;
+      closeTimer = setTimeout(onClose, 450);
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Could not copy local items.';
     }
   }
 
@@ -177,22 +194,9 @@
               await setHubConfig(cleaned, claimed.session_token, false, targetLibraryId, null);
             }
 
-            let movedCount = 0;
-            if (bringLocalItems && canBringLocalItems && isDifferentLibrary && onTransferLocalItems) {
-              movedCount = await onTransferLocalItems({
-                sourceBaseUrl: prevBaseUrl,
-                sourceToken: prevToken
-              });
-            }
-
             activeNearbyPair = null;
-            await onConnected();
-            successMsg =
-              movedCount > 0
-                ? `Connected to ${cur.hub.name} and brought ${movedCount} local ${movedCount === 1 ? 'item' : 'items'} along.`
-                : `Connected to ${cur.hub.name}.`;
+            await finishRemoteConnection(prevBaseUrl, prevToken, isDifferentLibrary, cur.hub.name);
             busy = false;
-            setTimeout(() => onClose(), 550);
           } else if (polled.status === 'denied') {
             stopNearbyPoll();
             activeNearbyPair = null;
@@ -202,7 +206,12 @@
             activeNearbyPair = null;
             errorMsg = 'Pairing code expired. Try connecting again.';
           }
-        } catch {}
+        } catch (err) {
+          if (busy) {
+            busy = false;
+            errorMsg = err instanceof Error ? err.message : 'Could not connect to the hub.';
+          }
+        }
       }, 1500);
     } catch (err) {
       busy = false;
@@ -280,6 +289,7 @@
       }
     } else if (!open && wasOpen) {
       wasOpen = false;
+      clearTimeout(closeTimer);
       stopNearbyPoll();
     }
   });
@@ -322,7 +332,7 @@
       setAuthToken(null);
       await onConnected();
       successMsg = 'Connected to your local hub.';
-      setTimeout(() => onClose(), 450);
+      closeTimer = setTimeout(onClose, 450);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to connect to local hub';
     } finally {
@@ -363,20 +373,7 @@
         await setHubConfig(cleaned, tok, false, targetLibraryId, null);
       }
 
-      let movedCount = 0;
-      if (bringLocalItems && canBringLocalItems && isDifferentLibrary && onTransferLocalItems) {
-        movedCount = await onTransferLocalItems({
-          sourceBaseUrl: prevBaseUrl,
-          sourceToken: prevToken
-        });
-      }
-
-      await onConnected();
-      successMsg =
-        movedCount > 0
-          ? `Connected and brought ${movedCount} local ${movedCount === 1 ? 'item' : 'items'} along.`
-          : 'Connected.';
-      setTimeout(() => onClose(), 450);
+      await finishRemoteConnection(prevBaseUrl, prevToken, isDifferentLibrary);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Connection failed';
     } finally {

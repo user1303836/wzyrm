@@ -19,7 +19,7 @@
   let query = $state('');
   let index = $state(0);
   const matches = $derived(filterChannels(channels, query));
-  const label = $derived(channel ? channelLabel(channel.slug) : 'Choose channel');
+  const label = $derived(channel ? channelLabel(channel) : 'Choose channel');
 
   $effect(() => {
     if (!open) return;
@@ -86,7 +86,7 @@
           <button type="button" id={`${listId}-${i}`} role="option" aria-selected={i === index}
             tabindex="-1" onpointermove={() => index = i} onclick={() => choose(ch)}>
             <Icon name={ch.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
-            <span class="truncate">{channelLabel(ch.slug, false)}</span>
+            <span class="truncate">{channelLabel(ch, false)}</span>
             {#if ch.id === channel?.id}<Icon name="check" size={14} class="ml-auto" />{/if}
           </button>
         {:else}
