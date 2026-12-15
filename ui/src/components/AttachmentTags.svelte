@@ -2,6 +2,7 @@
   import { fileTags } from '../lib/tags';
   import type { Attachment, Item } from '../lib/types';
   import Icon from './Icon.svelte';
+  import TagLabel from './TagLabel.svelte';
 
   let { item, file, overlay = false, activeTag, onInspectAttachment, onClickTag, onRemoveAttachmentTag }: {
     item: Item;
@@ -24,11 +25,11 @@
     role="group" aria-label={`Tags for ${file.filename}`}>
     {#each visible as tag (tag.id)}
       <span class="pill">
-        <button type="button" class="name" title={`#${tag.name}`}
+        <button type="button" class="name" title={`Tag ${tag.name}`}
           onpointerdown={(e) => e.stopPropagation()}
-          onclick={(e) => { e.stopPropagation(); onClickTag(tag.name); }}>#{tag.name}</button>
+          onclick={(e) => { e.stopPropagation(); onClickTag(tag.name); }}><TagLabel name={tag.name} /></button>
         {#if !item._queued}
-          <button type="button" class="tag-remove" aria-label={`Remove #${tag.name} from ${file.filename}`}
+          <button type="button" class="tag-remove" aria-label={`Remove tag ${tag.name} from ${file.filename}`}
             onpointerdown={(e) => e.stopPropagation()}
             onclick={(e) => { e.stopPropagation(); onRemoveAttachmentTag(item, file, tag.name); }}>
             <Icon name="x" size={12} />

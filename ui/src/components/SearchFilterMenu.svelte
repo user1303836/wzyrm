@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { autofocus } from '../lib/focus';
   import type { Channel, Tag } from '../lib/types';
+  import TagLabel from './TagLabel.svelte';
   import {
     capitalize, colorNames, dateLabel, datePresets, durationParts, formats, orientations, typeLabels, usageLabels,
     type FilterPanel, type SearchFilter
@@ -45,7 +46,9 @@
 </script>
 
 {#snippet option(kind: string, val: string, label: string)}
-  <button type="button" aria-pressed={active(kind, val)} onclick={() => custom(kind, val)}>{label}</button>
+  <button type="button" aria-pressed={active(kind, val)} onclick={() => custom(kind, val)}>
+    {#if kind === 'tag'}<TagLabel name={val} />{:else}{label}{/if}
+  </button>
 {/snippet}
 
 {#snippet field(kind: string, label: string)}
@@ -107,7 +110,7 @@
     {@render field(location, location === 'in' ? 'Channel name' : 'Tag name')}
     <div class="places">
       {#each suggestions as place}
-        {@render option(location, place, '#' + place)}
+        {@render option(location, place, location === 'in' ? '#' + place : place)}
       {/each}
     </div>
   {:else if panel === 'Device'}

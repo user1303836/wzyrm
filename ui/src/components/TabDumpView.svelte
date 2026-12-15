@@ -8,6 +8,7 @@
   import { normalizeTabUrl, tabSession, tabUrl } from '../lib/tabResume';
   import { openedTabsNotice } from '../lib/tabActions';
   import Icon from './Icon.svelte';
+  import TagLabel from './TagLabel.svelte';
   import TagInput from './TagInput.svelte';
   import { autofocus } from '../lib/focus';
 
@@ -51,6 +52,7 @@
     onAttachmentContextMenu,
     onMoveItemsToChannel,
     onMutated,
+    onSaved,
     onToast
   }: {
     itemId: string;
@@ -68,6 +70,7 @@
     onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item, editTags?: () => void) => void;
     onMoveItemsToChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onMutated: () => void;
+    onSaved: (item: Item) => void;
     onToast: (msg: string) => void;
   } = $props();
 
@@ -234,7 +237,7 @@
     if (groupBy === 'tag') {
       const map = new Map<string, Item[]>();
       for (const it of list) {
-        const primaryTag = it.tags?.[0]?.name ? `#${it.tags[0].name}` : 'Untagged';
+        const primaryTag = it.tags?.[0]?.name ? `Tag ${it.tags[0].name}` : 'Untagged';
         const bucket = map.get(primaryTag);
         if (bucket) bucket.push(it);
         else map.set(primaryTag, [it]);
@@ -529,7 +532,7 @@
     try {
       const post = await savePiece(bulkMoveId, { derived_kind: 'tab_collection', source_item_id: itemId, tab_ids });
       clearSelection();
-      onToast(`Reference collection saved in ${channelLabel(post.channel_slug)}`);
+      onSaved(post);
       onMutated();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not save collection.');
@@ -1166,11 +1169,11 @@
                             <span
                               class={`inline-flex items-center gap-1 font-mono-meta text-[10px] px-1.5 py-0.2 rounded-sm ${
                                 isAuto
-                                  ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                                  ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-secondary)]'
                                   : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                               }`}
                             >
-                              <span>#{tg.name}</span>
+                              <TagLabel name={tg.name} />
                               <button
                                 type="button"
                                 onclick={() => handleRemoveSingleTag(tab, tg.name)}
@@ -1350,11 +1353,11 @@
                           <span
                             class={`inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.2 rounded-sm ${
                               isAuto
-                                ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                                ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-secondary)]'
                                 : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                             }`}
                           >
-                            <span>#{tg.name}</span>
+                            <TagLabel name={tg.name} />
                             <button
                               type="button"
                               onclick={() => handleRemoveSingleTag(tab, tg.name)}

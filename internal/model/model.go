@@ -440,6 +440,7 @@ type StorageStatus struct {
 
 type HubStatus struct {
 	Version               string          `json:"version"`
+	HostName              string          `json:"host_name"`
 	LibraryID             string          `json:"library_id"`
 	ServerRole            string          `json:"server_role,omitempty"`
 	RelocatedTo           string          `json:"relocated_to,omitempty"`

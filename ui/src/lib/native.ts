@@ -3,10 +3,10 @@ import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
 import { getTauriInvoke, isTauri } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
 import type { WorkspaceEntry } from './workspaceExport';
-import type { Attachment, MatchContext } from './types';
+import type { Attachment, Item, MatchContext } from './types';
 import { getStoredLibraryId } from './offline';
 import { recordFiles } from './usage';
-import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, resolveAssetUrl } from './api';
+import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, isLoopbackHub, resolveAssetUrl } from './api';
 import {
   isInternalMoveDragActive,
   setTransparentDragImage,
@@ -74,7 +74,24 @@ export interface StashEventPayload {
   count: number;
   item_id: string | null;
   kind: 'text' | 'image' | 'files';
-  source: 'double-copy' | 'desktop-drop';
+  source: 'double-copy' | 'desktop-drop' | 'quick-capture';
+  library_id?: string;
+}
+
+export async function notifyQuickCapture(item: Item, library: string) {
+  const w = window as Window & { __TAURI__?: { event?: { emitTo?: (target: string, event: string, data: StashEventPayload) => Promise<void> } } };
+  await w.__TAURI__?.event?.emitTo?.('main', 'wzyrm://stashed', {
+    item_id: item.id, channel: item.channel_slug ?? '', count: item.attachments?.length || 1,
+    kind: item.attachments?.length ? 'files' : 'text', source: 'quick-capture', library_id: library
+  });
+}
+
+export async function showSavedItem(item: Item) {
+  if (isTauri()) return openQuickFindResult({ kind: 'item', id: item.id });
+  const url = new URL(window.location.href);
+  url.searchParams.delete('mode');
+  url.hash = `#channel/${encodeURIComponent(item.channel_slug ?? '_')}/item/${encodeURIComponent(item.id)}`;
+  window.location.assign(url);
 }
 
 export interface LocalHubStatus {
@@ -635,7 +652,7 @@ function originalAttachment(att: Attachment) {
 }
 
 export function listOpenWithApps(att: Attachment) {
-  const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl());
+  const local = isLoopbackHub(getEffectiveHubUrl());
   return invokeTauri<InstalledApp[]>('list_open_with_apps', {
     filename: att.filename,
     mimeType: att.mime_type,
@@ -643,8 +660,8 @@ export function listOpenWithApps(att: Attachment) {
   });
 }
 
-export function openAttachmentWith(att: Attachment, appPath: string | null = null) {
-  return invokeTauri<void>('open_attachment_with', { attachment: originalAttachment(att), appPath });
+export function openAttachmentWith(att: Attachment, appPath: string | null, openOriginal: boolean) {
+  return invokeTauri<void>('open_attachment_with', { attachment: originalAttachment(att), appPath, openOriginal });
 }
 
 export function exportWorkspaceFolder(title: string, entries: WorkspaceEntry[]) {

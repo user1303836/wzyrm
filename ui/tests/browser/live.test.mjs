@@ -140,7 +140,7 @@ test('keyboard-opened Settings shows focus on its controls and restores the open
   assert.ok(await opener.evaluate(el => el === document.activeElement));
 });
 
-test('status labels clear 4.97:1 on their composited fills in all five themes', async t => {
+test('status and tag labels clear 4.97:1 on their composited fills in all five themes', async t => {
   const page = await openPage(t);
   const ratios = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
@@ -167,6 +167,11 @@ test('status labels clear 4.97:1 on their composited fills in all five themes', 
     const results = {};
     for (const theme of ['light', 'paper', 'mono', 'dark', 'charcoal']) {
       root.dataset.theme = theme;
+      for (const surface of ['canvas', 'subtle', 'hover', 'selected', 'sidebar']) {
+        const ink = luminance('ink-secondary');
+        const bg = luminance('bg-' + surface);
+        results[[theme, 'tag', surface].join('/')] = (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05);
+      }
       for (const status of ['status-ok', 'status-warn', 'status-danger']) {
         const ink = luminance(status + '-ink');
         for (const surface of ['frame', 'sidebar', 'canvas', 'subtle', 'hover', 'selected', 'elevated']) {
@@ -177,7 +182,7 @@ test('status labels clear 4.97:1 on their composited fills in all five themes', 
     }
     return results;
   });
-  assert.equal(Object.keys(ratios).length, 105);
+  assert.equal(Object.keys(ratios).length, 130);
   for (const [name, ratio] of Object.entries(ratios)) assert.ok(ratio >= 4.97, name + ' measured ' + ratio);
 });
 
@@ -230,7 +235,7 @@ test('lens preferences and favorites survive a cached startup followed by a fres
   const button = (name, root = page) => root.getByRole('button', { name, exact: true });
   const favorite = () => page.getByRole('menuitem', { name: 'Add to Favorites' }).click();
   await button('Configure lenses').click();
-  await button('Move Recent up').click();
+  await button('Move From devices up').click();
   await page.getByRole('checkbox', { name: 'Links' }).uncheck();
   await page.keyboard.press('Escape');
   await side.locator('[data-channel-drop-slug="notes"]').click({ button: 'right' });
@@ -258,7 +263,7 @@ test('lens preferences and favorites survive a cached startup followed by a fres
   await snapshot.continue();
   await button('Image proofs', favorites).waitFor();
   const lenses = await side.getByRole('navigation', { name: 'Views' }).innerText();
-  assert.match(lenses, /^Recent\s+Everything/);
+  assert.match(lenses, /^From devices\s+Everything/);
   assert.doesNotMatch(lenses, /Links/);
   assert.equal((await side.boundingBox()).width, 360);
   await handle.dblclick();
@@ -414,7 +419,7 @@ test('a reload during upload reuses the committed capture ID after the hub respo
   await page.reload();
   await page.locator(`article[data-item-id="${original.id}"]`).waitFor();
   await page.locator('[data-outbox-trigger]').waitFor({ state: 'detached' });
-  await page.getByText('Saved to #general').waitFor();
+  assert.equal(await page.getByText('Saved to #general').count(), 0);
   assert.equal(await page.locator('main textarea').inputValue(), '');
   assert.deepEqual(ids, [ids[0], ids[0]]);
   const saved = await (await page.request.get('/api/v1/channels/general/items')).json();
@@ -605,15 +610,46 @@ test('file lens gains new files and drops a post when its last file is removed',
   await page.locator(`article[data-item-id="${post.id}"]`).getByText(post.body, { exact: true }).waitFor();
 });
 
+test('Files filters include standalone media and separate documents from other files', async t => {
+  const page = await openPage(t);
+  const samples = [
+    ['Images', 'frame.png', 'image/png'], ['Video', 'clip.mp4', 'video/mp4'],
+    ['Audio', 'tune.wav', 'audio/wav'], ['Documents', 'paper.pdf', 'application/pdf'],
+    ['Other', 'session.project', 'application/octet-stream']
+  ];
+  const ids = [];
+  t.after(async () => {
+    for (const id of ids) await fetch(baseURL + '/api/v1/attachments/' + id, { method: 'DELETE' });
+  });
+  for (const [, name, mimeType] of samples) {
+    const response = await page.request.post('/api/v1/channels/general/items', {
+      multipart: { files: { name, mimeType, buffer: Buffer.from([0, 1, 2, ids.length]) } }
+    });
+    assert.equal(response.status(), 201);
+    ids.push((await response.json()).attachments[0].id);
+  }
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  const table = page.getByRole('grid', { name: 'Files' });
+  const row = id => table.locator('[data-file-row="' + id + '"]');
+  const names = samples.map(([label]) => label);
+  await Promise.all(ids.map(id => row(id).waitFor()));
+  for (const label of [...names, 'All']) {
+    await page.locator('[data-filter-trigger]').click();
+    assert.deepEqual(await page.getByRole('menuitemradio').allTextContents().then(v => v.map(s => s.trim())), ['All', ...names]);
+    await page.getByRole('menuitemradio', { name: label, exact: true }).click();
+    await Promise.all(ids.map((id, i) => row(id).waitFor({ state: label === 'All' || names[i] === label ? 'visible' : 'detached' })));
+  }
+});
+
 test('tag results drop a post when another client removes the tag', async t => {
   const page = await openPage(t);
   const post = await save(page, 'Tagged #trackme');
   const card = page.locator(`main article[data-item-id="${post.id}"]`);
   const loaded = page.waitForResponse(r => r.url().includes('/api/v1/search?'));
-  await card.getByRole('button', { name: '#trackme', exact: true }).click();
+  await card.getByRole('button', { name: 'Tag trackme', exact: true }).click();
   await loaded;
   await card.waitFor();
-  await page.getByRole('button', { name: 'Remove #trackme filter' }).waitFor();
+  await page.getByRole('button', { name: 'Remove tag trackme filter' }).waitFor();
   assert.equal(await page.locator('main h1').textContent(), 'Everything');
   const response = await page.request.post('/api/v1/items/' + post.id + '/tags', { data: { remove: ['trackme'] } });
   assert.equal(response.status(), 200);
@@ -708,9 +744,9 @@ test('selection tags stay on three of nine images in Stream, Grid and Quick Find
   const updated = await (await page.request.get('/api/v1/items/' + post.id)).json();
   assert.ok(!updated.tags?.some(t => t.name === 'pick'));
   assert.deepEqual(updated.attachments.filter(file => file.tags?.some(t => t.name === 'pick')).map(f => f.id), ids);
-  assert.equal(await card.getByText('#pick', { exact: true }).count(), 3);
+  assert.equal(await card.getByText('pick', { exact: true }).count(), 3);
   await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
-  await card.getByText('#pick', { exact: true }).first().click();
+  await card.getByText('pick', { exact: true }).first().click();
   const expand = card.getByRole('button', { name: /Showing 3 of 9 files/ });
   await expand.waitFor();
   assert.equal(await card.locator('img').count(), 3);
@@ -741,20 +777,20 @@ test('Inspector edits one file, post tags cover siblings and a saved search foll
     const input = where.getByRole('textbox', { name: 'Tag name' });
     await input.fill(name);
     await input.press('Enter');
-    await where.getByText('#' + name, { exact: true }).waitFor();
+    await where.getByText(name, { exact: true }).waitFor();
     await input.press('Escape');
   };
   await card.hover();
   await card.getByRole('button', { name: 'Tag entire post' }).click();
   await tag(card, 'series');
   await card.getByAltText('right.png').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Tag file', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Tag this file', exact: true }).click();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Tag name');
   await tag(group('This file'), 'proof');
-  await group('Post').getByText('#series', { exact: true }).waitFor();
+  await group('Post').getByText('series', { exact: true }).waitFor();
   await drawer.getByRole('button', { name: 'left.png' }).click();
-  assert.equal(await drawer.getByText('#proof', { exact: true }).count(), 0);
-  assert.equal(await group('Post').getByText('#series', { exact: true }).count(), 1);
+  assert.equal(await drawer.getByText('proof', { exact: true }).count(), 0);
+  assert.equal(await group('Post').getByText('series', { exact: true }).count(), 1);
   await drawer.getByRole('button', { name: 'Close inspector' }).click();
   await page.getByRole('button', { name: 'Proofs', exact: true }).click();
   await card.getByRole('button', { name: /Showing 1 of 2 files/ }).waitFor();
@@ -763,8 +799,8 @@ test('Inspector edits one file, post tags cover siblings and a saved search foll
   assert.ok((await page.request.post(left, { data: { add: ['proof'] } })).ok());
   await card.getByAltText('left.png').waitFor();
   const right = card.locator('[data-file-tags="' + post.attachments[1].id + '"]');
-  await right.getByText('#proof', { exact: true }).hover();
-  await right.getByRole('button', { name: 'Remove #proof from right.png' }).click();
+  await right.getByText('proof', { exact: true }).hover();
+  await right.getByRole('button', { name: 'Remove tag proof from right.png' }).click();
   await card.getByAltText('right.png').waitFor({ state: 'detached' });
   assert.ok(await card.getByAltText('left.png').isVisible());
   assert.ok((await page.request.post(left, { data: { remove: ['proof'] } })).ok());
@@ -782,9 +818,9 @@ test('a single file keeps shared tags removable at either scope without duplicat
   await add('attachments/' + post.attachments[0].id, ['shared', 'poster', 'studio', 'rough mix']);
   await card.getByRole('button', { name: 'Show all 3 tags for print.png' }).click();
   const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
-  const remove = scope => drawer.getByRole('button', { name: 'Remove #shared from ' + scope });
-  await drawer.getByText('#rough mix', { exact: true }).waitFor();
-  assert.equal(await drawer.getByText('#shared', { exact: true }).count(), 1);
+  const remove = scope => drawer.getByRole('button', { name: 'Remove tag shared from ' + scope });
+  await drawer.getByText('rough mix', { exact: true }).waitFor();
+  assert.equal(await drawer.getByText('shared', { exact: true }).count(), 1);
   await remove('post').click();
   await remove('post').waitFor({ state: 'detached' });
   assert.ok(await remove('this file').isVisible());
@@ -908,8 +944,16 @@ test('Saved around this time tracks edits and cannot jump to a deleted anchor', 
   assert.equal(await input.inputValue(), 'aroundpivot');
 });
 
+async function openForArrivals(t, context) {
+  const page = await openPage(t, context);
+  // Replayed events during socket startup intentionally skip arrival notifications.
+  const ready = await save(page, 'Waiting for the shelf');
+  await page.locator(`main article[data-item-id="${ready.id}"]`).waitFor();
+  return page;
+}
+
 test('arrivals keep the composer and expanded or collapsed Shelf usable at both widths', async t => {
-  const page = await openPage(t);
+  const page = await openForArrivals(t);
   const part = name => page.locator(`[data-wzyrm-part="${name}"]`);
   const arrival = part('incoming');
   await save(page, 'Transfer for the Shelf', { source_device: 'Phone' });
@@ -1028,6 +1072,55 @@ test('category creation, collapse, rename and deletion sync across open sidebars
   await notes.waitFor();
 });
 
+test('sidebar channel drags and Alt arrows persist across devices and roll back failed moves', async t => {
+  const page = await openPage(t);
+  const other = await openPage(t);
+  const group = await (await page.request.post('/api/v1/categories', { data: { name: 'Reorder studio' } })).json();
+  t.after(async () => {
+    for (const name of ['reorder-a', 'reorder-b']) await fetch(baseURL + '/api/v1/channels/' + name, { method: 'DELETE' });
+    await fetch(baseURL + '/api/v1/categories/' + group.id, { method: 'DELETE' });
+  });
+  for (const name of ['reorder-a', 'reorder-b']) {
+    assert.equal((await page.request.post('/api/v1/channels', { data: { name } })).status(), 201);
+  }
+  const row = (win, name) => win.locator(`[data-channel-drop-slug="${name}"]`);
+  const category = win => win.getByRole('button', { name: 'Reorder studio', exact: true });
+  const grouped = win => category(win).locator('..').locator('[data-channel-drop-slug]');
+  const a = row(page, 'reorder-a'), b = row(page, 'reorder-b');
+  await b.waitFor();
+  assert.equal(await row(page, '_').getAttribute('draggable'), 'false');
+  await category(page).scrollIntoViewIfNeeded();
+  await a.dragTo(category(page));
+  await grouped(other).getByText('reorder-a', { exact: true }).waitFor();
+  await b.dragTo(a, { targetPosition: { x: 36, y: 3 } });
+  await grouped(other).first().getByText('reorder-b', { exact: true }).waitFor();
+  await a.press('Alt+ArrowUp');
+  await grouped(other).first().getByText('reorder-a', { exact: true }).waitFor();
+  assert.ok(await a.evaluate(el => el === document.activeElement));
+  await a.press('Alt+ArrowUp');
+  await grouped(other).getByText('reorder-a', { exact: true }).waitFor({ state: 'detached' });
+  assert.ok(await a.evaluate(el => el === document.activeElement));
+  await page.reload();
+  await grouped(page).getByText('reorder-b', { exact: true }).waitFor();
+  let fail;
+  await page.route('**/api/v1/channels/reorder', route => {
+    fail = () => route.fulfill({ status: 409, json: { error: 'target moved' } });
+  }, { times: 2 });
+  for (const input of ['mouse', 'keyboard']) {
+    const request = page.waitForRequest('**/api/v1/channels/reorder');
+    await category(page).scrollIntoViewIfNeeded();
+    if (input === 'mouse') await a.dragTo(category(page));
+    else await a.press('Alt+ArrowDown');
+    await request;
+    await grouped(page).getByText('reorder-a', { exact: true }).waitFor();
+    await fail();
+    await page.getByText(/Could not save the channel order/).waitFor();
+    await grouped(page).getByText('reorder-a', { exact: true }).waitFor({ state: 'detached' });
+    await a.waitFor();
+  }
+  assert.ok(await a.evaluate(el => el === document.activeElement));
+});
+
 test('a library relocation during a chunk shows the handoff and retains the staged file', async t => {
   const page = await openPage(t);
   await page.route('**/api/v1/uploads/*', route => route.fulfill({
@@ -1050,7 +1143,7 @@ test('a library relocation during a chunk shows the handoff and retains the stag
 test('a new window prunes Shelf saves deleted while the app was closed', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
   t.after(() => context.close());
-  const page = await openPage(t, context);
+  const page = await openForArrivals(t, context);
   const note = await save(page, 'Removed while away', { source_device: 'Phone' });
   const incoming = page.locator('[data-wzyrm-part="incoming"]');
   await incoming.getByRole('button', { name: 'Add to Shelf' }).click();
@@ -1109,7 +1202,7 @@ test('switching libraries retires the previous inspector and ignores late status
 });
 
 test('browser Shelf drag reorders the saved references even after pointer cancellation', async t => {
-  const page = await openPage(t);
+  const page = await openForArrivals(t);
   const shelf = page.locator('[data-wzyrm-part="shelf"]');
   const arrival = page.locator('[data-wzyrm-part="incoming"]');
   const entries = [];
@@ -1225,7 +1318,7 @@ test('streams follow delayed media and live drops until the reader scrolls away 
   assert.equal((await scrollState(feed)).top, 0);
   await switcher.getByRole('button', { name: 'Stream' }).click();
   await assertLatest(feed, 'After jump');
-  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Recent' }).click();
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'From devices' }).click();
   await feed.locator('[data-wzyrm-part="recent"]').waitFor();
   assert.equal((await scrollState(feed)).top, 0);
 });
@@ -1633,7 +1726,7 @@ test('connecting two libraries copies complete items to the renamed channel and 
   });
   await page.getByTitle('Hub connection & Tailscale setup').click();
   await page.getByText('Connect Existing Hub', { exact: true }).click();
-  await page.getByPlaceholder('https://mac-mini.your-tailnet.ts.net').fill(baseURL);
+  await page.getByRole('textbox', { name: 'Hub Address' }).fill(baseURL);
   await page.locator('[data-bring-local-items]').check();
   await page.getByRole('button', { name: 'Test & Connect' }).click();
   await page.getByText(/Copied 1 item\. 1 could not be copied/).waitFor();
@@ -1871,6 +1964,21 @@ test('Quick Capture waits for a real destination and follows live renames and de
   assert.equal(await text.inputValue(), 'Still here');
 });
 
+test('Quick Capture can show its exact save in the workspace and return with Back', async t => {
+  const page = await openPage(t);
+  await page.goto('/?mode=quick-capture');
+  const input = page.locator('textarea');
+  await input.fill('Saved from the quick window');
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await input.press('Enter');
+  const item = await (await saved).json();
+  await page.getByText('Saved to #general', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Show', exact: true }).click();
+  await page.locator('main article.item-jump-highlight[data-item-id="' + item.id + '"]').waitFor();
+  await page.goBack();
+  await page.getByRole('button', { name: 'Switch target channel' }).waitFor();
+});
+
 test('composer restores each draft and redirects one capture without switching views', async t => {
   const page = await openPage(t);
   const composer = page.locator('main [data-wzyrm-part="composer"]');
@@ -1944,7 +2052,161 @@ test('composer restores each draft and redirects one capture without switching v
   assert.equal(await text.inputValue(), 'Saved for general');
 });
 
-test('a lens can save to Scratchpad and keep its place', async t => {
+test('Show goes to the hidden save and Back restores the lens and its filters', async t => {
+  const page = await openPage(t);
+  const composer = page.locator('main textarea');
+  const toast = page.locator('[data-wzyrm-part="action-toast"]');
+  const views = page.getByRole('navigation', { name: 'Views' });
+  for (const [name, lens, search] of [
+    ['Media', 'media'], ['Files', 'file', 'Search filenames'], ['Audio', 'audio', 'Search audio'], ['Links', 'link']
+  ]) {
+    await views.getByRole('button', { name, exact: true }).click();
+    if (search) await page.getByLabel(search).fill('field recording');
+    await composer.fill('Text from ' + name);
+    const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+    await composer.press('Enter');
+    const item = await (await saved).json();
+    await toast.getByText('Saved to #general', { exact: true }).waitFor();
+    await page.request.post('/api/v1/channels/general/items', { data: { body: 'Later item' } });
+    await toast.getByRole('button', { name: 'Show' }).click();
+    await page.waitForURL('**/#channel/general');
+    await page.locator(`article.item-jump-highlight[data-item-id="${item.id}"]`).getByText('Text from ' + name).waitFor();
+    await page.goBack();
+    await page.waitForURL('**/#lens/' + lens);
+    if (search) assert.equal(await page.getByLabel(search).inputValue(), 'field recording');
+  }
+});
+
+test('Back from a hidden save returns to the same Files page, extension and scroll position', async t => {
+  const page = await openPage(t);
+  const ids = [];
+  t.after(async () => {
+    for (const id of ids) await fetch(baseURL + '/api/v1/items/' + id, { method: 'DELETE' });
+  });
+  for (let batch = 0; batch < 6; batch++) {
+    const form = new FormData();
+    for (let i = 0; i < 20; i++) {
+      const name = `take-${batch * 20 + i}.mixset`;
+      form.append('files', new Blob([name]), name);
+    }
+    if (!batch) form.append('files', new Blob(['Notes']), 'notes.txt');
+    const post = await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form });
+    assert.equal(post.status, 201);
+    ids.push((await post.json()).id);
+  }
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  const extension = page.getByRole('button', { name: /^\.mixset/ });
+  await extension.click();
+  const rows = page.locator('[data-file-row]');
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await rows.nth(99).scrollIntoViewIfNeeded();
+  await rows.nth(115).scrollIntoViewIfNeeded();
+  const top = await feed.evaluate(el => el.scrollTop);
+  assert.ok(top > 0);
+  const composer = page.locator('main textarea');
+  await composer.fill('Keep my place in Files');
+  await composer.press('Enter');
+  await page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Show' }).click();
+  await page.locator('article.item-jump-highlight').getByText('Keep my place in Files').waitFor();
+  await page.goBack();
+  await rows.nth(115).waitFor();
+  assert.equal(await extension.getAttribute('aria-pressed'), 'true');
+  assert.equal(await rows.count(), 120);
+  assert.equal((await scrollState(feed)).top, top);
+});
+
+test('Show clears a same-channel filter, focuses the saved note and Back restores that filter', async t => {
+  const page = await openPage(t);
+  await page.locator('[data-filter-trigger]').click();
+  await page.getByRole('menuitemradio', { name: 'Image', exact: true }).click();
+  const composer = page.locator('main textarea');
+  const toast = page.locator('[data-wzyrm-part="action-toast"]');
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await composer.fill('A note in a channel showing images');
+  await composer.press('Enter');
+  const post = await (await saved).json();
+  const row = page.locator('main article[data-item-id="' + post.id + '"]');
+  await toast.getByText('Saved to #general', { exact: true }).waitFor();
+  assert.equal(await row.count(), 0);
+  await toast.getByRole('button', { name: 'Show' }).click();
+  await row.and(page.locator('.item-jump-highlight')).waitFor();
+  assert.ok(await row.evaluate(el => el.getBoundingClientRect().top < window.innerHeight));
+  await page.goBack();
+  await page.getByRole('button', { name: 'Clear type filter' }).waitFor();
+  await row.waitFor({ state: 'detached' });
+});
+
+test('visible file and image saves stay quiet, including a delayed Files refresh', async t => {
+  const page = await openPage(t);
+  const views = page.getByRole('navigation', { name: 'Views' });
+  const buffer = await (await page.request.get('/icon-512.png')).body();
+  const toast = page.locator('[data-wzyrm-part="action-toast"]');
+  for (const lens of ['Files', 'Media']) {
+    await views.getByRole('button', { name: lens, exact: true }).click();
+    if (lens === 'Files') {
+      await page.getByLabel('Search filenames').waitFor();
+      await page.route('**/api/v1/files?*', async route => {
+        await delay(300);
+        await route.continue();
+      });
+    }
+    await page.locator('main input[type=file]').setInputFiles({
+      name: 'visible-' + lens + '.png', mimeType: 'image/png', buffer
+    });
+    const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+    await page.locator('main textarea').press('Enter');
+    const post = await (await saved).json();
+    await page.locator('main [data-item-id="' + post.id + '"]').first().waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await toast.getByRole('button', { name: 'Show' }).count(), 0, lens);
+  }
+});
+
+test('a visible save cannot swallow an earlier hidden save during a Files refresh', async t => {
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  await page.getByLabel('Search filenames').fill('mixdown');
+  await page.locator('[data-library-status]').waitFor({ state: 'detached' });
+  const gate = Promise.withResolvers();
+  await page.route('**/api/v1/files?*', async route => {
+    await gate.promise;
+    await route.continue();
+  });
+  const posts = [];
+  for (const name of ['outtakes.txt', 'mixdown.txt']) {
+    await page.locator('main input[type=file]').setInputFiles({
+      name, mimeType: 'text/plain', buffer: Buffer.from(name)
+    });
+    const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+    await page.locator('main textarea').press('Enter');
+    posts.push(await (await saved).json());
+    await page.locator('[data-staged-file]').waitFor({ state: 'detached' });
+  }
+  gate.resolve();
+  await page.locator('[data-file-row]').getByText('mixdown.txt', { exact: true }).waitFor();
+  await page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Show' }).click();
+  await page.locator(`article.item-jump-highlight[data-item-id="${posts[0].id}"]`).waitFor();
+});
+
+test('a crop saved from Lightbox can be shown directly and Back restores its source', async t => {
+  const page = await openPage(t);
+  const { card } = await uploadImages(page, ['crop-source.png']);
+  await card.getByAltText('crop-source.png').click();
+  const box = page.getByRole('dialog', { name: 'crop-source.png' });
+  await box.getByRole('button', { name: 'Crop', exact: true }).click();
+  await box.getByRole('button', { name: 'Crop image' }).press('ArrowRight');
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await box.getByRole('button', { name: 'Save Crop' }).click();
+  const item = await (await saved).json();
+  await box.getByText('Saved to #general', { exact: true }).waitFor();
+  await box.getByRole('button', { name: 'Show', exact: true }).click();
+  await box.waitFor({ state: 'detached' });
+  await page.locator('article.item-jump-highlight[data-item-id="' + item.id + '"]').waitFor();
+  await page.goBack();
+  await box.waitFor();
+});
+
+test('a visible save to Scratchpad in Everything keeps its place without a toast', async t => {
   const page = await openPage(t);
   const composer = page.locator('main [data-wzyrm-part="composer"]');
   await page.getByRole('button', { name: 'Everything', exact: true }).click();
@@ -1956,12 +2218,13 @@ test('a lens can save to Scratchpad and keep its place', async t => {
   await search.press('Enter');
   await composer.getByRole('button', { name: 'Destination Scratchpad' }).waitFor();
   await composer.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByText('Saved to Scratchpad', { exact: true }).waitFor();
+  await page.locator('main article:not([data-item-id^="queued-"])').getByText('One temporary note').waitFor();
   await composer.getByRole('button', { name: 'Destination #general' }).waitFor();
   assert.ok(page.url().endsWith('#lens/everything'));
   const [post] = await (await page.request.get('/api/v1/channels/_/items')).json();
   assert.equal(post.body, 'One temporary note');
   assert.ok(post.expires_at);
+  assert.equal(await page.getByText('Saved to Scratchpad', { exact: true }).count(), 0);
 });
 
 test('composer appends global and local clipboard images, reorders them and splits in order', async t => {
@@ -2065,6 +2328,7 @@ test('external files drop directly on a sidebar channel or an anchored Alt palet
     assert.deepEqual(last.attachments.map(file => file.filename), ['sketch.txt', 'take.txt']);
     assert.equal(await page.locator('main textarea').inputValue(), 'Still writing');
     assert.equal(await page.locator('[data-staged-file]').count(), 0);
+    return last;
   };
 
   const overlay = page.locator('[data-wzyrm-part="file-drop"]');
@@ -2102,15 +2366,17 @@ test('external files drop directly on a sidebar channel or an anchored Alt palet
   assert.deepEqual(await palette.boundingBox(), start);
   await drag('drop', target, true);
   await palette.waitFor({ state: 'hidden' });
-  await checkSaved('audio');
-  await page.getByRole('button', { name: 'Jump', exact: true }).click();
+  const post = await checkSaved('audio');
+  await page.getByRole('button', { name: 'Show', exact: true }).click();
   await page.waitForURL('**/#channel/audio');
+  await page.locator(`article.item-jump-highlight[data-item-id="${post.id}"]`).waitFor();
   assert.equal(await page.locator('main textarea').inputValue(), '');
   await drag('dragEnter', pointer, true);
   await palette.waitFor();
   await drag('dragOver', pointer);
   await drag('drop', pointer);
   assert.equal(await palette.count(), 0);
+  await page.locator('[data-staged-file]').nth(1).waitFor();
   assert.equal(await page.locator('[data-staged-file]').count(), 2);
 });
 
@@ -2171,6 +2437,26 @@ test('composer retries a partially rejected split without resending the first fi
   const posts = rows.filter(item => names.includes(item.attachments?.[0]?.filename)).reverse();
   assert.deepEqual(posts.map(item => item.attachments[0].filename), names);
   assert.deepEqual(posts.map(item => item.body), ['First only #partial', '#partial', '#partial']);
+});
+
+test('a hidden partial split offers the saved post and retries only the failed files', async t => {
+  const page = await openPage(t);
+  const names = ['accepted.txt', 'refused-1.txt', 'refused-2.txt'];
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Media' }).click();
+  let count = 0;
+  await page.route(generalItems, route => ++count === 2
+    ? route.fulfill({ status: 503, json: { error: 'storage_offline' } }) : route.continue());
+  await stageSplit(page, 'Partly saved', names);
+  const toast = page.locator('[data-wzyrm-part="action-toast"]');
+  await toast.getByText('Saved to #general · 2 failed').waitFor();
+  await toast.getByRole('button', { name: 'Show', exact: true }).waitFor();
+  await toast.getByRole('button', { name: 'Retry', exact: true }).click();
+  await toast.getByText('Saved to #general', { exact: true }).waitFor();
+  await toast.getByRole('button', { name: 'Show', exact: true }).click();
+  await page.locator('article.item-jump-highlight').getByText(names[2], { exact: true }).waitFor();
+  const rows = await (await page.request.get('/api/v1/channels/general/items')).json();
+  const files = rows.flatMap(item => item.attachments || []).map(file => file.filename);
+  assert.deepEqual(files.filter(file => names.includes(file)).reverse(), names);
 });
 
 test('composer queues the rest of a split in order if the connection drops', async t => {
@@ -2244,6 +2530,10 @@ test('Audio auditions siblings, keeps the dock playing and saves a reversible sa
   assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
   assert.equal(bytes.readUInt16LE(34), 24);
   assert.equal(bytes.length, 44 + sampleRate * 0.75 * 1.5 * 6);
+  await button('Show', editor).click();
+  await page.locator('article[data-item-id="' + derived.id + '"]').waitFor();
+  await page.goBack();
+  await editor.waitFor();
   await button('Close Sample Editor').click();
   await lens();
   await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
@@ -2665,6 +2955,70 @@ test('Retry all leaves a refused file in Transfers and each routed save can be u
   for (const post of saved) assert.deepEqual(post.tags.map(tag => tag.name), ['proofbatch']);
 });
 
+test('an inherited hub pin has an explicit channel action and an independent device download', async t => {
+  const page = await openPage(t);
+  const hostName = (await (await page.request.get('/api/v1/status')).json()).hub.host_name;
+  const host = hostName === 'wzyrm Hub' ? 'hub' : hostName;
+  const created = await page.request.post('/api/v1/channels', { data: { name: 'Studio work', slug: 'studio-work' } });
+  const channel = await created.json();
+  const buffer = await (await page.request.get('/icon-512.png')).body();
+  const upload = await page.request.post('/api/v1/channels/' + channel.id + '/items', {
+    multipart: { files: { name: 'studio.png', mimeType: 'image/png', buffer } }
+  });
+  assert.equal(upload.status(), 201);
+  const row = page.locator('[data-channel-drop-slug="studio-work"]');
+  await row.click();
+  const image = page.getByAltText('studio.png', { exact: true });
+  const action = name => page.getByRole('menuitem', { name, exact: true });
+  await image.click({ button: 'right' });
+  await action('Download to this device').waitFor();
+  await action('Keep on ' + host).waitFor();
+  await page.keyboard.press('Escape');
+  await row.click({ button: 'right' });
+  await action('Keep on ' + host).click();
+  await page.getByText('Kept on ' + host, { exact: true }).first().waitFor();
+  await image.click({ button: 'right' });
+  await action('Managed by #Studio work').waitFor();
+  await action('Inspect').click();
+  const inspector = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const manage = inspector.getByRole('button', { name: 'Managed by #Studio work', exact: true });
+  await inspector.getByText('Kept on ' + host, { exact: true }).waitFor();
+  await manage.click();
+  const stop = action('Stop keeping #Studio work on ' + host);
+  await stop.waitFor();
+  await page.keyboard.press('Escape');
+  const hasPin = async () => (await (await page.request.get('/api/v1/offline-pins')).json()).pins
+    .some(pin => pin.target_kind === 'channel' && pin.target_id === channel.id);
+  assert.equal(await hasPin(), true);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Storage', exact: true }).click();
+  await settings.getByText(host + ' (including offline copies)', { exact: true }).waitFor();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
+  await manage.click();
+  await stop.click();
+  await inspector.getByRole('button', { name: 'Keep on ' + host, exact: true }).waitFor();
+  assert.equal(await hasPin(), false);
+});
+
+test('a file menu separates individual actions from changes to the whole post', async t => {
+  const page = await openPage(t);
+  const { card, post } = await uploadImages(page, ['a.png', 'b.png', 'c.png', 'd.png']);
+  const file = card.getByAltText('b.png', { exact: true });
+  await file.click({ button: 'right' });
+  const action = name => page.getByRole('menuitem', { name, exact: true });
+  for (const label of [
+    'Remove this file', 'Copy this image', 'Share this file', 'Move entire post (4 files)',
+    'Archive entire post', 'Delete entire post (4 files)', 'Download to this device'
+  ]) await action(label).waitFor();
+  const pinned = page.waitForResponse(r => r.url().includes('/items/' + post.id) && r.request().method() === 'PATCH');
+  await action('Pin entire post').click();
+  await pinned;
+  await card.getByRole('button', { name: 'Unpin entire post' }).waitFor({ state: 'attached' });
+  await file.click({ button: 'right' });
+  await action('Unpin entire post').waitFor();
+});
+
 test('removing one file and deleting a post can be reversed by Undo or Recently Deleted', async t => {
   const page = await openPage(t);
   const note = await save(page, 'A note to recover');
@@ -2675,7 +3029,7 @@ test('removing one file and deleting a post can be reversed by Undo or Recently 
   const undo = page.locator('[data-wzyrm-part="action-toast"]').getByRole('button', { name: 'Undo' });
   for (const viaTrash of [false, true]) {
     await middle.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Remove file', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Remove this file', exact: true }).click();
     await middle.waitFor({ state: 'detached' });
     const item = await (await page.request.get('/api/v1/items/' + post.id)).json();
     assert.deepEqual(item.attachments.map(file => file.filename), [names[0], names[2]]);

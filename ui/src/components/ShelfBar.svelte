@@ -8,7 +8,7 @@
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import {
     beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
-    setBrowserAttachmentDragData
+    setBrowserAttachmentDragData, showSavedItem
   } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
   import { recordTargets } from '../lib/usage';
@@ -124,8 +124,10 @@
     const library = shelf.libraryId;
     try {
       const item = await postShelfReference(destination.id, note.trim(), shelfTargets(entries));
-      onPosted?.(item, library);
-      onNotify(`Reference saved in ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`);
+      if (onPosted) onPosted(item, library);
+      else onNotify(`Saved to ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`, {
+        actionLabel: 'Show', onAction: () => void showSavedItem(item).catch(report), durationMs: 7000
+      });
       form = false;
     } catch (err) { report(err); }
     finally { busy = false; }

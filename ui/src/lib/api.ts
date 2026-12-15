@@ -1,6 +1,7 @@
 import type { Piece } from './pieces';
 import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
 import { mergeChannel, type ChannelUpdate } from './channels.ts';
+import { applyChannelMove, type ChannelMove } from './channelOrder.ts';
 import type { ShelfTarget } from './shelf';
 import type {
   APIToken,
@@ -839,6 +840,14 @@ export function fetchChannels(): Promise<Channel[]> {
   return reqJSON<Channel[]>('/api/v1/channels');
 }
 
+export function reorderChannels(move: ChannelMove): Promise<WSEvent> {
+  return reqJSON<WSEvent>('/api/v1/channels/reorder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(move)
+  });
+}
+
 export async function createChannel(payload: {
   name: string;
   icon?: string;
@@ -1339,6 +1348,8 @@ export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels
         channels = [...channels, ev.payload];
       } else if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload.slug) {
         channels = mergeChannel(channels, ev.payload);
+      } else if (ev.type === 'channels.reordered' && ev.payload?.channel_id) {
+        channels = applyChannelMove(channels, ev.payload);
       } else return;
       onChange(channels);
     }

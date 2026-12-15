@@ -19,19 +19,21 @@
   import { extractNormalizedExt } from '../lib/fileIcons';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact } from '../lib/format';
   import { openButtonMenu } from '../lib/contextMenu';
+  import type { HubPinControl } from '../lib/hubPins';
   import { openWithActions } from '../lib/openWith';
   import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import TagLabel from './TagLabel.svelte';
+  import { postActionLabels } from '../lib/actionLabels';
 
   let {
     item,
     initialAttachmentId = null,
     edit,
-    isOfflinePinned,
+    getHubPin,
     onClose,
     onTogglePin,
-    onToggleOfflinePin,
     onSaveNote,
     onAddTag,
     onRemoveTag,
@@ -54,10 +56,9 @@
     item: Item | null;
     initialAttachmentId?: string | null;
     edit?: { field: 'tag' | 'note' };
-    isOfflinePinned?: (att: Attachment, item: Item) => boolean;
+    getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
     onClose: () => void;
     onTogglePin: (item: Item) => void;
-    onToggleOfflinePin?: (att: Attachment, item: Item) => void;
     onSaveNote: (item: Item, nextBody: string) => Promise<void>;
     onAddTag: (item: Item, tags: string[]) => void;
     onRemoveTag: (item: Item, tag: string) => void;
@@ -312,9 +313,7 @@
   const hasSourceSection = $derived(
     Boolean(firstLink || item?.source_device || (item && item.author_kind !== 'user'))
   );
-  const activeAttOfflinePinned = $derived(
-    Boolean(effectiveAtt && item && isOfflinePinned?.(effectiveAtt, item))
-  );
+  const hubPin = $derived(effectiveAtt && item ? getHubPin(item, effectiveAtt) : null);
   const tauriActive = $derived(isTauri());
 </script>
 
@@ -344,7 +343,7 @@
               item.pinned ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
             }`}
             data-tip
-            aria-label={item.pinned ? 'Unpin item' : 'Pin item'}
+            aria-label={postActionLabels(attachments.length, item.pinned).pin}
           >
             <Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />
           </button>
@@ -353,13 +352,14 @@
         {#if effectiveAtt && !item._queued}
           <button type="button" onclick={() => onShareFile(effectiveAtt)}
             class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            title="Share file" aria-label="Share file"><Icon name="share" size={14} /></button>
+            title="Share this file" aria-label="Share this file"><Icon name="share" size={14} /></button>
         {/if}
         {#if effectiveAtt && !effectiveAtt.source_offline}
           {#if tauriActive}
             {#if !item._queued}
-              <button type="button" aria-label="Open with…" aria-haspopup="menu" data-tip
-                onclick={(e) => openButtonMenu(e.currentTarget, [openWithActions(effectiveAtt, onToast).editors])}
+              {@const editor = openWithActions(effectiveAtt, onToast)}
+              <button type="button" aria-label={editor.labels.menu} aria-haspopup="menu" data-tip={editor.labels.description}
+                onclick={(e) => openButtonMenu(e.currentTarget, [editor.editors])}
                 class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
                 <Icon name="app-window" size={14} />
               </button>
@@ -378,8 +378,8 @@
             type="button"
             onclick={() => onDownloadAttachment(effectiveAtt)}
             class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            data-tip="Download"
-            aria-label={`Download ${effectiveAtt.filename}`}
+            data-tip="Download to this device"
+            aria-label={`Download ${effectiveAtt.filename} to this device`}
           >
             <Icon name="download" size={14} />
           </button>
@@ -628,10 +628,10 @@
           {#if effectiveAtt}
             <button type="button" title={`Remove ${effectiveAtt.filename}`}
               class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
-              onclick={() => onRemoveFile(effectiveAtt)}>Remove file</button>
+              onclick={() => onRemoveFile(effectiveAtt)}>Remove this file</button>
           {/if}
           <button type="button" class="py-1 hover:text-[var(--status-danger-ink)] cursor-pointer"
-            onclick={() => onDeletePost(item)}>Delete entire post</button>
+            onclick={() => onDeletePost(item)}>{postActionLabels(attachments.length, item.pinned).delete}</button>
         </div>
       {/if}
 
@@ -675,21 +675,21 @@
                   {@const shared = !file && attachments.length === 1 && hasTag(effectiveAtt?.tags, tg.name)}
                   <span class={`inline-flex items-center gap-1 max-w-full font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
                     tg.source === 'auto'
-                      ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-muted)]'
+                      ? 'border border-dashed border-[var(--border-subtle)] text-[var(--ink-secondary)]'
                       : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                   }`}>
-                    <button type="button" onclick={() => onClickTag(tg.name)} title={`#${tg.name}`}
-                      class="truncate hover:text-[var(--ink-primary)] cursor-pointer">#{tg.name}</button>
+                    <button type="button" onclick={() => onClickTag(tg.name)} title={`Tag ${tg.name}`}
+                      class="min-w-0 hover:text-[var(--ink-primary)] cursor-pointer"><TagLabel name={tg.name} /></button>
                     {#if !item._queued}
                       {#if shared && effectiveAtt}
                         <button type="button" onclick={() => onRemoveAttachmentTag(item, effectiveAtt, tg.name)}
                           class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] cursor-pointer"
-                          aria-label={`Remove #${tg.name} from this file`}>File<Icon name="x" size={12} /></button>
+                          aria-label={`Remove tag ${tg.name} from this file`}>File<Icon name="x" size={12} /></button>
                       {/if}
                       <button type="button"
                         onclick={() => file ? onRemoveAttachmentTag(item, file, tg.name) : onRemoveTag(item, tg.name)}
                         class="inline-flex items-center text-[var(--ink-muted)] hover:text-[var(--status-danger-ink)] cursor-pointer"
-                        aria-label={`Remove #${tg.name} from ${file ? 'this file' : 'post'}`}>
+                        aria-label={`Remove tag ${tg.name} from ${file ? 'this file' : 'post'}`}>
                         {#if shared}Post{/if}<Icon name="x" size={12} />
                       </button>
                     {/if}
@@ -959,30 +959,19 @@
               </span>
             </div>
 
-            {#if activeAttOfflinePinned || (onToggleOfflinePin && !item._queued)}
-              <div class="px-2.5 py-1.5 flex items-center justify-between gap-3">
-                <span class="text-[var(--ink-muted)] shrink-0">Offline</span>
-                <div class="flex items-center gap-2 min-w-0">
-                  {#if activeAttOfflinePinned}
-                    <span
-                      data-inspector-offline-pinned="true"
-                      class="inline-flex items-center gap-1 font-mono-meta text-[10.5px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]"
-                    >
-                      <Icon name="check" size={10} strokeWidth={2.2} />
-                      <span>Available offline</span>
-                    </span>
-                  {/if}
-                  {#if onToggleOfflinePin && !item._queued}
-                    <button
-                      type="button"
-                      data-inspector-offline-toggle="true"
-                      onclick={() => onToggleOfflinePin(effectiveAtt, item)}
-                      class="text-[11px] text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline cursor-pointer shrink-0"
-                    >
-                      {activeAttOfflinePinned ? 'Remove' : 'Keep offline'}
-                    </button>
-                  {/if}
-                </div>
+            {#if hubPin}
+              {@const entry = hubPin.entry}
+              <div class="px-2.5 py-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <span class="text-[var(--ink-secondary)] break-all" data-inspector-offline-pinned={hubPin.status ? true : undefined}>
+                  {hubPin.status ?? 'Hub copy'}
+                </span>
+                <button type="button" data-inspector-offline-toggle="true"
+                  aria-haspopup={entry.kind === 'submenu' ? 'menu' : undefined}
+                  onclick={(e) => entry.kind === 'submenu' ? openButtonMenu(e.currentTarget, entry.items) : entry.onSelect(e)}
+                  class="inline-flex items-center gap-1 min-w-0 text-[11.5px] font-medium text-[var(--ink-primary)] hover:underline cursor-pointer">
+                  <span class="break-all">{entry.label}</span>
+                  {#if entry.kind === 'submenu'}<Icon name="chevron-down" size={12} />{/if}
+                </button>
               </div>
             {/if}
 

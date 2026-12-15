@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { channelLabel } from '../lib/channels';
+  import type { SavedLink } from '../lib/saveFeedback';
+  import SaveNotice from './SaveNotice.svelte';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import type { Item, LinkEmbed, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
@@ -19,20 +20,20 @@
     quote: Quote | null;
     highlightQuery?: MatchContext;
     channel?: string;
-    onSaved: (item: Item) => void;
+    onSaved: (item: Item) => SavedLink;
     onClose: () => void;
   } = $props();
 
   let article = $state<HTMLElement>();
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
   let busy = $state(false);
-  let message = $state('');
+  let message = $state<string | SavedLink>('');
   let timer: ReturnType<typeof setTimeout>;
 
-  function feedback(text: string) {
+  function feedback(text: string | SavedLink) {
     message = text;
     clearTimeout(timer);
-    timer = setTimeout(() => { message = ''; }, 2400);
+    timer = setTimeout(() => { message = ''; }, typeof text === 'string' ? 2400 : 7000);
   }
 
   function trackSelection() {
@@ -121,11 +122,11 @@
         derived_kind: 'article_quote', source_item_id: link.item_id, source_url: link.canonical_url || link.url,
         source_title: link.title || link.domain || link.url, quote: selection.text, quote_offset: selection.offset
       });
-      onSaved(item);
+      const notice = onSaved(item);
       if (link?.id === id) {
         window.getSelection()?.removeAllRanges();
         selection = null;
-        feedback(`Highlight saved in ${channelLabel(item.channel_slug)}`);
+        feedback(notice);
       }
     } catch (err) {
       if (link?.id === id) feedback(err instanceof Error ? err.message : 'Could not save highlight.');
@@ -450,7 +451,7 @@
         </button>
       </div>
     {/if}
-    {#if message}<div class="feedback" role="status">{message}</div>{/if}
+    {#if message}<div class="feedback" role="status"><SaveNotice notice={message} /></div>{/if}
   </div>
 {/if}
 

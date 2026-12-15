@@ -2,6 +2,13 @@ import { writable } from 'svelte/store';
 import type { MusicInfo } from './audioMetadata';
 import type { Attachment, Item, TypeFilter } from './types';
 
+export type LibraryHistory = {
+  rows: number;
+  filename?: string;
+  extension?: string | null;
+  audio?: { query: string; minimum?: number; maximum?: number; key: string; channel: string; sort: string };
+};
+
 export type LibraryScope = {
   source: string;
   revision: number;
@@ -9,6 +16,7 @@ export type LibraryScope = {
   after?: string;
   before?: string;
   search?: string;
+  restore?: LibraryHistory;
 };
 
 export type LibraryQuery = {
@@ -74,6 +82,7 @@ export function createLibraryPager(read: ReadPage, onPage: PageChanged) {
   let page: LibraryPage | null = null;
   const state = writable<{ page: LibraryPage | null; loading: boolean; error: boolean }>({ page, loading: true, error: false });
   let active = '';
+  let restoreRows = 0;
   let pending = false;
   let request: AbortController | undefined;
   let query: LibraryQuery;
@@ -85,7 +94,7 @@ export function createLibraryPager(read: ReadPage, onPage: PageChanged) {
     const { signal } = request;
     pending = true;
     state.set({ page, loading: true, error: false });
-    const target = append ? (page?.rows.length ?? 0) + pageSize : Math.max(pageSize, page?.rows.length ?? 0);
+    const target = append ? (page?.rows.length ?? 0) + pageSize : Math.max(pageSize, page?.rows.length ?? restoreRows);
     let base = append ? page : null;
     let restarted = false;
     try {
@@ -131,9 +140,12 @@ export function createLibraryPager(read: ReadPage, onPage: PageChanged) {
   function open(next: LibraryQuery) {
     request?.abort();
     request = new AbortController();
-    query = next;
     const identity = next.scope.source + ':' + next.lens + '?' + libraryParams(next, 0, pageSize);
-    if (identity !== active) queued = undefined;
+    if (identity !== active) {
+      queued = undefined;
+      restoreRows = next.scope.restore !== query?.scope.restore ? next.scope.restore?.rows ?? 0 : 0;
+    }
+    query = next;
     const refresh = active === identity && !!page;
     active = identity;
     if (!refresh) {

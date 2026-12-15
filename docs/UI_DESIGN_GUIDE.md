@@ -240,13 +240,14 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * Pair the wordmark with Configure lenses and keep one Quick Find button below it.
 * Show the global lenses in a single column of `30px` rows with `16px` icons. Keep at least one lens visible. Remember lens order, visibility, sidebar width and favorites locally for each library.
 * Show favorite channels and saved views once, above Channels. Omit the section when empty. Hide zero counts and collapse a category together with every channel and thread inside it.
+* Reorder channels by dragging to a 2px accent line or using Alt/Option with Up/Down. Group headers accept channel drops. Preserve file capture and post moves on rows, and keep Scratchpad fixed.
 * A fresh workspace opens permanent `#general`. Fold unused extra starter channels under More channels. Show Scratchpad with its configured expiry (`14d` by default) and retain `#_` for search, capture and automation.
 * Keep Add a device and Settings at the bottom.
 
 ### 4.2 Stream, contact sheet and Files list
 * **Grid** sizes thumbnails against the available canvas, keeping the focused photo in place or preserving the top of the sheet. Square tiles and justified rows use `4px` or `12px` gaps. **Group by date** controls collapsible days and the date scrubber along the right edge. Shift-drag adds to the selection. Dragging from a gap starts a new selection.
 * **Stack similar** starts off. When enabled, show the stack count in the toolbar and the number of images on each stack. Keep the leading image available for preview. Its count or Enter expands the group inline for individual picks, Select all and Compare.
-* **Files** defaults to List. Keep Name, Kind and right-aligned Size visible as the canvas narrows. Reserve `2ch` for units after the last digit. Hide Channel first, then Saved. Show extension counts for the entire filename search when several extensions exist or a filter is selected. Expand one preview directly below its row. Hold Space over an image or video row for a temporary Lightbox preview.
+* **Files** defaults to List. Include every file and offer All, Images, Video, Audio, Documents and Other. Keep Name, Kind and right-aligned Size visible as the canvas narrows. Reserve `2ch` for units after the last digit. Hide Channel first, then Saved. Show extension counts for the entire filename search when several extensions exist or a filter is selected. Expand one preview directly below its row. Hold Space over an image or video row for a temporary Lightbox preview.
 * **Files and Audio** show the full matching file count. Keep a keyboard-accessible **Load more** action at the end of the loaded rows. Show loading or retry feedback until a successful query confirms an empty result.
 * **Save view** and Quick Find's **Pin view** store the display mode, sort, filters, thumbnail layout and grouping. Opening a saved view preserves the device's library preferences.
 * Unframed bitmaps get a pointer-transparent `1px` inner stroke using `--wzyrm-thumbnail-edge` or 10% primary ink on light surfaces and 14% on dark surfaces. Keep selection inside the photo to preserve the full gutter. Center favicon-only images on `--favicon-mat` at 16px or smaller.
@@ -256,6 +257,8 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * Keep captures directly on `--bg-canvas`. A pinned entry has one quiet `2px` accent rule on its left.
 * Share one metadata line across consecutive captures up to five minutes apart from the same device and author in the same channel and thread. Start a new line across local midnight, pins, reply roots, queued posts and tab dumps. Omit the local device name. Every timestamp exposes the full date and time on hover.
 * Reveal Copy, Pin, More and the move handle on hover or focus. On touch screens keep More visible. A 450ms press on a card, file or channel opens its menu. Cancel after 8px of movement. Keep Delete at the bottom of the menu, separated from common actions. Show post tag removal controls in the footer only during editing.
+* Render tags with a small tag icon and an unhashed label, or a **Tag** prefix in search chips. Reserve `#` for channel labels in navigation. Keep inline `#tag` input.
+* Label attachment actions for one file and parent actions for the entire post. Include file counts on Move and Delete. Distinguish copies from linked originals in editor menus and name the hub on cache controls.
 * Tagging a selection affects only those files. Multi-file posts also have **Tag entire post** in the hover toolbar. Show file tags on their tiles, omit inherited duplicates and reveal removal on hover or focus. Keep untagged tiles clear. Inspector separates **This file** and **Post**. In filtered results, show matching files and offer **Show all** in Stream to reveal siblings.
 * **Multi-image posts in Stream**
   * Match the tight, scannable composition of the user's 4-image Discord reference:
@@ -338,7 +341,7 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
 * **Controls** keep the `+` and Shelf actions on the left of an auto-growing, borderless `Drop anything...` field. Keep a searchable destination pill visible beside **Save** while typing. Picking a channel targets one capture without navigating. Reply drawers use `Write a reply...` and **Reply** with no destination switcher.
 * Show the channel's current display name in the composer, Quick Capture and drop targets. Track the destination by ID. Global views prefer a permanent `#general`, then the first permanent channel. Show **Choose channel** when there is no safe default or a staged capture's destination was removed. Keep the draft visible and explain how to save it.
 * **Drafts** belong to a library and channel or thread ID. Debounce text to local storage, up to 32 drafts per library, 65,536 characters per draft and 262,144 total. Keep ordinary staged files in memory until Save. Commit files to Transfers before upload and keep restored files and interrupted recordings in **Editing in composer**. Leave the composer ready for the next drop while saving. Retain unsaved files and newer edits after a failure.
-* **External files** can go straight to a sidebar channel or a row in the pointer palette. Only show the `Alt` / `Option` hint during a drag. Anchor the palette once so users can reach a row. Rank favorites, recent destinations and popular channels, reserving a row for Scratchpad. Offer **Jump** after a save to another channel.
+* **External files** can go straight to a sidebar channel or a row in the pointer palette. Only show the `Alt` / `Option` hint during a drag. Anchor the palette once so users can reach a row. Rank favorites, recent destinations and popular channels, reserving a row for Scratchpad. If the saved item is hidden, show **Saved to #channel** with **Show**. Open that item and preserve the previous view for Back. Skip the confirmation for a visible save.
 
 ### 4.8 Ultra-Fast Quick Find (`QuickFind.svelte`)
 Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
@@ -380,7 +383,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
     1. **Use This Computer** — starts or connects to the local `wzyrmd` hub automatically with one click (`127.0.0.1:7433`).
     2. **Connect Existing Hub** — paste a complete pairing link into **Hub Address** to start the six-digit confirmation, select a nearby library or enter an address and optional access token.
   * **Add a device** asks where the library will be used. Show a QR code and copyable link only after checking the chosen Wi-Fi or Tailscale connection. Keep **Approved** visible until the device claims its session. Show the first live save from that device with drag-out and **Show**.
-* **Incoming saves** appear in one compact, draggable overlay above the status strip. Pause the 12-second timer during hover, keyboard focus or drag. Keep the active file stable during bursts. On compact screens **Recent** gives each file a thumb-sized Copy, Open and Share or Download action.
+* **Incoming saves** appear in one compact, draggable overlay above the status strip. Pause the 12-second timer during hover, keyboard focus or drag. Keep the active file stable during bursts. On compact screens **From devices** gives each file a thumb-sized Copy, Open and Share or Download action.
 
 ---
 

@@ -29,6 +29,8 @@
   import { collectionEntries, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
+  import TagLabel from './TagLabel.svelte';
+  import { postActionLabels } from '../lib/actionLabels';
 
   let {
     item,
@@ -494,7 +496,7 @@
         {#if showActionIcons}<Icon name="copy" size={14} />{/if}
       </button>
       <button type="button" onclick={() => onTogglePin(item)} aria-pressed={item.pinned}
-        data-tip aria-label={item.pinned ? 'Unpin item' : 'Pin item'}>
+        data-tip aria-label={postActionLabels(item.attachments?.length ?? 0, item.pinned).pin}>
         {#if showActionIcons}<Icon name={item.pinned ? 'pin-filled' : 'pin'} size={14} />{/if}
       </button>
       {#if allAttachments.length > 1}
@@ -553,11 +555,16 @@
           >
             {seg.value}
           </a>
-        {:else if seg.kind === 'tag' || seg.kind === 'channel'}
+        {:else if seg.kind === 'tag'}
+          <button type="button" onclick={() => onClickTag(seg.value)}
+            class="max-w-full font-mono-meta text-[12px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] px-1 rounded-sm cursor-pointer">
+            <TagLabel name={seg.value} />
+          </button>
+        {:else if seg.kind === 'channel'}
           <button
             type="button"
-            title={seg.kind === 'channel' ? channelLabel(seg.value) : undefined}
-            onclick={() => seg.kind === 'channel' ? onJumpChannel(seg.value) : onClickTag(seg.value)}
+            title={channelLabel(seg.value)}
+            onclick={() => onJumpChannel(seg.value)}
             class="font-mono-meta text-[12px] text-[var(--accent)] bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] px-1 py-0.2 rounded-sm cursor-pointer transition"
           >
             #{seg.value}
@@ -1309,18 +1316,18 @@
         {@const isAuto = tg.source === 'auto'}
         <span
           title={isAuto ? 'Auto-tagged' : undefined}
-          class={`inline-flex items-center gap-1 font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
+          class={`inline-flex items-center gap-1 max-w-full font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm ${
             isAuto
-              ? 'border border-dashed border-[var(--border-subtle)] bg-transparent text-[var(--ink-muted)]'
+              ? 'border border-dashed border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)]'
               : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
           }`}
         >
           <button
             type="button"
             onclick={() => onClickTag(tg.name)}
-            class="hover:text-[var(--ink-primary)] cursor-pointer"
+            class="min-w-0 hover:text-[var(--ink-primary)] cursor-pointer"
           >
-            #{tg.name}
+            <TagLabel name={tg.name} />
           </button>
           {#if addingTag && !item._queued}
             <button

@@ -46,6 +46,15 @@ test('load more keeps attachment order, reuses owners, and a live refresh preser
   assert.deepEqual(calls, [[0, 100], [100, 100], [200, 100], [0, 200], [200, 15]]);
 });
 
+test('Back restores the previously loaded rows without inflating subsequent searches', async t => {
+  const { published, open } = library(t, async (_, offset, limit) => page(580, offset, limit));
+  const restored = { ...files, scope: { ...files.scope, restore: { rows: 300 } } };
+  await open(restored);
+  assert.equal(published().rows.length, 300);
+  await open({ ...restored, filename: 'another' });
+  assert.equal(published().rows.length, 100);
+});
+
 test('changing audio filters cancels stale requests and distinguishes loading, failure and empty results', async t => {
   const stale = Promise.withResolvers();
   let signal, failure = true;

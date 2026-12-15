@@ -409,6 +409,7 @@ mod tests {
                 ("content", "short"),
                 ("location", location.as_str()),
                 ("location", location.as_str()),
+                ("location", "{}"),
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut raw = [0; 2048];
@@ -449,6 +450,14 @@ mod tests {
             .unwrap();
         fs::write(&linked, b"changed").await.unwrap();
         assert_eq!(fs::read(copy).await.unwrap(), b"original");
+        let stale = dir.join("open-cache/id/original.png");
+        fs::create_dir_all(stale.parent().unwrap()).await.unwrap();
+        fs::write(&stale, b"old copy").await.unwrap();
+        let err = attachment
+            .materialize(&client, &hub, &cache, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("linked original"), "{err}");
         server.await.unwrap();
         fs::remove_dir_all(dir).await.unwrap();
     }

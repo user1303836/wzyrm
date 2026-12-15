@@ -3,6 +3,7 @@
   import { channelLabel } from '../lib/channels';
   import { focusPanel, rovingList } from '../lib/focus';
   import { createFeedScroll } from '../lib/feedScroll';
+  import { itemInViewport } from '../lib/saveFeedback';
   import type { Draft } from '../lib/drafts';
   import type { SavePosts } from '../lib/stagedFiles';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
@@ -98,6 +99,10 @@
   const parentId = $derived(parentItem?.id);
   let viewportEl = $state<HTMLDivElement>();
   let repliesEl = $state<HTMLDivElement>();
+
+  export function showsItem(id: string) {
+    return itemInViewport(viewportEl, id);
+  }
 
   $effect(() => {
     if (parentId && viewportEl && repliesEl) return replyScroll.attach(viewportEl, repliesEl);

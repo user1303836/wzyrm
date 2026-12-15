@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filterQuery, matchesType, typeFilters, utilityActions } from '../src/lib/workspace.ts';
+import { fileTypeFilters, fileTypeMatches, filterQuery, matchesType, typeFilters, utilityActions } from '../src/lib/workspace.ts';
+import { savedViewState, workspaceState } from '../src/lib/navHistory.ts';
+
+test('Files offers disjoint file types and keeps the full post for scoped actions', () => {
+  const files = { kind: 'lens', lens: 'file' };
+  const post = { attachments: ['image', 'video', 'audio', 'document', 'file'].map(kind => ({ kind, id: kind })) };
+  assert.deepEqual(fileTypeFilters.map(option => option.label), ['All', 'Images', 'Video', 'Audio', 'Documents', 'Other']);
+  assert.equal(fileTypeMatches(post, 'all'), post);
+  for (const [{ id }, file] of fileTypeFilters.slice(1).map((option, i) => [option, post.attachments[i]])) {
+    const filtered = fileTypeMatches(post, id);
+    assert.deepEqual(filtered.matched_attachment_ids, [file.id]);
+    assert.equal(filtered.attachments, post.attachments);
+    assert.equal(filterQuery(files, id), 'type:' + file.kind);
+    assert.equal(post.attachments.filter(att => matchesType({ attachments: [att] }, id)).length, 1);
+    const saved = savedViewState({ ...workspaceState(files), typeFilter: id });
+    assert.equal(saved.type_filter, ['document', 'other'].includes(id) ? 'all' : id);
+  }
+});
 
 const base = {
   channel: true, pinned: false, pinCount: 0, pinShortcut: 'Ctrl+P', dateOpen: false,

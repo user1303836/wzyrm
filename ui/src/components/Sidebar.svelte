@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { autofocus, escape, focusPanel, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
+  import { onMount, tick } from 'svelte';
+  import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
+  import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
     clampSidebarWidth, isUnusedStarter, lenses, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
   } from '../lib/sidebar';
@@ -12,6 +13,7 @@
   import { shouldIgnoreFileDrop } from '../lib/native';
   import { subscribeChannelMoveDrag, type ChannelMoveDragState } from '../lib/dragPreview';
   import Icon from './Icon.svelte';
+  import TagLabel from './TagLabel.svelte';
 
   let {
     categories,
@@ -43,6 +45,7 @@
     onDropItemsOnChannel,
     onDropFilesOnChannel,
     onRenameChannel,
+    onReorder,
     channelActions,
     onCloseMobile
   }: {
@@ -75,6 +78,7 @@
     onDropItemsOnChannel?: (itemIds: string[], channelSlug: string) => Promise<void>;
     onDropFilesOnChannel: (files: File[], channelId: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
+    onReorder: (move: ChannelMove) => void;
     channelActions: (channel: Channel, startRename: () => void) => ContextMenuEntry[];
     onCloseMobile: () => void;
   } = $props();
@@ -226,7 +230,7 @@
 
   function channelMenu(event: MouseEvent, channel: Channel) {
     openContextMenu(event, [
-      favoriteAction(`channel:${channel.id}`),
+      ...(channel.kind === 'scratchpad' ? [] : [favoriteAction(`channel:${channel.id}`)]),
       ...channelActions(channel, () => startInlineRename(channel))
     ]);
   }
@@ -245,21 +249,98 @@
 
   const favorites = $derived.by(() => {
     const available = new Map<string, Channel | SavedView>();
-    for (const ch of channels) available.set(`channel:${ch.id}`, ch);
+    for (const ch of channels) if (ch.kind !== 'scratchpad') available.set(`channel:${ch.id}`, ch);
     for (const view of savedViews) available.set(`view:${view.id}`, view);
     return prefs.favorites.map((key) => available.get(key)).filter((entry) => entry !== undefined);
   });
   const visibleLenses = $derived(prefs.order.filter((id) => !prefs.hidden.includes(id)));
   const views = $derived(savedViews.filter((view) => !prefs.favorites.includes(`view:${view.id}`)));
-  const regular = $derived(channels.filter((ch) => !prefs.favorites.includes(`channel:${ch.id}`)));
-  const scratchpad = $derived(regular.find((ch) => ch.kind === 'scratchpad'));
+  const regular = $derived(channels.filter((ch) => ch.kind !== 'scratchpad' && !prefs.favorites.includes(`channel:${ch.id}`)));
+  const scratchpad = $derived(channels.find((ch) => ch.kind === 'scratchpad'));
   const general = $derived(channels.find((ch) => ch.slug === 'general'));
-  const uncategorized = $derived(regular.filter((ch) => ch.kind !== 'scratchpad' && !ch.category_id));
+  const uncategorized = $derived(regular.filter((ch) => !ch.category_id));
   const starters = $derived(uncategorized.filter((ch) => isUnusedStarter(ch, general) && !isChannelActive(ch.slug)));
   const dragging = $derived(draggingFiles || pointerDrag.active);
+  const topGroup = $derived({
+    id: null, channels: prefs.showAll ? uncategorized : uncategorized.filter(ch => !starters.includes(ch))
+  });
   const channelsByCategory = $derived(categories.map((cat) => ({
-    cat, channels: regular.filter((ch) => ch.category_id === cat.id && ch.kind !== 'scratchpad')
+    id: cat.id, cat, channels: regular.filter(ch => ch.category_id === cat.id)
   })));
+  const visibleGroups = $derived([topGroup, ...channelsByCategory.filter(group => !group.cat.collapsed)]);
+
+  const channelMime = 'application/x-wzyrm-channel-id';
+  let moving = $state<string>();
+  let insertion = $state<{ id: string | null; after: boolean }>();
+  let announcement = $state('');
+
+  function startReorder(e: DragEvent, id: string) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(channelMime, id);
+    moving = id;
+  }
+
+  function endReorder() {
+    moving = undefined;
+    insertion = undefined;
+  }
+
+  function reorderTarget(e: DragEvent, group: ChannelGroup, row?: Channel) {
+    if (!moving || !e.dataTransfer?.types.includes(channelMime)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const after = !row || e.clientY >= rect.top + rect.height / 2;
+    const slot = row ? group.channels.indexOf(row) + Number(after) : 0;
+    const move = dropChannel(moving, group, slot);
+    insertion = move ? { id: row?.id ?? group.id, after } : undefined;
+    e.dataTransfer.dropEffect = move ? 'move' : 'none';
+    if (e.type === 'drop') {
+      if (move && e.dataTransfer.getData(channelMime) === moving) commitMove(move);
+      endReorder();
+    }
+  }
+
+  function commitMove(move: ChannelMove) {
+    const ch = regular.find(ch => ch.id === move.channel_id);
+    if (!ch) return;
+    if (!move.category_id && isUnusedStarter({ ...ch, category_id: null }, general) && !prefs.showAll) {
+      save({ showAll: true });
+    }
+    onReorder(move);
+  }
+
+  function focusChannel(slug: string) {
+    const row = rail?.querySelector<HTMLElement>(`[data-channel-drop-slug="${CSS.escape(slug)}"]`);
+    if (row) focusNearest(row);
+  }
+
+  // Moving between groups recreates the button, including on rollback or remote updates.
+  $effect.pre(() => {
+    void channels;
+    const active = document.activeElement;
+    const slug = active instanceof HTMLElement && rail?.contains(active) && active.dataset.channelDropSlug;
+    if (slug) void tick().then(() => {
+      if (document.activeElement === document.body) focusChannel(slug);
+    });
+  });
+
+  async function reorderKey(e: KeyboardEvent, ch: Channel) {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const move = stepChannel(ch.id, visibleGroups, e.key === 'ArrowUp' ? -1 : 1);
+    if (!move) return;
+    commitMove(move);
+    await tick();
+    focusChannel(ch.slug);
+    const group = visibleGroups.find(group => group.id === move.category_id);
+    if (group) {
+      const name = categories.find(cat => cat.id === group.id)?.name ?? 'Channels';
+      announcement = `${ch.name}, ${name}, ${group.channels.findIndex(c => c.id === ch.id) + 1} of ${group.channels.length}`;
+    }
+  }
 
   function isLensActive(l: GlobalLens): boolean {
     return activeNav.kind === 'lens' && activeNav.lens === l;
@@ -306,25 +387,30 @@
     return pointerDrag.active && pointerDrag.hoveredSlug === slug && !pointerDrag.hoveredValid;
   }
 
-  function handleChannelDragOver(e: DragEvent, slug: string) {
+  function handleChannelDragOver(e: DragEvent, ch: Channel, group?: ChannelGroup) {
+    if (group && e.dataTransfer?.types.includes(channelMime)) return reorderTarget(e, group, ch);
     if (
       e.dataTransfer?.types.includes('application/x-wzyrm-item') ||
       e.dataTransfer?.types.includes('application/x-wzyrm-items') ||
       (e.dataTransfer?.types.includes('Files') && !shouldIgnoreFileDrop(e))
     ) {
       e.preventDefault();
-      dragOverSlug = slug;
+      dragOverSlug = ch.slug;
     }
   }
 
   function leaveChannel(e: DragEvent) {
+    if (!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) {
+      insertion = undefined;
+    }
     if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-channel-drop-slug]'))) {
       dragOverSlug = null;
     }
   }
 
-  async function handleChannelDrop(e: DragEvent, channel: Channel) {
+  async function handleChannelDrop(e: DragEvent, channel: Channel, group?: ChannelGroup) {
     dragOverSlug = null;
+    if (group && e.dataTransfer?.types.includes(channelMime)) return reorderTarget(e, group, channel);
     if (e.dataTransfer?.files.length && !shouldIgnoreFileDrop(e)) {
       e.preventDefault();
       onDropFilesOnChannel(Array.from(e.dataTransfer.files), channel.id);
@@ -354,6 +440,8 @@
   }
 </script>
 
+<svelte:window ondragend={endReorder} onblur={endReorder} />
+
 {#snippet renameField(label: string)}
   <form class="px-1.5 py-0.5" use:escape={() => renaming = null}
     onsubmit={(e) => { e.preventDefault(); commitInlineRename(); }}>
@@ -362,7 +450,7 @@
   </form>
 {/snippet}
 
-{#snippet channelRow(ch: Channel)}
+{#snippet channelRow(ch: Channel, group?: ChannelGroup)}
   {@const scratch = ch.kind === 'scratchpad'}
   {@const name = scratch ? channelLabel(ch.slug) : ch.name}
   {@const ttl = formatTTL(ch.default_ttl_sec)}
@@ -374,13 +462,18 @@
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
         aria-current={isChannelActive(ch.slug) ? 'page' : undefined}
-        title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : undefined}
+        title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder' : undefined}
+        draggable={!!group}
+        aria-keyshortcuts={group ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+        data-insert={insertion?.id === ch.id ? (insertion.after ? 'after' : 'before') : undefined}
+        ondragstart={(e) => group && startReorder(e, ch.id)}
+        onkeydown={(e) => group && reorderKey(e, ch)}
         oncontextmenu={(event) => channelMenu(event, ch)}
         onclick={() => { onSelect({ kind: 'channel', slug: ch.slug }); onCloseMobile(); }}
-        ondragenter={(e) => handleChannelDragOver(e, ch.slug)}
-        ondragover={(e) => handleChannelDragOver(e, ch.slug)}
+        ondragenter={(e) => handleChannelDragOver(e, ch, group)}
+        ondragover={(e) => handleChannelDragOver(e, ch, group)}
         ondragleave={leaveChannel}
-        ondrop={(e) => handleChannelDrop(e, ch)}>
+        ondrop={(e) => handleChannelDrop(e, ch, group)}>
         <Icon name={scratch ? 'inbox' : 'hash'} class="text-[var(--ink-muted)]" />
         <span class="truncate">{name}</span>
         <span class="nav-count font-mono-meta">
@@ -458,7 +551,7 @@
   inert={mobile && !mobileOpen}
   tabindex="-1"
   data-wzyrm-part="rail"
-  class:dragging
+  class:dragging={dragging || !!moving}
   style:--sidebar-width={`${prefs.width}px`}
   class={`fixed md:relative inset-y-0 left-0 z-40 shrink-0 w-[240px] md:w-[var(--sidebar-width)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] flex flex-col transition-transform duration-150 select-none ${
     mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
@@ -605,7 +698,11 @@
 
     <!-- Channels & Categories -->
     <div>
-      <div class="px-2 mb-1 flex items-center justify-between">
+      <span class="sr-only" role="status">{announcement}</span>
+      <div class="px-2 mb-1 flex items-center justify-between" role="group" aria-label="Channels"
+        data-insert={insertion?.id === null ? 'after' : undefined}
+        ondragover={(e) => reorderTarget(e, topGroup)} ondragleave={leaveChannel}
+        ondrop={(e) => reorderTarget(e, topGroup)}>
         <span class="text-[11px] font-medium tracking-[0.01em] text-[var(--ink-muted)]">Channels</span>
         <div class="flex items-center gap-0.5">
           <button
@@ -701,10 +798,8 @@
       {/if}
 
       <div class="space-y-0.5">
-        {#each uncategorized as ch (ch.id)}
-          {#if prefs.showAll || !starters.includes(ch)}
-            {@render channelRow(ch)}
-          {/if}
+        {#each topGroup.channels as ch (ch.id)}
+          {@render channelRow(ch, topGroup)}
         {/each}
         {#if starters.length}
           <button type="button" class="more-channels" class:invisible={dragging && !prefs.showAll} aria-expanded={prefs.showAll}
@@ -724,6 +819,9 @@
             <button
               type="button"
               aria-expanded={!group.cat.collapsed}
+              data-insert={insertion?.id === group.id ? 'after' : undefined}
+              ondragover={(e) => reorderTarget(e, group)} ondragleave={leaveChannel}
+              ondrop={(e) => reorderTarget(e, group)}
               onclick={() => onToggleCategory(group.cat)}
               oncontextmenu={(e) => openContextMenu(e, [
                 { kind: 'action', id: 'rename', label: 'Rename Category', icon: 'file-text', onSelect: () => startInlineRename(group.cat) }
@@ -736,7 +834,7 @@
           {/if}
           {#if !group.cat.collapsed}
             <div class="space-y-0.5 mt-0.5">
-              {#each group.channels as ch (ch.id)}{@render channelRow(ch)}{/each}
+              {#each group.channels as ch (ch.id)}{@render channelRow(ch, group)}{/each}
             </div>
           {/if}
         </div>
@@ -778,13 +876,13 @@
                   onSelect({ kind: 'tag', tag: tg.name });
                   onCloseMobile();
                 }}
-                class={`font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm transition cursor-pointer ${
+                class={`max-w-full font-mono-meta text-[11px] px-1.5 py-0.5 rounded-sm transition cursor-pointer ${
                   activeNav.kind === 'tag' && activeNav.tag === tg.name
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]'
+                    ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)] border border-[var(--accent-border)]'
                     : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                #{tg.name}
+                <TagLabel name={tg.name} />
               </button>
             {/each}
           </div>
@@ -875,6 +973,19 @@
     font-weight: 500;
   }
   .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent-border); }
+  [data-insert] { position: relative; }
+  [data-insert]::after {
+    content: '';
+    position: absolute;
+    inset-inline: 4px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+  [data-insert="before"]::after { top: -1px; }
+  [data-insert="after"]::after { bottom: -1px; }
+  .destination[draggable="true"] :global(svg) { cursor: grab; }
   .destination, .more-channels {
     display: flex;
     align-items: center;

@@ -247,14 +247,18 @@ pub async fn open_attachment_with(
     state: State<'_, AppState>,
     attachment: OriginalAttachment,
     app_path: Option<String>,
+    open_original: Option<bool>,
 ) -> Result<(), String> {
     let hub = load_hub_config(&app);
+    let original = attachment.storage_mode == "linked" && crate::hub::is_loopback_url(&hub.url);
+    if open_original.is_some_and(|expected| expected != original) {
+        return Err("The hub changed. Reopen the file menu and try again.".into());
+    }
     let file = attachment
         .materialize(&state.http_client, &hub, &drag_cache_root(&app)?, None)
         .await?;
     if let Some(path) = app_path.as_deref() {
-        let local = if attachment.storage_mode == "linked" && crate::hub::is_loopback_url(&hub.url)
-        {
+        let local = if original {
             file.to_str().map(String::from)
         } else {
             None

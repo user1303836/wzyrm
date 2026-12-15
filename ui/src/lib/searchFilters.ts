@@ -115,7 +115,7 @@ function describe(kind: string, value: string): string | null {
   switch (kind) {
     case 'type': return Object.hasOwn(typeLabels, value) ? typeLabels[value] : null;
     case 'in': return 'In #' + value;
-    case 'tag': return '#' + value;
+    case 'tag': return 'Tag ' + value;
     case 'device': case 'from': return 'From ' + value;
     case 'ext': return '.' + value;
     case 'domain': return value === 'youtube.com,youtu.be' ? 'YouTube' : value;
