@@ -1,6 +1,6 @@
 [package]
 name = "wzyrm-desktop"
-version = "0.2.0"
+version = "0.3.0"
 description = "wzyrm native desktop app"
 authors = ["wzyrm"]
 edition = "2021"

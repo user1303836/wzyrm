@@ -6,15 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Added
+## [0.3.0] - 2026-12-14
 
-- Paste an image or web address in Quick Find to locate saved copies and notes. Recently used brings back the exact files dragged, copied, saved or shared across devices.
-- Are.na block archiving and searchable channel collections with Grid and List views, original media, multi-select drag-out, Shelf, and resumable downloads.
-- Tag selected files within a post and find them in Stream, Grid and Quick Find. Inspector separates file tags from inherited post tags.
+Major recall, media browsing, audio studio, and UI craft release — Global Quick Find, Shelf, Contact Sheet with Smart Duplicate Stacks, Lightbox Pro, Audio Browser & bespoke Sample Editor with Akai S950 and Grain (Texture) timestretch, Clipboard Search, cross-device Recently Used ledger, Open With editors, Workspace Export, Tab Session Resume, Quiet Mode, and 97 visual micro-craft refinements.
 
-### Fixed
+### Highlights
 
-- Video previews keep their proportions when scrubbing in Grid. The scrub bar stays under the pointer when Inspector opens or closes.
+- **Global Quick Find, Clipboard Search & Recently Used:** System-wide desktop Quick Find (`Cmd/Ctrl+Shift+K`), natural language filter parsing (`wav last week`, `screenshots from phone`) with highlighted match excerpts, paste-image exact/visual similarity and canonical URL **Clipboard Search**, persisted cross-device SQLite **Recently Used** ledger (`used:7d`, `used:drag`), zero-model **Visual Search** (color swatches, orientation, **More like this**), **Saved Around This Time** cross-channel timelines, reversible navigation history, and persistent reading positions.
+- **Bespoke Sample Editor & Audio Browser:** Dense per-file **Audio Browser** with BPM/key filtering, arrow-key auto-audition, A/B comparison, loudness matching, and persistent playback dock. Redesigned **Sample Editor** with Start/End flag markers & fade ramps, vertical ADSR faders with live engine-drawn curve controls, 270° center-bipolar pitch/gain/stretch dials, wheel/Shift/double-click parameter gestures, inline WAV renaming, real-time allocation-free **Akai S950 / S1000** cyclic and **Grain (Texture)** timestretch engines, and bit-exact AudioWorklet ↔ 16/24-bit WAV rendering.
+- **Contact Sheet, Duplicate Stacks, Files List & Quiet Mode:** Responsive **Media** Contact Sheet (Square/Justified layouts, live thumbnail size slider, Tight/Comfortable spacing, collapsible day groups, right-edge timeline scrubber, Shift-drag marquee, and opt-in **Smart Duplicate Stacks** via `blob_hash` + dHash), sortable **Files** list view with extension filters and Hold-`Space` Peek, full **Saved View Layouts**, and distraction-free **Quiet Mode** (`Cmd/Ctrl+Shift+.`) with subtle titlebar `Exit Quiet Mode` pill.
+- **Lightbox Pro, Shelf, Open With & Workspace Export:** 1:1 double-click zoom, trackpad pinch/pan, Hold-`Space` Peek, bottom filmstrip, 4 image backdrops, pixel magnifier eyedropper loupe (`E`), linked A/B Compare, full-res PNG crop copy/drag, visual video trim & frame capture, cross-channel **Shelf** with **Save as Reference** and **Workspace Export** (native folder + `INDEX.md` on desktop, streaming ZIP in browser), and desktop **Open with…** installed editor discovery & launch (macOS `NSWorkspace`/`UTType`, Linux GIO, Windows).
+- **Are.na Archiving, File Tags, Already Saved & Tab Resume:** Archive Are.na blocks and channel collections (Grid/List, original media, multi-select drag/Shelf/export); per-file **Attachment Tags** separated from inherited post tags; **Already saved** browser extension badge & popup card showing prior notes/tags/dates; and **Tab Session Resume** (**Reopen missing**) diffing Tab Dumps against open browser windows.
+- **Calm Workspace, Trust, Undo & Reliability:** Simplified workspace header with dedicated right utility rail, calm `Drop anything…` composer (`Save`/`Reply`, per-channel drafts, staged drag-reorder, Split posts, sidebar drop, modifier pointer drop palette, and voice memo recording), **Recent** cross-device arrivals & Android clipboard handoff, exact single-asset remove/share/drag with recipient share preview, Scratchpad inline **Keep**, recoverable transfers, full-archive bidirectional pagination, and unified `Cmd/Ctrl+Z` **Undo** & **Recently Deleted**.
+- **Polish & Bug Fixes:** 97 UI micro-craft and 5-theme WCAG-AA status contrast improvements across `Light`, `Paper`, `Mono`, `Dark`, and `Charcoal`; macOS native drag-session crash protection & top-layer drag preview above modal dialogs; desktop window dragging over all open modals/overlays; clean unclipped `<dialog>` borders; exclusive video/audio playback coordination on preview open; and accurate video hover-scrub proportions & pointer alignment in Grid view with Inspector open.
 
 ## [0.2.0] - 2026-12-14
 
@@ -40,6 +44,7 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/user1303836/wzyrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/user1303836/wzyrm/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/user1303836/wzyrm/releases/tag/v0.1.0
