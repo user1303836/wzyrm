@@ -6,7 +6,7 @@ const hooks = registerHooks({
   resolve(id, context, next) {
     if (!context.parentURL?.endsWith('/native.ts') || !id.startsWith('./')) return next(id, context);
     if (id === './api' || id === './usage' || id === './offline') {
-      const stub = 'export const getEffectiveHubUrl = () => "https://hub.test", getAuthToken = () => null, ' +
+      const stub = 'export const getEffectiveHubUrl = () => "https://hub.test", isLoopbackHub = () => false, getAuthToken = () => null, ' +
         'getStoredLibraryId = () => "library", fileLink = null, getDownloadUrl = null, resolveAssetUrl = null, recordFiles = () => {}';
       return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true };
     }
@@ -26,6 +26,31 @@ function desktop(t, invoke) {
 }
 
 const files = ['left', 'right'].map(id => ({ id, filename: id + '.wav', content_url: '/' + id }));
+
+test('Quick Capture forwards its saved ID to the main window without bringing it forward', async t => {
+  const events = [];
+  desktop(t, async () => assert.fail('unexpected window command'));
+  window.__TAURI__ = { event: { emitTo: async (...args) => events.push(args) } };
+  await native.notifyQuickCapture({ id: 'saved', channel_slug: 'notes', body: 'private' }, 'library');
+  assert.equal(events[0][0], 'main');
+  assert.equal(events[0][1], 'wzyrm://stashed');
+  assert.equal(events[0][2].item_id, 'saved');
+  assert.equal(events[0][2].library_id, 'library');
+  assert.ok(!Object.hasOwn(events[0][2], 'body'));
+});
+
+test('remote linked files use a working copy and never suggest a remote path to local apps', async t => {
+  const calls = [];
+  desktop(t, async (cmd, data) => calls.push([cmd, data]));
+  const file = { ...files[0], storage_mode: 'linked', linked_path: '/Volumes/Remote/left.wav' };
+  await native.listOpenWithApps(file);
+  await native.openAttachmentWith(file, null, false);
+  assert.equal(calls[0][0], 'list_open_with_apps');
+  assert.equal(calls[0][1].localPath, null);
+  assert.equal(calls[1][0], 'open_attachment_with');
+  assert.equal(calls[1][1].openOriginal, false);
+  assert.equal(calls[1][1].attachment.storage_mode, 'linked');
+});
 
 test('native drag retries only missing files and never loops on repeated eviction', async t => {
   let attempts = 0;

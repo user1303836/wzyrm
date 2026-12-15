@@ -218,6 +218,9 @@ func (d *DB) selectFiles(ctx context.Context, tx *sql.Tx, q FileQuery) (fileSele
 	case "file":
 		s.empty = q.Audio
 		s.and("f.kind IN ('file','document')")
+	case "other":
+		s.empty = q.Audio
+		s.and("f.kind = 'file'")
 	case "image", "video", "audio", "document":
 		s.empty = q.Audio && q.Kind != "audio"
 		s.and("f.kind = ?", q.Kind)

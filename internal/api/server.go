@@ -318,6 +318,7 @@ func (s *Server) registerRoutes() {
 	// Channels
 	s.mux.HandleFunc("GET /api/v1/channels", s.handleListChannels)
 	s.mux.HandleFunc("POST /api/v1/channels", s.handleCreateChannel)
+	s.mux.HandleFunc("POST /api/v1/channels/reorder", s.handleReorderChannels)
 	s.mux.HandleFunc("GET /api/v1/channels/{id}", s.handleGetChannel)
 	s.mux.HandleFunc("PATCH /api/v1/channels/{id}", s.handleUpdateChannel)
 	s.mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)

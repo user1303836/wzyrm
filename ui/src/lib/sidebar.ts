@@ -3,7 +3,7 @@ import type { Channel, GlobalLens } from './types';
 
 export const lenses: Record<GlobalLens, { label: string; icon: IconName }> = {
   everything: { label: 'Everything', icon: 'layers' },
-  recent: { label: 'Recent', icon: 'smartphone' },
+  recent: { label: 'From devices', icon: 'smartphone' },
   media: { label: 'Media', icon: 'image' },
   audio: { label: 'Audio', icon: 'music' },
   link: { label: 'Links', icon: 'link' },

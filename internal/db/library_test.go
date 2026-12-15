@@ -20,6 +20,35 @@ func libraryPage(t *testing.T, d *DB, q FileQuery) FilePage {
 	return page
 }
 
+func TestFilesLensTypes(t *testing.T) {
+	d := openTestDB(t)
+	expected := map[string]string{}
+	for _, kind := range []string{"image", "video", "audio", "document", "file"} {
+		item := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{{Kind: kind, Filename: kind}}})
+		if kind == "file" {
+			kind = "other"
+		}
+		expected[kind] = item.ID
+	}
+	for kind, id := range expected {
+		feed, err := d.ListItemsPage(t.Context(), ListItemsFilter{Lens: "files", Type: kind})
+		if err != nil || feed.TotalCount != 1 || feed.Items[0].ID != id {
+			t.Errorf("feed %s: %d matching posts, %v", kind, feed.TotalCount, err)
+		}
+		list := libraryPage(t, d, FileQuery{Kind: kind})
+		if list.TotalCount != 1 || list.Items[0].ID != id {
+			t.Errorf("list %s: %+v", kind, list.Rows)
+		}
+	}
+	feed, err := d.ListItemsPage(t.Context(), ListItemsFilter{Lens: "files"})
+	if err != nil || feed.TotalCount != len(expected) || libraryPage(t, d, FileQuery{}).TotalCount != len(expected) {
+		t.Fatal("All should include every standalone attachment", err)
+	}
+	if libraryPage(t, d, FileQuery{Kind: "file"}).TotalCount != 2 {
+		t.Fatal("legacy file filter should still include documents")
+	}
+}
+
 func TestFilesBeyondFirstHundred(t *testing.T) {
 	d := openTestDB(t)
 	archive := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{

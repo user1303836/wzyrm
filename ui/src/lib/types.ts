@@ -228,7 +228,7 @@ export interface PluginAction {
   scope: 'channel' | 'thread' | 'item';
 }
 
-export type TypeFilter = 'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'tab_dump' | 'note';
+export type TypeFilter = 'all' | 'image' | 'video' | 'audio' | 'link' | 'file' | 'document' | 'other' | 'tab_dump' | 'note';
 export type SearchSort = 'newest' | 'oldest' | 'relevance';
 export type GridDensity = 'compact' | 'standard' | 'large';
 
@@ -360,6 +360,7 @@ export interface SupportedPlatformStatus {
 
 export interface HubRuntimeStatus {
   version: string;
+  host_name?: string;
   library_id?: string;
   listen: string;
   share_base_url?: string;

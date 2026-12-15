@@ -6,6 +6,8 @@
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
   import { savePiece } from '../lib/api';
+  import type { SavedLink } from '../lib/saveFeedback';
+  import SaveNotice from './SaveNotice.svelte';
   import { copyAttachments, copyPng, copyTextWithFallback } from '../lib/assetActions';
   import { copyFeedback } from '../lib/copyFeedback';
   import { capturePng, mediaSource, pieceFilename, type Crop, type MediaPiece, type Region } from '../lib/pieces';
@@ -45,7 +47,7 @@
     onJumpChannel: (slug: string) => void;
     onDownload: (att: Attachment) => void;
     onInspect: (att: Attachment, item: Item) => void;
-    onSaved: (item: Item) => void;
+    onSaved: (item: Item) => SavedLink;
   } = $props();
 
   const att = $derived(entry.att);
@@ -62,7 +64,7 @@
 
   let dialog: HTMLDialogElement;
   let busy = $state(false);
-  let notice = $state('');
+  let notice = $state<string | SavedLink>('');
   let swatch = $state('');
   let copied = $state(false);
   let timer: ReturnType<typeof setTimeout>;
@@ -140,12 +142,12 @@
     if (recognized && showText && highlightQuery) return highlightPassage(recognized, highlightQuery, recognized, 'search-match');
   });
 
-  function tell(message: string, color = '') {
+  function tell(message: string | SavedLink, color = '') {
     if (disposed) return;
     notice = message;
     swatch = color;
     clearTimeout(timer);
-    timer = setTimeout(() => notice = '', color ? 1600 : 3200);
+    timer = setTimeout(() => notice = '', color ? 1600 : typeof message === 'string' ? 3200 : 7000);
   }
 
   async function pickColor(hex: string) {
@@ -327,8 +329,7 @@
       if (action === 'clip') {
         if (!region) return;
         const saved = await savePiece(channel, { ...mediaSource(att), derived_kind: 'video_clip', ...region });
-        onSaved(saved);
-        tell(`Clip saved in #${saved.channel_slug}`);
+        tell(onSaved(saved));
         return;
       }
       let piece: MediaPiece;
@@ -359,8 +360,7 @@
         else tell('Frame copied');
       } else {
         const saved = await savePiece(channel, piece, { file: await png, name: pieceFilename(att, piece) });
-        onSaved(saved);
-        tell(`Saved in #${saved.channel_slug}`);
+        tell(onSaved(saved));
       }
     } catch (err) {
       tell(err instanceof Error ? err.message : String(err));
@@ -418,9 +418,9 @@
       <button class="nav next" type="button" aria-label="Next" onclick={() => step(1)}><Icon name="chevron-right" size={18} /></button>
     {/if}
     {#if notice}
-      <div class="notice" role="status">
+      <div class="notice" class:actionable={typeof notice !== 'string'} role="status">
         {#if swatch}<i style:background-color={swatch}></i>{/if}
-        {notice}
+        <SaveNotice {notice} />
       </div>
     {/if}
   </div>
@@ -675,6 +675,7 @@
     position: absolute; top: 14px; max-width: 95%; padding: 7px 12px; gap: 8px;
     border-radius: var(--radius-card); box-shadow: var(--shadow-toolbar); pointer-events: none;
   }
+  .notice.actionable { pointer-events: auto; }
   .notice i, .backdrops i { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--sample-edge); background-clip: border-box; }
   .offline, .document { padding: 20px; border-radius: var(--radius-overlay); max-width: min(360px, 85%); text-align: center; }
   .document { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(660px, 88%); max-height: 90%; }

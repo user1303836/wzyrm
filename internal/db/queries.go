@@ -123,7 +123,7 @@ func (d *DB) ListChannels(ctx context.Context) ([]model.Channel, error) {
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.thread_id IS NULL) AS item_count,
 		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
 		FROM channels c
-		ORDER BY c.position ASC, c.created_at ASC
+		ORDER BY c.position ASC, c.created_at ASC, c.id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -213,7 +213,7 @@ func (d *DB) ResolveDefaultChannel(ctx context.Context) (id, slug string, err er
 	err = d.sql.QueryRowContext(ctx, `
 		SELECT id, slug FROM channels
 		WHERE kind <> 'scratchpad' AND slug <> '_' AND COALESCE(default_ttl_sec, 0) = 0
-		ORDER BY (slug = 'general') DESC, position, created_at
+		ORDER BY (slug = 'general') DESC, position, created_at, id
 		LIMIT 1
 	`).Scan(&id, &slug)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -350,6 +350,106 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 		return nil, nil, err
 	}
 	return ch, ev, nil
+}
+
+type ChannelMove struct {
+	ChannelID  string  `json:"channel_id"`
+	CategoryID *string `json:"category_id"`
+	BeforeID   string  `json:"before_id,omitempty"`
+}
+
+// ReorderChannels applies a single relative move to the latest order, including
+// channels hidden on the requesting device. No anchor means append to the group.
+func (d *DB) ReorderChannels(ctx context.Context, move ChannelMove, actorID string) (*model.Event, error) {
+	if move.ChannelID == "" || move.BeforeID == move.ChannelID {
+		return nil, fmt.Errorf("%w: invalid channel move", ErrInvalidInput)
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var target sql.NullString
+	if move.CategoryID != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM categories WHERE id = ?", *move.CategoryID).Scan(&target); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, category_id, position FROM channels
+		WHERE kind <> 'scratchpad' AND slug <> '_' ORDER BY position, created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type entry struct {
+		id       string
+		category sql.NullString
+		position int
+	}
+	var order []entry
+	var moved entry
+	at := -1
+	for rows.Next() {
+		var ch entry
+		if err := rows.Scan(&ch.id, &ch.category, &ch.position); err != nil {
+			return nil, err
+		}
+		if ch.id == move.ChannelID {
+			moved = ch
+			continue
+		}
+		if ch.category == target {
+			if move.BeforeID == ch.id {
+				at = len(order)
+			} else if move.BeforeID == "" {
+				at = len(order) + 1
+			}
+		}
+		order = append(order, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if moved.id == "" {
+		return nil, ErrNotFound
+	}
+	if at < 0 {
+		if move.BeforeID != "" {
+			return nil, fmt.Errorf("%w: target channel is no longer in this group", ErrConflict)
+		}
+		at = len(order)
+	}
+	order = slices.Insert(order, at, moved)
+	for i, ch := range order {
+		category := ch.category
+		if i == at {
+			category = target
+		}
+		if ch.position == i+1 && ch.category == category {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE channels SET position = ?, category_id = ? WHERE id = ?", i+1, category, ch.id); err != nil {
+			return nil, err
+		}
+	}
+	ev := &model.Event{
+		Type: "channels.reordered", ChannelID: move.ChannelID,
+		ActorID: actorID, Timestamp: time.Now().UTC(), Payload: move,
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ev, nil
 }
 
 type ChannelViewFiles func() ([]ViewAttachmentInfo, error)
@@ -1312,9 +1412,18 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 			args = append(args, "device:"+f.DeviceID)
 		}
 	}
-	appendItemTypeFilter(f.Lens, &where)
-	if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
-		appendItemTypeFilter(f.Type, &where)
+	if f.Lens == "files" && (f.Type == "document" || f.Type == "other") {
+		kind := f.Type
+		if kind == "other" {
+			kind = "file"
+		}
+		where = append(where, `EXISTS (SELECT 1 FROM attachments a WHERE a.item_id = i.id AND a.deleted_at IS NULL AND a.kind = ?)`)
+		args = append(args, kind)
+	} else {
+		appendItemTypeFilter(f.Lens, &where)
+		if f.Type != "" && !strings.EqualFold(f.Type, f.Lens) {
+			appendItemTypeFilter(f.Type, &where)
+		}
 	}
 	if f.Tag != "" {
 		where = append(where, taggedItemFilter)

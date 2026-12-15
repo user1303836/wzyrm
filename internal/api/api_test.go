@@ -404,6 +404,9 @@ func TestAPIPinMetadataPrefsAndStatus(t *testing.T) {
 	if st.Hub.Version != Version || st.Hub.ItemCount != 3 || st.Hub.PinnedCount != 1 || st.Hub.ChannelCount < 5 {
 		t.Fatalf("unexpected hub status: %+v", st.Hub)
 	}
+	if st.Hub.HostName == "" || st.Hub.HostName != hubDisplayName() {
+		t.Fatalf("hub host does not match pairing name: %q", st.Hub.HostName)
+	}
 	if st.Hub.AutoDownloadXMedia != false {
 		t.Fatalf("expected hub.auto_download_x_media=false from user_prefs override, got true")
 	}

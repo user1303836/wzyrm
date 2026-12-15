@@ -9,6 +9,12 @@ const examples = JSON.parse(readFileSync(new URL('../../internal/db/testdata/rec
 const parse = (raw, literal = false) => parseSearchFilters(raw, now, literal);
 const dates = (start, end = start) => 'after:' + localDayStartISO(start) + ' before:' + localDayEndISO(end);
 
+test('Quick Find distinguishes a tag from a channel without changing typed syntax', () => {
+  const result = parse('in:#audio #audio');
+  assert.deepEqual(result.filters.map(f => f.label), ['In #audio', 'Tag audio']);
+  assert.equal(result.query, 'in:#audio #audio');
+});
+
 test('memory phrases become explicit independent filters and untouched free terms', () => {
   for (const { phrase: raw, structured, labels, text = '' } of examples) {
     const result = parse(raw);

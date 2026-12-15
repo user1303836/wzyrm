@@ -100,6 +100,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 		Storage:   storageStatus,
 		Hub: model.HubStatus{
 			Version:               version.Normalized(),
+			HostName:              hubDisplayName(),
 			LibraryID:             libID,
 			HubNetworkStatus:      s.hubNetworkStatus(),
 			RelocatedTo:           s.db.RelocatedTo(ctx),
@@ -460,6 +461,28 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bus.Publish(ev)
 	writeJSON(w, http.StatusCreated, ch)
+}
+
+func (s *Server) handleReorderChannels(w http.ResponseWriter, r *http.Request) {
+	auth, ok := requireScope(w, r, "channels:write")
+	if !ok {
+		return
+	}
+	var move db.ChannelMove
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&move) != nil || decoder.Decode(new(any)) != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid channel move")
+		return
+	}
+	ev, err := s.db.ReorderChannels(r.Context(), move, auth.ActorID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+	s.bus.Publish(ev)
+	writeJSON(w, http.StatusOK, ev)
 }
 
 func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {

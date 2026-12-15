@@ -63,11 +63,12 @@
   const previewType = $derived(preview && previewKind(preview));
   const focusIndex = $derived(rows.findIndex(row => row.file.id === focused));
   const source = $derived(libraryScope.source);
+  const restore = $derived(libraryScope.restore);
 
   $effect.pre(() => {
     void source;
-    filename = '';
-    extension = null;
+    filename = restore?.filename ?? '';
+    extension = restore?.extension ?? null;
   });
   $effect.pre(() => pager.open({ lens: 'files', scope: libraryScope, filename, extension, sort: fileOrder(sort) }));
 
@@ -98,6 +99,10 @@
 
   export function count() {
     return $pager.page?.total_count ?? 0;
+  }
+
+  export function libraryHistory() {
+    return { rows: rows.length, filename, extension };
   }
 
   function reveal(file: Attachment) {

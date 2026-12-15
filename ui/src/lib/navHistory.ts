@@ -2,6 +2,7 @@ import { buildPresetDateFilter, type DateFilterValue } from './dateFilter.ts';
 import { sheetPreferences, sheetStorageKey, type SheetPreferences } from './contactSheet.ts';
 import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from './filesView.ts';
 import { fileLensTypes } from './workspace.ts';
+import type { LibraryHistory } from './library';
 import type { MediaPiece, Quote } from './pieces';
 import type { GlobalLens, GridDensity, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
 
@@ -27,6 +28,7 @@ export interface WorkspaceState {
 
 export interface NavSnapshot extends WorkspaceState {
   activeNav: NavTarget;
+  library?: LibraryHistory;
   scrollTop: number;
   anchor?: { id: string; offset: number };
   following?: boolean;
@@ -69,8 +71,10 @@ export function workspaceState(nav: NavTarget, defaultMode: WorkspaceState['view
 }
 
 export function savedViewState({ viewMode, typeFilter, dateFilter, sort, gridDensity, sheet, filesSort }: WorkspaceState): SavedViewState {
+  // These exact kinds are already in the saved query. Older hubs only accept the combined file filter here.
+  const type = typeFilter === 'document' || typeFilter === 'other' ? 'all' : typeFilter;
   return {
-    view_mode: viewMode, type_filter: typeFilter, date_filter: dateFilter ?? undefined, sort, grid_density: gridDensity,
+    view_mode: viewMode, type_filter: type, date_filter: dateFilter ?? undefined, sort, grid_density: gridDensity,
     contact_layout: sheet.layout, contact_spacing: sheet.spacing, tile_size: sheet.size,
     group_by_date: sheet.groupByDate, stack_duplicates: sheet.stackDuplicates,
     files_sort: { key: filesSort.column.toLowerCase() as Lowercase<FileColumn>, dir: filesSort.direction }

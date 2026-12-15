@@ -4,7 +4,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { loadSavedTheme, paintTheme } from '../lib/theme';
   import { autofocus, overlayDrag } from '../lib/focus';
-  import type { Channel } from '../lib/types';
+  import type { Channel, Item } from '../lib/types';
   import { fetchBootstrap, getEffectiveHubUrl, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
   import { channelLabel, permanentDestination } from '../lib/channels';
   import { saveCaptures } from '../lib/capture';
@@ -18,7 +18,7 @@
     mergeHotkeys,
     type HotkeyMap
   } from '../lib/hotkeys';
-  import { getHubConfig, hideQuickCapture, isTauri, listenTauriEvent } from '../lib/native';
+  import { getHubConfig, hideQuickCapture, isTauri, listenTauriEvent, notifyQuickCapture, showSavedItem } from '../lib/native';
   import Icon from './Icon.svelte';
 
   let channels = $state.raw<Channel[]>([]);
@@ -33,7 +33,7 @@
   let sending = $state(false);
   let errorMsg = $state<string | null>(null);
   let waiting = $state(false);
-  let postedFlash = $state('');
+  let postedFlash = $state.raw<Item>();
   let flashTimer: ReturnType<typeof setTimeout>;
   let hubReady: Promise<void> | undefined;
   let refreshId = 0;
@@ -195,7 +195,7 @@
     stagedFiles = [];
     focusInput();
     sending = true;
-    postedFlash = '';
+    postedFlash = undefined;
     waiting = false;
     errorMsg = null;
     try {
@@ -235,11 +235,12 @@
       }
       errorMsg = null;
       if (inTauri && !pickerOpen && !body && !stagedFiles.length) {
+        await notifyQuickCapture(result, library).catch(() => {});
         await hideQuickCapture().catch(() => {});
       } else {
-        postedFlash = `Saved to ${channelLabel(result.channel_slug || channel)}`;
+        postedFlash = result;
         clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => (postedFlash = ''), 1200);
+        flashTimer = setTimeout(() => (postedFlash = undefined), 7000);
       }
     } catch (err) {
       body = [submittedBody, body].filter(Boolean).join('\n');
@@ -559,8 +560,13 @@
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
-      {#if postedFlash}
-        <span class="text-[11px] text-[var(--status-ok-ink)] font-medium">{postedFlash}</span>
+      {#if postedFlash && (inTauri || (!body && !stagedFiles.length))}
+        {@const saved = postedFlash}
+        <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]">
+          Saved to {channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
+        </span>
+        <button type="button" class="text-[11px] font-medium hover:underline cursor-pointer"
+          onclick={() => showSavedItem(saved).catch(() => { postedFlash = undefined; errorMsg = 'Could not open the post'; })}>Show</button>
       {:else if errorMsg}
         <span class="text-[11px] truncate max-w-[200px]" title={errorMsg}
           style:color={waiting ? 'var(--status-warn-ink)' : 'var(--status-danger-ink)'}>{errorMsg}</span>

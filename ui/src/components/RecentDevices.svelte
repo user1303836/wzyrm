@@ -56,8 +56,8 @@
   }
 </script>
 
-<section aria-label="From other devices" data-wzyrm-part="recent">
-  <h2>From other devices</h2>
+<section aria-label="From devices" data-wzyrm-part="recent">
+  <h2>From devices</h2>
   {#each items as item (item.id)}
     {#each item.attachments?.length ? item.attachments : [undefined] as file (file?.id)}
       <article data-item-id={item.id} data-attachment-id={file?.id} data-recent-file={file?.id} tabindex="-1">
@@ -82,7 +82,7 @@
   {:else}
     <div class="empty">
       <Icon name="smartphone" size={18} />
-      <p>No recent saves.</p>
+      <p>No saves from other devices.</p>
       <button onclick={onConnect}>Connect a device</button>
     </div>
   {/each}

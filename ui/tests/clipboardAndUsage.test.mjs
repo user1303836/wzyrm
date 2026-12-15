@@ -56,7 +56,7 @@ test('the pasted page takes priority over a different first embed or attachment'
 
 test('usage chips compose with channel, file, tag and time filters and leave unknown values intact', () => {
   const search = parseSearchFilters('used:7d action:drag type:image in:#inspo #mix');
-  assert.deepEqual(search.filters.map(f => f.label), ['Used in last 7 days', 'Dragged', 'Images', 'In #inspo', '#mix']);
+  assert.deepEqual(search.filters.map(f => f.label), ['Used in last 7 days', 'Dragged', 'Images', 'In #inspo', 'Tag mix']);
   assert.equal(parseSearchFilters('used:30d').filters[0].label, 'Used in last 30 days');
   assert.equal(parseSearchFilters('used:true').filters[0].label, 'Recently used');
   assert.equal(parseSearchFilters('used:drag #audio').filters[0].label, 'Dragged');

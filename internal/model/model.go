@@ -481,6 +481,7 @@ type HubNetworkStatus struct {
 type HubStatus struct {
 	HubNetworkStatus
 	Version               string          `json:"version"`
+	HostName              string          `json:"host_name"`
 	LibraryID             string          `json:"library_id"`
 	RelocatedTo           string          `json:"relocated_to,omitempty"`
 	DataDir            string          `json:"data_dir"`

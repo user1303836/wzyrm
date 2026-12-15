@@ -1,5 +1,6 @@
 import type { IconName } from '../components/Icon.svelte';
-import type { Item, NavTarget } from './types';
+import type { Item, NavTarget, TypeFilter } from './types';
+import { matchedAttachments } from './tags.ts';
 
 export const fileLensTypes = 'file,document,image,audio,video';
 
@@ -14,13 +15,28 @@ export const typeFilters = [
   { id: 'note', label: 'Note', chip: 'Notes', icon: 'file-text' }
 ] as const;
 
-export type TypeFilter = typeof typeFilters[number]['id'];
+export const fileTypeFilters = [
+  { id: 'all', label: 'All', chip: 'All', icon: 'layers' },
+  { id: 'image', label: 'Images', chip: 'Images', icon: 'image' },
+  { id: 'video', label: 'Video', chip: 'Video', icon: 'video' },
+  { id: 'audio', label: 'Audio', chip: 'Audio', icon: 'music' },
+  { id: 'document', label: 'Documents', chip: 'Documents', icon: 'file-text' },
+  { id: 'other', label: 'Other', chip: 'Other', icon: 'file' }
+] as const;
+
+export function fileTypeMatches(item: Item, type: TypeFilter) {
+  if (type === 'all') return item;
+  const kind = type === 'other' ? 'file' : type;
+  const ids = matchedAttachments(item).filter(file => file.kind === kind).map(file => file.id);
+  return { ...item, matched_attachment_ids: ids };
+}
 
 export function matchesType(item: Item, type: TypeFilter) {
   if (type === 'all') return true;
   if (type === 'tab_dump') return item.metadata?.kind === 'tab_dump';
   if (type === 'note') return !!item.body && !item.attachments?.length;
   if (type === 'link') return !!item.links?.length;
+  if (type === 'other') return !!item.attachments?.some(({ kind }) => kind === 'file');
   return !!item.attachments?.some(({ kind }) => kind === type || (type === 'file' && kind === 'document'));
 }
 
@@ -36,7 +52,7 @@ export function filterQuery(nav: NavTarget, type: TypeFilter, date?: string) {
       kind = nav.lens === 'file' ? fileLensTypes : nav.lens;
     }
   }
-  if (kind !== 'all') terms.push(`type:${kind === 'file' ? 'file,document' : kind}`);
+  if (kind !== 'all') terms.push(`type:${kind === 'file' ? 'file,document' : kind === 'other' ? 'file' : kind}`);
   if (date) terms.push(date);
   return terms.join(' ');
 }

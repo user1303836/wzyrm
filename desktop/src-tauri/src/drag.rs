@@ -438,8 +438,10 @@ impl OriginalAttachment {
         let dest = if let Some(dest) = export_to {
             dest.to_owned()
         } else {
-            if let (true, Some(local)) = (linked, &source) {
-                return Ok(local.clone());
+            if linked && crate::hub::is_loopback_url(&hub.url) {
+                return source.ok_or_else(|| {
+                    "Could not open the linked original. Check the file and its drive.".to_owned()
+                });
             }
             let dir = cache.with_file_name("open-cache").join(&self.file.id);
             tokio::fs::create_dir_all(&dir)

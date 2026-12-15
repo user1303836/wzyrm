@@ -421,7 +421,7 @@
       role="menu"
       aria-label={openSubmenu.label}
       style:left={subX + 'px'} style:top={subY + 'px'} style:--menu-origin={subOrigin}
-      class="menu-surface fixed z-[951] min-w-[180px] max-w-[240px] text-[13px] select-none"
+      class="menu-surface fixed z-[951] min-w-[180px] max-w-[min(340px,calc(100vw-16px))] text-[13px] select-none"
     >
       <div class="max-h-[258px] overflow-y-auto py-1">
         {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
@@ -464,7 +464,7 @@
 
 {#snippet actionLabel(base: ContextMenuAction, action: ContextMenuAction)}
   <span class="grid min-w-0">
-    <span class="col-start-1 row-start-1 truncate">{action.label}</span>
+    <span class="col-start-1 row-start-1 truncate" title={action.label}>{action.label}</span>
     {#if base.alt}
       <span aria-hidden="true" class="col-start-1 row-start-1 truncate invisible">{alternate ? base.label : base.alt.label}</span>
     {/if}

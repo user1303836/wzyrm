@@ -5,6 +5,8 @@
   import { audioEngine, loadSample, type EditorTarget } from '../lib/audioEngine';
   import { musicInfo, namedRegions, regionPatch, type NamedRegion } from '../lib/audioMetadata';
   import { channelLabel } from '../lib/channels';
+  import type { SavedLink } from '../lib/saveFeedback';
+  import SaveNotice from './SaveNotice.svelte';
   import { autofocus, showDialog } from '../lib/focus';
   import { formatAudioChannels, formatDurationPrecise } from '../lib/format';
   import { beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
@@ -22,9 +24,10 @@
   import SampleEngine from './SampleEngine.svelte';
   import SampleWaveform from './SampleWaveform.svelte';
 
-  let { target, onSaved, onClose }: {
+  let { target, onSaved, onUpdated, onClose }: {
     target: EditorTarget;
-    onSaved: (item: Item) => void;
+    onSaved: (item: Item) => SavedLink;
+    onUpdated: (item: Item) => void;
     onClose: () => void;
   } = $props();
 
@@ -45,7 +48,7 @@
   let warmed = false;
   let mode = $state('');
   let error = $state('');
-  let notice = $state('');
+  let notice = $state<string | SavedLink>('');
   let playing = $state(false);
   let held = $state(false);
   let saving = $state(false);
@@ -66,6 +69,9 @@
   });
   const regions = $derived(item ? namedRegions(item, file) : []);
   const piece = $derived({ ...mediaSource(file), derived_kind: 'audio_edit' as const, patch });
+  export function currentEdit() {
+    return piece;
+  }
   const filename = $derived(sampleFilename(file, name));
   const output = $derived(wav && { result: wav.result, file: {
     ...file, filename, mime_type: 'audio/wav', size_bytes: wav.result.wav.size, content_url: wav.url
@@ -193,8 +199,7 @@
     try {
       const post = await savePiece(item.channel_id, savedPiece, { file: rendered.result.wav, name: rendered.file.filename });
       if (!disposed) {
-        onSaved(post);
-        notice = 'Saved ' + rendered.file.filename + ' to ' + channelLabel(post.channel_slug);
+        notice = onSaved(post);
       }
     } catch (e) {
       if (!disposed) fail(e instanceof Error ? e.message : 'Could not save this WAV.');
@@ -214,7 +219,7 @@
       const updated = await updateItem(item.id, { metadata_patch: regionPatch(file, id, value) });
       if (disposed) return;
       item = updated;
-      onSaved(updated);
+      onUpdated(updated);
       adding = false;
       regionName = '';
     } catch (e) {
@@ -413,7 +418,9 @@
 
     <footer>
       <button type="button" class="header-button" onclick={reset}><Icon name="refresh" size={14} />Reset</button>
-      <span class="notice" role="status">{notice || (!output && !error ? 'Preparing WAV…' : '')}</span>
+      <span class="notice flex items-center" role="status">
+        <SaveNotice notice={notice || (!output && !error ? 'Preparing WAV…' : '')} />
+      </span>
       <div class="picker">
         <select aria-label="WAV bit depth" value={bits} onchange={e => {
           bits = Number(e.currentTarget.value) as PcmDepth;

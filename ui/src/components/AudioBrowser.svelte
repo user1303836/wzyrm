@@ -49,6 +49,22 @@
   const cursor = $derived(focused ?? activeId);
   const slots = ['a', 'b'] as const;
 
+  const restore = $derived(libraryScope.restore?.audio);
+  const source = $derived(libraryScope.source);
+  $effect.pre(() => {
+    void source;
+    query = restore?.query ?? '';
+    minimum = restore?.minimum;
+    maximum = restore?.maximum;
+    key = restore?.key ?? '';
+    channel = restore?.channel ?? '';
+    sort = restore?.sort ?? 'date_desc';
+  });
+
+  export function libraryHistory() {
+    return { rows: rows.length, audio: { query, minimum, maximum, key, channel, sort } };
+  }
+
   $effect.pre(() => pager.open({ lens: 'audio', scope: libraryScope, text: query, sort, minimum, maximum, key, channel, estimates }));
 
   onDestroy(() => analysis?.abort());
