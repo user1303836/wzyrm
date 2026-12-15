@@ -115,14 +115,32 @@
       cancelAnimationFrame(frame);
     };
   });
+  function topLayer(node: HTMLElement) {
+    if (typeof node.showPopover === 'function') {
+      try {
+        node.showPopover();
+      } catch {}
+    }
+    return {
+      destroy() {
+        if (typeof node.hidePopover === 'function') {
+          try {
+            node.hidePopover();
+          } catch {}
+        }
+      }
+    };
+  }
 </script>
 
 {#if preview.active}
   <div
+    popover="manual"
+    use:topLayer
     data-drag-preview="true"
     data-drag-preview-mode={displayMode}
     aria-hidden="true"
-    class="pointer-events-none fixed top-0 left-0 z-[999] will-change-transform select-none"
+    class="drag-preview-layer pointer-events-none fixed top-0 left-0 z-[999] will-change-transform select-none"
     style={`transform: translate3d(${(pose.x + 14).toFixed(1)}px, ${(pose.y + 14).toFixed(1)}px, 0) rotate(${pose.rotation.toFixed(2)}deg);`}
   >
     {#if displayMode === 'clump'}
@@ -241,3 +259,17 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .drag-preview-layer {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+    inset: auto;
+    top: 0;
+    left: 0;
+  }
+</style>

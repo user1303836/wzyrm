@@ -450,7 +450,11 @@ export async function startNativeDrag(
 
 export async function startNativeDragForAttachments(
   attachments: Attachment[],
-  opts?: { onPreparingChange?: (preparing: boolean) => void }
+  opts?: {
+    onPreparingChange?: (preparing: boolean) => void;
+    shouldCommit?: () => boolean;
+    onDeferredReady?: () => void;
+  }
 ): Promise<boolean> {
   if (!isTauri() || attachments.length === 0) return false;
 
@@ -460,6 +464,10 @@ export async function startNativeDragForAttachments(
   const library = getStoredLibraryId();
   const dragItems = valid.map(toDragAttachment);
   const start = async (paths: string[]) => {
+    if (opts?.shouldCommit && !opts.shouldCommit()) {
+      opts.onDeferredReady?.();
+      return false;
+    }
     await startNativeDrag(paths, null, dragItems);
     recordFiles('drag', valid, library);
     return true;
@@ -503,13 +511,35 @@ export function beginNativePointerDrag(
   const startX = e.clientX;
   const startY = e.clientY;
   let fired = false;
+  let released = false;
+
+  const stopMoveTracking = () => {
+    window.removeEventListener('pointermove', onMove);
+  };
+
+  const cleanupReleaseTracking = () => {
+    window.removeEventListener('pointerup', onRelease);
+    window.removeEventListener('pointercancel', onRelease);
+    window.removeEventListener('blur', onRelease);
+  };
+
+  const onRelease = () => {
+    released = true;
+    stopMoveTracking();
+    cleanupReleaseTracking();
+    stopDragPreview();
+  };
 
   const onMove = (me: PointerEvent) => {
-    if (fired || me.pointerId !== e.pointerId) return;
+    if (fired || released || me.pointerId !== e.pointerId) return;
+    if ((me.buttons & 1) === 0) {
+      onRelease();
+      return;
+    }
     if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 6) {
       if (opts?.shouldStart && !opts.shouldStart(me)) return;
       fired = true;
-      cleanup();
+      stopMoveTracking();
       opts?.onDragStart?.();
       const valid = targets.filter((a) => !a.source_offline);
       const allCached =
@@ -533,28 +563,26 @@ export function beginNativePointerDrag(
         );
       }
       startNativeDragForAttachments(targets, {
-        onPreparingChange: opts?.onPreparingChange
+        onPreparingChange: opts?.onPreparingChange,
+        shouldCommit: () => !released,
+        onDeferredReady: () => {
+          opts?.onError?.('File staged — drag again to export.');
+        }
       })
         .catch((err) => {
           opts?.onError?.(err instanceof Error ? err.message : 'Native drag failed');
         })
         .finally(() => {
+          cleanupReleaseTracking();
           stopDragPreview();
         });
     }
   };
 
-  const cleanup = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', cleanup);
-    window.removeEventListener('pointercancel', cleanup);
-    window.removeEventListener('blur', cleanup);
-  };
-
   window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', cleanup);
-  window.addEventListener('pointercancel', cleanup);
-  window.addEventListener('blur', cleanup);
+  window.addEventListener('pointerup', onRelease);
+  window.addEventListener('pointercancel', onRelease);
+  window.addEventListener('blur', onRelease);
 }
 
 export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {

@@ -1166,10 +1166,9 @@ async fn stage_generated_drag(
     }
     let mut protected = state.outbound_drag.protected_paths();
     protected.push(path.clone());
-    let _ = tokio::task::spawn_blocking(move || {
-        evict_drag_cache_lru(&root, DRAG_CACHE_MAX_BYTES, &protected)
-    })
-    .await;
+    tokio::task::spawn_blocking(move || {
+        let _ = evict_drag_cache_lru(&root, DRAG_CACHE_MAX_BYTES, &protected);
+    });
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1283,28 +1282,50 @@ pub async fn start_native_drag(
 
             // OLE blocks until drop. AppKit and GTK need the source mapped until the session starts.
             let is_find = win_for_ui.label() == crate::windows::QUICK_FIND_LABEL;
+            #[cfg(target_os = "macos")]
+            {
+                if !win_for_ui.is_visible().unwrap_or(false) {
+                    let _ = tx.send(Err("Drag cancelled: window is not visible.".to_string()));
+                    return;
+                }
+                // AppKit's beginDraggingSessionWithItems returns nil (which panics inside
+                // objc2-app-kit 0.3) if the primary mouse button is no longer held down.
+                if (objc2_app_kit::NSEvent::pressedMouseButtons() & 1) == 0 {
+                    let _ = tx.send(Err(
+                        "Drag cancelled: release happened while preparing file. Drag again to export."
+                            .to_string(),
+                    ));
+                    return;
+                }
+            }
             #[cfg(target_os = "windows")]
             if is_find {
                 let _ = crate::windows::QuickWindow::Find.hide(win_for_ui.app_handle(), true);
             }
-            let result = drag::start_drag(
-                &source,
-                drag_item,
-                preview_icon,
-                move |_result, _cursor_pos| {
-                    if !ended_for_cb.swap(true, Ordering::SeqCst) {
-                        app_for_cb.state::<AppState>().outbound_drag.end(drag_gen);
-                        let _ = app_for_cb.emit(
-                            "wzyrm://outbound-drag-end",
-                            OutboundDragEventPayload {
-                                filenames: filenames_for_cb.clone(),
-                            },
-                        );
-                    }
-                },
-                drag::Options::default(),
-            )
-            .map_err(|e| format!("native drag failed: {e}"));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drag::start_drag(
+                    &source,
+                    drag_item,
+                    preview_icon,
+                    move |_result, _cursor_pos| {
+                        if !ended_for_cb.swap(true, Ordering::SeqCst) {
+                            app_for_cb.state::<AppState>().outbound_drag.end(drag_gen);
+                            let _ = app_for_cb.emit(
+                                "wzyrm://outbound-drag-end",
+                                OutboundDragEventPayload {
+                                    filenames: filenames_for_cb.clone(),
+                                },
+                            );
+                        }
+                    },
+                    drag::Options::default(),
+                )
+            }))
+            .map_err(|_| {
+                "Native drag session could not start (drag again while holding the mouse button)."
+                    .to_string()
+            })
+            .and_then(|r| r.map_err(|e| format!("native drag failed: {e}")));
             #[cfg(not(target_os = "windows"))]
             if is_find && result.is_ok() {
                 let _ = crate::windows::QuickWindow::Find.hide(win_for_ui.app_handle(), true);
