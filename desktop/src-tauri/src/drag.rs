@@ -530,37 +530,51 @@ pub fn is_supported_drag_icon_path(path: &Path) -> bool {
     )
 }
 
-/// Generate a collision-free destination path inside `dir` (e.g. `clip.wav`,
-/// `clip (1).wav`, `clip (2).wav`).
-pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
-    let safe_name = sanitize_filename(filename);
-    let candidate = dir.join(&safe_name);
-    if !candidate.exists() {
-        return candidate;
+// Dropping a peer future in try_join_all skips async error handling.
+struct PendingFile {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl PendingFile {
+    fn create(path: PathBuf) -> std::io::Result<(Self, std::fs::File)> {
+        let file = std::fs::File::create_new(&path)?;
+        Ok((Self { path, keep: false }, file))
     }
 
-    let p = Path::new(&safe_name);
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&safe_name);
-    let ext = p.extension().and_then(|e| e.to_str());
+    fn persist(mut self) -> PathBuf {
+        self.keep = true;
+        std::mem::take(&mut self.path)
+    }
+}
 
-    for n in 1..10_000u32 {
-        let next_name = match ext {
-            Some(e) if !e.is_empty() => format!("{stem} ({n}).{e}"),
-            _ => format!("{stem} ({n})"),
-        };
-        let next = dir.join(next_name);
-        if !next.exists() {
-            return next;
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
+}
 
-    dir.join(format!(
-        "{stem}_{}",
-        PART_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
+fn reserve_download_path(dir: &Path, filename: &str) -> std::io::Result<PendingFile> {
+    let safe_name = sanitize_filename(filename);
+    let p = Path::new(&safe_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(&safe_name);
+    let ext = p.extension().and_then(|e| e.to_str());
+
+    for n in 0..10_000u32 {
+        let name = match (n, ext) {
+            (0, _) => safe_name.clone(),
+            (_, Some(e)) if !e.is_empty() => format!("{stem} ({n}).{e}"),
+            _ => format!("{stem} ({n})"),
+        };
+        match PendingFile::create(dir.join(name)) {
+            Ok((pending, _)) => return Ok(pending),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 async fn download_to_path(
@@ -604,10 +618,12 @@ async fn download_to_path(
     );
     let part_path = dest.with_file_name(part_name);
 
-    let file = tokio::fs::File::create_new(&part_path)
+    let (part, file) = tokio::task::spawn_blocking(move || PendingFile::create(part_path))
         .await
+        .map_err(|e| format!("failed to start download: {e}"))?
         .map_err(|e| format!("failed to create temp file: {e}"))?;
-    let write_res: Result<(), String> = async {
+    {
+        let file = tokio::fs::File::from_std(file);
         let capacity = resp.content_length().unwrap_or(u64::MAX).min(128 * 1024) as usize;
         let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();
@@ -624,28 +640,12 @@ async fn download_to_path(
             .sync_data()
             .await
             .map_err(|e| format!("failed to sync temp file: {e}"))?;
-        Ok(())
-    }
-    .await;
-
-    if let Err(err) = write_res {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        return Err(err);
     }
 
-    #[cfg(target_os = "windows")]
-    if dest.exists() {
-        let _ = tokio::fs::remove_file(dest).await;
-    }
-
-    if let Err(e) = tokio::fs::rename(&part_path, dest).await {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        return Err(format!(
-            "failed to finalize downloaded file '{}': {e}",
-            dest.display()
-        ));
-    }
-
+    tokio::fs::rename(&part.path, dest)
+        .await
+        .map_err(|e| format!("failed to finalize downloaded file '{}': {e}", dest.display()))?;
+    part.persist();
     Ok(())
 }
 
@@ -1526,7 +1526,11 @@ pub async fn save_attachment_to_downloads(
         .await
         .map_err(|e| format!("failed to ensure Downloads directory: {e}"))?;
 
-    let dest = unique_download_path(&downloads_dir, &att.filename);
+    let filename = att.filename.clone();
+    let dest = tokio::task::spawn_blocking(move || reserve_download_path(&downloads_dir, &filename))
+        .await
+        .map_err(|e| format!("failed to start save: {e}"))?
+        .map_err(|e| format!("failed to reserve a name in Downloads: {e}"))?;
 
     // Fast path: reuse drag-cache copy if already downloaded locally.
     if let Ok(cache_root) = drag_cache_root(&app) {
@@ -1536,19 +1540,19 @@ pub async fn save_attachment_to_downloads(
             .map(|m| m.is_file() && m.len() > 0)
             .unwrap_or(false);
         if cached_ok {
-            tokio::fs::copy(&cached, &dest)
+            tokio::fs::copy(&cached, &dest.path)
                 .await
                 .map_err(|e| format!("failed to copy cached file to Downloads: {e}"))?;
-            let normalized = normalize_os_path(dest);
+            let normalized = normalize_os_path(dest.persist());
             return Ok(normalized.to_string_lossy().into_owned());
         }
     }
 
     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
     let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
-    download_to_path(&state.http_client, &full_url, scoped_token, &dest).await?;
+    download_to_path(&state.http_client, &full_url, scoped_token, &dest.path).await?;
 
-    let normalized = normalize_os_path(dest);
+    let normalized = normalize_os_path(dest.persist());
     Ok(normalized.to_string_lossy().into_owned())
 }
 
@@ -1634,6 +1638,19 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_downloads_reserve_distinct_paths_and_release_failed_saves() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_reserve_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = reserve_download_path(&dir, "take.wav").unwrap();
+        let second = reserve_download_path(&dir, "take.wav").unwrap();
+        assert_ne!(first.path, second.path);
+        drop(second);
+        assert!(!dir.join("take (1).wav").exists());
+        drop(first);
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn unique_download_path_deduplicates_cleanly() {
         let dir = std::env::temp_dir().join(format!(
             "wzyrm_drag_test_{}",
@@ -1642,15 +1659,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let p0 = unique_download_path(&dir, "acid_loop.wav");
+        let p0 = reserve_download_path(&dir, "acid_loop.wav").unwrap().persist();
         assert_eq!(p0.file_name().unwrap(), "acid_loop.wav");
         std::fs::write(&p0, b"a").unwrap();
 
-        let p1 = unique_download_path(&dir, "acid_loop.wav");
+        let p1 = reserve_download_path(&dir, "acid_loop.wav").unwrap().persist();
         assert_eq!(p1.file_name().unwrap(), "acid_loop (1).wav");
         std::fs::write(&p1, b"b").unwrap();
 
-        let p2 = unique_download_path(&dir, "acid_loop.wav");
+        let p2 = reserve_download_path(&dir, "acid_loop.wav").unwrap().persist();
         assert_eq!(p2.file_name().unwrap(), "acid_loop (2).wav");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1682,6 +1699,35 @@ mod tests {
         assert!(!is_supported_drag_icon_path(&missing));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_drag_removes_incomplete_downloads() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("wzyrm_cancel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("take.wav");
+        let download = tokio::spawn(async move {
+            download_to_path(&reqwest::Client::new(), &url, None, &dest).await
+        });
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nabc").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::fs::read_dir(&dir).unwrap().next().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        download.abort();
+        assert!(download.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::fs::read_dir(&dir).unwrap().next().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[tokio::test]
