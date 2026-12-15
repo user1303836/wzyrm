@@ -205,7 +205,17 @@ async function handleSnapCapture(msg, sender) {
 
   badges.feedback(sender.tab.id, '...', '#52525b');
   try {
+    // captureVisibleTab targets a window, even if the initiating tab is now hidden.
+    async function checkVisiblePage() {
+      const tab = await ext.tabs.get(sender.tab.id);
+      const url = msg.pageUrl || sender.tab.url;
+      if (!tab.active || tab.windowId !== windowId || tab.url !== url || (tab.pendingUrl && tab.pendingUrl !== url)) {
+        throw new Error('The visible page changed. Return to the original tab and try again.');
+      }
+    }
+    await checkVisiblePage();
     const screenshotUrl = await ext.tabs.captureVisibleTab(windowId, { format: 'png' });
+    await checkVisiblePage();
     const croppedBlob = await cropCapturedPng(
       screenshotUrl,
       msg.rect,
