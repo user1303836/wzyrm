@@ -575,9 +575,13 @@ export interface DevicesListResponse {
   require_device_pairing: boolean;
 }
 
-export type PairingStatus = 'waiting' | 'requested' | 'approved' | 'denied' | 'claimed' | 'expired';
+export type PairingMethod = 'lan' | 'tailscale';
+export type PairingState = 'waiting' | 'approved' | 'connected' | 'denied' | 'expired';
+export type PairingStatus = PairingState | 'requested' | 'claimed';
 
 export interface PairingSessionCreated {
+  method: PairingMethod;
+  state: 'waiting';
   id: string;
   pair_token: string;
   verify_code: string;
@@ -589,14 +593,18 @@ export interface PairingRequestResponse {
   id: string;
   verify_code: string;
   status: PairingStatus;
+  state?: PairingState;
   library_id?: string;
   hub_name?: string;
   expires_at?: string;
 }
 
 export interface PairingPollResponse {
+  issued_device_id?: string;
+  created_at?: string;
   id: string;
   status: PairingStatus;
+  state?: PairingState;
   verify_code: string;
   device_name?: string;
   device_kind?: string;
@@ -607,17 +615,20 @@ export interface PairingPollResponse {
 export interface PairingApproveResponse {
   id: string;
   status: PairingStatus;
+  state?: PairingState;
   verify_code: string;
   device: PairedDevice;
 }
 
 export interface PairingClaimResponse {
+  state?: 'connected';
   device: PairedDevice;
   session_token: string;
   library_id?: string;
 }
 
 export interface PairingRequestedEvent {
+  approved_device?: PairedDevice;
   id: string;
   verify_code: string;
   device_name: string;

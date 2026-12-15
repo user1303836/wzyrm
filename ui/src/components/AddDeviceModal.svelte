@@ -1,46 +1,23 @@
 <script lang="ts">
-  import PairingCode from './PairingCode.svelte';
+  import { untrack } from 'svelte';
   import { escape, focusPanel, overlayDrag } from '../lib/focus';
-  import PairingReady from './PairingReady.svelte';
-  import type { Item, PairedDevice } from '../lib/types';
-  import { onDestroy } from 'svelte';
   import type {
-    PairingRequestedEvent,
-    PairingSessionCreated,
-    StatusResponse
+    Item, PairedDevice, PairingMethod, PairingPollResponse, PairingRequestedEvent, PairingSessionCreated, StatusResponse
   } from '../lib/types';
   import {
-    approvePairingSession,
-    createPairingSession,
-    denyPairingSession,
-    discoverNearbyHubs,
-    enableTailscaleServe,
-    getPairingSession,
-    startEmbeddedTailscale,
-    updateDiscoveryConfig
+    HttpError, approvePairingSession, createPairingSession, denyPairingSession, enableTailscaleServe,
+    getDiscoveryConfig, getHubBaseUrl, getPairingSession, isLoopbackHub, startEmbeddedTailscale, updateDiscoveryConfig
   } from '../lib/api';
-  import {
-    getHostSettings,
-    isTauri,
-    openExternalUrl,
-    setHostSettings,
-    type HostSettings
-  } from '../lib/native';
-  import { generateQrCode, type QrSvgData } from '../lib/qr';
+  import { getHostSettings, isTauri, openExternalUrl, setHostSettings } from '../lib/native';
+  import { pairingCodes, pairingState } from '../lib/pairing';
+  import { generateQrCode } from '../lib/qr';
+  import PairingCode from './PairingCode.svelte';
+  import PairingReady from './PairingReady.svelte';
   import Icon from './Icon.svelte';
 
   let {
-    open,
-    pairedDevice,
-    firstDrop,
-    onShow,
-    status,
-    pendingRequest = null,
-    onClose,
-    onRefreshStatus,
-    onPaired,
-    onDismissPendingRequest,
-    onToast
+    open, pairedDevice, firstDrop, onShow, status, pendingRequest = null, onClose, onRefreshStatus,
+    onPaired, onDismissPendingRequest, onToast
   }: {
     open: boolean;
     pairedDevice: PairedDevice | null;
@@ -50,818 +27,494 @@
     pendingRequest?: PairingRequestedEvent | null;
     onClose: () => void;
     onRefreshStatus: (force?: boolean) => Promise<void>;
-    onPaired?: (deviceName: string) => void;
-    onDismissPendingRequest?: (id: string) => void;
-    onToast?: (msg: string) => void;
+    onPaired: (device: PairedDevice) => void;
+    onDismissPendingRequest: (id: string) => void;
+    onToast: (msg: string) => void;
   } = $props();
 
-  type TargetKind = 'phone' | 'computer';
-  type PairTransport = 'tailscale' | 'wifi';
+  const desktop = isTauri();
+  const codes = pairingCodes(createPairingSession, denyPairingSession);
+  let method = $state<PairingMethod | null>(null);
+  let link = $state.raw<PairingSessionCreated | null>(null);
+  let session = $state.raw<PairingPollResponse | null>(null);
+  let connected = $state.raw<PairedDevice | null>(null);
+  let loading = $state(false);
+  let deciding = $state(false);
+  let error = $state('');
+  let action = $state('');
+  let copied = $state(false);
+  let manualCopy = $state(false);
+  let remaining = $state(0);
+  let lanEnabled = $state(false);
+  let updatingLan = $state(false);
+  let watchingTailscale = $state(false);
+  let consent = $state('');
+  let offerBackground = $state(false);
+  let savingBackground = $state(false);
+  let revision = 0;
+  let lanRevision = 0;
+  let copyTimer: ReturnType<typeof setTimeout>;
 
-  const inTauri = isTauri();
-  let targetKind = $state<TargetKind>('phone');
-  let pairTransport = $state<PairTransport>('tailscale');
-  let lanDiscoveryEnabled = $state(false);
-  let localLanUrl = $state<string | null>(null);
-  let togglingLanDiscovery = $state(false);
-  let session = $state<PairingSessionCreated | null>(null);
-  let qrData = $state<QrSvgData | null>(null);
-  let loadingSession = $state(false);
-  let sessionError = $state<string | null>(null);
-
-  let tailscaleBusy = $state(false);
-  let tailscaleError = $state<string | null>(null);
-  let pendingBrowserUrl = $state<string | null>(null);
-  let pendingBrowserLabel = $state<string>('Continue in browser');
-
-  let activeRequest = $state<PairingRequestedEvent | null>(null);
-  let approvalBusy = $state(false);
-  let previousPair = $state<string | undefined>();
-  let pairedDeviceName = $state<string | null>(null);
-  let copiedLink = $state(false);
-  let remainingSec = $state(300);
-
-  let hostSettings = $state<HostSettings>({
-    keep_running_in_background: false,
-    launch_at_login: false
-  });
-  let backgroundPromptDismissed = $state(false);
-  let savingBackgroundHost = $state(false);
-
-  let sessionPollTimer: ReturnType<typeof setInterval> | null = null;
-  let countdownTimer: ReturnType<typeof setInterval> | null = null;
-  let tailscalePollTimer: ReturnType<typeof setInterval> | null = null;
-
-  const tsStatus = $derived(status?.tailscale ?? null);
-  const tailscaleReady = $derived(Boolean(tsStatus?.serve_active && tsStatus?.serve_url));
-  const tailscaleConnectedServeOff = $derived(Boolean(tsStatus?.connected && !tsStatus?.serve_active));
-  const canShowQrMode = $derived(tailscaleReady || pairTransport === 'wifi');
-
-  const effectiveRequest = $derived.by(() => {
-    if (pendingRequest) {
-      return pendingRequest;
-    }
-    return activeRequest;
+  const phase = $derived(connected ? 'connected' : session && pairingState(session.status));
+  const watchingId = $derived(open && (phase === 'waiting' || phase === 'approved') ? session?.id : null);
+  const deadline = $derived(watchingId && session?.expires_at ? Date.parse(session.expires_at) : 0);
+  const browserUrl = $derived(consent || status?.tailscale?.auth_url);
+  const computer = $derived(session?.device_kind === 'desktop');
+  const choosing = $derived(!connected && (!session || session.status === 'waiting'));
+  const qr = $derived.by(() => {
+    if (!link || session?.status !== 'waiting') return null;
+    try { return generateQrCode(link.pair_url); } catch { return null; }
   });
 
-  function stopTimers() {
-    if (sessionPollTimer) {
-      clearInterval(sessionPollTimer);
-      sessionPollTimer = null;
-    }
-    if (countdownTimer) {
-      clearInterval(countdownTimer);
-      countdownTimer = null;
-    }
-    if (tailscalePollTimer) {
-      clearInterval(tailscalePollTimer);
-      tailscalePollTimer = null;
-    }
+  function reset(revoke = false) {
+    revision++;
+    codes.clear(revoke);
+    clearTimeout(copyTimer);
+    manualCopy = copied = loading = deciding = watchingTailscale = false;
+    action = error = consent = '';
+    link = session = connected = method = null;
   }
 
-  onDestroy(() => {
-    stopTimers();
+  $effect(() => {
+    if (!open) return;
+    reset();
+    const config = new AbortController();
+    const initial = lanRevision;
+    untrack(() => void onRefreshStatus(true));
+    getDiscoveryConfig(config.signal).then(result => {
+      if (initial === lanRevision) lanEnabled = result.lan_discovery_enabled;
+    }).catch(() => {});
+    offerBackground = false;
+    if (desktop && isLoopbackHub(getHubBaseUrl())) {
+      getHostSettings().then(settings => {
+        if (!config.signal.aborted) offerBackground = !settings.keep_running_in_background;
+      });
+    }
+    return () => { config.abort(); reset(); };
   });
 
-  async function startNewPairingSession() {
-    if (loadingSession) return;
-    loadingSession = true;
-    sessionError = null;
-    pairedDeviceName = null;
-    activeRequest = null;
-
+  async function setLAN(enabled: boolean) {
+    lanRevision++;
+    updatingLan = true;
     try {
-      const created = await createPairingSession();
-      session = created;
-      try {
-        qrData = generateQrCode(created.pair_url);
-      } catch {
-        qrData = null;
-      }
-      updateCountdown(created.expires_at);
-      startSessionTimers(created);
-    } catch (err) {
-      sessionError = err instanceof Error ? err.message : 'Could not create pairing link';
+      const res = await updateDiscoveryConfig(enabled);
+      lanEnabled = res.lan_discovery_enabled;
     } finally {
-      loadingSession = false;
+      updatingLan = false;
     }
   }
 
-  function updateCountdown(expiresAt: string) {
-    const ms = Date.parse(expiresAt) - Date.now();
-    remainingSec = Number.isFinite(ms) ? Math.max(0, Math.ceil(ms / 1000)) : 300;
+  async function disableLAN() {
+    if (method === 'lan') reset(true);
+    try {
+      await setLAN(false);
+    } catch {
+      onToast('Couldn’t turn off Local Wi-Fi. Try again on the computer with your library.');
+    }
   }
 
-  function startSessionTimers(created: PairingSessionCreated) {
-    if (countdownTimer) clearInterval(countdownTimer);
-    countdownTimer = setInterval(() => {
-      updateCountdown(created.expires_at);
-    }, 1000);
-
-    if (sessionPollTimer) clearInterval(sessionPollTimer);
-    sessionPollTimer = setInterval(async () => {
-      if (!open || !session || session.id !== created.id || pairedDeviceName) return;
-      try {
-        const res = await getPairingSession(created.id);
-        if (res.status === 'requested' && !activeRequest) {
-          activeRequest = {
-            id: res.id,
-            verify_code: res.verify_code,
-            device_name: res.device_name || 'New device',
-            device_kind: res.device_kind,
-            device_platform: res.device_platform,
-            expires_at: res.expires_at
-          };
-        } else if (res.status === 'expired') {
-          remainingSec = 0;
-        }
-      } catch {}
-    }, 2000);
+  async function choose(next: PairingMethod) {
+    reset(true);
+    const run = revision;
+    method = next;
+    loading = true;
+    try {
+      if (next === 'lan' && !lanEnabled) await setLAN(true);
+      if (revision !== run) return;
+      const created = await codes.next(next);
+      if (!created || revision !== run) return;
+      link = created;
+      session = { id: created.id, status: 'waiting', expires_at: created.expires_at, verify_code: created.verify_code };
+    } catch (err) {
+      if (revision !== run) return;
+      const problem = err instanceof HttpError ? err.data : null;
+      action = String(problem?.action ?? 'retry');
+      if (action === 'enable_lan') lanEnabled = false;
+      if (typeof problem?.message === 'string') error = problem.message;
+      else if (err instanceof Error && !(err instanceof HttpError || err instanceof TypeError)) error = err.message;
+      else error = 'Couldn’t prepare a pairing link. Check the connection and try again.';
+    } finally {
+      if (revision === run) loading = false;
+    }
   }
 
-  function startTailscaleReadinessPoll() {
-    if (tailscalePollTimer) clearInterval(tailscalePollTimer);
-    tailscalePollTimer = setInterval(async () => {
-      if (!open) {
-        if (tailscalePollTimer) clearInterval(tailscalePollTimer);
-        tailscalePollTimer = null;
+  async function enableTailscale() {
+    const run = revision;
+    loading = true;
+    error = '';
+    try {
+      const result = action === 'enable_serve' ? await enableTailscaleServe() : await startEmbeddedTailscale();
+      if (revision !== run) return;
+      const info = result.status && 'tailscale' in result.status ? result.status.tailscale : result.status;
+      consent = result.consent_url || result.auth_url || result.tailscale?.auth_url || info?.auth_url || '';
+      if (consent) void openExternalUrl(consent).catch(() => {});
+      if (!result.ok && !consent) {
+        error = 'Couldn’t start private access. Check that Tailscale is connected and try again.';
         return;
       }
+      watchingTailscale = true;
       await onRefreshStatus(true);
-    }, 2500);
+    } catch {
+      if (revision === run) error = 'Couldn’t start Tailscale. Check your connection and try again.';
+    } finally {
+      if (revision === run) loading = false;
+    }
   }
 
-  function extractTailscaleFromAction(res: {
-    consent_url?: string;
-    auth_url?: string;
-    tailscale?: { auth_url?: string; serve_active?: boolean };
-    status?: { auth_url?: string; serve_active?: boolean; tailscale?: { auth_url?: string; serve_active?: boolean } };
-  }) {
-    const ts = res.tailscale ?? res.status?.tailscale ?? res.status;
-    return {
-      url: res.consent_url || res.auth_url || ts?.auth_url || null,
-      serveActive: Boolean(ts?.serve_active)
+  $effect(() => {
+    if (!open || !watchingTailscale || method !== 'tailscale') return;
+    if (status?.tailscale?.serve_active && status.tailscale.serve_url) {
+      untrack(() => void choose('tailscale'));
+      return;
+    }
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check() {
+      await onRefreshStatus(true);
+      if (!stopped) timer = setTimeout(check, 3000);
+    }
+    timer = setTimeout(check, 3000);
+    return () => { stopped = true; clearTimeout(timer); };
+  });
+
+  function acceptRequest(request: PairingRequestedEvent) {
+    if (connected || deciding || phase === 'approved') return;
+    if (session?.id !== request.id) {
+      if (method && (method !== 'lan' || session?.status !== 'waiting')) return;
+      reset(true);
+    }
+    session = {
+      ...request, status: request.approved_device ? 'approved' : 'requested',
+      issued_device_id: request.approved_device?.id
     };
+    if (request.approved_device) onDismissPendingRequest(request.id);
   }
 
-  async function handleEnablePrivateAccess() {
-    if (tailscaleBusy) return;
-    tailscaleBusy = true;
-    tailscaleError = null;
-    try {
-      const res = await enableTailscaleServe();
-      await onRefreshStatus(true);
-      const parsed = extractTailscaleFromAction(res);
-      if (parsed.url) {
-        pendingBrowserUrl = parsed.url;
-        pendingBrowserLabel = 'Continue in browser';
-        openExternalUrl(parsed.url).catch(() => {});
-        startTailscaleReadinessPoll();
-      } else if (res.error && !res.ok) {
-        tailscaleError = res.error;
-      } else if (!parsed.serveActive) {
-        startTailscaleReadinessPoll();
-      }
-    } catch (err) {
-      tailscaleError = err instanceof Error ? err.message : 'Could not enable private access';
-    } finally {
-      tailscaleBusy = false;
+  $effect(() => {
+    const request = pendingRequest;
+    if (open && request) untrack(() => acceptRequest(request));
+  });
+
+  function finish(device: PairedDevice) {
+    codes.clear(false);
+    connected = device;
+    error = '';
+    link = null;
+    if (session) onDismissPendingRequest(session.id);
+    if (pairedDevice?.id !== device.id) onPaired(device);
+  }
+
+  $effect(() => {
+    if (open && phase === 'approved' && pairedDevice && session?.issued_device_id === pairedDevice.id) {
+      finish(pairedDevice);
     }
-  }
+  });
 
-  async function handleStartBuiltInTailscale() {
-    if (tailscaleBusy) return;
-    tailscaleBusy = true;
-    tailscaleError = null;
-    try {
-      const res = await startEmbeddedTailscale();
-      await onRefreshStatus(true);
-      const parsed = extractTailscaleFromAction(res);
-      if (parsed.url) {
-        pendingBrowserUrl = parsed.url;
-        pendingBrowserLabel = 'Sign in with Tailscale in browser';
-        openExternalUrl(parsed.url).catch(() => {});
-        startTailscaleReadinessPoll();
-      } else if (res.error && !res.ok) {
-        tailscaleError = res.error;
-      } else {
-        startTailscaleReadinessPoll();
-      }
-    } catch (err) {
-      tailscaleError = err instanceof Error ? err.message : 'Could not start built-in Tailscale';
-    } finally {
-      tailscaleBusy = false;
-    }
-  }
-
-  async function handleApprove() {
-    const req = effectiveRequest;
-    if (!req || approvalBusy) return;
-    approvalBusy = true;
-    try {
-      const res = await approvePairingSession(req.id);
-      const name = res?.device?.name || req.device_name || 'Device';
-      stopTimers();
-      pairedDeviceName = name;
-      activeRequest = null;
-      onDismissPendingRequest?.(req.id);
-      onPaired?.(name);
-      if (inTauri) {
-        hostSettings = await getHostSettings();
-      }
-    } catch (err) {
-      sessionError = err instanceof Error ? err.message : 'Could not approve device';
-    } finally {
-      approvalBusy = false;
-    }
-  }
-
-  async function handleDeny() {
-    const req = effectiveRequest;
-    if (!req || approvalBusy) return;
-    approvalBusy = true;
-    try {
-      await denyPairingSession(req.id);
-      activeRequest = null;
-      onDismissPendingRequest?.(req.id);
-      onToast?.('Pairing request denied');
-      if (canShowQrMode) {
-        await startNewPairingSession();
-      }
-    } catch (err) {
-      sessionError = err instanceof Error ? err.message : 'Could not deny request';
-    } finally {
-      approvalBusy = false;
-    }
-  }
-
-  async function handleEnableBackgroundHost() {
-    if (savingBackgroundHost) return;
-    savingBackgroundHost = true;
-    try {
-      hostSettings = await setHostSettings({
-        keepRunningInBackground: true,
-        launchAtLogin: true
+  function updateSession(next: PairingPollResponse) {
+    if (next.id !== watchingId || !session) return;
+    const state = pairingState(next.status);
+    if (state === 'waiting' && session.status !== 'waiting') return;
+    if (state === 'connected' && next.issued_device_id) {
+      finish(pairedDevice?.id === next.issued_device_id ? pairedDevice : {
+        id: next.issued_device_id, name: next.device_name || 'Device', kind: next.device_kind || 'web',
+        created_at: next.created_at || '', platform: next.device_platform
       });
-      backgroundPromptDismissed = true;
-      onToast?.('Background host & launch at login enabled');
-    } catch (err) {
-      onToast?.(err instanceof Error ? err.message : 'Could not update background host setting');
-    } finally {
-      savingBackgroundHost = false;
+      return;
+    }
+    if (state !== 'waiting') onDismissPendingRequest(next.id);
+    if (session.status !== next.status) {
+      session = next;
+      error = '';
     }
   }
 
-  async function copyPairingLink() {
-    if (!session?.pair_url) return;
-    try {
-      await navigator.clipboard.writeText(session.pair_url);
-      copiedLink = true;
-      setTimeout(() => (copiedLink = false), 1500);
-    } catch {}
-  }
-
-  function formatCountdown(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-  }
-
-  async function refreshDiscoveryState() {
-    try {
-      const res = await discoverNearbyHubs();
-      lanDiscoveryEnabled = Boolean(res.lan_discovery_enabled);
-      localLanUrl = res.local_lan_url?.trim() || null;
-    } catch {}
-  }
-
-  async function handleToggleLanDiscovery(nextEnabled: boolean) {
-    if (togglingLanDiscovery) return;
-    togglingLanDiscovery = true;
-    try {
-      const res = await updateDiscoveryConfig(nextEnabled);
-      lanDiscoveryEnabled = Boolean(res.lan_discovery_enabled);
-      if (res.local_lan_url) localLanUrl = res.local_lan_url;
-      onToast?.(
-        lanDiscoveryEnabled
-          ? 'Discoverable on local Wi-Fi'
-          : 'Hidden from local Wi-Fi discovery'
-      );
-    } catch (err) {
-      onToast?.(err instanceof Error ? err.message : 'Could not update local Wi-Fi discovery');
-    } finally {
-      togglingLanDiscovery = false;
-    }
-  }
-
-  async function selectWifiTransport() {
-    pairTransport = 'wifi';
-    if (!lanDiscoveryEnabled) {
-      await handleToggleLanDiscovery(true);
-    }
-  }
-
-  let wasOpen = false;
   $effect(() => {
-    if (open && !wasOpen) {
-      wasOpen = true;
-      previousPair = pairedDevice?.id;
-      session = null;
-      qrData = null;
-      sessionError = null;
-      tailscaleError = null;
-      pendingBrowserUrl = tsStatus?.auth_url ?? null;
-      pairTransport = 'tailscale';
-      activeRequest = null;
-      pairedDeviceName = null;
-      backgroundPromptDismissed = false;
-      void onRefreshStatus(true);
-      void refreshDiscoveryState();
-      if (inTauri) {
-        getHostSettings().then((s) => (hostSettings = s));
+    const id = watchingId;
+    if (!id) return;
+    const poller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await getPairingSession(id!, poller.signal);
+        if (!poller.signal.aborted) updateSession(next);
+      } catch (err) {
+        if (poller.signal.aborted) return;
+        if (err instanceof HttpError && [404, 410].includes(err.status) && session) {
+          updateSession({ ...session, status: 'expired' });
+        }
       }
-    } else if (!open && wasOpen) {
-      wasOpen = false;
-      stopTimers();
+      if (!poller.signal.aborted) timer = setTimeout(poll, 1500);
     }
+    timer = setTimeout(poll, 1500);
+    return () => { poller.abort(); clearTimeout(timer); };
   });
 
   $effect(() => {
-    if (!open || !pairedDevice || pairedDevice.id === previousPair) return;
-    previousPair = pairedDevice.id;
-    pairedDeviceName = pairedDevice.name;
-    activeRequest = null;
-    stopTimers();
+    const at = deadline;
+    if (!at) return;
+    const tick = () => {
+      remaining = Math.max(0, Math.ceil((at - Date.now()) / 1000));
+      if (!remaining && session) updateSession({ ...session, status: 'expired' });
+    };
+    untrack(tick);
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
   });
 
-  // Automatically create a QR pairing session as soon as private access is ready (or local pairing chosen).
-  $effect(() => {
-    if (open && canShowQrMode && !session && !loadingSession && !sessionError && !pairedDeviceName) {
-      if (tailscaleReady && tailscalePollTimer) {
-        clearInterval(tailscalePollTimer);
-        tailscalePollTimer = null;
-        pendingBrowserUrl = null;
+  async function decide(allow: boolean) {
+    if (!session || deciding) return;
+    const current = session;
+    const run = revision;
+    deciding = true;
+    error = '';
+    try {
+      if (allow) {
+        const res = await approvePairingSession(current.id);
+        if (run === revision && !connected) {
+          updateSession({ ...current, status: 'approved', issued_device_id: res.device.id });
+        }
+      } else {
+        await denyPairingSession(current.id);
+        if (run === revision) updateSession({ ...current, status: 'denied' });
       }
-      void startNewPairingSession();
+    } catch {
+      if (run === revision) error = 'Couldn’t update this request. Check the connection and try again.';
+    } finally {
+      if (run === revision) deciding = false;
     }
-  });
+  }
 
-  // Surface live auth_url from status polling if embedded Tailscale enters NeedsLogin.
-  $effect(() => {
-    if (open && !tailscaleReady && tsStatus?.auth_url && !pendingBrowserUrl) {
-      pendingBrowserUrl = tsStatus.auth_url;
-      pendingBrowserLabel = 'Sign in with Tailscale in browser';
+  async function copyLink() {
+    if (!link) return;
+    const id = link.id;
+    try {
+      await navigator.clipboard.writeText(link.pair_url);
+      if (id !== link?.id) return;
+      copied = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => copied = false, 1500);
+    } catch {
+      if (id === link?.id) manualCopy = true;
     }
-  });
+  }
+
+  async function keepRunning() {
+    savingBackground = true;
+    try {
+      await setHostSettings({ keepRunningInBackground: true, launchAtLogin: true });
+      offerBackground = false;
+      onToast('wzyrm will stay open in the background and start at login.');
+    } catch {
+      onToast('Couldn’t change background settings. Try again in Settings.');
+    } finally {
+      savingBackground = false;
+    }
+  }
 </script>
 
 {#if open}
-  <div
-    class="fixed inset-0 z-50 bg-[var(--bg-overlay)] flex items-center justify-center p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Add a device"
-  >
-    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="fixed inset-0 cursor-default"></button>
+  <div class="overlay" role="dialog" aria-modal="true" aria-label="Add a device">
+    <button type="button" aria-label="Close" onclick={onClose} use:overlayDrag class="backdrop"></button>
+    <div class="panel" data-wzyrm-part="modal" data-add-device-modal="true" tabindex="-1" use:focusPanel use:escape={onClose}>
+      <header data-tauri-drag-region>
+        <h2>{choosing ? 'Where do you want to use wzyrm?' : 'Add a device'}</h2>
+        <button type="button" class="quiet" onclick={onClose} aria-label="Close"><Icon name="x" size={15} /></button>
+      </header>
 
-    <div
-      data-wzyrm-part="modal"
-      tabindex="-1"
-      use:focusPanel
-      use:escape={onClose}
-      data-add-device-modal="true"
-      class="relative z-10 w-full max-w-[468px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] overflow-hidden flex flex-col max-h-[90vh] animate-item-in"
-      style="box-shadow: var(--shadow-popover);"
-    >
-      <div data-tauri-drag-region class="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
-        <div>
-          <h2 class="text-[16.5px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Add a device
-          </h2>
-        </div>
-        <button
-          type="button"
-          onclick={onClose}
-          class="p-1.5 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-          aria-label="Close"
-        >
-          <Icon name="x" size={15} />
-        </button>
-      </div>
-
-      <div class="px-5 pb-5 overflow-y-auto space-y-4">
-        {#if pairedDeviceName}
-          <PairingReady name={pairedDeviceName} firstDrop={pairedDevice?.name === pairedDeviceName ? firstDrop : null}
-            {onShow} onError={onToast} />
-
-          {#if inTauri && !hostSettings.keep_running_in_background && !backgroundPromptDismissed}
-            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 p-3.5 space-y-2.5">
-              <div>
-                <div class="text-xs font-medium text-[var(--ink-primary)]">
-                  Keep wzyrm available in the background?
-                </div>
-                <p class="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-relaxed">
-                  Keep the hub running after closing the window and start it at login.
-                </p>
-              </div>
-              <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={savingBackgroundHost}
-                  onclick={handleEnableBackgroundHost}
-                  class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer disabled:opacity-50"
-                >
-                  {savingBackgroundHost ? 'Enabling…' : 'Enable'}
-                </button>
-                <button
-                  type="button"
-                  onclick={() => (backgroundPromptDismissed = true)}
-                  class="h-7 px-2.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                >
-                  Later
-                </button>
-              </div>
-            </div>
-          {/if}
-
-          <div class="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onclick={() => {
-                pairedDeviceName = null;
-                session = null;
-                void startNewPairingSession();
-              }}
-              class="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer"
-            >
-              Pair another
-            </button>
-            <button
-              type="button"
-              onclick={onClose}
-              class="h-8 px-3.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-        {:else if effectiveRequest}
-          <div
-            data-pairing-approval="true"
-            class="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-5 text-center space-y-3"
-          >
-            <div class="text-[15px] font-semibold text-[var(--ink-primary)]">
-              Allow {effectiveRequest.device_name}?
-            </div>
-            <p class="text-xs text-[var(--ink-secondary)]">
-              Confirm both devices show the same 6-digit code
-            </p>
-            <div
-              data-pairing-code="true"
-              class="inline-block px-5 py-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[24px] font-semibold text-[var(--ink-primary)]"
-            >
-              <PairingCode code={effectiveRequest.verify_code} />
-            </div>
-            {#if effectiveRequest.device_platform}
-              <div class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
-                {effectiveRequest.device_platform}
-              </div>
-            {/if}
-            <div class="pt-1 flex items-center justify-center gap-2">
-              <button
-                type="button"
-                data-pairing-deny="true"
-                disabled={approvalBusy}
-                onclick={handleDeny}
-                class="h-8 px-4 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
-              >
-                Deny
-              </button>
-              <button
-                type="button"
-                data-pairing-allow="true"
-                disabled={approvalBusy}
-                onclick={handleApprove}
-                class="h-8 px-5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer disabled:opacity-50"
-              >
-                {approvalBusy ? 'Allowing…' : 'Allow'}
-              </button>
-            </div>
-          </div>
-        {:else}
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onclick={() => (targetKind = 'phone')}
-              class={`p-2.5 rounded-lg border text-left transition cursor-pointer flex items-center gap-2.5 ${
-                targetKind === 'phone'
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              <Icon
-                name="smartphone"
-                size={15}
-                class={targetKind === 'phone' ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]'}
-              />
-              <span class="text-[12.5px] font-medium text-[var(--ink-primary)]">Phone or tablet</span>
-            </button>
-
-            <button
-              type="button"
-              onclick={() => (targetKind = 'computer')}
-              class={`p-2.5 rounded-lg border text-left transition cursor-pointer flex items-center gap-2.5 ${
-                targetKind === 'computer'
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              <Icon
-                name="laptop"
-                size={15}
-                class={targetKind === 'computer' ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]'}
-              />
-              <span class="text-[12.5px] font-medium text-[var(--ink-primary)]">Another computer</span>
-            </button>
-          </div>
-
-          <div
-            data-pair-transport-tabs="true"
-            class="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs"
-          >
-            <button
-              type="button"
-              data-pair-mode-tailscale="true"
-              onclick={() => (pairTransport = 'tailscale')}
-              class={`h-7 rounded-md font-medium transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                pairTransport === 'tailscale'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)]'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              <Icon name="globe" size={12} />
-              <span>Anywhere (Tailscale)</span>
-            </button>
-            <button
-              type="button"
-              data-pair-mode-wifi="true"
-              onclick={() => void selectWifiTransport()}
-              class={`h-7 rounded-md font-medium transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                pairTransport === 'wifi'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)]'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              <Icon name="server" size={12} />
-              <span>Local Wi-Fi</span>
-            </button>
-          </div>
-
-          {#if pairTransport === 'wifi'}
-            <div
-              data-wifi-discovery-bar="true"
-              class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5 space-y-2"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-medium text-[var(--ink-primary)] flex items-center gap-1.5">
-                    <span
-                      class={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        lanDiscoveryEnabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--ink-muted)]'
-                      }`}
-                    ></span>
-                    <span>Discoverable on local Wi-Fi</span>
-                  </div>
-                  <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                    {#if lanDiscoveryEnabled}
-                      Open wzyrm on your {targetKind === 'phone' ? 'phone' : 'other computer'} on the same Wi-Fi.
-                    {:else}
-                      Allow devices on your Wi-Fi to find this hub.
-                    {/if}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  data-lan-discovery-toggle="true"
-                  disabled={togglingLanDiscovery}
-                  checked={lanDiscoveryEnabled}
-                  onchange={() => void handleToggleLanDiscovery(!lanDiscoveryEnabled)}
-                  class="accent-[var(--accent)] cursor-pointer shrink-0"
-                  aria-label="Discoverable on local Wi-Fi"
-                />
-              </div>
-              {#if localLanUrl}
-                <div class="font-mono-meta text-[10.5px] text-[var(--ink-secondary)] truncate">
-                  Local address: {localLanUrl}
-                </div>
-              {/if}
-            </div>
-          {/if}
-
-          {#if !canShowQrMode}
-            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-4 space-y-3">
-              {#if tailscaleConnectedServeOff}
-                <div>
-                  <div class="text-[13px] font-medium text-[var(--ink-primary)]">
-                    Turn on private access for your devices
-                  </div>
-                  <p class="text-[11.5px] text-[var(--ink-muted)] mt-1 leading-relaxed">
-                    Tailscale is connected. Private HTTPS is off.
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-enable-private-access="true"
-                    disabled={tailscaleBusy}
-                    onclick={handleEnablePrivateAccess}
-                    class="h-8 px-3.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                  >
-                    <Icon name="globe" size={13} />
-                    <span>{tailscaleBusy ? 'Enabling…' : 'Enable private access'}</span>
-                  </button>
-
-                  {#if pendingBrowserUrl}
-                    <button
-                      type="button"
-                      onclick={() => openExternalUrl(pendingBrowserUrl!)}
-                      class="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Icon name="external-link" size={12} />
-                      <span>{pendingBrowserLabel}</span>
-                    </button>
-                  {/if}
-                </div>
-              {:else}
-                <div>
-                  <div class="text-[13px] font-medium text-[var(--ink-primary)]">
-                    Connect securely across your devices
-                  </div>
-                  <p class="text-[11.5px] text-[var(--ink-muted)] mt-1 leading-relaxed">
-                    Tailscale connects devices on different networks.
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-start-builtin-tailscale="true"
-                    disabled={tailscaleBusy}
-                    onclick={handleStartBuiltInTailscale}
-                    class="h-8 px-3.5 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                  >
-                    <Icon name="globe" size={13} />
-                    <span>{tailscaleBusy ? 'Starting…' : 'Continue with built-in Tailscale'}</span>
-                  </button>
-
-                  {#if pendingBrowserUrl}
-                    <button
-                      type="button"
-                      onclick={() => openExternalUrl(pendingBrowserUrl!)}
-                      class="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Icon name="external-link" size={12} />
-                      <span>{pendingBrowserLabel}</span>
-                    </button>
-                  {/if}
-                </div>
-
-                <div class="flex items-center justify-between gap-2 pt-1 text-[11px] text-[var(--ink-muted)]">
-                  <a
-                    href="https://tailscale.com/download"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="hover:text-[var(--ink-primary)] hover:underline inline-flex items-center gap-1"
-                  >
-                    <span>Or install Tailscale app</span>
-                    <Icon name="external-link" size={10} />
-                  </a>
-                  <button
-                    type="button"
-                    data-pair-local-fallback="true"
-                    onclick={() => void selectWifiTransport()}
-                    class="hover:text-[var(--ink-primary)] hover:underline cursor-pointer"
-                  >
-                    Pair on local Wi-Fi
-                  </button>
-                </div>
-              {/if}
-
-              {#if tailscaleConnectedServeOff}
-                <div class="pt-1 flex justify-end">
-                  <button
-                    type="button"
-                    data-pair-local-fallback="true"
-                    onclick={() => void selectWifiTransport()}
-                    class="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline cursor-pointer"
-                  >
-                    Pair on local Wi-Fi instead
-                  </button>
-                </div>
-              {/if}
-
-              {#if tailscaleError}
-                <div class="p-2 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-[11.5px] text-[var(--status-danger-ink)]">
-                  {tailscaleError}
-                </div>
-              {/if}
-            </div>
-          {:else}
-            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 p-4 flex flex-col items-center text-center space-y-3">
-              {#if loadingSession && !session}
-                <div class="py-12 flex items-center gap-2 text-xs text-[var(--ink-muted)]">
-                  <svg class="w-3.5 h-3.5 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
-                    <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                  </svg>
-                  <span class="font-mono-meta">Creating pairing code…</span>
-                </div>
-              {:else if session && qrData}
-                <div class="p-2.5 rounded-xl bg-white border border-[var(--border-subtle)]">
-                  <svg
-                    data-pair-qr="true"
-                    viewBox={`0 0 ${qrData.viewBoxSize} ${qrData.viewBoxSize}`}
-                    width="184"
-                    height="184"
-                    shape-rendering="crispEdges"
-                    role="img"
-                    aria-label="QR code to pair a new device"
-                    class="block"
-                  >
-                    <rect width={qrData.viewBoxSize} height={qrData.viewBoxSize} fill="#ffffff" />
-                    <path d={qrData.path} fill="#111111" />
-                  </svg>
-                </div>
-
-                <div class="space-y-1">
-                  <div class="text-[13px] font-medium text-[var(--ink-primary)]">
-                    {targetKind === 'phone'
-                      ? 'Scan with your phone camera'
-                      : 'Open this link on your other computer'}
-                  </div>
-                  <div class="font-mono-meta text-[11px] text-[var(--ink-muted)]">
-                    {#if remainingSec > 0}
-                      Waiting for your {targetKind === 'phone' ? 'phone' : 'computer'}… · expires in {formatCountdown(remainingSec)}
-                    {:else}
-                      Pairing link expired
-                    {/if}
-                  </div>
-                </div>
-
-                <div class="w-full flex items-center justify-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    data-copy-pair-link="true"
-                    onclick={copyPairingLink}
-                    class="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    <Icon name={copiedLink ? 'check' : 'copy'} size={12} />
-                    <span>{copiedLink ? 'Copied pairing link' : 'Copy pairing link'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loadingSession}
-                    onclick={startNewPairingSession}
-                    class="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
-                    title="Generate a fresh QR code"
-                  >
-                    <Icon name="refresh" size={12} />
-                    <span>Refresh</span>
-                  </button>
-                </div>
-              {/if}
-
-              {#if pairTransport === 'wifi' && !tailscaleReady}
-                <div class="w-full pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-[11px]">
-                  <span class="text-[var(--ink-muted)]">Want access away from home?</span>
-                  <button
-                    type="button"
-                    data-upgrade-to-tailscale="true"
-                    onclick={() => (pairTransport = 'tailscale')}
-                    class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline font-medium cursor-pointer"
-                  >
-                    Enable access from anywhere
-                  </button>
-                </div>
-              {/if}
-
-              {#if sessionError}
-                <div class="w-full p-2.5 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)] flex items-center justify-between gap-2">
-                  <span class="text-left">{sessionError}</span>
-                  <button
-                    type="button"
-                    onclick={startNewPairingSession}
-                    class="px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium cursor-pointer shrink-0"
-                  >
-                    Retry
-                  </button>
-                </div>
-              {/if}
-            </div>
-          {/if}
+      {#if connected}
+        <PairingReady device={connected} firstDrop={pairedDevice?.id === connected.id ? firstDrop : null} {onShow} onError={onToast} />
+        {#if offerBackground}
+          <button type="button" class="secondary background" disabled={savingBackground} onclick={keepRunning}>
+            Run in the background and start at login
+          </button>
         {/if}
-      </div>
+        <div class="actions end">
+          <button type="button" class="quiet" onclick={() => reset()}>Pair another device</button>
+          <button type="button" class="primary" onclick={onClose}>Done</button>
+        </div>
+      {:else if session?.status === 'requested'}
+        <section data-pairing-approval="true">
+          <h3>Allow {session.device_name || 'this device'} to open your library?</h3>
+          <p>Only approve if you see the same code on your other device.</p>
+          <div class="code font-mono-meta" data-pairing-code="true"><PairingCode code={session.verify_code} /></div>
+          <div class="actions end">
+            <button type="button" class="secondary" data-pairing-deny="true" disabled={deciding} onclick={() => decide(false)}>Deny</button>
+            <button type="button" class="primary" data-pairing-allow="true" disabled={deciding} onclick={() => decide(true)}>Approve</button>
+          </div>
+        </section>
+      {:else if phase === 'approved'}
+        <section role="status">
+          <h3>Approved</h3>
+          <p>Finishing setup on your {computer ? 'other computer' : 'phone'}… Keep wzyrm open there.</p>
+          <button type="button" class="secondary" disabled={deciding} onclick={() => decide(false)}>Cancel pairing</button>
+        </section>
+      {:else if phase === 'expired' || phase === 'denied'}
+        <section role="status">
+          <h3>{phase === 'expired' ? 'This link has expired.' : 'Pairing cancelled.'}</h3>
+          <button type="button" class="secondary" onclick={() => method ? choose(method) : reset()}>Start again</button>
+        </section>
+      {:else}
+        <div class="choices" data-pair-transport-tabs="true">
+          <button type="button" data-pair-mode-wifi="true" aria-pressed={method === 'lan'} disabled={updatingLan}
+            onclick={() => method !== 'lan' && choose('lan')}>
+            <Icon name="wifi" size={16} />
+            <span><strong>At home or in the studio</strong>Connect devices on the same Wi-Fi network.</span>
+            <Icon name={method === 'lan' ? 'check' : 'chevron-right'} size={14} />
+          </button>
+          <button type="button" data-pair-mode-tailscale="true" aria-pressed={method === 'tailscale'}
+            onclick={() => method !== 'tailscale' && choose('tailscale')}>
+            <Icon name="globe" size={16} />
+            <span><strong>Anywhere</strong>Access your library when you're away from home. Uses Tailscale.</span>
+            <Icon name={method === 'tailscale' ? 'check' : 'chevron-right'} size={14} />
+          </button>
+        </div>
+        {#if loading}
+          <p class="progress" role="status">{method === 'lan' ? 'Checking Local Wi-Fi…' : 'Checking Tailscale…'}</p>
+        {:else if watchingTailscale}
+          <section role="status">
+            <h3>Finish setup in Tailscale</h3>
+            <p>Sign in on both devices with the same account. We’ll check the connection here.</p>
+            <div class="actions">
+              {#if browserUrl}
+                <button type="button" class="primary" onclick={() => openExternalUrl(browserUrl!)}>
+                  Open Tailscale <Icon name="external-link" size={14} />
+                </button>
+              {/if}
+              <button type="button" class="secondary" onclick={() => choose('tailscale')}>Check again</button>
+            </div>
+          </section>
+        {:else if link}
+          <section class="scan">
+            {#if qr}
+              <svg data-pair-qr="true" role="img" aria-label="Scan to pair this device" width={qr.viewBoxSize * 4}
+                viewBox={'0 0 ' + qr.viewBoxSize + ' ' + qr.viewBoxSize} shape-rendering="crispEdges">
+                <rect width="100%" height="100%" fill="var(--media-light)" />
+                <path d={qr.path} fill="var(--bg-media)" />
+              </svg>
+            {/if}
+            <div>
+              <h3 role="status">Waiting for phone…</h3>
+              <p>{qr ? 'Scan with your phone camera.' : 'Open the link on your phone.'}
+                {method === 'lan' ? 'Use the same Wi-Fi.' : 'Keep Tailscale on.'}</p>
+              <p>On another computer, paste the link into Hub Address.</p>
+              <div class="actions">
+                <button type="button" class="secondary" data-copy-pair-link="true" onclick={copyLink}>
+                  <Icon name={copied ? 'check' : 'copy'} size={14} /> {copied ? 'Copied' : 'Copy link'}
+                </button>
+                <button type="button" class="quiet" title="Get a new link" aria-label="Get a new link" onclick={() => method && choose(method)}>
+                  <Icon name="refresh" size={14} />
+                </button>
+                <time class="font-mono-meta" title="Time remaining">{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</time>
+              </div>
+              {#if manualCopy}
+                <input readonly aria-label="Pairing link" value={link.pair_url} onfocus={(event) => event.currentTarget.select()} />
+              {/if}
+            </div>
+          </section>
+        {/if}
+      {/if}
+
+      {#if error}
+        <section>
+          <p role="alert">{error}</p>
+          {#if choosing && method}
+            <div class="actions">
+              {#if action === 'enable_serve'}
+                <button type="button" class="primary" data-enable-private-access="true" onclick={enableTailscale}>Turn on private access</button>
+              {:else if action === 'connect_tailscale'}
+                <button type="button" class="primary" data-start-builtin-tailscale="true" onclick={enableTailscale}>Sign in to Tailscale</button>
+              {/if}
+              <button type="button" class="secondary" onclick={() => method && choose(method)}>Try again</button>
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      <footer>
+        {#if choosing && lanEnabled}
+          <div class="access" data-wifi-discovery-bar="true">
+            <span>Local Wi-Fi is enabled. Use it only on trusted networks because it’s unencrypted.</span>
+            <button type="button" class="quiet" data-lan-discovery-toggle="true" disabled={updatingLan} onclick={disableLAN}>Turn off</button>
+          </div>
+        {/if}
+        <p>Keep the library computer awake and online. You can close the window if wzyrm runs in the background, but quitting or sleep pauses access.</p>
+      </footer>
     </div>
   </div>
 {/if}
+
+<style>
+  .overlay, .backdrop { position: fixed; inset: 0; }
+  .overlay { z-index: 50; display: grid; place-items: center; padding: 16px; background: var(--bg-overlay); }
+  .panel {
+    position: relative;
+    width: min(100%, 484px);
+    max-height: 90dvh;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-overlay);
+    box-shadow: var(--shadow-popover);
+    padding: 16px 20px;
+    font-size: 13px;
+    color: var(--ink-primary);
+    line-height: 1.45;
+  }
+  header, .actions, .scan, .access { display: flex; align-items: center; gap: 8px; }
+  header, .access { justify-content: space-between; }
+  header { margin: 0 -6px 12px 0; }
+  h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+  h3 { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+  p { color: var(--ink-secondary); }
+  p, .choices span { text-wrap: pretty; }
+  p + p, h3 + p { margin-top: 6px; }
+  section { margin-top: 16px; }
+  .progress, .background, section > button, .actions { margin-top: 12px; }
+  .actions { flex-wrap: wrap; gap: 6px; }
+  .end { justify-content: flex-end; margin-top: 18px; }
+  .panel button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: var(--radius-control);
+    padding: 7px 12px;
+  }
+  .panel button:hover { background: var(--bg-hover); }
+  .panel button:disabled { opacity: .65; cursor: default; }
+  .panel .quiet { padding: 7px; color: var(--ink-secondary); }
+  .panel .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
+  .panel .primary:hover { background: var(--action-primary-hover); }
+  .secondary { border: 1px solid var(--border-subtle); }
+  .choices { display: grid; gap: 6px; }
+  .choices button {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 12px;
+    padding: 10px 12px;
+    text-align: left;
+    color: var(--ink-secondary);
+    font-weight: 400;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+  }
+  .choices button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+  .choices strong { display: block; font-size: 13px; font-weight: 500; color: var(--ink-primary); margin-bottom: 2px; }
+  .scan { gap: 16px; font-size: 12px; }
+  .scan > div { flex: 1; min-width: 0; }
+  .scan input { width: 100%; margin-top: 6px; padding: 5px 8px; border-radius: var(--radius-card); background: var(--bg-subtle); }
+  .scan svg { flex-shrink: 0; max-width: 48%; height: auto; }
+  time { color: var(--ink-secondary); margin-left: auto; }
+  .code { text-align: center; font-size: 28px; margin: 24px 0; }
+  footer { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-hairline); color: var(--ink-secondary); font-size: 12px; }
+  .access { margin-bottom: 10px; }
+  .access button { white-space: nowrap; text-decoration: underline; }
+  @media (max-width: 460px) {
+    .panel { padding: 12px 16px; }
+    .scan { flex-direction: column; }
+    .scan svg { max-width: 100%; }
+  }
+</style>

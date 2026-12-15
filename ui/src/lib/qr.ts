@@ -347,14 +347,7 @@ export function generateQrCode(text: string, quietZone = 4): QrSvgData {
   drawFinder(0, size - 7);
   drawFinder(size - 7, 0);
 
-  // Timing patterns
-  for (let i = 8; i < size - 8; i++) {
-    const dark = i % 2 === 0;
-    if (!reserved[6 * size + i]) setFn(6, i, dark);
-    if (!reserved[i * size + 6]) setFn(i, 6, dark);
-  }
-
-  // Alignment patterns
+  // From version 7, alignment patterns also occupy the timing lines.
   const centers = spec.alignment;
   for (const cr of centers) {
     for (const cc of centers) {
@@ -366,6 +359,12 @@ export function generateQrCode(text: string, quietZone = 4): QrSvgData {
         }
       }
     }
+  }
+
+  for (let i = 8; i < size - 8; i++) {
+    const dark = i % 2 === 0;
+    if (!reserved[6 * size + i]) setFn(6, i, dark);
+    if (!reserved[i * size + 6]) setFn(i, 6, dark);
   }
 
   // Reserve format info strips + fixed dark module

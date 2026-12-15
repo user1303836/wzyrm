@@ -35,9 +35,8 @@ import type {
   OfflinePinTargetKind,
   PairedDevice,
   PairingApproveResponse,
-  PairingClaimResponse,
+  PairingMethod,
   PairingPollResponse,
-  PairingRequestResponse,
   PairingSessionCreated,
   RoutingRule,
   SavedView,
@@ -124,6 +123,10 @@ export function normalizeHubUrl(raw: string): string {
     return `${scheme}://${trimmed}`;
   }
   return trimmed;
+}
+
+export function isLoopbackHub(url: string): boolean {
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(url);
 }
 
 export function getHubBaseUrl(): string {
@@ -307,26 +310,33 @@ export async function fetchWorkspaceBundle(title: string, targets: ShelfTarget[]
 
 export async function testHubConnection(
   hubUrl: string,
-  token?: string | null
+  token?: string | null,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; status?: StatusResponse; error?: string }> {
   const base = normalizeHubUrl(hubUrl);
   if (!base) return { ok: false, error: 'Enter a hub URL' };
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
+  const abort = () => ctrl.abort();
+  const timer = setTimeout(abort, 8000);
+  signal?.addEventListener('abort', abort);
   try {
+    signal?.throwIfAborted();
     const resp = await fetch(`${base}/api/v1/status`, {
       headers: baseHeaders({}, token ?? null),
+      cache: 'no-store',
+      redirect: 'error',
       signal: ctrl.signal
     });
-    if (!resp.ok) {
-      return { ok: false, error: `Hub returned HTTP ${resp.status}` };
+    if (resp.status === 401 || resp.status === 403) {
+      return { ok: false, error: 'This library needs approval. Open Add a device on the computer with your library and paste its pairing link here.' };
     }
+    if (!resp.ok) return { ok: false, error: 'Check the address or paste a fresh pairing link.' };
     const status = (await resp.json()) as StatusResponse;
     return { ok: true, status };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to reach hub';
-    return { ok: false, error: msg.includes('abort') ? 'Connection timed out' : msg };
+  } catch {
+    return { ok: false, error: 'Couldn’t reach this library. Check that the computer is awake and both devices are on the same Wi-Fi or Tailscale.' };
   } finally {
+    signal?.removeEventListener('abort', abort);
     clearTimeout(timer);
   }
 }
@@ -354,32 +364,16 @@ export async function reconnectStorage(): Promise<StorageReconnectResponse> {
   });
 }
 
-export async function createPairingSession(): Promise<PairingSessionCreated> {
+export async function createPairingSession(method: PairingMethod): Promise<PairingSessionCreated> {
   return reqJSON<PairingSessionCreated>('/api/v1/pairing', {
-    method: 'POST'
-  });
-}
-
-export async function requestPairing(payload: {
-  pair_token: string;
-  device_name: string;
-  device_kind: string;
-  device_platform: string;
-}): Promise<PairingRequestResponse> {
-  return reqJSON<PairingRequestResponse>('/api/v1/pairing/request', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify({ method })
   });
 }
 
-export async function getPairingSession(id: string): Promise<PairingPollResponse> {
-  return reqJSON<PairingPollResponse>(`/api/v1/pairing/${encodeURIComponent(id)}`);
-}
-
-export async function pollPairingSession(id: string, pairToken: string): Promise<PairingPollResponse> {
-  const p = new URLSearchParams({ id, pair_token: pairToken });
-  return reqJSON<PairingPollResponse>(`/api/v1/pairing/poll?${p.toString()}`);
+export async function getPairingSession(id: string, signal?: AbortSignal): Promise<PairingPollResponse> {
+  return reqJSON<PairingPollResponse>(`/api/v1/pairing/${encodeURIComponent(id)}`, { signal });
 }
 
 export async function approvePairingSession(id: string): Promise<PairingApproveResponse> {
@@ -391,17 +385,6 @@ export async function approvePairingSession(id: string): Promise<PairingApproveR
 export async function denyPairingSession(id: string): Promise<void> {
   await reqJSON(`/api/v1/pairing/${encodeURIComponent(id)}/deny`, {
     method: 'POST'
-  });
-}
-
-export async function claimPairingSession(
-  id: string,
-  pairToken: string
-): Promise<PairingClaimResponse> {
-  return reqJSON<PairingClaimResponse>('/api/v1/pairing/claim', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, pair_token: pairToken })
   });
 }
 
@@ -574,6 +557,10 @@ export async function discoverNearbyHubs(): Promise<NearbyDiscoveryResponse> {
   return reqJSON<NearbyDiscoveryResponse>('/api/v1/discovery/nearby');
 }
 
+export async function getDiscoveryConfig(signal?: AbortSignal): Promise<DiscoveryConfigResponse> {
+  return reqJSON<DiscoveryConfigResponse>('/api/v1/discovery/config', { signal });
+}
+
 export async function updateDiscoveryConfig(
   lanDiscoveryEnabled: boolean
 ): Promise<DiscoveryConfigResponse> {
@@ -582,70 +569,6 @@ export async function updateDiscoveryConfig(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled: lanDiscoveryEnabled })
   });
-}
-
-export async function requestNearbyPairing(
-  targetBaseUrl: string,
-  payload: {
-    device_name: string;
-    device_kind: string;
-    device_platform: string;
-  }
-): Promise<PairingRequestResponse & { pair_token: string }> {
-  const base = normalizeHubUrl(targetBaseUrl);
-  const resp = await fetch(`${base}/api/v1/pairing/nearby-request`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Device-Name': payload.device_name
-    },
-    body: JSON.stringify(payload)
-  });
-  if (!resp.ok) {
-    let msg = `HTTP ${resp.status}`;
-    try {
-      const err = await resp.json();
-      if (err?.error) msg = err.error;
-    } catch {}
-    throw new HttpError(resp.status, msg);
-  }
-  return (await resp.json()) as PairingRequestResponse & { pair_token: string };
-}
-
-export async function pollRemotePairingSession(
-  targetBaseUrl: string,
-  id: string,
-  pairToken: string
-): Promise<PairingPollResponse> {
-  const base = normalizeHubUrl(targetBaseUrl);
-  const p = new URLSearchParams({ id, pair_token: pairToken });
-  const resp = await fetch(`${base}/api/v1/pairing/poll?${p.toString()}`);
-  if (!resp.ok) {
-    throw new HttpError(resp.status, `HTTP ${resp.status}`);
-  }
-  return (await resp.json()) as PairingPollResponse;
-}
-
-export async function claimRemotePairingSession(
-  targetBaseUrl: string,
-  id: string,
-  pairToken: string
-): Promise<PairingClaimResponse> {
-  const base = normalizeHubUrl(targetBaseUrl);
-  const resp = await fetch(`${base}/api/v1/pairing/claim`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, pair_token: pairToken })
-  });
-  if (!resp.ok) {
-    let msg = `HTTP ${resp.status}`;
-    try {
-      const err = await resp.json();
-      if (err?.error) msg = err.error;
-    } catch {}
-    throw new HttpError(resp.status, msg);
-  }
-  return (await resp.json()) as PairingClaimResponse;
 }
 
 export async function inspectLibraryHandoff(

@@ -6,24 +6,22 @@
   import { onDestroy, tick } from 'svelte';
   import type { NearbyHub, StatusResponse } from '../lib/types';
   import {
-    claimRemotePairingSession,
     discoverNearbyHubs,
-    enableTailscaleServe,
     getAuthToken,
     getEffectiveHubUrl,
     getHubBaseUrl,
+    isLoopbackHub,
     normalizeHubUrl,
-    pollRemotePairingSession,
-    requestNearbyPairing,
     setAuthToken,
     setHubBaseUrl,
     testHubConnection
   } from '../lib/api';
+  import { parsePairingLink, type PairingLink } from '../lib/pairing';
+  import { joinPairing, type PairingConfirmation } from '../lib/pairingClient';
   import { detectDefaultDevice } from '../lib/format';
   import {
     checkLocalHub,
     isTauri,
-    openExternalUrl,
     setHubConfig,
     startLocalHub,
     type LocalHubStatus
@@ -46,7 +44,6 @@
     onInstallYtdlp,
     onTransferLocalItems,
     onOpenAddDevice,
-    onRefreshStatus,
     onClose,
     onConnected
   }: {
@@ -87,29 +84,22 @@
   let errorMsg = $state<string | null>(null);
   let successMsg = $state<string | null>(null);
   let localProbe = $state<LocalHubStatus | null>(null);
-  let copiedKey = $state<string | null>(null);
-  let enablingServe = $state(false);
 
   let nearbyHubs = $state<NearbyHub[]>([]);
   let scanningNearby = $state(false);
-  let activeNearbyPair = $state<{
-    hub: NearbyHub;
-    id: string;
-    pairToken: string;
-    verifyCode: string;
-  } | null>(null);
-  let nearbyPollTimer: ReturnType<typeof setInterval> | null = null;
+  let confirmation = $state<PairingConfirmation | null>(null);
+  let pairing: AbortController | null = null;
   let closeTimer: ReturnType<typeof setTimeout>;
 
-  function stopNearbyPoll() {
-    if (nearbyPollTimer) {
-      clearInterval(nearbyPollTimer);
-      nearbyPollTimer = null;
-    }
+  function stopPairing() {
+    pairing?.abort();
+    pairing = null;
+    confirmation = null;
+    busy = false;
   }
 
   onDestroy(() => {
-    stopNearbyPoll();
+    stopPairing();
     clearTimeout(closeTimer);
   });
 
@@ -150,111 +140,49 @@
     }
   }
 
-  async function startNearbyPair(hub: NearbyHub) {
-    stopNearbyPoll();
+  async function startPairing(target: PairingLink | { hubUrl: string }) {
+    stopPairing();
+    const ctrl = new AbortController();
+    pairing = ctrl;
     busy = true;
     errorMsg = null;
     successMsg = null;
+    remoteUrl = target.hubUrl;
+    remoteToken = '';
+    showTokenField = false;
     try {
-      const res = await requestNearbyPairing(hub.url, {
+      const claimed = await joinPairing(target, {
         device_name: detectDefaultDevice(),
         device_kind: inTauri ? 'desktop' : 'web',
         device_platform: detectClientPlatform()
+      }, ctrl.signal, (step) => {
+        confirmation = step;
+        busy = step.approved;
       });
-      activeNearbyPair = {
-        hub,
-        id: res.id,
-        pairToken: res.pair_token,
-        verifyCode: res.verify_code
-      };
-      busy = false;
-      nearbyPollTimer = setInterval(async () => {
-        const cur = activeNearbyPair;
-        if (!cur || !open) {
-          stopNearbyPoll();
-          return;
-        }
-        try {
-          const polled = await pollRemotePairingSession(cur.hub.url, cur.id, cur.pairToken);
-          if (polled.status === 'approved') {
-            stopNearbyPoll();
-            busy = true;
-            const prevBaseUrl = getEffectiveHubUrl();
-            const prevToken = getAuthToken();
-            const claimed = await claimRemotePairingSession(cur.hub.url, cur.id, cur.pairToken);
-            const cleaned = normalizeHubUrl(cur.hub.url);
-            const targetLibraryId = claimed.library_id || cur.hub.library_id || null;
-            const isDifferentLibrary =
-              Boolean(targetLibraryId && currentLibraryId && targetLibraryId !== currentLibraryId) ||
-              Boolean(!currentLibraryId && prevBaseUrl !== cleaned);
-
-            setHubBaseUrl(cleaned);
-            setAuthToken(claimed.session_token);
-            if (inTauri) {
-              await setHubConfig(cleaned, claimed.session_token, false, targetLibraryId, null);
-            }
-
-            activeNearbyPair = null;
-            await finishRemoteConnection(prevBaseUrl, prevToken, isDifferentLibrary, cur.hub.name);
-            busy = false;
-          } else if (polled.status === 'denied') {
-            stopNearbyPoll();
-            activeNearbyPair = null;
-            errorMsg = `Pairing request was denied on ${cur.hub.name}.`;
-          } else if (polled.status === 'expired') {
-            stopNearbyPoll();
-            activeNearbyPair = null;
-            errorMsg = 'Pairing code expired. Try connecting again.';
-          }
-        } catch (err) {
-          if (busy) {
-            busy = false;
-            errorMsg = err instanceof Error ? err.message : 'Could not connect to the hub.';
-          }
-        }
-      }, 1500);
+      if (ctrl.signal.aborted) return;
+      await connectRemote(target.hubUrl, claimed.session_token, confirmation?.name, ctrl.signal, claimed.library_id);
     } catch (err) {
-      busy = false;
-      errorMsg = err instanceof Error ? err.message : `Could not start pairing with ${hub.name}`;
-    }
-  }
-
-  async function handleEnableServeDirect() {
-    if (enablingServe) return;
-    enablingServe = true;
-    errorMsg = null;
-    try {
-      const res = await enableTailscaleServe();
-      await onRefreshStatus?.(true);
-      const url = res.consent_url || res.auth_url;
-      if (url) {
-        openExternalUrl(url).catch(() => {});
-        successMsg = 'Approve private HTTPS in your browser to finish setup.';
-      } else if (res.error && !res.ok) {
-        errorMsg = res.error;
-      }
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Could not enable private access';
+      if (!ctrl.signal.aborted) errorMsg = err instanceof Error ? err.message : 'Could not connect to the hub.';
     } finally {
-      enablingServe = false;
+      if (pairing === ctrl) stopPairing();
     }
   }
 
-  const isCurrentlyLocal = $derived.by(() => {
-    const cur = getHubBaseUrl();
-    return !cur || cur.includes('127.0.0.1') || cur.includes('localhost');
-  });
+  function pasteAddress(event: ClipboardEvent) {
+    const raw = event.clipboardData?.getData('text/plain');
+    if (!raw) return;
+    const link = parsePairingLink(normalizeHubUrl(raw));
+    if (!link) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy) void startPairing(link);
+  }
+
+  const isCurrentlyLocal = $derived(open && isLoopbackHub(getEffectiveHubUrl()));
 
   const canBringLocalItems = $derived(
     isCurrentlyLocal && localItemCount >= 1 && localItemCount <= 50 && Boolean(onTransferLocalItems)
   );
-
-  const shareUrl = $derived.by(() => {
-    if (status?.tailscale?.serve_active && status?.tailscale?.serve_url) {
-      return status.tailscale.serve_url;
-    }
-    return null;
-  });
 
   let wasOpen = false;
   $effect(() => {
@@ -263,46 +191,27 @@
       errorMsg = null;
       successMsg = null;
       bringLocalItems = false;
-      activeNearbyPair = null;
-      stopNearbyPoll();
-      const current = getHubBaseUrl();
-      if (initialMode === 'remote' || initialMode === 'local') {
-        mode = initialMode;
-        remoteUrl = current && !current.includes('127.0.0.1') && !current.includes('localhost') ? current : '';
-      } else if (current && !current.includes('127.0.0.1') && !current.includes('localhost')) {
-        mode = 'remote';
-        remoteUrl = current;
-      } else {
-        mode = 'local';
-        remoteUrl = current && !current.includes('127.0.0.1') ? current : '';
-      }
-      remoteToken = getAuthToken() || '';
+      stopPairing();
+      mode = initialMode ?? (isCurrentlyLocal ? 'local' : 'remote');
+      remoteUrl = isCurrentlyLocal ? '' : getHubBaseUrl();
+      remoteToken = remoteUrl ? getAuthToken() || '' : '';
       showTokenField = Boolean(remoteToken);
 
-      if (inTauri) {
-        checkLocalHub().then((res) => (localProbe = res));
+      localProbe = null;
+      if (inTauri && isCurrentlyLocal) {
+        checkLocalHub().then((res) => { if (open && isCurrentlyLocal) localProbe = res; });
       }
       void scanNearbyHubs();
       if (initialNearbyHub) {
         mode = 'remote';
-        void startNearbyPair(initialNearbyHub);
+        void startPairing({ hubUrl: initialNearbyHub.url });
       }
     } else if (!open && wasOpen) {
       wasOpen = false;
       clearTimeout(closeTimer);
-      stopNearbyPoll();
+      stopPairing();
     }
   });
-
-  async function copyText(text: string, key: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copiedKey = key;
-      setTimeout(() => {
-        if (copiedKey === key) copiedKey = null;
-      }, 1400);
-    } catch {}
-  }
 
   async function handleUseThisComputer() {
     busy = true;
@@ -310,18 +219,19 @@
     successMsg = null;
 
     try {
-      const localUrl = 'http://127.0.0.1:7433';
       if (inTauri) {
-        let probe = await checkLocalHub();
-        if (!probe?.reachable) {
-          probe = await startLocalHub();
-        }
+        const probe = await startLocalHub();
+        const localUrl = probe.url;
         localProbe = probe;
         if (!probe.reachable) {
           errorMsg = probe.error || 'Could not start local wzyrmd hub. Make sure wzyrmd is installed.';
           return;
         }
         const localCheck = await testHubConnection(localUrl, null);
+        if (!localCheck.ok) {
+          errorMsg = localCheck.error || 'Could not open your local library.';
+          return;
+        }
         await setHubConfig(localUrl, null, true, localCheck.status?.hub?.library_id ?? null, null);
         setHubBaseUrl(localUrl);
       } else {
@@ -340,40 +250,52 @@
     }
   }
 
-  async function handleConnectRemote(e: SubmitEvent) {
-    e.preventDefault();
-    const cleaned = normalizeHubUrl(remoteUrl);
-    if (!cleaned) {
-      errorMsg = 'Enter your hub URL (e.g. https://mac-mini.your-tailnet.ts.net)';
+  async function connectRemote(cleaned: string, token: string | null, name?: string, signal?: AbortSignal, expectedLibrary?: string) {
+    const prevBaseUrl = getEffectiveHubUrl();
+    const prevToken = getAuthToken();
+    const check = await testHubConnection(cleaned, token, signal);
+    if (signal?.aborted || !open) return;
+    if (!check.ok) {
+      errorMsg = check.error || 'Could not reach the computer at that address.';
       return;
     }
 
+    const targetLibraryId = check.status?.hub?.library_id ?? null;
+    if (expectedLibrary && targetLibraryId !== expectedLibrary) {
+      errorMsg = 'The library changed during pairing. Ask for a fresh link.';
+      return;
+    }
+    const isDifferentLibrary =
+      Boolean(targetLibraryId && currentLibraryId && targetLibraryId !== currentLibraryId) ||
+      Boolean(!currentLibraryId && prevBaseUrl !== cleaned);
+
+    if (inTauri) await setHubConfig(cleaned, token, false, targetLibraryId, null);
+    setHubBaseUrl(cleaned);
+    setAuthToken(token);
+    confirmation = null;
+    await finishRemoteConnection(prevBaseUrl, prevToken, isDifferentLibrary, name);
+  }
+
+  async function handleConnectRemote(e: SubmitEvent) {
+    e.preventDefault();
+    if (busy) return;
+    const cleaned = normalizeHubUrl(remoteUrl);
+    const link = parsePairingLink(cleaned);
+    if (link) return startPairing(link);
+    try {
+      const url = new URL(cleaned);
+      if (/^[a-z][\w+.-]*:\/\//i.test(remoteUrl.trim()) && !/^https?:\/\//i.test(remoteUrl.trim())) throw new Error();
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash ||
+          url.pathname === '/pair' || url.port === '0' || /\\|\s/.test(cleaned)) throw new Error();
+    } catch {
+      errorMsg = 'Enter a hub address or paste a complete pairing link.';
+      return;
+    }
     busy = true;
     errorMsg = null;
     successMsg = null;
-
     try {
-      const prevBaseUrl = getEffectiveHubUrl();
-      const prevToken = getAuthToken();
-      const tok = remoteToken.trim() || null;
-      const check = await testHubConnection(cleaned, tok);
-      if (!check.ok) {
-        errorMsg = check.error || 'Could not reach hub at that address';
-        return;
-      }
-
-      const targetLibraryId = check.status?.hub?.library_id ?? null;
-      const isDifferentLibrary =
-        Boolean(targetLibraryId && currentLibraryId && targetLibraryId !== currentLibraryId) ||
-        Boolean(!currentLibraryId && prevBaseUrl !== cleaned);
-
-      setHubBaseUrl(cleaned);
-      setAuthToken(tok);
-      if (inTauri) {
-        await setHubConfig(cleaned, tok, false, targetLibraryId, null);
-      }
-
-      await finishRemoteConnection(prevBaseUrl, prevToken, isDifferentLibrary);
+      await connectRemote(cleaned, remoteToken.trim() || null);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Connection failed';
     } finally {
@@ -421,7 +343,9 @@
         <div class="grid grid-cols-2 gap-2.5">
           <button
             type="button"
+            disabled={busy}
             onclick={() => {
+              stopPairing();
               mode = 'local';
               errorMsg = null;
             }}
@@ -433,7 +357,7 @@
           >
             <div class="flex items-center justify-between mb-1.5">
               <Icon name="server" size={16} class={mode === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]'} />
-              {#if localProbe?.reachable || (wsConnected && !getHubBaseUrl().includes('.ts.net'))}
+              {#if localProbe?.reachable || (wsConnected && isCurrentlyLocal)}
                 <span class="w-2 h-2 rounded-full bg-[var(--status-ok)]" title="Running"></span>
               {/if}
             </div>
@@ -461,7 +385,7 @@
             </div>
             <div class="text-[13px] font-medium text-[var(--ink-primary)]">Connect Existing Hub</div>
             <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
-              Link via Tailscale or LAN URL
+              Paste a pairing link or hub address
             </div>
           </button>
         </div>
@@ -470,7 +394,7 @@
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5 space-y-3">
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="text-[var(--ink-secondary)]">Local hub address</span>
-              <code class="font-mono-meta text-[11px] text-[var(--ink-primary)]">http://127.0.0.1:7433</code>
+              <code class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{localProbe?.url || 'http://127.0.0.1:7433'}</code>
             </div>
 
             {#if inTauri && localProbe}
@@ -504,37 +428,33 @@
             </button>
           </div>
         {:else}
-          {#if activeNearbyPair}
+          {#if confirmation}
             <div
               data-nearby-verify-card="true"
-              class="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-4 text-center space-y-2.5"
+              aria-live="polite"
+              class="rounded-lg bg-[var(--bg-subtle)] p-4 text-center space-y-2.5"
             >
               <div class="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                Confirm on {activeNearbyPair.hub.name}
+                {confirmation.approved ? 'Connecting to' : 'Confirm on'} {confirmation.name}
               </div>
               <p class="text-[11.5px] text-[var(--ink-secondary)]">
-                Approve this 6-digit code in wzyrm on {activeNearbyPair.hub.name} to connect.
+                Check that both computers show this code before you approve.
               </p>
               <div
                 data-nearby-verify-code="true"
-                class="inline-block px-4 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[22px] font-semibold text-[var(--ink-primary)]"
+                class="font-mono-meta text-[24px] text-[var(--ink-primary)]"
               >
-                <PairingCode code={activeNearbyPair.verifyCode} />
+                <PairingCode code={confirmation.code} />
               </div>
               <div class="flex items-center justify-center gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-                <svg class="w-3 h-3 wzyrm-spin" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="1.5" />
-                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <span>Waiting for approval…</span>
+                <Icon name="clock" size={14} />
+                <span>{confirmation.approved ? 'Approved. Opening your library…' : 'Waiting for approval…'}</span>
               </div>
               <div class="pt-1">
                 <button
                   type="button"
-                  onclick={() => {
-                    stopNearbyPoll();
-                    activeNearbyPair = null;
-                  }}
+                  disabled={busy}
+                  onclick={stopPairing}
                   class="h-7 px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   Cancel
@@ -586,7 +506,7 @@
                           type="button"
                           data-connect-nearby-hub={hub.library_id || hub.url}
                           disabled={busy}
-                          onclick={() => void startNearbyPair(hub)}
+                          onclick={() => void startPairing({ hubUrl: hub.url })}
                           class="h-7 px-2.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium transition cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           Connect
@@ -608,7 +528,15 @@
                   bind:this={urlInput}
                   use:autofocus={'select'}
                   bind:value={remoteUrl}
-                  placeholder="https://mac-mini.your-tailnet.ts.net"
+                  disabled={busy}
+                  onpaste={pasteAddress}
+                  oninput={() => {
+                    if (remoteToken && remoteToken === getAuthToken()) remoteToken = '';
+                    errorMsg = null;
+                  }}
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Paste a pairing link or hub address"
                   required
                   class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)] machine-id"
                 />
@@ -673,7 +601,7 @@
         {/if}
 
         {#if errorMsg}
-          <div class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)]">
+          <div role="alert" class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)]">
             {errorMsg}
           </div>
         {/if}
@@ -684,7 +612,7 @@
           </div>
         {/if}
 
-        {#if wsConnected && status?.hub && !status.hub.ytdlp_enabled && onInstallYtdlp}
+        {#if !confirmation && wsConnected && status?.hub && !status.hub.ytdlp_enabled && onInstallYtdlp}
           <div class="pt-3 border-t border-[var(--border-hairline)]">
             <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 px-3 py-2.5 flex items-center justify-between gap-3">
               <div class="min-w-0">
@@ -711,85 +639,17 @@
           </div>
         {/if}
 
-        <!-- Phone & Multi-device Tailscale Card -->
-        <div class="pt-3 border-t border-[var(--border-hairline)] space-y-2">
-          <div class="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
-            <Icon name="smartphone" size={14} class="text-[var(--ink-secondary)]" />
-            <span>Connect your phone</span>
+        {#if mode === 'local' && isCurrentlyLocal && wsConnected && onOpenAddDevice}
+          <div class="pt-3 border-t border-[var(--border-hairline)] space-y-3">
+            {#if pairedDevice}
+              <PairingReady device={pairedDevice} {firstDrop} {onShow} />
+            {/if}
+            <button type="button" onclick={() => { onClose(); onOpenAddDevice?.(); }}
+              class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium inline-flex items-center gap-2 cursor-pointer">
+              <Icon name="qr-code" size={14} />{pairedDevice ? 'Pair another device' : 'Pair a phone or computer'}
+            </button>
           </div>
-
-          {#if pairedDevice}
-            <PairingReady name={pairedDevice.name} {firstDrop} {onShow} />
-          {:else if status?.tailscale?.serve_active && shareUrl}
-            <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Scan a code to pair, or open this address on your phone.
-            </p>
-            <div class="flex items-center gap-2">
-              <code class="flex-1 px-2.5 py-1.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-meta text-[11px] text-[var(--ink-primary)] truncate select-all">
-                {shareUrl}
-              </code>
-              <button
-                type="button"
-                onclick={() => copyText(shareUrl!, 'share')}
-                class="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <Icon name={copiedKey === 'share' ? 'check' : 'copy'} size={12} />
-                <span>{copiedKey === 'share' ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            {#if onOpenAddDevice}
-              <button type="button" onclick={() => { onClose(); onOpenAddDevice(); }}
-                class="h-8 px-3 rounded-md text-xs font-medium bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] inline-flex items-center gap-1.5 cursor-pointer">
-                <Icon name="qr-code" size={14} />Pair a phone
-              </button>
-            {/if}
-          {:else if status?.tailscale?.connected}
-            <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Tailscale is connected{status.tailscale.dns_name ? ` (${status.tailscale.dns_name})` : ''}.
-            </p>
-            <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={enablingServe}
-                onclick={handleEnableServeDirect}
-                class="h-8 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              >
-                <Icon name="globe" size={12} />
-                <span>{enablingServe ? 'Enabling…' : 'Enable private access'}</span>
-              </button>
-              {#if onOpenAddDevice}
-                <button
-                  type="button"
-                  onclick={() => {
-                    onClose();
-                    onOpenAddDevice();
-                  }}
-                  class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Icon name="qr-code" size={12} />
-                  <span>Open Add a Device</span>
-                </button>
-              {/if}
-            </div>
-          {:else}
-            <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-              Local access only.
-            </p>
-            {#if onOpenAddDevice}
-              <button
-                type="button"
-                onclick={() => {
-                  onClose();
-                  onOpenAddDevice();
-                }}
-                class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Icon name="qr-code" size={12} />
-                <span>Open Add a Device</span>
-              </button>
-            {/if}
-          {/if}
-        </div>
+        {/if}
       </div>
     </div>
   </div>

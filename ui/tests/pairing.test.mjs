@@ -1,0 +1,201 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createPairingSession, denyPairingSession, isLoopbackHub, testHubConnection } from '../src/lib/api.ts';
+import { parsePairingLink, pairingState, pairingArrival, pairingCodes } from '../src/lib/pairing.ts';
+import { joinPairing } from '../src/lib/pairingClient.ts';
+import { generateQrCode } from '../src/lib/qr.ts';
+
+const origin = 'https://studio.example.ts.net';
+const device = { device_name: 'Studio', device_kind: 'desktop', device_platform: 'macOS' };
+
+function mockStorage(t, getItem) {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem } });
+  t.after(() => storage ? Object.defineProperty(globalThis, 'localStorage', storage) : delete globalThis.localStorage);
+}
+
+test('a bare Wi-Fi address asks for approval without reusing the current hub credential', async t => {
+  mockStorage(t, key => key === 'wzyrm_token' ? 'old-library-secret' : null);
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, 'http://192.168.1.10:7433/api/v1/status');
+    assert.equal(new Headers(opts.headers).get('authorization'), null);
+    return Response.json({ error: 'pairing_required' }, { status: 401 });
+  });
+  const result = await testHubConnection('192.168.1.10:7433');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /pairing link/);
+  assert.equal(isLoopbackHub('http://[::1]:7433'), true);
+  assert.equal(isLoopbackHub('http://localhost:7433'), true);
+  assert.equal(isLoopbackHub('http://localhost.example.org:7433'), false);
+  assert.equal(isLoopbackHub('http://192.168.1.10:7433'), false);
+});
+
+test('a copied QR link, ID and token link, or fragment yields only the hub origin and pairing credentials', () => {
+  const lan = 'http://192.168.1.10:7433';
+  assert.deepEqual(parsePairingLink('  ' + lan + '/pair?p=abc012\n'), { hubUrl: lan, pairToken: 'abc012' });
+  for (const suffix of ['/#pair=abc', '/#pair/abc', '/#/pair?p=abc', '/pair#token=abc']) {
+    assert.deepEqual(parsePairingLink(origin + suffix), { hubUrl: origin, pairToken: 'abc' });
+  }
+  for (const suffix of [
+    '/pair?id=one&token=T-1', '/pair/?token=T%2D1&id=one', '/pair?id=one#token=T-1',
+    '/#pair?id=one&token=T-1', '/#pair=one&token=T-1', '/#/pair/one/T-1', '/#pair?pair_token=T-1&id=one'
+  ]) {
+    assert.deepEqual(parsePairingLink(origin + suffix), { hubUrl: origin, id: 'one', pairToken: 'T-1' }, suffix);
+  }
+});
+
+test('ordinary hub addresses, malformed links and conflicting credentials never initiate pairing', () => {
+  for (const input of [
+    '', origin, origin + '/', '/pair?p=abc', 'file:///pair?p=abc', 'https://user:pass@host/pair?p=abc',
+    'https://host:0/pair?p=abc', 'https:///host/pair?p=abc', 'http://host\\bad/pair?p=abc',
+    ...['/?p=x', '/app?p=abc', '/pair', '/pair?id=s', '/pair?p=', '/pair?p=t&token=t', '/pair?p=bad%20token',
+      '/pair?id=i&id=i&p=t', '/pair?p=x#token=other', '/pair?id=&token=x', '/#pair', '/#pair/a/b/c',
+      '/#pair?token=t&id=%2Fbad', '/#pair?token=x#other', '/pair?p=' + 'x'.repeat(513)].map(s => origin + s)
+  ]) assert.equal(parsePairingLink(input), null, input);
+});
+
+test('waiting and requested are pending, approval does not mean a device has claimed access', () => {
+  assert.deepEqual(['waiting', 'requested', 'approved', 'claimed', 'connected', 'expired', 'denied'].map(pairingState),
+    ['waiting', 'waiting', 'approved', 'connected', 'connected', 'expired', 'denied']);
+});
+
+test('the first live item belongs to the claimed device even with duplicate device names', () => {
+  const payload = { id: 'photo', device: 'iPhone', attachments: [{ kind: 'image', filename: 'first.jpg' }] };
+  const arrival = { type: 'item.created', actor_id: 'device:one', client_id: 'remote', item_id: payload.id, payload };
+  assert.equal(pairingArrival(arrival, 'one', 'self'), payload);
+  for (const changes of [
+    { actor_id: 'device:two' }, { actor_id: 'local-owner' }, { type: 'item.updated' },
+    { replayed: true }, { client_id: 'self' }, { item_id: 'different' }, { payload: null }
+  ]) assert.equal(pairingArrival({ ...arrival, ...changes }, 'one', 'self'), null);
+  assert.equal(pairingArrival(arrival, undefined, 'self'), null);
+});
+
+test('switching methods explicitly requests a new link and retires each previous code', async t => {
+  mockStorage(t, () => null);
+  const chosen = [];
+  const retired = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.method, 'POST');
+    if (url.endsWith('/deny')) {
+      retired.push(url.split('/').at(-2));
+      return Response.json({ status: 'denied' });
+    }
+    assert.equal(url, '/api/v1/pairing');
+    const { method } = JSON.parse(opts.body);
+    chosen.push(method);
+    return Response.json({ id: 's' + chosen.length, method, state: 'waiting' }, { status: 201 });
+  });
+  const links = pairingCodes(createPairingSession, denyPairingSession);
+  const ids = [];
+  for (const method of ['lan', 'tailscale', 'lan']) ids.push((await links.next(method)).id);
+  assert.deepEqual(chosen, ['lan', 'tailscale', 'lan']);
+  assert.deepEqual(ids, ['s1', 's2', 's3']);
+  assert.deepEqual(retired, ['s1', 's2']);
+});
+
+test('a slow response or mismatched legacy hub never replaces the selected code', async () => {
+  const slow = Promise.withResolvers();
+  const retired = [];
+  const links = pairingCodes(method => method === 'lan' ? slow.promise : Promise.resolve({ id: 'new', method }),
+    async id => retired.push(id));
+  const old = links.next('lan');
+  assert.equal((await links.next('tailscale')).id, 'new');
+  slow.resolve({ id: 'stale', method: 'lan' });
+  assert.equal(await old, null);
+  assert.deepEqual(retired, ['stale']);
+  const legacy = pairingCodes(async () => ({ id: 'legacy', method: 'tailscale' }), async id => retired.push(id));
+  await assert.rejects(legacy.next('lan'), /Update wzyrm/);
+  assert.deepEqual(retired, ['stale', 'legacy']);
+});
+
+test('desktop pairing verifies the code then claims once without sending the old hub token', async t => {
+  mockStorage(t, key => key === 'wzyrm_token' ? 'old-library-secret' : null);
+  const steps = [];
+  const calls = [];
+  const request = { id: 's1', verify_code: '001 234', library_id: 'lib1', hub_name: 'Home' };
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.credentials, 'same-origin');
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.cache, 'no-store');
+    assert.equal(new Headers(opts.headers).get('authorization'), null);
+    const path = url.replace(origin + '/api/v1/pairing/', '');
+    calls.push(path);
+    if (path === 'request') {
+      assert.deepEqual(JSON.parse(opts.body), { ...device, id: 's1', pair_token: 'abc' });
+      return Response.json({ ...request, status: 'requested' });
+    }
+    if (path.startsWith('poll?')) {
+      if (calls.length === 2) throw new TypeError('brief Wi-Fi interruption');
+      return Response.json({ ...request, status: 'approved' });
+    }
+    assert.equal(path, 'claim');
+    assert.deepEqual(JSON.parse(opts.body), { id: 's1', pair_token: 'abc' });
+    return Response.json({ session_token: 'wzyrm_dev_claimed', device: { id: 'd1' }, library_id: 'lib1' });
+  });
+  const target = parsePairingLink(origin + '/pair?id=s1&token=abc');
+  const reply = await joinPairing(target, device, new AbortController().signal, step => steps.push(step));
+  assert.equal(reply.session_token, 'wzyrm_dev_claimed');
+  assert.deepEqual(calls, ['request', 'poll?id=s1&pair_token=abc', 'poll?id=s1&pair_token=abc', 'claim']);
+  assert.deepEqual(steps, [false, true].map(approved => ({ name: 'Home', code: '001 234', approved })));
+});
+
+test('a successful claim must refer to the same library and return a device credential', async t => {
+  let reply;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/request')) return Response.json({
+      id: 's1', status: 'approved', library_id: 'lib1', verify_code: '123456'
+    });
+    assert.equal(url, origin + '/api/v1/pairing/claim');
+    return Response.json(reply);
+  });
+  for (reply of [
+    { device: { id: 'd' }, session_token: 'other', library_id: 'lib2' },
+    { device: { id: 'd' }, library_id: 'lib1' },
+    { session_token: 'missing-device', library_id: 'lib1' }
+  ]) {
+    await assert.rejects(joinPairing({ hubUrl: origin, pairToken: 'abc' }, device, new AbortController().signal,
+      () => {}), /confirm this library/);
+  }
+});
+
+test('nearby pairing supports existing clients, and cancellation prevents a late claim', async t => {
+  const ctrl = new AbortController();
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, origin + '/api/v1/pairing/nearby-request');
+    count++;
+    return Response.json({ id: 's1', verify_code: '012345', pair_token: 'abc', status: 'requested' });
+  });
+  await assert.rejects(joinPairing({ hubUrl: origin }, device, ctrl.signal, () => ctrl.abort()), { name: 'AbortError' });
+  assert.equal(count, 1);
+});
+
+test('a mismatched session, denial, or expired code cannot proceed to claim', async t => {
+  const target = { hubUrl: origin, pairToken: 'abc', id: 's1' };
+  const request = { id: 's1', verify_code: '012345', status: 'approved' };
+  let next;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, origin + '/api/v1/pairing/request');
+    return Response.json({ ...request, ...next });
+  });
+  for (const changes of [{ id: 's2' }, { verify_code: '' }, { status: 'denied' }, { status: 'expired' }, { status: 'claimed' }]) {
+    next = changes;
+    await assert.rejects(joinPairing(target, device, new AbortController().signal, () => assert.fail('unexpected confirmation')),
+      /match|denied|expired|already been used/);
+  }
+});
+
+test('long Tailscale links keep the alignment patterns that cross QR timing lines', () => {
+  const link = 'https://long-studio-computer-name.example-library.ts.net/pair?p=' + 'a'.repeat(48);
+  for (const [version, length] of [[7, 115], [8, 140], [9, 166], [10, 213]]) {
+    const qr = generateQrCode(link.padEnd(length, 'b'));
+    assert.equal(qr.version, version);
+    const center = Math.floor(qr.size / 2);
+    for (const [row, col] of [[6, center], [center, 6]]) {
+      for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+        const distance = Math.max(Math.abs(i), Math.abs(j));
+        assert.equal(qr.modules[(row + i) * qr.size + col + j], Number(distance !== 1));
+      }
+    }
+  }
+});
