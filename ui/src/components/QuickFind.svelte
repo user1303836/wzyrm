@@ -17,13 +17,14 @@
   import { copyAttachments, copyTextWithFallback, revealAttachment } from '../lib/assetActions';
   import { detectDefaultDevice, formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import { isMacPlatform } from '../lib/hotkeys';
+  import { firstRun, firstRunKey } from '../lib/firstRun';
   import { clipboardSearch, itemTitle, matchedLink, matchingAttachments, matchParts, quickFindPageSize, quickFindResults, resultSwatches, searchTerms, splitByDevice, usageHistory } from '../lib/quickFind';
   import { loadUsage, recordUsage, syncUsage, usageChanged } from '../lib/usage';
   import { capitalize, editSearch, normalizePageUrl, orientations, panelFor, parseSearchFilters, toggleFilter, typeLabels, updateSearchText, type FilterPanel } from '../lib/searchFilters';
   import { isStagedImage } from '../lib/stagedFiles';
   import SearchFilterMenu from './SearchFilterMenu.svelte';
   import {
-    beginNativePointerDrag, fileManagerRevealLabel, isTauri, openExternalUrl,
+    beginNativePointerDrag, fileManagerRevealLabel, isTauri, onFileDragStarted, openExternalUrl,
     openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData, shouldIgnoreFileDrop
   } from '../lib/native';
   import { itemDragFiles, shelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
@@ -122,6 +123,7 @@
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let dragging = false;
+  let reuseHint = $state(false);
   let firstSearch = true;
   let immediate = false;
   let enterAfterSearch = false;
@@ -625,6 +627,7 @@
     const message = file ? await copyAttachments([file])
       : text && await copyTextWithFallback(text) ? 'Copied to clipboard' : '';
     if (!message) throw new Error('Copy failed');
+    finishReuse();
     if (!file) recordUsage('copy', hit.item.id, undefined, libraryId);
     rememberSearch(libraryId, rememberedQuery);
     memoryRevision++;
@@ -695,6 +698,7 @@
     if (!item._queued && (selectedFile || (!file && (item.body || url)))) {
       options.push({ label: "Send to other devices' clipboard", icon: 'monitor', run: async () => {
         await sendToClipboard(item.id, selectedFile?.id);
+        finishReuse();
         recordUsage('copy', item.id, selectedFile?.id, libraryId);
         remember(hit, selectedFile);
         notify('Sent to your devices');
@@ -708,6 +712,15 @@
     return options;
   });
   const primaryCopy = $derived(actions.find((action) => action.shortcut === `${mod}C`));
+  $effect(() => {
+    if (!reuseHint && primaryCopy && firstRun.reuse(hits)) reuseHint = true;
+  });
+
+  function finishReuse() {
+    firstRun.finish();
+    reuseHint = false;
+  }
+
   const actionTarget = $derived([active?.item.id, exportFile?.id, ...actions.map(action => action.label)].join(':'));
   let openedFor = '';
   $effect(() => {
@@ -907,6 +920,13 @@
     autofocus(input, 'end');
     void syncUsage(libraryId);
     const refreshMemory = () => memoryRevision++;
+    const syncReuse = (event: StorageEvent) => {
+      if (event.key === firstRunKey && firstRun.finished()) reuseHint = false;
+    };
+    const stopWatchingDrags = onFileDragStarted(files => {
+      if (files.some(file => hits.some(hit => hit.item.id === file.item_id))) finishReuse();
+    });
+    window.addEventListener('storage', syncReuse);
     window.addEventListener('keydown', keydown, true);
     window.addEventListener('paste', handlePaste, true);
     window.addEventListener('storage', refreshMemory);
@@ -921,6 +941,8 @@
     return () => {
       disposed = true;
       clearTimeout(noticeTimer);
+      stopWatchingDrags();
+      window.removeEventListener('storage', syncReuse);
       window.removeEventListener('keydown', keydown, true);
       window.removeEventListener('paste', handlePaste, true);
       window.removeEventListener('storage', refreshMemory);
@@ -1208,6 +1230,14 @@
         {/if}
       </div>
     </div>
+    {#if reuseHint && primaryCopy}
+      <div class="reuse-hint" data-reuse-hint>
+        <span>Drag a result into another app, or press <kbd>{mod}C</kbd> to copy it.</span>
+        <button type="button" aria-label="Dismiss reuse hint" onclick={() => { finishReuse(); input.focus(); }}>
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+    {/if}
     <div class="footer" data-tauri-drag-region>
       <span class="message" role="status">{notice || (busy ? 'Working…' : indexing ? 'Indexing older images…' : '')}</span>
       {#if !notice && !busy && keys.length}
@@ -1430,6 +1460,20 @@
   .strip .thumb { width: 44px; height: 44px; }
   .preview { min-height: 0; min-width: 0; border-left: 1px solid var(--border-hairline); }
   .empty, .channel-detail { padding: 40px 12px; color: var(--ink-muted); font-size: 12px; text-align: center; }
+  .reuse-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+    gap: 8px;
+    padding: 3px 9px 3px 15px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    border-top: 1px solid var(--border-hairline);
+  }
+  .reuse-hint kbd { white-space: nowrap; color: var(--ink-primary); }
+  .reuse-hint button { padding: 5px; }
+  .reuse-hint button:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .channel-detail { display: flex; align-items: center; justify-content: center; gap: 6px; height: 100%; }
   .footer {
     border-top: 1px solid var(--border-hairline);

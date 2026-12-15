@@ -417,9 +417,31 @@ pub fn hide_quick_find(app: AppHandle) -> Result<(), String> {
     QuickWindow::Find.hide(&app, true)
 }
 
+#[derive(Serialize)]
+pub struct ShortcutStatus {
+    shortcut: String,
+    registered: bool,
+}
+
+impl WindowManager {
+    fn find_binding(&self, configured: &str) -> Option<Shortcut> {
+        let key = configured.trim().parse::<Shortcut>().ok()?;
+        self.shortcuts.lock().ok()?[QuickWindow::Find as usize].filter(|bound| *bound == key)
+    }
+}
+
 #[tauri::command]
-pub fn get_quick_find_shortcut(app: AppHandle) -> String {
-    load_hub_config(&app).quick_find_shortcut
+pub fn get_quick_find_shortcut(app: AppHandle) -> ShortcutStatus {
+    let shortcut = load_hub_config(&app).quick_find_shortcut;
+    let registered = app
+        .state::<AppState>()
+        .windows
+        .find_binding(&shortcut)
+        .is_some_and(|key| app.global_shortcut().is_registered(key));
+    ShortcutStatus {
+        shortcut,
+        registered,
+    }
 }
 
 #[tauri::command]
@@ -721,6 +743,21 @@ pub async fn stash_files_to_hub(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_status_requires_its_own_successful_binding() {
+        let windows = WindowManager::new();
+        let shortcut = "CommandOrControl+Shift+K";
+        let key = shortcut.parse::<Shortcut>().unwrap();
+        assert_eq!(windows.find_binding(shortcut), None);
+        windows.shortcuts.lock().unwrap()[QuickWindow::Capture as usize] = Some(key);
+        assert_eq!(windows.find_binding(shortcut), None);
+        windows.shortcuts.lock().unwrap()[QuickWindow::Find as usize] = Some(key);
+        assert_eq!(windows.find_binding("Shift+CmdOrCtrl+K"), Some(key));
+        assert_eq!(windows.find_binding("Alt+Y"), None);
+        assert_eq!(windows.find_binding(""), None);
+        assert_eq!(windows.find_binding("Shift++"), None);
+    }
 
     #[test]
     fn global_shortcuts_are_independent_and_compare_equivalent_bindings() {

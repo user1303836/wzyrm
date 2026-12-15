@@ -1,4 +1,5 @@
 import type { ShelfEvents } from './shelf';
+import type { ShortcutStatus } from './firstRun';
 import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
 import { getTauriInvoke, isTauri } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
@@ -432,6 +433,19 @@ export async function startNativeDrag(
   }
 }
 
+const dragListeners = new Set<(files: readonly Attachment[]) => void>();
+
+export function onFileDragStarted(listener: (files: readonly Attachment[]) => void) {
+  dragListeners.add(listener);
+  return () => dragListeners.delete(listener);
+}
+
+function recordDrag(files: Attachment[], library = getStoredLibraryId()) {
+  // The result row can be replaced while the OS is preparing the drag.
+  for (const listener of dragListeners) listener(files);
+  recordFiles('drag', files, library);
+}
+
 export async function startNativeDragForAttachments(
   attachments: Attachment[],
   opts?: {
@@ -469,7 +483,7 @@ export async function startNativeDragForAttachments(
         opts?.onPreparingChange?.(false);
       }
     }
-    recordFiles('drag', valid, library);
+    recordDrag(valid, library);
     return true;
   };
   const allCached =
@@ -602,7 +616,7 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
     e.dataTransfer.setData('text/uri-list', links.join('\r\n'));
     e.dataTransfer.setData('text/plain', links.join('\n'));
     e.dataTransfer.effectAllowed = 'copy';
-    recordFiles('drag', targets);
+    recordDrag(targets);
   } catch {}
   setTransparentDragImage(e);
   startDragPreview(
@@ -792,8 +806,14 @@ export async function hideQuickFind(): Promise<void> {
   if (isTauri()) await invokeTauri<void>('hide_quick_find');
 }
 
+export async function getQuickFindShortcutStatus(): Promise<ShortcutStatus | null> {
+  if (!isTauri()) return null;
+  const status = await invokeTauri<ShortcutStatus | string>('get_quick_find_shortcut');
+  return typeof status === 'string' ? { shortcut: status, registered: false } : status;
+}
+
 export async function getQuickFindShortcut(): Promise<string> {
-  return isTauri() ? invokeTauri<string>('get_quick_find_shortcut') : 'CommandOrControl+Shift+K';
+  return (await getQuickFindShortcutStatus())?.shortcut ?? 'CommandOrControl+Shift+K';
 }
 
 export async function setQuickFindShortcut(shortcut: string): Promise<string> {

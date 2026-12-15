@@ -18,6 +18,7 @@
     type NavSnapshot, type QuickFindState, type WorkspaceState
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
+  import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
   import { filesStorageKey, type FileSort } from './lib/filesView';
   import type { LibraryPage, LibraryScope } from './lib/library';
   import { rememberOpened } from './lib/exploreMemory';
@@ -86,6 +87,7 @@
     HttpError,
     installYtdlp,
     invokePluginAction,
+    isLoopbackHub,
     isSameHubOrigin,
     listCustomThemes,
     listOfflinePins,
@@ -183,6 +185,7 @@
     downloadAttachments,
     fileManagerRevealLabel,
     getHubConfig,
+    getQuickFindShortcutStatus,
     setDevicePreferences,
     getUiZoom,
     isTauri,
@@ -323,6 +326,7 @@
     escapeLayer: () => (() => void) | undefined;
     handleKey: (e: KeyboardEvent) => boolean;
     focusedFile: () => Attachment | undefined;
+    visibleMedia?: () => { att: Attachment; item: Item }[];
     count: () => number;
   }>();
   let typeFilter = $state<TypeFilter>(initialWorkspace.typeFilter);
@@ -697,6 +701,7 @@
 
   const isFreshEmptyWelcome = $derived(
     !loadingFeed &&
+      !isOffline && storageAvailable &&
       !feedError &&
       items.length === 0 &&
       typeFilter === 'all' &&
@@ -707,6 +712,28 @@
       totalLibraryItems === 0 &&
       offlineDrops.length === 0
   );
+
+  let recallId = $state<string>();
+  let globalFind = $state('');
+  const emptyBeforeSave = $derived(totalLibraryItems === 0 && !items.some(item => !item._queued));
+
+  function confirmedCapture(empty: boolean, item: Pick<Item, 'id' | '_queued'>) {
+    if (firstRun.capture(empty, item)) recallId = item.id;
+  }
+
+  $effect(() => {
+    if (quickFind && recallId) recallId = undefined;
+  });
+
+  $effect(() => {
+    if (!inTauri || settingsOpen || !(isFreshEmptyWelcome || recallId)) return;
+    let current = true;
+    globalFind = '';
+    void getQuickFindShortcutStatus().then(status => {
+      if (current) globalFind = globalFindKeys(status, tauriMac);
+    }).catch(() => {});
+    return () => { current = false; };
+  });
 
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
   const audioLens = $derived(activeNav.kind === 'lens' && activeNav.lens === 'audio');
@@ -894,6 +921,10 @@
 
   const previewFiles = $derived(lightboxEntry?.att.kind === 'file' || lightboxEntry?.att.kind === 'document');
   const lightboxList = $derived.by(() => {
+    if (viewMode === 'grid' && !activeArena && !previewFiles && lightboxEntry) {
+      const visible = browseRef?.visibleMedia?.();
+      if (visible?.some(({ att }) => att.id === lightboxEntry?.att.id)) return visible;
+    }
     const list: { att: Attachment; item: Item }[] = [];
     const src = arenaViewRef?.visibleBlocks() ?? (viewMode === 'grid' || recentView ? filteredItems : streamItems);
     for (const it of src) {
@@ -1349,12 +1380,13 @@
     }
   }
 
-  function rangeSelectAttachment(target: Attachment, scopeList: Attachment[]) {
+  function rangeSelectAttachment(target: Attachment, scopeList: Attachment[], covers?: Map<string, string>) {
     if (!lastSelectedAttId) {
       toggleSelectAttachment(target);
       return;
     }
-    const anchorIdx = scopeList.findIndex((a) => a.id === lastSelectedAttId);
+    const anchor = covers?.get(lastSelectedAttId) ?? lastSelectedAttId;
+    const anchorIdx = scopeList.findIndex((a) => a.id === anchor);
     const targetIdx = scopeList.findIndex((a) => a.id === target.id);
     if (anchorIdx < 0 || targetIdx < 0) {
       toggleSelectAttachment(target);
@@ -2192,6 +2224,7 @@
         navigation.reset();
         aroundAnchor = null;
         pairedDevice = firstDrop = null;
+        recallId = undefined;
         toast = null;
       }
       activeLibraryId = clean;
@@ -3182,6 +3215,7 @@
       const isCurrent = () => revision === connectionRevision && library === activeLibraryId && channelsAreCurrent();
       let savedTo: string | undefined;
       let routed = false;
+      const wasEmpty = emptyBeforeSave;
       for (const drop of candidates) {
         if (!isCurrent()) return;
         try {
@@ -3191,6 +3225,7 @@
           const saved = await duringUpload([drop.id], () => sendDrop(drop, { isCurrent }));
           transferDrafts.release(drop.id);
           if (saved && isCurrent()) {
+            confirmedCapture(wasEmpty, saved);
             upsertLocalItem(saved);
             savedTo = channelLabel(currentChannels.resolve(saved.channel_id) ?? saved.channel_slug ?? target);
             if (saved.routing_applied) {
@@ -3380,6 +3415,7 @@
     overlayRequest?.abort();
     restoreLoop = null;
     quickFind = undefined;
+    recallId = undefined;
     readerLink = lightboxEntry = null;
     pickedCapture = undefined;
     activeNav = nav;
@@ -3559,6 +3595,7 @@
     }
     const revision = connectionRevision;
     const scroll = feedScroll;
+    const wasEmpty = emptyBeforeSave;
     const isCurrent = () => revision === connectionRevision && channelsAreCurrent();
     let saved = 0;
     let queued: QueuedDrop | undefined;
@@ -3595,6 +3632,7 @@
           saved++;
           if (post.transferId) transferDrafts.release(post.transferId, true);
           if (isCurrent()) {
+            confirmedCapture(wasEmpty, result);
             upsertLocalItem(result);
             if (result.routing_applied) {
               offerRoutingUndo(result);
@@ -3649,7 +3687,10 @@
     incoming?.reconcile(id, source);
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
-    if (selectedAttachments.some(missing)) selectedAttachments = selectedAttachments.filter((file) => !missing(file));
+    if (selectedAttachments.some(missing)) {
+      selectedAttachments = selectedAttachments.filter((file) => !missing(file));
+      if (!selectedAttachments.some(file => file.id === lastSelectedAttId)) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
+    }
     if (lightboxEntry?.att.item_id === id) {
       const opened = lightboxEntry.att;
       const fresh = source?.attachments?.find((att) => att.id === opened.id);
@@ -3756,6 +3797,7 @@
   }
 
   function handleItemRemoved(itemId: string) {
+    if (recallId === itemId) recallId = undefined;
     reconcileSource(itemId);
     if (readerLink?.item_id === itemId) readerLink = null;
     cancelLiveRead(itemId);
@@ -3971,9 +4013,11 @@
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
       return;
     }
-    if (ev.type === 'item.created' && liveArrival(ev, device, clientId) && ev.item_id === ev.payload.id) {
-      const item = ev.payload as Item;
-      incoming?.arrive(item);
+    if (ev.type === 'item.created' && ev.item_id && ev.item_id === ev.payload?.id) {
+      if (liveArrival(ev, device, clientId)) incoming?.arrive(ev.payload);
+      if (inTauri && !ev.replayed && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
+        confirmedCapture(true, ev.payload);
+      }
     }
     if (pairedDevice && !firstDrop) firstDrop = pairingArrival(ev, pairedDevice.id, clientId);
 
@@ -4480,7 +4524,8 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown') pointToPreview = false;
+    const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
+    if (e.key === 'Tab' || moving) pointToPreview = false;
     if (e.key === 'Escape' && spacePreview.cancel()) {
       e.preventDefault();
       return;
@@ -4543,7 +4588,6 @@
       : null;
     if (browseRef && !tile?.matches('[data-file-row]') && !modalActive && !e.altKey && !e.metaKey && !e.ctrlKey && e.target instanceof HTMLElement &&
         (!editing || e.target.matches('[data-file-row] input[type="checkbox"]'))) {
-      const moving = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key);
       const browsing = e.target.matches('body, [data-browse-target]') ||
         (moving && e.target.closest('[data-sheet-cell], [data-file-row], [data-browse-nav], .view-switch, nav[aria-label="Views"]'));
       if (browsing && browseRef.handleKey(e)) {
@@ -4859,6 +4903,7 @@
     }
 
     if (auxiliaryWindow || isPairRoute) {
+      if (windowMode === 'quick-capture') firstRun.identifyQuickCapture(clientId);
       const stopPaletteSync = auxiliaryWindow && watchSavedTheme((mode, resolved) => {
         themeMode = mode;
         resolvedTheme = resolved;
@@ -4926,6 +4971,7 @@
       showToast(message, { durationMs: 7000 });
     });
     const unlistenStash = listenTauriEvent<StashEventPayload>('wzyrm://stashed', (payload) => {
+      if (payload.item_id) confirmedCapture(emptyBeforeSave, { id: payload.item_id });
       const channel = currentChannels.resolve(undefined, payload.channel) ?? payload.channel;
       const count = payload.count > 1 ? ` ${payload.count} files` : '';
       showToast(`Stashed${count} to ${channelLabel(channel)}`);
@@ -4971,7 +5017,7 @@
       }
 
       const attempt = connectionAttempt;
-      const isLocalHub = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl());
+      const isLocalHub = isLoopbackHub(getEffectiveHubUrl());
       const bootRetryDelays = inTauri && tauriAutostart && isLocalHub
         ? LOCAL_BIND_RETRY_DELAYS_MS
         : CONNECT_RETRY_DELAYS_MS;
@@ -5037,6 +5083,7 @@
     };
     function syncDeviceSettings(event: StorageEvent) {
       updates.sync(event);
+      if (event.key === firstRunKey && event.newValue !== 'captured') recallId = undefined;
       if (event.key === outboxSignal) void refreshOfflineDrops(true);
       if (event.key === handoffSetting) acceptHandoffs = acceptsHandoffs();
       if (event.key === 'wzyrm_device' && !device.id) {
@@ -5107,6 +5154,20 @@
   onpaste={handleWindowPaste}
 />
 <svelte:document onvisibilitychange={() => { if (document.hidden) spacePreview.cancel(); }} />
+
+{#snippet recallHint()}
+  <div class="recall-hint" data-first-save-hint>
+    <Icon name="search" size={15} />
+    <div role="status">
+      <strong>{globalFind ? 'Find this again from any app' : 'Find this again in Quick Find'}</strong>
+      <p>Press <kbd>{globalFind || formatComboDisplay(hotkeys.quick_find)}</kbd>
+        {globalFind ? 'and drag it straight into your work.' : 'to find anything instantly.'}</p>
+    </div>
+    <button type="button" aria-label="Dismiss Quick Find hint" onclick={() => recallId = undefined}>
+      <Icon name="x" size={14} />
+    </button>
+  </div>
+{/snippet}
 
 {#if isPairRoute}
   {#if panels}
@@ -5544,15 +5605,15 @@
                 >
                   <span class="brand-mark size-8 mx-auto" aria-hidden="true"></span>
                   <div>
-                    <div class="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                      {destination ? `Save to ${channelLabel(destination)}` : 'Choose a channel to save'}
-                    </div>
-                    <p class="text-xs text-[var(--ink-muted)] mt-1 leading-relaxed">
-                      Paste, drop a file, or write a note.
+                    <h2 class="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
+                      {welcomeTitle(inTauri && isLoopbackHub(getEffectiveHubUrl()), navigator.platform || navigator.userAgent)}
+                    </h2>
+                    <p class="text-[13px] text-[var(--ink-secondary)] mt-1 leading-relaxed">
+                      Drop a screenshot, paste a link, or write a note.
                     </p>
                   </div>
 
-                  <div class="pt-3.5 border-t border-[var(--border-hairline)] space-y-2">
+                  <div class="space-y-3">
                     {#if welcomeNearbyHubs.length > 0}
                       {@const near = welcomeNearbyHubs[0]}
                       <div
@@ -5582,21 +5643,20 @@
                         </button>
                       </div>
                     {/if}
-                    <button
-                      type="button"
-                      data-connect-existing-library="true"
-                      onclick={() => {
-                        refreshStatus(true);
-                        autoOpenedOnboarding = false;
-                        onboardingInitialMode = 'remote';
-                        onboardingOpen = true;
-                      }}
-                      class="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Icon name="globe" size={13} />
-                      <span>Connect an existing library</span>
-                    </button>
-                    <div>
+                    <div class="welcome-actions">
+                      <button
+                        type="button"
+                        data-connect-existing-library="true"
+                        onclick={() => {
+                          refreshStatus(true);
+                          autoOpenedOnboarding = false;
+                          onboardingInitialMode = 'remote';
+                          onboardingOpen = true;
+                        }}
+                      >
+                        Connect an existing library
+                      </button>
+                      <span aria-hidden="true"></span>
                       <button
                         type="button"
                         data-welcome-restore-backup="true"
@@ -5604,7 +5664,6 @@
                           storageInitialAction = 'restore';
                           openSettings('backups');
                         }}
-                        class="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline transition cursor-pointer"
                       >
                         Restore from backup
                       </button>
@@ -5741,6 +5800,7 @@
                       onDragError={(msg) => showToast(msg)}
                     />
                   {/if}
+                  {#if it.id === recallId}{@render recallHint()}{/if}
                 {/each}
               </div>
             {/if}
@@ -5789,6 +5849,9 @@
         {/if}
 
         <div class="compose-area flex flex-col shrink-0" bind:clientHeight={composeHeight}>
+        {#if recallId && (viewMode !== 'stream' || recentView || audioLens || !filteredItems.some(item => item.id === recallId))}
+          {@render recallHint()}
+        {/if}
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             onCleared={(restore) => offerUndo('Shelf cleared', restore, 'shelf', 'Restore')}
@@ -6316,6 +6379,51 @@
 <CopyFeedback />
 
 <style>
+  .welcome-actions, .recall-hint {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+  .welcome-actions { justify-content: center; flex-wrap: wrap; gap: 0 10px; }
+  .welcome-actions span { width: 3px; height: 3px; border-radius: 50%; background: var(--ink-muted); }
+  .welcome-actions button { cursor: pointer; padding-block: 5px; }
+  .welcome-actions button:hover { color: var(--ink-primary); text-decoration: underline; }
+  @container feed (width < 398px) {
+    .welcome-actions { flex-direction: column; }
+    .welcome-actions span { display: none; }
+  }
+  .recall-hint {
+    align-items: flex-start;
+    width: fit-content;
+    margin: 6px 12px;
+    padding: 8px 10px;
+    background: var(--bg-subtle);
+    border-radius: var(--radius-card);
+  }
+  .recall-hint :global(svg) { margin-top: 2px; flex: none; }
+  .recall-hint strong { color: var(--ink-primary); font-weight: 500; }
+  .recall-hint p { margin-top: 2px; line-height: 1.6; }
+  .recall-hint kbd {
+    font: 11px var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    padding: 1px 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    white-space: nowrap;
+  }
+  .recall-hint button {
+    margin: -3px -5px 0 4px;
+    padding: 3px 5px;
+    border-radius: var(--radius-control);
+    cursor: pointer;
+  }
+  .recall-hint button:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .recall-hint button:focus-visible, .welcome-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   .new-items {
     position: absolute;
     z-index: 25;
