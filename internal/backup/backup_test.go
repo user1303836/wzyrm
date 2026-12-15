@@ -159,6 +159,58 @@ func TestBackToBackBackupsPreserveBothSnapshots(t *testing.T) {
 	})
 }
 
+func TestLatestBackupSurvivesReusedTimestampAtRetentionLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, dest, _ := backupFixture(t)
+		var names []string
+		for range KeepSnapshots + 3 {
+			_, mf, err := m.Run(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, mf.LatestSnapshot)
+		}
+		got := m.Inspect(t.Context(), dest).Snapshots
+		if len(got) != KeepSnapshots {
+			t.Fatal("incorrect retention count", len(got))
+		}
+		for i, entry := range got {
+			if want := names[len(names)-1-i]; entry.Filename != want {
+				t.Fatalf("restore point %d: got %s, want %s", i, entry.Filename, want)
+			}
+		}
+	})
+}
+
+func TestRestoreRejectsChangedButValidLatestDatabase(t *testing.T) {
+	m, dest, _ := backupFixture(t)
+	ctx := t.Context()
+	_, mf, err := m.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(ResolveBackupRoot(dest), "snapshots", mf.LatestSnapshot)
+	snapshot, err := db.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.SetMeta(ctx, "unexpected", "altered"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Close()
+	if _, err := db.CheckSnapshotIntegrity(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	target := backupHub(t)
+	before, _ := target.db.LibraryID(ctx)
+	if _, err := target.Restore(ctx, dest, "", true); err == nil {
+		t.Fatal("replaced live database with a valid snapshot that disagreed with its checksum")
+	}
+	if after, _ := target.db.LibraryID(ctx); after != before {
+		t.Fatal("library changed")
+	}
+}
+
 func TestBackToBackRestoresPreserveOriginalSafetyCopy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source, dest, _ := backupFixture(t)

@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -350,7 +352,7 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		_ = os.Remove(finalSnap)
 		return failRun(fmt.Errorf("write manifest.json: %w", err))
 	}
-	snaps := listSnapshots(snapsDir)
+	snaps := listSnapshots(snapsDir, snapName)
 	for i := KeepSnapshots; i < len(snaps); i++ {
 		_ = os.Remove(filepath.Join(snapsDir, snaps[i].Filename))
 	}
@@ -385,10 +387,11 @@ func (m *Manager) Inspect(ctx context.Context, rawPath string) InspectResult {
 	}
 
 	snapsDir := filepath.Join(root, "snapshots")
-	snaps := listSnapshots(snapsDir)
+	mf, err := readManifest(root)
+	snaps := listSnapshots(snapsDir, mf.LatestSnapshot)
 	res.Snapshots = snaps
 
-	if mf, err := readManifest(root); err == nil {
+	if err == nil {
 		res.LibraryID = mf.LibraryID
 		res.BlobCount = mf.BlobCount
 		res.TotalBytes = mf.TotalBytes
@@ -428,7 +431,11 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		return RestoreResult{}, errors.New("backup path required")
 	}
 	snapsDir := filepath.Join(root, "snapshots")
-	snaps := listSnapshots(snapsDir)
+	mf, err := readManifest(root)
+	if err != nil && !os.IsNotExist(err) {
+		return RestoreResult{}, fmt.Errorf("cannot verify backup manifest: %w", err)
+	}
+	snaps := listSnapshots(snapsDir, mf.LatestSnapshot)
 	if len(snaps) == 0 {
 		return RestoreResult{}, errors.New("no backup snapshots found")
 	}
@@ -440,13 +447,26 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		chosen = filepath.Base(chosen)
 	}
 	snapPath := filepath.Join(snapsDir, chosen)
-	if _, err := os.Stat(snapPath); err != nil {
+	if !slices.ContainsFunc(snaps, func(s SnapshotInfo) bool { return s.Filename == chosen }) {
 		return RestoreResult{}, fmt.Errorf("snapshot %q not found", chosen)
 	}
 
 	// Verify integrity before copying or replacing anything.
-	if _, err := db.CheckSnapshotIntegrity(ctx, snapPath); err != nil {
+	if chosen == mf.LatestSnapshot && mf.DBSHA256 != "" {
+		sum, err := fileSHA256(snapPath)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		if !strings.EqualFold(sum, mf.DBSHA256) {
+			return RestoreResult{}, errors.New("snapshot checksum does not match the backup manifest")
+		}
+	}
+	snapshotID, err := db.CheckSnapshotIntegrity(ctx, snapPath)
+	if err != nil {
 		return RestoreResult{}, err
+	}
+	if mf.LibraryID != "" && snapshotID != mf.LibraryID {
+		return RestoreResult{}, errors.New("snapshot belongs to a different library")
 	}
 
 	defer m.store.BeginIngest()()
@@ -535,18 +555,30 @@ func backupBlobPath(dir, hash string) (string, error) {
 }
 
 func availableName(dir, stem, ext string) (string, error) {
-	name := stem + ext
-	for i := 1; ; i++ {
-		if _, err := os.Lstat(filepath.Join(dir, name)); os.IsNotExist(err) {
-			return name, nil
-		} else if err != nil {
-			return "", err
-		}
-		name = fmt.Sprintf("%s_%06d%s", stem, i, ext)
+	// Retention can remove the first name in a second while later copies still exist.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
 	}
+	var next uint64
+	for _, e := range entries {
+		if e.Name() == stem+ext {
+			next = max(next, 1)
+		} else if suffix, ok := strings.CutPrefix(e.Name(), stem+"_"); ok {
+			if digits, ok := strings.CutSuffix(suffix, ext); ok {
+				if n, err := strconv.ParseUint(digits, 10, 32); err == nil {
+					next = max(next, n+1)
+				}
+			}
+		}
+	}
+	if next == 0 {
+		return stem + ext, nil
+	}
+	return fmt.Sprintf("%s_%06d%s", stem, next, ext), nil
 }
 
-func listSnapshots(snapsDir string) []SnapshotInfo {
+func listSnapshots(snapsDir, latest string) []SnapshotInfo {
 	entries, err := os.ReadDir(snapsDir)
 	if err != nil {
 		return []SnapshotInfo{}
@@ -571,10 +603,11 @@ func listSnapshots(snapsDir string) []SnapshotInfo {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Filename != out[j].Filename {
-			return out[i].Filename > out[j].Filename
+		a, b := out[i], out[j]
+		if a.Filename == latest || b.Filename == latest {
+			return a.Filename == latest && b.Filename != latest
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
+		return a.Filename > b.Filename
 	})
 	return out
 }
