@@ -47,7 +47,7 @@ force_path_style = true
 local_cache_max_mb = 4096
 
 [media]
-# Auto-detect ffmpeg/ffprobe/yt-dlp on PATH if empty
+# Empty paths prefer tools installed from Settings in <data_dir>/bin, then PATH and Homebrew.
 ffmpeg_path = ""
 ffprobe_path = ""
 ytdlp_path = ""

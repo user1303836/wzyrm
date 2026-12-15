@@ -70,6 +70,10 @@ type Server struct {
 	plugins    *plugins.Manager
 	themes     *themes.Store
 	tools      *tools.Manager
+	ffmpeg     *tools.FFmpegInstaller
+	ffmpegMu   sync.Mutex
+	ffmpegJob  *ffmpegInstall
+	extIconMu  sync.Mutex
 	resolver   IdentityResolver
 	mux        *http.ServeMux
 	startedAt  time.Time
@@ -153,6 +157,7 @@ func NewServer(
 		plugins:    pluginMgr,
 		themes:     themes.NewStore(cfg.ThemesDir()),
 		tools:      tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
+		ffmpeg:     tools.NewFFmpegInstaller(),
 		resolver:   resolver,
 		mux:        http.NewServeMux(),
 		startedAt:  time.Now(),
@@ -355,8 +360,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/trash/{kind}/{id}", s.handlePurgeTrash)
 	s.mux.HandleFunc("POST /api/v1/trash/empty", s.handlePurgeTrash)
 
-	// Managed tools (yt-dlp SHA-256 verified install/update)
 	s.mux.HandleFunc("POST /api/v1/tools/ytdlp/install", s.handleInstallYtdlp)
+	s.mux.HandleFunc("POST /api/v1/tools/ffmpeg/install", s.handleInstallFFmpeg)
 
 	// Chunked resumable uploads
 	s.mux.HandleFunc("POST /api/v1/uploads", s.handleCreateUpload)
@@ -449,7 +454,7 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			if s.isTrustedOrigin(origin, r) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client, X-Wzyrm-Icon-Source")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 			} else if isAPI && (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 				writeError(w, http.StatusForbidden, "origin not allowed")

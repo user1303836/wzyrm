@@ -834,6 +834,20 @@ export async function copyNativeAttachments(attachments: Attachment[]): Promise<
   });
 }
 
+export interface DoubleCopyCapabilities {
+  supported: boolean;
+  supports_images: boolean;
+  reason: string | null;
+}
+
+export async function getDoubleCopyCapabilities(): Promise<DoubleCopyCapabilities> {
+  try {
+    return await invokeTauri<DoubleCopyCapabilities>('get_double_copy_capabilities');
+  } catch {
+    return { supported: false, supports_images: false, reason: 'This desktop version can’t confirm Double-Copy support. Use Quick Capture instead.' };
+  }
+}
+
 export async function getDoubleCopyEnabled(): Promise<boolean> {
   if (!isTauri()) return false;
   try {

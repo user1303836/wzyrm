@@ -361,6 +361,10 @@ export interface HubRuntimeStatus {
   listen: string;
   data_dir?: string;
   uptime_sec: number;
+  ffmpeg_managed?: boolean;
+  ffmpeg_installing?: boolean;
+  ffmpeg_path?: string;
+  ffprobe_path?: string;
   ffmpeg_enabled: boolean;
   ytdlp_enabled?: boolean;
   ytdlp_managed?: boolean;

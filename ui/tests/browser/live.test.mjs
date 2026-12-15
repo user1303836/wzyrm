@@ -2189,6 +2189,60 @@ test('composer queues the rest of a split in order if the connection drops', asy
   assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
 });
 
+test('enabling media tools preserves the audio selection through dismissal and retry', async t => {
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const wav = renderWav({ left: new Float32Array(24000), sampleRate: 24000 }, defaultPatch(1), 16);
+  const upload = await context.request.post('/api/v1/channels/general/items', {
+    multipart: { files: { name: 'slice-me.wav', mimeType: 'audio/wav', buffer: Buffer.from(wav) } }
+  });
+  assert.equal(upload.status(), 201);
+  const item = await upload.json();
+  t.after(() => fetch(baseURL + '/api/v1/items/' + item.id, { method: 'DELETE' }));
+  let attempts = 0;
+  await context.route(/\/api\/v1\/(bootstrap|status)(\?|$)/, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    (json.status ?? json).hub.ffmpeg_enabled = attempts === 2;
+    await route.fulfill({ response, json });
+  });
+  await context.route('/api/v1/tools/ffmpeg/install', route => ++attempts === 1
+    ? route.fulfill({ status: 502, json: { error: 'Try again.' } })
+    : route.fulfill({ json: { ok: true, installed: true, managed: true } }));
+  const page = await openPage(t, context);
+  const id = item.attachments[0].id;
+  const player = page.locator(`[data-audio-id="${id}"]`);
+  const button = name => player.getByRole('button', { name, exact: true });
+  await page.waitForFunction(id => document.querySelector(`[data-audio-id="${id}"] audio`)?.duration > 0, id);
+  await button('Toggle slice selection').click();
+  await button('Later').click();
+  const canvas = player.locator('canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const { x, y, width } = await canvas.boundingBox();
+  await page.mouse.move(x + width * 0.2, y + 10);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.8, y + 10, { steps: 4 });
+  await page.mouse.up();
+  const selection = () => player.locator('[data-start-ms]').evaluate(el => [el.dataset.startMs, el.dataset.endMs]);
+  const range = await selection();
+  await button('Later').click();
+  await button('Download trimmed slice').click();
+  await button('Later').click();
+  const drag = button('Drag Slice');
+  assert.equal(await drag.getAttribute('draggable'), 'false');
+  await drag.click();
+  await button('Enable').click();
+  await player.getByRole('alert').filter({ hasText: 'Try again.' }).waitFor();
+  assert.deepEqual(await selection(), range);
+  await button('Enable').click();
+  await player.locator('[data-wzyrm-part="media-tools"]').waitFor({ state: 'hidden' });
+  assert.equal(attempts, 2);
+  assert.deepEqual(await selection(), range);
+  assert.equal(await drag.getAttribute('draggable'), 'true');
+});
+
 test('Audio auditions siblings, keeps the dock playing and saves a reversible sample edit', { timeout: 20000 }, async t => {
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');

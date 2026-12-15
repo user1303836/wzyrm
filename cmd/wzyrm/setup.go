@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -272,29 +271,19 @@ func checkHubReachable(ctx context.Context, c *Client, hubURL string) doctorChec
 }
 
 func checkFFmpeg(cfg *config.Config) doctorCheck {
-	ffmpeg := media.FindBinary(cfg.Media.FFmpegPath, "ffmpeg")
-	ffprobe := media.FindBinary(cfg.Media.FFprobePath, "ffprobe")
-	if ffmpeg != "" && ffprobe != "" {
+	paths := media.ResolveFFmpeg(cfg)
+	if paths.Available() {
 		return doctorCheck{
 			Name:   "ffmpeg",
 			Status: "ok",
-			Detail: fmt.Sprintf("Available (%s)", ffmpeg),
+			Detail: fmt.Sprintf("Available (%s, %s)", paths.FFmpeg, paths.FFprobe),
 		}
-	}
-	installHint := "Install ffmpeg for audio waveforms and video thumbnails"
-	switch runtime.GOOS {
-	case "darwin":
-		installHint = "Optional — run 'brew install ffmpeg' for audio waveforms and video thumbnails"
-	case "linux":
-		installHint = "Optional — run 'sudo apt install ffmpeg' (or your distro's package manager) for audio waveforms and video thumbnails"
-	case "windows":
-		installHint = "Optional — run 'winget install Gyan.FFmpeg' for audio waveforms and video thumbnails"
 	}
 	return doctorCheck{
 		Name:   "ffmpeg",
 		Status: "warn",
-		Detail: "Not found (images still work; audio waveforms and video posters need ffmpeg)",
-		Hint:   installHint,
+		Detail: "Audio and video tools are unavailable",
+		Hint:   "Enable Audio & video tools in Settings → General for waveforms, video previews and clip export.",
 	}
 }
 

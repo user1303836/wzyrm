@@ -447,6 +447,10 @@ type HubStatus struct {
 	DataDir            string          `json:"data_dir"`
 	UptimeSec          int64           `json:"uptime_sec"`
 	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`
+	FFmpegManaged      bool            `json:"ffmpeg_managed"`
+	FFmpegInstalling   bool            `json:"ffmpeg_installing"`
+	FFmpegPath         string          `json:"ffmpeg_path"`
+	FFprobePath        string          `json:"ffprobe_path"`
 	YtdlpEnabled       bool            `json:"ytdlp_enabled"`
 	YtdlpManaged       bool            `json:"ytdlp_managed"`
 	YtdlpVersion       string          `json:"ytdlp_version"`

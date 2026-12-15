@@ -13,6 +13,7 @@ import (
 	_ "image/png"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -47,35 +48,34 @@ type Processor struct {
 	db          *db.DB
 	store       *storage.Manager
 	bus         *events.Bus
-	ffmpegPath  string
-	ffprobePath string
+	toolsMu     sync.RWMutex
+	tools       FFmpegPaths
 	enabled     bool
 	queue       chan string
 	rebuild     chan struct{}
+	backfill    chan struct{}
 	visualMu    sync.Mutex
 	visualAfter string
 	visualWork  chan struct{}
 }
 
 func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, bus *events.Bus) *Processor {
-	ffmpeg := FindBinary(cfg.Media.FFmpegPath, "ffmpeg")
-	ffprobe := FindBinary(cfg.Media.FFprobePath, "ffprobe")
 	return &Processor{
-		db:          database,
-		store:       store,
-		bus:         bus,
-		ffmpegPath:  ffmpeg,
-		ffprobePath: ffprobe,
-		enabled:     cfg.Media.EnableProcessing,
-		queue:       make(chan string, 256),
-		rebuild:     make(chan struct{}, 1),
-		visualWork:  make(chan struct{}, 1),
+		db:         database,
+		store:      store,
+		bus:        bus,
+		tools:      ResolveFFmpeg(cfg),
+		enabled:    cfg.Media.EnableProcessing,
+		queue:      make(chan string, 256),
+		rebuild:    make(chan struct{}, 1),
+		backfill:   make(chan struct{}, 1),
+		visualWork: make(chan struct{}, 1),
 	}
 }
 
 func FindBinary(configured, name string) string {
 	if configured != "" {
-		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
+		if executable(configured) {
 			return configured
 		}
 		if !strings.ContainsAny(configured, "/\\") {
@@ -100,7 +100,7 @@ func FindBinary(configured, name string) string {
 		}
 		for _, dir := range dirs {
 			candidate := filepath.Join(dir, name)
-			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			if executable(candidate) {
 				return candidate
 			}
 		}
@@ -108,15 +108,68 @@ func FindBinary(configured, name string) string {
 	return ""
 }
 
+func executable(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && (runtime.GOOS == "windows" || st.Mode().Perm()&0o111 != 0)
+}
+
+type FFmpegPaths struct {
+	FFmpeg, FFprobe string
+	Managed         bool
+}
+
+func ResolveFFmpeg(cfg *config.Config) FFmpegPaths {
+	resolve := func(configured, name string) (string, bool) {
+		configured = strings.TrimSpace(configured)
+		if configured != "" {
+			if path := FindBinary(configured, name); path != "" {
+				return path, false
+			}
+		}
+		managed := filepath.Join(cfg.DataDir, "bin", name)
+		if runtime.GOOS == "windows" {
+			managed += ".exe"
+		}
+		if executable(managed) {
+			return managed, true
+		}
+		// A broken explicit override must not silently run an unrelated PATH binary.
+		if configured != "" {
+			return "", false
+		}
+		return FindBinary("", name), false
+	}
+	ffmpeg, managed := resolve(cfg.Media.FFmpegPath, "ffmpeg")
+	ffprobe, probeManaged := resolve(cfg.Media.FFprobePath, "ffprobe")
+	return FFmpegPaths{FFmpeg: ffmpeg, FFprobe: ffprobe, Managed: managed || probeManaged}
+}
+
+func (paths FFmpegPaths) Available() bool {
+	return paths.FFmpeg != "" && paths.FFprobe != ""
+}
+
+func (p *Processor) FFmpegPaths() FFmpegPaths {
+	if p == nil {
+		return FFmpegPaths{}
+	}
+	p.toolsMu.RLock()
+	defer p.toolsMu.RUnlock()
+	return p.tools
+}
+
+func (p *Processor) ReloadFFmpeg(cfg *config.Config) {
+	paths := ResolveFFmpeg(cfg)
+	p.toolsMu.Lock()
+	p.tools = paths
+	p.toolsMu.Unlock()
+}
+
 func (p *Processor) HasFFmpeg() bool {
-	return p.ffmpegPath != "" && p.ffprobePath != ""
+	return p.FFmpegPaths().Available()
 }
 
 func (p *Processor) FFmpegPath() string {
-	if p == nil {
-		return ""
-	}
-	return p.ffmpegPath
+	return p.FFmpegPaths().FFmpeg
 }
 
 func (p *Processor) Start(ctx context.Context) {
@@ -142,6 +195,9 @@ func (p *Processor) previewWorker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-p.backfill:
+			p.backfillMedia(ctx)
+			continue
 		case <-p.rebuild:
 		}
 		after := ""
@@ -241,7 +297,7 @@ func (p *Processor) processImage(ctx context.Context, att *model.Attachment) {
 	img, format, err := image.Decode(f)
 	if err != nil {
 		// Fallback to ffmpeg thumbnail for HEIC/AVIF/etc.
-		if p.ffmpegPath != "" {
+		if p.FFmpegPath() != "" {
 			p.extractVideoOrImageThumbFFmpeg(ctx, att, inputPath, true)
 		}
 		return
@@ -280,6 +336,15 @@ func (p *Processor) processVideo(ctx context.Context, att *model.Attachment) {
 	p.extractVideoOrImageThumbFFmpeg(ctx, att, inputPath, false)
 }
 
+func preserveMetadata(existing, probed map[string]any) map[string]any {
+	if len(existing) == 0 || len(probed) == 0 {
+		return probed
+	}
+	merged := maps.Clone(existing)
+	maps.Copy(merged, probed)
+	return merged
+}
+
 func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *model.Attachment, inputPath string, isImage bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -291,38 +356,20 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 		return
 	}
 
-	thumbPath := filepath.Join(p.store.DerivedDir, att.ID+".jpg")
-	ffCtx, cancel2 := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel2()
-
-	seek := "00:00:01"
-	if isImage || (meta.DurationMs != nil && *meta.DurationMs < 1500) {
-		seek = "00:00:00"
-	}
-
-	cmd := exec.CommandContext(ffCtx, p.ffmpegPath,
-		"-y", "-ss", seek, "-i", inputPath,
-		"-vframes", "1",
-		"-vf", "scale='min(800,iw)':-2",
-		"-q:v", "4",
-		thumbPath,
-	)
-	if err := cmd.Run(); err != nil {
-		_ = os.Remove(thumbPath)
-		thumbPath = ""
-	} else if st, statErr := os.Stat(thumbPath); statErr != nil || st.Size() <= 0 {
-		_ = os.Remove(thumbPath)
-		thumbPath = ""
-	}
-
-	var spritePath string
+	var thumbPath, spritePath string
 	var spriteFrames *int
-	if !isImage {
+	if !previewExists(att.ThumbPath) {
+		thumbPath = p.generatePoster(ctx, att.ID, inputPath, isImage || (meta.DurationMs != nil && *meta.DurationMs < 1500))
+	}
+	if !isImage && !hasVideoSprite(att) {
 		sp, frames := p.generateVideoSprite(ctx, att.ID, inputPath, meta.DurationMs)
 		if sp != "" && frames > 0 {
 			spritePath = sp
 			spriteFrames = &frames
 		}
+	}
+	if !meta.OK && thumbPath == "" && spritePath == "" {
+		return
 	}
 
 	var metaMap map[string]any
@@ -335,8 +382,8 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 			}
 		}
 		metaMap = buildImageMetadata(FileExtension(att.Filename), att.MimeType, "", thumbImg)
-	} else {
-		metaMap = buildVideoMetadata(FileExtension(att.Filename), att.MimeType, meta)
+	} else if meta.OK {
+		metaMap = preserveMetadata(att.Metadata, buildVideoMetadata(FileExtension(att.Filename), att.MimeType, meta))
 	}
 
 	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
@@ -355,8 +402,32 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 	}
 }
 
+func (p *Processor) generatePoster(ctx context.Context, id, inputPath string, firstFrame bool) string {
+	tmp, err := os.CreateTemp(p.store.DerivedDir, id+"-*.jpg")
+	if err != nil {
+		return ""
+	}
+	path := tmp.Name()
+	tmp.Close()
+	defer os.Remove(path)
+	seek := "00:00:01"
+	if firstFrame {
+		seek = "00:00:00"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.FFmpegPath(),
+		"-y", "-ss", seek, "-i", inputPath,
+		"-vframes", "1", "-vf", "scale='min(800,iw)':-2", "-q:v", "4", path)
+	dest := filepath.Join(p.store.DerivedDir, id+".jpg")
+	if cmd.Run() != nil || !previewExists(path) || os.Rename(path, dest) != nil {
+		return ""
+	}
+	return dest
+}
+
 func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath string, durMs *int64) (string, int) {
-	if p.ffmpegPath == "" {
+	if p.FFmpegPath() == "" {
 		return "", 0
 	}
 	const targetFrames = SpriteFrameCount
@@ -384,7 +455,7 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 	sCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(sCtx, p.ffmpegPath,
+	cmd := exec.CommandContext(sCtx, p.FFmpegPath(),
 		"-y", "-v", "error", "-i", inputPath,
 		"-frames:v", "1",
 		"-vf", vf,
@@ -468,9 +539,19 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 }
 
 func (p *Processor) saveAudioDetails(ctx context.Context, att *model.Attachment, inputPath, mimeType string, meta probedMedia) {
-	wfCtx, cancel2 := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel2()
-	waveform := p.computeAudioWaveform(wfCtx, inputPath, 120, meta.DurationMs)
+	var waveform []float32
+	if len(att.Waveform) == 0 {
+		wfCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		waveform = p.computeAudioWaveform(wfCtx, inputPath, 120, meta.DurationMs)
+	}
+	if !meta.OK && len(waveform) == 0 {
+		return
+	}
+	var metadata map[string]any
+	if meta.OK {
+		metadata = preserveMetadata(att.Metadata, buildAudioMetadata(FileExtension(att.Filename), mimeType, meta))
+	}
 
 	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
 		Kind:          "audio",
@@ -480,7 +561,7 @@ func (p *Processor) saveAudioDetails(ctx context.Context, att *model.Attachment,
 		BitDepth:      meta.BitDepth,
 		AudioChannels: meta.AudioChannels,
 		Waveform:      waveform,
-		Metadata:      buildAudioMetadata(FileExtension(att.Filename), mimeType, meta),
+		Metadata:      metadata,
 	}); err == nil && ev != nil {
 		p.bus.Publish(ev)
 	}
@@ -489,7 +570,7 @@ func (p *Processor) saveAudioDetails(ctx context.Context, att *model.Attachment,
 // SliceAudio trims [startMs, endMs] from inputPath into a temp file in outDir.
 // Caller is responsible for removing outPath after serving.
 func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename string, startMs, endMs int64, outDir string) (outPath, outFilename, outMime string, err error) {
-	if p.ffmpegPath == "" {
+	if p.FFmpegPath() == "" {
 		return "", "", "", fmt.Errorf("ffmpeg not available")
 	}
 	if startMs < 0 || endMs <= startMs {
@@ -500,7 +581,7 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 	defer cancel()
 
 	var pcmCodec string
-	if p.ffprobePath != "" {
+	if p.FFmpegPaths().FFprobe != "" {
 		meta := p.probeMedia(sCtx, inputPath)
 		if strings.HasPrefix(meta.AudioCodec, "pcm_") {
 			pcmCodec = meta.AudioCodec
@@ -577,7 +658,7 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 	args = append(args, outPath)
 
 	triedPCM := len(codecArgs) == 2 && codecArgs[1] == "pcm_s16le"
-	if err := exec.CommandContext(sCtx, p.ffmpegPath, args...).Run(); err != nil {
+	if err := exec.CommandContext(sCtx, p.FFmpegPath(), args...).Run(); err != nil {
 		// Fall back to PCM WAV if the original codec is unavailable.
 		_ = os.Remove(outPath)
 		if !triedPCM {
@@ -590,7 +671,7 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 			outPath = tmp2.Name()
 			tmp2.Close()
 			fbArgs := []string{"-y", "-v", "error", "-i", inputPath, "-ss", startSec, "-t", durSec, "-vn", "-c:a", "pcm_s16le", outPath}
-			if err3 := exec.CommandContext(sCtx, p.ffmpegPath, fbArgs...).Run(); err3 != nil {
+			if err3 := exec.CommandContext(sCtx, p.FFmpegPath(), fbArgs...).Run(); err3 != nil {
 				_ = os.Remove(outPath)
 				return "", "", "", fmt.Errorf("%w: %v", ErrUnprocessableMedia, err3)
 			}
@@ -603,7 +684,7 @@ func (p *Processor) SliceAudio(ctx context.Context, inputPath, origFilename stri
 		_ = os.Remove(outPath)
 		return "", "", "", ErrInvalidSliceRange
 	}
-	if p.ffprobePath != "" {
+	if p.FFmpegPaths().FFprobe != "" {
 		outMeta := p.probeMedia(sCtx, outPath)
 		if !outMeta.OK || !outMeta.HasAudio || outMeta.DurationMs == nil || *outMeta.DurationMs <= 0 {
 			_ = os.Remove(outPath)
@@ -663,10 +744,11 @@ type probedMedia struct {
 
 func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedia {
 	var res probedMedia
-	if p.ffprobePath == "" {
+	probe := p.FFmpegPaths().FFprobe
+	if probe == "" {
 		return res
 	}
-	cmd := exec.CommandContext(ctx, p.ffprobePath,
+	cmd := exec.CommandContext(ctx, probe,
 		"-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", inputPath,
 	)
 	out, err := cmd.Output()
@@ -780,7 +862,7 @@ func detectBitDepth(bitsPerSample int, bitsPerRawSample, codecName, sampleFmt st
 
 func (p *Processor) computeAudioWaveform(ctx context.Context, inputPath string, bins int, durationMs *int64) []float32 {
 	// Limit PCM read to first 15 minutes at 8kHz mono s16le (~14.4 MB max) to stay fast & bounded
-	cmd := exec.CommandContext(ctx, p.ffmpegPath,
+	cmd := exec.CommandContext(ctx, p.FFmpegPath(),
 		"-v", "error", "-i", inputPath,
 		"-t", "900",
 		"-ac", "1", "-ar", "8000", "-f", "s16le", "-",

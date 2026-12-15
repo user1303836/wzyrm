@@ -42,11 +42,11 @@ Paste screenshots one after another. Drag the previews into order or focus a pre
 
 To skip the composer, drop files directly onto a sidebar channel. Or hold `Option` on Mac or `Alt` on Windows and Linux while dragging files over the window. Drop on a channel in the palette and use **Jump** to see the result.
 
-### Global Quick-Capture, Dock Drop & Double-`Cmd+C` (Desktop)
+### Global Quick Capture, Dock Drop & Double-Copy (Desktop)
 
 - **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.
 - Drag files onto the **wzyrm Dock icon** on macOS to save them in the default permanent channel.
-- **Opt-In Double-`Cmd+C` Silent Stash:** Disabled by default. Enable it anytime from the menu-bar/tray icon or **Settings -> General**. When enabled, pressing `Cmd+C` twice quickly on text, a URL, or an image in any app silently stashes it into `#_` with zero Accessibility permission prompts.
+- **Double-Copy Silent Stash** is off by default. Enable it in the tray or **Settings → General**. Press `Cmd+C` on Mac or `Ctrl+C` on Windows twice quickly to save text, a link, or an image to Scratchpad. On Linux, use Quick Capture instead.
 
 ### Automatic Media Downloads & Readable Articles
 
@@ -86,7 +86,9 @@ For later saves, use the arrival above the status strip to drag, copy, keep on t
 
 Run `./bin/wzyrm doctor` anytime (add `--json` for scripts) to check `data_dir`, `storage`, `hub`, `ffmpeg`, `ytdlp`, `tailscale`, and `tailscale_serve` with plain-English pass/warn/fail fix hints.
 
-Both `ffmpeg` and `yt-dlp` are optional—`wzyrm` detects them automatically once installed. You can also install or update a SHA-256-verified managed `yt-dlp` binary in one click from **Settings -> General** (or via `./bin/wzyrm setup --install-ytdlp`), with zero manual PATH setup:
+If a waveform or video preview is missing, choose **Enable** in the player or under **Settings → General → Audio & video tools**. The hub owner can install these tools for every connected device. Your selection stays in place, exports work immediately, and existing previews fill in automatically. Choose **Later** to keep using the originals.
+
+The hub detects existing tools. You can also install or update the optional media downloader from **Settings → General** or with `./bin/wzyrm setup --install-ytdlp`. For manual installation, run the appropriate command on the hub computer and restart the hub.
 
 | Platform | `ffmpeg` (waveforms, audio slices, video thumbs/sprites) | `yt-dlp` (multi-platform video/audio & YouTube captions) |
 | :--- | :--- | :--- |
@@ -124,7 +126,8 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 - **Post actions.** Hover for Copy, Pin, More and the move handle. Use **More** or right-click for Reply, Edit tags, sharing and other actions. **Archive** moves a post to the permanent `#archive` channel, creating it on first use. Choose **Undo** to move it back.
 - Choose **Remove file** to take just that file out of a post, or **Delete entire post** for the whole group. Use **Undo** or `Cmd/Ctrl+Z` outside a text field. You can also **Restore** a post or file from **Recently Deleted** at the bottom of the sidebar. Only **Delete permanently** and **Empty Trash** are final.
 - **Saved to #general** confirms the hub has your item. **Waiting to sync** means a copy is on this device and will retry when you reconnect. For **Couldn't save · Retry**, open **Transfers** from the status bar to retry or choose another channel. **Restore to composer** keeps the files on this device and pauses retries until you save again or discard. If you see a storage warning, keep the window open until the save succeeds.
-- **Metadata Inspector & Native File Icons:** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or choose **Inspect** from the post menu to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
+- **File icons follow your library.** A desktop with the right app installed shares its file-type icon with the hub. Other devices use that icon or show the extension when none is available.
+- **Metadata Inspector.** Click any non-media file card (such as `.xrns`, `.als`, `.psd`, `.blend`), press `i`, or choose **Inspect** from the post menu to view real OS file-type icons, audio/video/image technical metadata, clickable dominant color swatches, file location (**Reveal in Finder**), and clickable `.ext` Quick Find pills.
 - **Workspace tools.** Hover over the right rail for tool names and shortcuts. In a narrow window, open **More** in the header. **Pinned items** (`Cmd/Ctrl+Shift+P`) opens the channel’s pins.
 - **Quick Look.** In Stream, Grid or Files, focus or point at an attachment. Hold `Space` to peek and release to dismiss, or tap to keep the preview open. Space opens a focused archived article in Reader. In **Audio**, press `↑`/`↓` to audition tracks. Use `Cmd/Ctrl` + `+`/`-`/`0` to adjust the desktop UI scale.
 - **Custom Shortcuts:** Press `?` or open **Settings -> Hotkeys** (`Cmd/Ctrl+,`) to rebind any shortcut.
@@ -142,7 +145,7 @@ Desktop copy puts image pixels or a file on the clipboard. Linux uses `wl-copy` 
 - **Export the shelf.** Choose **Export** on either shelf, or in an Are.na collection. A selection takes priority over a filter. Desktop asks where to put the folder and offers to reveal it. The browser downloads a ZIP. Open `INDEX.md` to read notes, follow source links or find an unavailable file. The `files/` folder keeps both copies of a repeated filename.
 - **Open a file in an editor.** Right-click an online attachment on desktop and choose **Open in Default App** or **Open with…**. The Inspector also has **Open with…**. Local linked files open in place. For other files, use **Save As** in the editor to keep your changes outside the app cache.
 - **Single or multi-file drag-out:** Grab any image, audio card, video, or project file directly—or select multiple items with hover checkboxes / `Cmd/Ctrl+Click` / `Shift+Click` and drag straight into Figma, Ableton Live, REAPER, or Finder/Explorer with miniaturized thumbnail/clump previews and exact original filenames. Use the **`⋮⋮`** move grip on any card to move items between channels cleanly.
-- **Waveform slice drag-out:** Hold `Shift` and drag across any audio waveform (or click the **Trim** icon) to select a region, loop-audition it, and drag the **Drag slice** handle straight onto a DAW track (requires `ffmpeg` on the hub; downloads the trimmed clip in browsers).
+- **Export part of a recording.** Hold `Shift` and drag across the waveform to select a loop. Drag **Drag Slice** onto a DAW track or use **Download trimmed slice** in a browser.
 - **Trim a video.** Click the filename below a video and choose **Trim**. Drag either end of the filmstrip to see the cut frame, or drag the top edge to move the whole selection. Click the video or press `Space` to loop the cut. **Reset** restores the full timeline. Use **Drag Clip** to export the MP4 or **Save Clip** to keep the range in the channel.
 - **Fine-tune playback.** Drag across the filmstrip to seek. Press `J` or `L` to skip five seconds, `M` to mute, and `,` or `.` to step while paused. `I` and `O` set the start and end at the playhead. With a handle focused, the arrow keys nudge it, `Shift` plus an arrow moves it one second, and `Home` or `End` takes it to its limit. `Esc` leaves Trim before closing the preview.
 - **Keep a selection.** **Save Clip** for video and **Save Loop** for audio both keep a reference to the original file. **Save Frame** and **Save Crop** create full-resolution PNGs. Select **From** to return to the source and restore the selection.

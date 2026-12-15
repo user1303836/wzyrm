@@ -5439,6 +5439,7 @@ version = "0.3.2"
 dependencies = [
  "drag",
  "futures-util",
+ "gtk",
  "image",
  "objc2",
  "objc2-app-kit",

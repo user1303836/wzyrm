@@ -29,6 +29,8 @@
   import { collectionEntries, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
 
   let {
     item,
@@ -171,6 +173,8 @@
   }
 
   const inTauri = isTauri();
+  const tools = useMediaTools();
+  let regionPrompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   const selectionMode = $derived(selectedIds.size > 0);
 
   const arena = $derived(onOpenArena ? arenaCollections(item) : []);
@@ -361,6 +365,7 @@
       else if (text) {
         if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
       }
+      else if (savedRegion && tools.missing) return regionPrompt?.show();
       else if (file) await copyAttachments([file]);
       else return;
       done();
@@ -524,10 +529,10 @@
       </button>
       {#if savedRegion && !savedRegion.source_offline}
         {@const file = savedRegion}
-        <button type="button" draggable={!inTauri}
-          onpointerdown={(e) => beginNativePointerDrag(e, () => [file], { onError: onDragError })}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, file)}
-          onclick={() => onDownloadAttachment?.(file)}
+        <button type="button" draggable={!inTauri && !tools.missing}
+          onpointerdown={(e) => tools.missing ? regionPrompt?.show() : beginNativePointerDrag(e, () => [file], { onError: onDragError })}
+          ondragstart={(e) => !inTauri && !tools.missing && setBrowserAttachmentDragData(e, file)}
+          onclick={() => tools.missing ? regionPrompt?.show() : onDownloadAttachment?.(file)}
           title="Download"
           class="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab">
           <Icon name="grip" size={13} />{file.kind === 'video' ? 'Drag Clip' : 'Drag Slice'}
@@ -536,6 +541,7 @@
     </div>
   {/if}
 
+  {#if savedRegion}<MediaToolsPrompt bind:this={regionPrompt} />{/if}
   {#if source?.derived_kind === 'article_quote'}
     <blockquote class="border-l-2 border-[var(--border-strong)] pl-3 text-[13.5px] whitespace-pre-wrap break-words">{source.quote}</blockquote>
     {#if /^https?:\/\//i.test(source.source_url)}
@@ -1075,6 +1081,10 @@
         </div>
       {/each}
     </div>
+  {/if}
+
+  {#if videos.length}
+    <MediaToolsPrompt missingPreview={videos.some(v => !v.source_offline && (!v.thumb_url || !v.sprite_url))} />
   {/if}
 
   <!-- Audio Waveform Players -->

@@ -282,3 +282,29 @@ func TestExtIconCacheEndpoints(t *testing.T) {
 		t.Fatalf("cached PNG bytes mismatch: got %d bytes, want %d bytes", getRec.Body.Len(), len(pngData))
 	}
 }
+
+func TestExtIconLegacyWritesCannotReplaceRegisteredIcons(t *testing.T) {
+	srv, _ := newTestServer(t)
+	h := srv.Handler()
+	const url = "/api/v1/ext-icons/als"
+	legacy := makeTestPNG(t, 32, 32)
+	registered := makeTestPNG(t, 64, 64)
+	put := func(data []byte, source string, status int) {
+		t.Helper()
+		rec := doReq(h, http.MethodPut, url, bytes.NewReader(data), map[string]string{
+			"Content-Type": "image/png", "X-Wzyrm-Icon-Source": source,
+		})
+		if rec.Code != status {
+			t.Fatalf("PUT source %q got %d, want %d", source, rec.Code, status)
+		}
+	}
+	put(legacy, "", http.StatusNoContent)
+	put(registered, "registered", http.StatusNoContent)
+	put(legacy, "", http.StatusNoContent)
+	put(legacy[:16], "registered", http.StatusBadRequest)
+	put(makeTestPNG(t, 513, 1), "registered", http.StatusBadRequest)
+	got := doReq(h, http.MethodGet, url, nil, nil)
+	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), registered) {
+		t.Fatal("registered icon was lost after a legacy or invalid upload")
+	}
+}

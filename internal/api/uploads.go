@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -438,10 +439,7 @@ func (s *Server) handleAttachmentMetadata(w http.ResponseWriter, r *http.Request
 
 const maxExtIconBytes = 64 * 1024
 
-var (
-	extIconNameRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
-	pngMagicBytes = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-)
+var extIconNameRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 
 func parseExtIconName(raw string) (string, bool) {
 	ext := strings.ToLower(strings.TrimSpace(raw))
@@ -507,12 +505,25 @@ func (s *Server) handlePutExtIcon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "icon exceeds 64KB limit")
 		return
 	}
-	if len(data) < len(pngMagicBytes) || !bytes.Equal(data[:len(pngMagicBytes)], pngMagicBytes) {
+	dim, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || dim.Width > 512 || dim.Height > 512 {
+		writeError(w, http.StatusBadRequest, "PNG icon up to 512 by 512 pixels required")
+		return
+	}
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 		writeError(w, http.StatusBadRequest, "valid PNG image required")
 		return
 	}
 
 	dstPath := s.extIconPath(ext)
+	s.extIconMu.Lock()
+	defer s.extIconMu.Unlock()
+	// Older desktops uploaded the generic document for unregistered extensions.
+	if existing, err := os.ReadFile(dstPath); err == nil &&
+		(r.Header.Get("X-Wzyrm-Icon-Source") != "registered" || bytes.Equal(data, existing)) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	dir := filepath.Dir(dstPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -574,7 +585,7 @@ func (s *Server) handleSliceAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.media == nil || !s.media.HasFFmpeg() {
-		writeError(w, http.StatusServiceUnavailable, "ffmpeg and ffprobe are required for slice export")
+		writeError(w, http.StatusServiceUnavailable, "Enable audio and video tools in Settings to export this selection.")
 		return
 	}
 

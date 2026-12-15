@@ -17,8 +17,37 @@ use crate::AppState;
 const POLL_INTERVAL_MS: u64 = 150;
 const DOUBLE_COPY_WINDOW_MS: u64 = 450;
 const STASH_COOLDOWN_MS: u64 = 1500;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(any(target_os = "windows", test))]
+const MAX_DIB_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct DoubleCopyCapabilities {
+    pub supported: bool,
+    pub supports_images: bool,
+    pub reason: Option<String>,
+}
+
+fn capabilities_for(os: &str) -> DoubleCopyCapabilities {
+    let reason = match os {
+        "macos" | "windows" => None,
+        "linux" => {
+            Some("This app can’t detect repeated copies on Linux. Use Quick Capture instead.")
+        }
+        _ => Some("Double-Copy is unavailable on this platform. Use Quick Capture instead."),
+    };
+    DoubleCopyCapabilities {
+        supported: reason.is_none(),
+        supports_images: reason.is_none(),
+        reason: reason.map(str::to_owned),
+    }
+}
+
+#[tauri::command]
+pub fn get_double_copy_capabilities() -> DoubleCopyCapabilities {
+    capabilities_for(std::env::consts::OS)
+}
 
 static LAST_APP_WRITE: AtomicI64 = AtomicI64::new(-1);
 
@@ -32,6 +61,8 @@ pub(crate) fn record_app_write() {
 pub enum ClipboardPayload {
     Text(String),
     ImagePng(Vec<u8>),
+    #[cfg(any(target_os = "windows", test))]
+    ImageDib(Vec<u8>),
 }
 
 impl ClipboardPayload {
@@ -39,6 +70,8 @@ impl ClipboardPayload {
         let (tag, bytes): (u8, &[u8]) = match self {
             Self::Text(s) => (1, s.as_bytes()),
             Self::ImagePng(b) => (2, b.as_slice()),
+            #[cfg(any(target_os = "windows", test))]
+            Self::ImageDib(b) => (3, b.as_slice()),
         };
         let mut hasher = DefaultHasher::new();
         hasher.write_u8(tag);
@@ -176,6 +209,7 @@ impl ClipboardWatcher {
     }
 
     pub fn set_enabled(&self, app: &AppHandle, enable: bool) {
+        let enable = enable && get_double_copy_capabilities().supported;
         let mut guard = match self.state.lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -245,6 +279,9 @@ fn spawn_watcher_loop(
                         continue;
                     }
                     let payload = read_clipboard_payload();
+                    if read_clipboard_change_count() != Some(count) {
+                        continue;
+                    }
                     let fp = payload.as_ref().map(ClipboardPayload::fingerprint);
                     if detector.observe(count, fp, now_ms()) {
                         if let Some(item) = payload {
@@ -272,44 +309,47 @@ async fn post_clipboard_to_hub(
     let base = normalize_hub_url(hub_url);
     let url = format!("{base}/api/v1/channels/_/items");
 
-    let (req, kind) = match payload {
+    let image_request = |bytes: Vec<u8>| -> Result<_, String> {
+        let part = Part::bytes(bytes)
+            .file_name(format!("clipboard-{}.png", now_ms()))
+            .mime_str("image/png")
+            .map_err(|e| format!("invalid image mime: {e}"))?;
+        let form = Form::new()
+            .text("source_device", device.to_owned())
+            .part("files", part);
+        Ok(client.post(&url).multipart(form))
+    };
+    let (mut req, kind) = match payload {
         ClipboardPayload::Text(body) => {
-            let mut req = client
-                .post(&url)
-                .json(&serde_json::json!({
-                    "body": body,
-                    "source_device": device,
-                }));
-            if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
-                req = req.bearer_auth(tok);
-            }
+            let req = client.post(&url).json(&serde_json::json!({
+                "body": body,
+                "source_device": device,
+            }));
             (req, "text")
         }
-        ClipboardPayload::ImagePng(bytes) => {
-            let filename = format!("clipboard-{}.png", now_ms());
-            let part = Part::bytes(bytes)
-                .file_name(filename)
-                .mime_str("image/png")
-                .map_err(|e| format!("invalid image mime: {e}"))?;
-            let form = Form::new()
-                .text("source_device", device.to_owned())
-                .part("files", part);
-            let mut req = client
-                .post(&url)
-                .multipart(form);
-            if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
-                req = req.bearer_auth(tok);
-            }
-            (req, "image")
+        ClipboardPayload::ImagePng(bytes) => (image_request(bytes)?, "image"),
+        #[cfg(any(target_os = "windows", test))]
+        ClipboardPayload::ImageDib(bytes) => {
+            let png = tokio::task::spawn_blocking(move || dib_to_png(bytes))
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("This clipboard image is too large or uses an unsupported format.")?;
+            (image_request(png)?, "image")
         }
     };
+    if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
 
     let resp = req
         .send()
         .await
         .map_err(|e| format!("failed to stash clipboard item: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("hub returned HTTP {} for clipboard stash", resp.status()));
+        return Err(format!(
+            "hub returned HTTP {} for clipboard stash",
+            resp.status()
+        ));
     }
 
     let created = resp.json::<CreatedItemResponse>().await.ok();
@@ -322,10 +362,7 @@ async fn post_clipboard_to_hub(
     })
 }
 
-async fn stash_clipboard_payload(
-    app: &AppHandle,
-    payload: ClipboardPayload,
-) -> Result<(), String> {
+async fn stash_clipboard_payload(app: &AppHandle, payload: ClipboardPayload) -> Result<(), String> {
     let cfg = load_hub_config(app);
     let state = app.state::<AppState>();
     let stashed = post_clipboard_to_hub(
@@ -362,7 +399,10 @@ fn read_clipboard_payload() -> Option<ClipboardPayload> {
         let pb = NSPasteboard::generalPasteboard();
 
         // Finder file copies populate FileURL + icon TIFF + bare filename text; never stash as text/icon.
-        if pb.stringForType(unsafe { NSPasteboardTypeFileURL }).is_some() {
+        if pb
+            .stringForType(unsafe { NSPasteboardTypeFileURL })
+            .is_some()
+        {
             return None;
         }
 
@@ -401,43 +441,106 @@ fn read_clipboard_change_count() -> Option<i64> {
     unsafe { Some(windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() as i64) }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn dib_to_png(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageDecoder, ImageFormat};
+    use std::io::Cursor;
+
+    if bytes.len() < 40 || bytes.len() > MAX_DIB_BYTES {
+        return None;
+    }
+    let field = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    let size = field(0);
+    let depth = u16::from_le_bytes([bytes[14], bytes[15]]);
+    let compression = field(16);
+    if !matches!(size, 40 | 52 | 56 | 108 | 124) || !matches!(compression, 0 | 3) {
+        return None;
+    }
+    let colors = match field(32) {
+        0 if depth <= 8 => 1 << depth,
+        n if n <= 256 => n,
+        _ => return None,
+    };
+    // CF_DIB omits the BMP file header. Only the 40-byte header stores RGB masks externally.
+    let masks = if size == 40 && compression == 3 {
+        12
+    } else {
+        0
+    };
+    let offset = size + masks + colors * 4;
+    if offset as usize >= bytes.len() {
+        return None;
+    }
+    let mut header = [0u8; 14];
+    header[..2].copy_from_slice(b"BM");
+    header[2..6].copy_from_slice(&(14 + bytes.len() as u32).to_le_bytes());
+    header[10..14].copy_from_slice(&(14 + offset).to_le_bytes());
+    bytes.splice(..0, header);
+    let decoder = BmpDecoder::new(Cursor::new(bytes)).ok()?;
+    if decoder.total_bytes() > MAX_DIB_BYTES as u64 {
+        return None;
+    }
+    let image = DynamicImage::from_decoder(decoder).ok()?;
+    let mut out = Cursor::new(Vec::new());
+    image.write_to(&mut out, ImageFormat::Png).ok()?;
+    let png = out.into_inner();
+    (png.len() <= MAX_CLIPBOARD_IMAGE_BYTES).then_some(png)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn unicode_text(bytes: &[u8]) -> Option<ClipboardPayload> {
+    let units = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let text: String = char::decode_utf16(units.take_while(|&c| c != 0))
+        .map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    (!text.trim().is_empty()).then_some(ClipboardPayload::Text(text))
+}
+
 #[cfg(target_os = "windows")]
 fn read_clipboard_payload() -> Option<ClipboardPayload> {
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, OpenClipboard,
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
+    const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
 
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return None;
         }
-        let result = (|| {
-            let handle = GetClipboardData(CF_UNICODETEXT);
+        let read = |format, limit| {
+            let handle = GetClipboardData(format);
             if handle.is_null() {
                 return None;
             }
-            let ptr = GlobalLock(handle) as *const u16;
+            let len = GlobalSize(handle);
+            if len == 0 || len > limit {
+                return None;
+            }
+            let ptr = GlobalLock(handle).cast::<u8>();
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
+            let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
             GlobalUnlock(handle);
-            if text.trim().is_empty() {
-                None
-            } else {
-                Some(ClipboardPayload::Text(text))
-            }
-        })();
+            Some(bytes)
+        };
+        let payload = if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+            None
+        } else {
+            read(CF_DIBV5, MAX_DIB_BYTES)
+                .or_else(|| read(CF_DIB, MAX_DIB_BYTES))
+                .map(ClipboardPayload::ImageDib)
+                .or_else(|| read(CF_UNICODETEXT, 8 * 1024 * 1024).and_then(|b| unicode_text(&b)))
+        };
         CloseClipboard();
-        result
+        payload
     }
 }
 
@@ -456,6 +559,11 @@ pub fn apply_double_copy_setting(
     enabled: bool,
     emit_event: bool,
 ) -> Result<bool, String> {
+    if enabled {
+        if let Some(reason) = get_double_copy_capabilities().reason {
+            return Err(reason);
+        }
+    }
     update_hub_config(app, |cfg| {
         cfg.double_copy_enabled = enabled;
     })?;
@@ -476,7 +584,8 @@ pub fn apply_double_copy_setting(
 
 #[tauri::command]
 pub fn get_double_copy_enabled(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.clipboard.is_enabled() || load_hub_config(&app).double_copy_enabled)
+    Ok(get_double_copy_capabilities().supported
+        && (state.clipboard.is_enabled() || load_hub_config(&app).double_copy_enabled))
 }
 
 #[tauri::command]
@@ -487,6 +596,67 @@ pub fn set_double_copy_enabled(app: AppHandle, enabled: bool) -> Result<bool, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_copy_capabilities_match_native_readers() {
+        for os in ["macos", "windows"] {
+            let caps = capabilities_for(os);
+            assert!(caps.supported && caps.supports_images);
+            assert!(caps.reason.is_none());
+        }
+        for os in ["linux", "unknown"] {
+            let caps = capabilities_for(os);
+            assert!(!caps.supported && !caps.supports_images);
+            assert!(caps.reason.unwrap().contains("Quick Capture"));
+        }
+        assert_eq!(
+            get_double_copy_capabilities().supported,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+    }
+
+    #[test]
+    fn windows_dib_v5_round_trips_alpha_and_top_down_pixels() {
+        let pixels =
+            image::RgbaImage::from_raw(1, 2, vec![255, 0, 20, 80, 33, 77, 190, 255]).unwrap();
+        let dib = crate::clipboard_write::dib_v5(pixels.clone());
+        let png = dib_to_png(dib).unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8(), pixels);
+    }
+
+    #[test]
+    fn windows_dib_preserves_row_padding_and_rejects_unsafe_sizes() {
+        let mut dib = vec![0u8; 40];
+        dib[0] = 40;
+        dib[4] = 1;
+        dib[8] = 2;
+        dib[12] = 1;
+        dib[14] = 24;
+        dib.extend_from_slice(&[10, 30, 90, 0, 60, 40, 20, 0]);
+        let png = dib_to_png(dib.clone()).unwrap();
+        assert_eq!(
+            image::load_from_memory(&png).unwrap().into_rgb8().as_raw(),
+            &[20, 40, 60, 90, 30, 10]
+        );
+        assert!(dib_to_png(dib[..39].to_vec()).is_none());
+        assert!(dib_to_png(dib[..44].to_vec()).is_none());
+        dib[4..8].copy_from_slice(&60_000i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&60_000i32.to_le_bytes());
+        assert!(dib_to_png(dib).is_none());
+    }
+
+    #[test]
+    fn windows_text_read_is_bounded_by_the_clipboard_allocation() {
+        assert_eq!(
+            unicode_text(&[65, 0, 0, 0, 66, 0]),
+            Some(ClipboardPayload::Text("A".into()))
+        );
+        assert_eq!(
+            unicode_text(&[65, 0, 66]),
+            Some(ClipboardPayload::Text("A".into()))
+        );
+        assert_eq!(unicode_text(&[32, 0, 0, 0]), None);
+    }
 
     #[test]
     fn fingerprint_distinguishes_payload_type_and_content() {
@@ -544,22 +714,29 @@ mod tests {
         assert!(d.observe(18, Some(fp_b), 6000));
     }
 
-    #[tokio::test]
-    async fn post_clipboard_text_sends_json_to_scratchpad() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn scratchpad_request(payload: ClipboardPayload, kind: &str) -> Vec<u8> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            assert!(req.contains("POST /api/v1/channels/_/items"));
-            assert!(req.contains("\"source_device\":\"Studio\""));
-            assert!(req.contains("https://example.com/clip"));
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(sock);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+            }
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.starts_with("post /api/v1/channels/_/items "));
+            assert!(headers.contains("authorization: bearer test-token"));
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap();
+            let mut request = vec![0; length.parse().unwrap()];
+            reader.read_exact(&mut request).await.unwrap();
 
             let body = r#"{"id":"item_clip_1"}"#;
             let resp = format!(
@@ -567,25 +744,49 @@ mod tests {
                 body.len(),
                 body
             );
-            sock.write_all(resp.as_bytes()).await.unwrap();
+            reader.get_mut().write_all(resp.as_bytes()).await.unwrap();
+            request
         });
 
         let client = reqwest::Client::new();
         let res = post_clipboard_to_hub(
             &client,
             &format!("http://{addr}"),
-            None,
+            Some("test-token"),
             "Studio",
-            ClipboardPayload::Text("https://example.com/clip".into()),
+            payload,
         )
         .await
         .unwrap();
-        server.await.unwrap();
-
         assert_eq!(res.channel, "_");
-        assert_eq!(res.kind, "text");
+        assert_eq!(res.kind, kind);
         assert_eq!(res.source, "double-copy");
         assert_eq!(res.item_id.as_deref(), Some("item_clip_1"));
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn post_clipboard_text_sends_json_to_scratchpad() {
+        let payload = ClipboardPayload::Text("https://example.com/clip".into());
+        let request = scratchpad_request(payload, "text").await;
+        let body: serde_json::Value = serde_json::from_slice(&request).unwrap();
+        assert_eq!(body["source_device"], "Studio");
+        assert_eq!(body["body"], "https://example.com/clip");
+    }
+
+    #[tokio::test]
+    async fn post_windows_dib_sends_png_to_scratchpad() {
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([31, 51, 81, 255]));
+        let dib = crate::clipboard_write::dib_v5(pixels);
+        let expected = dib_to_png(dib.clone()).unwrap();
+        let request = scratchpad_request(ClipboardPayload::ImageDib(dib), "image").await;
+        let multipart = String::from_utf8_lossy(&request);
+        assert!(multipart.contains("name=\"source_device\"\r\n\r\nStudio"));
+        assert!(multipart.contains("name=\"files\"; filename=\"clipboard-"));
+        assert!(multipart.contains("Content-Type: image/png"));
+        assert!(request
+            .windows(expected.len())
+            .any(|bytes| bytes == expected));
     }
 
     #[test]

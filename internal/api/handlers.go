@@ -93,6 +93,7 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 	}
 	ms := s.mediaSettings(ctx)
 	yt := s.ytdlpStatus(ctx)
+	paths, installing := s.ffmpegStatus()
 	at := s.autoTagSettings(ctx)
 
 	return model.SystemStatus{
@@ -106,7 +107,11 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			Listen:                s.cfg.Server.Listen,
 			DataDir:               s.cfg.DataDir,
 			UptimeSec:             uptime,
-			FFmpegEnabled:         s.media.HasFFmpeg(),
+			FFmpegEnabled:         paths.Available(),
+			FFmpegManaged:         paths.Managed,
+			FFmpegInstalling:      installing,
+			FFmpegPath:            paths.FFmpeg,
+			FFprobePath:           paths.FFprobe,
 			YtdlpEnabled:          yt.Installed,
 			YtdlpManaged:          yt.Managed,
 			YtdlpVersion:          yt.Version,
@@ -295,7 +300,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			LibraryID:          status.Hub.LibraryID,
 			StorageBackend:     s.store.Store.BackendName(),
 			TailscaleMode:      s.cfg.Tailscale.Mode,
-			FFmpegEnabled:      s.media.HasFFmpeg(),
+			FFmpegEnabled:      status.Hub.FFmpegEnabled,
 			YtdlpEnabled:       status.Hub.YtdlpEnabled,
 			AutoDownloadMedia:  status.Hub.AutoDownloadMedia,
 			AutoDownloadXMedia: status.Hub.AutoDownloadXMedia,

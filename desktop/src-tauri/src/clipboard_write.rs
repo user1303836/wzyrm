@@ -189,7 +189,7 @@ fn file_drop(paths: &[String]) -> Vec<u8> {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn dib_v5(mut image: image::RgbaImage) -> Vec<u8> {
+pub(crate) fn dib_v5(mut image: image::RgbaImage) -> Vec<u8> {
     // BITMAPV5HEADER with a top-down BGRA pixel array and explicit alpha mask.
     let mut bytes = vec![0u8; 124];
     bytes[0..4].copy_from_slice(&124u32.to_le_bytes());

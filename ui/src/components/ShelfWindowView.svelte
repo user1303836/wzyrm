@@ -7,6 +7,7 @@
     shouldIgnoreFileDrop, subscribeNativeOutboundDragEvents
   } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
+  import { provideMediaTools } from '../lib/mediaTools.svelte';
   import { shelfEntry, ShelfStore } from '../lib/shelf';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
@@ -17,6 +18,7 @@
   let libraryId = $state<string | null>(null);
   let channels = $state.raw<Channel[]>([]);
   let status = $state.raw<StatusResponse | null>(null);
+  provideMediaTools(() => status, next => status = next);
   let dragOver = $state(false);
   let pending = $state(0);
   let notice = $state('');
@@ -64,7 +66,7 @@
         const index = channelIndex(next, channels);
         channels = next;
         if (index.renamed.size && libraryId) void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
-      });
+      }, next => status = next);
     }
     function storage(e: StorageEvent) {
       if (e.key === 'wzyrm_library_id' && libraryId && getStoredLibraryId() !== libraryId) close();
