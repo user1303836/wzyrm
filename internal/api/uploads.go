@@ -95,6 +95,26 @@ func (s *Server) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
+// An interrupted chunk can leave bytes on disk beyond the last committed offset.
+func reconcileUploadFile(w http.ResponseWriter, sess *model.UploadSession) bool {
+	info, err := os.Stat(sess.TempPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "temp upload missing")
+		return false
+	}
+	if info.Size() < sess.ReceivedBytes {
+		writeError(w, http.StatusConflict, "Previously uploaded bytes are missing. Restart the upload.")
+		return false
+	}
+	if info.Size() > sess.ReceivedBytes {
+		if err := os.Truncate(sess.TempPath, sess.ReceivedBytes); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not discard interrupted chunk")
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAnyItemWriteScope(w, r); !ok {
 		return
@@ -124,6 +144,9 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !reconcileUploadFile(w, sess) {
+		return
+	}
 	f, err := os.OpenFile(sess.TempPath, os.O_WRONLY, 0o644)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "temp upload missing")
@@ -191,6 +214,9 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !reconcileUploadFile(w, sess) {
+		return
+	}
 	defer s.store.BeginIngest()()
 	hash, size, err := s.store.CommitTempFile(r.Context(), sess.TempPath)
 	if err != nil {
@@ -198,7 +224,10 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.db.CompleteUploadSession(r.Context(), sess.ID, hash, size); err != nil {
+	// The staging file has been consumed. A disconnect must not strand the session.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	if err := s.db.CompleteUploadSession(ctx, sess.ID, hash, size); err != nil {
 		mapDBError(w, err)
 		return
 	}

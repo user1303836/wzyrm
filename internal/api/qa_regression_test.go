@@ -623,3 +623,90 @@ func TestUploadSizeChecksKeepSessionResumable(t *testing.T) {
 	chunk(unknown, "unknown byte count", 0, 200)
 	finish(unknown, 200)
 }
+
+func TestResumedUploadOnlyUsesAcknowledgedBytes(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	for _, tc := range []struct {
+		name, onDisk, retry, want string
+	}{
+		{"short retry after interrupted chunk", "abcunfinished", "d", "abcd"},
+		{"complete after interrupted chunk", "abcunfinished", "", "abc"},
+		{"missing acknowledged bytes before retry", "a", "d", ""},
+		{"missing acknowledged bytes before complete", "a", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := filepath.Join(t.TempDir(), "upload")
+			if err := os.WriteFile(tmp, []byte(tc.onDisk), 0600); err != nil {
+				t.Fatal(err)
+			}
+			sess, err := d.CreateUploadSession(t.Context(), "recording.wav", "audio/wav", 0, tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.UpdateUploadProgress(t.Context(), sess.ID, 3); err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/v1/uploads/" + sess.ID
+			if tc.retry != "" {
+				rec := doReq(h, "PATCH", path, strings.NewReader(tc.retry), map[string]string{"X-Upload-Offset": "3"})
+				if tc.want == "" && rec.Code == http.StatusConflict {
+					return
+				}
+				if rec.Code != http.StatusOK || tc.want == "" {
+					t.Fatalf("unexpected retry response: %d %s", rec.Code, rec.Body)
+				}
+			}
+			rec := doReq(h, "POST", path+"/complete", nil, nil)
+			if tc.want == "" && rec.Code == http.StatusConflict {
+				return
+			}
+			if rec.Code != http.StatusOK || tc.want == "" || json.Unmarshal(rec.Body.Bytes(), sess) != nil {
+				t.Fatalf("unexpected completion: %d %s", rec.Code, rec.Body)
+			}
+			p, _ := s.store.Store.LocalPath(sess.SHA256)
+			if got, err := os.ReadFile(p); err != nil || string(got) != tc.want {
+				t.Fatalf("saved %q, want %q: %v", got, tc.want, err)
+			}
+		})
+	}
+}
+
+type disconnectAfterMove struct {
+	context.Context
+	path   string
+	cancel context.CancelFunc
+}
+
+func (c disconnectAfterMove) Done() <-chan struct{} {
+	if _, err := os.Stat(c.path); os.IsNotExist(err) {
+		c.cancel()
+	}
+	return c.Context.Done()
+}
+
+func TestUploadCompletionIsRetryableAfterDisconnect(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	tmp := filepath.Join(t.TempDir(), "upload")
+	if err := os.WriteFile(tmp, []byte("abcd"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := d.CreateUploadSession(t.Context(), "take.wav", "audio/wav", 4, tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateUploadProgress(t.Context(), sess.ID, 4); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/uploads/" + sess.ID + "/complete"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(disconnectAfterMove{ctx, tmp, cancel}, "POST", path, nil)
+	req.RemoteAddr = "127.0.0.1:55555"
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	retry := doReq(h, "POST", path, nil, nil)
+	if retry.Code != http.StatusOK || json.Unmarshal(retry.Body.Bytes(), sess) != nil || sess.Status != "complete" || sess.SHA256 == "" {
+		t.Fatalf("completion retry failed: %d %s", retry.Code, retry.Body)
+	}
+}
