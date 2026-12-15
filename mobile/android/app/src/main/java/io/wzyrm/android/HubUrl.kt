@@ -15,7 +15,9 @@ object HubUrl {
     private val IPV4_172_REGEX = Regex("^172\\.(\\d+)\\.")
     private val IPV4_100_REGEX = Regex("^100\\.(\\d+)\\.")
 
-    fun normalize(raw: String): String {
+    fun normalize(raw: String): String = withScheme(raw.substringBefore('#').substringBefore('?'))
+
+    private fun withScheme(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isEmpty()) return ""
         if (EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) || NON_PORT_SCHEME_REGEX.containsMatchIn(trimmed)) {
@@ -32,7 +34,7 @@ object HubUrl {
             val uri = URI(normalized)
             val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
             if (scheme != "http" && scheme != "https") return false
-            !uri.host.isNullOrBlank()
+            !uri.host.isNullOrBlank() && uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535)
         } catch (_: Exception) {
             false
         }
@@ -60,7 +62,7 @@ object HubUrl {
             val normalizedInput = if (EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) || NON_PORT_SCHEME_REGEX.containsMatchIn(trimmed)) {
                 trimmed
             } else if (trimmed.contains("/pair", ignoreCase = true) && trimmed.contains("?")) {
-                normalize(trimmed)
+                withScheme(trimmed)
             } else {
                 return null
             }
