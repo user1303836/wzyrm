@@ -31,7 +31,7 @@ export function createVoice(kernel: StretchProcessor, env: ReturnType<typeof cre
     gain = p.gain;
     gated = hold;
     off = Infinity;
-    age = Math.min(p.outputFrames - 1, Math.max(0, Math.round(offsetSec * outputRate)));
+    age = Number.isFinite(offsetSec) ? Math.min(p.outputFrames - 1, Math.max(0, Math.round(offsetSec * outputRate))) : 0;
     remaining = p.outputFrames - age;
     cursor = Math.max(p.start, Math.min(p.end - 1, p.start + age * ratio / p.stretchRatio));
     kernel.reset(cursor);
@@ -103,6 +103,7 @@ export function createVoice(kernel: StretchProcessor, env: ReturnType<typeof cre
 }
 
 export function samplerVoice(source: SampleSource, patch: SamplerPatch, outputRate = source.sampleRate) {
-  const processor = getTimeStretchAlgorithm(patch.timestretch.algorithm).create(source, outputRate);
-  return createVoice(processor, envelope, source.sampleRate, outputRate, compilePatch(patch, source.left.length, source.sampleRate, outputRate));
+  const settings = compilePatch(patch, source.left.length, source.sampleRate, outputRate);
+  const processor = getTimeStretchAlgorithm(settings.algorithm).create(source, outputRate);
+  return createVoice(processor, envelope, source.sampleRate, outputRate, settings);
 }

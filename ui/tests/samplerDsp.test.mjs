@@ -238,6 +238,37 @@ test('tiny, silent, anti-phase and mono samples are finite at extreme ratios', (
   }
 });
 
+test('a bad floating-point sample cannot mute the rest of a bounce or poison waveform levels', () => {
+  const src = sine(4800);
+  src.left[0] = NaN;
+  src.left[7] = Infinity;
+  src.right[23] = -Infinity;
+  for (const patch of [grain(1.1, 1.5), stretch(0.9, 2), flat]) {
+    const { samples, right } = render(patch, src);
+    assert.ok(samples.every(Number.isFinite) && right.every(Number.isFinite), patch.timestretch.algorithm);
+    assert.ok(samples.slice(-512).some(v => Math.abs(v) > 0.1));
+    const wav = Buffer.from(renderWav(src, patch, 16));
+    assert.ok(wav.subarray(-512).some(b => b !== 0));
+  }
+  assert.ok(buildPyramid(src).every(level => level.data.every(Number.isFinite)));
+});
+
+test('empty clips and invalid rates fail before emitting a fabricated WAV frame', () => {
+  assert.throws(() => renderWav(sine(0), flat), /empty/i);
+  for (const invalid of [0, -1, Infinity, NaN]) {
+    assert.throws(() => renderWav(original, flat, 16, invalid), /sample rate/i);
+    assert.throws(() => samplerVoice({ ...original, sampleRate: invalid }, flat), /sample rate/i);
+  }
+});
+
+test('an invalid start offset cannot leave a one-shot voice running forever', () => {
+  const voice = samplerVoice(sine(8), flat);
+  voice.trigger(false, NaN);
+  assert.equal(voice.renderBlock(new Float32Array(16), new Float32Array(16), 16), 8);
+  assert.equal(voice.playing, false);
+  assert.ok(voice.measure().every(Number.isFinite));
+});
+
 test('volume and pitch updates slew, with no jumps or retained tail in the output block', () => {
   const voice = samplerVoice({ left: new Float32Array(rate).fill(1), sampleRate: rate }, flat);
   const left = new Float32Array(128), right = new Float32Array(128);
@@ -348,6 +379,8 @@ test('patch validation and registry guard invalid data', () => {
 });
 
 test('old edits keep their cyclic settings and get safe Grain defaults', () => {
+  const unversioned = { ...flat, timestretch: undefined };
+  assert.deepEqual(renderWav(sine(8), unversioned), renderWav(sine(8), flat));
   const legacy = { ...flat, timestretch: {
     enabled: true, algorithm: 'akai-s950', stretchRatio: 1.25, cycleMs: 41, crossfadeRatio: 0.15
   } };

@@ -83,6 +83,8 @@ export function timeScale(p: SamplerPatch): number {
 
 // Stored patches cross the hub boundary. Clamp all fields and keep trim points on source frames.
 export function normalizePatch(p: SamplerPatch, frames: number, rate: number): NormalizedPatch {
+  if (!Number.isSafeInteger(frames) || frames < 1) throw new Error('This clip is empty.');
+  if (!Number.isFinite(rate) || rate <= 0) throw new Error('Invalid sample rate.');
   const a = p.adsr, t = p.timestretch;
   const start = Math.round(limit(p.startSec * rate, 0, frames - 1));
   const end = Math.round(limit(p.endSec * rate, start + 1, frames, frames));
@@ -114,6 +116,7 @@ export function normalizePatch(p: SamplerPatch, frames: number, rate: number): N
 }
 
 export function compilePatch(patch: SamplerPatch, frames: number, rate: number, outputRate = rate): VoiceSettings {
+  if (!Number.isFinite(outputRate) || outputRate <= 0) throw new Error('Invalid output sample rate.');
   const p = normalizePatch(patch, frames, rate);
   const start = Math.round(p.startSec * rate), end = Math.round(p.endSec * rate);
   const length = (end - start) * timeScale(p);

@@ -23,17 +23,24 @@ export function createAkaiCyclicStretch(source: SampleSource, outputRate: number
     age = blend = 0;
   }
 
+  const finite = Number.isFinite;
+  function sample(channel: Float32Array, index: number) {
+    const value = channel[index];
+    return finite(value) ? value : 0;
+  }
+
   function cubic(samples: Float32Array, pos: number) {
     const i = Math.floor(pos);
     const t = pos - i;
-    const b = samples[i];
+    const b = sample(samples, i);
     if (t === 0) return b;
-    const a = samples[Math.max(start, i - 1)], c = samples[Math.min(last, i + 1)], d = samples[Math.min(last, i + 2)];
+    const a = sample(samples, Math.max(start, i - 1)), c = sample(samples, Math.min(last, i + 1));
+    const d = sample(samples, Math.min(last, i + 2));
     return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
   }
 
   function mono(i: number) {
-    return (left[i] + right[i]) * 0.5;
+    return (sample(left, i) + sample(right, i)) * 0.5;
   }
 
   function distance(a: number, b: number, stride: number) {
