@@ -93,10 +93,10 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 - **Zero-model organization.** Lightweight local auto-tags, deterministic routing rules (**Settings → Rules**), per-file tags, and zero-copy watched folders (`[[watch]]`).
 
 ### Find
-- **Global & in-app Quick Find (`Cmd/Ctrl+Shift+K` / `Cmd/Ctrl+K`).** Natural phrases (`wav last week`, `screenshots from phone`) become editable filters with highlighted match excerpts across notes, files, articles, transcripts, and OCR text.
+- **Global & in-app Quick Find (`Cmd/Ctrl+Shift+K` / `Cmd/Ctrl+K`).** Natural phrases (`wav last week`, `screenshots from phone`) become editable filters with highlighted match excerpts across notes, files, articles, transcripts, and OCR text. Press `Cmd/Ctrl+Enter` to show more matches without losing your place.
 - **Clipboard & visual search.** Paste an image in Quick Find to locate exact duplicates and visually similar files, paste a URL to find previous saves (ignoring tracking params), or filter by color swatches, orientation, and **More like this**—no AI model required.
 - **Recently used & Saved around this time.** Recall the exact asset you dragged, copied, saved, or shared across devices (`used:7d`, `used:drag`), or open a cross-channel timeline around any item's capture timestamp.
-- **Purpose-built views.** Browse **Media** as a responsive Contact Sheet (Square/Justified, size slider, day groups, Shift-drag marquee, opt-in **Smart Duplicate Stacks**), **Files** as a sortable list, **Recent** for incoming phone drops, **Saved views** that preserve layout + filters together, and **Quiet Mode** (`Cmd/Ctrl+Shift+.`) for distraction-free browsing.
+- **Purpose-built views.** Browse **Media** as a responsive Contact Sheet (Square/Justified, size slider, day groups, Shift-drag marquee, opt-in **Smart Duplicate Stacks**), **Files** with library-wide sorting and extension counts, **Recent** for incoming phone drops, **Saved views** that preserve layout + filters together, and **Quiet Mode** (`Cmd/Ctrl+Shift+.`) for distraction-free browsing.
 
 ### Use
 - **Direct OS multi-file drag-out & Open With.** Select files from Stream, Grid, Files, Quick Find, or the persistent **Shelf** and drag straight into Figma, Ableton Live, REAPER, or Finder with miniaturized previews—or launch directly in installed editors via **Open with…**.
