@@ -4,16 +4,121 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
+
+func backupHub(t *testing.T) *Manager {
+	t.Helper()
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	files, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewManager(cfg, database, files)
+}
+
+func backupFixture(t *testing.T) (*Manager, string, string) {
+	t.Helper()
+	m := backupHub(t)
+	ctx := t.Context()
+	dest := t.TempDir()
+	if _, err := m.SetConfig(ctx, BackupConfig{Destination: dest}); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := m.db.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := m.store.Store.Put(ctx, strings.NewReader("original recording"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = m.db.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, Attachments: []db.CreateAttachmentInput{
+		{Kind: "file", Filename: "take.wav", BlobHash: hash, SizeBytes: size, StorageMode: "managed"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, dest, hash
+}
+
+func TestFailedBackupPreservesRetainedSnapshots(t *testing.T) {
+	m, dest, hash := backupFixture(t)
+	ctx := t.Context()
+	snaps := filepath.Join(ResolveBackupRoot(dest), "snapshots")
+	for i := 1; i <= KeepSnapshots; i++ {
+		if err := m.db.VacuumInto(ctx, filepath.Join(snaps, fmt.Sprintf("wzyrm-202501%02d-000000.db", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.store.Store.Delete(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Run(ctx); err == nil {
+		t.Fatal("backup succeeded without its original")
+	}
+	got := m.Inspect(ctx, dest).Snapshots
+	if len(got) != KeepSnapshots || got[0].Filename != "wzyrm-20250107-000000.db" || got[len(got)-1].Filename != "wzyrm-20250101-000000.db" {
+		t.Fatalf("failed backup changed restore points: %+v", got)
+	}
+}
+
+func TestBackToBackBackupsPreserveBothSnapshots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, dest, _ := backupFixture(t)
+		for range 2 {
+			if _, _, err := m.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.Inspect(t.Context(), dest).Snapshots; len(got) != 2 {
+			t.Fatalf("wanted two restore points, got %+v", got)
+		}
+	})
+}
+
+func TestBackToBackRestoresPreserveOriginalSafetyCopy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source, dest, _ := backupFixture(t)
+		ctx := t.Context()
+		if _, _, err := source.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		target := backupHub(t)
+		id, err := target.db.LibraryID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := target.Restore(ctx, dest, "", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		copies, err := filepath.Glob(filepath.Join(target.cfg.DataDir, "wzyrm.db.pre-restore-*"))
+		if err != nil || len(copies) != 2 {
+			t.Fatalf("lost safety copy: %v, %v", copies, err)
+		}
+		if got, err := db.CheckSnapshotIntegrity(ctx, copies[0]); err != nil || got != id {
+			t.Fatalf("original library not recoverable: %s, %v", got, err)
+		}
+	})
+}
 
 func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 	ctx := context.Background()

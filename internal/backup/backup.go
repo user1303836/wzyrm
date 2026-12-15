@@ -225,30 +225,20 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 	}
 
 	now := time.Now().UTC()
-	snapName := fmt.Sprintf("wzyrm-%s.db", now.Format("20060102-150405"))
+	snapName, err := availableName(snapsDir, "wzyrm-"+now.Format("20060102-150405"), ".db")
+	if err != nil {
+		return failRun(err)
+	}
 	tmpSnap := filepath.Join(snapsDir, ".tmp-"+snapName)
 	finalSnap := filepath.Join(snapsDir, snapName)
-
+	defer os.Remove(tmpSnap)
 	if err := m.db.VacuumInto(ctx, tmpSnap); err != nil {
-		_ = os.Remove(tmpSnap)
 		return failRun(fmt.Errorf("snapshot database: %w", err))
 	}
 	dbHash, err := fileSHA256(tmpSnap)
 	if err != nil {
-		_ = os.Remove(tmpSnap)
 		return failRun(fmt.Errorf("hash snapshot: %w", err))
 	}
-	if err := os.Rename(tmpSnap, finalSnap); err != nil {
-		_ = os.Remove(tmpSnap)
-		return failRun(fmt.Errorf("commit snapshot: %w", err))
-	}
-
-	// Retain latest KeepSnapshots snapshots.
-	snaps := listSnapshots(snapsDir)
-	for i := KeepSnapshots; i < len(snaps); i++ {
-		_ = os.Remove(filepath.Join(snapsDir, snaps[i].Filename))
-	}
-	snapsCount := min(len(snaps), KeepSnapshots)
 
 	// Incrementally sync all managed blobs with SHA-256 verification.
 	managed, err := m.db.ListManagedBlobs(ctx)
@@ -320,9 +310,19 @@ func (m *Manager) Run(ctx context.Context) (BackupStatus, *Manifest, error) {
 		TotalBytes:     protectedBytes,
 		Version:        version.Normalized(),
 	}
+	// Only expose a restore point after its originals have been verified.
+	if err := os.Rename(tmpSnap, finalSnap); err != nil {
+		return failRun(fmt.Errorf("commit snapshot: %w", err))
+	}
 	if err := writeJSONAtomic(filepath.Join(root, "manifest.json"), manifest); err != nil {
+		_ = os.Remove(finalSnap)
 		return failRun(fmt.Errorf("write manifest.json: %w", err))
 	}
+	snaps := listSnapshots(snapsDir)
+	for i := KeepSnapshots; i < len(snaps); i++ {
+		_ = os.Remove(filepath.Join(snapsDir, snaps[i].Filename))
+	}
+	snapsCount := min(len(snaps), KeepSnapshots)
 
 	st := BackupStatus{
 		Destination:         cfg.Destination,
@@ -454,7 +454,11 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 		}
 	}
 
-	safetyPath := filepath.Join(m.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-restore-%s", time.Now().UTC().Format("20060102-150405")))
+	safetyName, err := availableName(m.cfg.DataDir, "wzyrm.db.pre-restore-"+time.Now().UTC().Format("20060102-150405"), "")
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	safetyPath := filepath.Join(m.cfg.DataDir, safetyName)
 	libID, err := m.db.RestoreFromSnapshot(ctx, snapPath, safetyPath)
 	if err != nil {
 		return RestoreResult{}, err
@@ -486,6 +490,18 @@ func (m *Manager) ShouldRunScheduled(ctx context.Context) bool {
 	}
 	interval := time.Duration(max(1, st.IntervalHours)) * time.Hour
 	return time.Since(*st.LastRunAt) >= interval
+}
+
+func availableName(dir, stem, ext string) (string, error) {
+	name := stem + ext
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(filepath.Join(dir, name)); os.IsNotExist(err) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+		name = fmt.Sprintf("%s_%06d%s", stem, i, ext)
+	}
 }
 
 func listSnapshots(snapsDir string) []SnapshotInfo {
