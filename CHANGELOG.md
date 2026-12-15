@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
+Reliability, data-integrity, and cross-device hardening release — automatic exponential-backoff reconnects, ID-bound capture destinations across channel renames, and 45 storage, backup, desktop, sampler, and companion-client bug fixes.
+
+### Highlights
+
+- **Smooth Cross-Device Connect & Recovery:** Automatic exponential-backoff retries (`250ms → 600ms → 1400ms`) for transient network/5xx hiccups during initial hub connect, remote Tailscale cold startup, and feed loads; full bootstrap + WebSocket recovery on **Retry**; stale-channel fallback on hub switch; and an `8s` connection test timeout for cold Tailscale/TLS handshakes.
+- **ID-Bound Destinations Across Channel Renames:** Composer, Quick Capture, Pointer Drop Palette, Shelf, Sample Editor, Tab Dumps, macOS Dock/native file drops, PWA share target, Browser Extension, and Android Share Sheet now track live channel IDs and display current channel names — fixing stale `#general` labels/fallbacks, silent Enter failures on missing targets, startup/WebSocket `since_seq = 0` rename races, and onboarding local-item transfer ordering.
+- **Storage Migration, Backup & Data Integrity:** Full SHA-256 + size verification across every file before migration cleanup, overlapping/aliased/reverse-migration guards, draining in-flight blob writes prior to storage cutover, SQLite `file:` URI path escaping for `#` and `%` directories, atomic clone/stream hashing, verified deduplication before discarding re-uploads, verified snapshot membership & SHA-256 checks before DB restore, permanent original restoration alongside evictable offline pins, interrupted chunked-upload offset reconciliation, streaming Workspace ZIP hash verification, fresh `no-store` linked-file serving, and collision-safe CLI exports.
+- **Desktop Drag, Sampler DSP & Companion Client Hardening:** Atomic unique download filenames and cancelled-transfer cleanup in Tauri drag staging, drag preview metadata collision avoidance, one-shot recovery for evicted drag cache files while dragging, non-finite PCM / empty-clip / legacy-edit guards in Akai S950 & Grain DSP, stripped API tokens from Raycast Copy URLs and synced browser settings, origin-scoped credential handling across hub switches in Browser & Android, library-ID verification on Android share retries, and live tab/window/hub verification in Browser **Dump & Close** and **Snap**.
+
 ## [0.3.0] - 2026-12-14
 
 Major recall, media browsing, audio studio, and UI craft release — Global Quick Find, Shelf, Contact Sheet with Smart Duplicate Stacks, Lightbox Pro, Audio Browser & bespoke Sample Editor with Akai S950 and Grain (Texture) timestretch, Clipboard Search, cross-device Recently Used ledger, Open With editors, Workspace Export, Tab Session Resume, Quiet Mode, and 97 visual micro-craft refinements.
@@ -44,7 +55,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/user1303836/wzyrm/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/user1303836/wzyrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/user1303836/wzyrm/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/user1303836/wzyrm/releases/tag/v0.1.0
