@@ -670,8 +670,17 @@ fn clump_preview_cache_path(cache_root: &Path, items: &[PreviewItemInput]) -> Pa
         .join(format!("clump_{hash:016x}.png"))
 }
 
+fn drag_sidecar(staged_path: &Path, name: &str) -> PathBuf {
+    if staged_path.file_name().is_some_and(|file| file.eq_ignore_ascii_case(name)) {
+        staged_path.with_file_name(format!("_{name}"))
+    } else {
+        staged_path.with_file_name(name)
+    }
+}
+
 fn single_preview_path_for(staged_path: &Path) -> Option<PathBuf> {
-    Some(staged_path.parent()?.join("_preview_single.png"))
+    staged_path.parent()?;
+    Some(drag_sidecar(staged_path, "_preview_single.png"))
 }
 
 fn build_preview_input_from_staged(
@@ -698,14 +707,14 @@ fn build_preview_input_from_staged(
         .or_else(|| {
             staged_path
                 .parent()
-                .and_then(|p| std::fs::read_to_string(p.join("_kind.txt")).ok())
+                .and_then(|_| std::fs::read_to_string(drag_sidecar(staged_path, "_kind.txt")).ok())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
 
     let thumb_path = staged_path
         .parent()
-        .map(|p| p.join("_thumb.bin"))
+        .map(|_| drag_sidecar(staged_path, "_thumb.bin"))
         .filter(|p| std::fs::metadata(p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false));
 
     PreviewItemInput {
@@ -970,10 +979,10 @@ async fn prepare_drag_files_in_dir(
                 let _ = tokio::task::spawn_blocking(move || touch_mtime(&touch_path)).await;
             }
 
-            if let Some(parent) = dest.parent() {
+            if dest.parent().is_some() {
                 if let Some(kind_str) = att.kind.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 {
-                    let kind_file = parent.join("_kind.txt");
+                    let kind_file = drag_sidecar(&dest, "_kind.txt");
                     if !tokio::fs::metadata(&kind_file).await.is_ok_and(|m| m.is_file()) {
                         let _ = tokio::fs::write(&kind_file, kind_str.as_bytes()).await;
                     }
@@ -985,7 +994,7 @@ async fn prepare_drag_files_in_dir(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    let thumb_dest = parent.join("_thumb.bin");
+                    let thumb_dest = drag_sidecar(&dest, "_thumb.bin");
                     let thumb_ok = tokio::fs::metadata(&thumb_dest)
                         .await
                         .map(|m| m.is_file() && m.len() > 0)
@@ -1635,6 +1644,23 @@ mod tests {
             .unwrap(),
             "https://other.ts.net/api/v1/attachments/abc/content"
         );
+    }
+
+    #[test]
+    fn drag_metadata_never_uses_an_original_as_its_preview_or_thumbnail() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_preview_names_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let thumb = dir.join("_thumb.bin");
+        std::fs::write(&thumb, b"original").unwrap();
+        let input = build_preview_input_from_staged(&thumb, None, None);
+        assert!(input.thumb_path.is_none());
+        let kind = dir.join("_kind.txt");
+        assert_ne!(drag_sidecar(&kind, "_kind.txt"), kind);
+        for name in ["_preview_single.png", "_PREVIEW_SINGLE.PNG"] {
+            let dest = single_preview_path_for(&dir.join(name)).unwrap();
+            assert!(!dest.file_name().unwrap().to_str().unwrap().eq_ignore_ascii_case(name));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
