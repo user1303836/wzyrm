@@ -486,7 +486,7 @@ func (m *Manager) Restore(ctx context.Context, rawPath, snapshotName string, cop
 			if err != nil {
 				return RestoreResult{}, err
 			}
-			local, present := m.store.Store.LocalPath(hash)
+			local, present := m.store.OriginalLocalPath(hash)
 			if present {
 				p = local
 			}

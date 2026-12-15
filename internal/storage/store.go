@@ -176,9 +176,14 @@ func (r *routerStore) LocalPath(hash string) (string, bool) {
 			return p, true
 		}
 	}
-	r.m.mu.RLock()
-	st := r.m.activeStore
-	r.m.mu.RUnlock()
+	return r.m.OriginalLocalPath(hash)
+}
+
+// OriginalLocalPath excludes pins, which can be evicted independently of the library.
+func (m *Manager) OriginalLocalPath(hash string) (string, bool) {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
 	return st.LocalPath(hash)
 }
 

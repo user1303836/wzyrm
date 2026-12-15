@@ -275,6 +275,25 @@ func TestRestoreRequiresEveryOriginalBeforeReplacingLibrary(t *testing.T) {
 	}
 }
 
+func TestRestoreDoesNotCountAnEvictableOfflinePinAsAnOriginal(t *testing.T) {
+	source, dest, hash := backupFixture(t)
+	ctx := t.Context()
+	if _, _, err := source.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	target := backupHub(t)
+	if _, _, err := target.store.OfflineCache.Put(ctx, strings.NewReader("original recording")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.Restore(ctx, dest, "", true); err != nil {
+		t.Fatal(err)
+	}
+	target.store.PruneOfflineCache(nil)
+	if _, ok := target.store.Store.LocalPath(hash); !ok {
+		t.Fatal("removing an offline pin removed the only restored file")
+	}
+}
+
 func TestRestoreOnlyCopiesFilesInChosenSnapshot(t *testing.T) {
 	source, dest, _ := backupFixture(t)
 	ctx := t.Context()
