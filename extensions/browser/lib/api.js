@@ -90,7 +90,7 @@ export async function loadConfig() {
   }
   if (ext?.storage?.local) {
     try {
-      localData = await ext.storage.local.get(['hubUrl', 'apiToken', 'lastChannel']);
+      localData = await ext.storage.local.get(['hubUrl', 'apiToken', 'lastChannel', 'lastChannelId']);
     } catch {}
   }
 
@@ -108,6 +108,7 @@ export async function loadConfig() {
     hubUrl,
     configured,
     apiToken: configured && localData.hubUrl ? String(localData.apiToken ?? '').trim() : '',
+    lastChannelId: localData.lastChannelId || '',
     lastChannel: String(localData.lastChannel || syncData.lastChannel || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL
   };
 }
@@ -119,11 +120,13 @@ export async function saveConfig(partial) {
     configured: partial.hubUrl !== undefined || current.configured,
     hubUrl: partial.hubUrl !== undefined ? normalizeHubUrl(partial.hubUrl) : current.hubUrl,
     apiToken: partial.apiToken !== undefined ? String(partial.apiToken).trim() : current.apiToken,
+    lastChannelId: partial.lastChannel !== undefined ? partial.lastChannelId || '' : current.lastChannelId,
     lastChannel: partial.lastChannel !== undefined
       ? (String(partial.lastChannel).trim() || DEFAULT_CHANNEL)
       : current.lastChannel
   };
   if (next.hubUrl !== current.hubUrl) {
+    next.lastChannelId = '';
     if (next.apiToken === current.apiToken) next.apiToken = '';
     if (partial.lastChannel === undefined) next.lastChannel = DEFAULT_CHANNEL;
   }
@@ -132,6 +135,7 @@ export async function saveConfig(partial) {
     await ext.storage.local.set({
       ...(next.configured && { hubUrl: next.hubUrl }),
       apiToken: next.apiToken,
+      lastChannelId: next.lastChannelId,
       lastChannel: next.lastChannel
     });
   }
@@ -218,6 +222,10 @@ export async function fetchDumpTabs(config, id) {
   );
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()).tabs || [];
+}
+
+export function isPermanentChannel(ch) {
+  return !!ch?.slug && ch.slug !== '_' && ch.kind !== 'scratchpad' && !ch.default_ttl_sec;
 }
 
 export async function fetchChannels(config, timeoutMs = 5000) {

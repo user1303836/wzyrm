@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CHANNEL,
   buildPageBody,
   dataUrlToBlob,
   inferImageFilename,
@@ -185,7 +184,7 @@ async function handleBeginSnap(msg) {
 
   await ext.scripting.executeScript({
     target: { tabId },
-    args: [{ channel: msg.channel || DEFAULT_CHANNEL, note: msg.note || '' }],
+    args: [{ channel: msg.channel ?? null, channelId: msg.channelId, note: msg.note || '' }],
     func: (cfg) => {
       window.__wzyrmSnapConfig = cfg;
     }
@@ -224,7 +223,7 @@ async function handleSnapCapture(msg, sender) {
       msg.clientViewport
     );
     const config = await loadConfig();
-    const channel = msg.channel || config.lastChannel || DEFAULT_CHANNEL;
+    const channel = msg.channel ?? null;
     const filename = makeSnapFilename(msg.pageUrl || sender?.tab?.url || '', msg.elementHint || '');
     const cleanNote = String(msg.note || '').trim();
     const sourceUrl = String(msg.pageUrl || sender?.tab?.url || '').trim();
@@ -233,11 +232,12 @@ async function handleSnapCapture(msg, sender) {
       : (cleanNote || sourceUrl);
 
     const item = await saveClip(config, channel, {
+      channelId: msg.channelId,
       body,
       files: [{ blob: croppedBlob, filename }]
     });
     badges.feedback(sender.tab.id, 'OK', '#16a34a');
-    return { ok: true, channel, item };
+    return { ok: true, channel: item.channel_slug || channel, item };
   } catch (err) {
     badges.feedback(sender.tab.id, 'ERR', '#dc2626');
     return { ok: false, error: err?.message || 'Snap upload failed' };

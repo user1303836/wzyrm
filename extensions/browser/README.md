@@ -14,6 +14,8 @@ When you change the hub address, the extension clears the previous token and cha
 
 ## Modes
 
+The popup remembers the last permanent channel on this device. Temporary channels apply to one session. If all channels expire, choose one explicitly. A clip queued while channels are unavailable resolves the default when you reconnect. With a write-only token, the extension cannot list channels and uses `#general`.
+
 - **Save** captures the active page, title, note and inline `#tags`. **Already saved** shows the most recent match. Hover over the time for the exact date, cycle through earlier saves or choose **Open in wzyrm** to jump to the post. You can still add a new note and save again.
 - **Images:** Discover images on the page (`<img>`, `<picture>`, high-res `srcset`, CSS `background-image`), filter by size and format, multi-select thumbnails, and upload together in one multi-image item with the source URL attached.
 - **Snap:** Hover any DOM element on the page (`Up`/`Down` to walk parent/child, `Esc` to cancel) and click to capture a cropped Retina-accurate PNG straight to your chosen channel.

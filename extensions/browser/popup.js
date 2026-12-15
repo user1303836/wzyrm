@@ -14,6 +14,7 @@ import {
   filterDumpableTabs,
   hostLabel,
   inferImageFilename,
+  isPermanentChannel,
   isRestrictedTabUrl,
   loadConfig,
   normalizeHubUrl,
@@ -22,7 +23,7 @@ import {
   scopeDumpableTabs
 } from './lib/api.js';
 import { renderSavedPage } from './lib/saved.js';
-import { retryClip, saveClip, unsentClips } from './lib/recovery.js';
+import { resolveDefaultChannel, retryClip, saveClip, unsentClips } from './lib/recovery.js';
 
 const ext = globalThis.chrome ?? globalThis.browser;
 
@@ -128,12 +129,25 @@ function setStatus(text, tone = '') {
 }
 
 function activeChannel() {
-  return els.channelSelect.value || DEFAULT_CHANNEL;
+  return els.channelSelect.value;
+}
+
+function selectedChannel() {
+  return state.channels.find(ch => ch.slug === activeChannel());
+}
+
+function channelLabel(slug) {
+  return state.channels.length ? `#${slug}` : 'default channel';
+}
+
+function promptForChannel() {
+  setStatus('Choose a channel first.', 'warn');
+  els.channelSelect.focus();
 }
 
 function updateChannelCtas() {
   const ch = activeChannel();
-  els.btnSavePage.textContent = `Save to #${ch}`;
+  els.btnSavePage.textContent = ch ? `Save to ${channelLabel(ch)}` : 'Choose a channel';
   updateHarvestUploadButton();
   if (state.tabsScanned) syncTabsChrome();
 }
@@ -165,24 +179,30 @@ function toggleSettings(forceOpen) {
 }
 
 function populateChannels(channels) {
-  const previous = state.config.lastChannel === '_' ? DEFAULT_CHANNEL : state.config.lastChannel;
+  const { lastChannel, lastChannelId } = state.config;
   els.channelSelect.innerHTML = '';
 
-  const list = channels.length > 0
-    ? channels
-    : [{ slug: DEFAULT_CHANNEL, name: DEFAULT_CHANNEL, kind: 'stream' }];
-
-  let matched = false;
+  const list = state.connected ? channels : [{ slug: DEFAULT_CHANNEL }];
+  const permanent = list.filter(isPermanentChannel);
+  const target = permanent.find(ch => lastChannelId ? ch.id === lastChannelId : ch.slug === lastChannel) || permanent[0];
+  if (!target) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Choose a channel';
+    opt.disabled = true;
+    els.channelSelect.appendChild(opt);
+  }
   for (const ch of list) {
     const opt = document.createElement('option');
     opt.value = ch.slug;
     opt.textContent = ch.slug === '_'
       ? '_ (scratchpad)'
       : (ch.name && ch.name !== ch.slug ? `${ch.slug} (${ch.name})` : ch.slug);
-    if (ch.slug === previous) matched = true;
+    if (ch.slug !== '_' && !isPermanentChannel(ch)) opt.textContent += ' (temporary)';
+    if (!state.connected) opt.textContent = 'Default channel';
     els.channelSelect.appendChild(opt);
   }
-  els.channelSelect.value = matched ? previous : (list.find(ch => ch.slug !== '_' && !ch.default_ttl_sec)?.slug || '');
+  els.channelSelect.value = target?.slug || '';
   updateChannelCtas();
 }
 
@@ -212,12 +232,16 @@ function clipSaved() {
   void refreshSavedPage();
 }
 
-async function sendFromPopup(channel, { body, files = [] }) {
-  const clips = await unsentClips(state.config);
-  const pending = !files.length && clips.find(c => c.channel === channel && c.body === body && !c.files.length);
+async function sendFromPopup(destination, { body, files = [] }) {
+  const config = state.config;
+  const channel = destination?.slug || null;
+  const channelId = destination?.id;
+  const clips = await unsentClips(config);
+  const pending = !files.length && clips.find(c => !c.files.length && c.body === body &&
+    (channelId && c.channelId ? c.channelId === channelId : c.channel === channel));
   try {
-    if (pending) await retryClip(state.config, pending);
-    else await saveClip(state.config, channel, { body, files });
+    if (pending) await retryClip(config, pending);
+    else await saveClip(config, channel, { channelId, body, files });
     clipSaved();
   } finally {
     await refreshRetries();
@@ -257,6 +281,7 @@ async function refreshConnection() {
     setStatus('Connected');
   } catch (err) {
     state.connected = false;
+    state.channels = [];
     populateChannels([]);
     const tone = err?.status === 401 || err?.status === 403 ? 'warn' : 'err';
     updateConnectionHeader(tone, err?.message || `Cannot reach ${hostLabel(state.config.hubUrl)}`);
@@ -334,6 +359,7 @@ function syncHubError(err) {
 async function handleSavePage() {
   if (state.savingPage || !state.activeTab?.url) return;
   const ch = activeChannel();
+  if (!ch) return promptForChannel();
   const body = buildPageBody({
     title: els.pageTitle.value,
     url: state.activeTab.url,
@@ -343,12 +369,12 @@ async function handleSavePage() {
 
   state.savingPage = true;
   els.btnSavePage.disabled = true;
-  setStatus(`Saving to #${ch}...`);
+  setStatus(`Saving to ${channelLabel(ch)}...`);
   try {
-    await sendFromPopup(ch, { body });
+    await sendFromPopup(selectedChannel(), { body });
     markHubReachable();
     els.pageNote.value = '';
-    setStatus(`Saved page to #${ch}`, 'ok');
+    setStatus(`Saved page to ${channelLabel(ch)}`, 'ok');
   } catch (err) {
     syncHubError(err);
     setStatus(err?.message || 'Save failed', 'err');
@@ -377,9 +403,11 @@ function updateHarvestUploadButton() {
   els.btnUploadHarvest.disabled = state.uploadingHarvest || count === 0;
   if (count === 0) {
     els.btnUploadHarvest.textContent = 'Select images to save';
+  } else if (!ch) {
+    els.btnUploadHarvest.textContent = 'Choose a channel';
   } else {
     const noun = count === 1 ? 'image' : 'images';
-    els.btnUploadHarvest.textContent = `Save ${count} ${noun} to #${ch}`;
+    els.btnUploadHarvest.textContent = `Save ${count} ${noun} to ${channelLabel(ch)}`;
   }
 }
 
@@ -623,6 +651,9 @@ async function handleUploadHarvest() {
   if (selected.length === 0) return;
 
   const ch = activeChannel();
+  if (!ch) return promptForChannel();
+  const destination = selectedChannel();
+  const hub = state.config.hubUrl;
   state.uploadingHarvest = true;
   els.btnUploadHarvest.disabled = true;
   els.harvestPermBanner.hidden = true;
@@ -671,8 +702,9 @@ async function handleUploadHarvest() {
     const note = els.harvestNote.value.trim();
     const body = note && pageUrl ? `${note}\n${pageUrl}` : (note || pageUrl);
 
-    setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}...`);
-    await sendFromPopup(ch, { body, files });
+    if (state.config.hubUrl !== hub) throw new Error('Hub changed. Select a channel and try again.');
+    setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}...`);
+    await sendFromPopup(destination, { body, files });
     markHubReachable();
     if (!failedUrls.length) els.harvestNote.value = '';
     for (const { url } of selected) if (!failedUrls.includes(url)) state.selectedUrls.delete(url);
@@ -680,9 +712,9 @@ async function handleUploadHarvest() {
     syncHarvestChrome();
 
     if (failedUrls.length > 0) {
-      setStatus(`Saved ${files.length} to #${ch} (${failedUrls.length} blocked)`, 'ok');
+      setStatus(`Saved ${files.length} to ${channelLabel(ch)} (${failedUrls.length} blocked)`, 'ok');
     } else {
-      setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to #${ch}`, 'ok');
+      setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}`, 'ok');
     }
   } catch (err) {
     syncHubError(err);
@@ -717,13 +749,15 @@ async function handleGrantAndRetry() {
 async function handleStartSnap() {
   if (!state.activeTab?.id) return;
   const ch = activeChannel();
+  if (!ch) return promptForChannel();
   els.btnStartSnap.disabled = true;
   setStatus('Launching element snap...');
   try {
     const res = await ext.runtime.sendMessage({
       type: 'wzyrm:begin-snap',
       tabId: state.activeTab.id,
-      channel: ch,
+      channel: selectedChannel()?.slug || null,
+      channelId: selectedChannel()?.id,
       note: els.snapNote.value.trim()
     });
     if (res?.ok) {
@@ -783,8 +817,8 @@ function syncTabsChrome() {
       ? 'No web tabs in this window — switch to All windows.'
       : 'No web tabs in this window to dump.';
   }
-  els.btnDumpKeep.disabled = state.dumpingTabs || payloadTabs.length === 0;
-  els.btnDumpClose.disabled = state.dumpingTabs || payloadTabs.length === 0 || tabIdsToClose.length === 0;
+  els.btnDumpKeep.disabled = state.dumpingTabs || !activeChannel() || payloadTabs.length === 0;
+  els.btnDumpClose.disabled = els.btnDumpKeep.disabled || tabIdsToClose.length === 0;
   els.btnDumpClose.title = payloadTabs.length > 0 && tabIdsToClose.length === 0
     ? 'All selected tabs are pinned — uncheck "Keep pinned tabs open" or use Dump (Keep Open)'
     : '';
@@ -796,7 +830,7 @@ function syncTabsChrome() {
     } else {
       const n = tabIdsToClose.length;
       const winClause = closeWindowCount > 1 ? ` across ${closeWindowCount} windows` : '';
-      els.tabsConfirmText.textContent = `Close ${n} ${n === 1 ? 'tab' : 'tabs'}${winClause} after saving to #${activeChannel()}?`;
+      els.tabsConfirmText.textContent = `Close ${n} ${n === 1 ? 'tab' : 'tabs'}${winClause} after saving to ${channelLabel(activeChannel())}?`;
       els.tabsConfirmBar.hidden = false;
     }
   } else {
@@ -978,17 +1012,20 @@ async function handleDumpTabs({ closeAfter }) {
   const { tabs: payloadTabs } = buildTabDumpPayload(selected, options);
   if (payloadTabs.length === 0) return;
 
-  const ch = activeChannel();
+  if (!activeChannel()) return promptForChannel();
+  const config = state.config;
   const title = els.tabsTitle.value.trim() || defaultTabDumpTitle();
   state.dumpingTabs = true;
   state.confirmingTabClose = false;
   els.tabsConfirmBar.hidden = true;
   els.btnDumpKeep.disabled = true;
   els.btnDumpClose.disabled = true;
-  setStatus(`Dumping ${payloadTabs.length} ${payloadTabs.length === 1 ? 'tab' : 'tabs'} to #${ch}...`);
+  setStatus(`Dumping ${payloadTabs.length} ${payloadTabs.length === 1 ? 'tab' : 'tabs'} to ${channelLabel(activeChannel())}...`);
 
   try {
-    const res = await createTabDump(state.config, ch, {
+    const target = selectedChannel() || await resolveDefaultChannel(config);
+    const ch = target.slug;
+    const res = await createTabDump(config, target.id || ch, {
       title,
       browser: detectBrowserName(),
       tabs: payloadTabs
@@ -997,7 +1034,7 @@ async function handleDumpTabs({ closeAfter }) {
     const savedCount = Number(res?.tab_count) || payloadTabs.length;
     clipSaved();
     if (res?.item?.id) {
-      await ext.storage.local.set({ lastDump: { hub: state.config.hubUrl, id: res.item.id } }).catch(() => {});
+      await ext.storage.local.set({ lastDump: { hub: config.hubUrl, id: res.item.id } }).catch(() => {});
       if (!closeAfter) void refreshResume();
     }
 
@@ -1084,7 +1121,8 @@ function bindEvents() {
   });
 
   els.channelSelect.addEventListener('change', async () => {
-    state.config = await saveConfig({ lastChannel: activeChannel() });
+    const ch = selectedChannel();
+    if (isPermanentChannel(ch)) state.config = await saveConfig({ lastChannel: ch.slug, lastChannelId: ch.id });
     updateChannelCtas();
   });
 
