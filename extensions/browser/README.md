@@ -16,7 +16,7 @@ Zero-build Manifest V3 companion clipper for `wzyrm`. Works in Chrome, Arc, Brav
 - **Images:** Discover images on the page (`<img>`, `<picture>`, high-res `srcset`, CSS `background-image`), filter by size and format, multi-select thumbnails, and upload together in one multi-image item with the source URL attached.
 - **Snap:** Hover any DOM element on the page (`Up`/`Down` to walk parent/child, `Esc` to cancel) and click to capture a cropped Retina-accurate PNG straight to your chosen channel.
 - **Tabs** saves a window or all windows to one Tab Dump. Pinned tabs stay open by default. The extension waits for the hub to confirm the save before closing tabs. **Reopen missing** checks all windows in this browser and opens just the missing pages from this browser’s last dump in a new window.
-- **Context Menu:** Right-click any page, link, image, or text selection to save directly to `#general`. If a clip fails, reopen the popup and click **Retry**. Pending clips stay local to this browser and the original hub.
+- **Context Menu** saves a page, link, image or text selection to `#general` or the first permanent channel if `#general` was renamed or expires. If a clip fails, reopen the popup and click **Retry**. Pending clips stay local to this browser and the original hub.
 
 ## Page checks
 

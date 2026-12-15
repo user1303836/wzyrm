@@ -1,4 +1,4 @@
-import { createMultipartItem, createTextItem, normalizeHubUrl } from './api.js';
+import { DEFAULT_CHANNEL, createMultipartItem, createTextItem, fetchChannels, normalizeHubUrl } from './api.js';
 
 const memory = new Map();
 
@@ -33,16 +33,32 @@ export async function unsentClips(config) {
 
 export async function retryClip(config, clip) {
   if (normalizeHubUrl(config.hubUrl) !== clip.hub) throw new Error('Reconnect to the original hub to retry.');
+  if (!clip.channel) {
+    const channels = await fetchChannels(config).catch(err => {
+      // Write-only tokens can still post to the standard destination.
+      if (err.status === 403) return [{ slug: DEFAULT_CHANNEL }];
+      throw err;
+    });
+    const target = channels.find(ch => ch.slug && ch.slug !== '_' && ch.kind !== 'scratchpad' && !ch.default_ttl_sec);
+    if (!target) throw new Error('This hub has no permanent channel. Create one and retry.');
+    clip.channel = target.slug;
+    clip.channelId = target.id;
+    await remember(clip);
+  }
   const send = clip.files.length ? createMultipartItem : createTextItem;
-  const item = await send(config, clip.channel, clip);
+  const item = await send(config, clip.channelId || clip.channel, clip);
   memory.delete(clip.captureId);
   await outbox(store => store.delete(clip.captureId)).catch(() => {});
   return item;
 }
 
+async function remember(clip) {
+  await outbox(store => store.put(clip)).catch(() => memory.set(clip.captureId, clip));
+}
+
 export async function saveClip(config, channel, { body, files = [] }) {
   const clip = { captureId: crypto.randomUUID(), hub: normalizeHubUrl(config.hubUrl), channel, body, files, created: Date.now() };
   // Closing a popup or suspending a worker can interrupt an in-flight request.
-  await outbox(store => store.put(clip)).catch(() => memory.set(clip.captureId, clip));
+  await remember(clip);
   return retryClip(config, clip);
 }

@@ -190,7 +190,7 @@ async function refreshRetries() {
   const clips = await unsentClips(state.config);
   els.retryClips.hidden = clips.length === 0;
   els.retryClips.textContent = `Retry (${clips.length})`;
-  els.retryClips.title = clips.map(c => `#${c.channel} · ${c.files[0]?.filename || c.body.slice(0, 48)}`).join('\n');
+  els.retryClips.title = clips.map(c => `${c.channel ? '#' + c.channel : 'Default channel'} · ${c.files[0]?.filename || c.body.slice(0, 48)}`).join('\n');
   return clips;
 }
 

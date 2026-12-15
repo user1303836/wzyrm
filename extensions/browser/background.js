@@ -13,10 +13,10 @@ import { saveClip } from './lib/recovery.js';
 const ext = globalThis.chrome ?? globalThis.browser;
 
 const MENU_ITEMS = [
-  { id: 'wzyrm-save-page', title: 'Save page to wzyrm #general', contexts: ['page'] },
-  { id: 'wzyrm-save-link', title: 'Save link to wzyrm #general', contexts: ['link'] },
-  { id: 'wzyrm-save-image', title: 'Save image to wzyrm #general', contexts: ['image'] },
-  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm #general', contexts: ['selection'] }
+  { id: 'wzyrm-save-page', title: 'Save page to wzyrm', contexts: ['page'] },
+  { id: 'wzyrm-save-link', title: 'Save link to wzyrm', contexts: ['link'] },
+  { id: 'wzyrm-save-image', title: 'Save image to wzyrm', contexts: ['image'] },
+  { id: 'wzyrm-save-selection', title: 'Save selection to wzyrm', contexts: ['selection'] }
 ];
 
 const badges = createPageBadges(ext);
@@ -104,29 +104,29 @@ async function handleContextMenuClick(info, tab) {
   try {
     if (info.menuItemId === 'wzyrm-save-page') {
       const body = buildPageBody({ title: pageTitle, url: pageUrl, note: '' });
-      await saveClip(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, null, { body });
     } else if (info.menuItemId === 'wzyrm-save-link') {
       const lines = [info.linkUrl];
       if (pageUrl && pageUrl !== info.linkUrl) {
         lines.push(`From: ${pageUrl}`);
       }
-      await saveClip(config, DEFAULT_CHANNEL, { body: lines.join('\n') });
+      await saveClip(config, null, { body: lines.join('\n') });
     } else if (info.menuItemId === 'wzyrm-save-selection') {
       const snippet = String(info.selectionText || '').trim();
       const body = pageUrl ? `${snippet}\n\n${pageUrl}` : snippet;
-      await saveClip(config, DEFAULT_CHANNEL, { body });
+      await saveClip(config, null, { body });
     } else if (info.menuItemId === 'wzyrm-save-image') {
       const srcUrl = info.srcUrl || '';
       const blob = await fetchImageBlob(srcUrl, tab?.id);
       if (blob) {
         const filename = inferImageFilename(srcUrl, blob.type, 0);
-        await saveClip(config, DEFAULT_CHANNEL, {
+        await saveClip(config, null, {
           body: pageUrl,
           files: [{ blob, filename }]
         });
       } else {
         const body = pageUrl && pageUrl !== srcUrl ? `${srcUrl}\n${pageUrl}` : srcUrl;
-        await saveClip(config, DEFAULT_CHANNEL, { body });
+        await saveClip(config, null, { body });
       }
     }
     badges.feedback(tab?.id, 'OK', '#16a34a');

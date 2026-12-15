@@ -3,6 +3,47 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CHANNEL } from '../lib/api.js';
 import { retryClip, saveClip, unsentClips } from '../lib/recovery.js';
 
+test('automatic clips use a permanent channel and keep its identity across retries', async t => {
+  const config = { hubUrl: 'https://renamed.test' };
+  const channels = [
+    { id: 'temp', slug: 'daily', default_ttl_sec: 3600 },
+    { id: 'pad', slug: 'scratch', kind: 'scratchpad' },
+    { id: 'permanent', slug: 'studio', kind: 'stream' }
+  ];
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/channels')) return Response.json(channels);
+    posts.push([url, JSON.parse(init.body).capture_id]);
+    if (posts.length === 1) throw new TypeError('disconnected');
+    return Response.json({ id: 'saved' });
+  });
+  await assert.rejects(saveClip(config, null, { body: 'from context menu' }));
+  const [clip] = await unsentClips(config);
+  assert.equal(clip.channel, 'studio');
+  channels.unshift({ id: 'other', slug: 'general' });
+  await retryClip(config, clip);
+  assert.deepEqual(posts, Array(2).fill(['https://renamed.test/api/v1/channels/permanent/items', clip.captureId]));
+});
+
+test('an automatic clip waits for a permanent channel and still works with a write-only token', async t => {
+  const config = { hubUrl: 'https://temporary.test' };
+  let writeOnly = false;
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/channels')) {
+      if (writeOnly) return new Response(null, { status: 403 });
+      return Response.json([{ slug: '_' }, { slug: 'general', default_ttl_sec: 60 }]);
+    }
+    posts.push(url);
+    return Response.json({ id: 'saved' });
+  });
+  await assert.rejects(saveClip(config, null, { body: 'save permanently' }), /permanent channel/);
+  assert.deepEqual(posts, []);
+  writeOnly = true;
+  await retryClip(config, (await unsentClips(config))[0]);
+  assert.deepEqual(posts, ['https://temporary.test/api/v1/channels/general/items']);
+});
+
 test('failed menu clips retain the exact note and files per hub and retry once with the original ID', async t => {
   assert.equal(DEFAULT_CHANNEL, 'general');
   const config = { hubUrl: 'https://clips.test', apiToken: 'secret' };
