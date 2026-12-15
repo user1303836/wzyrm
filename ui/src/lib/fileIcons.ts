@@ -1,4 +1,5 @@
-import { getExtIconUrl, resolveApiUrl, sameOriginAuthHeaders, uploadExtIcon } from './api';
+import { writable } from 'svelte/store';
+import { getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders, uploadExtIcon } from './api';
 import { getFileTypeIcon, isTauri } from './native';
 
 const EXT_RE = /^[a-z0-9]{1,16}$/;
@@ -6,6 +7,15 @@ const EXT_RE = /^[a-z0-9]{1,16}$/;
 const resolvedCache = new Map<string, string | null>();
 const inflight = new Map<string, Promise<string | null>>();
 const uploadedExts = new Set<string>();
+let generation = 0;
+export const fileTypeIconVersion = writable(generation);
+
+export function clearFileTypeIconCache() {
+  resolvedCache.clear();
+  inflight.clear();
+  uploadedExts.clear();
+  fileTypeIconVersion.set(++generation);
+}
 
 export function extractNormalizedExt(filenameOrExt: string): string {
   const raw = (filenameOrExt || '').trim();
@@ -21,102 +31,87 @@ export function extractNormalizedExt(filenameOrExt: string): string {
   return EXT_RE.test(clean) ? clean : '';
 }
 
+const pngPrefix = 'data:image/png;base64,';
+const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
+
+function validPng(bytes: Uint8Array) {
+  return bytes.length <= 65536 && pngHeader.every((byte, i) => bytes[i] === byte);
+}
+
 function decodeBase64Png(dataUrl: string): Uint8Array | null {
-  const prefix = 'data:image/png;base64,';
-  if (!dataUrl.startsWith(prefix)) return null;
+  if (!dataUrl.startsWith(pngPrefix)) return null;
   try {
-    const bin = atob(dataUrl.slice(prefix.length));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    // Verify PNG signature before uploading to shared Hub cache.
-    if (
-      bytes.length < 8 ||
-      bytes[0] !== 0x89 ||
-      bytes[1] !== 0x50 ||
-      bytes[2] !== 0x4e ||
-      bytes[3] !== 0x47
-    ) {
-      return null;
-    }
-    return bytes;
+    const bytes = Uint8Array.from(atob(dataUrl.slice(pngPrefix.length)), c => c.charCodeAt(0));
+    return validPng(bytes) ? bytes : null;
   } catch {
     return null;
   }
 }
 
-export function getCachedFileTypeIcon(filenameOrExt: string, localPath?: string | null): string | null | undefined {
-  const ext = extractNormalizedExt(filenameOrExt);
-  if (!ext) return null;
-  if (localPath && resolvedCache.has(`path:${localPath}`)) {
-    return resolvedCache.get(`path:${localPath}`);
-  }
-  if (resolvedCache.has(`ext:${ext}`)) {
-    return resolvedCache.get(`ext:${ext}`);
-  }
-  return undefined;
+function cacheKey(ext: string, localPath?: string | null) {
+  return localPath && isTauri() ? `path:${ext}:${localPath}` : `ext:${ext}`;
 }
 
-export async function resolveFileTypeIcon(
-  filenameOrExt: string,
-  localPath?: string | null
-): Promise<string | null> {
+export function getCachedFileTypeIcon(filenameOrExt: string, localPath?: string | null): string | null | undefined {
+  const ext = extractNormalizedExt(filenameOrExt);
+  return ext ? resolvedCache.get(cacheKey(ext, localPath)) : null;
+}
+
+export async function resolveFileTypeIcon(filenameOrExt: string, localPath?: string | null): Promise<string | null> {
   const ext = extractNormalizedExt(filenameOrExt);
   if (!ext) return null;
-
-  const cacheKey = localPath && isTauri() ? `path:${localPath}` : `ext:${ext}`;
-  if (resolvedCache.has(cacheKey)) {
-    return resolvedCache.get(cacheKey) ?? null;
-  }
-  if (!localPath && resolvedCache.has(`ext:${ext}`)) {
-    return resolvedCache.get(`ext:${ext}`) ?? null;
-  }
-  const existing = inflight.get(cacheKey);
+  const key = cacheKey(ext, localPath);
+  const extKey = `ext:${ext}`;
+  if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
+  const existing = inflight.get(key);
   if (existing) return existing;
 
-  const task = (async (): Promise<string | null> => {
+  const version = generation;
+  const hub = getEffectiveHubUrl();
+  const current = () => generation === version && hub === getEffectiveHubUrl();
+  const task = (async () => {
     if (isTauri()) {
-      const dataUrl = await getFileTypeIcon({ extension: ext, localPath: localPath ?? null });
-      if (dataUrl) {
-        resolvedCache.set(cacheKey, dataUrl);
-        if (!resolvedCache.has(`ext:${ext}`)) {
-          resolvedCache.set(`ext:${ext}`, dataUrl);
-        }
+      const url = await getFileTypeIcon({ extension: ext, localPath: localPath ?? null });
+      if (!current()) return null;
+      const png = url && decodeBase64Png(url);
+      if (png) {
+        resolvedCache.set(extKey, url);
         if (!uploadedExts.has(ext)) {
           uploadedExts.add(ext);
-          const pngBytes = decodeBase64Png(dataUrl);
-          if (pngBytes && pngBytes.length <= 65536) {
-            uploadExtIcon(ext, pngBytes).catch(() => {});
-          }
+          void uploadExtIcon(ext, png).then(ok => {
+            if (!ok && current()) uploadedExts.delete(ext);
+          });
         }
-        return dataUrl;
+        return url;
       }
+      if (resolvedCache.has(extKey)) return resolvedCache.get(extKey) ?? null;
     }
 
-    try {
-      const url = resolveApiUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`);
-      const resp = await fetch(url, {
-        method: 'GET',
-        headers: sameOriginAuthHeaders(url)
-      });
-      if (resp.ok) {
-        const assetUrl = getExtIconUrl(ext);
-        resolvedCache.set(`ext:${ext}`, assetUrl);
-        resolvedCache.set(cacheKey, assetUrl);
-        return assetUrl;
-      }
-    } catch {}
-
-    resolvedCache.set(cacheKey, null);
-    resolvedCache.set(`ext:${ext}`, null);
-    return null;
+    const url = resolveApiUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`);
+    const response = await fetch(url, { headers: sameOriginAuthHeaders(url), cache: 'no-store' });
+    if (!current()) return null;
+    if (!response.ok) {
+      if (response.status !== 404) throw new Error('Icon unavailable');
+      return null;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!validPng(bytes)) return null;
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return pngPrefix + btoa(binary);
   })();
 
-  inflight.set(cacheKey, task);
+  inflight.set(key, task);
   try {
-    return await task;
+    const result = await task;
+    if (!current()) return null;
+    const icon = resolvedCache.get(extKey) ?? result;
+    resolvedCache.set(key, icon);
+    resolvedCache.set(extKey, icon);
+    return icon;
+  } catch {
+    return null;
   } finally {
-    inflight.delete(cacheKey);
+    if (inflight.get(key) === task) inflight.delete(key);
   }
 }

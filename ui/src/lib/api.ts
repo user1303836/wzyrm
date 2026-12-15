@@ -1245,6 +1245,12 @@ export async function deleteCustomTheme(id: string): Promise<void> {
   await reqJSON(`/api/v1/themes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export function installFFmpeg(signal?: AbortSignal) {
+  return reqJSON<{ ok: boolean; installed: boolean; managed: boolean; ffmpeg_path: string; ffprobe_path: string }>(
+    '/api/v1/tools/ffmpeg/install', { method: 'POST', signal }
+  );
+}
+
 export async function installYtdlp(retryItemId?: string): Promise<InstallYtdlpResponse> {
   return reqJSON<InstallYtdlpResponse>('/api/v1/tools/ytdlp/install', {
     method: 'POST',
@@ -1309,16 +1315,12 @@ export async function fetchAttachmentMetadata(attachmentId: string): Promise<Att
   );
 }
 
-export function getExtIconUrl(ext: string): string {
-  return resolveAssetUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`);
-}
-
 export async function uploadExtIcon(ext: string, pngBytes: Uint8Array): Promise<boolean> {
   try {
     const body = new Blob([pngBytes as BlobPart], { type: 'image/png' });
     const resp = await fetch(resolveApiUrl(`/api/v1/ext-icons/${encodeURIComponent(ext)}`), {
       method: 'PUT',
-      headers: baseHeaders({ 'Content-Type': 'image/png' }),
+      headers: baseHeaders({ 'Content-Type': 'image/png', 'X-Wzyrm-Icon-Source': 'registered' }),
       body
     });
     return resp.ok;
@@ -1362,13 +1364,14 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
   return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;
 }
 
-export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels: Channel[]) => void) {
+export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels: Channel[]) => void, onStatus?: (status: StatusResponse) => void) {
   let { latest_seq: since, channels } = boot;
   return connectEventSocket({
     getSinceSeq: () => since,
     onStatusChange: () => {},
     onEvent: (ev) => {
       since = Math.max(since, ev.seq || 0);
+      if (ev.type === 'status.updated' && ev.payload?.hub) return onStatus?.(ev.payload);
       if (ev.type === 'channel.deleted') {
         channels = channels.filter(c => c.id !== ev.channel_id);
       } else if (ev.type === 'channel.created' && ev.payload?.id && ev.payload.slug) {

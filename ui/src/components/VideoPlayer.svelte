@@ -11,6 +11,8 @@
     sliderKeyMs, timelineMs, timelinePercent, videoDurationMs, type TrimHandle
   } from '../lib/videoTimeline';
   import Icon from './Icon.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
 
   let {
     att, initial, initialTimestampMs, src, corsMode, trimming = $bindable(), stage, clipActions, onReady, onError, onNotice
@@ -29,6 +31,9 @@
   } = $props();
 
   let player: HTMLDivElement;
+  const tools = useMediaTools();
+  let prompt: ReturnType<typeof MediaToolsPrompt>;
+  export function showMediaTools() { prompt.show(); }
   let video: HTMLVideoElement;
   let timeline: HTMLDivElement;
   let seconds = $state(0);
@@ -64,7 +69,7 @@
   });
 
   $effect(() => {
-    if (clip && !adjustingWithKey) prewarmDragAttachments([clip]);
+    if (clip && !tools.missing && !adjustingWithKey) prewarmDragAttachments([clip]);
   });
 
   $effect(() => {
@@ -81,6 +86,7 @@
   $effect(() => {
     const active = trimming;
     untrack(() => {
+      if (active) prompt.show();
       if (drag) cancelDrag();
       hover = null;
       if (active && duration && (current < range.start_ms || current > range.end_ms)) seek(range.start_ms);
@@ -336,6 +342,8 @@
       </div>
     {/if}
   </footer>
+  <MediaToolsPrompt bind:this={prompt} foreground
+    missingPreview={!att.source_offline && (!att.thumb_url || !sprite || !frames || spriteFailed)} />
 </div>
 
 <style>

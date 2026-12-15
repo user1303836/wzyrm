@@ -13,6 +13,8 @@
   import Icon from './Icon.svelte';
   import LibraryStatus from './LibraryStatus.svelte';
   import RegionChip from './RegionChip.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
+  let prompt: ReturnType<typeof MediaToolsPrompt>;
 
   let { libraryScope, onLibraryPage, selectedIds, selectedAttachments, onSelect, onRange, onFocus, onJump, onMenu, onToast }: {
     libraryScope: LibraryScope;
@@ -208,6 +210,7 @@
         </button>
       </div>
     </div>
+    <MediaToolsPrompt bind:this={prompt} missingPreview={rows.some(r => !r.file.source_offline && !r.file.waveform?.length)} />
     {#if $audioEngine.a || $audioEngine.b}
       <div class="compare">
         {#each slots as slot}
@@ -303,7 +306,7 @@
         <div class="regions">
           {#each row.regions as region (region.id)}
             {@const active = playing && region.id === $audioEngine.region?.id}
-            <RegionChip {file} {region} {active} onError={onToast}
+            <RegionChip {file} {region} {active} onError={onToast} onNeedsTools={() => prompt.show()}
               onAudition={() => { choose(row); if (active) audioEngine.pause(); else void audioEngine.play(row, region.start_ms / 1000, region); }} />
           {/each}
         </div>

@@ -9,6 +9,8 @@
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
   import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { provideMediaTools } from './lib/mediaTools.svelte';
+  import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
   import { createSpacePreview } from './lib/lightboxPeek';
   import TrashView from './components/TrashView.svelte';
@@ -311,6 +313,7 @@
   let pluginActions = $state<PluginAction[]>([]);
   let serverInfo = $state<ServerInfo | null>(null);
   let statusInfo = $state<StatusResponse | null>(null);
+  const mediaTools = provideMediaTools(() => statusInfo, next => statusInfo = next);
   let latestSeq = $state(0);
 
   const initialTheme = loadSavedTheme();
@@ -4846,6 +4849,9 @@
   }
 
   async function handleHubReconnected() {
+    clearFileTypeIconCache();
+    mediaTools.reset();
+    statusInfo = null;
     resetRecovery();
     disconnectWS?.();
     disconnectWS = null;

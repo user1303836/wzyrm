@@ -20,6 +20,7 @@
   import CropOverlay from './CropOverlay.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
   import LightboxCompare, { PreviewMedia, type Backdrop } from './LightboxCompare.svelte';
   import LightboxFilmstrip from './LightboxFilmstrip.svelte';
   import type VideoPlayer from './VideoPlayer.svelte';
@@ -52,6 +53,7 @@
 
   const att = $derived(entry.att);
   const native = isTauri();
+  const tools = useMediaTools();
   const initial = $derived(entry.piece);
   const isImage = $derived(att.kind === 'image');
   const primary = $derived(new PreviewMedia(att));
@@ -277,6 +279,7 @@
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || (document.fullscreenElement && !player)) return;
     const key = e.key.toLowerCase();
+    if (key === ' ' && e.target instanceof Element && e.target.closest('[data-wzyrm-part="media-tools"]')) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
       if (canCopyImage(e.target)) {
         e.preventDefault();
@@ -372,11 +375,13 @@
 
 <svelte:window onkeyup={keyup} onblur={() => { option = flickKey = flickButton = false; }} />
 
-{#snippet drag(file: Attachment | null, label: string)}
-  <button type="button" class="drag" disabled={!file} draggable={!native && !!file}
-    onpointerenter={() => native && file && prewarmDragAttachments([file])}
-    onpointerdown={(e) => file && beginNativePointerDrag(e, () => [file], { onError: tell })}
-    ondragstart={(e) => !native && file && setBrowserAttachmentDragData(e, file)}
+{#snippet drag(file: Attachment | null, label: string, needsTools = false)}
+  {@const unavailable = needsTools && tools.missing}
+  <button type="button" class="drag" disabled={!file} draggable={!native && !!file && !unavailable}
+    onpointerenter={() => native && file && !unavailable && prewarmDragAttachments([file])}
+    onpointerdown={(e) => unavailable ? player?.showMediaTools() : file && beginNativePointerDrag(e, () => [file], { onError: tell })}
+    onclick={() => unavailable && player?.showMediaTools()}
+    ondragstart={(e) => !native && file && !unavailable && setBrowserAttachmentDragData(e, file)}
     title={label + ' to another app'} aria-label={label}>
     <Icon name="grip" size={14} /><span>{label}</span>
   </button>
@@ -544,7 +549,7 @@
           <Player bind:this={player} bind:trimming {att} {initial} {initialTimestampMs} src={primary.src} corsMode={primary.corsMode} {stage}
             onReady={(node) => video = node} onError={() => handleMediaError(primary)} onNotice={tell}>
             {#snippet clipActions(clip: Attachment | null, region: Region)}
-              {@render drag(clip, 'Drag Clip')}
+              {@render drag(clip, 'Drag Clip', true)}
               <button type="button" class="primary" disabled={!clip || busy} onclick={() => perform('clip', region)}>Save Clip</button>
             {/snippet}
           </Player>

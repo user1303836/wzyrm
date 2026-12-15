@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { displayChannels, mergeChannel } from '../lib/channels';
+  import { clearFileTypeIconCache } from '../lib/fileIcons';
+  import { provideMediaTools } from '../lib/mediaTools.svelte';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { ShelfStore } from '../lib/shelf';
   import { getStoredLibraryId, setStoredLibraryId } from '../lib/offline';
@@ -18,6 +20,7 @@
   let libraryId = $state<string | null>(null);
   let deviceName = $state<string>();
   let status = $state.raw<StatusResponse | null>(null);
+  const mediaTools = provideMediaTools(() => status, next => status = next);
 
   const shelf = $derived(new ShelfStore(libraryId, shelfEvents));
 
@@ -40,7 +43,12 @@
         setAuthToken(cfg.token);
       }
       applyTheme(loadSavedTheme());
-      libraryId = cfg?.library_id || getStoredLibraryId();
+      const library = cfg?.library_id || getStoredLibraryId();
+      if (libraryId !== library) {
+        clearFileTypeIconCache();
+        mediaTools.reset();
+      }
+      libraryId = library;
       deviceName = undefined;
       channels = [];
       tags = [];
@@ -56,6 +64,7 @@
         getSinceSeq: () => seq,
         onEvent: (ev) => {
           seq = Math.max(seq, ev.seq || 0);
+          if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
           if (ev.type === 'usage.updated') notifyUsageChanged();
           if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
           if (ev.type === 'channel.deleted') channels = channels.filter(ch => ch.id !== ev.channel_id);

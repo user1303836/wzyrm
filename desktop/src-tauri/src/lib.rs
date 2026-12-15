@@ -94,7 +94,7 @@ pub fn run() {
 
             windows::register_shortcuts(app.handle(), &cfg);
 
-            if cfg.double_copy_enabled {
+            if cfg.double_copy_enabled && clipboard::get_double_copy_capabilities().supported {
                 app.state::<AppState>()
                     .clipboard
                     .set_enabled(app.handle(), true);
@@ -163,6 +163,7 @@ pub fn run() {
             clipboard_write::copy_attachment_to_clipboard,
             clipboard_write::copy_png_bytes_to_clipboard,
             clipboard_write::copy_text_to_clipboard,
+            clipboard::get_double_copy_capabilities,
             clipboard::get_double_copy_enabled,
             clipboard::set_double_copy_enabled,
             links::open_external_url,

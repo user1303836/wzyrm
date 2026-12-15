@@ -20,6 +20,7 @@
   import type { Pyramid, RenderedWave } from '../lib/sampler/waveformData';
   import Icon from './Icon.svelte';
   import RegionChip from './RegionChip.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import SampleControl from './SampleControl.svelte';
   import SampleEngine from './SampleEngine.svelte';
   import SampleWaveform from './SampleWaveform.svelte';
@@ -34,6 +35,7 @@
   const file = $derived(target.file);
   const defaultName = untrack(() => sampleFilename(file).slice(0, -4));
   const native = isTauri();
+  let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   const algorithms = timeStretchAlgorithms();
   let item = $state.raw(untrack(() => target.item));
   let session = $state.raw<ReturnType<typeof editorSession>>();
@@ -309,13 +311,14 @@
       {/if}
       <div class="chips">
         {#each regions as region (region.id)}
-          <RegionChip {file} {region} active={activeRegion === region.id && playing} onError={fail}
+          <RegionChip {file} {region} active={activeRegion === region.id && playing} onError={fail} onNeedsTools={() => prompt?.show()}
             onAudition={() => audition(region)} onRemove={() => editRegion(region.id)} />
         {/each}
       </div>
       <span class="selection">{(patch.endSec - patch.startSec).toFixed(3)} s selected</span>
     </div>
 
+    <MediaToolsPrompt bind:this={prompt} />
     <div class="parameters">
       <section class="trim">
         <h3>Trim &amp; fades</h3>

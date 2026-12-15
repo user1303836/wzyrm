@@ -10,6 +10,7 @@
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
 
   let { item, attachment, onSelect, onError, onDownload }: {
     item: Item;
@@ -54,6 +55,7 @@
           <video use:exclusiveVideo controls playsinline preload="metadata" poster={resolveAssetUrl(attachment.thumb_url)}
             src={resolveAssetUrl(attachment.content_url)}></video>
         </div>
+        <MediaToolsPrompt foreground missingPreview={!attachment.thumb_url || !attachment.sprite_url} />
       {:else}
         <div class="stage">
           <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} size={82} />

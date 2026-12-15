@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -192,4 +193,43 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 		return nil, nil, err
 	}
 	return items, events, nil
+}
+
+// MediaPreviewBatch reads only preview fields and releases SQLite before any file checks.
+func (d *DB) MediaPreviewBatch(ctx context.Context, before string) ([]model.Attachment, error) {
+	var args []any
+	cursor := ""
+	if before != "" {
+		cursor = " AND a.id < ?"
+		args = append(args, before)
+	}
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT a.id, a.kind, a.thumb_path, a.sprite_path, a.sprite_frames,
+		       a.width, a.height, a.duration_ms, a.audio_channels, a.sample_rate, a.bit_depth,
+		       a.waveform_json, a.metadata_json
+		FROM attachments a JOIN items i ON i.id = a.item_id
+		WHERE a.kind IN ('audio', 'video') AND i.deleted_at IS NULL AND a.deleted_at IS NULL`+
+		cursor+` ORDER BY a.id DESC LIMIT 64`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []model.Attachment
+	for rows.Next() {
+		var a model.Attachment
+		var waveform, metadata string
+		if err := rows.Scan(&a.ID, &a.Kind, &a.ThumbPath, &a.SpritePath, &a.SpriteFrames,
+			&a.Width, &a.Height, &a.DurationMs, &a.AudioChannels, &a.SampleRate, &a.BitDepth,
+			&waveform, &metadata); err != nil {
+			return nil, err
+		}
+		if waveform != "" {
+			_ = json.Unmarshal([]byte(waveform), &a.Waveform)
+		}
+		if metadata != "" {
+			_ = json.Unmarshal([]byte(metadata), &a.Metadata)
+		}
+		batch = append(batch, a)
+	}
+	return batch, rows.Err()
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 )
 
@@ -145,5 +147,101 @@ func TestWaveformFromPCM(t *testing.T) {
 	}
 	if got := waveformFromPCM(raw, 9); got != nil {
 		t.Fatalf("expected no waveform for short PCM input, got %v", got)
+	}
+}
+
+func TestFFmpegDiscoveryAndReload(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	system, managed, explicit := t.TempDir(), filepath.Join(cfg.DataDir, "bin"), t.TempDir()
+	t.Setenv("PATH", system)
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATHEXT", ".EXE")
+	}
+	pair := func(dir string) FFmpegPaths {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tool := func(name string) string {
+			if runtime.GOOS == "windows" {
+				name += ".exe"
+			}
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte("test"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+		return FFmpegPaths{FFmpeg: tool("ffmpeg"), FFprobe: tool("ffprobe"), Managed: dir == managed}
+	}
+	want := pair(system)
+	p := NewProcessor(cfg, nil, nil, nil)
+	if got := p.FFmpegPaths(); got != want {
+		t.Fatalf("PATH: got %+v, want %+v", got, want)
+	}
+	want = pair(managed)
+	p.ReloadFFmpeg(cfg)
+	if got := p.FFmpegPaths(); got != want {
+		t.Fatalf("managed: got %+v, want %+v", got, want)
+	}
+	custom := pair(explicit)
+	cfg.Media.FFmpegPath = custom.FFmpeg
+	if got := ResolveFFmpeg(cfg); !got.Managed || got.FFmpeg != custom.FFmpeg || got.FFprobe != want.FFprobe {
+		t.Fatalf("mixed overrides: %+v", got)
+	}
+	cfg.Media.FFprobePath = custom.FFprobe
+	p.ReloadFFmpeg(cfg)
+	if got := p.FFmpegPaths(); got != custom {
+		t.Fatalf("explicit: got %+v, want %+v", got, custom)
+	}
+}
+
+func TestNeedsMediaPreview(t *testing.T) {
+	duration, n := int64(2000), 10
+	audio := model.Attachment{
+		Kind: "audio", Waveform: []float32{1}, DurationMs: &duration, SampleRate: &n, AudioChannels: &n,
+		Metadata: map[string]any{"audio_codec": "MP3"},
+	}
+	if needsMediaPreview(&audio) {
+		t.Fatal("lossy audio should not require bit depth")
+	}
+	audio.Metadata["audio_codec"] = "PCM 16-bit"
+	if !needsMediaPreview(&audio) {
+		t.Fatal("missing PCM bit depth")
+	}
+	audio.BitDepth = &n
+	audio.DurationMs = nil
+	if !needsMediaPreview(&audio) {
+		t.Fatal("missing duration")
+	}
+
+	dir := t.TempDir()
+	video := model.Attachment{
+		Kind: "video", DurationMs: &duration, Width: &n, Height: &n, SpriteFrames: &n,
+		ThumbPath: filepath.Join(dir, "poster.jpg"), SpritePath: filepath.Join(dir, "test"+SpriteFilenameSuffix),
+		Metadata: map[string]any{"video_codec": "H.264"},
+	}
+	for _, path := range []string{video.ThumbPath, video.SpritePath} {
+		if err := os.WriteFile(path, []byte("preview"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if needsMediaPreview(&video) {
+		t.Fatal("complete silent video selected for backfill")
+	}
+	video.Metadata["audio_codec"] = "AAC"
+	if !needsMediaPreview(&video) {
+		t.Fatal("missing video audio metadata")
+	}
+	video.AudioChannels, video.SampleRate = &n, &n
+	if needsMediaPreview(&video) {
+		t.Fatal("complete video selected for backfill")
+	}
+	if err := os.Remove(video.SpritePath); err != nil {
+		t.Fatal(err)
+	}
+	if !needsMediaPreview(&video) {
+		t.Fatal("missing sprite on disk")
 	}
 }

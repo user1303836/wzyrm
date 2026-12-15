@@ -6,7 +6,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
-use crate::clipboard::apply_double_copy_setting;
+use crate::clipboard::{apply_double_copy_setting, get_double_copy_capabilities};
 use crate::hub::load_hub_config;
 use crate::windows::QuickWindow;
 use crate::AppState;
@@ -85,10 +85,14 @@ pub fn show_main_window(app: &AppHandle) {
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let cfg = load_hub_config(app.handle());
 
-    #[cfg(target_os = "macos")]
-    let dc_label = "Double-⌘C Stash";
-    #[cfg(not(target_os = "macos"))]
-    let dc_label = "Double-Ctrl+C Stash";
+    let capabilities = get_double_copy_capabilities();
+    let dc_label = if !capabilities.supported {
+        "Double-Copy unavailable on this system"
+    } else if cfg!(target_os = "macos") {
+        "Double-Copy Stash (Cmd+C twice)"
+    } else {
+        "Double-Copy Stash (Ctrl+C twice)"
+    };
 
     let quick_capture_item =
         MenuItem::with_id(app, "quick_capture", "Quick Capture", true, None::<&str>)?;
@@ -99,8 +103,8 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         app,
         "double_copy",
         dc_label,
-        true,
-        cfg.double_copy_enabled,
+        capabilities.supported,
+        capabilities.supported && cfg.double_copy_enabled,
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;

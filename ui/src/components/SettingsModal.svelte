@@ -57,7 +57,9 @@
     updateRoutingRule,
     uploadCustomTheme
   } from '../lib/api';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import {
+    getDoubleCopyCapabilities,
     getDoubleCopyEnabled,
     getHostSettings,
     isTauri,
@@ -65,6 +67,7 @@
     openExternalUrl,
     setDoubleCopyEnabled,
     setHostSettings,
+    type DoubleCopyCapabilities,
     type HostSettings
   } from '../lib/native';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
@@ -267,6 +270,9 @@
   let importingTheme = $state(false);
 
   let doubleCopyEnabled = $state(false);
+  let doubleCopyCapabilities = $state<DoubleCopyCapabilities>();
+  let savingDoubleCopy = $state(false);
+  let doubleCopyError = $state('');
 
   // Add routing rule draft
   let ruleName = $state('');
@@ -343,10 +349,17 @@
   onMount(() => {
     if (!inTauri) return;
     let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void getDoubleCopyCapabilities().then(caps => {
+      if (!disposed) doubleCopyCapabilities = caps;
+    });
     listenTauriEvent<{ enabled: boolean }>('wzyrm://double-copy-changed', (p) => {
-      if (typeof p?.enabled === 'boolean') doubleCopyEnabled = p.enabled;
-    }).then((fn) => (unlisten = fn));
-    return () => unlisten?.();
+      if (!disposed && typeof p?.enabled === 'boolean') doubleCopyEnabled = p.enabled;
+    }).then(fn => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => { disposed = true; unlisten?.(); };
   });
 
   $effect(() => {
@@ -396,6 +409,7 @@
         .catch(() => {});
 
       if (inTauri) {
+        doubleCopyError = '';
         getDoubleCopyEnabled().then((v) => (doubleCopyEnabled = v));
         getHostSettings().then((hs) => (hostSettings = hs));
       }
@@ -597,12 +611,15 @@
   }
 
   async function handleToggleDoubleCopy() {
-    const next = !doubleCopyEnabled;
-    doubleCopyEnabled = next;
+    if (!doubleCopyCapabilities?.supported || savingDoubleCopy) return;
+    savingDoubleCopy = true;
+    doubleCopyError = '';
     try {
-      doubleCopyEnabled = await setDoubleCopyEnabled(next);
+      doubleCopyEnabled = await setDoubleCopyEnabled(!doubleCopyEnabled);
     } catch {
-      doubleCopyEnabled = !next;
+      doubleCopyError = 'Couldn’t save this preference. Try again.';
+    } finally {
+      savingDoubleCopy = false;
     }
   }
 
@@ -995,6 +1012,8 @@
             </div>
           {/if}
 
+          <MediaToolsPrompt settings />
+
           <!-- Multi-Platform Auto-Download Media -->
           <div class="pt-4 border-t border-[var(--border-hairline)] space-y-3">
             <div class="flex items-start justify-between gap-4">
@@ -1151,21 +1170,30 @@
 
               <div class="flex items-start justify-between gap-4">
                 <div class="space-y-0.5">
-                  <div class="text-[12px] font-medium text-[var(--ink-primary)]">Double-⌘C Silent Stash</div>
-                  <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                    Press <span class="font-mono-meta">⌘C</span> twice to save text or images to Scratchpad.
+                  <div class="text-[12px] font-medium text-[var(--ink-primary)]">Double-Copy Silent Stash</div>
+                  <p class="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
+                    {#if doubleCopyCapabilities?.supported}
+                      Press <span class="font-mono-meta">{isMacPlatform ? 'Cmd+C' : 'Ctrl+C'}</span> twice to save
+                      {doubleCopyCapabilities.supports_images ? 'text, links, or images' : 'text or links'} to Scratchpad.
+                    {:else}
+                      {doubleCopyCapabilities?.reason ?? 'Checking clipboard support…'}
+                    {/if}
                   </p>
+                  {#if doubleCopyError}<p role="alert" class="text-xs text-[var(--status-danger-ink)]">{doubleCopyError}</p>{/if}
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={doubleCopyEnabled}
-                  aria-label="Double-Cmd+C Silent Stash"
-                  onclick={handleToggleDoubleCopy}
-                  class="switch-track shrink-0 mt-0.5 cursor-pointer"
-                >
-                  <span></span>
-                </button>
+                {#if doubleCopyCapabilities?.supported}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={doubleCopyEnabled}
+                    aria-label="Double-Copy Silent Stash"
+                    disabled={savingDoubleCopy}
+                    onclick={handleToggleDoubleCopy}
+                    class="switch-track shrink-0 mt-0.5 cursor-pointer"
+                  >
+                    <span></span>
+                  </button>
+                {/if}
               </div>
 
               <GlobalShortcutEditor kind="capture" {hotkeys} />

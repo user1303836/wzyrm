@@ -32,7 +32,7 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "json", "stream", "multipart"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time", "rt-multi-thread"] }
 futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 url = "2"
 time = "0.3"
 
@@ -46,7 +46,10 @@ objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSString", "NSData", "NSDictionary", "NSGeometry", "NSURL"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "net"] }

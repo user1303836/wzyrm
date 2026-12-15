@@ -53,7 +53,7 @@ func (p *Processor) SliceVideo(ctx context.Context, inputPath, filename string, 
 		_ = os.Remove(path)
 		return "", "", "", err
 	}
-	cmd := exec.CommandContext(ctx, p.ffmpegPath, "-nostdin", "-y", "-v", "error",
+	cmd := exec.CommandContext(ctx, p.FFmpegPath(), "-nostdin", "-y", "-v", "error",
 		"-ss", fmt.Sprintf("%dms", start), "-protocol_whitelist", "file", "-i", inputPath, "-t", fmt.Sprintf("%dms", end-start),
 		"-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
 		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",

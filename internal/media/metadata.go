@@ -692,7 +692,7 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 
 	case "audio":
 		var probed probedMedia
-		if p != nil && p.ffprobePath != "" {
+		if p != nil && p.FFmpegPaths().FFprobe != "" {
 			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
 				defer cl()
 				pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -712,7 +712,7 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 
 	case "video":
 		var probed probedMedia
-		if p != nil && p.ffprobePath != "" {
+		if p != nil && p.FFmpegPaths().FFprobe != "" {
 			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
 				defer cl()
 				pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

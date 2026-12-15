@@ -21,6 +21,8 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import Icon from './Icon.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
 
   let {
     attachment,
@@ -106,6 +108,8 @@
 
   const instanceId = Symbol('audio-player');
   const inTauri = isTauri();
+  const tools = useMediaTools();
+  let prompt: ReturnType<typeof MediaToolsPrompt>;
   const audioSrc = $derived(resolveAssetUrl(attachment.content_url));
 
   const duration = $derived(
@@ -177,7 +181,7 @@
   });
 
   $effect(() => {
-    if (inTauri && !draggingRegion && sliceAttachment) {
+    if (inTauri && !tools.missing && !draggingRegion && sliceAttachment) {
       prewarmDragAttachments([sliceAttachment]);
     }
   });
@@ -327,6 +331,7 @@
     } catch {}
 
     if (sliceRangeMs && audioEl) {
+      prompt.show();
       audioEl.currentTime = sliceRangeMs.startMs / 1000;
       currentTime = audioEl.currentTime;
       audioEl.play().catch(() => {});
@@ -367,8 +372,9 @@
   }
 
   function handleSliceDragPointerDown(e: PointerEvent) {
-    if (!inTauri || !sliceAttachment) return;
     e.stopPropagation();
+    if (tools.missing) return prompt.show();
+    if (!inTauri || !sliceAttachment) return;
     beginNativePointerDrag(e, () => (sliceAttachment ? [sliceAttachment] : []), {
       onPreparingChange: (p) => (preparingDrag = p),
       onError: (msg) => onDragError?.(msg)
@@ -504,6 +510,7 @@
           onclick={(e) => {
             e.stopPropagation();
             trimMode = !trimMode;
+            if (trimMode) prompt.show();
             if (!trimMode && !sliceRangeMs) {
               sliceStart = null;
               sliceEnd = null;
@@ -583,18 +590,18 @@
       </div>
 
       <div class="flex items-center gap-1">
-        <div
-          role="button"
-          tabindex="0"
-          draggable={!inTauri}
+        <button
+          type="button"
+          draggable={!inTauri && !tools.missing}
           onpointerdown={handleSliceDragPointerDown}
-          ondragstart={(e) => !inTauri && sliceAttachment && setBrowserAttachmentDragData(e, sliceAttachment)}
+          onclick={(e) => { e.stopPropagation(); prompt.show(); }}
+          ondragstart={(e) => !inTauri && !tools.missing && sliceAttachment && setBrowserAttachmentDragData(e, sliceAttachment)}
           class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[11px] font-medium cursor-grab active:cursor-grabbing transition"
           title="Drag audio slice"
         >
           <Icon name="grip" size={11} />
           <span>{preparingDrag ? 'Trimming...' : 'Drag Slice'}</span>
-        </div>
+        </button>
 
         <button type="button" title={item.channel_slug ? `Save loop in ${channelLabel(item.channel_slug)}` : 'Save loop'} disabled={savingLoop || alreadySaved}
           class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--ink-primary)] hover:bg-[var(--bg-selected)] cursor-pointer"
@@ -607,6 +614,7 @@
           type="button"
           onclick={(e) => {
             e.stopPropagation();
+            if (tools.missing) return prompt.show();
             if (sliceAttachment && onDownload) onDownload(sliceAttachment);
             else if (sliceAttachment) {
               const a = document.createElement('a');
@@ -639,6 +647,7 @@
     </div>
   {/if}
 
+  <MediaToolsPrompt bind:this={prompt} foreground={compact} missingPreview={!attachment.source_offline && !attachment.waveform?.length} />
   <audio
     bind:this={audioEl}
     src={audioSrc}

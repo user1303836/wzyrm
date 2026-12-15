@@ -19,6 +19,8 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
+  import MediaToolsPrompt from './MediaToolsPrompt.svelte';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
 
   let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
     shelf: ShelfStore;
@@ -32,9 +34,12 @@
   } = $props();
 
   const native = isTauri();
+  const tools = useMediaTools();
+  let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   const currentChannels = $derived(channelIndex(channels));
   const entries = $derived($shelf.entries);
   const files = $derived(shelfFiles(entries));
+  const needsTools = $derived(tools.missing && entries.some(entry => entry.region));
   const destinations = $derived(channels.filter(isPermanentChannel));
   const reorderType = 'application/x-wzyrm-shelf-entry';
   let preview = $state.raw<ShelfEntry | null>(null);
@@ -103,7 +108,8 @@
       if (text.every(Boolean)) {
         if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
         recordTargets('copy', entries.map(({ item }) => ({ id: item.id })), shelf.libraryId);
-      } else await copyAttachments(files);
+      } else if (needsTools) return prompt?.show();
+      else await copyAttachments(files);
       done();
     } catch (err) { report(err); }
   }
@@ -153,6 +159,10 @@
       origin = { key: entry.key, x: e.clientX, y: e.clientY, pointer: e.pointerId };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     }
+    if (entry ? tools.missing && entry.region : needsTools) {
+      if (!entry) prompt?.show();
+      return;
+    }
     beginNativePointerDrag(e, () => targets, {
       shouldStart: (event) => !entry || !insideTrack(event),
       onPreparingChange: (value) => preparing = value,
@@ -169,7 +179,10 @@
     if (!origin || origin.pointer !== e.pointerId || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < 6) return;
     suppressClick = true;
     moving = origin.key;
-    if (!track || !insideTrack(e)) return;
+    if (!track || !insideTrack(e)) {
+      if (tools.missing && entries.some(entry => entry.key === moving && entry.region)) prompt?.show();
+      return;
+    }
     const bounds = track.getBoundingClientRect();
     if (e.clientX < bounds.left + 22) track.scrollLeft -= 10;
     if (e.clientX > bounds.right - 22) track.scrollLeft += 10;
@@ -189,7 +202,10 @@
   function browserDrag(e: DragEvent, targets: Attachment[], entry?: ShelfEntry) {
     if (native || !e.dataTransfer || !targets.length) return;
     suppressClick = true;
-    setBrowserAttachmentDragData(e, targets);
+    if (entry ? tools.missing && entry.region : needsTools) {
+      prompt?.show();
+      if (!entry) return e.preventDefault();
+    } else setBrowserAttachmentDragData(e, targets);
     if (targets.length === 1 && entry && !entry.region && !entry.attachment && !entry.item.attachments?.length) {
       e.dataTransfer.setData('text/plain', entry.item.body);
     }
@@ -237,10 +253,11 @@
       <div class="strip">
         <div class="toolbar">
           <button type="button" class="grip" draggable={!native} title={native ? 'Drag all files' : 'Download all'}
-            aria-label="Drag All" onpointerenter={() => prewarmDragAttachments(files, { eager: true })}
+            aria-label="Drag All" onpointerenter={() => !needsTools && prewarmDragAttachments(files, { eager: true })}
             onpointerdown={(e) => pointerDown(e)} ondragstart={(e) => browserDrag(e, files)}
             onclick={(e) => {
               if (suppressClick && e.detail) return;
+              if (needsTools) return prompt?.show();
               if (native) onNotify('Drag the handle to export all files');
               else void downloadAttachments(files).catch(report);
             }}>
@@ -269,7 +286,7 @@
             <div class="slot" data-key={entry.key} class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}>
               <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · ${channelLabel(entry.item.channel_slug)}`}
                 draggable={!native}
-                onpointerenter={() => prewarmDragAttachments(shelfFiles([entry]), { eager: true })}
+                onpointerenter={() => !(tools.missing && entry.region) && prewarmDragAttachments(shelfFiles([entry]), { eager: true })}
                 onpointerdown={(e) => pointerDown(e, entry)}
                 onkeydown={(e) => tileKey(e, index)}
                 ondragstart={(e) => browserDrag(e, shelfFiles([entry]), entry)}
@@ -287,6 +304,7 @@
           {/each}
         </div>
       </div>
+      <MediaToolsPrompt bind:this={prompt} />
     {/if}
   </div>
 {/if}

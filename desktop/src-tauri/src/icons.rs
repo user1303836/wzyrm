@@ -7,6 +7,9 @@ use tauri::State;
 use crate::drag::resolve_existing_local_path;
 use crate::AppState;
 
+#[cfg(target_os = "windows")]
+mod windows;
+
 #[cfg(any(target_os = "macos", test))]
 const DOCK_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
@@ -31,7 +34,6 @@ pub(crate) fn set_dock_icon() {
 }
 
 const MAX_ICON_CACHE_ENTRIES: usize = 512;
-#[cfg(target_os = "macos")]
 const MAX_ICON_PNG_BYTES: usize = 56 * 1024;
 
 pub struct FileIconCache {
@@ -168,9 +170,8 @@ pub(crate) fn render_nsimage_rect_to_png(
     NSGraphicsContext::restoreGraphicsState_class();
 
     let props = NSDictionary::new();
-    let png_data = unsafe {
-        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
-    }?;
+    let png_data =
+        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
     let bytes = png_data.to_vec();
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
         Some(bytes)
@@ -191,39 +192,95 @@ pub fn extract_file_type_icon_png(
 ) -> Option<Vec<u8>> {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSString;
+    use objc2_uniform_type_identifiers::UTType;
+    use std::sync::OnceLock;
+
+    static GENERIC: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
 
     objc2::rc::autoreleasepool(|_| {
-        let ws = NSWorkspace::sharedWorkspace();
-        let image = if let Some(path) = local_path {
-            let path_str = path.to_str()?;
-            let ns_path = NSString::from_str(path_str);
-            ws.iconForFile(&ns_path)
-        } else {
-            let ext = extension?;
-            let ns_ext = NSString::from_str(ext);
-            #[allow(deprecated)]
-            ws.iconForFileType(&ns_ext)
-        };
-
-        if let Some(hi_res) = render_nsimage_to_png(&image, 128) {
-            if hi_res.len() <= MAX_ICON_PNG_BYTES {
-                return Some(hi_res);
-            }
+        let ext = extension.or_else(|| local_path?.extension()?.to_str())?;
+        let ty = UTType::typeWithFilenameExtension(&NSString::from_str(ext))?;
+        if ty.isDynamic() || !ty.isDeclared() {
+            return None;
         }
-        render_nsimage_to_png(&image, 64)
+        let ws = NSWorkspace::sharedWorkspace();
+        if ws.URLForApplicationToOpenContentType(&ty).is_none()
+            && ws.URLsForApplicationsToOpenContentType(&ty).is_empty()
+        {
+            return None;
+        }
+        let generic = GENERIC
+            .get_or_init(|| {
+                let data = UTType::typeWithIdentifier(&NSString::from_str("public.data"))?;
+                let png = render_nsimage_to_png(&ws.iconForContentType(&data), 128)?;
+                Some(image::load_from_memory(&png).ok()?.into_rgba8())
+            })
+            .as_ref()?;
+        let image = local_path
+            .and_then(Path::to_str)
+            .map(|path| ws.iconForFile(&NSString::from_str(path)))
+            .unwrap_or_else(|| ws.iconForContentType(&ty));
+        let png = render_nsimage_to_png(&image, 128)?;
+        if &image::load_from_memory(&png).ok()?.into_rgba8() == generic {
+            return None;
+        }
+        if png.len() <= MAX_ICON_PNG_BYTES {
+            return Some(png);
+        }
+        render_nsimage_to_png(&image, 64).filter(|png| png.len() <= MAX_ICON_PNG_BYTES)
     })
+}
+
+#[cfg(target_os = "linux")]
+fn extract_file_type_icon_png(extension: Option<&str>, _: Option<&Path>) -> Option<Vec<u8>> {
+    use gtk::{gio, prelude::IconThemeExt, IconLookupFlags, IconTheme};
+
+    let (ty, uncertain) = gio::content_type_guess(Some(format!("file.{}", extension?)), &[]);
+    if uncertain || gio::content_type_is_unknown(&ty) || !gtk::is_initialized_main_thread() {
+        return None;
+    }
+    gio::AppInfo::default_for_type(&ty, false)?;
+    let theme = IconTheme::default()?;
+    let load = |name: &str| {
+        theme
+            .load_icon(name, 96, IconLookupFlags::FORCE_SIZE)
+            .ok()??
+            .save_to_bufferv("png", &[])
+            .ok()
+    };
+    let png = load(&ty.replace('/', "-"))?;
+    let generic = gio::content_type_get_generic_icon_name(&ty);
+    for name in [
+        generic.as_deref(),
+        Some("application-octet-stream"),
+        Some("text-x-generic"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if load(name).as_ref() == Some(&png) {
+            return None;
+        }
+    }
+    Some(png)
+}
+
+#[cfg(target_os = "windows")]
+fn extract_file_type_icon_png(extension: Option<&str>, _: Option<&Path>) -> Option<Vec<u8>> {
+    windows::registered_icon(extension?)
 }
 
 fn extract_file_type_icon_data_url(
     extension: Option<&str>,
     local_path: Option<&Path>,
 ) -> Option<String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let png = extract_file_type_icon_png(extension, local_path)?;
-        Some(format!("data:image/png;base64,{}", encode_base64(&png)))
+        (png.len() <= MAX_ICON_PNG_BYTES)
+            .then(|| format!("data:image/png;base64,{}", encode_base64(&png)))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (extension, local_path);
         None
@@ -252,11 +309,20 @@ pub async fn get_file_type_icon(
         return Ok(cached);
     }
 
-    let result = tokio::task::spawn_blocking(move || {
-        extract_file_type_icon_data_url(safe_ext.as_deref(), usable_local.as_deref())
-    })
-    .await
-    .map_err(|e| format!("failed to extract file-type icon: {e}"))?;
+    let extract =
+        move || extract_file_type_icon_data_url(safe_ext.as_deref(), usable_local.as_deref());
+    #[cfg(not(target_os = "linux"))]
+    let result = tokio::task::spawn_blocking(extract)
+        .await
+        .map_err(|e| format!("failed to extract file-type icon: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let result = {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        gtk::glib::MainContext::default().invoke(move || {
+            let _ = send.send(extract());
+        });
+        receive.await.map_err(|e| e.to_string())?
+    };
 
     state.icons.insert(cache_key, result.clone());
     Ok(result)
@@ -370,10 +436,8 @@ mod tests {
 
     #[test]
     fn should_use_local_path_skips_symlinks_and_extensionless_blobs() {
-        let dir = std::env::temp_dir().join(format!(
-            "wzyrm_icon_local_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wzyrm_icon_local_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -405,13 +469,30 @@ mod tests {
                 .strip_prefix("data:image/png;base64,")
                 .expect("must have png data URL prefix");
             let png = decode_base64(b64);
-            assert!(png.len() > 64, "{ext} png unexpectedly small: {}", png.len());
+            assert!(
+                png.len() > 64,
+                "{ext} png unexpectedly small: {}",
+                png.len()
+            );
             assert!(
                 png.len() <= 64 * 1024,
                 "{ext} png exceeds 64KB backend upload cap: {}",
                 png.len()
             );
             assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        }
+    }
+
+    #[test]
+    fn unregistered_types_do_not_publish_a_generic_document() {
+        for ext in ["wzyrm_unregistered_xyz123", "wzyrmxyz12345"] {
+            assert!(extract_file_type_icon_data_url(Some(ext), None).is_none());
+            let file =
+                std::env::temp_dir().join(format!("wzyrm-icon-{}.{ext}", std::process::id()));
+            std::fs::write(&file, b"").unwrap();
+            let icon = extract_file_type_icon_data_url(Some(ext), Some(&file));
+            std::fs::remove_file(file).unwrap();
+            assert!(icon.is_none());
         }
     }
 }

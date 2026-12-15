@@ -87,7 +87,7 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 
 ### Capture
 - **Drop anything in place.** Paste screenshots, links, files, or `#tags` from anywhere in the app. Each channel keeps its own draft. Reorder files before sending, split posts, or drop files straight onto a sidebar channel. Drag channel rows to reorder them across devices.
-- **Global Quick-Capture & Double-`⌘C` (Desktop).** Press `Cmd/Ctrl+Shift+Space` from any app (with fuzzy `Cmd/Ctrl+J` channel switching), drop files onto the Dock/tray icon, or enable silent Double-`⌘C` stashing.
+- **Global Quick Capture.** Press `Cmd/Ctrl+Shift+Space` from any app and switch channels with `Cmd/Ctrl+J`. On Mac and Windows, opt in to **Double-Copy Silent Stash** to save text, links, or images to Scratchpad.
 - **Tab Dump & Session Resume.** Collapse an entire browser window into one searchable card (via the browser extension or macOS **Dump browser tabs**), group by site/tag/type, auto-file with rules, or **Reopen missing** tabs against your live browser windows.
 - **Anti-link-rot archiving.** Clean Markdown reader copies for web articles, Are.na blocks and channel collections, and automatic media archiving across 11 platforms (X, YouTube + captions, Instagram, TikTok, SoundCloud, Bandcamp, Pinterest, Reddit, Bluesky, Vimeo, Twitch) with 1-click managed `yt-dlp` install.
 - **Zero-model organization.** Lightweight local auto-tags, deterministic routing rules (**Settings → Rules**), per-file tags, and zero-copy watched folders (`[[watch]]`).
@@ -100,6 +100,7 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 
 ### Use
 - **Direct OS multi-file drag-out & Open With.** Select files from Stream, Grid, Files, Quick Find, or the persistent **Shelf** and drag straight into Figma, Ableton Live, REAPER, or Finder with miniaturized previews—or open a working copy in an editor. Local linked originals open in place.
+- **Audio & video tools.** Choose **Enable** in the player or **Settings → General** to export slices and clips. The hub fills in missing waveforms and video previews in the background.
 - **Lightbox Pro & Float.** Hold `Space` to peek, zoom 1:1, sample colors with the eyedropper loupe (`E`), A/B compare with linked zoom/pan, copy/drag full-res crops, visually trim video clips/frames, or float 1–8 references always-on-top above other apps.
 - **Audio Browser & Sample Editor.** Audition samples with arrow keys, BPM/key filters, A/B compare, loudness matching, and a persistent playback dock. Open any clip in the Sample Editor for tactile trim/fades, curved ADSR faders, 270° pitch/gain/stretch dials, real-time **Akai S950 / S1000** cyclic and **Grain (Texture)** timestretch, inline WAV naming, and 16/24-bit drag/save.
 - **Export, scoped sharing & Undo.** Export the Shelf or an Are.na collection as a folder or ZIP with `INDEX.md`. Preview who can open a 24-hour link and what they’ll see. Shares freeze the selection by default. Recover deletes with `Cmd/Ctrl+Z` **Undo** and **Recently Deleted**.

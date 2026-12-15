@@ -44,7 +44,7 @@ func BenchmarkWaveform(b *testing.B) {
 	if err := exec.CommandContext(b.Context(), path, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=300", input).Run(); err != nil {
 		b.Fatal(err)
 	}
-	p := Processor{ffmpegPath: path}
+	p := Processor{tools: FFmpegPaths{FFmpeg: path}}
 	ctx := b.Context()
 	durationMs := int64(300000)
 	b.ReportAllocs()
