@@ -8,8 +8,8 @@
   import { autofocus, showDialog } from '../lib/focus';
   import { formatAudioChannels, formatDurationPrecise } from '../lib/format';
   import { beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
-  import { mediaSource, pieceFilename } from '../lib/pieces';
-  import type { Attachment, Item } from '../lib/types';
+  import { mediaSource, sampleFilename } from '../lib/pieces';
+  import type { Item } from '../lib/types';
   import { timeStretchAlgorithms } from '../lib/sampler/dsp/registry';
   import type { PcmDepth } from '../lib/sampler/dsp/renderWav';
   import { editorSession } from '../lib/sampler/session';
@@ -27,6 +27,7 @@
   } = $props();
 
   const file = $derived(target.file);
+  const defaultName = untrack(() => sampleFilename(file).slice(0, -4));
   const native = isTauri();
   const algorithms = timeStretchAlgorithms();
   let item = $state.raw(untrack(() => target.item));
@@ -36,13 +37,17 @@
   let patch = $state.raw<SamplerPatch>(defaultPatch(0));
   let meter = $state.raw<Float64Array>(new Float64Array(6));
   let bits = $state<PcmDepth>(24);
-  let output = $state.raw<{ file: Attachment; result: RenderedWave }>();
+  let wav = $state.raw<{ result: RenderedWave; url: string }>();
+  let name = $state(defaultName);
+  let previousName = '';
+  let warmed = false;
   let mode = $state('');
   let error = $state('');
   let notice = $state('');
   let playing = $state(false);
   let held = $state(false);
   let saving = $state(false);
+  let preparingDrag = $state(false);
   let adding = $state(false);
   let regionName = $state('');
   let busy = $state(false);
@@ -56,18 +61,37 @@
   const regions = $derived(item ? namedRegions(item, file) : []);
   const channel = $derived(item?.channel_slug || 'general');
   const piece = $derived({ ...mediaSource(file), derived_kind: 'audio_edit' as const, patch });
+  const filename = $derived(sampleFilename(file, name));
+  const output = $derived(wav && { result: wav.result, file: {
+    ...file, filename, mime_type: 'audio/wav', size_bytes: wav.result.wav.size, content_url: wav.url
+  } });
   const position = $derived(playing ? Math.max(0, meter[1] - patch.startSec) * p.stretchRatio : 0);
   const exceeded = $derived(playing && Math.max(meter[2], meter[3]) > 1);
 
   function bounce(result?: RenderedWave) {
-    if (output) {
-      forgetGeneratedFile(output.file);
-      URL.revokeObjectURL(output.file.content_url);
-    }
-    output = result ? { result, file: {
-      ...file, filename: pieceFilename(file, piece), mime_type: 'audio/wav',
-      size_bytes: result.wav.size, content_url: URL.createObjectURL(result.wav)
-    } } : undefined;
+    if (wav) URL.revokeObjectURL(wav.url);
+    wav = result ? { result, url: URL.createObjectURL(result.wav) } : undefined;
+    warmed = false;
+  }
+
+  $effect(() => {
+    if (!native || !output) return;
+    const generated = output.file;
+    return () => forgetGeneratedFile(generated);
+  });
+
+  function warmDrag() {
+    if (!native || !output) return;
+    warmed = true;
+    prewarmDragAttachments([output.file], { eager: true });
+  }
+
+  function nameKey(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+    e.stopPropagation();
+    if (e.isComposing || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+    e.preventDefault();
+    if (e.key === 'Escape') name = previousName;
+    e.currentTarget.blur();
   }
 
   function fail(message: string) {
@@ -212,9 +236,20 @@
     <div class="identity">
       <Icon name="waveform" size={19} />
       <div class="file">
-        <h2 title={file.filename}>{file.filename}</h2>
+        <label class="output-name" title="Rename WAV">
+          <input type="text" aria-label="Sample name" autocomplete="off" spellcheck="false" bind:value={name}
+            placeholder={defaultName} maxlength="200"
+            onfocus={e => { previousName = name; e.currentTarget.select(); }}
+            oninput={() => notice = ''} onkeydown={nameKey} onkeyup={e => e.stopPropagation()}
+            onblur={() => {
+              name = filename.slice(0, -4);
+              if (warmed) warmDrag();
+            }} />
+          {#if !/\.wav\s*$/i.test(name)}<span>.wav</span>{/if}
+          <Icon name="pencil" size={14} />
+        </label>
         <div class="metadata">
-          <span>Sample Editor</span>
+          <span class="source" title={file.filename}>From {file.filename}</span>
           {#if source}<span>{rate / 1000} kHz</span>{/if}
           {#if file.bit_depth}<span>{file.bit_depth}-bit</span>{/if}
           {#if file.audio_channels}<span>{formatAudioChannels(file.audio_channels)}</span>{/if}
@@ -247,7 +282,7 @@
     </button>
   </header>
   {#if source && pyramid}
-    <SampleWaveform bind:this={waveform} {source} {pyramid} rendered={output?.result} {patch} {meter}
+    <SampleWaveform bind:this={waveform} {source} {pyramid} rendered={wav?.result} {patch} {meter}
       onPatch={change} onSeek={seconds => trigger(false, seconds)} />
     <div class="region-bar">
       {#if adding}
@@ -275,30 +310,33 @@
       <section class="trim">
         <h3>Trim &amp; fades</h3>
         <div class="pairs">
-          <SampleControl label="Start" value={patch.startSec} max={patch.endSec - 1 / rate} step={1 / rate} precision={4} unit="s"
+          <SampleControl label="Start" value={patch.startSec} defaultValue={0} max={patch.endSec - 1 / rate}
+            step={1 / rate} wheelStep={0.01} precision={5} unit="s"
             onChange={startSec => change({ ...patch, startSec })} />
-          <SampleControl label="End" value={patch.endSec} min={patch.startSec + 1 / rate} max={frames / rate} step={1 / rate} precision={4} unit="s"
+          <SampleControl label="End" value={patch.endSec} defaultValue={frames / rate} min={patch.startSec + 1 / rate} max={frames / rate}
+            step={1 / rate} wheelStep={0.01} precision={5} unit="s"
             onChange={endSec => change({ ...patch, endSec })} />
-          <SampleControl label="Fade in" value={patch.fadeInSec * 1000} max={p.duration * 1000} step={0.1} precision={1} unit="ms"
-            onChange={ms => change({ ...patch, fadeInSec: ms / 1000 })} />
-          <SampleControl label="Fade out" value={patch.fadeOutSec * 1000} max={p.duration * 1000} step={0.1} precision={1} unit="ms"
-            onChange={ms => change({ ...patch, fadeOutSec: ms / 1000 })} />
+          <SampleControl label="Fade in" value={patch.fadeInSec * 1000} defaultValue={0} max={p.duration * 1000}
+            step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => change({ ...patch, fadeInSec: ms / 1000 })} />
+          <SampleControl label="Fade out" value={patch.fadeOutSec * 1000} defaultValue={0} max={p.duration * 1000}
+            step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => change({ ...patch, fadeOutSec: ms / 1000 })} />
         </div>
       </section>
       <section class="envelope">
         <h3>Amplitude envelope</h3>
         <div class="stages">
-          <SampleControl label="Attack" value={p.attackSec * 1000} max={(p.duration - p.decaySec - p.releaseSec) * 1000}
-            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ attackSec: ms / 1000 })} />
-          <SampleControl label="Decay" value={p.decaySec * 1000} max={(p.duration - p.attackSec - p.releaseSec) * 1000}
-            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ decaySec: ms / 1000 })} />
-          <SampleControl label="Sustain" value={p.sustain * 100} max={100} step={1} unit="%" onChange={percent => adsr({ sustain: percent / 100 })} />
-          <SampleControl label="Release" value={p.releaseSec * 1000} max={(p.duration - p.attackSec - p.decaySec) * 1000}
-            step={0.1} precision={1} unit="ms" onChange={ms => adsr({ releaseSec: ms / 1000 })} />
+          <SampleControl label="Attack" value={p.attackSec * 1000} defaultValue={0} max={(p.duration - p.decaySec - p.releaseSec) * 1000}
+            step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ attackSec: ms / 1000 })} />
+          <SampleControl label="Decay" value={p.decaySec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.releaseSec) * 1000}
+            step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ decaySec: ms / 1000 })} />
+          <SampleControl label="Sustain" value={p.sustain * 100} defaultValue={100} max={100} step={1} unit="%"
+            onChange={percent => adsr({ sustain: percent / 100 })} />
+          <SampleControl label="Release" value={p.releaseSec * 1000} defaultValue={0} max={(p.duration - p.attackSec - p.decaySec) * 1000}
+            step={0.1} wheelStep={5} precision={1} unit="ms" onChange={ms => adsr({ releaseSec: ms / 1000 })} />
         </div>
         <div class="curves">
           {#each [['Attack curve', 'attackCurve'], ['Decay curve', 'decayCurve'], ['Release curve', 'releaseCurve']] as const as pair}
-            <SampleControl label={pair[0]} value={p[pair[1]]} min={-1} max={1} step={0.01} precision={2}
+            <SampleControl label={pair[0]} value={p[pair[1]]} defaultValue={0} min={-1} max={1} step={0.01} wheelStep={0.05} precision={2}
               onChange={value => adsr({ [pair[1]]: value })} />
           {/each}
         </div>
@@ -306,12 +344,12 @@
       <section class="tune">
         <h3>Pitch &amp; level <span>{p.pitchRatio.toFixed(3)}×</span></h3>
         <div class="pairs">
-          <SampleControl label="Transpose" value={patch.transposeSemitones} min={-24} max={24} step={1} unit="st"
+          <SampleControl label="Transpose" value={patch.transposeSemitones} defaultValue={0} min={-24} max={24} step={1} unit="st"
             onChange={transposeSemitones => change({ ...patch, transposeSemitones })} />
-          <SampleControl label="Detune" value={patch.detuneCents} min={-100} max={100} step={1} unit="ct"
+          <SampleControl label="Detune" value={patch.detuneCents} defaultValue={0} min={-100} max={100} step={1} unit="ct"
             onChange={detuneCents => change({ ...patch, detuneCents })} />
           <div class="volume">
-            <SampleControl label="Volume" value={patch.volumeDb} min={-48} max={12} step={0.1} precision={1} unit="dB"
+            <SampleControl label="Volume" value={patch.volumeDb} defaultValue={0} min={-48} max={12} step={0.1} wheelStep={0.5} precision={1} unit="dB"
               onChange={volumeDb => change({ ...patch, volumeDb })} />
           </div>
         </div>
@@ -327,14 +365,18 @@
         {#if algorithms.length === 1}
           <span>{algorithms[0].name}</span>
         {:else}
-          <select aria-label="Time stretch algorithm" value={patch.timestretch.algorithm}
-            onchange={e => stretch({ algorithm: e.currentTarget.value })}>
-            {#each algorithms as option}<option value={option.id}>{option.name}</option>{/each}
-          </select>
+          <div class="picker">
+            <select aria-label="Time stretch algorithm" value={patch.timestretch.algorithm}
+              onchange={e => stretch({ algorithm: e.currentTarget.value })}>
+              {#each algorithms as option}<option value={option.id}>{option.name}</option>{/each}
+            </select>
+            <Icon name="chevron-down" size={14} />
+          </div>
         {/if}
       </div>
       <div class="ratio">
-        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} min={25} max={400} reference={100} unit="%" step={1}
+        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} defaultValue={100}
+          min={25} max={400} reference={100} unit="%" step={1} wheelStep={5}
           disabled={!p.stretch} onChange={value => stretch({ stretchRatio: value / 100 })} />
         <div class="multipliers">
           <button type="button" aria-label="Halve stretch" disabled={!p.stretch || p.stretchRatio <= 0.25}
@@ -343,23 +385,33 @@
             onclick={() => stretch({ stretchRatio: p.stretchRatio * 2 })}>2×</button>
         </div>
       </div>
-      <SampleControl label="Cycle" value={p.cycleMs} min={5} max={100} step={0.1} precision={1} unit="ms" disabled={!p.stretch}
-        onChange={cycleMs => stretch({ cycleMs })} />
-      <SampleControl label="Crossfade" value={p.crossfadeRatio * 100} min={5} max={50} step={1} unit="%" disabled={!p.stretch}
-        onChange={percent => stretch({ crossfadeRatio: percent / 100 })} />
+      {#if patch.timestretch.algorithm === 'grain-texture'}
+        <SampleControl label="Grain size" value={p.grainSizeMs} defaultValue={65} min={5} max={260} reference={65}
+          step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={grainSizeMs => stretch({ grainSizeMs })} />
+        <SampleControl label="Flux" value={p.flux * 100} defaultValue={25} max={100} reference={25}
+          step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ flux: percent / 100 })} />
+      {:else}
+        <SampleControl label="Cycle" value={p.cycleMs} defaultValue={35} min={5} max={100} reference={35}
+          step={0.1} wheelStep={1} precision={1} unit="ms" disabled={!p.stretch} onChange={cycleMs => stretch({ cycleMs })} />
+        <SampleControl label="Crossfade" value={p.crossfadeRatio * 100} defaultValue={25} min={5} max={50} reference={25}
+          step={1} unit="%" disabled={!p.stretch} onChange={percent => stretch({ crossfadeRatio: percent / 100 })} />
+      {/if}
       <div class="length">Output <strong>{p.duration.toFixed(3)} s</strong></div>
     </div>
 
     <footer>
       <button type="button" class="header-button" onclick={reset}><Icon name="refresh" size={14} />Reset</button>
       <span class="notice" role="status">{notice || (!output && !error ? 'Preparing WAV…' : '')}</span>
-      <select aria-label="WAV bit depth" value={bits} onchange={e => {
-        bits = Number(e.currentTarget.value) as PcmDepth;
-        session?.update(patch, bits);
-      }}>
-        <option value={16}>16-bit WAV</option>
-        <option value={24}>24-bit WAV</option>
-      </select>
+      <div class="picker">
+        <select aria-label="WAV bit depth" value={bits} onchange={e => {
+          bits = Number(e.currentTarget.value) as PcmDepth;
+          session?.update(patch, bits);
+        }}>
+          <option value={16}>16-bit WAV</option>
+          <option value={24}>24-bit WAV</option>
+        </select>
+        <Icon name="chevron-down" size={14} />
+      </div>
       {#if output && !native}
         <a class="header-button" download={output.file.filename} href={output.file.content_url} title="Download WAV" aria-label="Download WAV"
           onclick={() => recordFiles('download', [file])}>
@@ -368,17 +420,22 @@
       {/if}
       <button class="drag" type="button" draggable={!native && !!output} disabled={!output}
         title="Drag edited sample into DAW or Finder"
-        onpointerenter={() => native && output && prewarmDragAttachments([output.file], { eager: true })}
+        onpointerenter={warmDrag}
         onpointerdown={e => {
           const rendered = output;
-          if (native && rendered) beginNativePointerDrag(e, () => [rendered.file], { onError: fail });
+          if (native && rendered) {
+            beginNativePointerDrag(e, () => [rendered.file], {
+              onPreparingChange: value => preparingDrag = value,
+              onError: fail
+            });
+          }
         }}
         ondragstart={e => {
           if (native || !output) return;
           setBrowserAttachmentDragData(e, output.file);
           e.dataTransfer?.items.add(new File([output.result.wav], output.file.filename, { type: 'audio/wav' }));
         }}>
-        <Icon name="grip" size={14} />Drag WAV
+        <Icon name="grip" size={14} />{preparingDrag ? 'Preparing…' : 'Drag WAV'}
       </button>
       <button type="button" class="save" disabled={saving || !output || !item} onclick={save}>
         {saving ? 'Saving…' : 'Save to ' + channelLabel(channel)}
@@ -409,10 +466,19 @@
   header { padding: 11px 16px 11px 20px; gap: 16px; }
   .identity { gap: 11px; flex: 1; min-width: 0; color: var(--ink-secondary); }
   .file { min-width: 0; }
-  h2 { color: var(--ink-primary); font-size: 14px; font-weight: 600; letter-spacing: -0.018em; }
-  h2, .metadata, .selection, .notice, .save { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .output-name {
+    display: flex; align-items: center; width: fit-content; max-width: 100%; padding: 1px 5px; margin-left: -5px;
+    border-radius: var(--radius-control); cursor: text; font-size: 14.5px; font-weight: 600; letter-spacing: -0.018em;
+  }
+  .output-name input { field-sizing: content; min-width: 1ch; color: var(--ink-primary); text-overflow: ellipsis; }
+  .output-name span { font-weight: 500; }
+  .output-name :global(svg) { margin-left: 7px; color: var(--ink-muted); }
+  .output-name:hover { background: var(--bg-hover); }
+  .output-name:focus-within { background: var(--bg-subtle); outline: 2px solid var(--accent); outline-offset: 1px; }
+  .output-name input:focus-visible { outline: none !important; }
+  .source, .metadata, .selection, .notice, .save { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .metadata { margin-top: 3px; gap: 9px; color: var(--ink-muted); font: 10.5px var(--font-mono); }
-  .metadata span:first-child { font: 11px var(--font-sans); }
+  .source { font: 11px var(--font-sans); }
   .transport { gap: 6px; }
   .play {
     width: 31px; height: 31px; display: grid; place-items: center; cursor: pointer; border-radius: 50%;
@@ -425,7 +491,7 @@
   .region-bar { min-height: 38px; padding: 4px 15px; gap: 10px; border-bottom: 1px solid var(--border-hairline); }
   .region-bar button { font-size: 11.5px; }
   form { gap: 4px; }
-  input[type=text], select {
+  form input[type=text], select {
     height: 28px; padding: 0 7px; color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-control);
   }
   input::placeholder { color: var(--ink-muted); }
@@ -445,14 +511,17 @@
     display: grid; grid-template-columns: 153px 1.6fr 1fr 1fr auto; gap: clamp(12px, 3vw, 45px); align-items: center;
     padding: 9px 21px; background: var(--bg-sidebar); border-block: 1px solid var(--border-hairline);
   }
-  .algorithm > span { display: block; color: var(--ink-secondary); font-size: 11px; }
+  .algorithm { display: grid; gap: 3px; justify-items: start; min-width: 0; }
+  .algorithm > span { color: var(--ink-secondary); font-size: 11px; }
+  .algorithm .picker { width: 100%; max-width: 160px; }
+  .algorithm select { width: 100%; height: 26px; color: var(--ink-primary); }
   .algorithm button { padding: 0; height: 21px; color: var(--ink-primary); background: none; }
   .algorithm button:hover { color: var(--accent); }
   .switch { width: 23px; height: 14px; background: var(--ink-muted); padding: 2px; border-radius: 8px; }
   .switch::after { display: block; content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--bg-canvas); transition: transform 100ms; }
   .active .switch { background: var(--accent); }
   .active .switch::after { background: var(--accent-fg); transform: translateX(9px); }
-  .ratio { display: grid; grid-template-columns: 1fr auto; gap: 11px; }
+  .ratio { display: grid; grid-template-columns: 1fr auto; gap: 11px; min-width: 0; }
   .multipliers { border: 1px solid var(--border-strong); border-radius: var(--radius-control); }
   .multipliers button {
     font: 11px var(--font-mono); cursor: pointer; padding: 5px 7px; white-space: nowrap;
@@ -463,7 +532,10 @@
   .length { text-align: right; font-size: 11px; color: var(--ink-secondary); }
   .length strong { display: block; color: var(--ink-primary); font: 13px var(--font-mono); }
   footer { gap: 8px; padding: 11px 16px; }
-  select { cursor: pointer; color: var(--ink-secondary); font-size: 11.5px; }
+  .picker { position: relative; color: var(--ink-secondary); }
+  .picker :global(svg) { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+  select { cursor: pointer; color: inherit; background: var(--bg-canvas); font-size: 11.5px; appearance: none; padding-right: 24px; }
+  select:hover { border-color: var(--border-strong); }
   .notice { color: var(--ink-secondary); font-size: 11.5px; flex: 1; }
   .drag, .save { border-radius: var(--radius-control); height: 30px; font-size: 12px; font-weight: 500; white-space: nowrap; }
   .drag { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px 0 7px; border: 1px solid var(--border-strong); cursor: grab; }
@@ -477,7 +549,7 @@
   @media (max-width: 1150px) {
     section { padding-inline: 13px; }
     .pairs, .stages, .curves { column-gap: 13px; }
-    .stretch { grid-template-columns: 125px 1.75fr 1fr 1fr auto; gap: 19px; }
+    .stretch { grid-template-columns: 148px 1.75fr 1fr 1fr auto; gap: 19px; }
   }
   @media (max-width: 920px) {
     .parameters { grid-template-columns: 1fr 1fr; }
@@ -494,7 +566,7 @@
     .parameters { display: block; }
     section + section { border-left: 0; border-top: 1px solid var(--border-hairline); }
     .stages, .curves { grid-template-columns: 1fr 1fr; }
-    .stretch { padding: 10px; }
+    .stretch { grid-template-columns: minmax(144px, 1fr) 1fr; padding: 10px; gap: 10px 12px; }
     .ratio { grid-template-columns: 1fr; gap: 3px; }
     .multipliers { justify-self: start; }
     footer { gap: 5px; flex-wrap: wrap; padding: 9px; }
@@ -502,5 +574,10 @@
     .region-bar { flex-wrap: wrap; padding-inline: 8px; }
     .chips:empty { display: none; }
     .save { max-width: 100%; }
+  }
+  @media (max-width: 365px) {
+    .transport { gap: 3px; }
+    .transport kbd { display: none; }
+    .time { white-space: nowrap; font-size: 10.5px; }
   }
 </style>

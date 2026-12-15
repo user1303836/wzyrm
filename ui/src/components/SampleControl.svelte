@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { limit } from '../lib/sampler/types';
+  import { controlValue, parameterWheel } from '../lib/sampler/control';
 
-  let { label, value, unit = '', min = 0, max, step, reference = 0, precision = 0, disabled = false, onChange }: {
+  let { label, value, defaultValue, unit = '', min = 0, max, step, wheelStep, reference = 0, precision = 0, disabled = false, onChange }: {
     label: string;
     value: number;
+    defaultValue?: number;
     unit?: string;
     min?: number;
     max: number;
     step: number;
+    wheelStep?: number;
     reference?: number;
     precision?: number;
     disabled?: boolean;
@@ -17,16 +19,41 @@
   let text = $state('');
   const display = $derived(value.toFixed(precision));
   const pos = $derived(100 * (value - min) / Math.max(1e-12, max - min));
+  let input: HTMLInputElement;
+
   function change(n: number) {
-    if (Number.isFinite(n)) onChange(limit(Math.round(n / step) * step, min, max));
+    const next = controlValue(n, min, max, step);
+    if (!disabled && next !== undefined && next !== value) onChange(next);
+  }
+
+  function reset(e: MouseEvent) {
+    if (disabled || e.target === input) return;
+    const next = controlValue(defaultValue, min, max);
+    if (next === undefined) return;
+    e.preventDefault();
+    input.blur();
+    if (next !== value) onChange(next);
+  }
+
+  function wheel(node: HTMLElement) {
+    const amount = parameterWheel();
+    function adjust(e: WheelEvent) {
+      if (disabled || (!e.deltaY && !(e.shiftKey && e.deltaX))) return;
+      e.preventDefault();
+      if (editing || max <= min) return;
+      const delta = amount(e, step, wheelStep);
+      if (delta) change(value + delta);
+    }
+    node.addEventListener('wheel', adjust, { passive: false });
+    return { destroy: () => node.removeEventListener('wheel', adjust) };
   }
 </script>
 
-<div class="control" class:disabled>
+<div class="control" role="group" class:disabled use:wheel ondblclick={reset}>
   <label>
     <span>{label}</span>
     <span class="readout">
-      <input type="number" aria-label={label} {disabled} {min} {max} {step}
+      <input bind:this={input} type="number" aria-label={label} {disabled} {min} {max} {step}
         value={editing ? text : display} style:width={Math.max(3, (editing ? text : display).length + 0.6) + 'ch'}
         onfocus={e => {
           text = display;
@@ -57,7 +84,7 @@
 </div>
 
 <style>
-  .control { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; }
+  .control { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; container-type: inline-size; }
   label { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-secondary); }
   .readout { white-space: nowrap; display: flex; align-items: baseline; font: 10.5px var(--font-mono); gap: 1px; color: var(--ink-muted); }
   input[type=number] {
@@ -80,4 +107,7 @@
   .disabled, .disabled input { color: var(--ink-muted); }
   .disabled .slider { opacity: 0.42; }
   input:disabled { cursor: default; }
+  @container (max-width: 108px) {
+    label { flex-direction: column; gap: 0; align-items: start; }
+  }
 </style>

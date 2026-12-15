@@ -68,11 +68,40 @@ export function pieceLabel(p: Piece) {
   }
 }
 
+function mediaName(filename: string) {
+  const name = filename.split(/[/\\]/).at(-1) || 'media';
+  const base = name.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\u0000-\u001f\u007f-\u009f]/g, '_').replace(/^[. ]+|[. ]+$/g, '') || 'media';
+  return { name, base };
+}
+
+function wavStem(stem: string, suffix: string) {
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem + suffix)) stem = '_' + stem;
+  // Match the desktop drag cache's 200-byte limit without splitting UTF-8.
+  const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(200 - suffix.length));
+  return stem.slice(0, read).replace(/[.\s]+$/g, '');
+}
+
+function nextEditStem(base: string) {
+  const match = base.match(/^(.*)_edit(?:_(\d+))?$/);
+  if (!match) return { stem: base, suffix: '_edit.wav' };
+  const next = match[2] ? Number(match[2]) + 1 : 2;
+  return { stem: match[1] || 'media', suffix: `_edit_${next}.wav` };
+}
+
+export function sampleFilename(file: Pick<Attachment, 'filename'>, name = '') {
+  const strip = (value: string) => value.replace(/(?:\.wav[.\s]*)+$/i, '').replace(/^[.\s]+|[.\s]+$/g, '');
+  const stem = strip(name.replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, ''));
+  if (!stem) {
+    const next = nextEditStem(mediaName(file.filename).base);
+    return wavStem(next.stem, next.suffix) + next.suffix;
+  }
+  return strip(wavStem(stem, '.wav')) + '.wav';
+}
+
 export function pieceFilename(file: Attachment, piece: MediaPiece) {
-  const name = file.filename.split(/[/\\]/).at(-1) || 'media';
-  const base = name.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^[. ]+|[. ]+$/g, '') || 'media';
+  if (piece.derived_kind === 'audio_edit') return sampleFilename(file);
+  const { name, base } = mediaName(file.filename);
   switch (piece.derived_kind) {
-    case 'audio_edit': return base + '_edit.wav';
     case 'image_crop': return base + '_crop.png';
     case 'video_frame': return base + '_frame_' + time(piece.timestamp_ms).replace(':', 'm') + 's.png';
     case 'video_clip': return base + '_clip_' + piece.start_ms + '-' + piece.end_ms + '.mp4';

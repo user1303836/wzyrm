@@ -1587,6 +1587,103 @@ test('Audio auditions siblings, keeps the dock playing and saves a reversible sa
   await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
 });
 
+test('Grain auditions in the worklet and a rename reuses the WAV for drag, download and save', { timeout: 20000 }, async t => {
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const sampleRate = 48000, filename = 'Studio Pad.wav';
+  const left = Float32Array.from({ length: sampleRate }, (_, i) => 0.6 * Math.sin(Math.PI * 880 * i / sampleRate));
+  const body = new FormData();
+  body.append('files', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' }), filename);
+  const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
+  const page = await openPage(t);
+  await page.evaluate(() => {
+    const connected = new Set();
+    window.connectedSamplers = () => connected.size;
+    window.AudioWorkletNode = class extends AudioWorkletNode {
+      connect(...args) { connected.add(this); return super.connect(...args); }
+      disconnect(...args) { connected.delete(this); return super.disconnect(...args); }
+    };
+  });
+  await page.getByRole('button', { name: 'Open Sample Editor for ' + filename }).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const button = name => editor.getByRole('button', { name, exact: true });
+  const control = name => editor.getByRole('spinbutton', { name, exact: true });
+  const slider = name => editor.getByRole('slider', { name: name + ' slider' });
+  const download = editor.getByRole('link', { name: 'Download WAV' });
+  await download.waitFor();
+  assert.equal(await download.getAttribute('download'), 'Studio Pad_edit.wav');
+  assert.doesNotMatch(await editor.innerText(), /Scroll to zoom/);
+  await button('Time stretch').click();
+  await button('Double stretch').click();
+  const algorithm = editor.getByLabel('Time stretch algorithm');
+  await algorithm.selectOption('grain-texture');
+  assert.equal(await control('Cycle').count(), 0);
+  assert.equal(Number(await control('Grain size').inputValue()), 65);
+  assert.equal(Number(await control('Flux').inputValue()), 25);
+  await slider('Grain size').hover();
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(el => el.valueAsNumber === 66, await control('Grain size').elementHandle());
+  await slider('Grain size').dblclick();
+  assert.equal(Number(await control('Grain size').inputValue()), 65);
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up('Shift');
+  await page.waitForFunction(el => el.valueAsNumber === 64.9, await control('Grain size').elementHandle());
+  await control('Flux').fill('60');
+  await control('Flux').press('Enter');
+  await download.waitFor();
+  assert.equal(await editor.getAttribute('data-engine'), 'AudioWorklet');
+  await button('Play sample').click();
+  await editor.locator('.playhead').waitFor();
+  await button('Stop sample').click();
+  const url = await download.getAttribute('href');
+  const name = editor.getByRole('textbox', { name: 'Sample name' });
+  await name.click();
+  await name.pressSequentially('z l');
+  assert.equal(await name.inputValue(), 'z l');
+  assert.equal(await button('Loop').getAttribute('aria-pressed'), 'false');
+  assert.equal(await button('Play sample').count(), 1);
+  await name.press('Escape');
+  assert.equal(await name.inputValue(), 'Studio Pad_edit');
+  await name.fill('Warm Pad Grain.wav');
+  await name.press('Enter');
+  assert.equal(await name.inputValue(), 'Warm Pad Grain');
+  assert.equal(await download.getAttribute('href'), url);
+  assert.equal(await download.getAttribute('download'), 'Warm Pad Grain.wav');
+  const drag = await button('Drag WAV').evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+    const result = [dataTransfer.files[0].name, dataTransfer.getData('DownloadURL')];
+    el.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    return result;
+  });
+  assert.deepEqual(drag, ['Warm Pad Grain.wav', 'audio/wav:Warm Pad Grain.wav:' + url]);
+  const saved = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+  await button('Save to #general').click();
+  const post = await (await saved).json();
+  assert.equal(post.attachments[0].filename, 'Warm Pad Grain.wav');
+  assert.equal(post.attachments[0].size_bytes, 44 + 2 * sampleRate * 6);
+  assert.equal(post.metadata.derived_kind, 'audio_edit');
+  assert.equal(post.metadata.source_attachment_id, source.attachments[0].id);
+  assert.equal(post.metadata.source_filename, filename);
+  assert.deepEqual(post.metadata.patch.timestretch, {
+    ...defaultPatch(1).timestretch, enabled: true, algorithm: 'grain-texture', stretchRatio: 2, grainSizeMs: 64.9, flux: 0.6
+  });
+  await button('Reset').click();
+  assert.equal(await name.inputValue(), 'Warm Pad Grain');
+  await control('Cycle').waitFor();
+  await algorithm.evaluate(el => {
+    for (const id of ['grain-texture', 'akai-s950', 'grain-texture']) {
+      el.value = id;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+  await download.waitFor();
+  assert.equal(await page.evaluate(() => window.connectedSamplers()), 1);
+  await button('Close Sample Editor').click();
+  await page.waitForFunction(() => window.connectedSamplers() === 0);
+});
+
 test('the contact sheet keeps a focused photo in place and separates marquee from click', async t => {
   const page = await openPage(t);
   const { post } = await uploadImages(page, Array.from({ length: 18 }, (_, i) => `contact-${i}.png`));
