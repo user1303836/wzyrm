@@ -165,6 +165,12 @@
     type HotkeyMap
   } from './lib/hotkeys';
   import {
+    CONNECT_RETRY_DELAYS_MS,
+    LOCAL_BIND_RETRY_DELAYS_MS,
+    isRetryableConnectError,
+    retryTransient
+  } from './lib/retry';
+  import {
     checkLocalHub,
     clearDragCache,
     downloadAttachments,
@@ -2269,13 +2275,13 @@
     pinnedDrawerOpen = false;
     loadingFeed = true;
     feedError = null;
-    const boot = await refreshBootstrap();
+    const boot = await refreshBootstrap(undefined, CONNECT_RETRY_DELAYS_MS);
     if (boot) {
       await Promise.all([
         refreshStatus(true),
         refreshOfflinePins(),
         refreshStorageMigration(),
-        loadFeed(activeNav)
+        loadFeed(activeNav, { retryDelays: CONNECT_RETRY_DELAYS_MS })
       ]);
       reconnectSocket();
       showToast('Library restored');
@@ -2415,13 +2421,23 @@
     }
   }
 
-  async function refreshBootstrap(signal?: AbortSignal): Promise<BootstrapResponse | null> {
+  async function refreshBootstrap(
+    signal?: AbortSignal,
+    retryDelays?: readonly number[]
+  ): Promise<BootstrapResponse | null> {
     const chRev = channelRevision;
     const connRev = connectionRevision;
     try {
       // Only live changes supersede a pending snapshot. The offline cache can arrive first.
       const viewsAtStart = viewRevision;
-      const boot = await fetchBootstrap(signal);
+      const boot = retryDelays?.length
+        ? await retryTransient(() => fetchBootstrap(signal), {
+            delaysMs: retryDelays,
+            signal,
+            shouldRetry: (err) => isRetryableConnectError(err) && chRev === channelRevision && connRev === connectionRevision,
+            shouldContinue: () => chRev === channelRevision && connRev === connectionRevision
+          })
+        : await fetchBootstrap(signal);
       if (signal?.aborted || chRev !== channelRevision || connRev !== connectionRevision) return null;
       const name = boot.device_name || detectDefaultDevice();
       if (device.name !== name || device.id !== boot.device_id) device = { id: boot.device_id, name };
@@ -2443,11 +2459,16 @@
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
 
-      if (activeNav.kind === 'channel' && !activeChannel && boot.channels.length &&
-          (activeNav.slug === 'general' || activeNav.slug === lastChannel?.slug)) {
-        const fallback = permanentDestination(boot.channels);
-        items = [];
-        if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
+      if (activeNav.kind === 'channel' && boot.channels.length) {
+        const navSlug = activeNav.slug;
+        if (
+          !boot.channels.some((c) => c.slug === navSlug) &&
+          (initial || navSlug === 'general' || navSlug === lastChannel?.slug)
+        ) {
+          const fallback = permanentDestination(boot.channels);
+          items = [];
+          if (fallback) activeNav = { kind: 'channel', slug: fallback.slug, threadId: null };
+        }
       }
 
       const effEnabled =
@@ -2713,7 +2734,7 @@
 
   async function loadFeed(
     nav: NavTarget,
-    opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot }
+    opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot; retryDelays?: readonly number[] }
   ) {
     const history = nav.kind === 'channel' || nav.kind === 'lens';
     const anchor = opts?.restore?.anchor ?? (history && opts?.silent && (hasNewer || items.length > 100 && awayFromLatest)
@@ -2769,10 +2790,17 @@
 
     try {
       const limit = opts?.silent ? Math.max(100, Math.min(200, items.length)) : 100;
-      const page = await requestFeed(nav, { around }, request.signal, limit).catch(err => {
+      const fetchPage = () => requestFeed(nav, { around }, request.signal, limit).catch(err => {
         if (around && err instanceof HttpError && err.status === 404) return requestFeed(nav, {}, request.signal, limit);
         throw err;
       });
+      const page = opts?.retryDelays?.length
+        ? await retryTransient(fetchPage, {
+            delaysMs: opts.retryDelays,
+            signal: request.signal,
+            shouldContinue: () => reqSeq === feedRequestSeq
+          })
+        : await fetchPage();
       if (reqSeq !== feedRequestSeq) return;
       let fresh = page.items;
       // A reader may already be scrolling the cached head when a jump's context arrives.
@@ -4614,7 +4642,7 @@
     disconnectWS?.();
     disconnectWS = null;
     wsConnected = false;
-    connectionRevision++;
+    const rev = ++connectionRevision;
     pairedDevice = firstDrop = null;
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -4625,15 +4653,29 @@
     items = [];
     loadingFeed = true;
     feedError = null;
-    const boot = await refreshBootstrap();
+    const boot = await refreshBootstrap(undefined, CONNECT_RETRY_DELAYS_MS);
+    if (rev !== connectionRevision) return;
     if (boot) {
       await refreshOfflineDrops();
-      await Promise.all([loadFeed(activeNav), refreshMissingBootstrapData(boot)]);
+      if (rev !== connectionRevision) return;
+      await Promise.all([
+        loadFeed(activeNav, { retryDelays: CONNECT_RETRY_DELAYS_MS }),
+        refreshMissingBootstrapData(boot)
+      ]);
+      if (rev !== connectionRevision) return;
       reconnectSocket();
       showToast('Connected to hub');
     } else {
       loadingFeed = false;
       feedError = 'Unable to reach hub';
+    }
+  }
+
+  function retryFeedOrReconnect() {
+    if (!channels.length || !serverInfo || isOffline) {
+      void handleHubReconnected();
+    } else {
+      void loadFeed(activeNav, { retryDelays: CONNECT_RETRY_DELAYS_MS });
     }
   }
 
@@ -4837,19 +4879,13 @@
         unlistenOutboundDrag = await subscribeNativeOutboundDragEvents();
       }
 
-      let boot = await refreshBootstrap();
-      if (!boot && inTauri && tauriAutostart) {
-        const delays = Array<number>(6).fill(450);
-        // Split only the first interval while a local daemon may still be binding.
-        if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl())) {
-          delays.splice(0, 1, 30, 60, 120, 240);
-        }
-        for (const delay of delays) {
-          await new Promise((r) => setTimeout(r, delay));
-          boot = await refreshBootstrap();
-          if (boot) break;
-        }
-      }
+      const mountConnRev = connectionRevision;
+      const isLocalHub = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(getEffectiveHubUrl());
+      const bootRetryDelays = inTauri && tauriAutostart && isLocalHub
+        ? LOCAL_BIND_RETRY_DELAYS_MS
+        : CONNECT_RETRY_DELAYS_MS;
+      const boot = await refreshBootstrap(undefined, bootRetryDelays);
+      if (mountConnRev !== connectionRevision) return;
 
       const atStart = !navControls.canBack && !navControls.canForward;
       if (atStart) {
@@ -4862,7 +4898,12 @@
         const reconcile = warm && activeLibraryId === initialLibraryId &&
           initialHub === getEffectiveHubUrl() && activeChannel?.id === lastChannel?.id;
         if (warm && !reconcile && !feedRequestSeq) items = [];
-        await loadFeed(activeNav, { warm: reconcile, silent: reconcile && !!boot });
+        await loadFeed(activeNav, {
+          warm: reconcile,
+          silent: reconcile && !!boot,
+          retryDelays: boot ? CONNECT_RETRY_DELAYS_MS : undefined
+        });
+        if (mountConnRev !== connectionRevision) return;
         const linkedItem = /^#channel\/[^/]+\/item\/([a-z0-9_-]+)$/i.exec(initialHash)?.[1];
         if (linkedItem && atStart && boot && !navControls.canBack) {
           const library = activeLibraryId;
@@ -4877,6 +4918,7 @@
         void refreshMissingBootstrapData(boot);
       } else if (inTauri) {
         const probe = await checkLocalHub();
+        if (mountConnRev !== connectionRevision) return;
         if (!probe?.reachable) {
           onboardingOpen = true;
           autoOpenedOnboarding = true;
@@ -5374,7 +5416,7 @@
                 <div class="mt-3.5 flex items-center gap-2">
                   <button
                     type="button"
-                    onclick={() => loadFeed(activeNav)}
+                    onclick={retryFeedOrReconnect}
                     class="h-7 px-3 rounded-md bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer"
                   >
                     Retry

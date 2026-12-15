@@ -312,7 +312,7 @@ export async function testHubConnection(
   const base = normalizeHubUrl(hubUrl);
   if (!base) return { ok: false, error: 'Enter a hub URL' };
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
+  const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
     const resp = await fetch(`${base}/api/v1/status`, {
       headers: baseHeaders({}, token ?? null),
