@@ -273,7 +273,7 @@
           <span title={showing.file.filename}>{showing.file.filename}</span>
           {#if showing.image}
             <small>{showing.image.naturalWidth} × {showing.image.naturalHeight}</small>
-            <small>{Math.round(transformFor(frameFor(showing), view).scale * 100)}%</small>
+            <small class="scale">{Math.round(transformFor(frameFor(showing), view).scale * 100)}%</small>
           {/if}
           <button type="button" aria-pressed={selectedIds.has(showing.file.id)} onclick={() => onToggle(showing.file)}
             aria-label={`${selectedIds.has(showing.file.id) ? 'Deselect' : 'Select'} ${showing.file.filename}`}>
@@ -307,7 +307,12 @@
   <div class="loupe" style:left={loupe.x + 'px'} style:top={loupe.y + 'px'}>
     <div class="lens">
       <canvas bind:this={canvas} width={gridSize} height={gridSize}></canvas>
-      <span class="crosshair"></span>
+      <span class="crosshair" aria-hidden="true">
+        <svg width="36" height="36" viewBox="0 0 36 36">
+          <path d="M0 18h11m14 0h11M18 0v11m0 14v11" stroke="var(--crop-outline)" stroke-opacity=".7" stroke-width="4" />
+          <path d="M0 18h11m14 0h11M18 0v11m0 14v11" stroke="var(--crop-line)" stroke-width="2" />
+        </svg>
+      </span>
     </div>
     <div class="readout">
       <i style:background-color={loupe.hex}></i>
@@ -319,7 +324,7 @@
 
 <style>
   .panes { flex: 1; height: 100%; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); user-select: none; }
-  .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; background: var(--border-subtle); }
+  .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border-subtle); }
   section { display: flex; min-height: 0; flex-direction: column; }
   .surface {
     position: relative; flex: 1; overflow: clip; min-height: 0; touch-action: none;
@@ -334,6 +339,10 @@
     color: var(--ink-secondary); background: var(--bg-sidebar); border-bottom: 1px solid var(--border-hairline);
   }
   .caption b { font-size: 12px; font-weight: 600; color: var(--ink-primary); }
+  @media (width > 560px) {
+    .caption b { flex: 0 0 1em; text-align: center; }
+    .scale { flex: none; min-width: 5ch; text-align: end; }
+  }
   .caption span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: auto; }
   small { font: 11px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .caption button { flex: none; display: grid; place-items: center; border-radius: 5px; border: 1px solid var(--ink-muted); width: 17px; height: 17px; cursor: pointer; }
@@ -367,13 +376,11 @@
     background-size: 12px 12px;
   }
   .crosshair { position: absolute; inset: 60px; border: 1px solid var(--crop-line); outline: 1px solid var(--crop-outline); }
-  .crosshair::before, .crosshair::after {
-    content: ''; position: absolute; inset: 4px -13px; border-inline: 11px solid var(--crop-line);
-  }
-  .crosshair::after { transform: rotate(90deg); }
+  .crosshair svg { position: absolute; top: -13px; left: -13px; }
   .readout {
-    display: grid; grid-template-columns: 24px 1fr; gap: 2px 8px; align-items: center;
-    padding: 7px 10px; border-radius: var(--radius-card); background: var(--bg-elevated);
+    width: 100%; min-width: calc(38px + 17ch);
+    display: grid; grid-template-columns: 24px minmax(17ch, 1fr); gap: 2px 6px; align-items: center;
+    padding: 7px clamp(4px, (122px - 17ch) / 2, 10px); border-radius: var(--radius-card); background: var(--bg-elevated);
     color: var(--ink-secondary); box-shadow: var(--shadow-toolbar); white-space: nowrap;
   }
   .readout i { width: 24px; height: 24px; grid-row: span 2; border-radius: 4px; border: 1px solid var(--border-subtle); }

@@ -300,7 +300,8 @@
       {/if}
       <span class="playhead"></span>
       {#if hover !== null}
-        <span class="preview" style:--hover={timelinePercent(hover, duration) + '%'}>{time(hover)}{String(hover % 100).padStart(2, '0')}</span>
+        <span class="preview" style:--hover={timelinePercent(hover, duration) + '%'}
+          style:--digits={time(duration).length + 2 + 'ch'}>{time(hover)}{String(hover % 100).padStart(2, '0')}</span>
       {/if}
     </div>
 
@@ -358,11 +359,20 @@
   footer button:disabled { cursor: default; }
   .reset { width: auto; padding-inline: 8px; }
   .reset:disabled { opacity: .55; }
-  input { appearance: none; width: 68px; height: 28px; margin-right: 6px; cursor: pointer; }
-  input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
-  input::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; margin-top: -4px; border-radius: 50%; background: var(--ink-primary); }
-  input::-moz-range-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
-  input::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: var(--ink-primary); }
+  input { width: 68px; height: 28px; margin-right: 6px; cursor: pointer; }
+  @media (forced-colors: none) {
+    input { appearance: none; }
+    input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+    input::-moz-range-track { height: 3px; border-radius: 2px; background: var(--ink-muted); }
+    input::-webkit-slider-thumb {
+      appearance: none; margin-top: -4px; width: 11px; height: 11px; border-radius: 50%;
+      background: var(--ink-primary); outline: 1px solid var(--bg-elevated);
+    }
+    input::-moz-range-thumb {
+      border: 0; width: 11px; height: 11px; border-radius: 50%;
+      background: var(--ink-primary); outline: 1px solid var(--bg-elevated);
+    }
+  }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .timeline {
@@ -394,7 +404,13 @@
   [data-handle="move"]:active { cursor: grabbing; }
   [data-handle="move"]::after { width: min(32px, 100%); height: 7px; border: 3px solid var(--accent); border-radius: 4px; }
   .playhead { position: absolute; inset-block: -4px; left: var(--position); width: 4px; transform: translateX(-50%); border: 1px solid var(--crop-outline); border-radius: 2px; background: var(--crop-line); pointer-events: none; }
-  .preview { position: absolute; bottom: calc(100% + 12px); left: clamp(28px, var(--hover), 100% - 28px); transform: translateX(-50%); padding: 4px 7px; border-radius: var(--radius-control); color: var(--action-primary-ink); background: var(--action-primary-bg); pointer-events: none; }
+  .preview {
+    --bubble: min(100%, var(--digits) + 14px);
+    position: absolute; bottom: calc(100% + 12px); width: var(--bubble);
+    left: clamp(var(--bubble) / 2, var(--hover), 100% - var(--bubble) / 2); transform: translateX(-50%);
+    padding-block: 4px; text-align: center; border-radius: var(--radius-control); pointer-events: none;
+    color: var(--action-primary-ink); background: var(--action-primary-bg);
+  }
 
   @media (pointer: coarse) {
     .timeline { --grip: 28px; height: 32px; }

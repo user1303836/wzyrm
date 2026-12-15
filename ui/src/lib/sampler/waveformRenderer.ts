@@ -91,7 +91,20 @@ export function visibleSamples(g: WaveLayout, rendered?: RenderedWave) {
   return readWindow(rendered, (g.left - g.start) * scale, (g.right - g.start) * scale);
 }
 
-export function drawWaveform(canvas: HTMLCanvasElement, source: SampleSource, pyramid: Pyramid, g: WaveLayout,
+export function waveformPalette(canvas: HTMLCanvasElement) {
+  const style = getComputedStyle(canvas);
+  const token = (name: string) => style.getPropertyValue('--' + name).trim();
+  return {
+    accent: token('accent'), wash: token('accent-soft'), muted: token('ink-muted'),
+    canvasColor: token('bg-canvas'), sidebar: token('bg-sidebar'), font: token('font-mono'),
+    ink: token('wave-played'), ghost: style.color, danger: token('status-danger'),
+    hairline: token('border-hairline'), grid: token('border-subtle'), tick: token('border-strong'),
+    warm: token('sample-low'), bright: token('sample-high')
+  };
+}
+
+export function drawWaveform(canvas: HTMLCanvasElement, palette: ReturnType<typeof waveformPalette>,
+  source: SampleSource, pyramid: Pyramid, g: WaveLayout,
   p: VoiceSettings, showAdsr: boolean, rendered?: RenderedWave, visible?: Samples) {
   if (g.right <= g.left || g.bottom <= g.top) return;
   const context = canvas.getContext('2d');
@@ -104,27 +117,22 @@ export function drawWaveform(canvas: HTMLCanvasElement, source: SampleSource, py
     canvas.width = w;
     canvas.height = h;
   }
-  const style = getComputedStyle(document.documentElement);
-  const token = (name: string) => style.getPropertyValue('--' + name).trim();
-  const accent = token('accent'), muted = token('ink-muted'), canvasColor = token('bg-canvas');
-  const ink = token('wave-played'), ghost = token('ink-faint'), danger = token('status-danger');
-  const hairline = token('border-hairline'), grid = token('border-subtle');
-  const warm = token('sample-low'), bright = token('sample-high');
+  const { accent, muted, canvasColor, ink, ghost, danger, hairline, grid, warm, bright } = palette;
   const pixel = 1 / dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = token('bg-sidebar');
+  ctx.fillStyle = palette.sidebar;
   ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = canvasColor;
   const activeLeft = Math.max(left, start), activeRight = Math.min(right, end);
   if (activeRight > activeLeft) {
     ctx.fillRect(activeLeft, 21, activeRight - activeLeft, height - 21);
     ctx.globalAlpha = 0.35;
-    ctx.fillStyle = token('accent-soft');
+    ctx.fillStyle = palette.wash;
     ctx.fillRect(activeLeft, 21, activeRight - activeLeft, height - 21);
     ctx.globalAlpha = 1;
   }
 
-  ctx.font = '10px ' + token('font-mono');
+  ctx.font = '10px ' + palette.font;
   ctx.textAlign = 'right';
   for (const db of [0, -6, -12]) {
     const dy = amplitude * 10 ** (db / 20);
@@ -146,7 +154,7 @@ export function drawWaveform(canvas: HTMLCanvasElement, source: SampleSource, py
       const label = rulerTime(tick * minor, step);
       if (pos + ctx.measureText(label).width + 3 < width) ctx.fillText(label, pos + 3, 13);
     }
-    ctx.fillStyle = tick % 5 ? token('border-strong') : muted;
+    ctx.fillStyle = tick % 5 ? palette.tick : muted;
     ctx.fillRect(pos, tick % 5 ? 16 : 13, 1, tick % 5 ? 4 : 7);
   }
   ctx.fillStyle = grid;
@@ -262,7 +270,7 @@ export function drawWaveform(canvas: HTMLCanvasElement, source: SampleSource, py
   layer(false);
   ctx.globalAlpha = 1;
   ctx.fillStyle = muted;
-  ctx.fillRect(left, center, right - left, pixel);
+  ctx.fillRect(left, Math.round(center * dpr) / dpr, right - left, pixel);
 
   if (p.fadeInSec || p.fadeOutSec) {
     ctx.setLineDash([4, 3]);

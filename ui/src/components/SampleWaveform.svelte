@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import { compilePatch, limit, type SamplerPatch, type SampleSource } from '../lib/sampler/types';
   import { nearestZero, type Pyramid, type RenderedWave } from '../lib/sampler/waveformData';
-  import { drawWaveform, visibleSamples, waveLayout, waveNodes, zoomView, type Handle, type WaveView } from '../lib/sampler/waveformRenderer';
+  import { drawWaveform, visibleSamples, waveformPalette, waveLayout, waveNodes, zoomView, type Handle, type WaveView } from '../lib/sampler/waveformRenderer';
   import Icon from './Icon.svelte';
 
   let { source, pyramid, rendered, patch, meter, onPatch, onSeek }: {
@@ -26,19 +27,28 @@
   const g = $derived(waveLayout(width, height, view, p));
   const nodes = $derived(waveNodes(g, p, showAdsr));
   const playhead = $derived(g.x(meter[1] * rate));
+  const scale = $derived(devicePixelRatio.current ?? 1);
+  const core = $derived(Math.max(1, Math.round(1.5 * scale)));
   let drag: { id: Handle; x: number; y: number; initial: SamplerPatch } | undefined;
   let pan: { x: number; view: WaveView; moved: boolean } | undefined;
   const fingers = new Map<number, number>();
   let distance = 0;
 
-  $effect(() => {
+  const palette = $derived.by(() => {
     void theme;
+    void scale;
+    return width && height ? waveformPalette(canvas) : undefined;
+  });
+
+  $effect(() => {
+    const colors = palette;
+    if (!colors) return;
     const layout = g, data = pyramid, audio = source, settings = p, envelope = showAdsr;
     const output = rendered;
     let cancelled = false;
     const frame = requestAnimationFrame(async () => {
       const samples = await visibleSamples(layout, output);
-      if (!cancelled) drawWaveform(canvas, audio, data, layout, settings, envelope, output, samples);
+      if (!cancelled) drawWaveform(canvas, colors, audio, data, layout, settings, envelope, output, samples);
     });
     return () => {
       cancelled = true;
@@ -192,7 +202,8 @@
       onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={pointerUp}>
     </canvas>
     {#if meter[0] && playhead >= g.left && playhead <= g.right}
-      <div class="playhead" style:left={playhead + 'px'}></div>
+      <div class="playhead" style:left={Math.round(playhead * scale - core / 2) / scale + 'px'}
+        style:width={core / scale + 'px'}></div>
     {/if}
     {#each nodes as node (node.id)}
       {@const flag = node.id === 'start' || node.id === 'end'}
@@ -228,16 +239,20 @@
   button:disabled { opacity: 0.45; cursor: default; }
   .stage { align-items: stretch; border-block: 1px solid var(--border-subtle); background: var(--bg-sidebar); flex: none; }
   .plot { position: relative; flex: 1; min-width: 0; height: clamp(230px, 34dvh, 408px); overflow: hidden; user-select: none; }
-  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  canvas {
+    --wave-rest: color-mix(in srgb, var(--ink-primary) 52%, var(--bg-sidebar));
+    color: var(--wzyrm-wave-rest, var(--wave-rest));
+    display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair;
+  }
   canvas:active { cursor: grabbing; }
   .playhead {
-    pointer-events: none; position: absolute; top: 21px; bottom: 0; width: 1.5px; background: var(--accent);
-    border-left: 1px solid var(--bg-canvas); box-sizing: content-box;
+    pointer-events: none; position: absolute; top: 21px; bottom: 0; background: var(--accent);
   }
   .playhead::before {
-    position: absolute; content: ''; right: 100%; width: 11px; top: 0; bottom: 0;
+    position: absolute; content: ''; right: calc(100% + 1px); width: 11px; top: 0; bottom: 0;
     background: var(--accent-soft); border-right: 4px solid var(--accent-border);
   }
+  .playhead::after { position: absolute; content: ''; right: 100%; width: 1px; top: 0; bottom: 0; background: var(--bg-canvas); }
   .handle {
     position: absolute; width: 16px; height: 16px; transform: translate(-50%, -50%); cursor: ew-resize;
     touch-action: none; display: grid; place-items: center; border-radius: 50%;
@@ -259,10 +274,16 @@
   .meters { padding: 23px 10px 24px; gap: 5px; align-items: stretch; border-left: 1px solid var(--border-subtle); }
   .track { position: relative; width: 6px; background: var(--border-subtle); }
   .peak, .rms { position: absolute; left: 0; width: 100%; bottom: 0; background: var(--ink-faint); }
-  .peak { border-top: 1px solid var(--ink-primary); }
   .rms { background: var(--ink-primary); }
-  .clip { border-top: 4px solid var(--status-danger); }
-  .track span { position: absolute; top: calc(100% + 6px); color: var(--ink-muted); font: 10px var(--font-mono); }
+  .peak::after {
+    content: ''; position: absolute; inset: 0 0 auto; height: min(1px, 100%); z-index: 1;
+    pointer-events: none; background: var(--ink-primary);
+  }
+  .peak.clip::after { height: 4px; background: var(--status-danger); }
+  .track span {
+    position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+    color: var(--ink-muted); font: 10px var(--font-mono);
+  }
   @media (max-width: 720px) {
     .wave-tools { padding-inline: 6px; gap: 0; }
     .hint { display: none; }

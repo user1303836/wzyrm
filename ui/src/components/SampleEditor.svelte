@@ -333,7 +333,7 @@
         {/if}
       </div>
       <div class="ratio">
-        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} min={25} max={400} unit="%" step={1}
+        <SampleControl label="Stretch ratio" value={patch.timestretch.stretchRatio * 100} min={25} max={400} reference={100} unit="%" step={1}
           disabled={!p.stretch} onChange={value => stretch({ stretchRatio: value / 100 })} />
         <div class="multipliers">
           <button type="button" aria-label="Halve stretch" disabled={!p.stretch || p.stretchRatio <= 0.25}

@@ -278,7 +278,6 @@
 <style>
   .audio-browser {
     container: samples / inline-size;
-    --inset: 13px;
     min-height: 100%;
     font-size: 12px;
     color: var(--ink-primary);
@@ -315,10 +314,15 @@
   .compare button span, .sample-name span, .format, .channel button, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   kbd { font: 11px var(--font-mono); padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
   .hint { gap: 5px; margin-left: auto; font-size: 11px; color: var(--ink-muted); }
+  .columns, .regions {
+    --inset: 13px;
+    --controls: 64px;
+    --column-gap: clamp(6px, 1.2cqi, 20px);
+  }
   .columns {
     display: grid;
-    grid-template-columns: 64px minmax(130px, 1.12fr) minmax(115px, 1fr) 53px 40px 35px 112px minmax(68px, 0.47fr) 102px;
-    column-gap: clamp(6px, 1.2cqi, 20px);
+    grid-template-columns: var(--controls) minmax(130px, 1.12fr) minmax(115px, 1fr) 53px 40px 35px 112px minmax(68px, 0.47fr) 102px;
+    column-gap: var(--column-gap);
     align-items: center;
     padding-inline: var(--inset);
     min-height: 43px;
@@ -353,19 +357,21 @@
   .wave { display: flex; align-items: center; min-width: 0; }
   small, .number { color: var(--ink-secondary); font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
   .format, small { color: var(--ink-muted); font-size: 10.5px; }
+  .focused .format, .focused small { color: var(--ink-secondary); }
   .compact-format, .compact-channel { display: none; }
   .channel button { max-width: 100%; font-size: 11px; color: var(--ink-secondary); padding: 2px 5px; border-radius: 4px; background: var(--bg-subtle); cursor: pointer; }
   .channel button:hover { color: var(--ink-primary); background: var(--bg-selected); }
   .actions { justify-content: flex-end; }
   .actions button { padding: 0; width: 27px; }
   .actions .pin { font: 11px var(--font-mono); width: 23px; }
+  .focused .pin.active { color: var(--accent-hover); }
   .actions .edit { color: var(--ink-primary); }
   button:disabled { cursor: default; opacity: 0.45; }
-  .regions { padding: 0 12px 7px 89px; gap: 5px; flex-wrap: wrap; }
+  .regions { padding: 0 12px 7px calc(var(--inset) + var(--controls) + var(--column-gap)); gap: 5px; flex-wrap: wrap; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12vh; color: var(--ink-secondary); }
   .error { padding: 4px 18px; color: var(--status-danger); }
   @container samples (width < 910px) {
-    .columns { grid-template-columns: 64px minmax(115px, 1.12fr) minmax(100px, 1fr) 50px 37px 32px minmax(60px, .5fr) 100px; }
+    .columns { grid-template-columns: var(--controls) minmax(115px, 1.12fr) minmax(100px, 1fr) 50px 37px 32px minmax(60px, .5fr) 100px; }
     .format { display: none; }
     .compact-format { display: block; }
     .tools { gap: 6px; }
@@ -378,7 +384,8 @@
     .preview { margin-left: auto; }
   }
   @container samples (width < 680px) {
-    .columns { grid-template-columns: 64px minmax(95px, 1.3fr) minmax(62px, 1fr) 45px 32px 26px 100px; padding-inline: 6px; }
+    .columns, .regions { --inset: 6px; }
+    .columns { grid-template-columns: var(--controls) minmax(95px, 1.3fr) minmax(62px, 1fr) 45px 32px 26px 100px; }
     .channel, .compact-format { display: none; }
     .compact-channel { display: block; }
     .number { font-size: 10.5px; }
@@ -389,7 +396,8 @@
     .search { flex-basis: 90px; min-width: 80px; }
   }
   @container samples (width < 495px) {
-    .columns { grid-template-columns: 55px minmax(65px, 1fr) 30px 22px 95px; gap: 4px; padding: 4px 6px; }
+    .columns, .regions { --controls: 55px; --column-gap: 4px; }
+    .columns { grid-template-columns: var(--controls) minmax(65px, 1fr) 30px 22px 95px; row-gap: 4px; padding-block: 4px; }
     .labels .length, .labels .wave, .hint, .match-label { display: none; }
     .length { grid-area: 2 / 1 / 3 / 2; text-align: center; }
     .wave { grid-area: 2 / 2 / 3 / -1; }
@@ -399,6 +407,5 @@
     .transport { gap: 3px; }
     .compare button:has(kbd) { max-width: 62%; }
     .actions button { width: 24px; }
-    .regions { padding-left: 65px; }
   }
 </style>

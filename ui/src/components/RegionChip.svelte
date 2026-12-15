@@ -37,5 +37,5 @@
   button:first-child { cursor: grab; }
   button span { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   button:hover { color: var(--ink-primary); }
-  .active { background: var(--accent-soft); color: var(--accent); }
+  .active { background: var(--accent-soft); color: var(--accent-hover); }
 </style>

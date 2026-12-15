@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { prefersReducedMotion } from 'svelte/motion';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import { formatDuration } from '../lib/format';
   import { dismissLayer } from '../lib/layerStack';
   import { minMemoMs, recordVoiceMemo, slideToCancel, WaveHistory, type VoiceSession } from '../lib/voiceMemo';
@@ -141,6 +143,9 @@
     if (!ctx) return;
     const memo = session;
     const frozen = paused;
+    const reduced = prefersReducedMotion.current;
+    const scale = devicePixelRatio.current ?? 1;
+    const snap = (value: number) => Math.round(value * scale) / scale;
     const token = armed ? '--status-danger' : '--wave-played';
     let frame = 0;
     let width = 0;
@@ -148,33 +153,35 @@
     let ink = '';
     let idle = '';
 
-    const draw = () => {
+    const draw = (refresh = false) => {
       const ms = memo.elapsed();
       seconds = Math.floor(ms / 1000);
       const sample = Math.floor(ms / 60);
       if (sample !== lastSample) {
         history.push(memo.level());
         lastSample = sample;
-      }
+      } else if (reduced && !refresh) return;
       ctx.clearRect(0, 0, width, height);
-      const offset = (ms % 60) / 60 * 4;
+      const offset = reduced ? 0 : (ms % 60) / 60 * 4;
       for (let i = 0, x = width - 2 - offset; x > -2; i++, x -= 4) {
         ctx.fillStyle = i < history.length ? ink : idle;
-        const h = Math.max(2, Math.round(history.fromRight(i) * height));
-        ctx.fillRect(Math.round(x), Math.floor((height - h) / 2), 2, h);
+        const h = Math.max(2, history.fromRight(i) * height);
+        const left = snap(x), top = snap((height - h) / 2);
+        ctx.fillRect(left, top, snap(x + 2) - left, snap((height + h) / 2) - top);
       }
     };
     const refresh = () => {
-      const style = getComputedStyle(document.documentElement);
+      const style = getComputedStyle(node);
       ink = style.getPropertyValue(token).trim();
       idle = style.getPropertyValue('--wave-idle').trim();
-      const scale = window.devicePixelRatio || 1;
-      width = node.clientWidth;
-      height = node.clientHeight;
-      node.width = Math.round(width * scale);
-      node.height = Math.round(height * scale);
+      const box = node.getBoundingClientRect();
+      const w = Math.round(box.width * scale), h = Math.round(box.height * scale);
+      if (node.width !== w) node.width = w;
+      if (node.height !== h) node.height = h;
+      width = w / scale;
+      height = h / scale;
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      draw();
+      draw(true);
     };
     function animate() {
       draw();
