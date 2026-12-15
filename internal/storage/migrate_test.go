@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -97,6 +98,52 @@ func TestMigrationWaitsForInFlightCapture(t *testing.T) {
 	}
 	if _, ok := mgr.Store.LocalPath(hash); !ok {
 		t.Fatal("newly saved capture stranded on previous volume")
+	}
+}
+
+type cleanupCheckpoint struct {
+	context.Context
+	check func()
+}
+
+func (c *cleanupCheckpoint) Err() error {
+	if check := c.check; check != nil {
+		c.check = nil
+		check()
+	}
+	return c.Context.Err()
+}
+
+func TestMigrationCannotSwitchBackDuringCleanupVerification(t *testing.T) {
+	mgr := migrationStore(t)
+	hash, _, err := mgr.Store.Put(t.Context(), bytes.NewBufferString("take"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan MigrationState, 2)
+	m := NewMigrator(mgr, MigratorHooks{OnProgress: func(st MigrationState) {
+		if st.Phase == "completed" || st.Phase == "failed" {
+			done <- st
+		}
+	}})
+	if _, err := m.Start(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := <-done; !st.CanCleanup {
+		t.Fatalf("migration did not complete: %+v", st)
+	}
+	ctx := &cleanupCheckpoint{Context: t.Context(), check: func() {
+		if _, err := m.Start("", ""); err == nil {
+			t.Errorf("reverse migration started during cleanup: %s", (<-done).Phase)
+		} else if !errors.Is(err, ErrMigrationInProgress) {
+			t.Error(err)
+		}
+	}}
+	if _, err := m.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mgr.Store.LocalPath(hash); !ok {
+		t.Fatal("cleanup removed the active original after a concurrent switch")
 	}
 }
 

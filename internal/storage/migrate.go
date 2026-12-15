@@ -65,6 +65,7 @@ type Migrator struct {
 
 	mu         sync.Mutex
 	running    bool
+	cleaning   bool
 	state      MigrationState
 	cancel     context.CancelFunc
 	lastEmitAt time.Time
@@ -137,7 +138,7 @@ func blobDirsOverlap(a, b string) bool {
 
 func (m *Migrator) Start(targetPath, volumeLabel string) (MigrationState, error) {
 	m.mu.Lock()
-	if m.running {
+	if m.running || m.cleaning {
 		cur := m.state
 		m.mu.Unlock()
 		return cur, ErrMigrationInProgress
@@ -435,6 +436,19 @@ func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeI
 }
 
 func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
+	m.mu.Lock()
+	if m.running || m.cleaning {
+		m.mu.Unlock()
+		return CleanupResult{}, ErrMigrationInProgress
+	}
+	m.cleaning = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.cleaning = false
+		m.mu.Unlock()
+	}()
+
 	st := m.State(ctx)
 	if st.Phase != "completed" || !st.CanCleanup || st.SourceBlobDir == "" || st.TargetBlobDir == "" {
 		return CleanupResult{}, fmt.Errorf("no completed migration cleanup pending")
