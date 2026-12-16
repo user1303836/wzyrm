@@ -98,7 +98,8 @@ export function packTileRun<T extends SheetTile>(
 
   for (let start = 0; start < boxes.length;) {
     let end = start + 1;
-    while (end < boxes.length && boxes[end].y === boxes[start].y) end++;
+    // A stack's square fallback starts its own y coordinates at zero. Every row starts at x = 0.
+    while (end < boxes.length && boxes[end].x > 0) end++;
     if (start > 0) rowTop += gap;
 
     const rowTiles = run.slice(start, end);
