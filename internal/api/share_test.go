@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 func createTestShare(t *testing.T, h http.Handler, payload map[string]any) model.Share {
@@ -191,6 +192,36 @@ func TestShareSnapshotFileIdentityAndPurge(t *testing.T) {
 	}
 }
 
+type shareOpenHook struct {
+	storage.BlobStore
+	afterOpen func()
+}
+
+func (s shareOpenHook) Open(ctx context.Context, hash string) (storage.ReadSeekCloser, int64, error) {
+	file, n, err := s.BlobStore.Open(ctx, hash)
+	s.afterOpen()
+	return file, n, err
+}
+
+func TestShareRevokedWhileFetchingManagedOriginal(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		s, d := newTestServer(t)
+		h := s.Handler()
+		item := selectionFixture(t, h, "recording", "mix.wav")
+		file := item.Attachments[0]
+		share := createTestShare(t, h, map[string]any{"attachment_id": file.ID, "live": live})
+		s.store.Store = shareOpenHook{BlobStore: s.store.Store, afterOpen: func() {
+			if err := d.RevokeShare(t.Context(), share.ID); err != nil {
+				t.Error(err)
+			}
+		}}
+		rec := doReq(h, "GET", share.URL+"/a/"+file.ID, nil, nil)
+		if rec.Code != http.StatusGone || rec.Body.String() == file.Filename {
+			t.Errorf("live=%t, revoked while opening original: %d %q", live, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestShareSnapshotLinkedFile(t *testing.T) {
 	s, _ := newTestServer(t)
 	h := s.Handler()
@@ -205,12 +236,18 @@ func TestShareSnapshotLinkedFile(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	sh := createTestShare(t, h, map[string]any{"attachment_id": item.Attachments[0].ID})
+	live := createTestShare(t, h, map[string]any{"attachment_id": item.Attachments[0].ID, "live": true})
+	liveURL := live.URL + "/a/" + item.Attachments[0].ID
 	url := sh.URL + "/a/" + item.Attachments[0].ID
 	if r := doReq(h, "GET", url, nil, map[string]string{"Range": "bytes=1-3"}); r.Code != 206 || r.Body.String() != "ubl" {
 		t.Fatal(r.Code, r.Body.String())
 	}
 	if err := os.WriteFile(path, []byte("secret"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	previous := item.Attachments[0].CreatedAt.UTC().Format(http.TimeFormat)
+	if r := doReq(h, "GET", liveURL, nil, map[string]string{"If-Modified-Since": previous}); r.Code != 200 || r.Body.String() != "secret" {
+		t.Errorf("live share returned stale linked data: %d %q", r.Code, r.Body)
 	}
 	if r := doReq(h, "GET", url, nil, nil); r.Code != 404 || strings.Contains(r.Body.String(), "secret") {
 		t.Fatal(r.Code, r.Body.String())
