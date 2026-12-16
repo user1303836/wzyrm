@@ -440,7 +440,7 @@ test('an empty toggle explains date boundaries and supports checking across date
   assert.deepEqual(await visible(page), ['ridge', 'ridge4']);
 });
 
-test('Inspector and Remove file target one image and the remaining stack survives a new cover', async t => {
+test('Inspector and Remove this file target one image and the remaining stack survives a new cover', async t => {
   const items = examples().slice(0, 4);
   items.splice(2, 0, image('master', 'd', '92a45b6c71a5984c', '#31685d', 13, 1440));
   const page = await grid(t, items);
@@ -454,7 +454,7 @@ test('Inspector and Remove file target one image and the remaining stack survive
   await inspector.getByText('master.png', { exact: true }).first().waitFor();
   await page.keyboard.press('Escape');
   await inspector.waitFor({ state: 'detached' });
-  await menu('master', 'Remove file');
+  await menu('master', 'Remove this file');
   await page.locator('[data-stack-size="3"]').waitFor();
   assert.deepEqual(await visible(page), ['ridge', 'desk']);
   await tile(page, 'ridge').click();
@@ -463,12 +463,12 @@ test('Inspector and Remove file target one image and the remaining stack survive
   await page.keyboard.press('Escape');
   await inspector.waitFor({ state: 'detached' });
   await button(page, 'Select all in stack').click();
-  await menu('ridge', 'Remove file');
+  await menu('ridge', 'Remove this file');
   await tile(page, 'ridge').waitFor({ state: 'detached' });
   await button(page, 'Collapse stack').waitFor();
   assert.deepEqual(await visible(page), ['desk', 'ridge2', 'ridge3']);
   assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2,ridge3');
-  await menu('ridge3', 'Remove file');
+  await menu('ridge3', 'Remove this file');
   await button(page, 'Collapse stack').waitFor({ state: 'detached' });
   assert.deepEqual(await visible(page), ['desk', 'ridge2']);
   assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2');
