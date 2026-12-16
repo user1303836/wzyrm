@@ -51,7 +51,10 @@ export interface ChannelMoveDragState {
 type PreviewListener = (state: DragPreviewState) => void;
 type ChannelMoveListener = (state: ChannelMoveDragState) => void;
 
-const INTERNAL_DRAG_GRACE_MS = 750;
+export function withinDragGrace(endedAt: number): boolean {
+  const elapsed = Date.now() - endedAt;
+  return endedAt > 0 && elapsed >= 0 && elapsed < 750;
+}
 
 const previewListeners = new Set<PreviewListener>();
 const channelMoveListeners = new Set<ChannelMoveListener>();
@@ -112,7 +115,7 @@ export function subscribeChannelMoveDrag(fn: ChannelMoveListener): () => void {
 }
 
 export function isInternalMoveDragActive(): boolean {
-  return channelMoveState.active || Date.now() - channelMoveEndedAt < INTERNAL_DRAG_GRACE_MS;
+  return channelMoveState.active || withinDragGrace(channelMoveEndedAt);
 }
 
 export function startDragPreview(payload: DragPreviewPayload, x: number, y: number): void {

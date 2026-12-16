@@ -14,6 +14,7 @@ import {
   startDragPreview,
   stopDragPreview,
   watchDragReset,
+  withinDragGrace,
   type DragPreviewThumb
 } from './dragPreview';
 import { dismissLayer } from './layerStack';
@@ -179,7 +180,6 @@ export async function listenTauriEvent<T>(
   }
 }
 
-const OUTBOUND_DRAG_GRACE_MS = 750;
 const OUTBOUND_DRAG_FAILSAFE_MS = 30000;
 let nativeSession: AbortController | undefined;
 let nativeGeneration: number | undefined;
@@ -195,7 +195,8 @@ export function markOutboundDragStart(generation?: number): void {
     latestGeneration = generation;
   }
   nativeSession?.abort();
-  const { signal } = nativeSession = new AbortController();
+  nativeSession = new AbortController();
+  const { signal } = nativeSession;
   nativeGeneration = generation;
   let timer = setTimeout(check, OUTBOUND_DRAG_FAILSAFE_MS);
   signal.addEventListener('abort', () => clearTimeout(timer));
@@ -204,9 +205,11 @@ export function markOutboundDragStart(generation?: number): void {
   }, { capture: true, signal });
   // A real drag can cross Spaces and remain held for longer than the watchdog.
   window.addEventListener('focus', check, { signal });
+  window.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }, { signal });
   function check() {
     clearTimeout(timer);
-    const fallback = timer = setTimeout(() => markOutboundDragEnd(), 3000);
+    const fallback = setTimeout(() => markOutboundDragEnd(), 3000);
+    timer = fallback;
     void invokeTauri<boolean>('is_outbound_drag_active').then(active => {
       if (signal.aborted || timer !== fallback) return;
       clearTimeout(timer);
@@ -217,7 +220,11 @@ export function markOutboundDragStart(generation?: number): void {
 }
 
 export function markOutboundDragEnd(generation?: number): void {
-  if (!nativeSession || (generation !== undefined && generation !== nativeGeneration)) return;
+  if (generation !== undefined && generation !== nativeGeneration) {
+    if (generation <= latestGeneration) return;
+    latestGeneration = generation;
+  }
+  if (!nativeSession) return;
   nativeSession.abort();
   nativeSession = undefined;
   nativeOutboundDragEndedAt = Date.now();
@@ -235,7 +242,8 @@ export async function checkNativeOutboundDragActive(): Promise<boolean> {
 
 export function markBrowserInternalDragStart(): void {
   browserSession?.abort();
-  const session = browserSession = new AbortController();
+  const session = new AbortController();
+  browserSession = session;
   const { signal } = session;
   const finish = () => {
     session.abort();
@@ -248,19 +256,17 @@ export function markBrowserInternalDragStart(): void {
   // A handled drop can stop propagation. The grace period still covers delivery.
   window.addEventListener('drop', finish, { capture: true, signal });
   window.addEventListener('pointermove', e => { if (!e.buttons) finish(); }, { signal });
-  const timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  let timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  window.addEventListener('drag', () => {
+    clearTimeout(timer);
+    timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  }, { capture: true, signal });
   signal.addEventListener('abort', () => clearTimeout(timer));
 }
 
 export function isOutboundDragActive(): boolean {
-  const now = Date.now();
-  if (nativeSession || now - nativeOutboundDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
-    return true;
-  }
-  if (browserSession || now - browserInternalDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
-    return true;
-  }
-  return isInternalMoveDragActive();
+  return !!nativeSession || !!browserSession || withinDragGrace(nativeOutboundDragEndedAt)
+    || withinDragGrace(browserInternalDragEndedAt) || isInternalMoveDragActive();
 }
 
 export function shouldIgnoreFileDrop(e: DragEvent): boolean {

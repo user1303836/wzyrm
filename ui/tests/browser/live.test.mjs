@@ -2329,7 +2329,7 @@ test('a fresh press clears a stranded palette and sidebar reorder without a drop
   await hint.waitFor({ state: 'detached' });
 });
 
-test('a slow desktop image drag survives child handlers and never opens a preview on release', async t => {
+async function openDragPage(t) {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
   t.after(() => context.close());
   await context.addInitScript(() => {
@@ -2348,6 +2348,11 @@ test('a slow desktop image drag survives child handlers and never opens a previe
   });
   const page = await openPage(t, context);
   await page.locator('main [data-wzyrm-part="header"]').waitFor();
+  return page;
+}
+
+test('a slow desktop image drag survives child handlers and never opens a preview on release', async t => {
+  const page = await openDragPage(t);
   const { card } = await uploadImages(page, ['first.png', 'second.png']);
   const photo = card.locator('[data-preview-id] img').first();
   await photo.evaluate(el => el.addEventListener('pointermove', e => e.stopPropagation()));
@@ -2370,6 +2375,42 @@ test('a slow desktop image drag survives child handlers and never opens a previe
   assert.deepEqual(await page.evaluate(() => window.exports), [['/first.png']]);
   await photo.click();
   await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
+});
+
+test('desktop drag works across Stream, Selection, Shelf, Grid, Audio and Files after lost native ends', async t => {
+  const page = await openDragPage(t);
+  await page.evaluate(() => window.staging.resolve());
+  const names = ['drag-one.png', 'drag-two.png'];
+  const audio = 'drag-take.wav';
+  const lens = name => page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name, exact: true }).click();
+  const drag = async (target, expected) => {
+    await target.scrollIntoViewIfNeeded();
+    const rect = await target.boundingBox();
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 85, { steps: 5 });
+    await page.waitForFunction(() => window.exports.length);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [expected.map(name => '/' + name)]);
+    assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  };
+  await uploadStudioPad(audio);
+  await drag(page.getByRole('button', { name: 'Drag ' + audio + ' to export' }), [audio]);
+  const { post, card } = await uploadImages(page, names);
+  for (const name of names) await card.getByRole('button', { name: 'Select ' + name }).click();
+  await drag(card.locator('[data-preview-id] img').last(), names);
+  await drag(page.getByTitle('Drag selected files'), names);
+  await page.getByRole('button', { name: 'Keep on Shelf' }).click();
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  await drag(shelf.getByRole('button', { name: 'Drag All' }), names);
+  await drag(shelf.locator('button.tile').first(), [names[0]]);
+  await lens('Media');
+  await drag(page.locator(`[data-attachment-id="${post.attachments[1].id}"]`), [names[1]]);
+  await lens('Audio');
+  await drag(page.getByRole('button', { name: 'Drag ' + audio, exact: true }), [audio]);
+  await lens('Files');
+  await drag(page.locator(`[data-file-row="${post.attachments[0].id}"] .filename`), [names[0]]);
 });
 
 test('the open drop palette and sidebar follow a renamed favorite by ID during a drag', async t => {

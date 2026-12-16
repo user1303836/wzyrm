@@ -148,6 +148,8 @@ test('new presses recover lost end events without opening a self-drop gap', t =>
     assert.ok(native.shouldIgnoreFileDrop(external));
     t.mock.timers.tick(1);
     assert.ok(!native.shouldIgnoreFileDrop(external));
+    t.mock.timers.setTime(Date.now() - 10_000);
+    assert.ok(!native.shouldIgnoreFileDrop(external), 'a clock adjustment must not revive an old drag');
     assert.ok(native.shouldIgnoreFileDrop({ dataTransfer: { types: ['Files', 'application/x-wzyrm-attachment'] } }));
   }
 });
@@ -169,6 +171,11 @@ test('late native events cannot clear a newer guard or restart its grace period'
   emit('start', 1);
   emit('end', 2);
   assert.ok(!native.isOutboundDragActive());
+  native.markOutboundDragStart();
+  emit('end', 3);
+  t.mock.timers.tick(750);
+  emit('start', 3);
+  assert.ok(!native.isOutboundDragActive(), 'an end delivered before its start retired that generation');
   stop();
   assert.equal(handlers.size, 0);
 });
@@ -191,6 +198,13 @@ test('a long native drag stays protected until the OS releases it even when end 
   await flush();
   t.mock.timers.tick(750);
   assert.ok(!native.isOutboundDragActive());
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  native.markOutboundDragStart();
+  pointer('visibilitychange');
+  await flush();
+  t.mock.timers.tick(750);
+  assert.ok(!native.isOutboundDragActive());
 });
 
 test('lost browser and native ends expire even if the desktop bridge stops responding', async t => {
@@ -203,6 +217,20 @@ test('lost browser and native ends expire even if the desktop bridge stops respo
     t.mock.timers.tick(750);
     assert.ok(!native.isOutboundDragActive());
   }
+});
+
+test('ongoing browser drag events keep the self-drop guard alive past the idle deadline', t => {
+  desktop(t, async () => {});
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  native.markBrowserInternalDragStart();
+  t.mock.timers.tick(20_000);
+  pointer('drag');
+  t.mock.timers.tick(11_000);
+  t.mock.timers.tick(750);
+  assert.ok(native.isOutboundDragActive());
+  pointer('drop');
+  t.mock.timers.tick(750);
+  assert.ok(!native.isOutboundDragActive());
 });
 
 test('interrupted channel moves release selection and never drop through a later gesture', t => {
@@ -358,6 +386,23 @@ test('hover skips large files while deliberate drags stage them in full', async 
   await native.prepareDragFiles([files[0], large], { eager: true });
   await native.prepareDragFiles([files[0], large]);
   assert.deepEqual(batches, [['left'], ['left', 'right']]);
+});
+
+test('a large file can prepare past one minute but a missing reply still expires', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const large = { ...files[0], size_bytes: native.EAGER_PREWARM_MAX_BYTES + 1 };
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  desktop(t, async () => ++calls === 1 ? pending.promise : ['/retry']);
+  const attempt = native.prepareDragFiles([large]);
+  t.mock.timers.tick(60_000);
+  await flush();
+  const same = native.prepareDragFiles([large]);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(14 * 60_000);
+  await assert.rejects(attempt, /timed out/);
+  await assert.rejects(same, /timed out/);
+  assert.deepEqual(await native.prepareDragFiles([large]), ['/retry']);
 });
 
 test('Quick Capture forwards its saved ID to the main window without bringing it forward', async t => {
