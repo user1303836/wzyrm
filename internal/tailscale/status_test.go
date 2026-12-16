@@ -83,6 +83,26 @@ func TestParseServeStatusJSON(t *testing.T) {
 	}
 }
 
+func TestServeRequiresHubOriginAndKeepsShareOnlyRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg, hub, shares string
+	}{
+		{"shares only", `{"Web":{"studio.ts.net:443":{"Handlers":{"/s/":{"Proxy":"http://127.0.0.1:7433/s/"}}}}}`, "", "https://studio.ts.net"},
+		{"other machine same port", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://192.168.1.2:7433"}}}}}`, "", ""},
+		{"wrong protocol", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"https://localhost:7433"}}}}}`, "", ""},
+		{"root elsewhere", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://localhost:7433/other"}}}}}`, "", ""},
+		{"share mount with no prefix", `{"Web":{"studio.ts.net:443":{"Handlers":{"/s/":{"Proxy":"7433"}}}}}`, "", ""},
+		{"prefer actual hub", `{"Web":{"studio.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.2:7433"}}},"studio.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://localhost:7433"}}}},"TCP":{"8443":{"HTTPS":true}}}`, "https://studio.ts.net:8443", "https://studio.ts.net:8443"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseServeStatus([]byte(tc.cfg), "127.0.0.1:7433")
+			if err != nil || got.hub != tc.hub || got.shares != tc.shares {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestNormalizeServeTarget(t *testing.T) {
 	cases := map[string]string{
 		"":                    "http://127.0.0.1:7433",
