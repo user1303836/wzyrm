@@ -68,9 +68,10 @@
   const types = ['image', 'audio', 'video', 'link', 'file'] as const;
   const attributes = ['When', 'Where', 'Device', 'Color', 'Format'] as const;
   let query = $state(untrack(() => initialQuery && initialState?.highlightedId == null && !/\s$/.test(initialQuery) ? initialQuery + ' ' : initialQuery));
-  let literal = $state(false);
+  let literal = $state(untrack(() => initialState?.literal ?? false));
   let visual = $state.raw<{ name: string; source: string | File | ImageSignature } | null>(
-    untrack(() => initialImage ? { name: initialImage.filename, source: initialImage.id } : null)
+    untrack(() => initialState?.visual ? { ...initialState.visual }
+      : initialImage ? { name: initialImage.filename, source: initialImage.id } : null)
   );
   let dropActive = $state(false);
   let picker: HTMLInputElement;
@@ -425,7 +426,8 @@
     const id = currentChannel ? `channel:${currentChannel.id}` : active?.item.id;
     const pending = waiting && selected?.id !== id ? selected : null;
     return {
-      open: true, query, scope, grid, resultCount: results.length,
+      open: true, query, literal, scope, grid, resultCount: results.length,
+      visual: visual && !(visual.source instanceof File) ? { name: visual.name, source: visual.source } : undefined,
       highlightedId: pending?.id ?? id ?? null,
       attachmentId: pending ? pending.attachmentId : target?.id
     };

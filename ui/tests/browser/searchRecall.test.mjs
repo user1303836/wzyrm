@@ -403,6 +403,47 @@ test('drop a reference, refine without re-uploading and leave the composer untou
   assert.equal(await page.getByRole('button', { name: 'Remove reference.png' }).count(), 0);
 });
 
+test('Back restores literal Quick Find words without turning them into filters', async t => {
+  const page = await workspace(t);
+  const input = await find(page, 'images yesterday');
+  await button(page, 'Search literally').click();
+  const hit = qf(page).getByRole('option', { name: 'Saved phrase: images yesterday' });
+  await hit.waitFor();
+  await input.press('Enter');
+  await qf(page).waitFor({ state: 'detached' });
+  await page.goBack();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), 'images yesterday');
+  await button(page, 'Use filters').waitFor();
+  await hit.waitFor();
+  assert.equal(await hit.getAttribute('aria-selected'), 'true');
+});
+
+test('Back restores a refined visual Quick Find from its signature without uploading the image again', async t => {
+  const page = await workspace(t);
+  const requests = [];
+  page.on('request', req => {
+    if (req.url().includes('/api/v1/search/similar')) requests.push(req.headers()['content-type']);
+  });
+  const input = await find(page);
+  await qf(page).locator('input[type=file]').setInputFiles({
+    name: 'reference.png', mimeType: 'image/png', buffer: reference
+  });
+  await qf(page).getByText('Exact duplicates').waitFor();
+  await button(page, 'Screenshot').click();
+  const hit = qf(page).getByRole('option', { name: 'Screenshot 2026-10-21.png' });
+  await hit.waitFor();
+  await input.press('Enter');
+  await qf(page).waitFor({ state: 'detached' });
+  await page.goBack();
+  await input.waitFor();
+  assert.equal(await button(page, 'Remove reference image').count(), 1);
+  await button(page, 'Edit Screenshot').waitFor();
+  await hit.waitFor();
+  assert.equal(await hit.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(requests, ['image/png', 'application/json', 'application/json']);
+});
+
 test('image context action and Inspector swatches preserve hex copy', async t => {
   const page = await workspace(t);
   const image = page.locator(`article[data-item-id="${screenshot.id}"] img`).first();

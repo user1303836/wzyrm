@@ -4,11 +4,13 @@ import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from '.
 import { fileLensTypes } from './workspace.ts';
 import type { LibraryHistory } from './library';
 import type { MediaPiece, Quote } from './pieces';
-import type { GlobalLens, GridDensity, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
+import type { GlobalLens, GridDensity, ImageSignature, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
 
 export interface QuickFindState {
   open: true;
   query: string;
+  literal?: boolean;
+  visual?: { name: string; source: string | ImageSignature };
   scope: string | null;
   highlightedId: string | null;
   attachmentId?: string;
