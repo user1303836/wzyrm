@@ -1,7 +1,7 @@
 import { channelLabel, type ChannelIndex } from './channels.ts';
 import type { Item } from './types';
 
-export type SavedLink = { message: string; show: () => void };
+export type SavedLink = { message: string; show: () => void; undo?: () => Promise<boolean> };
 
 export function savedMessage(item: Item, channels: ChannelIndex) {
   const name = channelLabel(channels.resolve(item.channel_id) ?? item.channel_slug);

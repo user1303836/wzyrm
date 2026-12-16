@@ -1475,12 +1475,48 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   }, start);
   await page.keyboard.press('Space');
   assert.ok(await dialog.getByRole('button', { name: 'Drag Clip' }).isEnabled());
-  const posted = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
-  await dialog.getByRole('button', { name: 'Save Clip' }).click();
-  const saved = await (await posted).json();
+  const endpoint = `/api/v1/attachments/${source.id}/clips`;
+  const saveClip = dialog.getByRole('button', { name: 'Save Clip' });
+  const prompt = dialog.locator('[data-wzyrm-part="media-tools"]');
+  await page.route(endpoint, route => route.fulfill({
+    status: 503, json: { error: 'The linked source is offline. Reconnect it and try again.' }
+  }), { times: 1 });
+  await saveClip.click();
+  await dialog.getByText(/source is offline/).waitFor();
+  assert.equal(await prompt.isVisible(), false);
+  assert.deepEqual([await position('start'), await position('end')], [start, end]);
+  await page.route(endpoint, route => route.fulfill({
+    status: 503, json: { code: 'media_tools_missing', error: 'Enable audio and video tools in Settings to save this clip.' }
+  }), { times: 1 });
+  await page.route('/api/v1/tools/ffmpeg/install', route => route.fulfill({ json: { installed: true, managed: true } }));
+  await saveClip.click();
+  await prompt.getByText('Enable audio and video tools').waitFor();
+  await prompt.getByRole('button', { name: 'Later' }).click();
+  await saveClip.click();
+  await prompt.getByRole('button', { name: 'Enable' }).click();
+  await prompt.waitFor({ state: 'hidden' });
+  assert.deepEqual([await position('start'), await position('end')], [start, end]);
+
+  const held = Promise.withResolvers();
+  await page.route(endpoint, route => held.resolve(route), { times: 1 });
+  await saveClip.click();
+  await dialog.getByRole('button', { name: 'Saving clip…', disabled: true }).waitFor();
+  const request = await held.promise;
+  assert.equal(request.request().method(), 'POST');
+  const posted = page.waitForResponse(endpoint);
+  await request.continue();
+  const result = await posted;
+  assert.equal(result.status(), 201);
+  const saved = await result.json();
   assert.equal(saved.metadata.derived_kind, 'video_clip');
   assert.deepEqual([saved.metadata.start_ms, saved.metadata.end_ms], [start, end]);
-  const slice = await page.request.get(`/api/v1/attachments/${source.id}/video-slice?start_ms=${start}&end_ms=${end}`);
+  const [clip] = saved.attachments;
+  assert.equal(clip.kind, 'video');
+  assert.notEqual(clip.id, source.id);
+  assert.ok(Math.abs(clip.duration_ms - (end - start)) < 100);
+  assert.ok(clip.thumb_url && clip.sprite_url);
+  const slicePath = `/api/v1/attachments/${source.id}/video-slice?start_ms=${start}&end_ms=${end}`;
+  const slice = await page.request.get(slicePath);
   assert.equal(slice.status(), 200);
   assert.equal((await slice.body()).toString('ascii', 4, 8), 'ftyp');
   await page.keyboard.press('Escape');
@@ -1488,7 +1524,37 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   assert.ok(await dialog.evaluate(el => el === document.activeElement));
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
-  await page.locator(`article[data-item-id="${saved.id}"]`).getByRole('button', { name: /^From / }).click();
+  const card = page.locator(`article[data-item-id="${saved.id}"]`);
+  const from = card.getByRole('button', { name: /^From timeline\.mp4/ });
+  const dragURL = target => target.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+    el.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    return dataTransfer.getData('DownloadURL');
+  });
+  await from.waitFor();
+  assert.equal(await card.getByRole('button', { name: 'Drag Clip' }).count(), 0);
+  assert.equal(await card.locator('video').getAttribute('src'), clip.content_url);
+  assert.equal(await card.locator('video').getAttribute('poster'), clip.thumb_url);
+  const download = `video/mp4:${clip.filename}:${baseURL}${clip.content_url}`;
+  assert.equal(await dragURL(card.getByRole('button', { name: `Drag ${clip.filename} to export` })), download);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedClip = text; } } });
+  });
+  await card.hover();
+  await card.getByRole('button', { name: 'Copy content' }).click();
+  assert.equal(await page.evaluate(() => window.copiedClip), baseURL + clip.content_url);
+  await cardAction(page, card, 'Add to Shelf');
+  const shelf = page.locator('[data-wzyrm-part="shelf"]');
+  assert.equal(await dragURL(shelf.getByRole('button', { name: 'Preview ' + clip.filename })), download);
+  await card.getByRole('button', { name: 'Preview ' + clip.filename }).click();
+  const preview = page.getByRole('dialog', { name: clip.filename });
+  await preview.getByRole('button', { name: 'Save Frame', disabled: false }).waitFor();
+  assert.equal(await preview.getByRole('button', { name: 'Trim' }).getAttribute('aria-pressed'), 'false');
+  assert.equal(await preview.locator('video').evaluate(node => new URL(node.currentSrc).pathname), clip.content_url);
+  assert.ok(Math.abs(await preview.locator('video').evaluate(node => node.duration * 1000) - clip.duration_ms) < 100);
+  await page.keyboard.press('Escape');
+  await from.click();
   await dialog.getByRole('button', { name: 'Save Frame', disabled: false }).waitFor();
   assert.equal(await trim.getAttribute('aria-pressed'), 'true');
   assert.deepEqual([await position('start'), await position('end')], [start, end]);
@@ -1500,6 +1566,32 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('o');
   assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
+  const next = page.waitForResponse(endpoint);
+  await saveClip.click();
+  const second = await (await next).json();
+  assert.notEqual(second.id, saved.id);
+  await dialog.getByRole('button', { name: 'Undo', exact: true }).click();
+  await dialog.getByText('Clip moved to Recently Deleted').waitFor();
+  assert.equal((await page.request.get(`/api/v1/items/${second.id}`)).status(), 404);
+  for (const id of [source.item_id, saved.id]) {
+    assert.equal((await page.request.get(`/api/v1/items/${id}`)).status(), 200);
+  }
+  assert.deepEqual([await position('start'), await position('end')], [start + 33, start + 1033]);
+  await dialog.getByRole('button', { name: 'Close lightbox' }).click();
+  const legacy = await (await page.request.post('/api/v1/channels/general/items', { data: {
+    metadata: saved.metadata, ref_item_ids: [source.item_id], ref_relation: 'derived'
+  } })).json();
+  const old = page.locator(`article[data-item-id="${legacy.id}"]`);
+  assert.equal(await dragURL(old.getByRole('button', { name: 'Drag Clip' })), `video/mp4:${clip.filename}:${baseURL}${slicePath}`);
+  assert.equal(await old.locator('video').count(), 0);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const tile = page.locator(`[data-sheet-cell] [data-attachment-id="${clip.id}"]`);
+  await tile.hover();
+  await tile.locator(`[data-scrub-sprite="${clip.id}"]`).evaluate(img => img.decode());
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Files' }).click();
+  await page.locator(`[data-file-row="${clip.id}"]`).getByText(clip.filename, { exact: true }).waitFor();
+  await find(page, clip.filename);
+  await page.locator(`#qf-results [data-attachment-id="${clip.id}"]`).waitFor();
 });
 
 test('grouped captures retain exact times, keyboard tag editing and a reversible Archive', async t => {

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { savePiece } from '../src/lib/api.ts';
+import { createClipSaver } from '../src/lib/capture.ts';
 import { adjustCrop, cropPoint, mediaSource, pieceFilename, pieceLabel, provenance, regionAttachment, sampleFilename, savedRegionFile } from '../src/lib/pieces.ts';
 import { quoteOffsets } from '../src/lib/quoteRange.ts';
-import { itemTitle } from '../src/lib/quickFind.ts';
-import { collectionEntries, itemDragFiles, shelfEntry, shelfFiles } from '../src/lib/shelf.ts';
+import { itemTitle, matchingAttachments } from '../src/lib/quickFind.ts';
+import { collectionEntries, itemDragFiles, shareGrants, shelfEntry, shelfFiles, shelfTargets } from '../src/lib/shelf.ts';
 
 const movie = { id: 'file/1', item_id: 'original', filename: 'camera.take.mp4', kind: 'video' };
 const audio = { ...movie, id: 'bass', filename: 'bass.wav', kind: 'audio' };
@@ -38,6 +40,76 @@ test('frame and clip names preserve the basename and use precise source position
   assert.equal(clip.content_url, '/api/v1/attachments/file%2F1/video-slice?start_ms=250&end_ms=1701');
 });
 
+function clipSettings(t, settings = {}) {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => settings[key] } });
+  t.after(() => storage ? Object.defineProperty(globalThis, 'localStorage', storage) : delete globalThis.localStorage);
+}
+
+test('saving a clip sends only the trim request to the configured hub', async t => {
+  clipSettings(t, { wzyrm_hub_url: 'https://studio.example.ts.net', wzyrm_device: 'Laptop', wzyrm_token: 'paired' });
+  const piece = saved(movie, 'video_clip', { start_ms: 17000, end_ms: 48000 }).metadata;
+  const item = { id: 'saved', attachments: [{ id: 'cut', kind: 'video', content_url: '/api/v1/attachments/cut/content' }] };
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(item, { status: 201 }));
+  assert.deepEqual(await savePiece('notes', piece, { captureId: 'one-save' }), item);
+  assert.equal(request.mock.callCount(), 1);
+  const [url, options] = request.mock.calls[0].arguments;
+  assert.equal(url, 'https://studio.example.ts.net/api/v1/attachments/file%2F1/clips');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.headers.Authorization, 'Bearer paired');
+  assert.equal(options.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(options.body), {
+    channel_id: 'notes', start_ms: 17000, end_ms: 48000, capture_id: 'one-save', source_device: 'Laptop'
+  });
+});
+
+test('only missing FFmpeg requests the media tools prompt and retries preserve the selection and capture ID', async t => {
+  clipSettings(t);
+  const requests = [];
+  const region = Object.freeze({ start_ms: 17391, end_ms: 48120 });
+  const item = { id: 'cut', attachments: [{ id: 'mp4', kind: 'video', content_url: '/api/v1/attachments/mp4/content' }] };
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) return Response.json({ code: 'media_tools_missing', error: 'Enable audio and video tools' }, { status: 503 });
+    if (requests.length === 2) return Response.json({ error: 'The linked source is offline.' }, { status: 503 });
+    if (requests.length === 3) throw new TypeError('Failed to fetch');
+    return Response.json(item);
+  });
+  const prompt = t.mock.fn();
+  const save = createClipSaver(prompt);
+  assert.equal(await save('channel', movie, region), undefined);
+  assert.equal(prompt.mock.callCount(), 1);
+  await assert.rejects(save('channel', movie, region), /source is offline/);
+  await assert.rejects(save('channel', movie, region), /reach the hub/);
+  assert.equal(prompt.mock.callCount(), 1);
+  assert.deepEqual(await save('channel', movie, region), item);
+  assert.ok(requests[0].capture_id);
+  for (const req of requests) {
+    assert.deepEqual(req, requests[0]);
+    assert.deepEqual([req.start_ms, req.end_ms], [17391, 48120]);
+  }
+  await save('channel', movie, region);
+  assert.notEqual(requests.at(-1).capture_id, requests[0].capture_id);
+});
+
+test('clip saves reject old hubs, reference-only results and the source post without offering Undo', async t => {
+  clipSettings(t);
+  const region = { start_ms: 100, end_ms: 800 };
+  const replies = [
+    new Response('Method Not Allowed', { status: 405 }),
+    Response.json(saved(movie, 'video_clip', region)),
+    Response.json(source)
+  ];
+  const request = t.mock.method(globalThis, 'fetch', async () => replies.shift());
+  const save = createClipSaver(() => assert.fail('unexpected media tools prompt'));
+  await assert.rejects(save('channel', movie, region), /Update your hub/);
+  await assert.rejects(save('channel', movie, region), /saved video/);
+  await assert.rejects(save('channel', movie, { ...region, start_ms: 200 }), /saved video/);
+  const ids = request.mock.calls.map(call => JSON.parse(call.arguments[1].body).capture_id);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+});
+
 test('sample names keep one WAV suffix and a safe, portable stem for every export', () => {
   const file = { ...audio, filename: 'folder/Glass Harbor 96 BPM Am.aiff' };
   const fallback = pieceFilename(file, { derived_kind: 'audio_edit' });
@@ -69,6 +141,28 @@ test('Quick Find and Shelf export only the referenced audio or video region', ()
     assert.deepEqual(shelfFiles([entry]), [attachment]);
     assert.equal(savedRegionFile({ ...piece, refs: [] }), undefined);
     assert.equal(savedRegionFile({ ...piece, metadata: { ...piece.metadata, source_attachment_id: 'gone' } }), undefined);
+  }
+});
+
+test('a saved MP4 keeps its From label and uses its own file for preview, drag, Quick Find, Shelf and Share', () => {
+  const item = saved(movie, 'video_clip', { start_ms: 17000, end_ms: 48000 });
+  const file = {
+    id: 'cut', item_id: item.id, kind: 'video', filename: 'camera.take_clip_17000-48000.mp4',
+    content_url: '/api/v1/attachments/cut/content', duration_ms: 31000, thumb_url: '/thumb', sprite_url: '/sprite'
+  };
+  item.attachments = [file];
+  for (const clip of [item, { ...item, refs: [] }]) {
+    assert.equal(pieceLabel(provenance(clip)), 'camera.take.mp4 · 00:17–00:48');
+    assert.equal(savedRegionFile(clip), undefined);
+    assert.deepEqual(matchingAttachments(clip, 'type:video camera'), [file]);
+    assert.equal(itemTitle(clip, file), file.filename);
+    assert.deepEqual(itemDragFiles(clip), [file]);
+    const entry = shelfEntry(clip);
+    assert.equal(entry.region, undefined);
+    assert.deepEqual(shelfFiles([entry]), [file]);
+    assert.deepEqual(shareGrants(shelfTargets([shelfEntry(clip, file)])), {
+      item_ids: [], attachment_ids: [file.id], include_post: false
+    });
   }
 });
 

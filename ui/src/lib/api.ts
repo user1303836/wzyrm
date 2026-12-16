@@ -1013,8 +1013,20 @@ export async function postItem(
   });
 }
 
-export function savePiece(channel: string | undefined, piece: Piece, rendered?: { file: Blob; name: string }): Promise<Item> {
+export function savePiece(channel: string | undefined, piece: Piece, options?: { file: Blob; name: string } | { captureId: string }): Promise<Item> {
   if (!channel) throw new Error('Choose an available channel before saving.');
+  if (piece.derived_kind === 'video_clip') {
+    return reqJSON<Item>(`/api/v1/attachments/${encodeURIComponent(piece.source_attachment_id)}/clips`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel_id: channel, start_ms: piece.start_ms, end_ms: piece.end_ms,
+        capture_id: options && 'captureId' in options ? options.captureId : undefined,
+        source_device: detectDefaultDevice()
+      })
+    });
+  }
+  const rendered = options && 'file' in options ? options : undefined;
   const body = piece.derived_kind === 'article_quote'
     ? `${piece.quote.split('\n').map((line) => `> ${line}`).join('\n')}\n\n— ${piece.source_title}\n${piece.source_url}`
     : undefined;

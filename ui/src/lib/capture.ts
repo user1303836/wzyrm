@@ -1,8 +1,9 @@
-import { createThread, HttpError, postItem, type UploadProgress } from './api.ts';
+import { createThread, getEffectiveHubUrl, HttpError, postItem, savePiece, type UploadProgress } from './api.ts';
 import { detectDefaultDevice } from './format.ts';
+import { mediaSource, type Region } from './pieces.ts';
 import { duringUpload, removeOfflineDrop, stageOfflineDrops, updateOfflineDrop } from './offline.ts';
 import type { CapturePost } from './stagedFiles';
-import type { Channel, Item, QueuedDrop } from './types';
+import type { Attachment, Channel, Item, QueuedDrop } from './types';
 
 export const unavailableDestination = 'This channel or thread is unavailable. Choose another channel and try again.';
 
@@ -19,6 +20,39 @@ interface Destination {
 
 function captureId() {
   return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+}
+
+export function createClipSaver(onMissingTools: () => void) {
+  let attempt: { key: string; captureId: string } | undefined;
+  return async (channel: string | undefined, file: Attachment, region: Region) => {
+    const hub = getEffectiveHubUrl();
+    const key = JSON.stringify([hub, channel, file.id, region.start_ms, region.end_ms]);
+    if (attempt?.key !== key) attempt = { key, captureId: captureId() };
+    try {
+      const saved = await savePiece(channel, { ...mediaSource(file), derived_kind: 'video_clip', ...region }, attempt);
+      if (hub !== getEffectiveHubUrl()) return;
+      if (!saved?.id || saved.id === file.item_id ||
+          !saved.attachments?.some(a => a.kind === 'video' && a.id && a.id !== file.id && a.content_url)) {
+        throw new Error('The hub did not return a saved video.');
+      }
+      attempt = undefined;
+      return saved;
+    } catch (error) {
+      if (hub !== getEffectiveHubUrl()) return;
+      if (error instanceof HttpError) {
+        if (error.status === 503 && error.data?.code === 'media_tools_missing') {
+          onMissingTools();
+          return;
+        }
+        if (error.status === 405 || (error.status === 404 && (!error.data || error.message === 'not found'))) {
+          throw new Error('Update your hub to save video clips.');
+        }
+        if (error.status === 403) throw new Error('You need access to the video and permission to post in this channel.');
+      }
+      if (error instanceof TypeError) throw new Error('Could not reach the hub. Try saving the clip again.');
+      throw error;
+    }
+  };
 }
 
 export function captureFiles(files: File[]) {

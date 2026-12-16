@@ -148,7 +148,7 @@
   import { channelIndex, channelLabel, defaultNavigation, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
   import { failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
-  import { itemInViewport, savedMessage, saveFeedback } from './lib/saveFeedback';
+  import { itemInViewport, savedMessage, saveFeedback, type SavedLink } from './lib/saveFeedback';
   import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
   import { rememberChannel } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
@@ -1125,7 +1125,24 @@
   function savedInPreview(item: Item) {
     upsertLocalItem(item);
     if (!lightboxEntry && !readerLink && !$sampleEditor) confirmSaved([item]);
-    return { message: savedMessage(item, currentChannels), show: () => showIncoming(item) };
+    const notice: SavedLink = { message: savedMessage(item, currentChannels), show: () => showIncoming(item) };
+    if (item.metadata?.derived_kind === 'video_clip' && item.attachments?.some(file => file.kind === 'video')) {
+      const id = item.id;
+      const action = {
+        key: 'clip:' + id,
+        run: async () => {
+          const revision = connectionRevision;
+          await deleteItem(id);
+          if (revision !== connectionRevision) return;
+          handleItemRemoved(id);
+          scheduleTrashRefresh();
+          void refreshBootstrap();
+        }
+      };
+      undo.push(action);
+      notice.undo = () => undo.undo(action);
+    }
+    return notice;
   }
 
   function finishPendingSaves() {
@@ -3872,6 +3889,7 @@
   }
 
   function handleItemRemoved(itemId: string) {
+    undo.forget('clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
     reconcileSource(itemId);
     if (readerLink?.item_id === itemId) readerLink = null;
