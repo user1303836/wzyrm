@@ -202,6 +202,11 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-sub.Missed:
+			through, err := s.db.LatestSeq(ctx)
+			if err != nil || cursor < 0 || (through > cursor && replay(through) != nil) {
+				return
+			}
 		case <-heartbeat.C:
 			pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
 			err := conn.Ping(pctx)

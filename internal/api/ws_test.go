@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -169,4 +170,55 @@ func TestLiveOnlyEventsStartAtHandshake(t *testing.T) {
 	if read().Seq != second.Seq || read().Type != "live" {
 		t.Fatal("unexpected duplicate or missing save")
 	}
+}
+
+type eventHandshakeWriter struct {
+	http.ResponseWriter
+	beforeUpgrade func()
+}
+
+func (w eventHandshakeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w eventHandshakeWriter) WriteHeader(status int) {
+	if status == http.StatusSwitchingProtocols {
+		w.beforeUpgrade()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func TestEventQueueRecoversLastDurableSave(t *testing.T) {
+	s, d := newTestServer(t)
+	handler := s.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(eventHandshakeWriter{w, func() {
+			// Nobody can drain the live queue until the upgrade completes.
+			for range 128 {
+				s.bus.Publish(&model.Event{Type: "agent.status"})
+			}
+			ev, err := d.AppendEvent(r.Context(), "prefs.updated", "test", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			s.bus.Publish(ev)
+		}}, r)
+	}))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	for i := range 129 {
+		var got model.Event
+		if err := wsjson.Read(ctx, conn, &got); err != nil {
+			t.Fatalf("lost final save after %d messages: %v", i, err)
+		}
+		if got.Type == "prefs.updated" && got.Seq > 0 {
+			return
+		}
+	}
+	t.Fatal("missing the only durable save")
 }
