@@ -572,8 +572,9 @@
     fallbackItem?: Item | null;
     edit?: { field: 'tag' | 'note' };
   } | null>(null);
-  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string };
+  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string | null };
   let lightboxEntry = $state<Preview | null>(null);
+  let lightboxRef = $state<ReturnType<typeof Lightbox>>();
   $effect(() => {
     const name = lightboxEntry?.att.filename;
     if (!name) return;
@@ -3434,7 +3435,7 @@
       readerLinkId: readerLink?.id,
       readerQuote: readerQuote ?? undefined,
       lightboxAttachmentId: lightboxEntry?.att.id,
-      compareId: lightboxEntry?.compareId,
+      compareId: lightboxRef ? lightboxRef.comparisonId() : lightboxEntry?.compareId,
       piece: $state.snapshot(edit ?? lightboxEntry?.piece),
       overlayItemId: edit?.source_item_id ?? lightboxEntry?.item.id ?? readerLink?.item_id,
       activeTabDumpId: activeTabDumpId ?? undefined,
@@ -6250,6 +6251,7 @@
   {/if}
   {#if lightboxEntry}
     <Lightbox
+      bind:this={lightboxRef}
       entry={lightboxEntry}
       items={lightboxList}
       {selectedIds}

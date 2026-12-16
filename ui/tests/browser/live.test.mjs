@@ -3945,6 +3945,35 @@ test('large library finds old files and samples and keeps the Quick Find cursor 
   assert.equal(await page.getByRole('button', { name: 'Show more results' }).count(), 0);
 });
 
+test('Lightbox history restores the active comparison, swapped sides and an explicit exit', async t => {
+  const page = await openPage(t);
+  const { card, post } = await uploadImages(page, ['compare-left.png', 'compare-middle.png', 'compare-right.png']);
+  const [left, , right] = post.attachments;
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const strip = box.getByRole('group', { name: 'Filmstrip' });
+  const image = file => box.getByRole('img', { name: file.filename, exact: true });
+  const revisit = async (primary, other) => {
+    await page.goBack();
+    await box.waitFor({ state: 'detached' });
+    await page.goForward();
+    await image(primary).waitFor();
+    assert.equal(await box.getAttribute('aria-label'), primary.filename);
+    if (other) await image(other).waitFor();
+    else assert.equal(await box.getByTitle('Swap images (S)').count(), 0);
+  };
+  await card.locator(`[data-preview-id="${left.id}"]`).click();
+  await strip.getByRole('button', { name: 'Preview ' + right.filename }).click({ modifiers: ['Shift'] });
+  await image(right).waitFor();
+  await revisit(left, right);
+  await page.keyboard.press('x');
+  await page.keyboard.press('s');
+  await page.keyboard.press('x');
+  await revisit(right, left);
+  await page.keyboard.press('Escape');
+  await image(left).waitFor({ state: 'hidden' });
+  await revisit(right);
+});
+
 test('Files, Audio and Quick Find wait for the hub before declaring no matches', async t => {
   const page = await openPage(t);
   const views = page.getByRole('navigation', { name: 'Views' });

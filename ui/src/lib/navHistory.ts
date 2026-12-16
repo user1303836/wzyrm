@@ -51,7 +51,7 @@ export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   quickFind?: QuickFindState;
   readerLinkId?: string;
   lightboxAttachmentId?: string;
-  compareId?: string;
+  compareId?: string | null;
   overlayItemId?: string;
   readerQuote?: Quote;
   piece?: MediaPiece;
