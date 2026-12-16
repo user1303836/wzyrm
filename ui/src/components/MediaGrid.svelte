@@ -848,11 +848,14 @@
           <img src={resolveAssetUrl(tile.imageUrl)} alt={tile.title} loading="lazy" class="w-full h-full object-cover" />
         </div>
       {/if}
-      <div class="p-3 flex-1 flex flex-col justify-between min-h-0">
-        <div class="text-xs font-medium text-[var(--ink-primary)] line-clamp-3">{tile.title}</div>
-        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between gap-1">
+      <div class="p-3 flex-1 flex flex-col justify-between gap-2 min-h-0">
+        <div
+          class="text-xs font-medium text-[var(--ink-primary)] card-clamp min-h-0"
+          style:--card-lines={tile.imageUrl ? 3 : Math.max(1, Math.min(4, Math.floor((cell.height - 46) / 16)))}
+        >{tile.title}</div>
+        <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] flex items-center justify-between gap-1 shrink-0">
           <span class="truncate">{tile.domain}</span>
-          {#if tile.item.channel_slug}<span>{channelLabel(tile.item.channel_slug)}</span>{/if}
+          {#if tile.item.channel_slug}<span class="shrink-0">{channelLabel(tile.item.channel_slug)}</span>{/if}
         </div>
       </div>
     </a>
@@ -861,10 +864,13 @@
       type="button"
       oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
       onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
-      class="w-full h-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between transition-colors cursor-pointer"
+      class="w-full h-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer"
     >
-      <div class="text-xs text-[var(--ink-primary)] line-clamp-6 whitespace-pre-wrap break-words">{tile.item.body}</div>
-      <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">{channelLabel(tile.item.channel_slug)}</div>
+      <div
+        class="text-xs text-[var(--ink-primary)] card-clamp whitespace-pre-wrap break-words min-h-0"
+        style:--card-lines={Math.max(2, Math.floor((cell.height - 46) / 16))}
+      >{tile.item.body}</div>
+      <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">{channelLabel(tile.item.channel_slug)}</div>
     </button>
   {/if}
 {/snippet}
@@ -913,6 +919,13 @@
     font-weight: 400;
   }
   .cell { position: absolute; border-radius: var(--radius-card); }
+  .card-clamp {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--card-lines, 6);
+    line-clamp: var(--card-lines, 6);
+    overflow: hidden;
+  }
   .cell :global(button), .cell :global(a) { scroll-margin-block: calc(var(--toolbar-height) + 4px) 8px; }
   .cell[data-stack-id]:not(.stacked) :global(button) {
     scroll-margin-top: calc(var(--toolbar-height) + var(--stack-header) + 4px);
