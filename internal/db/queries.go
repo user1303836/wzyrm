@@ -1610,13 +1610,27 @@ func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query stri
 		return nil, err
 	}
 
-	items := make([]model.Item, 0)
+	return d.scanAndHydrateItems(ctx, q, rows, []model.Item{}, capacity, hydrateRefs)
+}
+
+func (d *DB) hydratePage(ctx context.Context, tx *sql.Tx, ids string, count int, hydrateRefs bool) ([]model.Item, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+itemSelectColumns+`
+		FROM json_each(?) hit JOIN items i ON i.id=hit.value
+		JOIN channels c ON c.id=i.channel_id
+		WHERE i.deleted_at IS NULL ORDER BY hit.key`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return d.scanAndHydrateItems(ctx, tx, rows, make([]model.Item, 0, count), count, hydrateRefs)
+}
+
+func (d *DB) scanAndHydrateItems(ctx context.Context, q sqlQueryer, rows *sql.Rows, items []model.Item, capacity int, hydrateRefs bool) ([]model.Item, error) {
 	var threadID, pinnedAt, expiresAt, deletedAt sql.NullString
 	var pinned int
 	var metaJSON, createdAt, updatedAt string
 	for rows.Next() {
 		// Reserve a page only after small or sparse result sets have had a chance to end.
-		if len(items) == 16 && capacity > 16 {
+		if len(items) == 16 && capacity > cap(items) {
 			items = slices.Grow(items, min(capacity, 128)-len(items))
 		}
 		items = append(items, model.Item{})

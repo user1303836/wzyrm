@@ -165,6 +165,35 @@ func TestRecallColorAndScreenHeuristics(t *testing.T) {
 	}
 }
 
+func TestRankedPageCountsFilteredPostsAndKeepsFileTags(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	var ids []string
+	for _, body := range []string{"wave field", "wave field", "wave wave wave"} {
+		post := recallPost(t, d, CreateItemInput{Body: body, Attachments: []CreateAttachmentInput{
+			{Kind: "audio", Filename: "loop.wav"}, {Kind: "image", Filename: "art.jpg"},
+		}})
+		id := post.Attachments[0].ID
+		if _, _, err := d.ModifyAttachmentTags(ctx, id, []string{"pick"}, nil, "", "tester"); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	recallPost(t, d, CreateItemInput{Body: "wave wave wave wave"})
+	q := ParseSearchQuery("wave in:general tag:pick")
+	q.Limit = 1
+	for offset, want := range []string{ids[2], ids[1], ids[0], ""} {
+		q.Offset = offset
+		page, total, err := d.SearchPage(ctx, q)
+		if err != nil || total != 3 || len(page) != min(1, 3-offset) {
+			t.Fatalf("offset %d: got %d of %d, err %v", offset, len(page), total, err)
+		}
+		if want != "" && (len(page[0].MatchedAttachmentIDs) != 1 || page[0].MatchedAttachmentIDs[0] != want) {
+			t.Fatalf("offset %d: got files %v, want %s", offset, page[0].MatchedAttachmentIDs, want)
+		}
+	}
+}
+
 func TestSearchMatchContextAndCueFallback(t *testing.T) {
 	ctx := t.Context()
 	d := openTestDB(t)
