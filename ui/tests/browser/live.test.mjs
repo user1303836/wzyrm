@@ -2281,6 +2281,45 @@ test('Quick Capture accepts external files but ignores browser and native drags 
   assert.equal(await staged.count(), 1);
 });
 
+for (const retryIn of ['Quick Capture', 'Transfers']) {
+  test(`retrying in ${retryIn} reconciles rejected Quick Capture files without losing newer edits`, async t => {
+    const main = await openPage(t);
+    const quick = await main.context().newPage();
+    quick.setDefaultTimeout(4000);
+    await quick.setViewportSize({ width: 560, height: 210 });
+    await quick.goto('/?mode=quick-capture');
+    const input = quick.locator('textarea');
+    const add = (...names) => quick.locator('input[type=file]').setInputFiles(names.map(name =>
+      ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+    const transfers = main.locator('[data-outbox-trigger]');
+    await quick.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+    await input.fill('Original caption');
+    await add('draft.txt', 'print.txt');
+    await input.press('Enter');
+    await quick.getByRole('button', { name: 'Retry' }).waitFor();
+    await transfers.getByText('1 needs attention').waitFor();
+    await input.fill('Newer caption');
+    await add('extra.txt');
+    if (retryIn === 'Quick Capture') {
+      await quick.getByRole('button', { name: 'Remove draft.txt' }).click();
+    } else {
+      await transfers.click();
+      await main.locator('[data-outbox-retry]').click();
+      await quick.getByRole('button', { name: 'Remove print.txt' }).waitFor({ state: 'detached' });
+      assert.equal(await quick.locator('[data-staged-strip] button').count(), 1);
+      assert.equal(await input.inputValue(), 'Newer caption');
+    }
+    const saving = quick.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+    await input.press('Enter');
+    const saved = await (await saving).json();
+    assert.equal(saved.body, 'Newer caption');
+    assert.deepEqual(saved.attachments.map(file => file.filename),
+      retryIn === 'Quick Capture' ? ['print.txt', 'extra.txt'] : ['extra.txt']);
+    await quick.getByText('Saved to #general', { exact: true }).waitFor();
+    await transfers.waitFor({ state: 'detached' });
+  });
+}
+
 test('Quick Capture can retry a failed initial channel lookup without losing a staged image', async t => {
   const general = await renameableGeneral(t);
   await general.update('kpop');

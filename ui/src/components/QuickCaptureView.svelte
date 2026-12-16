@@ -216,8 +216,9 @@
       if (!channel) throw new Error('Choose an available channel');
       const library = libraryId;
       if (!library) throw new Error('Reconnect to your library before saving.');
-      const retry = held && held.library === library && (files.length || held.body === submittedBody) &&
-        held.files.length === files.length && files.every((f, i) => f === held?.files[i]) ? held : undefined;
+      const retry = held && held.library === library && (held.files.length
+        ? held.files.some(file => files.includes(file))
+        : !files.length && held.body === submittedBody) ? held : undefined;
       const [result] = await saveCaptures({
         libraryId: library, channel, threadId: null,
         isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl(),
@@ -436,12 +437,11 @@
       const drops = await listOfflineDrops(original.library);
       if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel && d.state !== 'editing')) return;
       held = undefined;
-      if (body === original.body && stagedFiles.length === original.files.length &&
-        stagedFiles.every((f, i) => f === original.files[i])) {
-        body = '';
-        stagedFiles = [];
-        errorMsg = null;
-      }
+      const remaining = stagedFiles.filter(file => !original.files.includes(file));
+      if (original.files.length && remaining.length === stagedFiles.length) return;
+      if (body === original.body) body = '';
+      stagedFiles = remaining;
+      errorMsg = null;
     };
     window.addEventListener('focus', onWinFocus);
     window.addEventListener('storage', onStorage);
