@@ -1040,6 +1040,50 @@ test('Quick Find stops offering edited and deleted hits while the query stays op
   assert.equal(await input.inputValue(), 'canaryfind');
 });
 
+test('hovering a recent Quick Find note preserves its position but not stale text or deleted items', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Stationary pointer original');
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const results = page.locator('#qf-results');
+  const row = results.locator(`[data-item-id="${note.id}"]`).first();
+  await row.hover();
+  const top = (await row.boundingBox()).y;
+  await save(page, 'Later arrival under the pointer');
+  const path = '/api/v1/items/' + note.id;
+  await page.request.patch(path, { data: { body: 'Stationary pointer updated' } });
+  await results.getByRole('option', { name: 'Stationary pointer updated' }).waitFor();
+  assert.equal((await row.boundingBox()).y, top);
+  await page.request.delete(path);
+  await row.waitFor({ state: 'detached' });
+});
+
+test('a hovered Quick Find list result switches to its surviving file when the first is deleted', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'pointerfilecheck');
+  for (const name of ['first-hit.txt', 'next-hit.txt']) form.append('files', new Blob([name]), name);
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const [first, next] = post.attachments;
+  await find(page, post.body);
+  const active = page.locator('#qf-results [aria-selected="true"]');
+  await active.hover();
+  assert.equal(await active.getAttribute('data-attachment-id'), first.id);
+  await page.request.delete('/api/v1/attachments/' + first.id);
+  await page.locator(`#qf-results [aria-selected="true"][data-attachment-id="${next.id}"]`).waitFor();
+});
+
+test('a deleted channel vanishes from Quick Find even while pointed at', async t => {
+  const page = await openPage(t);
+  const name = 'pointerchannelcheck';
+  const created = await page.request.post('/api/v1/channels', { data: { name } });
+  const channel = await created.json();
+  await find(page, name);
+  const hit = page.locator('#qf-results').getByRole('option', { name });
+  await hit.hover();
+  await page.request.delete('/api/v1/channels/' + channel.id);
+  await hit.waitFor({ state: 'detached' });
+});
+
 test('a deleted filmstrip selection cannot remain the active Quick Find file', async t => {
   const page = await openPage(t);
   const form = new FormData();
