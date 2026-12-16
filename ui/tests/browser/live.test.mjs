@@ -571,19 +571,62 @@ test('restoring a rejected memo and image survives reload, stays paused and save
   assert.equal(await (await page.request.get(post.attachments[0].content_url)).text(), 'voice');
 });
 
+async function useGeneratedMicrophone(page) {
+  await page.evaluate(() => {
+    window.memoTracks = [];
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
+      const audio = new AudioContext();
+      const source = audio.createOscillator();
+      const target = audio.createMediaStreamDestination();
+      source.connect(target);
+      source.start();
+      window.memoTracks.push(...target.stream.getTracks());
+      return target.stream;
+    } } });
+  });
+}
+
+test('Escape in a reply discards only the focused memo and leaves the channel recording intact', async t => {
+  const page = await openPage(t);
+  await useGeneratedMicrophone(page);
+  const post = await save(page, 'Recording in two composers');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const tracks = () => page.evaluate(() => window.memoTracks.map(track => track.readyState));
+  async function start(scope) {
+    await scope.getByRole('button', { name: 'Attach files' }).click();
+    await scope.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
+    await scope.getByRole('button', { name: 'Pause recording' }).waitFor();
+  }
+  await start(page.locator('main'));
+  await cardAction(page, card, 'Reply');
+  await start(thread);
+  assert.deepEqual(await tracks(), ['live', 'live']);
+  await thread.getByRole('button', { name: 'Discard recording' }).press('Escape');
+  assert.deepEqual(await tracks(), ['live', 'ended']);
+  await thread.locator('textarea').press('Escape');
+  await thread.waitFor({ state: 'detached' });
+  assert.deepEqual(await tracks(), ['live', 'ended']);
+  await page.getByRole('button', { name: 'Discard recording' }).press('Escape');
+  assert.deepEqual(await tracks(), ['ended', 'ended']);
+});
+
+test('Escape restores keyboard focus to the mobile voice memo button', async t => {
+  const page = await openPage(t);
+  await useGeneratedMicrophone(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mic = page.getByRole('button', { name: 'Hold to record a voice memo' });
+  await mic.press('Enter');
+  await page.getByRole('button', { name: 'Pause recording' }).waitFor();
+  await page.keyboard.press('Escape');
+  await mic.waitFor();
+  assert.ok(await mic.evaluate(el => el === document.activeElement));
+});
+
 for (const interruption of ['hidden tab', 'channel switch']) {
   test(`recording interruption on ${interruption} restores real audio to the original draft`, async t => {
     const page = await openPage(t);
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
-        const audio = new AudioContext();
-        const source = audio.createOscillator();
-        const target = audio.createMediaStreamDestination();
-        source.connect(target);
-        source.start();
-        return target.stream;
-      } } });
-    });
+    await useGeneratedMicrophone(page);
     await page.getByRole('button', { name: 'Attach files' }).click();
     await page.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
     await page.getByRole('button', { name: 'Pause recording' }).waitFor();
