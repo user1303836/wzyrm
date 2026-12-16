@@ -31,6 +31,7 @@ type inventory struct {
 	Seq       int64                 `json:"seq"`
 	Database  fileRecord            `json:"db"`
 	Originals map[string]fileRecord `json:"files"`
+	Linked    map[string]string     `json:"linked,omitempty"`
 }
 
 type point struct {
