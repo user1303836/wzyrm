@@ -79,6 +79,34 @@ async function cardAction(page, card, name) {
   await page.getByRole('menuitem', { name, exact: true }).click();
 }
 
+test('Add a device keeps keyboard focus when a pairing retry replaces the focused button', async t => {
+  const page = await openPage(t);
+  const opener = page.locator('[data-sidebar-add-device]');
+  const panel = page.locator('[data-add-device-modal]');
+  const copy = panel.locator('[data-copy-pair-link]');
+  const session = {
+    id: 'fixture', method: 'tailscale', state: 'waiting', status: 'waiting', verify_code: '123456',
+    pair_url: baseURL + '/pair?token=fixture', expires_at: new Date(Date.now() + 60_000).toISOString()
+  };
+  let retry = false;
+  await page.route('**/api/v1/pairing**', route => {
+    if (retry) return route.fulfill({ json: session });
+    retry = true;
+    return route.fulfill({ status: 409, json: { message: 'Device unavailable' } });
+  });
+  await opener.press('Enter');
+  await panel.locator('[data-pair-mode-tailscale]').press('Enter');
+  await panel.getByRole('button', { name: 'Try again' }).press('Enter');
+  await copy.waitFor();
+  for (const key of [null, 'Tab', 'Shift+Tab']) {
+    if (key) await page.keyboard.press(key);
+    assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), key ?? 'After retry');
+  }
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
+  assert.ok(await opener.evaluate(el => el === document.activeElement));
+});
+
 test('a rename between the first empty bootstrap and socket connection is replayed', async t => {
   const general = await renameableGeneral(t);
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
@@ -313,6 +341,59 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
 });
 
+test('reordering, splitting and recombining a rejected capture leave no duplicate transfers', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  const staged = page.locator('[data-staged-file]');
+  const names = ['retry-first.txt', 'retry-second.txt'];
+  await input.fill('Revised running order');
+  await page.locator('main input[type=file]').setInputFiles(names.map(name =>
+    ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 3 });
+  const reject = async count => {
+    await input.press('Enter');
+    await staged.nth(1).waitFor();
+    await transfers.getByText(count === 1 ? '1 needs attention' : '2 need attention', { exact: true }).waitFor();
+  };
+  await reject(1);
+  await staged.first().press('Alt+ArrowRight');
+  assert.equal(await staged.first().getAttribute('data-staged-file'), names[1]);
+  await reject(1);
+  await page.getByRole('button', { name: 'Split (2 posts)' }).click();
+  await reject(2);
+  await page.getByRole('button', { name: 'One post' }).click();
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await input.press('Enter');
+  const post = await (await saved).json();
+  assert.deepEqual(post.attachments.map(file => file.filename), names.toReversed());
+  await transfers.waitFor({ state: 'detached' });
+  await page.reload();
+  await page.locator(`article[data-item-id="${post.id}"]`).waitFor();
+  assert.equal(await transfers.count(), 0);
+});
+
+test('Transfers clears the rest of a partly removed batch without touching new composer files', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const add = (...names) => page.locator('main input[type=file]').setInputFiles(names.map(name =>
+    ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  const transfers = page.locator('[data-outbox-trigger]');
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await input.fill('Print run');
+  await add('original.txt', 'proof.txt');
+  await input.press('Enter');
+  await transfers.getByText('1 needs attention').waitFor();
+  await page.getByRole('button', { name: 'Remove original.txt' }).click();
+  await add('new.txt');
+  await input.fill('Next run');
+  await transfers.click();
+  await page.locator('[data-outbox-retry]').click();
+  await transfers.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.locator('[data-staged-file]').evaluateAll(els => els.map(el => el.dataset.stagedFile)), ['new.txt']);
+  assert.equal(await input.inputValue(), 'Next run');
+});
+
 test('rejected replies preserve both the original draft and text typed while sending', { timeout: 12000 }, async t => {
   const page = await openPage(t);
   const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });
@@ -539,19 +620,62 @@ test('restoring a rejected memo and image survives reload, stays paused and save
   assert.equal(await (await page.request.get(post.attachments[0].content_url)).text(), 'voice');
 });
 
+async function useGeneratedMicrophone(page) {
+  await page.evaluate(() => {
+    window.memoTracks = [];
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
+      const audio = new AudioContext();
+      const source = audio.createOscillator();
+      const target = audio.createMediaStreamDestination();
+      source.connect(target);
+      source.start();
+      window.memoTracks.push(...target.stream.getTracks());
+      return target.stream;
+    } } });
+  });
+}
+
+test('Escape in a reply discards only the focused memo and leaves the channel recording intact', async t => {
+  const page = await openPage(t);
+  await useGeneratedMicrophone(page);
+  const post = await save(page, 'Recording in two composers');
+  const card = page.locator(`main article[data-item-id="${post.id}"]`);
+  const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const tracks = () => page.evaluate(() => window.memoTracks.map(track => track.readyState));
+  async function start(scope) {
+    await scope.getByRole('button', { name: 'Attach files' }).click();
+    await scope.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
+    await scope.getByRole('button', { name: 'Pause recording' }).waitFor();
+  }
+  await start(page.locator('main'));
+  await cardAction(page, card, 'Reply');
+  await start(thread);
+  assert.deepEqual(await tracks(), ['live', 'live']);
+  await thread.getByRole('button', { name: 'Discard recording' }).press('Escape');
+  assert.deepEqual(await tracks(), ['live', 'ended']);
+  await thread.locator('textarea').press('Escape');
+  await thread.waitFor({ state: 'detached' });
+  assert.deepEqual(await tracks(), ['live', 'ended']);
+  await page.getByRole('button', { name: 'Discard recording' }).press('Escape');
+  assert.deepEqual(await tracks(), ['ended', 'ended']);
+});
+
+test('Escape restores keyboard focus to the mobile voice memo button', async t => {
+  const page = await openPage(t);
+  await useGeneratedMicrophone(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mic = page.getByRole('button', { name: 'Hold to record a voice memo' });
+  await mic.press('Enter');
+  await page.getByRole('button', { name: 'Pause recording' }).waitFor();
+  await page.keyboard.press('Escape');
+  await mic.waitFor();
+  assert.ok(await mic.evaluate(el => el === document.activeElement));
+});
+
 for (const interruption of ['hidden tab', 'channel switch']) {
   test(`recording interruption on ${interruption} restores real audio to the original draft`, async t => {
     const page = await openPage(t);
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
-        const audio = new AudioContext();
-        const source = audio.createOscillator();
-        const target = audio.createMediaStreamDestination();
-        source.connect(target);
-        source.start();
-        return target.stream;
-      } } });
-    });
+    await useGeneratedMicrophone(page);
     await page.getByRole('button', { name: 'Attach files' }).click();
     await page.getByRole('menuitem', { name: 'Record Voice Memo' }).click();
     await page.getByRole('button', { name: 'Pause recording' }).waitFor();
@@ -593,6 +717,62 @@ async function save(page, body, extra = {}) {
   assert.equal(response.status(), 201);
   return response.json();
 }
+
+test('a delayed Pinned page preserves live edits, additions and deletions', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const pin = body => save(page, body, { pinned: true });
+  const kept = await pin('Pinned unchanged');
+  const removed = await pin('Pinned to remove');
+  const edited = await pin('Pinned old title');
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await feed.getByText(removed.body, { exact: true }).waitFor();
+  await feed.getByText(edited.body, { exact: true }).waitFor();
+  const held = Promise.withResolvers();
+  await page.route(url => url.searchParams.get('lens') === 'pinned', r => held.resolve(r), { times: 1 });
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  assert.equal((await page.request.delete('/api/v1/items/' + removed.id)).status(), 200);
+  const title = 'Pinned new title';
+  assert.equal((await page.request.patch('/api/v1/items/' + edited.id, { data: { body: title } })).status(), 200);
+  const added = await pin('Pinned during load');
+  await feed.getByText(removed.body, { exact: true }).waitFor({ state: 'detached' });
+  await feed.getByText(title, { exact: true }).waitFor();
+  await feed.getByText(added.body, { exact: true }).waitFor();
+  await route.fulfill({ response: snapshot });
+  const drawer = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  await drawer.getByText(kept.body, { exact: true }).waitFor();
+  for (const name of [removed.body, edited.body]) assert.equal(await drawer.getByText(name, { exact: true }).count(), 0);
+  for (const name of [title, added.body]) assert.equal(await drawer.getByText(name, { exact: true }).count(), 1);
+});
+
+test('a late Pinned response cannot show the previous channel while the next feed loads', { timeout: 12000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const old = await save(context, 'Only pinned in general', { pinned: true });
+  const next = await context.request.post('/api/v1/channels/notes/items', { data: { body: 'Only pinned in notes', pinned: true } });
+  const note = await next.json();
+  const page = await openPage(t, context);
+  const pins = Promise.withResolvers(), feed = Promise.withResolvers();
+  await page.route(url => url.searchParams.get('lens') === 'pinned', r => pins.resolve(r), { times: 1 });
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const route = await pins.promise;
+  const snapshot = await route.fetch();
+  await page.route(url => url.pathname.includes(note.channel_id) && url.searchParams.has('page'), async route => {
+    await feed.promise;
+    await route.continue();
+  });
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  const drawer = page.getByLabel('Pinned items in #notes', { exact: true });
+  await drawer.getByText('Loading pinned items…').waitFor();
+  const loaded = page.waitForResponse(r => r.request() === route.request());
+  await route.fulfill({ response: snapshot });
+  await (await loaded).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await drawer.getByText(old.body, { exact: true }).count(), 0);
+  feed.resolve();
+  await drawer.getByText(note.body, { exact: true }).waitFor();
+});
 
 test('a move from another client removes a pinned post from both source views', async t => {
   const page = await openPage(t);
@@ -887,6 +1067,28 @@ test('a live reply arriving before its POST response renders once', async t => {
   assert.equal(await thread.getByText('Replying...').count(), 0);
 });
 
+test('a deleted reply stays gone when the initial thread page arrives late', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const parent = await save(page, 'Delayed thread parent');
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+  const thread_id = (await response.json()).id;
+  const removed = await save(page, 'Reply removed during load', { thread_id });
+  const kept = await save(page, 'Reply still here', { thread_id });
+  const card = page.locator(`main article[data-item-id="${parent.id}"]`);
+  await card.getByText('2 replies').waitFor();
+  const held = Promise.withResolvers();
+  await page.route(url => url.searchParams.has('replies_only'), r => held.resolve(r), { times: 1 });
+  await cardAction(page, card, 'Reply');
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  assert.equal((await page.request.delete('/api/v1/items/' + removed.id)).status(), 200);
+  await card.getByText('1 reply').waitFor();
+  await route.fulfill({ response: snapshot });
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(kept.body, { exact: true }).waitFor();
+  assert.equal(await drawer.getByText(removed.body, { exact: true }).count(), 0);
+});
+
 test('the first remote reply and its deletion update the open thread and parent count', async t => {
   const page = await openPage(t);
   const post = await save(page, 'Remote parent');
@@ -928,6 +1130,50 @@ test('Quick Find stops offering edited and deleted hits while the query stays op
   await results.getByText(/No matches/).waitFor();
   assert.equal(await results.getByRole('option').count(), 0);
   assert.equal(await input.inputValue(), 'canaryfind');
+});
+
+test('hovering a recent Quick Find note preserves its position but not stale text or deleted items', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Stationary pointer original');
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const results = page.locator('#qf-results');
+  const row = results.locator(`[data-item-id="${note.id}"]`).first();
+  await row.hover();
+  const top = (await row.boundingBox()).y;
+  await save(page, 'Later arrival under the pointer');
+  const path = '/api/v1/items/' + note.id;
+  await page.request.patch(path, { data: { body: 'Stationary pointer updated' } });
+  await results.getByRole('option', { name: 'Stationary pointer updated' }).waitFor();
+  assert.equal((await row.boundingBox()).y, top);
+  await page.request.delete(path);
+  await row.waitFor({ state: 'detached' });
+});
+
+test('a hovered Quick Find list result switches to its surviving file when the first is deleted', async t => {
+  const page = await openPage(t);
+  const form = new FormData();
+  form.append('body', 'pointerfilecheck');
+  for (const name of ['first-hit.txt', 'next-hit.txt']) form.append('files', new Blob([name]), name);
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: form })).json();
+  const [first, next] = post.attachments;
+  await find(page, post.body);
+  const active = page.locator('#qf-results [aria-selected="true"]');
+  await active.hover();
+  assert.equal(await active.getAttribute('data-attachment-id'), first.id);
+  await page.request.delete('/api/v1/attachments/' + first.id);
+  await page.locator(`#qf-results [aria-selected="true"][data-attachment-id="${next.id}"]`).waitFor();
+});
+
+test('a deleted channel vanishes from Quick Find even while pointed at', async t => {
+  const page = await openPage(t);
+  const name = 'pointerchannelcheck';
+  const created = await page.request.post('/api/v1/channels', { data: { name } });
+  const channel = await created.json();
+  await find(page, name);
+  const hit = page.locator('#qf-results').getByRole('option', { name });
+  await hit.hover();
+  await page.request.delete('/api/v1/channels/' + channel.id);
+  await hit.waitFor({ state: 'detached' });
 });
 
 test('a deleted filmstrip selection cannot remain the active Quick Find file', async t => {
@@ -1470,7 +1716,8 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   const position = kind => handle(kind).evaluate(el => Number(el.getAttribute('aria-valuenow')));
   await timeline.locator('img').first().evaluate(img => img.decode(), undefined, { timeout: 10000 });
   assert.equal(await video.evaluate(el => el.controls), false);
-  await trim.click();
+  await trim.press('Space');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
   const track = await timeline.boundingBox();
   async function drag(kind, delta) {
     const grip = await handle(kind).boundingBox();
@@ -2022,6 +2269,78 @@ test('a rejected destination keeps the file and note for a single retry in anoth
   await page.getByRole('button', { name: 'Destination #general' }).waitFor();
 });
 
+test('Quick Capture accepts external files but ignores browser and native drags from the workspace', async t => {
+  const page = await browser.newPage({ baseURL, serviceWorkers: 'block', viewport: { width: 560, height: 210 } });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    window.listeners = new Map();
+    window.__TAURI__ = {
+      core: { invoke: async name => name === 'get_hub_config' ? { url: location.origin } : null },
+      event: { listen: async (name, fn) => {
+        window.listeners.set(name, fn);
+        return () => window.listeners.delete(name);
+      } }
+    };
+  });
+  await page.goto('/?mode=quick-capture');
+  await dropImage(page, 'textarea');
+  const staged = page.getByRole('button', { name: 'Remove cover.png' });
+  await staged.waitFor();
+  await page.locator('textarea').evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('application/x-wzyrm-attachment', 'internal');
+    dataTransfer.items.add(new File(['internal'], 'cover.png'));
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await staged.count(), 1);
+  const signal = phase => page.evaluate(phase => {
+    window.listeners.get('wzyrm://outbound-drag-' + phase)?.({ payload: { generation: 1, filenames: ['cover.png'] } });
+  }, phase);
+  await signal('start');
+  await dropImage(page, 'textarea');
+  await signal('end');
+  assert.equal(await staged.count(), 1);
+});
+
+for (const retryIn of ['Quick Capture', 'Transfers']) {
+  test(`retrying in ${retryIn} reconciles rejected Quick Capture files without losing newer edits`, async t => {
+    const main = await openPage(t);
+    const quick = await main.context().newPage();
+    quick.setDefaultTimeout(4000);
+    await quick.setViewportSize({ width: 560, height: 210 });
+    await quick.goto('/?mode=quick-capture');
+    const input = quick.locator('textarea');
+    const add = (...names) => quick.locator('input[type=file]').setInputFiles(names.map(name =>
+      ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+    const transfers = main.locator('[data-outbox-trigger]');
+    await quick.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+    await input.fill('Original caption');
+    await add('draft.txt', 'print.txt');
+    await input.press('Enter');
+    await quick.getByRole('button', { name: 'Retry' }).waitFor();
+    await transfers.getByText('1 needs attention').waitFor();
+    await input.fill('Newer caption');
+    await add('extra.txt');
+    if (retryIn === 'Quick Capture') {
+      await quick.getByRole('button', { name: 'Remove draft.txt' }).click();
+    } else {
+      await transfers.click();
+      await main.locator('[data-outbox-retry]').click();
+      await quick.getByRole('button', { name: 'Remove print.txt' }).waitFor({ state: 'detached' });
+      assert.equal(await quick.locator('[data-staged-strip] button').count(), 1);
+      assert.equal(await input.inputValue(), 'Newer caption');
+    }
+    const saving = quick.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+    await input.press('Enter');
+    const saved = await (await saving).json();
+    assert.equal(saved.body, 'Newer caption');
+    assert.deepEqual(saved.attachments.map(file => file.filename),
+      retryIn === 'Quick Capture' ? ['print.txt', 'extra.txt'] : ['extra.txt']);
+    await quick.getByText('Saved to #general', { exact: true }).waitFor();
+    await transfers.waitFor({ state: 'detached' });
+  });
+}
+
 test('Quick Capture can retry a failed initial channel lookup without losing a staged image', async t => {
   const general = await renameableGeneral(t);
   await general.update('kpop');
@@ -2487,7 +2806,8 @@ test('desktop drag works across Stream, Selection, Shelf, Grid, Audio and Files 
     assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [expected.map(name => '/' + name)]);
     assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
   };
-  await uploadStudioPad(audio);
+  // A late auto-tag grows the bottom-pinned post and moves the grip between hover and press.
+  await uploadStudioPad(audio, 'sample');
   await drag(page.getByRole('button', { name: 'Drag ' + audio + ' to export' }), [audio]);
   const { post, card } = await uploadImages(page, names);
   for (const name of names) await card.getByRole('button', { name: 'Select ' + name }).click();
@@ -2812,16 +3132,56 @@ test('Audio auditions siblings, keeps the dock playing and saves a reversible sa
   await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
 });
 
-async function uploadStudioPad(filename) {
+async function uploadStudioPad(filename, tag) {
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
   const sampleRate = 48000;
   const left = Float32Array.from({ length: sampleRate }, (_, i) => 0.6 * Math.sin(Math.PI * 880 * i / sampleRate));
   const body = new FormData();
+  if (tag) body.append('tags', tag);
   body.append('files', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' }), filename);
   const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
   return { source, sampleRate };
 }
+
+test('Audio Space acts on the focused button or sample even when another track was auditioned', async t => {
+  await uploadStudioPad('keys-first.wav');
+  await uploadStudioPad('keys-second.wav');
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Audio' }).click();
+  const panel = page.locator('[data-wzyrm-part="audio-browser"]');
+  const action = name => panel.getByRole('button', { name, exact: true });
+  const search = panel.getByLabel('Search audio');
+  await search.fill('keys-');
+  await search.press('ArrowDown');
+  await action('Pause keys-second.wav').waitFor();
+  await action('Loop').press('Space');
+  assert.equal(await action('Loop').getAttribute('aria-pressed'), 'true');
+  await action('Play keys-first.wav').press('Space');
+  await action('Pause keys-first.wav').waitFor();
+  await panel.getByRole('group', { name: 'keys-second.wav' }).locator('.sample-name').press('Space');
+  await action('Pause keys-second.wav').waitFor();
+  await page.getByRole('button', { name: 'Settings', exact: true }).press('Space');
+  await page.getByRole('dialog', { name: 'Settings' }).waitFor();
+});
+
+test('Sample Editor Space activates focused controls and still auditions from the waveform', async t => {
+  await uploadStudioPad('Gate.wav');
+  const page = await openPage(t);
+  await page.getByRole('button', { name: 'Open Sample Editor for Gate.wav' }).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const gate = editor.getByRole('button', { name: /Audition/ });
+  await editor.locator('button.gate:enabled').waitFor();
+  await editor.locator('[data-handle="start"]').press('Space');
+  await editor.getByRole('button', { name: 'Stop sample' }).click();
+  await gate.focus();
+  await page.keyboard.down('Space');
+  assert.equal(await gate.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.up('Space');
+  assert.equal(await gate.getAttribute('aria-pressed'), 'false');
+  await editor.getByRole('button', { name: 'Close Sample Editor' }).press('Space');
+  await editor.waitFor({ state: 'detached' });
+});
 
 test('Sample Editor keeps keyboard focus on the controls and captures vertical drags beyond a dial', async t => {
   await uploadStudioPad('Encoder.wav');
@@ -3085,6 +3445,31 @@ test('the contact sheet keeps a focused photo in place and separates marquee fro
   await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
 });
 
+for (const [view, next, previous] of [['Grid', 'ArrowRight', 'ArrowLeft'], ['Files', 'ArrowDown', 'ArrowUp']]) {
+  test(`${view} starts a fresh range after Escape even if Shift stays held`, async t => {
+    const page = await openPage(t);
+    const { post } = await uploadImages(page, ['range1.png', 'range2.png', 'range3.png', 'range4.png']);
+    const grid = view === 'Grid';
+    const nav = grid ? page : page.getByRole('navigation', { name: 'Views' });
+    await nav.getByRole('button', { name: view, exact: true }).click();
+    const rows = page.locator(`[data-item-id="${post.id}"]${grid ? ' [data-attachment-id]' : '[data-file-row]'}`);
+    const selected = () => rows.evaluateAll(nodes => nodes.flatMap((el, i) =>
+      el.closest('.selected, [aria-selected="true"]') ? [i] : []));
+    await rows.nth(3).press('x');
+    await rows.first().focus();
+    await page.keyboard.down('Shift');
+    await page.keyboard.press(next);
+    assert.deepEqual(await selected(), [0, 1, 3]);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await selected(), []);
+    await page.keyboard.press(next);
+    assert.deepEqual(await selected(), [1, 2]);
+    await page.keyboard.press(previous);
+    assert.deepEqual(await selected(), [1]);
+    await page.keyboard.up('Shift');
+  });
+}
+
 test('Files ranges and outbound drags follow the filtered list in natural sort order', async t => {
   const page = await openPage(t);
   for (const name of ['Session 2.xrns', 'Session 10.xrns', 'Notes.txt']) {
@@ -3274,6 +3659,109 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {
+  const page = await openPage(t);
+  const tabs = Array.from({ length: 24 }, (_, i) => ({
+    url: baseURL + '/research/' + i, title: i ? 'Study ' + i : 'Unrelated'
+  }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Research', tabs } });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  const filter = page.getByLabel('Filter tabs');
+  const action = name => page.getByRole('button', { name, exact: true });
+  await filter.fill('Study');
+  await action('By Site').click();
+  await action('Grid').click();
+  await action('Select Study 1').click();
+  await action('Select Study 2').click();
+  const destination = page.getByLabel('Destination channel');
+  await destination.selectOption({ label: '#notes' });
+  const list = page.locator('.dump > .overflow-y-auto');
+  await list.evaluate(el => el.scrollTop = 200);
+  const snapshot = () => page.locator('.dump').evaluate(el => ({
+    filter: el.querySelector('[aria-label="Filter tabs"]').value,
+    selected: Array.from(el.querySelectorAll('[aria-label^="Deselect Study"]'), b => b.ariaLabel),
+    destination: el.querySelector('[aria-label="Destination channel"]')?.value,
+    grouped: !!el.querySelector('[aria-label^="Select all in "]'),
+    grid: !!el.querySelector('[aria-label="Open Study 1 in browser"]'),
+    top: el.querySelector(':scope > .overflow-y-auto').scrollTop
+  }));
+  const before = await snapshot();
+  assert.ok(before.grouped && before.grid && before.top > 0 && before.selected.length === 2);
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.locator('main textarea').waitFor();
+  await page.goBack();
+  await action('Select Study 3').waitFor();
+  assert.deepEqual(await snapshot(), before);
+  await action('Clear selection').click();
+  await page.goForward();
+  await page.locator('main textarea').waitFor();
+  await page.goBack();
+  await action('Select Study 1').waitFor();
+  assert.equal(await filter.inputValue(), 'Study');
+  assert.equal(await destination.count(), 0);
+});
+
+test('long channel names keep both Tab Dump extraction controls reachable on a phone', async t => {
+  const page = await openPage(t);
+  const created = await page.request.post('/api/v1/channels', {
+    data: { name: 'instruments-and-production-samples-project-oktoberfest' }
+  });
+  const channel = await created.json();
+  t.after(() => fetch(baseURL + '/api/v1/channels/' + channel.id, { method: 'DELETE' }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', {
+    data: { tabs: [{ url: baseURL + '/notes/1', title: 'Recording' }, { url: baseURL + '/notes/2', title: 'Mix' }] }
+  });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'By Site' }).click();
+  await page.getByRole('button', { name: 'Select Recording', exact: true }).click();
+  const destination = page.getByLabel('Destination channel');
+  await destination.selectOption(channel.id);
+  const extract = page.getByRole('button', { name: 'Extract', exact: true });
+  for (const control of [extract, destination, page.getByRole('combobox', { name: /^Extract .* to channel$/ })]) {
+    const box = await control.boundingBox();
+    assert.ok(box.width > 0 && box.x >= 0 && box.x + box.width <= 390);
+  }
+  await extract.click();
+  await page.getByRole('button', { name: 'Deselect Recording' }).waitFor({ state: 'detached' });
+  const extracted = await (await page.request.get('/api/v1/channels/' + channel.id + '/items')).json();
+  assert.equal(extracted.length, 1);
+});
+
+test('a tapped Move submenu fits a short screen and Escape returns to its own trigger', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const channels = [];
+  for (let i = 0; i < 10; ++i) {
+    const response = await context.request.post('/api/v1/channels', { data: { name: 'menu-target-' + i } });
+    channels.push((await response.json()).id);
+  }
+  t.after(async () => {
+    for (const id of channels) await fetch(baseURL + '/api/v1/channels/' + id, { method: 'DELETE' });
+  });
+  const page = await openPage(t, context);
+  const note = await save(page, 'Move by touch');
+  await page.setViewportSize({ width: 640, height: 240 });
+  await page.locator(`article[data-item-id="${note.id}"]`).click({ button: 'right' });
+  const move = page.getByRole('menuitem', { name: /^Move to/ });
+  await move.waitFor();
+  await page.keyboard.press('End');
+  await move.tap();
+  const submenu = page.locator('[data-wzyrm-context-submenu]');
+  await submenu.waitFor();
+  await page.keyboard.press('End');
+  const visible = await submenu.evaluate(el => {
+    const row = document.activeElement;
+    return el.contains(row) && row.getBoundingClientRect().bottom <= innerHeight;
+  });
+  await page.keyboard.press('Escape');
+  await submenu.waitFor({ state: 'detached' });
+  const focused = await move.evaluate(el => el === document.activeElement);
+  assert.deepEqual({ visible, focused }, { visible: true, focused: true });
+});
+
 test('a file menu separates individual actions from changes to the whole post', async t => {
   const page = await openPage(t);
   const { card, post } = await uploadImages(page, ['a.png', 'b.png', 'c.png', 'd.png']);
@@ -3290,6 +3778,27 @@ test('a file menu separates individual actions from changes to the whole post', 
   await card.getByRole('button', { name: 'Unpin entire post' }).waitFor({ state: 'attached' });
   await file.click({ button: 'right' });
   await action('Unpin entire post').waitFor();
+});
+
+test('Undo stays with Settings until it closes and preserves the deleted post for workspace Undo', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Recover only from the workspace');
+  const card = page.locator(`main article[data-item-id="${note.id}"]`);
+  await card.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+  await card.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const close = page.getByRole('button', { name: 'Close settings' });
+  await close.focus();
+  const unhandled = await close.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'z', ctrlKey: true, bubbles: true, cancelable: true
+  })));
+  assert.ok(unhandled);
+  await page.keyboard.press('Escape');
+  await close.waitFor({ state: 'detached' });
+  assert.equal(await card.count(), 0);
+  await page.keyboard.press('Control+z');
+  await card.waitFor();
 });
 
 test('removing one file and deleting a post can be reversed by Undo or Recently Deleted', async t => {
@@ -3380,6 +3889,30 @@ test('image stacks keep all captures and reopen with the saved contact sheet lay
   assert.equal(await button('Group by date').getAttribute('aria-pressed'), 'false');
   assert.equal(await cells.count(), 1);
 });
+
+for (const gesture of ['paste', 'drop']) {
+  test(`an image ${gesture} in Quiet Mode puts Enter back in the composer`, async t => {
+    const page = await openPage(t);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('[data-utility="quiet"]').click();
+    await page.getByRole('button', { name: 'Exit Quiet Mode' }).waitFor();
+    if (gesture === 'drop') await dropImage(page, 'main');
+    else await page.evaluate(async () => {
+      const clipboardData = new DataTransfer();
+      const blob = await (await fetch('/icon-512.png')).blob();
+      clipboardData.items.add(new File([blob], 'cover.png', { type: 'image/png' }));
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const staged = page.locator('main [data-staged-file]');
+    await staged.waitFor();
+    assert.ok(await page.locator('main textarea').evaluate(el => document.activeElement === el));
+    const saved = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+    await page.keyboard.press('Enter');
+    assert.equal((await (await saved).json()).attachments.length, 1);
+    await staged.waitFor({ state: 'detached' });
+    assert.ok(await page.locator('main textarea').isVisible());
+  });
+}
 
 test('Quiet Mode gives Lightbox Escape priority and restores the sidebar and scroll offset', async t => {
   const page = await openPage(t);
@@ -3524,6 +4057,35 @@ test('large library finds old files and samples and keeps the Quick Find cursor 
   assert.equal(ids.length, 60);
   assert.equal(new Set(ids).size, 60);
   assert.equal(await page.getByRole('button', { name: 'Show more results' }).count(), 0);
+});
+
+test('Lightbox history restores the active comparison, swapped sides and an explicit exit', async t => {
+  const page = await openPage(t);
+  const { card, post } = await uploadImages(page, ['compare-left.png', 'compare-middle.png', 'compare-right.png']);
+  const [left, , right] = post.attachments;
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const strip = box.getByRole('group', { name: 'Filmstrip' });
+  const image = file => box.getByRole('img', { name: file.filename, exact: true });
+  const revisit = async (primary, other) => {
+    await page.goBack();
+    await box.waitFor({ state: 'detached' });
+    await page.goForward();
+    await image(primary).waitFor();
+    assert.equal(await box.getAttribute('aria-label'), primary.filename);
+    if (other) await image(other).waitFor();
+    else assert.equal(await box.getByTitle('Swap images (S)').count(), 0);
+  };
+  await card.locator(`[data-preview-id="${left.id}"]`).click();
+  await strip.getByRole('button', { name: 'Preview ' + right.filename }).click({ modifiers: ['Shift'] });
+  await image(right).waitFor();
+  await revisit(left, right);
+  await page.keyboard.press('x');
+  await page.keyboard.press('s');
+  await page.keyboard.press('x');
+  await revisit(right, left);
+  await page.keyboard.press('Escape');
+  await image(left).waitFor({ state: 'hidden' });
+  await revisit(right);
 });
 
 test('Files, Audio and Quick Find wait for the hub before declaring no matches', async t => {

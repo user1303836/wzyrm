@@ -159,11 +159,24 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
       (e.shiftKey ? last : first)?.focus();
     }
   }
+  function focusout(e: FocusEvent) {
+    const previous = e.target;
+    if (e.relatedTarget || !(previous instanceof HTMLElement) || (overlay && !overlay.matches)) return;
+    // A step can remove its focused action before the replacement controls mount.
+    queueMicrotask(() => {
+      if (node.isConnected && document.activeElement === document.body &&
+          (!previous.isConnected || previous.matches(':disabled') || !previous.getClientRects().length)) {
+        node.focus({ preventScroll: true });
+      }
+    });
+  }
   node.addEventListener('keydown', keydown);
+  node.addEventListener('focusout', focusout);
   return {
     destroy() {
       drag?.destroy();
       node.removeEventListener('keydown', keydown);
+      node.removeEventListener('focusout', focusout);
       restore.destroy();
     }
   };

@@ -52,7 +52,9 @@
   }
 
   function cancel() {
+    const returnToMic = !hold && showMic;
     finish();
+    if (returnToMic) void tick().then(() => mic?.focus({ preventScroll: true }));
   }
 
   export function preserve() {
@@ -120,9 +122,10 @@
   $effect(() => {
     if (!active) return;
     function keydown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !document.querySelector('dialog[open], [role="dialog"], [data-wzyrm-context-menu]')) {
-        dismissLayer(e, [cancel]);
-      }
+      if (e.key !== 'Escape' || document.querySelector('dialog[open], [role="dialog"], [data-wzyrm-context-menu]')) return;
+      // A pointer hold leaves focus elsewhere. Keyboard recordings belong to their own composer.
+      if (!hold && (!(e.target instanceof Node) || !cancelButton?.closest('[data-wzyrm-part="composer"]')?.contains(e.target))) return;
+      dismissLayer(e, [cancel]);
     }
     window.addEventListener('keydown', keydown, true);
     return () => window.removeEventListener('keydown', keydown, true);

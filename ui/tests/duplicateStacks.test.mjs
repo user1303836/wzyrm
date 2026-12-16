@@ -144,6 +144,20 @@ test('removing a cover keeps a known signature only while that same image is sti
   assert.equal(copy.att.metadata.dhash, undefined);
 });
 
+test('a narrow justified stack that falls back to squares stays below the preceding panorama', () => {
+  const photos = [2, 3, 1, 1].map((ratio, i) =>
+    tile(String(i), i < 2 ? String(i) : 'copies', null, { width: 400 * ratio, height: 400 }));
+  const grouped = stackDays(photos, true, true);
+  const prefs = { ...square, layout: 'justified', size: 110, stackDuplicates: true };
+  const { cells } = layoutStacks(grouped, new Set(), new Set(), 270, prefs);
+  assert.equal(cells.length, 3);
+  const [panorama, wide, stack] = cells;
+  assert.ok(wide.y >= panorama.y + panorama.height + 4);
+  assert.equal(wide.y, stack.y);
+  assert.ok(stack.x >= wide.x + wide.width + 4);
+  assert.deepEqual(marqueeSelection(cells, stack, []).map(file => file.id), ['2']);
+});
+
 test('square and justified frames reserve room for every member and keep the visible selection scope in order', () => {
   const tiles = [tile('first', 'first'), tile('a', 'shared'), tile('other', 'other'),
     tile('b', 'shared'), tile('c', 'shared'), tile('last', 'last', null, { day: 12 })];

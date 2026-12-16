@@ -37,7 +37,7 @@ function image(id, blob, dhash, color, day, width = 640) {
   return item;
 }
 
-async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast } = {}) {
+async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 790 } });
   const errors = [];
   context.on('page', page => {
@@ -54,7 +54,7 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     socket.onClose(() => sockets.delete(socket));
   });
   const hub = { version: '0.3.2', server_role: 'desktop', library_id: 'fixture' };
-  const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
+  const status = { hub, storage: { backend: 'local', available: !offlineVolume, volume_label: offlineVolume }, tailscale: { mode: 'none' } };
   const channel = { id: 'general', name: 'general', slug: 'general', kind: 'stream', default_view: 'stream', threads: [] };
   const files = () => items.flatMap(item => item.attachments);
   await context.route('**/*', async route => {
@@ -62,6 +62,7 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     const { origin: host, pathname: path, searchParams } = new URL(request.url());
     if (host !== origin && host !== 'http://127.0.0.1:19765') return route.abort();
     if (path.startsWith('/fixture/')) {
+      if (offlineVolume && !searchParams.has('retry')) return route.fulfill({ status: 503, body: 'Offline' });
       const file = files().find(file => file.content_url === path);
       const fill = file?.metadata.dominant_colors[0];
       return route.fulfill({ contentType: 'image/svg+xml', body:
@@ -336,6 +337,45 @@ async function grid(t, items = examples(), options = {}) {
   return page;
 }
 
+test('Grid timeline arrows can step back through dates that share the bottom scroll position', async t => {
+  const items = Array.from({ length: 14 }, (_, i) => post('day-' + i, 'Field note ' + i, 28 - i));
+  const page = await grid(t, items);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rail = page.getByRole('slider', { name: 'Browse by date' });
+  const value = () => rail.getAttribute('aria-valuenow');
+  const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await rail.press('End');
+  await frame();
+  assert.equal(await value(), '14');
+  for (let index = 13; index >= 1; --index) {
+    await rail.press('ArrowUp');
+    await frame();
+    assert.equal(await value(), String(index));
+  }
+  await rail.press('ArrowDown');
+  await frame();
+  assert.equal(await value(), '2');
+});
+
+test('opening an older compact note reveals that post and Back returns to its Grid', async t => {
+  const items = Array.from({ length: 48 }, (_, i) => post('note-' + i, 'Field note ' + i));
+  const page = await grid(t, items);
+  await button(page, 'Justified').click();
+  const tile = page.locator('[data-sheet-cell="note-39"] button');
+  await tile.scrollIntoViewIfNeeded();
+  await tile.click();
+  const row = page.locator('article[data-item-id="note-39"]');
+  await row.waitFor();
+  assert.ok(await row.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return box.top >= feed.top && box.bottom <= feed.bottom;
+  }));
+  await page.goBack();
+  await page.locator('[data-wzyrm-part="contact-sheet"][data-layout="justified"]').waitFor();
+  await tile.waitFor();
+});
+
 test('stacks preserve dates and totals, expand inline, and Lightbox follows the displayed order', async t => {
   const page = await grid(t);
   const headcounts = ['6', '1', '1', '1'];
@@ -440,7 +480,7 @@ test('an empty toggle explains date boundaries and supports checking across date
   assert.deepEqual(await visible(page), ['ridge', 'ridge4']);
 });
 
-test('Inspector and Remove file target one image and the remaining stack survives a new cover', async t => {
+test('Inspector and Remove this file target one image and the remaining stack survives a new cover', async t => {
   const items = examples().slice(0, 4);
   items.splice(2, 0, image('master', 'd', '92a45b6c71a5984c', '#31685d', 13, 1440));
   const page = await grid(t, items);
@@ -454,7 +494,7 @@ test('Inspector and Remove file target one image and the remaining stack survive
   await inspector.getByText('master.png', { exact: true }).first().waitFor();
   await page.keyboard.press('Escape');
   await inspector.waitFor({ state: 'detached' });
-  await menu('master', 'Remove file');
+  await menu('master', 'Remove this file');
   await page.locator('[data-stack-size="3"]').waitFor();
   assert.deepEqual(await visible(page), ['ridge', 'desk']);
   await tile(page, 'ridge').click();
@@ -463,12 +503,12 @@ test('Inspector and Remove file target one image and the remaining stack survive
   await page.keyboard.press('Escape');
   await inspector.waitFor({ state: 'detached' });
   await button(page, 'Select all in stack').click();
-  await menu('ridge', 'Remove file');
+  await menu('ridge', 'Remove this file');
   await tile(page, 'ridge').waitFor({ state: 'detached' });
   await button(page, 'Collapse stack').waitFor();
   assert.deepEqual(await visible(page), ['desk', 'ridge2', 'ridge3']);
   assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2,ridge3');
-  await menu('ridge3', 'Remove file');
+  await menu('ridge3', 'Remove this file');
   await button(page, 'Collapse stack').waitFor({ state: 'detached' });
   assert.deepEqual(await visible(page), ['desk', 'ridge2']);
   assert.equal(await dragData(tile(page, 'ridge2')), 'ridge2');
@@ -567,6 +607,34 @@ test('opening a stack mid-sheet keeps the group in place and returns focus to it
     assert.ok(Math.abs(after.y - before.y) < 2);
     assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge');
   }
+});
+
+test('offline Grid files keep Retry and Reconnect visible and clickable on compact tiles', async t => {
+  const items = [image('cover', 'a', null, '#31675f'), image('copy', 'a', null, '#31675f'),
+    image('screen', 'b', null, '#2256a8', 12), image('wide', 'c', null, '#834130', 11)];
+  items[2].attachments[0].height = 2300;
+  items[3].attachments[0].height = 60;
+  const page = await grid(t, items, { width: 940, offlineVolume: 'Studio archive' });
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  const offline = id => page.locator(`[data-media-nas-offline="${id}"]`);
+  for (const mode of ['Square', 'Justified']) {
+    await button(page, mode).click();
+    if (mode === 'Justified') await button(page, 'Stack similar').click();
+    for (const id of ['cover', 'screen', 'wide']) {
+      const panel = offline(id);
+      await panel.hover();
+      for (const action of ['Reconnect', 'Retry']) {
+        assert.ok(await panel.getByRole('button', { name: action }).evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const tile = el.closest('[data-media-nas-offline]').getBoundingClientRect();
+          return box.left >= tile.left && box.right <= tile.right && box.top >= tile.top && box.bottom <= tile.bottom &&
+            el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }), [mode, id, action].join(' '));
+      }
+    }
+  }
+  await offline('wide').getByRole('button', { name: 'Retry' }).click();
+  await tile(page, 'wide').locator('img').evaluate(img => img.decode());
 });
 
 test('compact justified stacks keep controls reachable for tall screenshots and panoramas', async t => {

@@ -12,6 +12,7 @@ interface Destination {
   channel: Pick<Channel, 'id' | 'slug'>;
   threadId: string | null;
   replyTo?: QueuedDrop['replyTo'];
+  replaced?: string[];
   onThread?: (id: string) => void;
   isCurrent: () => boolean;
   onProgress?: (progress: UploadProgress) => void;
@@ -104,8 +105,9 @@ export async function saveCaptures(destination: Destination, posts: CapturePost[
   const created = Date.now();
   const pending = posts.map((post, i) => newCapture(destination, post, created + i));
   if (pending.length > 1) for (const row of pending) row.batchId = pending[0].id;
-  return duringUpload(pending.map(d => d.id), async () => {
-    const drops = await stageOfflineDrops(pending);
+  const replaced = destination.replaced ?? [];
+  return duringUpload([...pending.map(d => d.id), ...replaced], async () => {
+    const drops = await stageOfflineDrops(pending, 'stage', replaced);
     destination.onStaged?.(drops);
     return transmit(drops, destination);
   });

@@ -17,7 +17,7 @@
   import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
-    type NavSnapshot, type QuickFindState, type WorkspaceState
+    type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
   import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
@@ -520,7 +520,10 @@
   let tabDumpRefreshNonce = $state(0);
   let actionsHeight = $state(0);
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
+  let tabDumpViewRef: {
+    clearSelection: () => boolean;
+    snapshot: (id: string) => TabDumpHistory | undefined;
+  } | undefined = $state();
   let tabDumpModalOpen = $state(false);
   let tabDumpModalChannelId = $state<string | null>(null);
   let pendingDeleteChannel = $state<Channel | null>(null);
@@ -551,6 +554,7 @@
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
+  let pendingPinnedChanges: Set<string> | undefined;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
@@ -558,6 +562,7 @@
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
+  let pendingReplyChanges: Set<string> | undefined;
   let sendingReplies = $state(0);
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
@@ -567,8 +572,9 @@
     fallbackItem?: Item | null;
     edit?: { field: 'tag' | 'note' };
   } | null>(null);
-  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string };
+  type Preview = { att: Attachment; item: Item; piece?: MediaPiece; match?: MatchContext; peek?: boolean; compareId?: string | null };
   let lightboxEntry = $state<Preview | null>(null);
+  let lightboxRef = $state<ReturnType<typeof Lightbox>>();
   $effect(() => {
     const name = lightboxEntry?.att.filename;
     if (!name) return;
@@ -586,7 +592,7 @@
   let readerQuote = $state.raw<Quote | null>(null);
   let readerMatch = $state.raw<MatchContext>();
   let noteMatch = $state.raw<{ id: string; match: MatchContext }>();
-  let selectedTabIds = $state.raw<string[]>([]);
+  let tabDumpInitial = $state.raw<TabDumpHistory>({});
   let readerLink = $state<LinkEmbed | null>(null);
 
   let disconnectWS: (() => void) | null = null;
@@ -1289,7 +1295,7 @@
     if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
     closeDrawers();
     activeArena = null;
-    selectedTabIds = selection;
+    tabDumpInitial = { selectedTabIds: selection };
     activeTabDumpId = id;
     clearSelection();
     navigation.push(before);
@@ -2723,6 +2729,14 @@
     }
   });
 
+  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>) {
+    // A changed ID missing from the live rows was deleted or moved out of this drawer.
+    return [
+      ...current.filter(row => changed.has(row.id)),
+      ...page.filter(row => !changed.has(row.id)).map(currentChannels.item)
+    ];
+  }
+
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
     const targetId = activeChannel?.id;
     if (!targetId) {
@@ -2733,22 +2747,24 @@
       return;
     }
     const reqSeq = ++pinnedRequestSeq;
+    const changes = pendingPinnedChanges = new Set<string>();
     if (!opts?.silent) {
       loadingPinned = true;
       pinnedError = null;
     }
     try {
       const fresh = await fetchChannelItems(targetId, { lens: 'pinned', limit: 100 });
-      if (reqSeq !== pinnedRequestSeq) return;
-      pinnedItems = fresh.map(currentChannels.item);
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
+      pinnedItems = mergeDrawerPage(fresh, pinnedItems, changes);
       pinnedError = null;
     } catch (err) {
-      if (reqSeq !== pinnedRequestSeq) return;
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
       if (!opts?.silent || pinnedItems.length === 0) {
         pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       }
     } finally {
-      if (reqSeq === pinnedRequestSeq) {
+      if (pendingPinnedChanges === changes) pendingPinnedChanges = undefined;
+      if (reqSeq === pinnedRequestSeq && targetId === activeChannel?.id) {
         loadingPinned = false;
       }
     }
@@ -3419,11 +3435,11 @@
       readerLinkId: readerLink?.id,
       readerQuote: readerQuote ?? undefined,
       lightboxAttachmentId: lightboxEntry?.att.id,
-      compareId: lightboxEntry?.compareId,
+      compareId: lightboxRef ? lightboxRef.comparisonId() : lightboxEntry?.compareId,
       piece: $state.snapshot(edit ?? lightboxEntry?.piece),
       overlayItemId: edit?.source_item_id ?? lightboxEntry?.item.id ?? readerLink?.item_id,
       activeTabDumpId: activeTabDumpId ?? undefined,
-      selectedTabIds: activeTabDumpId ? selectedTabIds : undefined,
+      ...(activeTabDumpId && (tabDumpViewRef?.snapshot(activeTabDumpId) ?? tabDumpInitial)),
       activeArenaItemId: activeArena?.parent.id,
       arenaSlug: activeArena?.collection.slug,
       arenaFocusId: activeArena?.initialFocus
@@ -3461,7 +3477,7 @@
     if ($sampleEditor) sampleEditor.set(null);
     lightboxEntry = readerLink = null;
     activeTabDumpId = state.activeTabDumpId ?? null;
-    selectedTabIds = state.selectedTabIds ?? [];
+    tabDumpInitial = { selectedTabIds: state.selectedTabIds, tabDumpView: state.tabDumpView };
     if (activeArena?.parent.id !== state.activeArenaItemId || activeArena?.collection.slug !== state.arenaSlug) {
       activeArena = null;
     }
@@ -3698,13 +3714,14 @@
     const posted: Item[] = [];
     saving++;
     try {
-      if (draft) for (const post of posts) post.transferId ??= transferDrafts.find(draft, post);
+      const replaced = draft ? transferDrafts.prepareRetry(draft, posts) : [];
       const results = await saveCaptures({
-        libraryId: activeLibraryId, channel, threadId, isCurrent,
+        libraryId: activeLibraryId, channel, threadId, isCurrent, replaced,
         replyTo: reply && { id: reply.id, title: (reply.body || 'Reply thread').slice(0, 48) },
         onThread: id => { if (isCurrent() && reply && activeReplyParent?.id === reply.id) activeReplyThreadId = id; },
         onProgress: p => { if (isCurrent()) uploadProgress = p; },
         onStaged: drops => {
+          for (const id of replaced) transferDrafts.release(id, true);
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
@@ -3778,6 +3795,8 @@
   }
 
   function reconcileSource(id: string, source?: Item) {
+    pendingPinnedChanges?.add(id);
+    pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
     incoming?.reconcile(id, source);
     if (firstDrop?.id === id) firstDrop = source ?? null;
@@ -4411,18 +4430,19 @@
       activeReplyThreadId = item.reply_thread_id;
       loadingReplies = true;
       const channel = item.channel_id || item.channel_slug;
+      const changes = pendingReplyChanges = new Set<string>();
       try {
         if (!channel) throw new Error('This channel is unavailable.');
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        // Replies can arrive via POST or WebSocket before the initial page returns.
-        threadReplies = dedupeById([...threadReplies, ...list.map(currentChannels.item)])
+        threadReplies = mergeDrawerPage(list, threadReplies, changes)
           .sort((a, b) => a.id.localeCompare(b.id));
         repliesError = null;
       } catch (err) {
         if (reqSeq !== repliesRequestSeq) return;
         repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       } finally {
+        if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
         if (reqSeq === repliesRequestSeq) {
           loadingReplies = false;
         }
@@ -4639,12 +4659,6 @@
       return;
     }
     const editing = isEditing(e);
-    if (undo.current && isUndoShortcut(e, editing) && !quickFind && !lightboxEntry && !readerLink) {
-      e.preventDefault();
-      void performUndo();
-      return;
-    }
-
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
         e.preventDefault();
@@ -4672,6 +4686,12 @@
       Boolean(pendingDeleteChannel) ||
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
+
+    if (!modalActive && undo.current && isUndoShortcut(e, editing)) {
+      e.preventDefault();
+      void performUndo();
+      return;
+    }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
@@ -5409,7 +5429,7 @@
             bind:this={tabDumpViewRef}
             bind:actionsHeight
             itemId={activeTabDumpId}
-            initialSelection={selectedTabIds}
+            initial={tabDumpInitial}
             {channels}
             {tauriMac}
             refreshNonce={tabDumpRefreshNonce}
@@ -5840,6 +5860,7 @@
                   onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
                   onOpenArena={openArena}
+                  onJumpItem={jumpToResult}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                   onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                   onRemoveAttachmentTag={removeAttachmentTag}
@@ -6230,6 +6251,7 @@
   {/if}
   {#if lightboxEntry}
     <Lightbox
+      bind:this={lightboxRef}
       entry={lightboxEntry}
       items={lightboxList}
       {selectedIds}

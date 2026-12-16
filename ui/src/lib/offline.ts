@@ -230,7 +230,9 @@ function signalChange() {
 }
 
 // Commit the entire split before transmitting its first file.
-export async function stageOfflineDrops(drops: QueuedDrop[], mode: 'stage' | 'restore' | 'edit' = 'stage'): Promise<QueuedDrop[]> {
+export async function stageOfflineDrops(
+  drops: QueuedDrop[], mode: 'stage' | 'restore' | 'edit' = 'stage', replaced: string[] = []
+): Promise<QueuedDrop[]> {
   const copies: QueuedDrop[] = drops.map(({ memoryOnly, uploading, ...drop }) => ({
     ...drop,
     libraryId: drop.libraryId ?? getStoredLibraryId() ?? undefined,
@@ -242,6 +244,7 @@ export async function stageOfflineDrops(drops: QueuedDrop[], mode: 'stage' | 're
     let stale = false;
     await writeTransaction(STORE_OUTBOX, store => {
       if (mode !== 'edit') {
+        for (const id of replaced) store.delete(id);
         for (const drop of copies) store.put(drop);
         return;
       }
@@ -262,10 +265,19 @@ export async function stageOfflineDrops(drops: QueuedDrop[], mode: 'stage' | 're
     }
     signalChange();
   } catch (err) {
+    // Never transmit a combined save if rollback left its individual transfers on disk.
+    if (replaced.some(id => !sessionDrops.has(id) || persisted.has(id))) {
+      throw new Error(describeStorageError(err, 'Could not combine transfers. Try again.'));
+    }
     if (mode === 'restore') throw new Error(describeStorageError(err, 'Could not pause this transfer for editing.'));
     for (const drop of copies) holdInMemory(drop, describeStorageError(err, 'Local storage unavailable'));
   } finally {
     for (const drop of copies) writing.delete(drop);
+  }
+  for (const id of replaced) {
+    persisted.delete(id);
+    sessionDrops.delete(id);
+    releaseDropUrls(id);
   }
   return copies;
 }

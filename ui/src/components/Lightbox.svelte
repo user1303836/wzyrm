@@ -33,7 +33,7 @@
     initialShowText = false, highlightQuery, initialTimestampMs,
     onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
   }: {
-    entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string };
+    entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
     items: Entry[];
     selectedIds: Set<string>;
     initialShowText?: boolean;
@@ -97,7 +97,7 @@
   let option = $state(false);
   let flickKey = $state(false);
   let flickButton = $state(false);
-  let compareId = $state(untrack(() => entry.compareId ?? (
+  let compareId = $state(untrack(() => entry.compareId !== undefined ? entry.compareId : (
     isImage && !entry.peek && !initial && !initialShowText && selectedIds.has(att.id)
       ? alternatives.find(file => selectedIds.has(file.att.id))?.att.id : undefined
   )));
@@ -209,6 +209,11 @@
     };
   });
 
+  export function comparisonId() {
+    // A restored single image must stay single even when two files are selected.
+    return reference?.att.id ?? null;
+  }
+
   function compare(next?: Entry) {
     flickKey = flickButton = false;
     compareId = next?.att.id;
@@ -292,7 +297,8 @@
       void undoClip();
       return;
     }
-    if (key === ' ' && e.target instanceof Element && e.target.closest('[data-wzyrm-part="media-tools"]')) return;
+    if (key === ' ' && e.target instanceof Element &&
+        (e.target.closest('[data-wzyrm-part="media-tools"]') || (player && e.target instanceof HTMLButtonElement))) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
       if (canCopyImage(e.target)) {
         e.preventDefault();
@@ -558,7 +564,10 @@
           <Icon name="bookmark" size={14} /><span class="tool-label">Save Frame</span>
         </button>
       {/if}
-      <button type="button" aria-pressed={trimming} title="Trim video (I / O)" onclick={() => trimming = !trimming}>
+      <button type="button" aria-pressed={trimming} title="Trim video (I / O)" onclick={e => {
+        trimming = !trimming;
+        if (e.detail) dialog.focus({ preventScroll: true });
+      }}>
         <Icon name="scissors" size={14} />Trim
       </button>
     {/if}

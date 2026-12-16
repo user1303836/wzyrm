@@ -4,11 +4,13 @@ import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from '.
 import { fileLensTypes } from './workspace.ts';
 import type { LibraryHistory } from './library';
 import type { MediaPiece, Quote } from './pieces';
-import type { GlobalLens, GridDensity, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
+import type { GlobalLens, GridDensity, ImageSignature, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
 
 export interface QuickFindState {
   open: true;
   query: string;
+  literal?: boolean;
+  visual?: { name: string; source: string | ImageSignature };
   scope: string | null;
   highlightedId: string | null;
   attachmentId?: string;
@@ -26,7 +28,20 @@ export interface WorkspaceState {
   filesSort: FileSort;
 }
 
-export interface NavSnapshot extends WorkspaceState {
+export type TabGroupMode = 'chronological' | 'site' | 'tag' | 'type';
+
+export interface TabDumpHistory {
+  selectedTabIds?: string[];
+  tabDumpView?: {
+    filterText: string;
+    groupBy: TabGroupMode;
+    mode: 'list' | 'grid';
+    destinationId: string;
+    scrollTop: number;
+  };
+}
+
+export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   activeNav: NavTarget;
   library?: LibraryHistory;
   scrollTop: number;
@@ -36,12 +51,11 @@ export interface NavSnapshot extends WorkspaceState {
   quickFind?: QuickFindState;
   readerLinkId?: string;
   lightboxAttachmentId?: string;
-  compareId?: string;
+  compareId?: string | null;
   overlayItemId?: string;
   readerQuote?: Quote;
   piece?: MediaPiece;
   activeTabDumpId?: string;
-  selectedTabIds?: string[];
   activeArenaItemId?: string;
   arenaSlug?: string;
   arenaFocusId?: string;

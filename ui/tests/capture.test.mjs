@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { saveCaptures, sendDrop } from '../src/lib/capture.ts';
+import { newCapture, saveCaptures, sendDrop } from '../src/lib/capture.ts';
 import { createDrafts } from '../src/lib/drafts.ts';
 import * as offline from '../src/lib/offline.ts';
 const { canRetryDrop, editOfflineDrop, listOfflineDrops, removeOfflineDrop } = offline;
@@ -77,6 +77,27 @@ test('a fresh session sees every split file and capture ID before the first requ
   assert.deepEqual(second.drops.map(drop => drop.id), [second.id]);
   assert.deepEqual(await reload(), []);
   assert.deepEqual(await listOfflineDrops('home'), []);
+});
+
+test('combining two refused transfers preserves both on rollback and replaces both before upload', async t => {
+  const files = [screenshot(), memo()];
+  const [first, second] = await offline.stageOfflineDrops(files.map((file, i) => ({
+    ...newCapture(destination, { body: '', files: [file] }, 1000 + i), state: 'needs_attention'
+  })));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls.push(await reload());
+    return Response.json({ id: 'combined' });
+  });
+  const retry = () => saveCaptures({ ...destination, replaced: [second.id] },
+    [{ transferId: first.id, body: 'Both', files }]);
+  abortNext = 'delete';
+  await assert.rejects(retry(), /storage is full/);
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await reload()).map(row => row.id), [first.id, second.id]);
+  await retry();
+  assert.deepEqual(calls.map(rows => rows.map(row => row.files.map(file => file.name))), [[['image.png', 'memo.m4a']]]);
+  assert.deepEqual(await reload(), []);
 });
 
 test('a rolled-back write warns before transmitting, keeps the original File and can be flushed without a second upload', async t => {

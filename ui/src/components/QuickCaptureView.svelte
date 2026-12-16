@@ -18,7 +18,10 @@
     mergeHotkeys,
     type HotkeyMap
   } from '../lib/hotkeys';
-  import { getHubConfig, hideQuickCapture, isTauri, listenTauriEvent, notifyQuickCapture, showSavedItem } from '../lib/native';
+  import {
+    getHubConfig, hideQuickCapture, isTauri, listenTauriEvent, notifyQuickCapture,
+    shouldIgnoreFileDrop, showSavedItem, subscribeNativeOutboundDragEvents
+  } from '../lib/native';
   import Icon from './Icon.svelte';
 
   let channels = $state.raw<Channel[]>([]);
@@ -213,8 +216,9 @@
       if (!channel) throw new Error('Choose an available channel');
       const library = libraryId;
       if (!library) throw new Error('Reconnect to your library before saving.');
-      const retry = held && held.library === library && (files.length || held.body === submittedBody) &&
-        held.files.length === files.length && files.every((f, i) => f === held?.files[i]) ? held : undefined;
+      const retry = held && held.library === library && (held.files.length
+        ? held.files.some(file => files.includes(file))
+        : !files.length && held.body === submittedBody) ? held : undefined;
       const [result] = await saveCaptures({
         libraryId: library, channel, threadId: null,
         isCurrent: () => libraryId === library && channelHub === getEffectiveHubUrl(),
@@ -413,6 +417,7 @@
   onMount(() => {
     focusInput();
     hubReady = refreshHubAndChannels();
+    const outboundDrags = subscribeNativeOutboundDragEvents();
     const unlisten = listenTauriEvent('wzyrm://quick-capture-shown', () => {
       paintTheme(loadSavedTheme());
       if (!body && !stagedFiles.length) { errorMsg = null; selectedId = ''; }
@@ -432,12 +437,11 @@
       const drops = await listOfflineDrops(original.library);
       if (held !== original || drops.some(d => d.id === original.id && d.channelId === original.channel && d.state !== 'editing')) return;
       held = undefined;
-      if (body === original.body && stagedFiles.length === original.files.length &&
-        stagedFiles.every((f, i) => f === original.files[i])) {
-        body = '';
-        stagedFiles = [];
-        errorMsg = null;
-      }
+      const remaining = stagedFiles.filter(file => !original.files.includes(file));
+      if (original.files.length && remaining.length === stagedFiles.length) return;
+      if (body === original.body) body = '';
+      stagedFiles = remaining;
+      errorMsg = null;
     };
     window.addEventListener('focus', onWinFocus);
     window.addEventListener('storage', onStorage);
@@ -447,6 +451,7 @@
       window.removeEventListener('storage', onStorage);
       request?.abort();
       disconnect?.();
+      void outboundDrags.then(remove => remove());
       void unlisten.then((remove) => remove());
     };
   });
@@ -458,7 +463,11 @@
 <div
   data-wzyrm-part="quick-capture"
   ondragover={(e) => {
-    if (e.dataTransfer?.types.includes('Files')) {
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+      dragOver = false;
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    } else if (e.dataTransfer?.types.includes('Files')) {
       e.preventDefault();
       dragOver = true;
     }
@@ -466,7 +475,9 @@
   ondragleave={() => (dragOver = false)}
   ondrop={(e) => {
     dragOver = false;
-    if (e.dataTransfer?.files?.length) {
+    if (shouldIgnoreFileDrop(e)) {
+      e.preventDefault();
+    } else if (e.dataTransfer?.files?.length) {
       e.preventDefault();
       addFiles(e.dataTransfer.files);
     }

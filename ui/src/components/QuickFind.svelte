@@ -68,9 +68,10 @@
   const types = ['image', 'audio', 'video', 'link', 'file'] as const;
   const attributes = ['When', 'Where', 'Device', 'Color', 'Format'] as const;
   let query = $state(untrack(() => initialQuery && initialState?.highlightedId == null && !/\s$/.test(initialQuery) ? initialQuery + ' ' : initialQuery));
-  let literal = $state(false);
+  let literal = $state(untrack(() => initialState?.literal ?? false));
   let visual = $state.raw<{ name: string; source: string | File | ImageSignature } | null>(
-    untrack(() => initialImage ? { name: initialImage.filename, source: initialImage.id } : null)
+    untrack(() => initialState?.visual ? { ...initialState.visual }
+      : initialImage ? { name: initialImage.filename, source: initialImage.id } : null)
   );
   let dropActive = $state(false);
   let picker: HTMLInputElement;
@@ -321,12 +322,14 @@
     return channels.filter((c) => c.slug.includes(value) || c.name.toLowerCase().includes(value)).slice(0, 4);
   });
 
-  const channelHits = $derived(held?.channels ?? liveChannels);
+  const channelHits = $derived(held
+    ? held.channels.flatMap(channel => liveChannels.find(current => current.id === channel.id) ?? [])
+    : liveChannels);
   const liveGroups = $derived.by(() => {
     const cached = recentItems.filter((item) => !item._queued && (!scope || item.channel_slug === scope));
     const local = recents ?? cached;
     const groups: ResultGroup[] = [];
-    let offset = liveChannels.length;
+    let offset = channelHits.length;
     function add(label: string, items: Item[], strip?: Hit[]) {
       const hits = strip ?? items.flatMap((item) => {
         const files = matchingAttachments(item, term);
@@ -377,25 +380,25 @@
 
   const groups = $derived.by(() => {
     if (!held) return liveGroups;
-    if (searching && !loading && !searchError && !liveGroups.length) return liveGroups;
-    if (!term || visual || !liveGroups.length) {
-      if (usageSearch) return liveGroups;
-      if (!term && held.groups.some(group => group.strip)) {
-        const current = new Set(liveGroups.flatMap(group => group.strip ? group.hits.map(hit => hit.key) : []));
-        if (held.groups.some(group => group.strip && group.hits.some(hit => !current.has(hit.key)))) return liveGroups;
-      }
-      return held.groups;
-    }
-    // Refine existing matches in place. New matches can appear below the pointer.
-    const key = (hit: Hit) => grid || usageSearch ? hit.key : hit.item.id;
-    const fresh = new Map(liveGroups[0].hits.map(hit => [key(hit), hit]));
-    const stable = (held.groups[0]?.hits ?? []).flatMap(hit => {
-      const match = fresh.get(key(hit));
-      fresh.delete(key(hit));
-      if (!match && (usageSearch || (!loading && !searchError))) return [];
-      return [match?.key === hit.key ? match : hit];
+    const pending = searching && !usageSearch && (loading || searchError);
+    if (!liveGroups.length) return pending ? held.groups : liveGroups;
+    // Hold the order under the pointer, but use current items and attachments for every action.
+    const previous = held.groups;
+    let offset = channelHits.length;
+    return liveGroups.map(group => {
+      const key = (hit: Hit) => grid || group.strip || usageSearch || visual ? hit.key : hit.item.id;
+      const fresh = new Map(group.hits.map(hit => [key(hit), hit]));
+      const prior = previous.find(g => g.label === group.label);
+      const hits = (prior?.hits ?? []).flatMap(hit => {
+        const match = fresh.get(key(hit));
+        fresh.delete(key(hit));
+        return match ?? (pending ? hit : []);
+      });
+      hits.push(...fresh.values());
+      const start = offset;
+      offset += hits.length;
+      return { ...group, start, hits };
     });
-    return [{ ...liveGroups[0], start: channelHits.length, hits: [...stable, ...fresh.values()] }];
   });
 
   const hits = $derived(groups.flatMap((group) => group.hits));
@@ -423,7 +426,8 @@
     const id = currentChannel ? `channel:${currentChannel.id}` : active?.item.id;
     const pending = waiting && selected?.id !== id ? selected : null;
     return {
-      open: true, query, scope, grid, resultCount: results.length,
+      open: true, query, literal, scope, grid, resultCount: results.length,
+      visual: visual && !(visual.source instanceof File) ? { name: visual.name, source: visual.source } : undefined,
       highlightedId: pending?.id ?? id ?? null,
       attachmentId: pending ? pending.attachmentId : target?.id
     };
