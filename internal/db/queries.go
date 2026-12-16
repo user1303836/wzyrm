@@ -3328,39 +3328,60 @@ func (d *DB) ListEventRange(ctx context.Context, after, through int64, channels 
 	return out, rows.Err()
 }
 
-// ListItemsSince returns items (including soft-deleted IDs) changed after sinceSeq for client cache sync.
+// ListItemsSince returns one page of changes and the last sequence safe to acknowledge.
 func (d *DB) ListItemsSince(ctx context.Context, sinceSeq int64, limit int) ([]model.Item, []string, int64, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 250
 	}
-	latest, err := d.LatestSeq(ctx)
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	defer tx.Rollback()
 
-	items, err := d.queryAndHydrateItems(ctx, `
-		SELECT `+itemSelectColumns+`
-		FROM items i
-		JOIN channels c ON c.id = i.channel_id
-		WHERE i.seq > ? AND i.deleted_at IS NULL
-		ORDER BY i.seq ASC
-		LIMIT ?
-	`, []any{sinceSeq, limit}, limit)
+	// Purge keeps deletion events after removing the item. A restored item
+	// supersedes all its older deletions.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT seq, CASE WHEN deleted_at IS NULL THEN '' ELSE id END FROM items WHERE seq > ?1
+		UNION ALL
+		SELECT MAX(e.seq), e.item_id FROM events e
+		WHERE e.seq > ?1 AND e.type = 'item.deleted'
+		  AND NOT EXISTS (SELECT 1 FROM items WHERE id=e.item_id)
+		GROUP BY e.item_id
+		ORDER BY 1 LIMIT ?2`, sinceSeq, limit+1)
 	if err != nil {
-		return nil, nil, latest, err
+		return nil, nil, 0, err
 	}
-
-	drows, err := d.sql.QueryContext(ctx, `SELECT id FROM items WHERE seq > ? AND deleted_at IS NOT NULL ORDER BY seq ASC LIMIT ?`, sinceSeq, limit)
-	if err != nil {
-		return items, nil, latest, err
-	}
-	defer drows.Close()
+	defer rows.Close()
 	deletedIDs := make([]string, 0)
-	for drows.Next() {
+	var cursor int64
+	var count int
+	for rows.Next() {
+		count++
+		if count > limit {
+			break
+		}
 		var id string
-		if err := drows.Scan(&id); err == nil {
+		if err := rows.Scan(&cursor, &id); err != nil {
+			return nil, nil, 0, err
+		}
+		if id != "" {
 			deletedIDs = append(deletedIDs, id)
 		}
 	}
-	return items, deletedIDs, latest, nil
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	if count <= limit {
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='seq'").Scan(&cursor); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	items, err := d.queryAndHydrateItemsQ(ctx, tx, `
+		SELECT `+itemSelectColumns+`
+		FROM items i JOIN channels c ON c.id = i.channel_id
+		WHERE i.seq > ? AND i.seq <= ? AND i.deleted_at IS NULL
+		ORDER BY i.seq`, []any{sinceSeq, cursor}, limit, true)
+	return items, deletedIDs, cursor, err
 }
