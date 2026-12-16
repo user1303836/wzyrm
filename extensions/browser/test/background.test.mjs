@@ -1,6 +1,52 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { fetchImageBlob } from '../lib/api.js';
+
+test('Snap resolves a click before the next hover frame and keeps keyboard parent selection', async () => {
+  const source = readFileSync(new URL('../content/snap.js', import.meta.url), 'utf8');
+  for (const expand of [false, true]) {
+    const events = {};
+    const frames = new Map();
+    let id = 0, sent;
+    const node = () => ({
+      style: {}, setAttribute() {}, remove() {}, contains: () => false,
+      classList: { toggle() {} }, attachShadow: () => ({ getElementById: node })
+    });
+    const block = left => ({
+      nodeType: 1, tagName: 'DIV', isConnected: true,
+      getBoundingClientRect: () => ({ left, right: left + 40, top: 0, bottom: 30 })
+    });
+    const first = block(10), second = block(80);
+    first.parentElement = block(0);
+    runInNewContext(source, {
+      document: {
+        createElement: node, documentElement: { clientWidth: 200, clientHeight: 100, appendChild() {} },
+        elementsFromPoint: x => [x < 75 ? first : second]
+      },
+      window: { addEventListener: (name, fn) => { events[name] = fn; }, removeEventListener() {} },
+      requestAnimationFrame: fn => { frames.set(++id, fn); return id; },
+      cancelAnimationFrame: key => frames.delete(key),
+      location: { href: 'https://page.test/' }, setTimeout() {},
+      chrome: { runtime: { sendMessage: async msg => { sent = msg; return { ok: true }; } } }
+    });
+    const event = { clientX: 20, clientY: 10, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
+    const tick = () => { for (const [key, fn] of [...frames]) { frames.delete(key); fn(); } };
+    events.mousemove(event);
+    tick();
+    if (expand) events.keydown({ ...event, key: 'ArrowUp' });
+    else {
+      event.clientX = 90;
+      events.mousemove(event);
+    }
+    events.click(event);
+    tick();
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.rect.x, expand ? 0 : 80);
+  }
+});
 
 test('image captures skip login pages and partial bodies and use the in-page fallback', async t => {
   let body, status, type;
