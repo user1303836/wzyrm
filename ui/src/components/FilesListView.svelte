@@ -8,7 +8,7 @@
     selectVisible, type FileColumn, type FileRow, type FileSort
   } from '../lib/filesView';
   import {
-    beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
+    attachmentDragTargets, beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import type { Attachment, Item } from '../lib/types';
   import AssetPreview from './AssetPreview.svelte';
@@ -176,7 +176,7 @@
   }
 
   function targets(file: Attachment) {
-    return selectedIds.has(file.id) ? selectedAttachments : [file];
+    return attachmentDragTargets(file, selectedIds.has(file.id), selectedAttachments);
   }
 
   function pointerDown(e: PointerEvent, row: FileRow) {

@@ -20,6 +20,7 @@
   import { arenaCollections, type ArenaCollection, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import {
+    attachmentDragTargets,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -453,7 +454,7 @@
   }
 
   function dragTargetsFor(att: Attachment) {
-    return selectedIds.has(att.id) ? selectedAttachments : [att];
+    return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
   }
 
   function handlePointerDown(e: PointerEvent, att: Attachment) {

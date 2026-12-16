@@ -11,6 +11,7 @@
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
+    attachmentDragTargets,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -375,10 +376,7 @@
   }
 
   function dragTargetsFor(att: Attachment): Attachment[] {
-    if (selectedIds.has(att.id) && selectedAttachments.length > 0) {
-      return selectedAttachments;
-    }
-    return [att];
+    return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
   }
 
   function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {

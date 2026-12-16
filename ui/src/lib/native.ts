@@ -273,17 +273,45 @@ export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
   };
 }
 
-// Key by id + content_url so trimmed audio slices with query params never collide with the full file.
-const preparedPathCache = new Map<string, string>();
-const preparedGroupCache = new Set<string>();
-const inflightPrepares = new Map<string, Promise<string | null>>();
+type DragScope = { hubUrl: string; token: string | null; library: string | null };
+type PendingDrag = { files: Attachment[]; promise: Promise<string[]>; cancel: () => void };
 
-function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url' | 'filename'>): string {
-  return `${att.id}::${att.content_url}::${att.filename}`;
+let dragScope: DragScope | undefined;
+const preparedPathCache = new Map<string, { path: string; itemId: string; id: string }>();
+const preparedGroupCache = new Set<string>();
+const inflightPrepares = new Map<string, PendingDrag>();
+
+function currentDragScope(): DragScope {
+  const hubUrl = getEffectiveHubUrl(), token = getAuthToken(), library = getStoredLibraryId();
+  if (!dragScope || dragScope.hubUrl !== hubUrl || dragScope.token !== token || dragScope.library !== library) {
+    clearDragCache();
+    dragScope = { hubUrl, token, library };
+  }
+  return dragScope;
 }
 
-function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url' | 'filename'>[]): string {
-  return attachments.map(dragCacheKey).join('|');
+function dragCacheKey(att: Attachment) {
+  return JSON.stringify([att.id, att.content_url, att.filename, att.blob_hash, att.size_bytes]);
+}
+
+function dragGroupKey(attachments: Attachment[]) {
+  return JSON.stringify(attachments.map(dragCacheKey));
+}
+
+function cachedPaths(files: Attachment[]): string[] | undefined {
+  if (files.length > 1 && !preparedGroupCache.has(dragGroupKey(files))) return;
+  const paths: string[] = [];
+  for (const file of files) {
+    const staged = preparedPathCache.get(dragCacheKey(file));
+    if (!staged) return;
+    paths.push(staged.path);
+  }
+  return paths;
+}
+
+export function attachmentDragTargets(file: Attachment, selected: boolean, selection: Attachment[]): Attachment[] {
+  if (!selected || !selection.some(entry => entry.id === file.id)) return [file];
+  return selection.map(entry => entry.id === file.id ? file : entry);
 }
 
 function toDragAttachment(
@@ -314,6 +342,8 @@ function buildAttachmentPreviewThumbs(attachments: Attachment[]): DragPreviewThu
 }
 
 export function clearDragCache(): void {
+  dragScope = undefined;
+  for (const pending of inflightPrepares.values()) pending.cancel();
   preparedPathCache.clear();
   preparedGroupCache.clear();
   inflightPrepares.clear();
@@ -345,9 +375,27 @@ async function prepareGeneratedDrag(file: Attachment): Promise<string[]> {
 }
 
 export function forgetGeneratedFile(file: Attachment) {
-  const key = dragCacheKey(file);
-  preparedPathCache.delete(key);
-  void inflightPrepares.get(key)?.then(() => preparedPathCache.delete(key));
+  const key = dragGroupKey([file]);
+  inflightPrepares.get(key)?.cancel();
+  inflightPrepares.delete(key);
+  preparedPathCache.delete(dragCacheKey(file));
+}
+
+export function reconcileDragFiles(itemId: string, source?: Item) {
+  if (!preparedPathCache.size && !inflightPrepares.size) return;
+  const missing = (id: string) => !source?.attachments?.some(file => file.id === id) && !(source && id === 'note-' + itemId);
+  for (const [key, staged] of preparedPathCache) {
+    if (staged.itemId === itemId && missing(staged.id)) {
+      preparedPathCache.delete(key);
+      preparedGroupCache.clear();
+    }
+  }
+  for (const [key, pending] of inflightPrepares) {
+    if (pending.files.some(file => file.item_id === itemId && missing(file.id))) {
+      pending.cancel();
+      inflightPrepares.delete(key);
+    }
+  }
 }
 
 export async function prepareDragFiles(
@@ -355,75 +403,53 @@ export async function prepareDragFiles(
   opts?: { eager?: boolean }
 ): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
-
   const eager = Boolean(opts?.eager);
-  const valid = attachments.filter((a) => {
-    if (a.source_offline) return false;
-    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
-    return true;
+  const files = attachments.filter(a => !a.source_offline && (!eager || (a.size_bytes ?? 0) <= EAGER_PREWARM_MAX_BYTES));
+  if (!files.length) return [];
+
+  const scope = currentDragScope();
+  const cached = cachedPaths(files);
+  if (cached) return cached;
+  const key = dragGroupKey(files);
+  const pending = inflightPrepares.get(key);
+  if (pending) return pending.promise;
+
+  const { hubUrl, token } = scope;
+  const request = files.length === 1 && files[0].content_url.startsWith('blob:')
+    ? prepareGeneratedDrag(files[0])
+    : invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: files.map(toDragAttachment), eager });
+
+  // The native download has its own idle timeout. Also bound a lost IPC response.
+  const large = files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0) > EAGER_PREWARM_MAX_BYTES;
+  let timer: ReturnType<typeof setTimeout>;
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new Error('The file or library changed. Drag again to export.'));
+    timer = setTimeout(() => reject(new Error('Preparing files timed out. Check the hub connection and drag again.')),
+      large ? 15 * 60_000 : 60_000);
   });
-  if (valid.length === 0) return [];
-
-  const groupKey = dragGroupKey(valid);
-  const missing = valid.filter((a) => !preparedPathCache.has(dragCacheKey(a)));
-  const needsGroupPreview = valid.length > 1 && !preparedGroupCache.has(groupKey);
-
-  if (missing.length > 0 || needsGroupPreview) {
-    const hubUrl = getEffectiveHubUrl();
-    const token = getAuthToken();
-    const batch = valid.length > 1 ? valid : missing;
-    const paths = batch.length === 1 && batch[0].content_url.startsWith('blob:')
-      ? await prepareGeneratedDrag(batch[0])
-      : await invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: batch.map(toDragAttachment), eager });
-    batch.forEach((att, idx) => {
-      if (paths[idx]) {
-        preparedPathCache.set(dragCacheKey(att), paths[idx]);
-      }
-    });
-    if (valid.length > 1 && paths.length === valid.length) {
-      preparedGroupCache.add(groupKey);
+  const promise: Promise<string[]> = Promise.race([request, cancelled]).then(paths => {
+    if (scope !== currentDragScope() || inflightPrepares.get(key)?.promise !== promise) {
+      throw new Error('The file or library changed. Drag again to export.');
     }
-  }
-
-  return valid
-    .map((a) => preparedPathCache.get(dragCacheKey(a)))
-    .filter((p): p is string => Boolean(p));
+    if (!Array.isArray(paths) || paths.length !== files.length || !files.every((_, i) => typeof paths[i] === 'string' && paths[i].trim())) {
+      throw new Error('Could not prepare every file. Drag again to retry.');
+    }
+    files.forEach((file, i) => {
+      preparedPathCache.set(dragCacheKey(file), { path: paths[i], itemId: file.item_id, id: file.id });
+    });
+    if (files.length > 1) preparedGroupCache.add(key);
+    return paths;
+  }).finally(() => {
+    clearTimeout(timer);
+    if (inflightPrepares.get(key)?.promise === promise) inflightPrepares.delete(key);
+  });
+  inflightPrepares.set(key, { files, promise, cancel });
+  return promise;
 }
 
-export function prewarmDragAttachments(
-  attachments: Attachment[],
-  opts?: { eager?: boolean }
-): void {
-  if (!isTauri() || attachments.length === 0) return;
-  const eager = Boolean(opts?.eager);
-  const valid = attachments.filter((a) => {
-    if (a.source_offline) return false;
-    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
-    return true;
-  });
-  if (valid.length === 0) return;
-
-  const groupKey = dragGroupKey(valid);
-  const needsGroup = valid.length > 1 && !preparedGroupCache.has(groupKey) && !inflightPrepares.has(groupKey);
-  const toWarm = valid.filter((a) => {
-    const key = dragCacheKey(a);
-    return !preparedPathCache.has(key) && !inflightPrepares.has(key);
-  });
-  if (toWarm.length === 0 && !needsGroup) return;
-
-  const targetList = needsGroup ? valid : toWarm;
-  const inflightKeys = needsGroup ? [groupKey, ...toWarm.map(dragCacheKey)] : toWarm.map(dragCacheKey);
-
-  const p = prepareDragFiles(targetList, { eager })
-    .then(() => null)
-    .catch(() => null)
-    .finally(() => {
-      for (const k of inflightKeys) inflightPrepares.delete(k);
-    });
-
-  for (const k of inflightKeys) {
-    inflightPrepares.set(k, p);
-  }
+export function prewarmDragAttachments(attachments: Attachment[], opts?: { eager?: boolean }): void {
+  void prepareDragFiles(attachments, opts).catch(() => {});
 }
 
 export async function startNativeDrag(
@@ -471,15 +497,16 @@ export async function startNativeDragForAttachments(
     onDeferredReady?: () => void;
   }
 ): Promise<boolean> {
-  if (!isTauri() || attachments.length === 0) return false;
+  if (!isTauri()) return false;
 
   const valid = attachments.filter((a) => !a.source_offline);
-  if (valid.length === 0) return false;
+  if (!valid.length) throw new Error(attachments.length ? 'These files are offline.' : 'No files to drag.');
 
-  const library = getStoredLibraryId();
+  const scope = currentDragScope();
   const dragItems = valid.map(toDragAttachment);
   const start = async (paths: string[], retry = true): Promise<boolean> => {
-    if (paths.length !== valid.length) return false;
+    if (scope !== currentDragScope()) throw new Error('The library changed. Drag again to export.');
+    if (paths.length !== valid.length) throw new Error('Could not prepare every file. Drag again to retry.');
     if (opts?.shouldCommit && !opts.shouldCommit()) {
       opts.onDeferredReady?.();
       return false;
@@ -500,23 +527,15 @@ export async function startNativeDragForAttachments(
         opts?.onPreparingChange?.(false);
       }
     }
-    recordDrag(valid, library);
+    recordDrag(valid, scope.library);
     return true;
   };
-  const allCached =
-    valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
-    (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
-  if (allCached) {
-    const paths = valid.map((a) => preparedPathCache.get(dragCacheKey(a))!);
-    return await start(paths);
-  }
+  const cached = cachedPaths(valid);
+  if (cached) return start(cached);
 
   opts?.onPreparingChange?.(true);
   try {
-    const pending = inflightPrepares.get(dragGroupKey(valid));
-    if (pending) await pending;
-    const paths = await prepareDragFiles(valid);
-    return await start(paths);
+    return await start(await prepareDragFiles(valid));
   } finally {
     opts?.onPreparingChange?.(false);
   }
@@ -572,11 +591,7 @@ export function beginNativePointerDrag(
       stopMoveTracking();
       opts?.onDragStart?.();
       const valid = targets.filter((a) => !a.source_offline);
-      const allCached =
-        valid.length > 0 &&
-        valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
-        (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
-      if (!allCached && valid.length > 0) {
+      if (valid.length && !cachedPaths(valid)) {
         const first = valid[0];
         startDragPreview(
           {
