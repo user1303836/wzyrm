@@ -258,9 +258,16 @@ func (m *Manager) InvokeAction(ctx context.Context, pluginName, actionID string,
 			return "", err
 		}
 		defer resp.Body.Close()
-		out, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		const limit = 64 * 1024
+		out, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil {
+			return "", fmt.Errorf("read plugin response: %w", err)
+		}
 		if resp.StatusCode >= 400 {
-			return string(out), fmt.Errorf("plugin endpoint returned %d", resp.StatusCode)
+			return string(out[:min(len(out), limit)]), fmt.Errorf("plugin endpoint returned %d", resp.StatusCode)
+		}
+		if len(out) > limit {
+			return "", fmt.Errorf("plugin response exceeds 64 KiB")
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
