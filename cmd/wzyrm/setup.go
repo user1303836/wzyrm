@@ -559,10 +559,12 @@ func cmdSetup(ctx context.Context, c *Client, args []string, jsonOut bool) error
 	}
 
 	if *jsonFlag {
-		return printJSON(res)
+		if err := printJSON(res); err != nil {
+			return err
+		}
+	} else {
+		printSetupSummary(res)
 	}
-
-	printSetupSummary(res)
 
 	if *enableServe && res.ServeError != "" {
 		return fmt.Errorf("enable tailscale serve: %s", res.ServeError)

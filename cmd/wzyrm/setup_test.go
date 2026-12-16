@@ -2,11 +2,40 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/user1303836/wzyrm/internal/tailscale"
 )
+
+func TestSetupJSONReportsRequestedActionFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	root := t.TempDir()
+	stub := filepath.Join(root, "tailscale")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root)
+	if path, ok := tailscale.FindCLI(); !ok || path != stub {
+		t.Fatal("test CLI unavailable")
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	listen := strings.TrimPrefix(srv.URL, "http://")
+	err := cmdSetup(t.Context(), NewClient(srv.URL, "", "test"), []string{
+		"--data-dir", root, "--listen", listen, "--enable-serve", "--yes", "--json",
+	}, false)
+	if err == nil || !strings.Contains(err.Error(), "enable tailscale serve") {
+		t.Fatalf("JSON setup reported success for a failed action: %v", err)
+	}
+}
 
 func TestSetupCreatesDefaultConfigAndPreservesExisting(t *testing.T) {
 	ctx := context.Background()

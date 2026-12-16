@@ -129,6 +129,8 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 ./bin/wzyrm mcp
 ```
 
+`wzyrm setup --json` prints its report and exits with an error if a requested `--enable-serve` or `--install-ytdlp` action fails.
+
 `wzyrm watch` streams new events. Use `--since 0` to replay all retained events or `--since N` to resume after sequence N.
 
 `wzyrm post --file` verifies each chunk offset and the hub’s final SHA-256 checksum before posting. If the source changes during upload, retry with the saved file.
