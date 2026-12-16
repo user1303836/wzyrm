@@ -1039,19 +1039,30 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	item, status := s.createItem(w, r, auth, in)
+	if item == nil {
+		return
+	}
+	if status == http.StatusCreated {
+		for _, att := range item.Attachments {
+			s.media.Enqueue(att.ID)
+		}
+	}
+	writeJSON(w, status, item)
+}
+
+func (s *Server) createItem(w http.ResponseWriter, r *http.Request, auth AuthInfo, in db.CreateItemInput) (*model.Item, int) {
 	item, ev, err := s.db.CreateItem(r.Context(), in)
 	if err != nil {
 		mapDBError(w, err)
-		return
+		return nil, 0
 	}
 	if ev == nil {
-		writeJSON(w, http.StatusOK, item)
-		return
+		return item, http.StatusOK
 	}
 
 	for _, att := range item.Attachments {
 		s.store.EnsureViewSymlink(item.ChannelSlug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, item.CreatedAt)
-		s.media.Enqueue(att.ID)
 	}
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
@@ -1068,7 +1079,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	if len(item.Attachments) > 0 {
 		s.notifyStorageIfSpooled(r.Context(), auth.ActorID)
 	}
-	writeJSON(w, http.StatusCreated, item)
+	return item, http.StatusCreated
 }
 
 func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {

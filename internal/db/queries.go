@@ -847,6 +847,8 @@ type CreateItemInput struct {
 	ArchivedLink *model.LinkEmbed
 	RefItemIDs   []string
 	RefRelation  string
+
+	preparedDigest []byte
 }
 
 // A retry can have different upload session IDs for the same ordered file contents.
@@ -861,6 +863,44 @@ func (in CreateItemInput) captureDigest() ([]byte, error) {
 	}
 	digest := sha256.Sum256(raw)
 	return digest[:], nil
+}
+
+// PrepareCapture lets a renderer check for a retry before doing expensive work.
+// The receipt describes the request, independent of the encoded bytes or clamped times.
+func (d *DB) PrepareCapture(ctx context.Context, in *CreateItemInput) (*model.Item, error) {
+	if in.CaptureID == "" {
+		return nil, nil
+	}
+	digest, err := in.captureDigest()
+	if err != nil {
+		return nil, err
+	}
+	in.preparedDigest = digest
+	return d.lookupCapture(ctx, d.sql, *in, digest)
+}
+
+func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput, digest []byte) (*model.Item, error) {
+	var previous string
+	var saved []byte
+	err := q.QueryRowContext(ctx, `SELECT item_id, digest FROM capture_receipts WHERE actor_id=? AND capture_id=?`,
+		in.ActorID, in.CaptureID).Scan(&previous, &saved)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(digest, saved) {
+		return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+	}
+	it, err := d.getItemQ(ctx, q, previous)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkItemWrite(in.Scopes, it.ChannelSlug); err != nil {
+		return nil, err
+	}
+	return it, nil
 }
 
 func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *model.Event, error) {
@@ -909,34 +949,19 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	if err := checkItemWrite(in.Scopes, chSlug); err != nil {
 		return nil, nil, err
 	}
-	var digest []byte
+	digest := in.preparedDigest
 	if in.CaptureID != "" {
 		if len(in.CaptureID) > 128 {
 			return nil, nil, ErrInvalidInput
 		}
-		digest, err = in.captureDigest()
-		if err != nil {
-			return nil, nil, err
-		}
-		var previous string
-		var saved []byte
-		err = tx.QueryRowContext(ctx, `SELECT item_id, digest FROM capture_receipts WHERE actor_id=? AND capture_id=?`,
-			in.ActorID, in.CaptureID).Scan(&previous, &saved)
-		if err == nil {
-			if !bytes.Equal(digest, saved) {
-				return nil, nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
-			}
-			it, err := d.getItemQ(ctx, tx, previous)
+		if digest == nil {
+			digest, err = in.captureDigest()
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := checkItemWrite(in.Scopes, it.ChannelSlug); err != nil {
-				return nil, nil, err
-			}
-			return it, nil, nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, err
+		if it, err := d.lookupCapture(ctx, tx, in, digest); err != nil || it != nil {
+			return it, nil, err
 		}
 	}
 	originalSlug, originalTTL := chSlug, defaultTTL

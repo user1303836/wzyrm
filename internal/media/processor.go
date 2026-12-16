@@ -234,12 +234,12 @@ func (p *Processor) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case attID := <-p.queue:
-			p.processOne(ctx, attID)
+			p.ProcessAttachment(ctx, attID)
 		}
 	}
 }
 
-func (p *Processor) processOne(ctx context.Context, attID string) {
+func (p *Processor) ProcessAttachment(ctx context.Context, attID string) {
 	att, err := p.db.GetAttachment(ctx, attID)
 	if err != nil {
 		return
@@ -259,34 +259,36 @@ func (p *Processor) processOne(ctx context.Context, attID string) {
 	}
 }
 
-func (p *Processor) resolveInputPath(ctx context.Context, att *model.Attachment) (string, func(), error) {
+// ResolveInputPath uses the hub's local cache for remote media.
+func (p *Processor) ResolveInputPath(ctx context.Context, att *model.Attachment) (string, error) {
 	if att.StorageMode == "linked" {
-		return att.LinkedPath, func() {}, nil
+		if !p.store.CheckLinkedOnline(att.LinkedPath) {
+			return "", storage.ErrSourceOffline
+		}
+		return att.LinkedPath, nil
 	}
-	if lp, ok := p.store.Store.LocalPath(att.BlobHash); ok {
-		return lp, func() {}, nil
+	if path, ok := p.store.Store.LocalPath(att.BlobHash); ok {
+		return path, nil
 	}
-	// Remote store (e.g. S3) — Open populates local cache
-	rsc, _, err := p.store.Store.Open(ctx, att.BlobHash)
+	f, _, err := p.store.Store.Open(ctx, att.BlobHash)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	rsc.Close()
-	if lp, ok := p.store.Store.LocalPath(att.BlobHash); ok {
-		return lp, func() {}, nil
+	f.Close()
+	if path, ok := p.store.Store.LocalPath(att.BlobHash); ok {
+		return path, nil
 	}
-	return "", nil, fmt.Errorf("unable to resolve local path for %s", att.ID)
+	return "", storage.ErrBlobNotFound
 }
 
 func (p *Processor) processImage(ctx context.Context, att *model.Attachment) {
 	if strings.Contains(att.MimeType, "svg") {
 		return
 	}
-	inputPath, cleanup, err := p.resolveInputPath(ctx, att)
+	inputPath, err := p.ResolveInputPath(ctx, att)
 	if err != nil {
 		return
 	}
-	defer cleanup()
 
 	f, err := os.Open(inputPath)
 	if err != nil {
@@ -327,11 +329,10 @@ func (p *Processor) processVideo(ctx context.Context, att *model.Attachment) {
 	if !p.HasFFmpeg() {
 		return
 	}
-	inputPath, cleanup, err := p.resolveInputPath(ctx, att)
+	inputPath, err := p.ResolveInputPath(ctx, att)
 	if err != nil {
 		return
 	}
-	defer cleanup()
 
 	p.extractVideoOrImageThumbFFmpeg(ctx, att, inputPath, false)
 }
@@ -497,11 +498,10 @@ func (p *Processor) EnsureVideoSprite(ctx context.Context, att *model.Attachment
 		}
 	}
 
-	inputPath, cleanup, err := p.resolveInputPath(ctx, att)
+	inputPath, err := p.ResolveInputPath(ctx, att)
 	if err != nil {
 		return "", 0, err
 	}
-	defer cleanup()
 
 	durMs := att.DurationMs
 	if durMs == nil {
@@ -526,11 +526,10 @@ func (p *Processor) processAudio(ctx context.Context, att *model.Attachment) {
 	if !p.HasFFmpeg() {
 		return
 	}
-	inputPath, cleanup, err := p.resolveInputPath(ctx, att)
+	inputPath, err := p.ResolveInputPath(ctx, att)
 	if err != nil {
 		return
 	}
-	defer cleanup()
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

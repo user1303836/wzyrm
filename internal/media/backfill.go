@@ -72,7 +72,7 @@ func (p *Processor) backfillMedia(ctx context.Context) {
 		for i := range batch {
 			before = batch[i].ID
 			if needsMediaPreview(&batch[i]) {
-				p.processOne(ctx, before)
+				p.ProcessAttachment(ctx, before)
 			} else if i < len(batch)-1 {
 				continue
 			}
