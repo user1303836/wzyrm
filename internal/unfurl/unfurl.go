@@ -1,6 +1,7 @@
 package unfurl
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -221,14 +222,19 @@ func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes i
 		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
 		return ""
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if !strings.HasPrefix(ct, "image/") && !strings.Contains(ct, "icon") {
 		return ""
 	}
-	hash, _, err := w.store.Store.Put(ctx, io.LimitReader(resp.Body, maxBytes))
+	// A size breach must abort the write, not look like a successful EOF.
+	body := bufio.NewReader(http.MaxBytesReader(nil, resp.Body, maxBytes))
+	if _, err := body.Peek(1); err != nil {
+		return ""
+	}
+	hash, _, err := w.store.Store.Put(ctx, body)
 	if err != nil {
 		return ""
 	}
