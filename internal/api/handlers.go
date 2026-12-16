@@ -150,7 +150,7 @@ func (s *Server) handleStorageReconnect(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	res := s.store.Reconnect(r.Context())
+	res := s.reconnectStorage(r.Context())
 	st := s.buildStorageStatus(r.Context(), true)
 	if s.bus != nil {
 		s.bus.Publish(&model.Event{
@@ -190,7 +190,7 @@ func (s *Server) StartStorageMonitor(ctx context.Context) {
 				if !s.store.IsExternal() {
 					continue
 				}
-				res := s.store.Reconnect(ctx)
+				res := s.reconnectStorage(ctx)
 				cur := s.store.VolumeStatus(false)
 				if res.FlushedCount > 0 || cur.Available != prev.Available || cur.SpooledCount != prev.SpooledCount || cur.OfflineReason != prev.OfflineReason {
 					if s.bus != nil {

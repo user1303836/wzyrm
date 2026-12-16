@@ -15,14 +15,15 @@ import (
 )
 
 type ReconnectResult struct {
-	Available     bool   `json:"available"`
-	VolumeID      string `json:"volume_id,omitempty"`
-	VolumeLabel   string `json:"volume_label,omitempty"`
-	OfflineReason string `json:"offline_reason,omitempty"`
-	FlushedCount  int64  `json:"flushed_count"`
-	FlushedBytes  int64  `json:"flushed_bytes"`
-	SpooledCount  int64  `json:"spooled_count"`
-	SpooledBytes  int64  `json:"spooled_bytes"`
+	Available     bool     `json:"available"`
+	VolumeID      string   `json:"volume_id,omitempty"`
+	VolumeLabel   string   `json:"volume_label,omitempty"`
+	OfflineReason string   `json:"offline_reason,omitempty"`
+	FlushedCount  int64    `json:"flushed_count"`
+	FlushedBytes  int64    `json:"flushed_bytes"`
+	FlushedHashes []string `json:"-"`
+	SpooledCount  int64    `json:"spooled_count"`
+	SpooledBytes  int64    `json:"spooled_bytes"`
 }
 
 // SpoolingStore wraps an external/guarded LocalStore with a local SSD spool directory.
@@ -207,7 +208,8 @@ func (s *SpoolingStore) FlushSpool(ctx context.Context) ReconnectResult {
 	})
 	sort.Slice(blobs, func(i, j int) bool { return blobs[i].hash < blobs[j].hash })
 
-	var flushedCount, flushedBytes int64
+	var flushedHashes []string
+	var flushedBytes int64
 	for _, b := range blobs {
 		if ctx.Err() != nil {
 			break
@@ -253,14 +255,14 @@ func (s *SpoolingStore) FlushSpool(ctx context.Context) ReconnectResult {
 		}
 
 		if err := os.Remove(b.path); err == nil {
-			flushedCount++
+			flushedHashes = append(flushedHashes, b.hash)
 			flushedBytes += b.size
 			s.primary.statsDirty.Store(true)
 			s.spool.statsDirty.Store(true)
 		}
 	}
 
-	if flushedCount > 0 {
+	if len(flushedHashes) > 0 {
 		pruneEmptySubdirs(s.spool.Root)
 	}
 	sc, sb := s.SpoolStats(true)
@@ -270,7 +272,8 @@ func (s *SpoolingStore) FlushSpool(ctx context.Context) ReconnectResult {
 		VolumeID:      vid,
 		VolumeLabel:   label,
 		OfflineReason: reason,
-		FlushedCount:  flushedCount,
+		FlushedCount:  int64(len(flushedHashes)),
+		FlushedHashes: flushedHashes,
 		FlushedBytes:  flushedBytes,
 		SpooledCount:  sc,
 		SpooledBytes:  sb,

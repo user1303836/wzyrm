@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -210,6 +211,19 @@ func TestExternalStorageOfflineSpoolAndReconnectEndpoint(t *testing.T) {
 	item := uploadFileItem(t, h, "general", "sketch.xrns", []byte("PK\x03\x04spooled-song"), "offline capture")
 	att := item.Attachments[0]
 
+	view := storeMgr.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, "", att.Filename, item.CreatedAt)
+	if data, err := os.ReadFile(view); err != nil || string(data) != "PK\x03\x04spooled-song" {
+		t.Fatal("offline mirror", data, err)
+	}
+	// An attachment added to yesterday's post has a different mirror date.
+	conn, err := sql.Open("sqlite", cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec("UPDATE items SET created_at=? WHERE id=?", item.CreatedAt.Add(-24*time.Hour).Format(time.RFC3339Nano), item.ID); err != nil {
+		t.Fatal(err)
+	}
 	contentRec := doReq(h, http.MethodGet, "/api/v1/attachments/"+att.ID+"/content", nil, nil)
 	if contentRec.Code != http.StatusOK || contentRec.Body.String() != "PK\x03\x04spooled-song" {
 		t.Fatalf("spooled attachment content = %d %q", contentRec.Code, contentRec.Body.String())
@@ -252,6 +266,10 @@ func TestExternalStorageOfflineSpoolAndReconnectEndpoint(t *testing.T) {
 	_ = json.Unmarshal(reconnOn.Body.Bytes(), &recBody)
 	if !recBody.Available || recBody.FlushedCount != 1 || recBody.SpooledCount != 0 || !recBody.Storage.Available || recBody.Storage.FreeBytes <= 0 {
 		t.Fatalf("unexpected online reconnect response: %+v", recBody)
+	}
+
+	if data, err := os.ReadFile(view); err != nil || string(data) != "PK\x03\x04spooled-song" {
+		t.Fatal("flushing the spool broke the mirror", data, err)
 	}
 
 	// Verify storage.updated event was published on WS bus.

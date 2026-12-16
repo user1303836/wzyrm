@@ -556,7 +556,7 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 	var target string
 	if storageMode == "linked" {
 		target = linkedPath
-	} else if lp, ok := m.Store.LocalPath(blobHash); ok {
+	} else if lp, ok := m.OriginalLocalPath(blobHash); ok {
 		target = lp
 	}
 	if target == "" {
