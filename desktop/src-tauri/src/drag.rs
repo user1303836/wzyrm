@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_util::future::try_join_all;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -33,7 +34,7 @@ pub const DRAG_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DragAttachment {
     pub id: String,
     pub filename: String,
@@ -45,6 +46,12 @@ pub struct DragAttachment {
     pub thumb_url: Option<String>,
     #[serde(default, alias = "sizeBytes")]
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub blob_hash: Option<String>,
+    #[serde(default)]
+    pub linked: bool,
 }
 
 pub type DragFileInput = DragAttachment;
@@ -53,12 +60,36 @@ impl DragAttachment {
     fn expected_size(&self) -> Option<u64> {
         // Derived audio/video URLs still carry the byte count of the original.
         self.size_bytes
-            .filter(|_| self.content_url.ends_with("/content"))
+            .filter(|_| !self.linked && self.content_url.ends_with("/content"))
     }
 
     fn valid_size(&self, size: u64) -> bool {
         self.expected_size()
             .map_or(size > 0, |expected| size == expected)
+    }
+
+    pub(crate) fn cache_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
+        let name = sanitize_filename(&self.filename);
+        let id = sanitize_id(&self.id);
+        if self.linked {
+            return fresh_path(root, &id, &name);
+        }
+        // Credentials and URLs must never appear in the filename or cache directory.
+        let mut hash = Sha256::new();
+        for field in [
+            hub,
+            token.unwrap_or_default(),
+            self.library_id.as_deref().unwrap_or_default(),
+            &self.id,
+            &self.content_url,
+            &name,
+            self.blob_hash.as_deref().unwrap_or_default(),
+        ] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field);
+        }
+        let digest = format!("{:x}", hash.finalize());
+        root.join(format!("{id}_{}", &digest[..24])).join(name)
     }
 
     async fn cached(&self, path: &Path) -> bool {
@@ -389,29 +420,6 @@ pub(crate) fn drag_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(cache_base.join("drag-cache"))
 }
 
-fn fnv1a_hash8(content_url: &str, filename: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in content_url.as_bytes().iter().chain(&[0u8]).chain(filename.as_bytes()) {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let folded = ((hash >> 32) ^ hash) as u32;
-    format!("{folded:08x}")
-}
-
-fn cached_attachment_path(cache_root: &Path, att: &DragAttachment) -> PathBuf {
-    let safe_id = sanitize_id(&att.id);
-    // Include a content_url+filename hash when query params are present (e.g.
-    // trimmed `/slice?start_ms=...&end_ms=...`) so distinct slices never collide.
-    let dir_name = if att.content_url.contains('?') {
-        format!("{safe_id}_{}", fnv1a_hash8(&att.content_url, &att.filename))
-    } else {
-        safe_id
-    };
-    cache_root
-        .join(dir_name)
-        .join(sanitize_filename(&att.filename))
-}
 
 #[derive(Debug, Deserialize)]
 pub struct OriginalAttachment {
@@ -484,7 +492,7 @@ impl OriginalAttachment {
         let source = if linked {
             self.linked_path(client, hub).await
         } else {
-            let cached = cached_attachment_path(cache, &self.file);
+            let cached = self.file.cache_path(cache, &hub.url, hub.token.as_deref());
             tokio::fs::symlink_metadata(&cached)
                 .await
                 .ok()
@@ -1027,7 +1035,7 @@ async fn prepare_drag_files_in_dir(
         let cache_root = cache_root.to_path_buf();
 
         async move {
-            let dest = cached_attachment_path(&cache_root, &att);
+            let dest = att.cache_path(&cache_root, &hub_url, token.as_deref());
             let cached_ok = att.cached(&dest).await;
 
             if !cached_ok && should_skip_eager_prewarm(&att, eager) {
@@ -1180,12 +1188,16 @@ fn generated_path(root: &Path, encoded: &str, ext: &str) -> Result<PathBuf, Stri
     if !safe.ends_with(&format!(".{ext}")) {
         return Err(format!("Expected a .{ext} filename"));
     }
+    Ok(fresh_path(root, ext, &safe))
+}
+
+fn fresh_path(root: &Path, prefix: &str, filename: &str) -> PathBuf {
     let time = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let id = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(root.join(format!("{ext}-{time}-{id}")).join(safe))
+    root.join(format!("{prefix}-{time}-{id}")).join(filename)
 }
 
 fn is_stereo_pcm_wav(bytes: &[u8]) -> bool {
@@ -1644,7 +1656,7 @@ pub async fn save_attachment_to_downloads(
 
     // Fast path: reuse drag-cache copy if already downloaded locally.
     if let Ok(cache_root) = drag_cache_root(&app) {
-        let cached = cached_attachment_path(&cache_root, &att);
+        let cached = att.cache_path(&cache_root, &hub_url, token.as_deref());
         if att.cached(&cached).await {
             tokio::fs::copy(&cached, &dest.path)
                 .await
@@ -1947,17 +1959,13 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let dest = cached_attachment_path(
-            &dir,
-            &DragAttachment {
-                id: "att_01".to_string(),
-                filename: "acid_loop_128bpm.wav".to_string(),
-                content_url: "/api/v1/attachments/att_01/content".to_string(),
-                kind: None,
-                thumb_url: None,
-                size_bytes: None,
-            },
-        );
+        let dest = DragAttachment {
+            id: "att_01".to_string(),
+            filename: "acid_loop_128bpm.wav".to_string(),
+            content_url: "/api/v1/attachments/att_01/content".to_string(),
+            ..Default::default()
+        }
+        .cache_path(&dir, &format!("http://{addr}"), Some("secret-tok"));
 
         let url = resolve_attachment_url(
             &format!("http://{addr}"),
@@ -1984,6 +1992,15 @@ mod tests {
     }
 
     #[test]
+    fn linked_files_can_change_size_after_capture() {
+        let file: DragAttachment = serde_json::from_str(
+            r#"{"id":"live","filename":"live.wav","content_url":"/api/v1/attachments/live/content","size_bytes":42,"linked":true}"#,
+        ).unwrap();
+        assert_eq!(file.expected_size(), None);
+        assert!(file.valid_size(120));
+    }
+
+    #[test]
     fn only_original_files_use_the_reported_byte_count() {
         let mut file: DragAttachment = serde_json::from_str(
             r#"{"id":"a","filename":"a.wav","content_url":"/api/v1/attachments/a/content","size_bytes":42}"#,
@@ -2003,47 +2020,45 @@ mod tests {
     }
 
     #[test]
-    fn cached_attachment_path_isolates_distinct_audio_slices() {
+    fn cached_attachment_path_isolates_hubs_sessions_blobs_and_audio_slices() {
         let root = PathBuf::from("/tmp/wzyrm-cache-test");
-        let base_att = DragAttachment {
-            id: "att_42".to_string(),
-            filename: "acid_loop.wav".to_string(),
-            content_url: "/api/v1/attachments/att_42/content".to_string(),
-            kind: None,
-            thumb_url: None,
-            size_bytes: None,
+        let hub = "https://remote.test";
+        let token = Some("private-token");
+        let mut file = DragAttachment {
+            id: "att_42".into(),
+            filename: "acid_loop.wav".into(),
+            content_url: "/api/v1/attachments/att_42/content".into(),
+            ..Default::default()
         };
-        assert_eq!(
-            cached_attachment_path(&root, &base_att),
-            root.join("att_42").join("acid_loop.wav")
+        let original = file.cache_path(&root, hub, token);
+        assert_eq!(original.file_name().unwrap(), "acid_loop.wav");
+        assert_eq!(original, file.cache_path(&root, hub, token));
+        assert!(!original.to_string_lossy().contains("private-token"));
+        assert_ne!(original, file.cache_path(&root, hub, None));
+        assert_ne!(
+            original,
+            file.cache_path(&root, "https://other.test", token)
         );
+        file.library_id = Some("new-library".into());
+        let changed = file.cache_path(&root, hub, token);
+        assert_ne!(original, changed);
+        file.blob_hash = Some("changed".into());
+        assert_ne!(changed, file.cache_path(&root, hub, token));
 
-        let slice_a = DragAttachment {
-            id: "att_42".to_string(),
-            filename: "acid_loop_slice.wav".to_string(),
-            content_url: "/api/v1/attachments/att_42/slice?start_ms=1000&end_ms=4000".to_string(),
-            kind: None,
-            thumb_url: None,
-            size_bytes: None,
-        };
-        let slice_b = DragAttachment {
-            id: "att_42".to_string(),
-            filename: "acid_loop_slice.wav".to_string(),
-            content_url: "/api/v1/attachments/att_42/slice?start_ms=5000&end_ms=9000".to_string(),
-            kind: None,
-            thumb_url: None,
-            size_bytes: None,
-        };
-        let path_a = cached_attachment_path(&root, &slice_a);
-        let path_b = cached_attachment_path(&root, &slice_b);
+        file.filename = "acid_loop_slice.wav".into();
+        file.content_url = "/api/v1/attachments/att_42/slice?start_ms=1000&end_ms=4000".into();
+        let a = file.cache_path(&root, hub, token);
+        file.content_url = "/api/v1/attachments/att_42/slice?start_ms=5000&end_ms=9000".into();
+        let b = file.cache_path(&root, hub, token);
+        assert_ne!(a, b);
+        assert_eq!(a.file_name().unwrap(), "acid_loop_slice.wav");
+        assert_eq!(a.file_name(), b.file_name());
 
-        assert_ne!(path_a, path_b);
-        assert_eq!(path_a.file_name().unwrap(), "acid_loop_slice.wav");
-        assert_eq!(path_b.file_name().unwrap(), "acid_loop_slice.wav");
-        assert_eq!(path_a, cached_attachment_path(&root, &slice_a));
-        let parent_name = path_a.parent().unwrap().file_name().unwrap().to_str().unwrap();
-        assert!(parent_name.starts_with("att_42_"));
-        assert_eq!(parent_name.len(), "att_42_".len() + 8);
+        file.linked = true;
+        assert_ne!(
+            file.cache_path(&root, hub, token),
+            file.cache_path(&root, hub, token)
+        );
     }
 
     #[test]
@@ -2269,16 +2284,16 @@ mod tests {
             filename: "sample.wav".into(),
             content_url: "/api/v1/attachments/small_1/content".into(),
             kind: Some("audio".into()),
-            thumb_url: None,
             size_bytes: Some(1024),
+            ..Default::default()
         };
         let huge = DragAttachment {
             id: "huge_1".into(),
             filename: "studio_master.mov".into(),
             content_url: "/api/v1/attachments/huge_1/content".into(),
             kind: Some("video".into()),
-            thumb_url: None,
             size_bytes: Some(EAGER_PREWARM_MAX_BYTES + 1),
+            ..Default::default()
         };
 
         // Eager prewarm downloads `small` and skips `huge` (returning "" at index 1).

@@ -292,6 +292,25 @@ test('changing hubs, library or credentials invalidates both cached groups and p
   assert.equal(calls, 4);
 });
 
+test('each new press refreshes a mutable linked file and includes its library and content identity', async t => {
+  const linked = { ...files[0], storage_mode: 'linked', blob_hash: 'previous' };
+  const staged = [], starts = [];
+  desktop(t, async (cmd, { items, paths }) => {
+    if (cmd === 'start_native_drag') return starts.push(paths);
+    staged.push(items[0]);
+    return ['/copy-' + staged.length];
+  });
+  for (let i = 0; i < 2; i++) {
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [linked]);
+    await flush();
+    pointer('pointermove', { clientX: 12 });
+    await flush();
+    pointer('pointerup');
+  }
+  assert.deepEqual(starts, [['/copy-1'], ['/copy-2']]);
+  assert.ok(staged.every(item => item.linked && item.library_id === window.library && item.blob_hash === linked.blob_hash));
+});
+
 test('empty, incomplete and failed preparations leave the whole selection retryable', async t => {
   let result;
   const starts = [];

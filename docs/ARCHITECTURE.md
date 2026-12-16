@@ -180,6 +180,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 ### Attachment actions
 
+* Desktop `prepare_drag_files` accepts optional `library_id`, `blob_hash` and `linked` on each attachment. A digest of the hub, credentials, library and file identity scopes each cache entry. Linked files get a fresh copy because external edits can change their contents and size. Downloads time out after 15 seconds without response headers or another body chunk.
 * Desktop `start_native_drag` emits `wzyrm://outbound-drag-start` and `wzyrm://outbound-drag-end` with `{filenames, generation}`. Each window matches events by generation and ignores its own drops through a 750 ms grace period. On macOS the command returns when the session starts. A missing end callback clears after two consecutive released-button samples.
 * `POST /api/v1/attachments/{id}/tags` accepts `add`, `remove` and optional `source`, like `POST /api/v1/items/{id}/tags`, and returns the updated parent post. Removing a file tag leaves the post's tags intact.
 * `POST /api/v1/items/batch` with `action: "tag"` accepts 1–500 distinct `attachment_ids` and `add_tags` or `remove_tags`. File IDs take precedence over `item_ids`. The transaction checks write access to every parent channel before any edit, emits one `item.updated` per post, and reports file and post counts in `affected` and `affected_items`.

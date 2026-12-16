@@ -283,7 +283,7 @@ This is a signature realization of `Memory → Find → Act`:
 * **Drag-Out Gestures & Pre-Warming:**
   * **Single-file instant drag:** Dragging any image, file chip, video footer grip, or `AudioPlayer` left-side 6-dot grip handle drags that single file straight into Figma, Ableton Live, REAPER, Renoise, or Finder/Explorer.
   * **Multi-file drag:** Dragging *any* selected attachment OR dragging the floating **Selection Pill** exports ALL selected attachments together in one OS drag session.
-  * **Pre-warm cache:** Call `prepare_drag_files(...)` eagerly on selection change (and on `pointerdown` for single-file drags) so the files sit ready in `<app_cache>/drag-cache/<id>/<original_filename>` before the drag gesture leaves the window—making native drag feel instantaneous.
+  * **Pre-warm cache** on selection and primary pointer press. Limit hover prewarming to 25 MiB per file. Keep original filenames in `<app_cache>/drag-cache/<scoped_id>/<original_filename>`. Only start the OS drag while the initiating gesture is still active. If the user releases early, let the download finish for the next drag.
   * **Browser/PWA fallback:** When not inside Tauri, set HTML5 `DownloadURL` for single files and offer 1-click Download / Batch Download in the Selection Pill.
 * **Floating Bottom-Center Selection Pill:**
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.

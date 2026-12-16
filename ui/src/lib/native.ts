@@ -29,6 +29,9 @@ export interface DragAttachment {
   kind?: string;
   thumb_url?: string | null;
   size_bytes?: number;
+  library_id?: string | null;
+  blob_hash?: string;
+  linked?: boolean;
 }
 
 export interface InstalledApp {
@@ -304,7 +307,7 @@ function currentDragScope(): DragScope {
 }
 
 function dragCacheKey(att: Attachment) {
-  return JSON.stringify([att.id, att.content_url, att.filename, att.blob_hash, att.size_bytes]);
+  return JSON.stringify([att.id, att.content_url, att.filename, att.blob_hash, att.size_bytes, att.storage_mode]);
 }
 
 function dragGroupKey(attachments: Attachment[]) {
@@ -329,7 +332,7 @@ export function attachmentDragTargets(file: Attachment, selected: boolean, selec
 
 function toDragAttachment(
   att: Pick<Attachment, 'id' | 'filename' | 'content_url'> &
-    Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes'>>
+    Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes' | 'blob_hash' | 'storage_mode'>>
 ): DragAttachment {
   return {
     id: att.id,
@@ -337,7 +340,10 @@ function toDragAttachment(
     content_url: att.content_url,
     kind: att.kind,
     thumb_url: att.thumb_url ?? null,
-    size_bytes: att.size_bytes
+    size_bytes: att.size_bytes,
+    library_id: getStoredLibraryId(),
+    blob_hash: att.blob_hash,
+    linked: att.storage_mode === 'linked'
   };
 }
 
@@ -640,6 +646,10 @@ export function beginNativePointerDrag(
     }).finally(finish);
   };
 
+  // An external editor can change a linked original without updating the post.
+  for (const file of targets) {
+    if (file.storage_mode === 'linked') preparedPathCache.delete(dragCacheKey(file));
+  }
   prewarmDragAttachments(targets);
   // Keep clicks on the original child (e.g. an image inside a preview button).
   const target = e.target as Element | null;
