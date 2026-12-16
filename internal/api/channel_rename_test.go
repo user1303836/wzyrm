@@ -196,6 +196,33 @@ func TestRenameChannelScopedWritesFollowID(t *testing.T) {
 	}
 }
 
+func TestDeleteChannelDoesNotTransferGrantsToReplacement(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	token := createTokenForTest(t, h, "writer", []string{"items:write:notes", "channels:read:notes", "items:read:notes", "items:write:general"})
+	only := createTokenForTest(t, h, "notes only", []string{"items:write:notes"})
+	updated := patchChannel(t, h, "notes", `{"name":"drafts"}`, 200)
+	if rec := doReq(h, "DELETE", "/api/v1/channels/"+updated.ID, nil, nil); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := doReq(h, "POST", "/api/v1/channels", strings.NewReader(`{"name":"drafts"}`), nil); rec.Code != 201 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for target, want := range map[string]int{"drafts": 403, "general": 201} {
+		rec := doReq(h, "POST", "/api/v1/channels/"+target+"/items", strings.NewReader(`{"body":"scoped drop"}`), map[string]string{"Authorization": "Bearer " + token})
+		if rec.Code != want {
+			t.Errorf("write to %q returned %d, want %d", target, rec.Code, want)
+		}
+	}
+	if tok, err := d.AuthenticateToken(t.Context(), token); err != nil || len(tok.Scopes) != 1 || tok.Scopes[0] != "items:write:general" {
+		t.Error("channel-specific grants survived deletion", err)
+	}
+	rec := doReq(h, "POST", "/api/v1/channels/drafts/items", strings.NewReader(`{"body":"old token"}`), map[string]string{"Authorization": "Bearer " + only})
+	if rec.Code != 403 && rec.Code != 401 {
+		t.Errorf("token with no remaining permissions can write: %d", rec.Code)
+	}
+}
+
 func TestRenameChannelConcurrentConflict(t *testing.T) {
 	s, d := newTestServer(t)
 	h := s.Handler()

@@ -581,10 +581,6 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 }
 
 func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string) (*model.Event, error) {
-	ch, err := d.GetChannel(ctx, idOrSlug)
-	if err != nil {
-		return nil, err
-	}
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -593,6 +589,19 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	ch, err := d.getChannelQ(ctx, tx, idOrSlug)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE api_tokens SET scopes_json = (
+			SELECT json_group_array(value) FROM json_each(scopes_json)
+			WHERE value NOT IN (?1, ?2, ?3)
+		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value IN (?1, ?2, ?3))`,
+		"items:write:"+ch.Slug, "items:read:"+ch.Slug, "channels:read:"+ch.Slug); err != nil {
+		return nil, err
+	}
 
 	// Clean FTS rows for channel's items
 	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE channel_id = ?)`, ch.ID); err != nil {
