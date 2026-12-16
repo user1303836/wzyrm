@@ -125,7 +125,7 @@ pub fn is_dumpable_tab_url(raw: &str, hub_url: Option<&str>) -> bool {
         return false;
     }
 
-    if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+    if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
         && matches!(parsed.port(), Some(7433 | 5173))
     {
         return false;
@@ -632,6 +632,9 @@ mod tests {
         assert!(!is_dumpable_tab_url("chrome-extension://abc/popup.html", hub));
         assert!(!is_dumpable_tab_url("http://127.0.0.1:7433/#general", hub));
         assert!(!is_dumpable_tab_url("http://localhost:5173/", hub));
+        assert!(!is_dumpable_tab_url("http://[::1]:7433/#private", hub));
+        assert!(!is_dumpable_tab_url("http://[::1]:5173/", hub));
+        assert!(is_dumpable_tab_url("http://[::1]:8080/docs", hub));
         assert!(!is_dumpable_tab_url("https://mac-mini.tail123.ts.net/#_", hub));
     }
 
