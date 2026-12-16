@@ -330,11 +330,11 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.Device != "" {
-		condition := `LOWER(i.source_device) LIKE ? ESCAPE '\'`
+		condition := `i.source_device LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(q.Device)+"%")
 		if q.Device == "phone" {
-			condition += ` OR LOWER(i.source_device) LIKE '%android%' OR LOWER(i.source_device) LIKE '%pixel%'
-				OR LOWER(i.source_device) LIKE '%galaxy%' OR LOWER(i.source_device) GLOB 's[0-9][0-9]*'
+			condition += ` OR i.source_device LIKE '%android%' OR i.source_device LIKE '%pixel%'
+				OR i.source_device LIKE '%galaxy%' OR i.source_device GLOB '[sS][0-9][0-9]*'
 				OR i.actor_id IN (SELECT 'device:' || id FROM devices WHERE kind IN ('android','ios'))`
 		}
 		where = append(where, "("+condition+")")

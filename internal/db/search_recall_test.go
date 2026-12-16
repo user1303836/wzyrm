@@ -132,6 +132,19 @@ func TestRecallFiltersTargetOneAttachmentBeforePaging(t *testing.T) {
 	}
 }
 
+func TestDeviceFilterPreservesAliasesAndLiteralWildcards(t *testing.T) {
+	d := openTestDB(t)
+	for _, device := range []string{"S25 Ultra", "s10", "S2", "ANDROID", "Pixel", "Galaxy", "iPhone", "MAC%_1", "macXX1"} {
+		recallPost(t, d, CreateItemInput{Body: "Studio", SourceDevice: device})
+	}
+	for query, want := range map[string]int{"device:phone": 6, "device:mac%_1": 1, "device:MAC": 2} {
+		items, total, err := d.SearchPage(t.Context(), ParseSearchQuery(query))
+		if err != nil || total != want || len(items) != want {
+			t.Fatalf("%s: got %d items, total %d, want %d, err %v", query, len(items), total, want, err)
+		}
+	}
+}
+
 func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
 	d := openTestDB(t)
 	for _, ms := range []int64{5900, 600000, 600001} {
