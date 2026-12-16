@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+Pre-launch trust, encrypted backup, and daily-clarity release — durable persist-before-upload captures, encrypted cloud & folder backups with guided disaster recovery, authenticated Local Wi-Fi phone pairing, full-library retrieval at 50k+ items, frozen snapshot shares, managed FFmpeg/FFprobe tools, sidebar channel reordering, rebuilt Smart Duplicate Stacks, shared cross-device file-type icons, and permanently signed Android APKs.
+
+### Highlights
+
+- **Lossless Capture Durability & Permanent Android Signing:** Persists files, screenshots, replies, and voice memos to IndexedDB with an idempotent `capture_id` before any upload begins; restores interrupted composers into an explicit **Editing in composer** state and recovers unsent voice memos across tab hides or channel switches; isolates Android per-share cancellations and timeout retries; and signs release APKs with a permanent release key (`SHA-256: 462bbf4775670acf4779781a5ce69a619ef1d922cb282bbbb71d86d3bfa00520`). *(Android v0.3.0–v0.3.2 preview users: finish pending uploads and uninstall the earlier debug-signed APK once before installing v0.4.0; future updates install in place.)*
+- **Encrypted Backups & Guided Disaster Recovery:** Pure-Go XChaCha20-Poly1305 4 MiB chunked encryption with a 256-bit recovery key, authenticated incremental inventory (including linked-file coverage), 7-point retention/GC, and dedicated **Settings → Backups** supporting external/network/synced folders plus direct Google Drive, Dropbox, and OneDrive PKCE OAuth drivers—alongside welcome-screen **Restore from backup** and a dismissible 100-item reminder.
+- **Zero-Friction Local Wi-Fi & Tailscale Device Pairing:** Hot-toggleable authenticated Local Wi-Fi LAN listener (`401` on all non-loopback requests), connection-method-aware reachability checks and QR codes (with fixed v7–10 alignment), honest `waiting → approved → connected` pairing lifecycle ending with a live first-photo arrival banner and drag-out, plus pasting `/pair/...` links directly into desktop Onboarding.
+- **Full-Library Retrieval at Scale:** Transactional SQLite `file_index` (schema v7) powering paginated **Files**, **Audio**, and **Quick Find** (**Show more results** / `Cmd/Ctrl+Enter`) across tens of thousands of posts in single-digit milliseconds.
+- **Daily Clarity, Sidebar Reordering & Trustworthy Sharing:** Hidden-save **Saved to `#channel` · Show** toast, **From devices** lens label, disjoint Files type filters, distinct tag styling, explicit `Keep on <Host>` / `Download to this device` / `Open copy` vs local linked original labels, drag-to-reorder sidebar channels (`Alt+↑/↓`, synced across devices), **Who can open this?** reachability previews replacing unusable `127.0.0.1` shares, and **frozen snapshot shares by default** (SQLite schema v8, wiped on revoke, opt-in `Live` toggle).
+- **Calm First Run, Rebuilt Stack Similar, Managed FFmpeg & Shared File Icons:** Direct local-hub startup into `#general` with verified first-capture recall hints; rebuilt **Stack similar** excluding flat-color dHashes, using pairwise lead-image matching within the same day for near-duplicates, inline stack expansion (**Collapse / Select all / Compare**), and hidden-member-aware Lightbox navigation; 1-click SHA-256-verified **FFmpeg/FFprobe 9.1** installation with live reload and background waveform/video preview backfill; Windows DIB image Double-Copy and honest Linux unsupported state; and cross-device file-type icon protection preventing unregistered OS blank-document icons from overwriting registered app artwork.
+
 ## [0.3.2] - 2026-12-15
 
 In-app signed desktop updates release — check for updates quietly in the background or on demand from Settings and the system tray, download and install Minisign-verified updates with live progress, and cleanly restart both the desktop app and bundled local `wzyrmd` hub.
@@ -66,7 +79,8 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/user1303836/wzyrm/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/user1303836/wzyrm/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/user1303836/wzyrm/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/user1303836/wzyrm/compare/v0.2.0...v0.3.0
