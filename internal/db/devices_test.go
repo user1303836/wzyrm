@@ -199,6 +199,43 @@ func TestPairingApprovalSurvivesRestartAndClaimsExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestPairingExpiryIndependentOfPolling(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	for _, poll := range []bool{false, true} {
+		for _, action := range []string{"approve", "deny", "cancel approved"} {
+			token, session, err := d.CreateNearbyPairingRequest(ctx, "Phone", "ios", "", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "cancel approved" {
+				if _, _, err := d.ApprovePairingSession(ctx, session.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := d.sql.ExecContext(ctx, "UPDATE pairing_sessions SET expires_at=? WHERE id=?", time.Unix(1, 0).UTC().Format(time.RFC3339Nano), session.ID); err != nil {
+				t.Fatal(err)
+			}
+			if poll {
+				if got, err := d.GetPairingSessionByToken(ctx, session.ID, token); err != nil || got.Status != "expired" {
+					t.Fatal(got, err)
+				}
+			}
+			if action == "approve" {
+				_, _, err = d.ApprovePairingSession(ctx, session.ID)
+			} else {
+				_, err = d.DenyPairingSession(ctx, session.ID)
+			}
+			if !errors.Is(err, ErrPairingExpired) {
+				t.Errorf("%s with poll=%t: got %v instead of expired", action, poll, err)
+			}
+			if got, err := d.GetPairingSession(ctx, session.ID); err != nil || got.Status != "expired" {
+				t.Errorf("expiry replaced with a different state: %+v, %v", got, err)
+			}
+		}
+	}
+}
+
 func TestPairingCancelledOrExpiredAfterApproval(t *testing.T) {
 	ctx := t.Context()
 	d, err := Open(filepath.Join(t.TempDir(), "library.db"))
