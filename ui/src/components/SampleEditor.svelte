@@ -186,6 +186,7 @@
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
     const key = e.key.toLowerCase();
+    if (key === ' ' && e.target instanceof HTMLButtonElement && !e.target.hasAttribute('data-handle')) return;
     if (![' ', 'l', 'z'].includes(key)) return;
     e.preventDefault();
     if (e.repeat) return;
@@ -279,8 +280,8 @@
         title="Hold to audition sustain and release (Z)"
         onpointerdown={e => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); trigger(true); } }}
         onpointerup={release} onpointercancel={release} onlostpointercapture={release}
-        onkeydown={e => { if (e.key === 'Enter' && !e.repeat) trigger(true); }}
-        onkeyup={e => { if (e.key === 'Enter') release(); }}>
+        onkeydown={e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) trigger(true); }}
+        onkeyup={e => { if (e.key === 'Enter' || e.key === ' ') release(); }} onblur={release}>
         Audition <kbd>Z</kbd>
       </button>
       <button type="button" class="header-button" class:active={patch.loop} aria-pressed={patch.loop}

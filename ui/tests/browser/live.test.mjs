@@ -1580,7 +1580,8 @@ test('Lightbox drags both cuts, previews the clip and restores the saved millise
   const position = kind => handle(kind).evaluate(el => Number(el.getAttribute('aria-valuenow')));
   await timeline.locator('img').first().evaluate(img => img.decode(), undefined, { timeout: 10000 });
   assert.equal(await video.evaluate(el => el.controls), false);
-  await trim.click();
+  await trim.press('Space');
+  assert.equal(await trim.getAttribute('aria-pressed'), 'true');
   const track = await timeline.boundingBox();
   async function drag(kind, delta) {
     const grip = await handle(kind).boundingBox();
@@ -2985,6 +2986,24 @@ test('Audio Space acts on the focused button or sample even when another track w
   await action('Pause keys-second.wav').waitFor();
   await page.getByRole('button', { name: 'Settings', exact: true }).press('Space');
   await page.getByRole('dialog', { name: 'Settings' }).waitFor();
+});
+
+test('Sample Editor Space activates focused controls and still auditions from the waveform', async t => {
+  await uploadStudioPad('Gate.wav');
+  const page = await openPage(t);
+  await page.getByRole('button', { name: 'Open Sample Editor for Gate.wav' }).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const gate = editor.getByRole('button', { name: /Audition/ });
+  await editor.locator('button.gate:enabled').waitFor();
+  await editor.locator('[data-handle="start"]').press('Space');
+  await editor.getByRole('button', { name: 'Stop sample' }).click();
+  await gate.focus();
+  await page.keyboard.down('Space');
+  assert.equal(await gate.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.up('Space');
+  assert.equal(await gate.getAttribute('aria-pressed'), 'false');
+  await editor.getByRole('button', { name: 'Close Sample Editor' }).press('Space');
+  await editor.waitFor({ state: 'detached' });
 });
 
 test('Sample Editor keeps keyboard focus on the controls and captures vertical drags beyond a dial', async t => {

@@ -292,7 +292,8 @@
       void undoClip();
       return;
     }
-    if (key === ' ' && e.target instanceof Element && e.target.closest('[data-wzyrm-part="media-tools"]')) return;
+    if (key === ' ' && e.target instanceof Element &&
+        (e.target.closest('[data-wzyrm-part="media-tools"]') || (player && e.target instanceof HTMLButtonElement))) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
       if (canCopyImage(e.target)) {
         e.preventDefault();
@@ -558,7 +559,10 @@
           <Icon name="bookmark" size={14} /><span class="tool-label">Save Frame</span>
         </button>
       {/if}
-      <button type="button" aria-pressed={trimming} title="Trim video (I / O)" onclick={() => trimming = !trimming}>
+      <button type="button" aria-pressed={trimming} title="Trim video (I / O)" onclick={e => {
+        trimming = !trimming;
+        if (e.detail) dialog.focus({ preventScroll: true });
+      }}>
         <Icon name="scissors" size={14} />Trim
       </button>
     {/if}
