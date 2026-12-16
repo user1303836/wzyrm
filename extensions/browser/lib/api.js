@@ -160,12 +160,15 @@ export function buildHeaders(apiToken, extra = {}) {
   return headers;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs = 8000) {
+async function fetchJson(url, options, timeoutMs = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) throw await parseErrorResponse(res);
+    return await res.json();
   } catch (err) {
+    if (err?.status || err instanceof SyntaxError) throw err;
     if (err?.name === 'AbortError') {
       const timeoutErr = new Error('Request timed out');
       timeoutErr.status = 0;
@@ -206,22 +209,19 @@ export function pageLookupUrl(raw, hubUrl) {
 export async function lookupLink(config, pageUrl) {
   const url = pageLookupUrl(pageUrl, config.hubUrl);
   if (!url) return null;
-  const res = await fetchWithTimeout(
+  return fetchJson(
     `${normalizeHubUrl(config.hubUrl)}/api/v1/links/lookup?url=${encodeURIComponent(url)}`,
     { headers: buildHeaders(config.apiToken), cache: 'no-store', redirect: 'error' },
     3500
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  return res.json();
 }
 
 export async function fetchDumpTabs(config, id) {
-  const res = await fetchWithTimeout(
+  const dump = await fetchJson(
     `${normalizeHubUrl(config.hubUrl)}/api/v1/tab-dumps/${encodeURIComponent(id)}`,
     { headers: buildHeaders(config.apiToken) }
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  return (await res.json()).tabs || [];
+  return dump.tabs || [];
 }
 
 export function isPermanentChannel(ch) {
@@ -230,7 +230,7 @@ export function isPermanentChannel(ch) {
 
 export async function fetchChannels(config, timeoutMs = 5000) {
   const base = normalizeHubUrl(config.hubUrl);
-  const res = await fetchWithTimeout(
+  const channels = await fetchJson(
     `${base}/api/v1/channels`,
     {
       method: 'GET',
@@ -238,8 +238,6 @@ export async function fetchChannels(config, timeoutMs = 5000) {
     },
     timeoutMs
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  const channels = await res.json();
   if (!Array.isArray(channels)) return [];
 
   return [...channels].sort((a, b) => {
@@ -256,7 +254,7 @@ export async function createTextItem(config, channelSlug, { body, tags = [], cap
   if (captureId) payload.capture_id = captureId;
   if (tags.length > 0) payload.tags = tags;
 
-  const res = await fetchWithTimeout(
+  return fetchJson(
     `${base}/api/v1/channels/${slug}/items`,
     {
       method: 'POST',
@@ -265,8 +263,6 @@ export async function createTextItem(config, channelSlug, { body, tags = [], cap
     },
     15000
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  return res.json();
 }
 
 export async function createMultipartItem(config, channelSlug, { body = '', tags = [], files = [], captureId }) {
@@ -284,7 +280,7 @@ export async function createMultipartItem(config, channelSlug, { body = '', tags
     form.append('files', entry.blob, name);
   }
 
-  const res = await fetchWithTimeout(
+  return fetchJson(
     `${base}/api/v1/channels/${slug}/items`,
     {
       method: 'POST',
@@ -293,8 +289,6 @@ export async function createMultipartItem(config, channelSlug, { body = '', tags
     },
     45000
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  return res.json();
 }
 
 export function isDumpableTabUrl(rawUrl, hubUrl = '') {
@@ -489,7 +483,7 @@ export async function createTabDump(config, channelSlug, { title = '', browser =
     tabs
   };
 
-  const res = await fetchWithTimeout(
+  return fetchJson(
     `${base}/api/v1/channels/${slug}/tab-dumps`,
     {
       method: 'POST',
@@ -498,8 +492,6 @@ export async function createTabDump(config, channelSlug, { title = '', browser =
     },
     20000
   );
-  if (!res.ok) throw await parseErrorResponse(res);
-  return res.json();
 }
 
 export function buildPageBody({ title, url, note }) {

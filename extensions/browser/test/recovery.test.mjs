@@ -1,7 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_CHANNEL } from '../lib/api.js';
+import { DEFAULT_CHANNEL, fetchChannels } from '../lib/api.js';
 import { retryClip, saveClip, unsentClips } from '../lib/recovery.js';
+
+test('hub timeouts include the body after a successful response header', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reading = Promise.withResolvers();
+  const body = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => ({
+    ok: true,
+    async json() {
+      reading.resolve();
+      signal.addEventListener('abort', () => body.reject(signal.reason), { once: true });
+      return body.promise;
+    }
+  }));
+  const request = fetchChannels({ hubUrl: 'https://stalled.test' }, 25);
+  await reading.promise;
+  t.mock.timers.tick(26);
+  body.resolve([]);
+  await assert.rejects(request, /timed out/);
+});
 
 test('automatic clips use a permanent channel and keep its identity across retries', async t => {
   const config = { hubUrl: 'https://renamed.test' };
