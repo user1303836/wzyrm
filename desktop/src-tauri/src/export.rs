@@ -137,15 +137,17 @@ fn entry_header(body: &mut String, entry: &WorkspaceEntry) {
         write!(body, " · #{}", label(tag)).unwrap();
     }
     body.push('\n');
+    let mut rendered = HashSet::new();
     for url in &entry.urls {
         if !url.contains(['<', '>', '\n', '\r']) && crate::links::validate_http_url(url).is_ok() {
             writeln!(body, "\n<{url}>").unwrap();
+            rendered.insert(url.as_str());
         }
     }
     let note = entry
         .body
         .lines()
-        .filter(|line| !entry.urls.iter().any(|url| line.trim() == url))
+        .filter(|line| !rendered.contains(line.trim()))
         .collect::<Vec<_>>()
         .join("\n");
     let mut note = note.trim();
@@ -295,6 +297,23 @@ mod tests {
         );
         assert_eq!(slug(&format!("{} / 書", "字".repeat(26))), "字".repeat(26));
         assert_eq!(slug("../..."), "wzyrm-shelf");
+    }
+
+    #[test]
+    fn preserves_note_lines_that_cannot_be_rendered_as_links() {
+        let mut text = String::new();
+        let entry = WorkspaceEntry {
+            title: "Notes".into(),
+            channel_slug: "general".into(),
+            created_at: "2026-12-10T00:00:00Z".into(),
+            tags: vec![],
+            urls: vec!["https://example.test/".into(), "http://[invalid".into()],
+            body: "Notes\nhttps://example.test/\nCheck this fragment\nhttp://[invalid".into(),
+            attachments: vec![],
+        };
+        entry_header(&mut text, &entry);
+        assert_eq!(text.matches("https://example.test/").count(), 1);
+        assert!(text.contains("Check this fragment\nhttp://[invalid"), "{text}");
     }
 
     #[tokio::test]
