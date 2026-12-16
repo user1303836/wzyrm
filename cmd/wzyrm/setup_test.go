@@ -10,8 +10,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/tailscale"
 )
+
+func TestDoctorRejectsDanglingStoragePaths(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "media")
+	target := filepath.Join(root, "offline")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg := config.Default()
+	cfg.SetDataDir(link)
+	if check := checkDataDir(cfg); check.Status != "fail" {
+		t.Errorf("data directory through dangling symlink: %+v", check)
+	}
+	if check := checkStorage(cfg); check.Status != "fail" {
+		t.Errorf("storage through dangling parent: %+v", check)
+	}
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkStorage(cfg); check.Status != "ok" {
+		t.Errorf("writable target: %+v", check)
+	}
+}
 
 func TestSetupJSONReportsRequestedActionFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {

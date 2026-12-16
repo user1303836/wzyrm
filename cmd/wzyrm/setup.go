@@ -668,19 +668,23 @@ sweep_interval_seconds = 300
 }
 
 func checkWritableDirOrParent(dir string) error {
-	if st, err := os.Stat(dir); err == nil {
-		if !st.IsDir() {
-			return fmt.Errorf("not a directory")
-		}
-		return probeDirWritable(dir)
-	}
-	cur := filepath.Dir(dir)
+	cur := dir
 	for {
-		if st, err := os.Stat(cur); err == nil {
+		st, err := os.Lstat(cur)
+		if err == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				st, err = os.Stat(cur)
+				if err != nil {
+					return err
+				}
+			}
 			if !st.IsDir() {
-				return fmt.Errorf("parent %s is not a directory", cur)
+				return fmt.Errorf("%s is not a directory", cur)
 			}
 			return probeDirWritable(cur)
+		}
+		if !os.IsNotExist(err) {
+			return err
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
