@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -104,7 +105,7 @@ func TestCLIFlagOrderingPostAndExport(t *testing.T) {
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/uploads/"):
 			_ = json.NewEncoder(w).Encode(model.UploadSession{ID: "up-1", Status: "open", ReceivedBytes: 5})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/complete"):
-			_ = json.NewEncoder(w).Encode(model.UploadSession{ID: "up-1", Status: "complete", SHA256: strings.Repeat("a", 64)})
+			_ = json.NewEncoder(w).Encode(model.UploadSession{ID: "up-1", Status: "complete", ReceivedBytes: 5, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hello")))})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/channels/general/items":
 			var req struct {
 				Body      string   `json:"body"`

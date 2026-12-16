@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,6 +68,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in any, out an
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	return c.sendJSON(req, out)
+}
+
+func (c *Client) sendJSON(req *http.Request, out any) error {
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -122,29 +127,38 @@ func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model
 		return nil, err
 	}
 
+	if sess.ID == "" || sess.Status != "open" || sess.ReceivedBytes != 0 {
+		return nil, fmt.Errorf("invalid new upload session")
+	}
+	route := "/api/v1/uploads/" + url.PathEscape(sess.ID)
+	digest := sha256.New()
 	const chunkSize = 8 * 1024 * 1024
 	buf := make([]byte, chunkSize)
 	var offset int64
 	for {
 		n, rerr := f.Read(buf)
 		if n > 0 {
-			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.BaseURL+"/api/v1/uploads/"+sess.ID, bytes.NewReader(buf[:n]))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.BaseURL+route, bytes.NewReader(buf[:n]))
 			if err != nil {
 				return nil, err
 			}
 			req.Header.Set("X-Upload-Offset", strconv.FormatInt(offset, 10))
-			if c.Token != "" {
-				req.Header.Set("Authorization", "Bearer "+c.Token)
-			}
-			resp, err := c.HTTP.Do(req)
-			if err != nil {
-				return nil, err
-			}
-			resp.Body.Close()
-			if resp.StatusCode >= 400 {
-				return nil, fmt.Errorf("chunk upload failed: HTTP %d", resp.StatusCode)
+			var progress model.UploadSession
+			if err := c.sendJSON(req, &progress); err != nil {
+				// The hub can commit the chunk before the socket drops.
+				var networkErr *url.Error
+				if ctx.Err() != nil || !errors.As(err, &networkErr) && !errors.Is(err, io.ErrUnexpectedEOF) {
+					return nil, err
+				}
+				if check := c.doJSON(ctx, http.MethodGet, route, nil, &progress); check != nil {
+					return nil, fmt.Errorf("chunk upload failed: %w (checking progress: %v)", err, check)
+				}
 			}
 			offset += int64(n)
+			if progress.ID != sess.ID || progress.Status != "open" || progress.ReceivedBytes != offset {
+				return nil, fmt.Errorf("hub did not confirm upload through byte %d", offset)
+			}
+			digest.Write(buf[:n])
 		}
 		if rerr == io.EOF {
 			break
@@ -154,10 +168,20 @@ func (c *Client) UploadFileChunked(ctx context.Context, filePath string) (*model
 		}
 	}
 
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/uploads/"+sess.ID+"/complete", nil, &sess); err != nil {
+	current, err := os.Stat(filePath)
+	if err != nil || !os.SameFile(st, current) || !st.ModTime().Equal(current.ModTime()) ||
+		st.Size() != current.Size() || offset != st.Size() {
+		return nil, fmt.Errorf("source changed while uploading")
+	}
+	var complete model.UploadSession
+	if err := c.doJSON(ctx, http.MethodPost, route+"/complete", nil, &complete); err != nil {
 		return nil, err
 	}
-	return &sess, nil
+	if complete.ID != sess.ID || complete.Status != "complete" || complete.ReceivedBytes != offset ||
+		!strings.EqualFold(complete.SHA256, hex.EncodeToString(digest.Sum(nil))) {
+		return nil, fmt.Errorf("hub did not confirm the uploaded file and checksum")
+	}
+	return &complete, nil
 }
 
 func (c *Client) DownloadAttachment(ctx context.Context, att model.Attachment, dstDir string) (string, error) {
