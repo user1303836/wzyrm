@@ -51,7 +51,10 @@ export interface ChannelMoveDragState {
 type PreviewListener = (state: DragPreviewState) => void;
 type ChannelMoveListener = (state: ChannelMoveDragState) => void;
 
-const INTERNAL_DRAG_GRACE_MS = 750;
+export function withinDragGrace(endedAt: number): boolean {
+  const elapsed = Date.now() - endedAt;
+  return endedAt > 0 && elapsed >= 0 && elapsed < 750;
+}
 
 const previewListeners = new Set<PreviewListener>();
 const channelMoveListeners = new Set<ChannelMoveListener>();
@@ -73,7 +76,7 @@ let channelMoveState: ChannelMoveDragState = {
 let channelMoveEndedAt = 0;
 
 let transparentImg: HTMLCanvasElement | null = null;
-let globalBound = false;
+let previewEvents: AbortController | undefined;
 
 function emitPreview() {
   for (const fn of previewListeners) fn(state);
@@ -83,43 +86,19 @@ function emitChannelMove() {
   for (const fn of channelMoveListeners) fn(channelMoveState);
 }
 
-function ensureGlobalListeners() {
-  if (globalBound || typeof window === 'undefined') return;
-  globalBound = true;
-
-  const onDragOver = (e: DragEvent) => {
-    if (!state.active) return;
-    if (e.clientX !== 0 || e.clientY !== 0) {
-      moveDragPreview(e.clientX, e.clientY);
-    }
-  };
-  const onPointerMove = (e: PointerEvent) => {
-    if (!state.active || channelMoveState.active) return;
-    moveDragPreview(e.clientX, e.clientY);
-  };
-  const onPointerStop = () => {
-    if (channelMoveState.active) return;
-    if (state.active) stopDragPreview();
-  };
-  const onStop = () => {
-    if (state.active) stopDragPreview();
-  };
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (state.active && !channelMoveState.active) dismissLayer(e, [stopDragPreview]);
-  };
-
-  window.addEventListener('dragover', onDragOver, true);
-  window.addEventListener('pointermove', onPointerMove, true);
-  window.addEventListener('dragend', onStop, true);
-  window.addEventListener('drop', onStop, true);
-  window.addEventListener('pointerup', onPointerStop, true);
-  window.addEventListener('pointercancel', onPointerStop, true);
-  window.addEventListener('blur', onStop);
-  window.addEventListener('keydown', onKeyDown, true);
+// WebKit can lose the final pointer or drag event when a window changes Spaces.
+export function watchDragReset(reset: () => void, controller = new AbortController()) {
+  const { signal } = controller;
+  window.addEventListener('pointerdown', e => {
+    if (e.button === 0 && e.isPrimary !== false) reset();
+  }, { capture: true, signal });
+  for (const event of ['blur', 'pagehide', 'visibilitychange']) {
+    window.addEventListener(event, reset, { signal });
+  }
+  return () => controller.abort();
 }
 
 export function subscribeDragPreview(fn: PreviewListener): () => void {
-  ensureGlobalListeners();
   previewListeners.add(fn);
   fn(state);
   return () => {
@@ -136,11 +115,24 @@ export function subscribeChannelMoveDrag(fn: ChannelMoveListener): () => void {
 }
 
 export function isInternalMoveDragActive(): boolean {
-  return channelMoveState.active || Date.now() - channelMoveEndedAt < INTERNAL_DRAG_GRACE_MS;
+  return channelMoveState.active || withinDragGrace(channelMoveEndedAt);
 }
 
 export function startDragPreview(payload: DragPreviewPayload, x: number, y: number): void {
-  ensureGlobalListeners();
+  previewEvents?.abort();
+  previewEvents = new AbortController();
+  const { signal } = previewEvents;
+  const options = { capture: true, signal };
+  watchDragReset(stopDragPreview, previewEvents);
+  window.addEventListener('dragover', e => {
+    if (e.clientX || e.clientY) moveDragPreview(e.clientX, e.clientY);
+  }, options);
+  window.addEventListener('pointermove', e => {
+    if (!channelMoveState.active) moveDragPreview(e.clientX, e.clientY);
+  }, options);
+  window.addEventListener('dragend', stopDragPreview, options);
+  window.addEventListener('drop', stopDragPreview, options);
+  window.addEventListener('keydown', e => dismissLayer(e, [stopDragPreview]), options);
   state = {
     ...payload,
     active: true,
@@ -165,6 +157,8 @@ export function moveDragPreview(x: number, y: number): void {
 
 export function stopDragPreview(): void {
   if (!state.active) return;
+  previewEvents?.abort();
+  previewEvents = undefined;
   state = { ...state, active: false };
   emitPreview();
 }
@@ -244,12 +238,10 @@ export function beginChannelMovePointerDrag(
     }
   };
 
+  const events = new AbortController();
   const cleanup = () => {
-    window.removeEventListener('pointermove', onPointerMove, true);
-    window.removeEventListener('pointerup', onPointerUp, true);
-    window.removeEventListener('pointercancel', onCancel, true);
-    window.removeEventListener('blur', onCancel);
-    window.removeEventListener('keydown', onKeyDown, true);
+    if (events.signal.aborted) return;
+    events.abort();
 
     if (started) {
       document.body.style.userSelect = prevUserSelect;
@@ -267,6 +259,8 @@ export function beginChannelMovePointerDrag(
   };
 
   const onPointerMove = (me: PointerEvent) => {
+    if (me.pointerId !== e.pointerId) return;
+    if (!(me.buttons & 1)) return cleanup();
     if (!started) {
       if (Math.hypot(me.clientX - startX, me.clientY - startY) <= 4) return;
       started = true;
@@ -289,6 +283,7 @@ export function beginChannelMovePointerDrag(
   };
 
   const onPointerUp = (ue: PointerEvent) => {
+    if (ue.pointerId !== e.pointerId) return;
     if (started) {
       ue.preventDefault();
       updateHitTarget(ue.clientX, ue.clientY);
@@ -300,10 +295,6 @@ export function beginChannelMovePointerDrag(
     }
   };
 
-  const onCancel = () => {
-    cleanup();
-  };
-
   const onKeyDown = (ke: KeyboardEvent) => {
     if (ke.key === 'Escape') {
       if (started) dismissLayer(ke, [cleanup]);
@@ -311,9 +302,12 @@ export function beginChannelMovePointerDrag(
     }
   };
 
-  window.addEventListener('pointermove', onPointerMove, true);
-  window.addEventListener('pointerup', onPointerUp, true);
-  window.addEventListener('pointercancel', onCancel, true);
-  window.addEventListener('blur', onCancel);
-  window.addEventListener('keydown', onKeyDown, true);
+  const options = { capture: true, signal: events.signal };
+  watchDragReset(cleanup, events);
+  window.addEventListener('pointermove', onPointerMove, options);
+  window.addEventListener('pointerup', onPointerUp, options);
+  window.addEventListener('pointercancel', event => {
+    if (event.pointerId === e.pointerId) cleanup();
+  }, options);
+  window.addEventListener('keydown', onKeyDown, options);
 }

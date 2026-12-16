@@ -8,7 +8,7 @@
     selectVisible, type FileColumn, type FileRow, type FileSort
   } from '../lib/filesView';
   import {
-    beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
+    attachmentDragTargets, beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import type { Attachment, Item } from '../lib/types';
   import AssetPreview from './AssetPreview.svelte';
@@ -53,7 +53,6 @@
   let expanded = $state('');
   let anchor = '';
   let rangeBase: Attachment[] | undefined;
-  let dragged = false;
   const filters = $derived($pager.page ? extensionFilters($pager.page, extension) : []);
   const rows = $derived(fileRows($pager.page));
   const visible = $derived(rows.map(row => row.file));
@@ -166,7 +165,7 @@
   }
 
   function clickRow(e: MouseEvent, row: FileRow) {
-    if (dragged || (e.target instanceof Element && e.target.closest('button, input'))) return;
+    if (e.target instanceof Element && e.target.closest('button, input')) return;
     if (e.shiftKey || e.metaKey || e.ctrlKey) toggle(row.file, e.shiftKey);
     else if (e.detail === 2) {
       expanded = '';
@@ -176,17 +175,14 @@
   }
 
   function targets(file: Attachment) {
-    return selectedIds.has(file.id) ? selectedAttachments : [file];
+    return attachmentDragTargets(file, selectedIds.has(file.id), selectedAttachments);
   }
 
   function pointerDown(e: PointerEvent, row: FileRow) {
-    dragged = false;
     if (e.target instanceof Element && e.target.closest('button, input')) return;
     (e.currentTarget as HTMLElement).focus({ preventScroll: true });
     if (!native || row.file.source_offline || e.shiftKey || e.metaKey || e.ctrlKey) return;
-    beginNativePointerDrag(e, () => targets(row.file), {
-      onDragStart: () => dragged = true, onError: onDragError
-    });
+    beginNativePointerDrag(e, () => targets(row.file), { onError: onDragError });
   }
 
   const textLimit = 64 * 1024;

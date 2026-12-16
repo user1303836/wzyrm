@@ -69,6 +69,7 @@ export function installEdgeScroll() {
     if (!(e.relatedTarget instanceof Node && viewport?.contains(e.relatedTarget))) stop();
   }, options);
   window.addEventListener('pointerdown', e => {
+    end();
     if (e.button === 0 && e.target instanceof Element && e.target.closest('[data-move-item-grip], [data-wzyrm-part="shelf"] .tile')) {
       pointer = e.pointerId;
     }

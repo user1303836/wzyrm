@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { beginChannelMovePointerDrag, isInternalMoveDragActive, subscribeDragPreview } from '../src/lib/dragPreview.ts';
 
 const hooks = registerHooks({
   resolve(id, context, next) {
     if (!context.parentURL?.endsWith('/native.ts') || !id.startsWith('./')) return next(id, context);
     if (id === './api' || id === './usage' || id === './offline') {
-      const stub = 'export const getEffectiveHubUrl = () => "https://hub.test", isLoopbackHub = () => false, getAuthToken = () => null, ' +
-        'getStoredLibraryId = () => "library", fileLink = null, getDownloadUrl = null, resolveAssetUrl = null, recordFiles = () => {}';
+      const stub = 'export const getEffectiveHubUrl = () => window.hub, isLoopbackHub = () => false, getAuthToken = () => window.token, ' +
+        'getStoredLibraryId = () => window.library, fileLink = f => f.content_url, getDownloadUrl = null, resolveAssetUrl = url => url, recordFiles = () => {}';
       return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true };
     }
     return next(id + '.ts', context);
@@ -17,7 +18,9 @@ const native = await import('../src/lib/native.ts');
 hooks.deregister();
 
 function desktop(t, invoke) {
-  globalThis.window = { __TAURI_INTERNALS__: { invoke } };
+  globalThis.window = Object.assign(new EventTarget(), {
+    __TAURI_INTERNALS__: { invoke }, hub: 'https://hub.test', library: 'library', token: null
+  });
   t.after(() => {
     native.markOutboundDragEnd();
     native.clearDragCache();
@@ -26,6 +29,381 @@ function desktop(t, invoke) {
 }
 
 const files = ['left', 'right'].map(id => ({ id, filename: id + '.wav', content_url: '/' + id }));
+const flush = () => new Promise(setImmediate);
+function pointer(type, data = {}) {
+  const event = Object.assign(new Event(type, { cancelable: true }), {
+    clientX: 0, clientY: 0, pointerId: 1, isPrimary: true, button: 0, buttons: 1, ...data
+  });
+  window.dispatchEvent(event);
+  return event;
+}
+
+test('native recognition survives a transient button sample and an unrelated pointer release', async t => {
+  const calls = [];
+  desktop(t, async cmd => {
+    calls.push(cmd);
+    if (cmd === 'prepare_drag_files') return ['/left'];
+  });
+  const errors = [];
+  native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], { onError: msg => errors.push(msg) });
+  pointer('pointermove', { clientX: 12, buttons: 0 });
+  pointer('pointerup', { pointerId: 2 });
+  pointer('pointermove', { pointerId: 2, clientX: 10 });
+  pointer('pointermove', { clientX: 5 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files']);
+  pointer('pointermove', { clientX: 8 });
+  pointer('pointermove', { clientX: 14 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files', 'start_native_drag']);
+  assert.deepEqual(errors, []);
+});
+
+test('a lost pointerup cannot start the old file or dismiss a newer preview', async t => {
+  const preparations = files.map(() => Promise.withResolvers());
+  const starts = [], errors = [];
+  let preview;
+  desktop(t, async (cmd, { items, paths }) => {
+    if (cmd === 'prepare_drag_files') return preparations[files.findIndex(f => f.id === items[0].id)].promise;
+    starts.push(paths);
+  });
+  t.after(subscribeDragPreview(state => preview = state));
+  for (const file of files) {
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [file], { onError: msg => errors.push(msg) });
+    pointer('pointermove', { clientX: 9 });
+    assert.equal(preview.title, file.filename);
+  }
+  preparations[0].resolve(['/left']);
+  await flush();
+  assert.deepEqual(starts, []);
+  assert.ok(preview.active);
+  preparations[1].resolve(['/right']);
+  await flush();
+  assert.deepEqual(starts, [['/right']]);
+  assert.deepEqual(errors, []);
+  assert.ok(!preview.active);
+});
+
+test('Escape, a hidden window and pointer cancellation disarm pending drags', async t => {
+  let pending;
+  desktop(t, async cmd => {
+    assert.equal(cmd, 'prepare_drag_files');
+    return pending.promise;
+  });
+  let preview;
+  t.after(subscribeDragPreview(state => preview = state));
+  for (const event of ['keydown', 'pointercancel', 'blur', 'visibilitychange', 'pagehide']) {
+    native.clearDragCache();
+    pending = Promise.withResolvers();
+    const preparing = [], errors = [];
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], {
+      onPreparingChange: value => preparing.push(value), onError: msg => errors.push(msg)
+    });
+    pointer('pointermove', { clientX: 9 });
+    pointer(event, { key: 'Escape' });
+    assert.ok(!preview.active, event);
+    assert.deepEqual(preparing, [true, false], event);
+    pending.resolve(['/left']);
+    await flush();
+    assert.deepEqual(errors, [], event);
+  }
+});
+
+test('shelf drags may cross the threshold inside the track before leaving it', async t => {
+  const starts = [];
+  desktop(t, async (cmd, args) => cmd === 'prepare_drag_files' ? ['/left'] : starts.push(args.paths));
+  native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], { shouldStart: e => e.clientY > 30 });
+  pointer('pointermove', { clientX: 20 });
+  await flush();
+  assert.deepEqual(starts, []);
+  pointer('pointermove', { clientY: 40 });
+  await flush();
+  assert.deepEqual(starts, [['/left']]);
+});
+
+test('native string rejections reach the error handler and the next gesture can start', async t => {
+  const messages = [];
+  let starts = 0;
+  desktop(t, async cmd => {
+    if (cmd === 'prepare_drag_files') return ['/left'];
+    if (!starts++) throw 'File staged. Drag again to export.';
+  });
+  for (let i = 0; i < 2; ++i) {
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], { onError: msg => messages.push(msg) });
+    pointer('pointermove', { clientX: 12 });
+    await flush();
+  }
+  assert.equal(starts, 2);
+  assert.deepEqual(messages, ['File staged. Drag again to export.']);
+});
+
+test('new presses recover lost end events without opening a self-drop gap', t => {
+  desktop(t, async () => {});
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  const external = { dataTransfer: { types: ['Files'] } };
+  for (const start of [native.markBrowserInternalDragStart, native.markOutboundDragStart]) {
+    start();
+    pointer('pointerdown');
+    t.mock.timers.tick(749);
+    assert.ok(native.shouldIgnoreFileDrop(external));
+    t.mock.timers.tick(1);
+    assert.ok(!native.shouldIgnoreFileDrop(external));
+    t.mock.timers.setTime(Date.now() - 10_000);
+    assert.ok(!native.shouldIgnoreFileDrop(external), 'a clock adjustment must not revive an old drag');
+    assert.ok(native.shouldIgnoreFileDrop({ dataTransfer: { types: ['Files', 'application/x-wzyrm-attachment'] } }));
+  }
+});
+
+test('late native events cannot clear a newer guard or restart its grace period', async t => {
+  desktop(t, async () => {});
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  const handlers = new Map();
+  window.__TAURI__ = { event: { listen: async (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name); } } };
+  const stop = await native.subscribeNativeOutboundDragEvents();
+  const emit = (event, generation) => handlers.get('wzyrm://outbound-drag-' + event)({ payload: { generation, filenames: [] } });
+  emit('start', 1);
+  emit('start', 2);
+  emit('end', 1);
+  t.mock.timers.tick(1000);
+  assert.ok(native.isOutboundDragActive());
+  emit('end', 2);
+  t.mock.timers.tick(750);
+  emit('start', 1);
+  emit('end', 2);
+  assert.ok(!native.isOutboundDragActive());
+  native.markOutboundDragStart();
+  emit('end', 3);
+  t.mock.timers.tick(750);
+  emit('start', 3);
+  assert.ok(!native.isOutboundDragActive(), 'an end delivered before its start retired that generation');
+  stop();
+  assert.equal(handlers.size, 0);
+});
+
+test('a long native drag stays protected until the OS releases it even when end is lost', async t => {
+  let held = true;
+  desktop(t, async cmd => {
+    assert.equal(cmd, 'is_outbound_drag_active');
+    return held;
+  });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  native.markOutboundDragStart();
+  pointer('blur');
+  t.mock.timers.tick(30_000);
+  await flush();
+  t.mock.timers.tick(1000);
+  assert.ok(native.isOutboundDragActive());
+  held = false;
+  pointer('focus');
+  await flush();
+  t.mock.timers.tick(750);
+  assert.ok(!native.isOutboundDragActive());
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  native.markOutboundDragStart();
+  pointer('visibilitychange');
+  await flush();
+  t.mock.timers.tick(750);
+  assert.ok(!native.isOutboundDragActive());
+});
+
+test('lost browser and native ends expire even if the desktop bridge stops responding', async t => {
+  desktop(t, () => new Promise(() => {}));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  for (const start of [native.markBrowserInternalDragStart, native.markOutboundDragStart]) {
+    start();
+    t.mock.timers.tick(30_000);
+    t.mock.timers.tick(3000);
+    t.mock.timers.tick(750);
+    assert.ok(!native.isOutboundDragActive());
+  }
+});
+
+test('ongoing browser drag events keep the self-drop guard alive past the idle deadline', t => {
+  desktop(t, async () => {});
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() + 1000 });
+  native.markBrowserInternalDragStart();
+  t.mock.timers.tick(20_000);
+  pointer('drag');
+  t.mock.timers.tick(11_000);
+  t.mock.timers.tick(750);
+  assert.ok(native.isOutboundDragActive());
+  pointer('drop');
+  t.mock.timers.tick(750);
+  assert.ok(!native.isOutboundDragActive());
+});
+
+test('interrupted channel moves release selection and never drop through a later gesture', t => {
+  desktop(t, async () => {});
+  globalThis.document = { body: { style: { userSelect: 'text' } } };
+  t.after(() => { delete globalThis.document; });
+  let ended = 0;
+  const down = pointer('pointerdown');
+  beginChannelMovePointerDrag(down, {
+    itemIds: ['one'], preview: { kind: 'item', title: 'one' },
+    onDragEnd: () => ended++, onDropChannel: () => assert.fail('stale drop')
+  });
+  pointer('pointermove', { clientX: 12 });
+  assert.ok(isInternalMoveDragActive());
+  assert.equal(document.body.style.userSelect, 'none');
+  pointer('pointerup', { pointerId: 2 });
+  assert.equal(ended, 0);
+  pointer('pointerdown');
+  assert.equal(ended, 1);
+  assert.equal(document.body.style.userSelect, 'text');
+  pointer('pointerup');
+  assert.equal(ended, 1);
+});
+
+test('dragging a selected file requires a matching selection and keeps its order', () => {
+  const [left, right] = files;
+  for (const selection of [[], [left]]) {
+    assert.deepEqual(native.attachmentDragTargets(right, true, selection), [right]);
+  }
+  assert.deepEqual(native.attachmentDragTargets(right, false, files), [right]);
+  assert.deepEqual(native.attachmentDragTargets(right, true, files), files);
+  const stale = { ...right, source_offline: true };
+  assert.deepEqual(native.attachmentDragTargets(right, true, [stale, left]), [right, left]);
+});
+
+test('a stuck hover releases the shared request and late completion cannot undo a retry', { timeout: 2000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = Promise.withResolvers();
+  let calls = 0;
+  desktop(t, async cmd => {
+    assert.equal(cmd, 'prepare_drag_files');
+    return ++calls === 1 ? stalled.promise : ['/new'];
+  });
+  native.prewarmDragAttachments([files[0]], { eager: true });
+  const drag = native.startNativeDragForAttachments([files[0]]);
+  t.mock.timers.tick(60_000);
+  await assert.rejects(drag, /timed out/i);
+  assert.deepEqual(await native.prepareDragFiles([files[0]]), ['/new']);
+  stalled.resolve(['/old']);
+  await new Promise(setImmediate);
+  assert.deepEqual(await native.prepareDragFiles([files[0]]), ['/new']);
+  assert.equal(calls, 2);
+});
+
+test('clearing an in-flight group cannot replace or untrack the next preparation', async t => {
+  const old = Promise.withResolvers(), next = Promise.withResolvers();
+  let calls = 0;
+  desktop(t, async () => ++calls === 1 ? old.promise : next.promise);
+  native.prewarmDragAttachments(files);
+  native.clearDragCache();
+  native.prewarmDragAttachments(files);
+  old.resolve(['/old-left', '/old-right']);
+  await new Promise(setImmediate);
+  const preparing = native.prepareDragFiles(files);
+  next.resolve(['/new-left', '/new-right']);
+  assert.deepEqual(await preparing, ['/new-left', '/new-right']);
+  assert.equal(calls, 2);
+});
+
+test('changing hubs, library or credentials invalidates both cached groups and pending paths', async t => {
+  let calls = 0;
+  const stalled = Promise.withResolvers();
+  desktop(t, async (cmd, { items }) => {
+    assert.equal(cmd, 'prepare_drag_files');
+    if (++calls === 1) return stalled.promise;
+    return items.map(file => '/' + calls + '/' + file.id);
+  });
+  const first = native.startNativeDragForAttachments(files);
+  window.hub = 'https://new.test';
+  stalled.resolve(['/stale-left', '/stale-right']);
+  await assert.rejects(first, /library|connection/i);
+  assert.deepEqual(await native.prepareDragFiles(files), ['/2/left', '/2/right']);
+  window.token = 'refreshed';
+  assert.deepEqual(await native.prepareDragFiles(files), ['/3/left', '/3/right']);
+  window.library = 'second';
+  assert.deepEqual(await native.prepareDragFiles(files), ['/4/left', '/4/right']);
+  assert.equal(calls, 4);
+});
+
+test('each new press refreshes a mutable linked file and includes its library and content identity', async t => {
+  const linked = { ...files[0], storage_mode: 'linked', blob_hash: 'previous' };
+  const staged = [], starts = [];
+  desktop(t, async (cmd, { items, paths }) => {
+    if (cmd === 'start_native_drag') return starts.push(paths);
+    staged.push(items[0]);
+    return ['/copy-' + staged.length];
+  });
+  for (let i = 0; i < 2; i++) {
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [linked]);
+    await flush();
+    pointer('pointermove', { clientX: 12 });
+    await flush();
+    pointer('pointerup');
+  }
+  assert.deepEqual(starts, [['/copy-1'], ['/copy-2']]);
+  assert.ok(staged.every(item => item.linked && item.library_id === window.library && item.blob_hash === linked.blob_hash));
+});
+
+test('empty, incomplete and failed preparations leave the whole selection retryable', async t => {
+  let result;
+  const starts = [];
+  desktop(t, async (cmd, data) => {
+    if (cmd === 'start_native_drag') return starts.push(data.paths);
+    if (result instanceof Error) throw result;
+    return result;
+  });
+  for (result of [[], ['/one'], ['/one', ''], ['/one', '/two', '/three'], new Error('rejected')]) {
+    await assert.rejects(native.startNativeDragForAttachments(files), /prepare|rejected/i);
+  }
+  assert.deepEqual(starts, []);
+  result = ['/new-one', '/new-two'];
+  assert.ok(await native.startNativeDragForAttachments(files));
+  assert.deepEqual(starts, [result]);
+  await assert.rejects(native.startNativeDragForAttachments(files.map(f => ({ ...f, source_offline: true }))), /offline/i);
+});
+
+test('deleting or restoring one file invalidates its paths and pending batches without losing other files', async t => {
+  const selection = files.map(file => ({ ...file, item_id: 'post' }));
+  let calls = 0;
+  const delayed = Promise.withResolvers();
+  desktop(t, async (cmd, { items }) => {
+    if (++calls === 2) return delayed.promise;
+    return items.map(file => '/' + calls + '/' + file.id);
+  });
+  const [left, right] = selection;
+  await native.prepareDragFiles(selection);
+  native.reconcileDragFiles('post', { attachments: [left] });
+  assert.deepEqual(await native.prepareDragFiles([left]), ['/1/left']);
+  const retry = native.prepareDragFiles([right]);
+  native.reconcileDragFiles('post');
+  await assert.rejects(retry, /changed/);
+  delayed.resolve(['/removed']);
+  assert.deepEqual(await native.prepareDragFiles(selection), ['/3/left', '/3/right']);
+});
+
+test('hover skips large files while deliberate drags stage them in full', async t => {
+  const large = { ...files[1], size_bytes: native.EAGER_PREWARM_MAX_BYTES + 1 };
+  const batches = [];
+  desktop(t, async (cmd, { items }) => {
+    batches.push(items.map(file => file.id));
+    return items.map(file => '/' + file.id);
+  });
+  await native.prepareDragFiles([files[0], large], { eager: true });
+  await native.prepareDragFiles([files[0], large]);
+  assert.deepEqual(batches, [['left'], ['left', 'right']]);
+});
+
+test('a large file can prepare past one minute but a missing reply still expires', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const large = { ...files[0], size_bytes: native.EAGER_PREWARM_MAX_BYTES + 1 };
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  desktop(t, async () => ++calls === 1 ? pending.promise : ['/retry']);
+  const attempt = native.prepareDragFiles([large]);
+  t.mock.timers.tick(60_000);
+  await flush();
+  const same = native.prepareDragFiles([large]);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(14 * 60_000);
+  await assert.rejects(attempt, /timed out/);
+  await assert.rejects(same, /timed out/);
+  assert.deepEqual(await native.prepareDragFiles([large]), ['/retry']);
+});
 
 test('Quick Capture forwards its saved ID to the main window without bringing it forward', async t => {
   const events = [];

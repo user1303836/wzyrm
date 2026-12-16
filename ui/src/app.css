@@ -470,6 +470,7 @@ img.favicon {
   transition-property: background-color, border-color, color, opacity, transform;
 }
 dialog:focus, dialog:focus-visible,
+:is(aside[data-wzyrm-part], main)[tabindex="-1"]:focus,
 :is([role="dialog"], [role="dialog"] > [data-wzyrm-part])[tabindex="-1"]:focus {
   outline: none !important;
 }

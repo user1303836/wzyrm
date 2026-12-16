@@ -1,6 +1,7 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import { paletteChannels, palettePosition } from '../lib/destinations';
+  import { watchDragReset } from '../lib/dragPreview';
   import { isMacPlatform } from '../lib/hotkeys';
   import { dismissLayer } from '../lib/layerStack';
   import { shouldIgnoreFileDrop } from '../lib/native';
@@ -40,6 +41,11 @@
     hover = '';
     count = 0;
   }
+
+  $effect(() => {
+    const dispose = watchDragReset(reset);
+    return () => { dispose(); reset(); };
+  });
 
   function showPalette() {
     if (!pointer || anchor) return;
@@ -94,7 +100,7 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight}
-  ondragenter={over} ondragover={over} ondrop={drop} ondragend={reset} onblur={reset}
+  ondragenter={over} ondragover={over} ondrop={drop} ondragend={reset}
   ondragleave={(e) => { if (!e.relatedTarget) reset(); }}
   onpointermove={(e) => { if (pointer && !e.buttons) reset(); }}
   onkeydown={(e) => {

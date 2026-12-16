@@ -13,8 +13,11 @@ import {
   setTransparentDragImage,
   startDragPreview,
   stopDragPreview,
+  watchDragReset,
+  withinDragGrace,
   type DragPreviewThumb
 } from './dragPreview';
+import { dismissLayer } from './layerStack';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
 
@@ -27,6 +30,9 @@ export interface DragAttachment {
   kind?: string;
   thumb_url?: string | null;
   size_bytes?: number;
+  library_id?: string | null;
+  blob_hash?: string;
+  linked?: boolean;
 }
 
 export interface InstalledApp {
@@ -174,34 +180,53 @@ export async function listenTauriEvent<T>(
   }
 }
 
-const OUTBOUND_DRAG_GRACE_MS = 750;
 const OUTBOUND_DRAG_FAILSAFE_MS = 30000;
-let nativeOutboundDragActive = false;
+let nativeSession: AbortController | undefined;
+let nativeGeneration: number | undefined;
+let latestGeneration = 0;
 let nativeOutboundDragEndedAt = 0;
-let outboundSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 let outboundSubscribed = false;
-let browserInternalDragActive = false;
+let browserSession: AbortController | undefined;
 let browserInternalDragEndedAt = 0;
-let browserDragListenersBound = false;
 
-export function markOutboundDragStart(): void {
-  nativeOutboundDragActive = true;
-  if (outboundSafetyTimer) clearTimeout(outboundSafetyTimer);
-  outboundSafetyTimer = setTimeout(() => {
-    outboundSafetyTimer = null;
-    if (nativeOutboundDragActive) {
-      nativeOutboundDragActive = false;
-      nativeOutboundDragEndedAt = Date.now();
-    }
-  }, OUTBOUND_DRAG_FAILSAFE_MS);
+export function markOutboundDragStart(generation?: number): void {
+  if (generation !== undefined) {
+    if (generation <= latestGeneration) return;
+    latestGeneration = generation;
+  }
+  nativeSession?.abort();
+  nativeSession = new AbortController();
+  const { signal } = nativeSession;
+  nativeGeneration = generation;
+  let timer = setTimeout(check, OUTBOUND_DRAG_FAILSAFE_MS);
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  window.addEventListener('pointerdown', e => {
+    if (e.button === 0 && e.isPrimary !== false) markOutboundDragEnd();
+  }, { capture: true, signal });
+  // A real drag can cross Spaces and remain held for longer than the watchdog.
+  window.addEventListener('focus', check, { signal });
+  window.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }, { signal });
+  function check() {
+    clearTimeout(timer);
+    const fallback = setTimeout(() => markOutboundDragEnd(), 3000);
+    timer = fallback;
+    void invokeTauri<boolean>('is_outbound_drag_active').then(active => {
+      if (signal.aborted || timer !== fallback) return;
+      clearTimeout(timer);
+      if (active) timer = setTimeout(check, OUTBOUND_DRAG_FAILSAFE_MS);
+      else markOutboundDragEnd();
+    }).catch(() => {});
+  }
 }
 
-export function markOutboundDragEnd(): void {
-  if (outboundSafetyTimer) {
-    clearTimeout(outboundSafetyTimer);
-    outboundSafetyTimer = null;
+export function markOutboundDragEnd(generation?: number): void {
+  if (generation !== undefined && generation !== nativeGeneration) {
+    if (generation <= latestGeneration) return;
+    latestGeneration = generation;
   }
-  nativeOutboundDragActive = false;
+  if (!nativeSession) return;
+  nativeSession.abort();
+  nativeSession = undefined;
   nativeOutboundDragEndedAt = Date.now();
 }
 
@@ -215,33 +240,33 @@ export async function checkNativeOutboundDragActive(): Promise<boolean> {
   }
 }
 
-function bindBrowserInternalDragListeners(): void {
-  if (browserDragListenersBound || typeof window === 'undefined') return;
-  browserDragListenersBound = true;
-  const finish = () => {
-    if (!browserInternalDragActive) return;
-    browserInternalDragActive = false;
-    browserInternalDragEndedAt = Date.now();
-  };
-  window.addEventListener('dragend', finish, true);
-  // Bubble-phase drop lets Composer/App see active=true first, then starts the grace window even if dragend never fires.
-  window.addEventListener('drop', finish, false);
-}
-
 export function markBrowserInternalDragStart(): void {
-  bindBrowserInternalDragListeners();
-  browserInternalDragActive = true;
+  browserSession?.abort();
+  const session = new AbortController();
+  browserSession = session;
+  const { signal } = session;
+  const finish = () => {
+    session.abort();
+    browserSession = undefined;
+    browserInternalDragEndedAt = Date.now();
+    stopDragPreview();
+  };
+  watchDragReset(finish, session);
+  window.addEventListener('dragend', finish, { capture: true, signal });
+  // A handled drop can stop propagation. The grace period still covers delivery.
+  window.addEventListener('drop', finish, { capture: true, signal });
+  window.addEventListener('pointermove', e => { if (!e.buttons) finish(); }, { signal });
+  let timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  window.addEventListener('drag', () => {
+    clearTimeout(timer);
+    timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  }, { capture: true, signal });
+  signal.addEventListener('abort', () => clearTimeout(timer));
 }
 
 export function isOutboundDragActive(): boolean {
-  const now = Date.now();
-  if (nativeOutboundDragActive || now - nativeOutboundDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
-    return true;
-  }
-  if (browserInternalDragActive || now - browserInternalDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
-    return true;
-  }
-  return isInternalMoveDragActive();
+  return !!nativeSession || !!browserSession || withinDragGrace(nativeOutboundDragEndedAt)
+    || withinDragGrace(browserInternalDragEndedAt) || isInternalMoveDragActive();
 }
 
 export function shouldIgnoreFileDrop(e: DragEvent): boolean {
@@ -258,14 +283,11 @@ export function shouldIgnoreFileDrop(e: DragEvent): boolean {
 export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
   if (!isTauri()) return () => {};
   outboundSubscribed = true;
-  const unStart = await listenTauriEvent<{ filenames?: string[] }>(
-    'wzyrm://outbound-drag-start',
-    () => markOutboundDragStart()
-  );
-  const unEnd = await listenTauriEvent<{ filenames?: string[] }>(
-    'wzyrm://outbound-drag-end',
-    () => markOutboundDragEnd()
-  );
+  type OutboundEvent = { filenames: string[]; generation: number };
+  const [unStart, unEnd] = await Promise.all([
+    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-start', event => markOutboundDragStart(event.generation)),
+    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-end', event => markOutboundDragEnd(event.generation))
+  ]);
   return () => {
     outboundSubscribed = false;
     unStart();
@@ -273,22 +295,50 @@ export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
   };
 }
 
-// Key by id + content_url so trimmed audio slices with query params never collide with the full file.
-const preparedPathCache = new Map<string, string>();
-const preparedGroupCache = new Set<string>();
-const inflightPrepares = new Map<string, Promise<string | null>>();
+type DragScope = { hubUrl: string; token: string | null; library: string | null };
+type PendingDrag = { files: Attachment[]; promise: Promise<string[]>; cancel: () => void };
 
-function dragCacheKey(att: Pick<Attachment, 'id' | 'content_url' | 'filename'>): string {
-  return `${att.id}::${att.content_url}::${att.filename}`;
+let dragScope: DragScope | undefined;
+const preparedPathCache = new Map<string, { path: string; itemId: string; id: string }>();
+const preparedGroupCache = new Set<string>();
+const inflightPrepares = new Map<string, PendingDrag>();
+
+function currentDragScope(): DragScope {
+  const hubUrl = getEffectiveHubUrl(), token = getAuthToken(), library = getStoredLibraryId();
+  if (!dragScope || dragScope.hubUrl !== hubUrl || dragScope.token !== token || dragScope.library !== library) {
+    clearDragCache();
+    dragScope = { hubUrl, token, library };
+  }
+  return dragScope;
 }
 
-function dragGroupKey(attachments: Pick<Attachment, 'id' | 'content_url' | 'filename'>[]): string {
-  return attachments.map(dragCacheKey).join('|');
+function dragCacheKey(att: Attachment) {
+  return JSON.stringify([att.id, att.content_url, att.filename, att.blob_hash, att.size_bytes, att.storage_mode]);
+}
+
+function dragGroupKey(attachments: Attachment[]) {
+  return JSON.stringify(attachments.map(dragCacheKey));
+}
+
+function cachedPaths(files: Attachment[]): string[] | undefined {
+  if (files.length > 1 && !preparedGroupCache.has(dragGroupKey(files))) return;
+  const paths: string[] = [];
+  for (const file of files) {
+    const staged = preparedPathCache.get(dragCacheKey(file));
+    if (!staged) return;
+    paths.push(staged.path);
+  }
+  return paths;
+}
+
+export function attachmentDragTargets(file: Attachment, selected: boolean, selection: Attachment[]): Attachment[] {
+  if (!selected || !selection.some(entry => entry.id === file.id)) return [file];
+  return selection.map(entry => entry.id === file.id ? file : entry);
 }
 
 function toDragAttachment(
   att: Pick<Attachment, 'id' | 'filename' | 'content_url'> &
-    Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes'>>
+    Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes' | 'blob_hash' | 'storage_mode'>>
 ): DragAttachment {
   return {
     id: att.id,
@@ -296,7 +346,10 @@ function toDragAttachment(
     content_url: att.content_url,
     kind: att.kind,
     thumb_url: att.thumb_url ?? null,
-    size_bytes: att.size_bytes
+    size_bytes: att.size_bytes,
+    library_id: getStoredLibraryId(),
+    blob_hash: att.blob_hash,
+    linked: att.storage_mode === 'linked'
   };
 }
 
@@ -314,6 +367,8 @@ function buildAttachmentPreviewThumbs(attachments: Attachment[]): DragPreviewThu
 }
 
 export function clearDragCache(): void {
+  dragScope = undefined;
+  for (const pending of inflightPrepares.values()) pending.cancel();
   preparedPathCache.clear();
   preparedGroupCache.clear();
   inflightPrepares.clear();
@@ -345,9 +400,27 @@ async function prepareGeneratedDrag(file: Attachment): Promise<string[]> {
 }
 
 export function forgetGeneratedFile(file: Attachment) {
-  const key = dragCacheKey(file);
-  preparedPathCache.delete(key);
-  void inflightPrepares.get(key)?.then(() => preparedPathCache.delete(key));
+  const key = dragGroupKey([file]);
+  inflightPrepares.get(key)?.cancel();
+  inflightPrepares.delete(key);
+  preparedPathCache.delete(dragCacheKey(file));
+}
+
+export function reconcileDragFiles(itemId: string, source?: Item) {
+  if (!preparedPathCache.size && !inflightPrepares.size) return;
+  const missing = (id: string) => !source?.attachments?.some(file => file.id === id) && !(source && id === 'note-' + itemId);
+  for (const [key, staged] of preparedPathCache) {
+    if (staged.itemId === itemId && missing(staged.id)) {
+      preparedPathCache.delete(key);
+      preparedGroupCache.clear();
+    }
+  }
+  for (const [key, pending] of inflightPrepares) {
+    if (pending.files.some(file => file.item_id === itemId && missing(file.id))) {
+      pending.cancel();
+      inflightPrepares.delete(key);
+    }
+  }
 }
 
 export async function prepareDragFiles(
@@ -355,75 +428,53 @@ export async function prepareDragFiles(
   opts?: { eager?: boolean }
 ): Promise<string[]> {
   if (!isTauri() || attachments.length === 0) return [];
-
   const eager = Boolean(opts?.eager);
-  const valid = attachments.filter((a) => {
-    if (a.source_offline) return false;
-    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
-    return true;
+  const files = attachments.filter(a => !a.source_offline && (!eager || (a.size_bytes ?? 0) <= EAGER_PREWARM_MAX_BYTES));
+  if (!files.length) return [];
+
+  const scope = currentDragScope();
+  const cached = cachedPaths(files);
+  if (cached) return cached;
+  const key = dragGroupKey(files);
+  const pending = inflightPrepares.get(key);
+  if (pending) return pending.promise;
+
+  const { hubUrl, token } = scope;
+  const request = files.length === 1 && files[0].content_url.startsWith('blob:')
+    ? prepareGeneratedDrag(files[0])
+    : invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: files.map(toDragAttachment), eager });
+
+  // The native download has its own idle timeout. Also bound a lost IPC response.
+  const large = files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0) > EAGER_PREWARM_MAX_BYTES;
+  let timer: ReturnType<typeof setTimeout>;
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new Error('The file or library changed. Drag again to export.'));
+    timer = setTimeout(() => reject(new Error('Preparing files timed out. Check the hub connection and drag again.')),
+      large ? 15 * 60_000 : 60_000);
   });
-  if (valid.length === 0) return [];
-
-  const groupKey = dragGroupKey(valid);
-  const missing = valid.filter((a) => !preparedPathCache.has(dragCacheKey(a)));
-  const needsGroupPreview = valid.length > 1 && !preparedGroupCache.has(groupKey);
-
-  if (missing.length > 0 || needsGroupPreview) {
-    const hubUrl = getEffectiveHubUrl();
-    const token = getAuthToken();
-    const batch = valid.length > 1 ? valid : missing;
-    const paths = batch.length === 1 && batch[0].content_url.startsWith('blob:')
-      ? await prepareGeneratedDrag(batch[0])
-      : await invokeTauri<string[]>('prepare_drag_files', { hubUrl, token, items: batch.map(toDragAttachment), eager });
-    batch.forEach((att, idx) => {
-      if (paths[idx]) {
-        preparedPathCache.set(dragCacheKey(att), paths[idx]);
-      }
-    });
-    if (valid.length > 1 && paths.length === valid.length) {
-      preparedGroupCache.add(groupKey);
+  const promise: Promise<string[]> = Promise.race([request, cancelled]).then(paths => {
+    if (scope !== currentDragScope() || inflightPrepares.get(key)?.promise !== promise) {
+      throw new Error('The file or library changed. Drag again to export.');
     }
-  }
-
-  return valid
-    .map((a) => preparedPathCache.get(dragCacheKey(a)))
-    .filter((p): p is string => Boolean(p));
+    if (!Array.isArray(paths) || paths.length !== files.length || !files.every((_, i) => typeof paths[i] === 'string' && paths[i].trim())) {
+      throw new Error('Could not prepare every file. Drag again to retry.');
+    }
+    files.forEach((file, i) => {
+      preparedPathCache.set(dragCacheKey(file), { path: paths[i], itemId: file.item_id, id: file.id });
+    });
+    if (files.length > 1) preparedGroupCache.add(key);
+    return paths;
+  }).finally(() => {
+    clearTimeout(timer);
+    if (inflightPrepares.get(key)?.promise === promise) inflightPrepares.delete(key);
+  });
+  inflightPrepares.set(key, { files, promise, cancel });
+  return promise;
 }
 
-export function prewarmDragAttachments(
-  attachments: Attachment[],
-  opts?: { eager?: boolean }
-): void {
-  if (!isTauri() || attachments.length === 0) return;
-  const eager = Boolean(opts?.eager);
-  const valid = attachments.filter((a) => {
-    if (a.source_offline) return false;
-    if (eager && (a.size_bytes ?? 0) > EAGER_PREWARM_MAX_BYTES) return false;
-    return true;
-  });
-  if (valid.length === 0) return;
-
-  const groupKey = dragGroupKey(valid);
-  const needsGroup = valid.length > 1 && !preparedGroupCache.has(groupKey) && !inflightPrepares.has(groupKey);
-  const toWarm = valid.filter((a) => {
-    const key = dragCacheKey(a);
-    return !preparedPathCache.has(key) && !inflightPrepares.has(key);
-  });
-  if (toWarm.length === 0 && !needsGroup) return;
-
-  const targetList = needsGroup ? valid : toWarm;
-  const inflightKeys = needsGroup ? [groupKey, ...toWarm.map(dragCacheKey)] : toWarm.map(dragCacheKey);
-
-  const p = prepareDragFiles(targetList, { eager })
-    .then(() => null)
-    .catch(() => null)
-    .finally(() => {
-      for (const k of inflightKeys) inflightPrepares.delete(k);
-    });
-
-  for (const k of inflightKeys) {
-    inflightPrepares.set(k, p);
-  }
+export function prewarmDragAttachments(attachments: Attachment[], opts?: { eager?: boolean }): void {
+  void prepareDragFiles(attachments, opts).catch(() => {});
 }
 
 export async function startNativeDrag(
@@ -431,12 +482,11 @@ export async function startNativeDrag(
   iconPath?: string | null,
   items?: DragAttachment[] | null
 ): Promise<void> {
-  if (!isTauri() || paths.length === 0) return;
-  if (!outboundSubscribed) {
-    await subscribeNativeOutboundDragEvents();
-  }
+  if (!isTauri() || !paths.length) throw new Error('Desktop drag unavailable.');
+  if (!outboundSubscribed) void subscribeNativeOutboundDragEvents();
   stopDragPreview();
   markOutboundDragStart();
+  const session = nativeSession;
   try {
     // On macOS, start_native_drag returns when NSDraggingSession begins; wzyrm://outbound-drag-end clears the guard on drop/cancel.
     await invokeTauri<void>('start_native_drag', {
@@ -445,7 +495,7 @@ export async function startNativeDrag(
       items: items ?? null
     });
   } catch (err) {
-    markOutboundDragEnd();
+    if (session === nativeSession) markOutboundDragEnd();
     throw err;
   }
 }
@@ -471,15 +521,16 @@ export async function startNativeDragForAttachments(
     onDeferredReady?: () => void;
   }
 ): Promise<boolean> {
-  if (!isTauri() || attachments.length === 0) return false;
+  if (!isTauri()) return false;
 
   const valid = attachments.filter((a) => !a.source_offline);
-  if (valid.length === 0) return false;
+  if (!valid.length) throw new Error(attachments.length ? 'These files are offline.' : 'No files to drag.');
 
-  const library = getStoredLibraryId();
+  const scope = currentDragScope();
   const dragItems = valid.map(toDragAttachment);
   const start = async (paths: string[], retry = true): Promise<boolean> => {
-    if (paths.length !== valid.length) return false;
+    if (scope !== currentDragScope()) throw new Error('The library changed. Drag again to export.');
+    if (paths.length !== valid.length) throw new Error('Could not prepare every file. Drag again to retry.');
     if (opts?.shouldCommit && !opts.shouldCommit()) {
       opts.onDeferredReady?.();
       return false;
@@ -489,7 +540,7 @@ export async function startNativeDragForAttachments(
     } catch (error) {
       // Rust can evict staged files while the window still remembers their paths.
       const message = error instanceof Error ? error.message : String(error);
-      if (!message.startsWith('file does not exist on disk: ')) throw error;
+      if (!message.startsWith('file does not exist on disk: ') || scope !== currentDragScope()) throw error;
       for (const file of valid) preparedPathCache.delete(dragCacheKey(file));
       preparedGroupCache.delete(dragGroupKey(valid));
       if (!retry) throw error;
@@ -500,26 +551,33 @@ export async function startNativeDragForAttachments(
         opts?.onPreparingChange?.(false);
       }
     }
-    recordDrag(valid, library);
+    recordDrag(valid, scope.library);
     return true;
   };
-  const allCached =
-    valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
-    (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
-  if (allCached) {
-    const paths = valid.map((a) => preparedPathCache.get(dragCacheKey(a))!);
-    return await start(paths);
-  }
+  const cached = cachedPaths(valid);
+  if (cached) return start(cached);
 
   opts?.onPreparingChange?.(true);
   try {
-    const pending = inflightPrepares.get(dragGroupKey(valid));
-    if (pending) await pending;
-    const paths = await prepareDragFiles(valid);
-    return await start(paths);
+    return await start(await prepareDragFiles(valid));
   } finally {
     opts?.onPreparingChange?.(false);
   }
+}
+
+let pointerGesture = 0;
+
+// AppKit can swallow the release, or WebKit can send a click long after staging began.
+function suppressDragClick(source: EventTarget | null) {
+  if (!source) return;
+  const events = new AbortController();
+  const clear = watchDragReset(() => events.abort(), events);
+  source.addEventListener('click', event => {
+    if (!(event as MouseEvent).detail) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    clear();
+  }, { capture: true, signal: events.signal });
 }
 
 export function beginNativePointerDrag(
@@ -532,87 +590,92 @@ export function beginNativePointerDrag(
     onError?: (err: string) => void;
   }
 ): void {
-  if (!isTauri() || e.button !== 0) return;
+  if (!isTauri() || e.button !== 0 || e.isPrimary === false) return;
   const targets = getTargets();
-  if (targets.length === 0) return;
-
-  prewarmDragAttachments(targets);
-
-  const startX = e.clientX;
-  const startY = e.clientY;
+  if (!targets.length) return;
+  const gesture = ++pointerGesture;
+  const source = e.currentTarget;
+  const scope = currentDragScope();
+  const events = new AbortController();
+  const { signal } = events;
+  const options = { capture: true, signal };
   let fired = false;
   let released = false;
+  let preparing = false;
 
-  const stopMoveTracking = () => {
-    window.removeEventListener('pointermove', onMove);
-  };
+  function setPreparing(value: boolean) {
+    if (preparing === value || signal.aborted) return;
+    preparing = value;
+    opts?.onPreparingChange?.(value);
+  }
 
-  const cleanupReleaseTracking = () => {
-    window.removeEventListener('pointerup', onRelease);
-    window.removeEventListener('pointercancel', onRelease);
-    window.removeEventListener('blur', onRelease);
-  };
-
-  const onRelease = () => {
-    released = true;
-    stopMoveTracking();
-    cleanupReleaseTracking();
-    stopDragPreview();
-  };
+  function finish() {
+    if (signal.aborted) return;
+    setPreparing(false);
+    events.abort();
+    if (fired) stopDragPreview();
+  }
 
   const onMove = (me: PointerEvent) => {
-    if (fired || released || me.pointerId !== e.pointerId) return;
-    if ((me.buttons & 1) === 0) {
-      onRelease();
-      return;
+    // A move can sample the button mask out of step with pointerup. Wait for
+    // a positive primary sample, but don't disarm on one empty sample.
+    if (fired || me.pointerId !== e.pointerId || !(me.buttons & 1)) return;
+    if (Math.hypot(me.clientX - e.clientX, me.clientY - e.clientY) < 6) return;
+    if (opts?.shouldStart && !opts.shouldStart(me)) return;
+    if (scope !== currentDragScope()) return finish();
+    fired = true;
+    suppressDragClick(source);
+    opts?.onDragStart?.();
+    const valid = targets.filter(a => !a.source_offline);
+    if (valid.length && !cachedPaths(valid)) {
+      const first = valid[0];
+      startDragPreview({
+        kind: 'file',
+        title: valid.length === 1 ? first.filename : `${valid.length} files`,
+        subtitle: 'Preparing native drag…',
+        thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
+        thumbs: buildAttachmentPreviewThumbs(valid),
+        icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
+        count: valid.length
+      }, me.clientX, me.clientY);
     }
-    if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 6) {
-      if (opts?.shouldStart && !opts.shouldStart(me)) return;
-      fired = true;
-      stopMoveTracking();
-      opts?.onDragStart?.();
-      const valid = targets.filter((a) => !a.source_offline);
-      const allCached =
-        valid.length > 0 &&
-        valid.every((a) => preparedPathCache.has(dragCacheKey(a))) &&
-        (valid.length <= 1 || preparedGroupCache.has(dragGroupKey(valid)));
-      if (!allCached && valid.length > 0) {
-        const first = valid[0];
-        startDragPreview(
-          {
-            kind: 'file',
-            title: valid.length === 1 ? first.filename : `${valid.length} files`,
-            subtitle: 'Preparing native drag…',
-            thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
-            thumbs: buildAttachmentPreviewThumbs(valid),
-            icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
-            count: valid.length
-          },
-          me.clientX,
-          me.clientY
-        );
+    void startNativeDragForAttachments(targets, {
+      onPreparingChange: setPreparing,
+      shouldCommit: () => !signal.aborted && gesture === pointerGesture,
+      onDeferredReady: () => {
+        if (released && gesture === pointerGesture) opts?.onError?.('File staged — drag again to export.');
       }
-      startNativeDragForAttachments(targets, {
-        onPreparingChange: opts?.onPreparingChange,
-        shouldCommit: () => !released,
-        onDeferredReady: () => {
-          opts?.onError?.('File staged — drag again to export.');
-        }
-      })
-        .catch((err) => {
-          opts?.onError?.(err instanceof Error ? err.message : 'Native drag failed');
-        })
-        .finally(() => {
-          cleanupReleaseTracking();
-          stopDragPreview();
-        });
-    }
+    }).catch(err => {
+      if (gesture === pointerGesture && (!signal.aborted || released)) {
+        opts?.onError?.(err instanceof Error ? err.message : String(err || 'Native drag failed'));
+      }
+    }).finally(finish);
   };
 
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onRelease);
-  window.addEventListener('pointercancel', onRelease);
-  window.addEventListener('blur', onRelease);
+  // An external editor can change a linked original without updating the post.
+  for (const file of targets) {
+    if (file.storage_mode === 'linked') preparedPathCache.delete(dragCacheKey(file));
+  }
+  prewarmDragAttachments(targets);
+  // Keep clicks on the original child (e.g. an image inside a preview button).
+  const target = e.target as Element | null;
+  try { target?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
+  watchDragReset(finish, events);
+  window.addEventListener('pointermove', onMove, options);
+  window.addEventListener('pointerup', event => {
+    if (event.pointerId !== e.pointerId) return;
+    released = true;
+    finish();
+  }, options);
+  window.addEventListener('pointercancel', event => {
+    if (event.pointerId === e.pointerId) finish();
+  }, options);
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (fired) dismissLayer(event, [finish]);
+    else finish();
+  }, options);
+  window.addEventListener('dragstart', event => event.preventDefault(), options);
 }
 
 export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {

@@ -5,7 +5,7 @@
   import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { audioAnalyses, audioEngine, analyzeFile, sampleEditor, type AudioTarget } from '../lib/audioEngine';
   import { audioEstimates, audioRows, type AudioRow } from '../lib/audioMetadata';
-  import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
+  import { attachmentDragTargets, beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { channelLabel } from '../lib/channels';
   import { formatDurationPrecise } from '../lib/format';
   import AudioVolume from './AudioVolume.svelte';
@@ -151,7 +151,7 @@
   }
 
   function dragTargets(file: Attachment) {
-    return selectedIds.has(file.id) ? selectedAttachments : [file];
+    return attachmentDragTargets(file, selectedIds.has(file.id), selectedAttachments);
   }
 </script>
 

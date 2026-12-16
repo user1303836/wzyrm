@@ -15,6 +15,7 @@
   import { mediaSource, regionAttachment, type Region } from '../lib/pieces';
   import { getDownloadUrl, resolveAssetUrl, savePiece } from '../lib/api';
   import {
+    attachmentDragTargets,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -356,10 +357,7 @@
   }
 
   function dragTargets(): Attachment[] {
-    if (selected && selectedGroup.length > 0) {
-      return selectedGroup;
-    }
-    return [attachment];
+    return attachmentDragTargets(attachment, selected, selectedGroup);
   }
 
   function handleHandlePointerDown(e: PointerEvent) {

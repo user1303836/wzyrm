@@ -308,15 +308,14 @@ mod tests {
             ..Default::default()
         };
         for id in ["a", "b", "c"] {
-            fs::create_dir_all(cache.join(id)).await.unwrap();
             let name = if id == "c" {
                 "proof #1.pdf"
             } else {
                 "image.png"
             };
-            fs::write(cache.join(id).join(name), b"original")
-                .await
-                .unwrap();
+            let path = file(id, name).file.cache_path(&cache, &hub.url, None);
+            fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+            fs::write(path, b"original").await.unwrap();
         }
         let image = file("a", "../../image.png");
         let editable = image

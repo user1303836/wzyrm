@@ -283,7 +283,7 @@ This is a signature realization of `Memory → Find → Act`:
 * **Drag-Out Gestures & Pre-Warming:**
   * **Single-file instant drag:** Dragging any image, file chip, video footer grip, or `AudioPlayer` left-side 6-dot grip handle drags that single file straight into Figma, Ableton Live, REAPER, Renoise, or Finder/Explorer.
   * **Multi-file drag:** Dragging *any* selected attachment OR dragging the floating **Selection Pill** exports ALL selected attachments together in one OS drag session.
-  * **Pre-warm cache:** Call `prepare_drag_files(...)` eagerly on selection change (and on `pointerdown` for single-file drags) so the files sit ready in `<app_cache>/drag-cache/<id>/<original_filename>` before the drag gesture leaves the window—making native drag feel instantaneous.
+  * **Pre-warm cache** on selection and primary pointer press. Limit hover prewarming to 25 MiB per file. Keep original filenames in `<app_cache>/drag-cache/<scoped_id>/<original_filename>`. Only start the OS drag while the initiating gesture is still active. If the user releases early, let the download finish for the next drag.
   * **Browser/PWA fallback:** When not inside Tauri, set HTML5 `DownloadURL` for single files and offer 1-click Download / Batch Download in the Selection Pill.
 * **Floating Bottom-Center Selection Pill:**
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.
@@ -370,7 +370,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 
 ### 4.9 Hotkeys, Settings & Radical-Ease Onboarding
 * **Quiet Mode** (`Mod+Shift+.`) hides the surrounding controls while keeping the current content, draft and sidebar state. Reveal **Exit Quiet Mode** at the top-right corner or by keyboard focus. Keep it visible for touch. Escape closes the innermost preview or panel first, then restores the workspace and its previous scroll position.
-* Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
+* Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Keep window-edge panels free of outlines and focus the first available control when opening an overlay sidebar or drawer. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
 * Hold Alt or Option to reveal alternate menu actions in place. Confirm successful copies with a checkmark beside the pointer or focused control for about 900ms.
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:
   * **General** includes theme, device label, clipboard handoffs and per-device update checks. Keep release notes, restart confirmation and download progress inline.

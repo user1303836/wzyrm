@@ -203,6 +203,7 @@
     openShelfWindow,
     shelfEvents,
     prewarmDragAttachments,
+    reconcileDragFiles,
     revealInFinder,
     saveAttachmentToDownloads,
     setHubConfig,
@@ -2288,6 +2289,7 @@
     if (!clean) return;
     const prev = activeLibraryId;
     if (prev !== clean) {
+      clearDragCache();
       if (prev) {
         quietSession = undefined;
         resetRecovery();
@@ -3776,6 +3778,7 @@
   }
 
   function reconcileSource(id: string, source?: Item) {
+    reconcileDragFiles(id, source);
     incoming?.reconcile(id, source);
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
