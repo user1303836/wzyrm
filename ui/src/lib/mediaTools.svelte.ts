@@ -16,7 +16,9 @@ function mediaTools(status: () => StatusResponse | null, update: (next: StatusRe
   let error = $state('');
   let active = $state<symbol>();
   let dismissed = $state(false);
-  const missing = $derived(status()?.hub?.ffmpeg_enabled === false);
+  let fallbackEnabled = $state<boolean>();
+  const enabled = $derived(status()?.hub?.ffmpeg_enabled ?? fallbackEnabled);
+  const missing = $derived(enabled === false);
   const busy = $derived(!!request || !!status()?.hub?.ffmpeg_installing);
 
   async function enable() {
@@ -29,6 +31,7 @@ function mediaTools(status: () => StatusResponse | null, update: (next: StatusRe
       if (controller.signal.aborted || hub !== getEffectiveHubUrl()) return;
       if (!result.installed) throw new Error();
       active = undefined;
+      fallbackEnabled = true;
       const current = status();
       if (current) update({ ...current, hub: {
         ...current.hub, ffmpeg_enabled: true, ffmpeg_installing: false, ffmpeg_managed: result.managed,
@@ -47,18 +50,24 @@ function mediaTools(status: () => StatusResponse | null, update: (next: StatusRe
 
   return {
     get missing() { return missing; },
-    get enabled() { return status()?.hub?.ffmpeg_enabled === true; },
+    get enabled() { return enabled === true; },
     get busy() { return busy; },
     get error() { return error; },
     get active() { return active; },
     get dismissed() { return dismissed; },
     enable,
+    reportMissing() {
+      const current = status();
+      fallbackEnabled = false;
+      if (current) update({ ...current, hub: { ...current.hub, ffmpeg_enabled: false } });
+    },
     show(id: symbol) { if (missing) active = id; },
     release(id: symbol) { if (active === id) active = undefined; },
     later() { dismissed = true; active = undefined; error = ''; },
     reset() {
       request?.abort();
       request = undefined;
+      fallbackEnabled = undefined;
       error = '';
       dismissed = false;
       active = undefined;

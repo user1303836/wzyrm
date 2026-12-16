@@ -125,6 +125,7 @@ export function regionAttachment(file: Attachment, region: Region): Attachment {
 export function savedRegionFile(item: Item): Attachment | undefined {
   const p = provenance(item);
   if (!p || (p.derived_kind !== 'audio_loop' && p.derived_kind !== 'video_clip')) return;
+  if (p.derived_kind === 'video_clip' && item.attachments?.length) return;
   const target = item.refs?.find((ref) => ref.relation === 'derived' && ref.target_item_id === p.source_item_id)?.target;
   const file = target?.attachments?.find((att) => att.id === p.source_attachment_id);
   if (!file || file.kind !== (p.derived_kind === 'audio_loop' ? 'audio' : 'video')) return;

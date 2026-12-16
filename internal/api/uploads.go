@@ -589,30 +589,13 @@ func (s *Server) handleSliceAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var inputPath string
-	if att.StorageMode == "linked" {
-		if !s.store.CheckLinkedOnline(att.LinkedPath) {
+	inputPath, err := s.media.ResolveInputPath(r.Context(), att)
+	if err != nil {
+		if errors.Is(err, storage.ErrSourceOffline) {
 			writeError(w, http.StatusServiceUnavailable, "source_offline")
-			return
-		}
-		inputPath = att.LinkedPath
-	} else {
-		if lp, ok := s.store.Store.LocalPath(att.BlobHash); ok {
-			inputPath = lp
 		} else {
-			rsc, _, err := s.store.Store.Open(r.Context(), att.BlobHash)
-			if err != nil {
-				writeError(w, http.StatusNotFound, "attachment content not found")
-				return
-			}
-			rsc.Close()
-			if lp, ok := s.store.Store.LocalPath(att.BlobHash); ok {
-				inputPath = lp
-			}
+			writeError(w, http.StatusNotFound, "attachment content not found")
 		}
-	}
-	if inputPath == "" {
-		writeError(w, http.StatusNotFound, "attachment file unavailable")
 		return
 	}
 
@@ -622,14 +605,7 @@ func (s *Server) handleSliceAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	outPath, outName, outMime, err := slice(r.Context(), inputPath, att.Filename, startMs, endMs, s.store.TempDir)
 	if err != nil {
-		switch {
-		case errors.Is(err, media.ErrInvalidSliceRange):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, media.ErrUnprocessableMedia):
-			writeError(w, http.StatusUnprocessableEntity, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeSliceError(w, err, video)
 		return
 	}
 	defer os.Remove(outPath)
@@ -646,6 +622,21 @@ func (s *Server) handleSliceAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, outName))
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, outName, att.CreatedAt, f)
+}
+
+func writeSliceError(w http.ResponseWriter, err error, video bool) {
+	switch {
+	case errors.Is(err, media.ErrInvalidSliceRange):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, media.ErrUnprocessableMedia):
+		if video {
+			writeError(w, http.StatusUnprocessableEntity, "The hub could not trim this video. Check that it plays and try a different range.")
+		} else {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+		}
+	default:
+		writeError(w, http.StatusInternalServerError, "Could not render the selection. Check the hub’s free space and try again.")
+	}
 }
 
 func (s *Server) handleUpdateAttachmentText(w http.ResponseWriter, r *http.Request) {

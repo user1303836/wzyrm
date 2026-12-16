@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **Save Clip** now posts a playable MP4 with a thumbnail and scrub preview. **From** reopens the original selection, and earlier clip references still support **Drag Clip**.
+
 ## [0.4.0] - 2026-12-15
 
 Pre-launch trust, encrypted backup, and daily-clarity release — durable persist-before-upload captures, encrypted cloud & folder backups with guided disaster recovery, authenticated Local Wi-Fi phone pairing, full-library retrieval at 50k+ items, frozen snapshot shares, managed FFmpeg/FFprobe tools, sidebar channel reordering, rebuilt Smart Duplicate Stacks, shared cross-device file-type icons, and permanently signed Android APKs.

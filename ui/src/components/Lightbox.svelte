@@ -6,6 +6,7 @@
   import { highlightPassage } from '../lib/quickFind';
   import { formatBytes } from '../lib/format';
   import { savePiece } from '../lib/api';
+  import { createClipSaver } from '../lib/capture';
   import type { SavedLink } from '../lib/saveFeedback';
   import SaveNotice from './SaveNotice.svelte';
   import { copyAttachments, copyPng, copyTextWithFallback } from '../lib/assetActions';
@@ -15,6 +16,7 @@
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
   import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
+  import { isUndoShortcut } from '../lib/undo';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
   import CropOverlay from './CropOverlay.svelte';
@@ -65,7 +67,8 @@
   const backdrops = { dark: 'Dark', light: 'Light', checkerboard: 'Checkerboard', gray: 'Mid Gray' } as const;
 
   let dialog: HTMLDialogElement;
-  let busy = $state(false);
+  let pending = $state<'copy' | 'save' | 'clip' | 'undo'>();
+  const busy = $derived(!!pending);
   let notice = $state<string | SavedLink>('');
   let swatch = $state('');
   let copied = $state(false);
@@ -79,6 +82,10 @@
   let crop = $state<Crop | null>(untrack(() => initial?.derived_kind === 'image_crop' ? initial.crop : null));
   let rendered = $state.raw<{ file: Attachment; blob: Blob; piece: MediaPiece } | null>(null);
   let player = $state<ReturnType<typeof VideoPlayer>>();
+  const saveClip = createClipSaver(() => {
+    tools.reportMissing();
+    player?.showMediaTools();
+  });
   let trimming = $state(untrack(() => initial?.derived_kind === 'video_clip'));
   let pressedBackdrop = false;
   let disposed = false;
@@ -279,6 +286,12 @@
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || (document.fullscreenElement && !player)) return;
     const key = e.key.toLowerCase();
+    if (typeof notice !== 'string' && notice.undo && ownsFocus() && isUndoShortcut(e, isEditableTarget(e.target))) {
+      e.preventDefault();
+      e.stopPropagation();
+      void undoClip();
+      return;
+    }
     if (key === ' ' && e.target instanceof Element && e.target.closest('[data-wzyrm-part="media-tools"]')) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'c') {
       if (canCopyImage(e.target)) {
@@ -323,16 +336,31 @@
     if (e.key === '\\' || e.code === 'Backslash') flickKey = false;
   }
 
+  async function undoClip() {
+    if (busy || typeof notice === 'string' || !notice.undo) return;
+    pending = 'undo';
+    try {
+      if (await notice.undo()) tell('Clip moved to Recently Deleted');
+      else tell('This save can no longer be undone.');
+    } catch {
+      tell('Could not undo the save. Check your connection and try again.');
+    } finally {
+      pending = undefined;
+    }
+  }
+
   async function perform(action: 'copy' | 'save' | 'clip', region?: Region, event?: MouseEvent) {
     if (busy) return;
+    if (action === 'clip' && tools.missing) return player?.showMediaTools();
     const copied = action === 'copy' && !isImage && copyFeedback(event ?? null);
-    busy = true;
+    pending = action;
     const source = primary;
     try {
       if (action === 'clip') {
         if (!region) return;
-        const saved = await savePiece(channel, { ...mediaSource(att), derived_kind: 'video_clip', ...region });
-        tell(onSaved(saved));
+        notice = '';
+        const saved = await saveClip(channel, att, region);
+        if (saved) tell(onSaved(saved));
         return;
       }
       let piece: MediaPiece;
@@ -368,7 +396,7 @@
     } catch (err) {
       tell(err instanceof Error ? err.message : String(err));
     } finally {
-      busy = false;
+      pending = undefined;
     }
   }
 </script>
@@ -426,6 +454,9 @@
       <div class="notice" class:actionable={typeof notice !== 'string'} role="status">
         {#if swatch}<i style:background-color={swatch}></i>{/if}
         <SaveNotice {notice} />
+        {#if typeof notice !== 'string' && notice.undo}
+          <button type="button" class="underline underline-offset-2" disabled={busy} onclick={undoClip}>Undo</button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -550,7 +581,8 @@
             onReady={(node) => video = node} onError={() => handleMediaError(primary)} onNotice={tell}>
             {#snippet clipActions(clip: Attachment | null, region: Region)}
               {@render drag(clip, 'Drag Clip', true)}
-              <button type="button" class="primary" disabled={!clip || busy} onclick={() => perform('clip', region)}>Save Clip</button>
+              <button type="button" class="primary" disabled={!clip || busy} aria-busy={pending === 'clip'}
+                aria-live="polite" onclick={() => perform('clip', region)}>{pending === 'clip' ? 'Saving clip…' : 'Save Clip'}</button>
             {/snippet}
           </Player>
         {/key}

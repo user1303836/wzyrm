@@ -3,7 +3,6 @@
   import { resolveAssetUrl } from '../lib/api';
   import { exclusiveVideo, pauseActiveMedia } from '../lib/mediaPlayback';
   import { formatDurationPrecise as time } from '../lib/format';
-  import { prewarmDragAttachments } from '../lib/native';
   import { regionAttachment, type MediaPiece, type Region } from '../lib/pieces';
   import type { Attachment } from '../lib/types';
   import {
@@ -12,7 +11,6 @@
   } from '../lib/videoTimeline';
   import Icon from './Icon.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
-  import { useMediaTools } from '../lib/mediaTools.svelte';
 
   let {
     att, initial, initialTimestampMs, src, corsMode, trimming = $bindable(), stage, clipActions, onReady, onError, onNotice
@@ -31,7 +29,6 @@
   } = $props();
 
   let player: HTMLDivElement;
-  const tools = useMediaTools();
   let prompt: ReturnType<typeof MediaToolsPrompt>;
   export function showMediaTools() { prompt.show(); }
   let video: HTMLVideoElement;
@@ -47,7 +44,6 @@
   let selection = $state.raw<Region | null>(untrack(() => initial?.derived_kind === 'video_clip' ? initial : null));
   let hover = $state<number | null>(null);
   let spriteFailed = $state(false);
-  let adjustingWithKey = $state(false);
   let drag = $state.raw<{
     id: number; handle?: TrimHandle; rect: DOMRect; x: number;
     range: Region; time: number; resume: boolean;
@@ -66,10 +62,6 @@
     const node = video;
     pauseActiveMedia(node);
     return () => node.pause();
-  });
-
-  $effect(() => {
-    if (clip && !tools.missing && !adjustingWithKey) prewarmDragAttachments([clip]);
   });
 
   $effect(() => {
@@ -216,7 +208,6 @@
       if (!e.repeat) muted = !muted;
     } else if (!duration) return false;
     else if (key === 'i' || key === 'o') {
-      adjustingWithKey = true;
       trimming = true;
       selection = markClip(range, key, at, duration);
       seek(key === 'i' ? range.start_ms : range.end_ms);
@@ -233,7 +224,6 @@
       const next = sliderKeyMs(e.key, e.shiftKey, handle ? cut(handle, range) : at, limits);
       if (next === null) return false;
       if (handle) {
-        adjustingWithKey = true;
         edit(handle, adjustTrim(range, handle, next, duration));
       } else seek(next);
     }
@@ -242,7 +232,6 @@
 </script>
 
 <svelte:document onfullscreenchange={() => fullscreen = document.fullscreenElement === player} />
-<svelte:window onkeyup={() => adjustingWithKey = false} onblur={() => adjustingWithKey = false} />
 
 {#snippet picture()}
   <button type="button" class="picture" tabindex="-1" aria-label="Toggle video playback" onclick={togglePlay}>

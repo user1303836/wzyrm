@@ -647,15 +647,13 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 		var wPtr, hPtr *int
 
 		decodePath := ""
-		var cleanup func()
 		if att.ThumbPath != "" {
 			if _, err := os.Stat(att.ThumbPath); err == nil {
 				decodePath = att.ThumbPath
 			}
 		}
 		if p != nil && (decodePath == "" || att.Width == nil || att.Height == nil) {
-			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
-				cleanup = cl
+			if inPath, err := p.ResolveInputPath(ctx, att); err == nil {
 				if f, err := os.Open(inPath); err == nil {
 					if cfg, fmtName, decErr := image.DecodeConfig(f); decErr == nil {
 						format = fmtName
@@ -670,9 +668,6 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 					decodePath = inPath
 				}
 			}
-		}
-		if cleanup != nil {
-			defer cleanup()
 		}
 		if decodePath != "" && !strings.Contains(strings.ToLower(att.MimeType), "svg") {
 			if f, err := os.Open(decodePath); err == nil {
@@ -693,8 +688,7 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 	case "audio":
 		var probed probedMedia
 		if p != nil && p.FFmpegPaths().FFprobe != "" {
-			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
-				defer cl()
+			if inPath, err := p.ResolveInputPath(ctx, att); err == nil {
 				pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				probed = p.probeMedia(pCtx, inPath)
 				cancel()
@@ -713,8 +707,7 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 	case "video":
 		var probed probedMedia
 		if p != nil && p.FFmpegPaths().FFprobe != "" {
-			if inPath, cl, err := p.resolveInputPath(ctx, att); err == nil {
-				defer cl()
+			if inPath, err := p.ResolveInputPath(ctx, att); err == nil {
 				pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				probed = p.probeMedia(pCtx, inPath)
 				cancel()
