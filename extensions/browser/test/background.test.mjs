@@ -1,5 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { fetchImageBlob } from '../lib/api.js';
+
+test('image captures skip login pages and partial bodies and use the in-page fallback', async t => {
+  let body, status, type;
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status, headers: { 'Content-Type': type } }));
+  let fallback = null;
+  globalThis.chrome = { scripting: { executeScript: async () => [{ result: fallback }] } };
+  t.after(() => { delete globalThis.chrome; });
+  const src = 'https://example.test/hero.png';
+  const got = [];
+  for ([body, status, type] of [
+    ['<html>sign in</html>', 200, 'text/html'],
+    ['truncated', 206, 'image/png'],
+    ['ok', 200, 'image/png'],
+    ['opaque', 200, 'application/octet-stream']
+  ]) {
+    got.push(await (await fetchImageBlob(src, 1))?.text());
+  }
+  status = 403;
+  for (const dataUrl of ['data:text/html,signin', 'data:image/png,full']) {
+    fallback = { dataUrl };
+    got.push(await (await fetchImageBlob(src, 1))?.text());
+  }
+  assert.deepEqual(got, [undefined, undefined, 'ok', 'opaque', undefined, 'full']);
+});
 
 test('Snap discards a screenshot if the visible page changes before or during capture', async t => {
   const tab = { id: 1, windowId: 3, active: true, url: 'https://example.test/photo' };

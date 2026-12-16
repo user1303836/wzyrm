@@ -618,3 +618,60 @@ export function dataUrlToBlob(dataUrl) {
   }
   return new Blob([bytes.subarray(0, written)], { type: mime });
 }
+
+async function fetchInTabImage(tabId, imageUrl) {
+  const results = await getExtApi().scripting.executeScript({
+    target: { tabId },
+    args: [imageUrl],
+    func: async (url) => {
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (res.status !== 200) return null;
+        const blob = await res.blob();
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('read failed'));
+          reader.readAsDataURL(blob);
+        });
+        return { dataUrl, type: blob.type || '' };
+      } catch {
+        return null;
+      }
+    }
+  });
+  const payload = results?.[0]?.result;
+  if (!payload?.dataUrl) return null;
+  return dataUrlToBlob(payload.dataUrl);
+}
+
+function usableImage(blob) {
+  return blob?.size > 0 && (!blob.type || /^(image\/|application\/octet-stream(?:;|$))/i.test(blob.type));
+}
+
+export async function fetchImageBlob(imageUrl, tabId) {
+  if (!imageUrl) return null;
+  if (/^data:/i.test(imageUrl)) {
+    try {
+      const blob = dataUrlToBlob(imageUrl);
+      return usableImage(blob) ? blob : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const res = await fetch(imageUrl);
+    if (res.status === 200) {
+      const blob = await res.blob();
+      if (usableImage(blob)) return blob;
+    }
+  } catch {}
+
+  if (tabId != null) {
+    try {
+      const blob = await fetchInTabImage(tabId, imageUrl);
+      if (usableImage(blob)) return blob;
+    } catch {}
+  }
+  return null;
+}

@@ -4,7 +4,7 @@ import {
   buildPageBody,
   buildTabDumpPayload,
   createTabDump,
-  dataUrlToBlob,
+  fetchImageBlob,
   defaultTabDumpTitle,
   detectBrowserName,
   fetchChannels,
@@ -604,58 +604,6 @@ async function scanPageImages() {
   }
 }
 
-async function fetchImageInTab(tabId, imageUrl) {
-  const results = await ext.scripting.executeScript({
-    target: { tabId },
-    args: [imageUrl],
-    func: async (url) => {
-      try {
-        const res = await fetch(url, { credentials: 'include' });
-        if (!res.ok) return null;
-        const blob = await res.blob();
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('read failed'));
-          reader.readAsDataURL(blob);
-        });
-        return { dataUrl, type: blob.type || '' };
-      } catch {
-        return null;
-      }
-    }
-  });
-  const payload = results?.[0]?.result;
-  if (!payload?.dataUrl) return null;
-  return dataUrlToBlob(payload.dataUrl);
-}
-
-async function fetchHarvestBlob(url) {
-  if (/^data:/i.test(url)) {
-    try {
-      const blob = dataUrlToBlob(url);
-      return blob.size > 0 ? blob : null;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const res = await fetch(url);
-    if (res.ok) {
-      const blob = await res.blob();
-      if (blob.size > 0) return blob;
-    }
-  } catch {}
-
-  if (state.activeTab?.id != null) {
-    try {
-      const blob = await fetchImageInTab(state.activeTab.id, url);
-      if (blob && blob.size > 0) return blob;
-    } catch {}
-  }
-  return null;
-}
-
 async function handleUploadHarvest() {
   if (state.uploadingHarvest) return;
   const selected = filteredHarvestImages().filter((item) => state.selectedUrls.has(item.url));
@@ -677,7 +625,7 @@ async function handleUploadHarvest() {
     for (let i = 0; i < selected.length; i++) {
       setStatus(`Fetching ${i + 1} / ${selected.length}...`);
       const item = selected[i];
-      const blob = await fetchHarvestBlob(item.url);
+      const blob = await fetchImageBlob(item.url, state.activeTab?.id);
       if (blob) {
         const filename = inferImageFilename(item.url, blob.type, i);
         files.push({ blob, filename });
