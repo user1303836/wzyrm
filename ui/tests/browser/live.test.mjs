@@ -126,6 +126,27 @@ test('a fresh hub opens persistent general and keeps Scratchpad distinct', async
   }
 });
 
+test('window-edge panels keep the focus ring on controls across all themes', async t => {
+  const page = await openPage(t);
+  const rail = page.locator('[data-wzyrm-part="rail"]');
+  const outline = el => [el === document.activeElement, el.matches(':focus-visible'), getComputedStyle(el).outlineStyle];
+  await page.keyboard.press('Tab');
+  await rail.focus();
+  for (const theme of ['light', 'dark', 'paper', 'mono', 'charcoal']) {
+    await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+    assert.deepEqual(await rail.evaluate(outline), [true, true, 'none'], theme);
+  }
+  const find = rail.getByRole('button', { name: 'Quick Find', exact: true });
+  await find.focus();
+  assert.deepEqual(await find.evaluate(outline), [true, true, 'solid']);
+  await page.setViewportSize({ width: 420, height: 720 });
+  const opener = page.getByRole('button', { name: 'Open channels' });
+  await opener.press('Enter');
+  await rail.locator('button:focus-visible').waitFor();
+  await page.keyboard.press('Escape');
+  await opener.and(page.locator(':focus')).waitFor();
+});
+
 test('keyboard-opened Settings shows focus on its controls and restores the opener on Escape', async t => {
   const page = await openPage(t);
   const opener = page.getByRole('button', { name: 'Settings', exact: true });

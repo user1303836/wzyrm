@@ -370,7 +370,7 @@ Replaces `CommandPalette.svelte` around the `Memory → Find → Act` loop:
 
 ### 4.9 Hotkeys, Settings & Radical-Ease Onboarding
 * **Quiet Mode** (`Mod+Shift+.`) hides the surrounding controls while keeping the current content, draft and sidebar state. Reveal **Exit Quiet Mode** at the top-right corner or by keyboard focus. Keep it visible for touch. Escape closes the innermost preview or panel first, then restores the workspace and its previous scroll position.
-* Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
+* Show the configured shortcut in control tooltips. Use a `2px` offset accent outline for keyboard focus, inset where an edge would clip it. Keep window-edge panels free of outlines and focus the first available control when opening an overlay sidebar or drawer. Arrow keys step through channels, feed items and drawer rows without intercepting text editing.
 * Hold Alt or Option to reveal alternate menu actions in place. Confirm successful copies with a checkmark beside the pointer or focused control for about 900ms.
 * **Settings Modal (`SettingsModal.svelte`):** Clean horizontal tabs (`General`, `Connection`, `Hotkeys`, `Tokens & Agents`)—keep the default tab warm and simple:
   * **General** includes theme, device label, clipboard handoffs and per-device update checks. Keep release notes, restart confirmation and download progress inline.

@@ -139,12 +139,18 @@ export function focusPanel(node: HTMLElement, mode: 'modal' | 'drawer' = 'modal'
   const overlay = mode === 'drawer' ? window.matchMedia('(width < 40rem)') : null;
   const drag = mode === 'modal' ? overlayDrag(node) : undefined;
   const restore = restoreFocus(node);
-  if ((!overlay || overlay.matches) && !node.contains(document.activeElement)) node.focus({ preventScroll: true });
-  function keydown(e: KeyboardEvent) {
-    if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing || (overlay && !overlay.matches)) return;
-    const controls = Array.from(node.querySelectorAll<HTMLElement>(
+  function tabStops() {
+    return Array.from(node.querySelectorAll<HTMLElement>(
       'button, a[href], input, textarea, select, video[controls], audio[controls], [tabindex], [contenteditable="true"]'
     )).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+  }
+  if ((!overlay || overlay.matches) && !node.contains(document.activeElement)) {
+    const target = node.tagName === 'ASIDE' || node.tagName === 'MAIN' ? tabStops()[0] ?? node : node;
+    target.focus({ preventScroll: true });
+  }
+  function keydown(e: KeyboardEvent) {
+    if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing || (overlay && !overlay.matches)) return;
+    const controls = tabStops();
     const first = controls[0];
     const last = controls.at(-1);
     const active = document.activeElement;

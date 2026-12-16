@@ -108,6 +108,25 @@ test('drawers wrap Tab only while they cover the workspace', () => {
   delete globalThis.window;
 });
 
+test('a sidebar or covering drawer starts on a visible control and restores its opener', t => {
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  t.after(() => { delete globalThis.window; });
+  for (const mode of ['modal', 'drawer']) {
+    const opener = new Control(), pane = new Control(), first = new Control(), last = new Control();
+    pane.tagName = 'ASIDE';
+    pane.children = [Object.assign(new Control(), { disabled: true }), Object.assign(new Control(), { hidden: true }),
+      Object.assign(new Control(), { tabIndex: -1 }), first, last];
+    opener.focus();
+    const action = focusPanel(pane, mode);
+    assert.equal(document.activeElement, first);
+    assert.deepEqual(first.focusOptions, { preventScroll: true });
+    keydown(pane, 'Tab', { shiftKey: true });
+    assert.equal(document.activeElement, last);
+    action.destroy();
+    assert.equal(document.activeElement, opener);
+  }
+});
+
 test('dismissing a dialog restores a live opener without undoing deliberate focus changes', () => {
   const opener = new Control(), next = new Field();
   const dialog = Object.assign(new Control(), {
