@@ -59,15 +59,26 @@ pub struct DragAttachment {
 pub type DragFileInput = DragAttachment;
 
 impl DragAttachment {
-    fn expected_size(&self) -> Option<u64> {
+    fn managed_original(&self) -> bool {
         // Derived audio/video URLs still carry the byte count of the original.
         let route = self
             .content_url
             .split(['?', '#'])
             .next()
             .unwrap_or_default();
-        self.size_bytes
-            .filter(|_| !self.linked && route.ends_with("/content"))
+        !self.linked && route.ends_with("/content")
+    }
+
+    fn expected_size(&self) -> Option<u64> {
+        self.size_bytes.filter(|_| self.managed_original())
+    }
+
+    fn expected_hash(&self) -> Option<&str> {
+        self.blob_hash.as_deref().filter(|hash| {
+            self.managed_original()
+                && hash.len() == 64
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        })
     }
 
     fn valid_size(&self, size: u64) -> bool {
@@ -585,40 +596,29 @@ impl OriginalAttachment {
             Err(e) => return Err(e.to_string()),
         }
 
+        let expected_size = if linked { None } else { self.file.size_bytes };
+        let expected_hash = if linked {
+            None
+        } else {
+            self.file.expected_hash()
+        };
         if let Some(source) = source {
-            let mut input = tokio::fs::File::open(source)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut output = tokio::fs::File::create_new(&dest)
-                .await
-                .map_err(|e| e.to_string())?;
-            let copied = async {
-                tokio::io::copy(&mut input, &mut output).await?;
-                output.flush().await
-            }
-            .await;
-            if let Err(err) = copied {
-                drop(output);
-                let _ = tokio::fs::remove_file(&dest).await;
-                return Err(err.to_string());
-            }
+            let (pending, file) = PendingFile::create(dest.clone()).map_err(|e| e.to_string())?;
+            copy_checked(&source, file, expected_size, expected_hash).await?;
+            pending.persist();
         } else {
             let url = resolve_attachment_url(&hub.url, &self.file.content_url)?;
             let token = auth_token_for_url(&hub.url, &url, hub.token.as_deref());
-            download_to_path(client, &url, token, &dest).await?;
-        }
-        if !linked {
-            if let Some(expected) = self.file.size_bytes {
-                if tokio::fs::metadata(&dest)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .len()
-                    != expected
-                {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    return Err("The downloaded file is incomplete.".into());
-                }
-            }
+            download_with_limits(
+                client,
+                &url,
+                token,
+                &dest,
+                expected_size,
+                expected_hash,
+                DOWNLOAD_IDLE,
+            )
+            .await?;
         }
         Ok(normalize_os_path(dest))
     }
@@ -708,13 +708,73 @@ fn reserve_download_path(dir: &Path, filename: &str) -> std::io::Result<PendingF
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
+fn verify_original(
+    written: u64,
+    expected_size: Option<u64>,
+    digest: Option<Sha256>,
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
+    if expected_size.is_some_and(|size| size != written) {
+        return Err("The downloaded file is incomplete. Try again.".into());
+    }
+    if let (Some(digest), Some(expected)) = (digest, expected_hash) {
+        if !expected.eq_ignore_ascii_case(&format!("{:x}", digest.finalize())) {
+            return Err("The file does not match the original. Try downloading it again.".into());
+        }
+    }
+    Ok(())
+}
+
+async fn copy_checked(
+    source: &Path,
+    file: std::fs::File,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+    let mut input = tokio::fs::File::open(source)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut output = tokio::fs::File::from_std(file);
+    let mut digest = expected_hash.map(|_| Sha256::new());
+    let mut buf = vec![0; 128 * 1024];
+    let mut written = 0;
+    loop {
+        let n = input.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if let Some(hash) = digest.as_mut() {
+            hash.update(&buf[..n]);
+        }
+        output
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| e.to_string())?;
+        written += n as u64;
+    }
+    output.flush().await.map_err(|e| e.to_string())?;
+    let verified = verify_original(written, expected_size, digest, expected_hash);
+    // Only immutable drag-cache entries carry a digest. Never evict a linked source.
+    if verified.is_err() && expected_hash.is_some() {
+        let modified = input.metadata().await.and_then(|m| m.modified());
+        drop(input);
+        if let (Ok(stamp), Ok(current)) = (modified, tokio::fs::symlink_metadata(source).await) {
+            if current.is_file() && current.modified().ok() == Some(stamp) {
+                let _ = tokio::fs::remove_file(source).await;
+            }
+        }
+    }
+    verified
+}
+
 async fn download_to_path(
     client: &reqwest::Client,
     url: &str,
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), String> {
-    download_with_limits(client, url, token, dest, None, DOWNLOAD_IDLE).await
+    download_with_limits(client, url, token, dest, None, None, DOWNLOAD_IDLE).await
 }
 
 async fn download_with_limits(
@@ -723,6 +783,7 @@ async fn download_with_limits(
     token: Option<&str>,
     dest: &Path,
     expected_size: Option<u64>,
+    expected_hash: Option<&str>,
     idle: Duration,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
@@ -741,7 +802,7 @@ async fn download_with_limits(
         .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
         .map_err(|e| format!("Could not reach the hub: {}", e.without_url()))?;
 
-    if !resp.status().is_success() {
+    if resp.status() != reqwest::StatusCode::OK {
         return Err(format!(
             "Could not download the file (HTTP {}).",
             resp.status()
@@ -769,19 +830,21 @@ async fn download_with_limits(
         let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();
         let mut written = 0;
+        let mut digest = expected_hash.map(|_| Sha256::new());
         while let Some(chunk) = tokio::time::timeout(idle, stream.next())
             .await
             .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
         {
             let bytes = chunk.map_err(|e| format!("Download interrupted: {}", e.without_url()))?;
             written += bytes.len() as u64;
+            if let Some(hash) = digest.as_mut() {
+                hash.update(&bytes);
+            }
             file.write_all(&bytes)
                 .await
                 .map_err(|e| format!("failed to write temp file: {e}"))?;
         }
-        if expected_size.is_some_and(|size| size != written) {
-            return Err("The downloaded file is incomplete. Try again.".into());
-        }
+        verify_original(written, expected_size, digest, expected_hash)?;
         file.flush()
             .await
             .map_err(|e| format!("failed to flush temp file: {e}"))?;
@@ -1081,6 +1144,7 @@ async fn prepare_drag_files_in_dir(
                     scoped_token,
                     path,
                     file.expected_size(),
+                    file.expected_hash(),
                     DOWNLOAD_IDLE,
                 )
                 .await?;
@@ -1639,7 +1703,11 @@ pub async fn save_attachment_to_downloads(
     if let Ok(cache_root) = drag_cache_root(&app) {
         let cached = att.cache_path(&cache_root, &hub_url, token.as_deref());
         if att.cached(&cached).await {
-            tokio::fs::copy(&cached, &dest.path)
+            let output = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&dest.path)
+                .map_err(|e| e.to_string())?;
+            copy_checked(&cached, output, att.expected_size(), att.expected_hash())
                 .await
                 .map_err(|e| format!("failed to copy cached file to Downloads: {e}"))?;
             let normalized = normalize_os_path(dest.persist());
@@ -1649,7 +1717,16 @@ pub async fn save_attachment_to_downloads(
 
     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
     let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
-    download_to_path(&state.http_client, &full_url, scoped_token, &dest.path).await?;
+    download_with_limits(
+        &state.http_client,
+        &full_url,
+        scoped_token,
+        &dest.path,
+        att.expected_size(),
+        att.expected_hash(),
+        DOWNLOAD_IDLE,
+    )
+    .await?;
 
     let normalized = normalize_os_path(dest.persist());
     Ok(normalized.to_string_lossy().into_owned())
@@ -1857,6 +1934,7 @@ mod tests {
                 None,
                 &dest,
                 Some(4),
+                None,
                 Duration::from_millis(150),
             );
             tokio::select! {
@@ -1876,8 +1954,15 @@ mod tests {
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
             };
-            let download =
-                download_with_limits(&client, &url, None, &dest, Some(4), Duration::from_secs(2));
+            let download = download_with_limits(
+                &client,
+                &url,
+                None,
+                &dest,
+                Some(4),
+                None,
+                Duration::from_secs(2),
+            );
             let (_, result) = tokio::join!(server, download);
             if bytes == "xx" {
                 assert!(result.unwrap_err().contains("incomplete"));

@@ -431,6 +431,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exports_reject_partial_or_corrupt_originals() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = fixture();
+        fs::create_dir_all(&dir).await.unwrap();
+        let cache = dir.join("drag-cache");
+        let client = reqwest::Client::new();
+        let mut attachment = file("id", "track.wav");
+        attachment.file.blob_hash = Some(format!("{:x}", Sha256::digest(b"original")));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = HubConfig {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let mut accepted = Vec::new();
+        for (name, code, bytes) in [
+            ("partial", "206 Partial Content", "original"),
+            ("damaged", "200 OK", "modified"),
+            ("valid", "200 OK", "original"),
+        ] {
+            let dest = dir.join(name);
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read_exact(&mut [0; 4]).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{bytes}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let download = attachment.materialize(&client, &hub, &cache, Some(&dest));
+            let (_, result) = tokio::join!(server, download);
+            if name == "valid" {
+                assert_eq!(fs::read(result.unwrap()).await.unwrap(), b"original");
+            } else if result.is_ok() || dest.exists() {
+                accepted.push(name);
+            }
+        }
+        let staged = attachment.file.cache_path(&cache, &hub.url, None);
+        fs::create_dir_all(staged.parent().unwrap()).await.unwrap();
+        fs::write(&staged, b"modified").await.unwrap();
+        let dest = dir.join("corrupt-cache");
+        let result = attachment
+            .materialize(&client, &hub, &cache, Some(&dest))
+            .await;
+        if result.is_ok() || dest.exists() {
+            accepted.push("corrupt cache");
+        }
+        assert!(!staged.exists(), "a retry would reuse the damaged copy");
+        fs::remove_dir_all(dir).await.unwrap();
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
+
+    #[tokio::test]
     async fn downloads_with_hub_token_and_checks_linked_location() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = fixture();
