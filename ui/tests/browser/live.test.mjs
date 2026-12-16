@@ -3312,6 +3312,31 @@ test('the contact sheet keeps a focused photo in place and separates marquee fro
   await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
 });
 
+for (const [view, next, previous] of [['Grid', 'ArrowRight', 'ArrowLeft'], ['Files', 'ArrowDown', 'ArrowUp']]) {
+  test(`${view} starts a fresh range after Escape even if Shift stays held`, async t => {
+    const page = await openPage(t);
+    const { post } = await uploadImages(page, ['range1.png', 'range2.png', 'range3.png', 'range4.png']);
+    const grid = view === 'Grid';
+    const nav = grid ? page : page.getByRole('navigation', { name: 'Views' });
+    await nav.getByRole('button', { name: view, exact: true }).click();
+    const rows = page.locator(`[data-item-id="${post.id}"]${grid ? ' [data-attachment-id]' : '[data-file-row]'}`);
+    const selected = () => rows.evaluateAll(nodes => nodes.flatMap((el, i) =>
+      el.closest('.selected, [aria-selected="true"]') ? [i] : []));
+    await rows.nth(3).press('x');
+    await rows.first().focus();
+    await page.keyboard.down('Shift');
+    await page.keyboard.press(next);
+    assert.deepEqual(await selected(), [0, 1, 3]);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await selected(), []);
+    await page.keyboard.press(next);
+    assert.deepEqual(await selected(), [1, 2]);
+    await page.keyboard.press(previous);
+    assert.deepEqual(await selected(), [1]);
+    await page.keyboard.up('Shift');
+  });
+}
+
 test('Files ranges and outbound drags follow the filtered list in natural sort order', async t => {
   const page = await openPage(t);
   for (const name of ['Session 2.xrns', 'Session 10.xrns', 'Notes.txt']) {

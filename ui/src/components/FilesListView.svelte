@@ -153,7 +153,7 @@
       Math.max(0, Math.min(last, focusIndex + (e.key === 'ArrowUp' ? -1 : 1)));
     const file = visible[next];
     if (e.shiftKey && row) {
-      if (!rangeBase) {
+      if (!rangeBase || !selectedIds.size) {
         rangeBase = selectedAttachments;
         anchor = row.file.id;
       }

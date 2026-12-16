@@ -439,7 +439,7 @@
     const cell = sheet.cells[next];
     if (!cell) return false;
     if (e.shiftKey) {
-      extension ??= { start: Math.max(i, 0), base: selectedAttachments };
+      if (!extension || !selectedIds.size) extension = { start: Math.max(i, 0), base: selectedAttachments };
       const { start, base } = extension;
       const range = sheet.cells.slice(Math.min(start, next), Math.max(start, next) + 1);
       const files = new Map(base.map(att => [att.id, att]));
