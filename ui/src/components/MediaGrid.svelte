@@ -705,16 +705,26 @@
     <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
       role="group" aria-label={att.filename}>
       {#if !storageAvailable && failedMediaIds.has(att.id)}
-        <div data-media-nas-offline={att.id} class="offline">
-          <Icon name="hard-drive" size={16} />
-          On {storageVolumeLabel || 'external storage'} (unavailable)
+        {@const message = `On ${storageVolumeLabel || 'external storage'} (unavailable)`}
+        {@const compact = cell.width < 160 || cell.height < 150 || !!stack}
+        {@const icons = cell.width < 80 || (stack && cell.width < 132)}
+        <div data-media-nas-offline={att.id} class="offline" class:compact title={message}>
+          {#if !compact}
+            <Icon name="hard-drive" size={16} />
+            <span>{message}</span>
+          {:else if cell.width >= 72 && cell.height >= (stack ? 96 : 72)}
+            <span>Offline</span>
+          {/if}
           <div>
             {#if onReconnectStorage}
-              <button type="button" onclick={() => { void onReconnectStorage?.(); retryMediaAttachment(att.id); }}>
-                Reconnect
+              <button type="button" aria-label="Reconnect" title="Reconnect"
+                onclick={() => { void onReconnectStorage?.(); retryMediaAttachment(att.id); }}>
+                {#if icons}<Icon name="hard-drive" size={14} />{:else}Reconnect{/if}
               </button>
             {/if}
-            <button type="button" onclick={() => retryMediaAttachment(att.id)}>Retry</button>
+            <button type="button" aria-label="Retry" title="Retry" onclick={() => retryMediaAttachment(att.id)}>
+              {#if icons}<Icon name="refresh" size={14} />{:else}Retry{/if}
+            </button>
           </div>
         </div>
       {:else}
@@ -1020,8 +1030,13 @@
   .target .filename { max-width: 92%; font-size: 12px; color: var(--ink-primary); }
   .info { max-width: 96%; font-size: 10.5px; }
   .offline { padding: 8px; text-align: center; font-size: 12px; cursor: default; }
-  .offline > div { display: flex; flex-wrap: wrap; gap: 6px; }
-  .offline button { border: 1px solid var(--border-strong); font-size: 11px; }
+  .offline > span { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; }
+  .offline > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; max-width: 100%; flex: none; }
+  .offline button { margin: 0; border: 1px solid var(--border-strong); font-size: 11px; }
+  .offline.compact { gap: 3px; padding: 3px; }
+  .offline.compact button { padding: 3px; }
+  .in-stack .offline { padding-bottom: 32px; }
+  .offline.compact ~ .metadata { display: none; }
   .check, .metadata, .video-label { position: absolute; display: flex; align-items: center; }
   .check {
     top: 7px;

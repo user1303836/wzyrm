@@ -37,7 +37,7 @@ function image(id, blob, dhash, color, day, width = 640) {
   return item;
 }
 
-async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast } = {}) {
+async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 790 } });
   const errors = [];
   context.on('page', page => {
@@ -54,7 +54,7 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     socket.onClose(() => sockets.delete(socket));
   });
   const hub = { version: '0.3.2', server_role: 'desktop', library_id: 'fixture' };
-  const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
+  const status = { hub, storage: { backend: 'local', available: !offlineVolume, volume_label: offlineVolume }, tailscale: { mode: 'none' } };
   const channel = { id: 'general', name: 'general', slug: 'general', kind: 'stream', default_view: 'stream', threads: [] };
   const files = () => items.flatMap(item => item.attachments);
   await context.route('**/*', async route => {
@@ -62,6 +62,7 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     const { origin: host, pathname: path, searchParams } = new URL(request.url());
     if (host !== origin && host !== 'http://127.0.0.1:19765') return route.abort();
     if (path.startsWith('/fixture/')) {
+      if (offlineVolume && !searchParams.has('retry')) return route.fulfill({ status: 503, body: 'Offline' });
       const file = files().find(file => file.content_url === path);
       const fill = file?.metadata.dominant_colors[0];
       return route.fulfill({ contentType: 'image/svg+xml', body:
@@ -606,6 +607,34 @@ test('opening a stack mid-sheet keeps the group in place and returns focus to it
     assert.ok(Math.abs(after.y - before.y) < 2);
     assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'ridge');
   }
+});
+
+test('offline Grid files keep Retry and Reconnect visible and clickable on compact tiles', async t => {
+  const items = [image('cover', 'a', null, '#31675f'), image('copy', 'a', null, '#31675f'),
+    image('screen', 'b', null, '#2256a8', 12), image('wide', 'c', null, '#834130', 11)];
+  items[2].attachments[0].height = 2300;
+  items[3].attachments[0].height = 60;
+  const page = await grid(t, items, { width: 940, offlineVolume: 'Studio archive' });
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  const offline = id => page.locator(`[data-media-nas-offline="${id}"]`);
+  for (const mode of ['Square', 'Justified']) {
+    await button(page, mode).click();
+    if (mode === 'Justified') await button(page, 'Stack similar').click();
+    for (const id of ['cover', 'screen', 'wide']) {
+      const panel = offline(id);
+      await panel.hover();
+      for (const action of ['Reconnect', 'Retry']) {
+        assert.ok(await panel.getByRole('button', { name: action }).evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const tile = el.closest('[data-media-nas-offline]').getBoundingClientRect();
+          return box.left >= tile.left && box.right <= tile.right && box.top >= tile.top && box.bottom <= tile.bottom &&
+            el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }), [mode, id, action].join(' '));
+      }
+    }
+  }
+  await offline('wide').getByRole('button', { name: 'Retry' }).click();
+  await tile(page, 'wide').locator('img').evaluate(img => img.decode());
 });
 
 test('compact justified stacks keep controls reachable for tall screenshots and panoramas', async t => {
