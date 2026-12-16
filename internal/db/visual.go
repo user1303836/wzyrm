@@ -427,7 +427,8 @@ func (d *DB) searchFiles(ctx context.Context, tx *sql.Tx, q model.SearchQuery, p
 		item := items[index[hit.itemID]]
 		item.LastUsed = hit.usage
 		if q.SimilarTo != nil {
-			item.Similarity = &hit.Similarity
+			similarity := hit.Similarity
+			item.Similarity = &similarity
 		}
 		if hit.AttachmentID != "" {
 			item.MatchedAttachmentIDs = []string{hit.AttachmentID}

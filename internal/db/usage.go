@@ -87,10 +87,13 @@ func (d *DB) ListUsage(ctx context.Context, q model.SearchQuery) ([]model.Item, 
 	return d.Search(ctx, q)
 }
 
+// SQLite takes the other columns from the row with the single MAX.
+// The fixed-width UTC timestamp and unique ID give the same ordering as usageOrder.
 const usageJoin = `JOIN (
-	SELECT *, ROW_NUMBER() OVER (PARTITION BY item_id, attachment_id ORDER BY used_at DESC, id DESC) AS position
-	FROM asset_usage WHERE used_at >= ? AND (? = '' OR action = ?)
-) u ON u.item_id=i.id AND u.position=1
+	SELECT *, MAX(used_at || id) FROM asset_usage
+	WHERE used_at >= ? AND (? = '' OR action = ?)
+	GROUP BY item_id, attachment_id
+) u ON u.item_id=i.id
 LEFT JOIN attachments a ON a.id=u.attachment_id AND a.item_id=i.id AND a.deleted_at IS NULL`
 
 func usageOrder(q model.SearchQuery) string {
