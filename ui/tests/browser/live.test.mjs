@@ -3830,6 +3830,30 @@ test('image stacks keep all captures and reopen with the saved contact sheet lay
   assert.equal(await cells.count(), 1);
 });
 
+for (const gesture of ['paste', 'drop']) {
+  test(`an image ${gesture} in Quiet Mode puts Enter back in the composer`, async t => {
+    const page = await openPage(t);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('[data-utility="quiet"]').click();
+    await page.getByRole('button', { name: 'Exit Quiet Mode' }).waitFor();
+    if (gesture === 'drop') await dropImage(page, 'main');
+    else await page.evaluate(async () => {
+      const clipboardData = new DataTransfer();
+      const blob = await (await fetch('/icon-512.png')).blob();
+      clipboardData.items.add(new File([blob], 'cover.png', { type: 'image/png' }));
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const staged = page.locator('main [data-staged-file]');
+    await staged.waitFor();
+    assert.ok(await page.locator('main textarea').evaluate(el => document.activeElement === el));
+    const saved = page.waitForResponse(r => r.request().method() === 'POST' && generalItems.test(r.url()));
+    await page.keyboard.press('Enter');
+    assert.equal((await (await saved).json()).attachments.length, 1);
+    await staged.waitFor({ state: 'detached' });
+    assert.ok(await page.locator('main textarea').isVisible());
+  });
+}
+
 test('Quiet Mode gives Lightbox Escape priority and restores the sidebar and scroll offset', async t => {
   const page = await openPage(t);
   const { post } = await uploadImages(page, Array.from({ length: 25 }, (_, i) => `quiet-${i}.png`));

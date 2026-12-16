@@ -192,7 +192,7 @@
 
   export function appendFiles(files: File[], clipboard = false) {
     addFiles(clipboard ? nameClipboardImages(stagedFiles, files) : files);
-    focus();
+    void tick().then(focus);
   }
 
   export async function appendText(text: string) {
