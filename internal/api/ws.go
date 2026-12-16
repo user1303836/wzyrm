@@ -62,34 +62,8 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: s.wsOriginPatterns(r),
-	})
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	if auth.IsDevice || auth.IsToken {
-		stream := &eventStream{deviceID: auth.DeviceID, tokenID: auth.TokenID, cancel: cancel}
-		s.streamMu.Lock()
-		if s.streams == nil {
-			s.streams = make(map[*eventStream]struct{})
-		}
-		s.streams[stream] = struct{}{}
-		s.streamMu.Unlock()
-		defer func() {
-			s.streamMu.Lock()
-			delete(s.streams, stream)
-			s.streamMu.Unlock()
-		}()
-		// Revocation may have finished between HTTP authentication and registration.
-		if _, _, ok := s.authenticate(r); !ok {
-			return
-		}
-	}
 
 	// Optional channel filter (accepts IDs or slugs)
 	var filterIDs []string
@@ -113,6 +87,44 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	if len(filterIDs) > 0 {
 		filterIDs = append(filterIDs, "") // The live bus also delivers global events.
 	}
+	// Capture the live boundary before the client can publish its first save.
+	latest, err := s.db.LatestSeq(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	cursor, err := strconv.ParseInt(r.URL.Query().Get("since_seq"), 10, 64)
+	if err != nil || cursor < 0 {
+		cursor = latest
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: s.wsOriginPatterns(r),
+	})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+
+	if auth.IsDevice || auth.IsToken {
+		stream := &eventStream{deviceID: auth.DeviceID, tokenID: auth.TokenID, cancel: cancel}
+		s.streamMu.Lock()
+		if s.streams == nil {
+			s.streams = make(map[*eventStream]struct{})
+		}
+		s.streams[stream] = struct{}{}
+		s.streamMu.Unlock()
+		defer func() {
+			s.streamMu.Lock()
+			delete(s.streams, stream)
+			s.streamMu.Unlock()
+		}()
+		// Revocation may have finished between HTTP authentication and registration.
+		if _, _, ok := s.authenticate(r); !ok {
+			return
+		}
+	}
+
 	send := func(ev model.Event) error {
 		if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
 			return nil
@@ -121,7 +133,6 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		return wsjson.Write(wctx, conn, ev)
 	}
-	var cursor int64 = -1
 	replay := func(through int64) error {
 		const page = 500
 		for cursor < through {
@@ -143,12 +154,8 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		cursor = through
 		return nil
 	}
-	if since, err := strconv.ParseInt(r.URL.Query().Get("since_seq"), 10, 64); err == nil && since >= 0 {
-		cursor = since
-		latest, err := s.db.LatestSeq(ctx)
-		if err != nil || replay(latest) != nil {
-			return
-		}
+	if replay(latest) != nil {
+		return
 	}
 
 	// Reader goroutine: listens for pings/close AND ephemeral agent.status frames (for Hermes / external agents)

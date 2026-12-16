@@ -124,3 +124,49 @@ func TestEventStreamCatchesOutOfOrderPublication(t *testing.T) {
 		t.Fatal("old sequence suppressed the first save in the restored library")
 	}
 }
+
+func TestLiveOnlyEventsStartAtHandshake(t *testing.T) {
+	s, d := newTestServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	appendEvent := func() *model.Event {
+		t.Helper()
+		ev, err := d.AppendEvent(ctx, "prefs.updated", "test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	appendEvent()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if err := wsjson.Write(ctx, conn, model.Event{Type: "agent.status"}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() model.Event {
+		t.Helper()
+		var ev model.Event
+		if err := wsjson.Read(ctx, conn, &ev); err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	if got := read(); got.Type != "agent.status" {
+		t.Fatalf("unrequested history: %+v", got)
+	}
+	first, second := appendEvent(), appendEvent()
+	s.bus.Publish(second)
+	s.bus.Publish(first)
+	s.bus.Publish(&model.Event{Type: "live"})
+	if got := read(); got.Seq != first.Seq {
+		t.Fatalf("lost the first live save, got seq %d, want %d", got.Seq, first.Seq)
+	}
+	if read().Seq != second.Seq || read().Type != "live" {
+		t.Fatal("unexpected duplicate or missing save")
+	}
+}
