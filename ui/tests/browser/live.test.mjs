@@ -594,6 +594,62 @@ async function save(page, body, extra = {}) {
   return response.json();
 }
 
+test('a delayed Pinned page preserves live edits, additions and deletions', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const pin = body => save(page, body, { pinned: true });
+  const kept = await pin('Pinned unchanged');
+  const removed = await pin('Pinned to remove');
+  const edited = await pin('Pinned old title');
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  await feed.getByText(removed.body, { exact: true }).waitFor();
+  await feed.getByText(edited.body, { exact: true }).waitFor();
+  const held = Promise.withResolvers();
+  await page.route(url => url.searchParams.get('lens') === 'pinned', r => held.resolve(r), { times: 1 });
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  assert.equal((await page.request.delete('/api/v1/items/' + removed.id)).status(), 200);
+  const title = 'Pinned new title';
+  assert.equal((await page.request.patch('/api/v1/items/' + edited.id, { data: { body: title } })).status(), 200);
+  const added = await pin('Pinned during load');
+  await feed.getByText(removed.body, { exact: true }).waitFor({ state: 'detached' });
+  await feed.getByText(title, { exact: true }).waitFor();
+  await feed.getByText(added.body, { exact: true }).waitFor();
+  await route.fulfill({ response: snapshot });
+  const drawer = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  await drawer.getByText(kept.body, { exact: true }).waitFor();
+  for (const name of [removed.body, edited.body]) assert.equal(await drawer.getByText(name, { exact: true }).count(), 0);
+  for (const name of [title, added.body]) assert.equal(await drawer.getByText(name, { exact: true }).count(), 1);
+});
+
+test('a late Pinned response cannot show the previous channel while the next feed loads', { timeout: 12000 }, async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const old = await save(context, 'Only pinned in general', { pinned: true });
+  const next = await context.request.post('/api/v1/channels/notes/items', { data: { body: 'Only pinned in notes', pinned: true } });
+  const note = await next.json();
+  const page = await openPage(t, context);
+  const pins = Promise.withResolvers(), feed = Promise.withResolvers();
+  await page.route(url => url.searchParams.get('lens') === 'pinned', r => pins.resolve(r), { times: 1 });
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const route = await pins.promise;
+  const snapshot = await route.fetch();
+  await page.route(url => url.pathname.includes(note.channel_id) && url.searchParams.has('page'), async route => {
+    await feed.promise;
+    await route.continue();
+  });
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  const drawer = page.getByLabel('Pinned items in #notes', { exact: true });
+  await drawer.getByText('Loading pinned items…').waitFor();
+  const loaded = page.waitForResponse(r => r.request() === route.request());
+  await route.fulfill({ response: snapshot });
+  await (await loaded).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await drawer.getByText(old.body, { exact: true }).count(), 0);
+  feed.resolve();
+  await drawer.getByText(note.body, { exact: true }).waitFor();
+});
+
 test('a move from another client removes a pinned post from both source views', async t => {
   const page = await openPage(t);
   const post = await save(page, 'Pinned move', { pinned: true });
@@ -885,6 +941,28 @@ test('a live reply arriving before its POST response renders once', async t => {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await reply.count(), 1);
   assert.equal(await thread.getByText('Replying...').count(), 0);
+});
+
+test('a deleted reply stays gone when the initial thread page arrives late', { timeout: 12000 }, async t => {
+  const page = await openPage(t);
+  const parent = await save(page, 'Delayed thread parent');
+  const response = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+  const thread_id = (await response.json()).id;
+  const removed = await save(page, 'Reply removed during load', { thread_id });
+  const kept = await save(page, 'Reply still here', { thread_id });
+  const card = page.locator(`main article[data-item-id="${parent.id}"]`);
+  await card.getByText('2 replies').waitFor();
+  const held = Promise.withResolvers();
+  await page.route(url => url.searchParams.has('replies_only'), r => held.resolve(r), { times: 1 });
+  await cardAction(page, card, 'Reply');
+  const route = await held.promise;
+  const snapshot = await route.fetch();
+  assert.equal((await page.request.delete('/api/v1/items/' + removed.id)).status(), 200);
+  await card.getByText('1 reply').waitFor();
+  await route.fulfill({ response: snapshot });
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await drawer.getByText(kept.body, { exact: true }).waitFor();
+  assert.equal(await drawer.getByText(removed.body, { exact: true }).count(), 0);
 });
 
 test('the first remote reply and its deletion update the open thread and parent count', async t => {

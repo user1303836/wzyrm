@@ -551,6 +551,7 @@
   let loadingPinned = $state(false);
   let pinnedError = $state<string | null>(null);
   let pinnedRequestSeq = 0;
+  let pendingPinnedChanges: Set<string> | undefined;
 
   let activeReplyParent = $state<Item | null>(null);
   let activeReplyThreadId = $state<string | null>(null);
@@ -558,6 +559,7 @@
   let loadingReplies = $state(false);
   let repliesError = $state<string | null>(null);
   let repliesRequestSeq = 0;
+  let pendingReplyChanges: Set<string> | undefined;
   let sendingReplies = $state(0);
 
   let agentStatus = $state<{ agent: string; status: string; channel_id: string } | null>(null);
@@ -2723,6 +2725,14 @@
     }
   });
 
+  function mergeDrawerPage(page: Item[], current: Item[], changed: Set<string>) {
+    // A changed ID missing from the live rows was deleted or moved out of this drawer.
+    return [
+      ...current.filter(row => changed.has(row.id)),
+      ...page.filter(row => !changed.has(row.id)).map(currentChannels.item)
+    ];
+  }
+
   async function loadPinnedForActiveChannel(opts?: { silent?: boolean }) {
     const targetId = activeChannel?.id;
     if (!targetId) {
@@ -2733,22 +2743,24 @@
       return;
     }
     const reqSeq = ++pinnedRequestSeq;
+    const changes = pendingPinnedChanges = new Set<string>();
     if (!opts?.silent) {
       loadingPinned = true;
       pinnedError = null;
     }
     try {
       const fresh = await fetchChannelItems(targetId, { lens: 'pinned', limit: 100 });
-      if (reqSeq !== pinnedRequestSeq) return;
-      pinnedItems = fresh.map(currentChannels.item);
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
+      pinnedItems = mergeDrawerPage(fresh, pinnedItems, changes);
       pinnedError = null;
     } catch (err) {
-      if (reqSeq !== pinnedRequestSeq) return;
+      if (reqSeq !== pinnedRequestSeq || targetId !== activeChannel?.id) return;
       if (!opts?.silent || pinnedItems.length === 0) {
         pinnedError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       }
     } finally {
-      if (reqSeq === pinnedRequestSeq) {
+      if (pendingPinnedChanges === changes) pendingPinnedChanges = undefined;
+      if (reqSeq === pinnedRequestSeq && targetId === activeChannel?.id) {
         loadingPinned = false;
       }
     }
@@ -3778,6 +3790,8 @@
   }
 
   function reconcileSource(id: string, source?: Item) {
+    pendingPinnedChanges?.add(id);
+    pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
     incoming?.reconcile(id, source);
     if (firstDrop?.id === id) firstDrop = source ?? null;
@@ -4411,18 +4425,19 @@
       activeReplyThreadId = item.reply_thread_id;
       loadingReplies = true;
       const channel = item.channel_id || item.channel_slug;
+      const changes = pendingReplyChanges = new Set<string>();
       try {
         if (!channel) throw new Error('This channel is unavailable.');
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        // Replies can arrive via POST or WebSocket before the initial page returns.
-        threadReplies = dedupeById([...threadReplies, ...list.map(currentChannels.item)])
+        threadReplies = mergeDrawerPage(list, threadReplies, changes)
           .sort((a, b) => a.id.localeCompare(b.id));
         repliesError = null;
       } catch (err) {
         if (reqSeq !== repliesRequestSeq) return;
         repliesError = err instanceof Error && err.message ? err.message : 'Unable to reach hub';
       } finally {
+        if (pendingReplyChanges === changes) pendingReplyChanges = undefined;
         if (reqSeq === repliesRequestSeq) {
           loadingReplies = false;
         }
