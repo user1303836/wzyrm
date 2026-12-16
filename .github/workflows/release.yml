@@ -403,13 +403,13 @@ jobs:
           echo "Verifying $apk with $signer"
           cert="$("$signer" verify --verbose --print-certs "$apk")"
           printf '%s\n' "$cert"
-          if ! grep -Eq '^Signer .* certificate DN:' <<< "$cert" || grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' <<< "$cert"; then
+          if ! grep -Eq '^(V[0-9.]+ )?Signer.* certificate DN:' <<< "$cert" || grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' <<< "$cert"; then
             echo "::error::Missing or debug Android certificate. Refusing to publish this APK."
             exit 1
           fi
           expected="$(keytool -exportcert -keystore "$ANDROID_KEYSTORE_PATH" -storepass:env ANDROID_KEYSTORE_PASSWORD \
             -alias "$ANDROID_KEY_ALIAS" | sha256sum | awk '{ print tolower($1) }')"
-          actual="$(awk '/^Signer .* certificate SHA-256 digest:/ { print tolower($NF) }' <<< "$cert" | sort -u)"
+          actual="$(awk '/^(V[0-9.]+ )?Signer.* certificate SHA-256 digest:/ { print tolower($NF) }' <<< "$cert" | sort -u)"
           if [[ -z "$actual" || "$actual" != "$expected" ]]; then
             echo "::error::APK signer ($actual) does not match the configured release key ($expected)."
             exit 1
