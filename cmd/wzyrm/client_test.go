@@ -7,10 +7,47 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/user1303836/wzyrm/internal/model"
 )
 
 func cliResponse(status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestCLIUniqueExportNamesFitAfterSuffix(t *testing.T) {
+	used := make(map[string]bool)
+	for _, name := range []string{
+		strings.Repeat("a", 251) + ".wav", strings.Repeat("界", 125) + ".flac",
+		strings.Repeat("a", 200) + "." + strings.Repeat("b", 300),
+	} {
+		var previous string
+		for range 3 {
+			got := uniqueExportFilename(name, "01MABCDE", used)
+			if !utf8.ValidString(got) || len(got) > 255 || got == previous {
+				t.Errorf("unsafe name length %d, duplicate=%v", len(got), got == previous)
+			}
+			if ext := filepath.Ext(name); len(ext) < 10 && filepath.Ext(got) != ext {
+				t.Errorf("lost extension %s", ext)
+			}
+			previous = got
+		}
+	}
+	if got := uniqueExportFilename(`C:\Projects\mix.wav`, "a", used); got != "mix.wav" {
+		t.Errorf("expected a filename, got %q", got)
+	}
+	client := NewClient("https://fixture.test", "", "test")
+	client.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return cliResponse(200, "copy")
+	})
+	dir := t.TempDir()
+	att := model.Attachment{ID: "01MABCDE", Filename: strings.Repeat("b", 251) + ".wav", ContentURL: "/original"}
+	for range 3 {
+		if _, err := client.DownloadAttachment(t.Context(), att, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestExportRejectsUnconfirmedListing(t *testing.T) {

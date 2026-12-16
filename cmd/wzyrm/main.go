@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/version"
@@ -736,35 +737,47 @@ func sanitizeExportSegment(slug string) string {
 }
 
 func uniqueExportFilename(origName, attID string, used map[string]bool) string {
-	base := filepath.Base(strings.TrimSpace(origName))
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+	base := strings.TrimSpace(origName[strings.LastIndexAny(origName, `/\`)+1:])
+	if base == "" || base == "." || base == ".." {
 		base = "attachment"
 	}
-	if !used[strings.ToLower(base)] {
-		used[strings.ToLower(base)] = true
-		return base
-	}
 	ext := filepath.Ext(base)
+	if len(ext) > 33 || ext == base {
+		ext = ""
+	}
 	stem := strings.TrimSuffix(base, ext)
-	if stem == "" {
-		stem = "attachment"
+	reserve := func(suffix string) string {
+		n := 255 - len(ext) - len(suffix)
+		head := stem
+		if len(head) > n {
+			for !utf8.RuneStart(head[n]) {
+				n--
+			}
+			head = strings.TrimRight(head[:n], " .")
+			if head == "" {
+				head = "attachment"
+			}
+		}
+		name := head + suffix + ext
+		key := strings.ToLower(name)
+		if used[key] {
+			return ""
+		}
+		used[key] = true
+		return name
 	}
-	shortID := attID
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
+	if name := reserve(""); name != "" {
+		return name
 	}
-	if shortID != "" {
-		cand := fmt.Sprintf("%s_%s%s", stem, shortID, ext)
-		if !used[strings.ToLower(cand)] {
-			used[strings.ToLower(cand)] = true
-			return cand
+	shortID := attID[:min(len(attID), 8)]
+	if shortID != "" && utf8.ValidString(shortID) && !strings.ContainsAny(shortID, `/\`) {
+		if name := reserve("_" + shortID); name != "" {
+			return name
 		}
 	}
 	for n := 2; ; n++ {
-		cand := fmt.Sprintf("%s_%d%s", stem, n, ext)
-		if !used[strings.ToLower(cand)] {
-			used[strings.ToLower(cand)] = true
-			return cand
+		if name := reserve(fmt.Sprintf("_%d", n)); name != "" {
+			return name
 		}
 	}
 }
