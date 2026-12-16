@@ -134,6 +134,9 @@ func FriendlyFileType(ext, mimeType string) string {
 	if ext == "webm" && strings.HasPrefix(mimeType, "audio/") {
 		return "WebM Audio"
 	}
+	if (ext == "mp4" || ext == "m4v") && strings.HasPrefix(mimeType, "audio/") {
+		return "MP4 Audio"
+	}
 	if label, ok := friendlyFileTypes[ext]; ok {
 		return label
 	}
