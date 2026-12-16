@@ -229,6 +229,10 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	if err := s.db.CompleteUploadSession(ctx, sess.ID, hash, size); err != nil {
+		if restoreErr := s.store.RestageUpload(sess.TempPath, hash); restoreErr != nil {
+			writeError(w, http.StatusInternalServerError, "Could not recover the temporary file. Restart the upload.")
+			return
+		}
 		mapDBError(w, err)
 		return
 	}

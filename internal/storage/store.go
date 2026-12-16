@@ -356,6 +356,22 @@ func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, 
 	return m.commitTempFile(ctx, tempPath, "")
 }
 
+// RestageUpload restores the writable file after a failed session update.
+// An unknown-length upload can resume with more chunks, so never hard-link it to a blob.
+func (m *Manager) RestageUpload(tempPath, hash string) error {
+	if _, err := os.Stat(tempPath); err == nil {
+		return nil
+	}
+	src, ok := m.OriginalLocalPath(hash)
+	if !ok {
+		return ErrBlobNotFound
+	}
+	if m.EnableCoWClone && cloneFileCoW(src, tempPath) == nil {
+		return nil
+	}
+	return copyFileAtomic(src, tempPath)
+}
+
 func (m *Manager) commitTempFile(ctx context.Context, tempPath, restoredHash string) (string, int64, error) {
 	m.writes.RLock()
 	defer m.writes.RUnlock()
