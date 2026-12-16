@@ -4,7 +4,7 @@ import { acceptsHandoffs, addArrival, fromOtherDevice, handoffSetting, liveArriv
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import { permanentDestination } from '../src/lib/channels.ts';
 import { changeDestination, enqueueOfflineDrop, listOfflineDrops, removeOfflineDrop,
-  transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
+  stageOfflineDrops, transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
 import { itemDragFiles, shelfEntry } from '../src/lib/shelf.ts';
 
 const local = { name: 'Studio', id: 'desktop' };
@@ -130,6 +130,23 @@ test('waiting and failed transfer counts are distinct', () => {
   assert.equal(transferSummary([{ state: 'auth_required' }, { state: 'needs_attention' }]).label, '2 need attention');
 });
 
+test('combining failed saves without IndexedDB keeps a single recoverable copy in memory', async () => {
+  const rows = ['a', 'b'].map(id => ({
+    id, channelId: 'channel', libraryId: 'memory', body: '', createdAt: new Date().toISOString(),
+    files: [{ name: id, blob: new File([id], id) }]
+  }));
+  await stageOfflineDrops(rows);
+  const [combined] = await stageOfflineDrops([{ ...rows[0], files: rows.flatMap(row => row.files) }], 'stage', ['b']);
+  assert.ok(combined.memoryOnly);
+  assert.deepEqual((await listOfflineDrops('memory')).map(row => row.files.map(file => file.name)), [['a', 'b']]);
+  await removeOfflineDrop(combined.id);
+});
+
+function retryId(held, draft, post) {
+  held.prepareRetry(draft, [post]);
+  return post.transferId;
+}
+
 test('retrying a split in Transfers removes only the retried file and keeps the other draft', async () => {
   const held = new TransferDrafts();
   const draft = createDrafts()(null, 'channel');
@@ -140,7 +157,7 @@ test('retrying a split in Transfers removes only the retried file and keeps the 
     held.hold('third', draft, posts[2]);
     return 1;
   });
-  assert.equal(held.find(draft, { body: '#idea', files: [files[1]] }), 'second');
+  assert.equal(retryId(held, draft, { body: '#idea', files: [files[1]] }), 'second');
   held.release('second');
   assert.deepEqual(draft.value, { body: '#idea', files: [files[2]], split: false });
   draft.set({ ...draft.value, body: '#idea\nnew work' });
@@ -153,10 +170,10 @@ test('editing a rejected caption retries the same attachments without claiming a
   const draft = createDrafts()(null, 'channel');
   const memo = new File(['voice'], 'memo.webm');
   held.hold('retry', draft, { body: 'first', files: [memo] });
-  assert.equal(held.find(draft, { body: 'edited', files: [memo] }), 'retry');
-  assert.equal(held.find(draft, { body: 'edited', files: [new File(['second'], 'memo.webm')] }), undefined);
+  assert.equal(retryId(held, draft, { body: 'edited', files: [memo] }), 'retry');
+  assert.equal(retryId(held, draft, { body: 'edited', files: [new File(['second'], 'memo.webm')] }), undefined);
   held.hold('text', draft, { body: 'note', files: [] });
-  assert.equal(held.find(draft, { body: 'unrelated', files: [] }), undefined);
+  assert.equal(retryId(held, draft, { body: 'unrelated', files: [] }), undefined);
 });
 
 test('ordinary capture destinations never fall back to a temporary channel', () => {

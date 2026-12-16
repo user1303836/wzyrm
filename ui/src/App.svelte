@@ -3710,13 +3710,14 @@
     const posted: Item[] = [];
     saving++;
     try {
-      if (draft) for (const post of posts) post.transferId ??= transferDrafts.find(draft, post);
+      const replaced = draft ? transferDrafts.prepareRetry(draft, posts) : [];
       const results = await saveCaptures({
-        libraryId: activeLibraryId, channel, threadId, isCurrent,
+        libraryId: activeLibraryId, channel, threadId, isCurrent, replaced,
         replyTo: reply && { id: reply.id, title: (reply.body || 'Reply thread').slice(0, 48) },
         onThread: id => { if (isCurrent() && reply && activeReplyParent?.id === reply.id) activeReplyThreadId = id; },
         onProgress: p => { if (isCurrent()) uploadProgress = p; },
         onStaged: drops => {
+          for (const id of replaced) transferDrafts.release(id, true);
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;

@@ -313,6 +313,38 @@ test('a rejected save keeps the draft and staged file until a successful retry',
   await page.locator('article').getByText('keep.txt', { exact: true }).first().waitFor();
 });
 
+test('reordering, splitting and recombining a rejected capture leave no duplicate transfers', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const transfers = page.locator('[data-outbox-trigger]');
+  const staged = page.locator('[data-staged-file]');
+  const names = ['retry-first.txt', 'retry-second.txt'];
+  await input.fill('Revised running order');
+  await page.locator('main input[type=file]').setInputFiles(names.map(name =>
+    ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 3 });
+  const reject = async count => {
+    await input.press('Enter');
+    await staged.nth(1).waitFor();
+    await transfers.getByText(count === 1 ? '1 needs attention' : '2 need attention', { exact: true }).waitFor();
+  };
+  await reject(1);
+  await staged.first().press('Alt+ArrowRight');
+  assert.equal(await staged.first().getAttribute('data-staged-file'), names[1]);
+  await reject(1);
+  await page.getByRole('button', { name: 'Split (2 posts)' }).click();
+  await reject(2);
+  await page.getByRole('button', { name: 'One post' }).click();
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await input.press('Enter');
+  const post = await (await saved).json();
+  assert.deepEqual(post.attachments.map(file => file.filename), names.toReversed());
+  await transfers.waitFor({ state: 'detached' });
+  await page.reload();
+  await page.locator(`article[data-item-id="${post.id}"]`).waitFor();
+  assert.equal(await transfers.count(), 0);
+});
+
 test('rejected replies preserve both the original draft and text typed while sending', { timeout: 12000 }, async t => {
   const page = await openPage(t);
   const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });

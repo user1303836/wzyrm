@@ -327,12 +327,22 @@ export class TransferDrafts {
     return draft;
   }
 
-  find(draft: Draft, post: CapturePost) {
+  prepareRetry(draft: Draft, posts: CapturePost[]) {
+    const replaced: string[] = [];
+    if (!this.held.size) return replaced;
+    const byFile = new Map<File, CapturePost>();
+    for (const post of posts) for (const file of post.files) byFile.set(file, post);
     for (const [id, held] of this.held) {
-      if (held.draft === draft && (post.files.length || held.post.body === post.body) &&
-          held.post.files.length === post.files.length &&
-          held.post.files.every((file, i) => file === post.files[i])) return id;
+      if (held.draft !== draft) continue;
+      // File objects survive reordering and splitting. A new file with the same name is unrelated.
+      const post = held.post.files.length
+        ? held.post.files.map(file => byFile.get(file)).find(Boolean)
+        : posts.find(p => !p.files.length && !p.transferId && p.body === held.post.body);
+      if (!post) continue;
+      if (!post.transferId) post.transferId = id;
+      else if (post.transferId !== id) replaced.push(id);
     }
+    return replaced;
   }
 
   release(id: string, submitted = false) {
