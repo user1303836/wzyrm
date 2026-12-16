@@ -407,8 +407,9 @@ func (d *DB) searchFiles(ctx context.Context, tx *sql.Tx, q model.SearchQuery, p
 		return []model.Item{}, nil
 	}
 
-	index := make(map[string]int)
-	var ids []string
+	size := min(limit, len(hits))
+	index := make(map[string]int, size)
+	ids := make([]string, 0, size)
 	for _, hit := range hits {
 		if _, seen := index[hit.itemID]; !seen {
 			index[hit.itemID] = len(ids)
@@ -416,9 +417,7 @@ func (d *DB) searchFiles(ctx context.Context, tx *sql.Tx, q model.SearchQuery, p
 		}
 	}
 	data, _ := json.Marshal(ids)
-	items, err := d.queryAndHydrateItemsQ(ctx, tx, `SELECT `+itemSelectColumns+`
-		FROM json_each(?) hit JOIN items i ON i.id=hit.value
-		JOIN channels c ON c.id=i.channel_id ORDER BY hit.key`, []any{string(data)}, len(ids), q.Usage == nil || q.Usage.ReadChannels == nil)
+	items, err := d.hydratePage(ctx, tx, string(data), len(ids), q.Usage == nil || q.Usage.ReadChannels == nil)
 	if err != nil {
 		return nil, err
 	}

@@ -263,9 +263,9 @@ func (s *fileSelection) fileFacets(ctx context.Context, tx *sql.Tx, q FileQuery,
 	}
 	defer rows.Close()
 	page.Extensions = map[string]int{}
+	var ext string
+	var count int
 	for rows.Next() {
-		var ext string
-		var count int
 		if err := rows.Scan(&ext, &count); err != nil {
 			return err
 		}
@@ -295,9 +295,9 @@ func (s *fileSelection) audioFacets(ctx context.Context, tx *sql.Tx, q FileQuery
 	defer rows.Close()
 	page.Channels = map[string]int{}
 	page.Keys = map[string]int{}
+	var id, slug, key string
+	var count int
 	for rows.Next() {
-		var id, slug, key string
-		var count int
 		if err := rows.Scan(&id, &slug, &key, &count); err != nil {
 			return err
 		}
@@ -362,11 +362,13 @@ func (d *DB) ListFiles(ctx context.Context, q FileQuery) (FilePage, error) {
 		return page, err
 	}
 	defer rows.Close()
-	seen := map[string]bool{}
-	var ids []string
+	size := min(q.Limit, page.TotalCount-q.Offset)
+	page.Rows = make([]FileMatch, 0, size)
+	seen := make(map[string]bool, size)
+	ids := make([]string, 0, size)
+	var hit FileMatch
+	var itemID string
 	for rows.Next() {
-		var hit FileMatch
-		var itemID string
 		if err := rows.Scan(&hit.AttachmentID, &itemID, &hit.BPM, &hit.Key); err != nil {
 			return page, err
 		}
@@ -381,8 +383,6 @@ func (d *DB) ListFiles(ctx context.Context, q FileQuery) (FilePage, error) {
 	}
 	page.HasMore = len(page.Rows) < page.TotalCount-q.Offset
 	data, _ := json.Marshal(ids)
-	page.Items, err = d.queryAndHydrateItemsQ(ctx, tx, `SELECT `+itemSelectColumns+`
-		FROM json_each(?) hit JOIN items i ON i.id=hit.value
-		JOIN channels c ON c.id=i.channel_id ORDER BY hit.key`, []any{string(data)}, len(ids), q.ReadChannels == nil)
+	page.Items, err = d.hydratePage(ctx, tx, string(data), len(ids), q.ReadChannels == nil)
 	return page, err
 }

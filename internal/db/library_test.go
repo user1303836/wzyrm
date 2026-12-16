@@ -113,6 +113,31 @@ func TestFilesBeyondFirstHundred(t *testing.T) {
 	}
 }
 
+func TestAudioPageWaveformsMatchSingleFile(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	for _, raw := range []string{"", "[]", "[0.25,0.75,1]", "[1,null,0]", "[", "[0.5,]"} {
+		post := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{{Kind: "audio", Filename: "loop.wav"}}})
+		if _, err := d.sql.Exec("UPDATE attachments SET waveform_json=? WHERE item_id=?", raw, post.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := libraryPage(t, d, FileQuery{Audio: true})
+	if len(page.Items) != 6 {
+		t.Fatal(len(page.Items))
+	}
+	for _, item := range page.Items {
+		file := item.Attachments[0]
+		single, err := d.GetAttachment(ctx, file.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (single.Waveform == nil) != (file.Waveform == nil) || !slices.Equal(single.Waveform, file.Waveform) {
+			t.Fatalf("waveform for %s: got %#v, want %#v", file.ID, file.Waveform, single.Waveform)
+		}
+	}
+}
+
 func TestAudioBeyondFirstHundred(t *testing.T) {
 	d := openTestDB(t)
 	first := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{

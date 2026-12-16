@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -1754,6 +1753,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	var a model.Attachment
 	var w, h, sr, bd, ac, sf, dur sql.NullInt64
 	var wfJSON, metaJSON, createdAt string
+	var fileCount int
 	for arows.Next() {
 		a = model.Attachment{}
 		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
@@ -1791,7 +1791,12 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			a.SpriteFrames = &v
 		}
 		if wfJSON != "" {
-			_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
+			if wfJSON[0] == '[' {
+				a.Waveform = make([]float32, 0, 1+strings.Count(wfJSON, ","))
+			}
+			if err := json.Unmarshal([]byte(wfJSON), &a.Waveform); err != nil && len(a.Waveform) == 0 {
+				a.Waveform = nil
+			}
 		}
 		if metaJSON != "" && metaJSON != "{}" {
 			_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
@@ -1806,19 +1811,23 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		a.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[a.ItemID]; ok {
 			items[idx].Attachments = append(items[idx].Attachments, a)
+			fileCount++
 		}
 	}
 	if err := arows.Err(); err != nil {
 		return err
 	}
-	files := make(map[string]*model.Attachment)
+	files := make(map[string]*model.Attachment, fileCount)
+	// itemIDFilter has already copied the bindings, so the ID buffer can be reused.
+	fileIDs := slices.Grow(ids[:0], fileCount)
 	for i := range items {
 		for j := range items[i].Attachments {
 			file := &items[i].Attachments[j]
 			files[file.ID] = file
+			fileIDs = append(fileIDs, file.ID)
 		}
 	}
-	if err := hydrateAttachmentTags(ctx, q, files); err != nil {
+	if err := hydrateAttachmentTags(ctx, q, files, fileIDs); err != nil {
 		return err
 	}
 
@@ -2549,17 +2558,17 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
 	}
 	a.CreatedAt = parseTime(createdAt)
-	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}); err != nil {
+	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}, []string{id}); err != nil {
 		return nil, err
 	}
 	return &a, nil
 }
 
-func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment) error {
+func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment, ids []string) error {
 	if len(files) == 0 {
 		return nil
 	}
-	in, args, err := itemIDFilter(slices.Collect(maps.Keys(files)))
+	in, args, err := itemIDFilter(ids)
 	if err != nil {
 		return err
 	}
