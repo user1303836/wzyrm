@@ -1447,24 +1447,25 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 	var args []any
 	where = append(where, "i.deleted_at IS NULL")
 
-	if f.ChannelID == "" && (f.Lens == "" || f.Lens == "everything" || f.Lens == "recent") && f.Type == "" {
+	inThread := f.ThreadID != nil && *f.ThreadID != ""
+	if f.ChannelID == "" && !inThread && (f.Lens == "" || f.Lens == "everything" || f.Lens == "recent") && f.Type == "" {
 		where = append(where, "(i.thread_id IS NULL OR i.actor_id <> 'system:arena')")
 	}
 	if f.ChannelID != "" {
 		where = append(where, "i.channel_id = ?")
 		args = append(args, f.ChannelID)
-		if f.ThreadID != nil && *f.ThreadID != "" {
-			where = append(where, "i.thread_id = ?")
-			args = append(args, *f.ThreadID)
-			if f.RepliesOnly {
-				where = append(where, "i.actor_id <> 'system:arena'")
-			} else if f.ArenaSlug != "" {
-				where = append(where, "i.actor_id = 'system:arena' AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?")
-				args = append(args, f.ArenaSlug)
-			}
-		} else if f.TopLevel {
-			where = append(where, "i.thread_id IS NULL")
+	}
+	if inThread {
+		where = append(where, "i.thread_id = ?")
+		args = append(args, *f.ThreadID)
+		if f.RepliesOnly {
+			where = append(where, "i.actor_id <> 'system:arena'")
+		} else if f.ArenaSlug != "" {
+			where = append(where, "i.actor_id = 'system:arena' AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?")
+			args = append(args, f.ArenaSlug)
 		}
+	} else if f.ChannelID != "" && f.TopLevel {
+		where = append(where, "i.thread_id IS NULL")
 	}
 
 	if f.Lens == "recent" {
