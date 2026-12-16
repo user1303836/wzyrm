@@ -953,7 +953,7 @@
                       e.currentTarget.value = '';
                       if (slug) extractIdsToChannel(grp.items.map((x) => x.id), slug);
                     }}
-                    class="h-6 px-1.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-mono-meta text-[var(--ink-secondary)] outline-none cursor-pointer"
+                    class="h-6 max-w-40 px-1.5 rounded-sm bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] font-mono-meta text-[var(--ink-secondary)] outline-none cursor-pointer"
                   >
                     <option value="">Extract group →</option>
                     {#each channels as ch (ch.id)}
@@ -1467,11 +1467,11 @@
 
       <span class="w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
-      <div class="inline-flex items-center gap-1">
+      <div class="inline-flex max-w-full items-center gap-1">
         <select
           bind:value={bulkMoveId}
           aria-label="Destination channel"
-          class="h-6 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
+          class="h-6 min-w-0 px-1.5 rounded-md bg-[var(--bg-canvas)] text-[var(--ink-primary)] border border-[var(--border-subtle)] font-mono-meta text-[11px] outline-none cursor-pointer"
         >
           {#each channels as ch (ch.id)}
             <option value={ch.id}>{channelLabel(ch)}</option>

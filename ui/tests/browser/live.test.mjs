@@ -3500,6 +3500,34 @@ test('Back restores the live Tab Dump filter, grid, grouping, selection, destina
   assert.equal(await destination.count(), 0);
 });
 
+test('long channel names keep both Tab Dump extraction controls reachable on a phone', async t => {
+  const page = await openPage(t);
+  const created = await page.request.post('/api/v1/channels', {
+    data: { name: 'instruments-and-production-samples-project-oktoberfest' }
+  });
+  const channel = await created.json();
+  t.after(() => fetch(baseURL + '/api/v1/channels/' + channel.id, { method: 'DELETE' }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', {
+    data: { tabs: [{ url: baseURL + '/notes/1', title: 'Recording' }, { url: baseURL + '/notes/2', title: 'Mix' }] }
+  });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'By Site' }).click();
+  await page.getByRole('button', { name: 'Select Recording', exact: true }).click();
+  const destination = page.getByLabel('Destination channel');
+  await destination.selectOption(channel.id);
+  const extract = page.getByRole('button', { name: 'Extract', exact: true });
+  for (const control of [extract, destination, page.getByRole('combobox', { name: /^Extract .* to channel$/ })]) {
+    const box = await control.boundingBox();
+    assert.ok(box.width > 0 && box.x >= 0 && box.x + box.width <= 390);
+  }
+  await extract.click();
+  await page.getByRole('button', { name: 'Deselect Recording' }).waitFor({ state: 'detached' });
+  const extracted = await (await page.request.get('/api/v1/channels/' + channel.id + '/items')).json();
+  assert.equal(extracted.length, 1);
+});
+
 test('a tapped Move submenu fits a short screen and Escape returns to its own trigger', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
   t.after(() => context.close());
