@@ -3,6 +3,7 @@ import { loadConfig, lookupLink, pageLookupUrl } from './api.js';
 export function createPageBadges(ext) {
   const pending = new Map();
   const cache = new Map();
+  let cacheConfig;
   const timers = new Map();
 
   function forget(id) {
@@ -28,7 +29,11 @@ export function createPageBadges(ext) {
     try {
       const [current, config] = await Promise.all([tab || ext.tabs.get(id), loadConfig()]);
       if (pending.get(id) !== request) return;
-      const url = !current.incognito && config.configured && pageLookupUrl(current.url, config.hubUrl);
+      if (cacheConfig?.hubUrl !== config.hubUrl || cacheConfig?.apiToken !== config.apiToken) {
+        cache.clear();
+        cacheConfig = config;
+      }
+      const url = current.active && !current.incognito && config.configured && pageLookupUrl(current.url, config.hubUrl);
       if (!url) return paint(id, '');
       let entry = cache.get(url);
       if (!entry || entry.expires <= Date.now()) {
@@ -49,9 +54,10 @@ export function createPageBadges(ext) {
 
   async function invalidate(except) {
     cache.clear();
+    cacheConfig = undefined;
     pending.clear();
     const tabs = await ext.tabs.query({ active: true }).catch(() => []);
-    await Promise.all(tabs.filter(tab => tab.id !== except).map(tab => refresh(tab.id, tab)));
+    await Promise.all(tabs.filter(tab => tab.id !== except).map(tab => refresh(tab.id)));
   }
 
   function feedback(id, text, color) {

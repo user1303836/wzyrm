@@ -95,6 +95,35 @@ test('per-tab saved badge caches hits and misses briefly, invalidates on save an
   assert.equal(count, 4);
 });
 
+test('a delayed badge invalidation cannot paint a tab from before navigation', async t => {
+  const { worker, ext, active, badges } = badgeFixture(t);
+  const query = Promise.withResolvers();
+  const before = { ...active };
+  ext.tabs.query = async () => query.promise;
+  t.mock.method(globalThis, 'fetch', async target =>
+    Response.json({ saved: new URL(target).searchParams.get('url') === before.url }));
+  const refresh = worker.invalidate();
+  active.url = 'https://other.test/unsaved';
+  ext.tabs.onUpdated.emit(active.id, { status: 'complete' }, active);
+  await setImmediate();
+  assert.equal(badges.get(active.id), '');
+  query.resolve([before]);
+  await refresh;
+  assert.equal(badges.get(active.id), '');
+});
+
+test('a tab activation sees fresh credentials even before the storage notification', async t => {
+  const { ext, active, config, badges } = badgeFixture(t);
+  t.mock.method(globalThis, 'fetch', async (_url, init) =>
+    Response.json({ saved: init.headers.get('Authorization') === 'Bearer first' }));
+  for (const apiToken of ['first', 'second']) {
+    config.apiToken = apiToken;
+    ext.tabs.onActivated.emit({ tabId: active.id });
+    await setImmediate();
+    assert.equal(badges.get(active.id), apiToken === 'first' ? '1' : '');
+  }
+});
+
 test('pasted workspace links keep routing fragments and token queries out of synced settings', async t => {
   const { ext, config } = badgeFixture(t);
   const synced = {};
