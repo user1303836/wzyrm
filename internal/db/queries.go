@@ -580,6 +580,32 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 	return updated, ev, nil
 }
 
+// SQLite cascades through the full conversation. Indexes, watch records and
+// offline clients also need each affected item ID before those rows disappear.
+func recordCascadeTx(ctx context.Context, tx *sql.Tx, filter, id, actorID string) error {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO events (seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at)
+		SELECT (SELECT value FROM meta WHERE key='seq') + ROW_NUMBER() OVER (ORDER BY i.seq, i.id),
+			'item.deleted', i.channel_id, i.thread_id, i.id, ?, json_object('item_id', i.id, 'channel_id', i.channel_id), ?
+		FROM items i WHERE i.deleted_at IS NULL AND `+filter, actorID, time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE meta SET value = value + ? WHERE key='seq'", count); err != nil {
+		return err
+	}
+	for _, table := range []string{"items_fts", "watched_files"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE item_id IN (SELECT i.id FROM items i WHERE "+filter+")", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -603,8 +629,7 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 		return nil, err
 	}
 
-	// Clean FTS rows for channel's items
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE channel_id = ?)`, ch.ID); err != nil {
+	if err := recordCascadeTx(ctx, tx, "i.channel_id = ?", ch.ID, actorID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM channels WHERE id = ?`, ch.ID); err != nil {
@@ -765,12 +790,13 @@ func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *s
 }
 
 func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	th, err := d.GetThread(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -778,7 +804,7 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ?)`, th.ID); err != nil {
+	if err := recordCascadeTx(ctx, tx, threadItemsFilter, th.ID, actorID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, th.ID); err != nil {
