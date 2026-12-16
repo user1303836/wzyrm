@@ -538,7 +538,7 @@ func cmdThread(ctx context.Context, c *Client, args []string, jsonOut bool) erro
 func cmdWatch(ctx context.Context, c *Client, args []string) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	ch := fs.String("channel", "", "Optional channel slug filter")
-	since := fs.Int64("since", 0, "Replay events after seq")
+	since := fs.Int64("since", -1, "Replay events after seq (0 replays all retained events)")
 	if err := parseFlagsInterleaved(fs, args); err != nil {
 		return err
 	}

@@ -87,3 +87,27 @@ func TestCLIUnderHubPath(t *testing.T) {
 		t.Fatalf("watch missed the post: event=%+v, err=%v", got, err)
 	}
 }
+
+func TestWatchExplicitZeroCursor(t *testing.T) {
+	cursor := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cursor <- r.URL.Query().Get("since_seq")
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	for _, value := range []string{"", "0", "42"} {
+		var args []string
+		if value != "" {
+			args = []string{"--since", value}
+		}
+		_ = cmdWatch(t.Context(), NewClient(srv.URL, "", "test"), args)
+		select {
+		case got := <-cursor:
+			if got != value {
+				t.Errorf("cursor %q, want %q", got, value)
+			}
+		default:
+			t.Fatal("missing event stream request")
+		}
+	}
+}

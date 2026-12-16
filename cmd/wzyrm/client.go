@@ -283,7 +283,7 @@ func (c *Client) WatchEvents(ctx context.Context, channelSlug string, sinceSeq i
 	if channelSlug != "" {
 		q.Set("channels", strings.TrimPrefix(channelSlug, "#"))
 	}
-	if sinceSeq > 0 {
+	if sinceSeq >= 0 {
 		q.Set("since_seq", strconv.FormatInt(sinceSeq, 10))
 	}
 	if c.Token != "" {
