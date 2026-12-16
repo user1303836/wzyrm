@@ -76,11 +76,15 @@ impl DragAttachment {
     }
 
     pub(crate) fn cache_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
+        if self.linked {
+            return fresh_path(root, &sanitize_id(&self.id), &sanitize_filename(&self.filename));
+        }
+        self.scoped_path(root, hub, token)
+    }
+
+    fn scoped_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
         let name = sanitize_filename(&self.filename);
         let id = sanitize_id(&self.id);
-        if self.linked {
-            return fresh_path(root, &id, &name);
-        }
         // Credentials and URLs must never appear in the filename or cache directory.
         let mut hash = Sha256::new();
         for field in [
@@ -557,17 +561,22 @@ impl OriginalAttachment {
                     "Could not open the linked original. Check the file and its drive.".to_owned()
                 });
             }
-            let dir = cache.with_file_name("open-cache").join(&self.file.id);
-            tokio::fs::create_dir_all(&dir)
+            let path = self.file.scoped_path(
+                &cache.with_file_name("open-cache"),
+                &hub.url,
+                hub.token.as_deref(),
+            );
+            let dir = path.parent().ok_or("Missing editor folder.")?;
+            tokio::fs::create_dir_all(dir)
                 .await
                 .map_err(|e| e.to_string())?;
-            if !tokio::fs::symlink_metadata(&dir)
+            if !tokio::fs::symlink_metadata(dir)
                 .await
                 .is_ok_and(|m| m.is_dir())
             {
                 return Err("Could not prepare the editor folder.".into());
             }
-            dir.join(sanitize_filename(&self.file.filename))
+            path
         };
         match tokio::fs::symlink_metadata(&dest).await {
             Ok(m) if export_to.is_none() && m.is_file() => return Ok(normalize_os_path(dest)),

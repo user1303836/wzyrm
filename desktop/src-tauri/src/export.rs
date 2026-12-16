@@ -281,10 +281,9 @@ mod tests {
     }
 
     fn fixture() -> PathBuf {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("wzyrm-export-{}-{nonce}", std::process::id()))
     }
 
@@ -296,6 +295,48 @@ mod tests {
         );
         assert_eq!(slug(&format!("{} / 書", "字".repeat(26))), "字".repeat(26));
         assert_eq!(slug("../..."), "wzyrm-shelf");
+    }
+
+    #[tokio::test]
+    async fn editor_copies_follow_the_hub_session_library_and_original() {
+        let dir = fixture();
+        let cache = dir.join("drag-cache");
+        let client = reqwest::Client::new();
+        let mut seen = Vec::new();
+        for (url, token, library, blob, bytes) in [
+            ("https://first.invalid", "one", "lib", "a", "original"),
+            ("https://second.invalid", "one", "lib", "a", "new hub!"),
+            ("https://second.invalid", "two", "lib", "a", "new user"),
+            ("https://second.invalid", "two", "new", "a", "restored"),
+            ("https://second.invalid", "two", "new", "b", "new file"),
+        ] {
+            let hub = HubConfig {
+                url: url.into(),
+                token: Some(token.into()),
+                ..Default::default()
+            };
+            let mut attachment = file("same", "recording.wav");
+            attachment.file.library_id = Some(library.into());
+            attachment.file.blob_hash = Some(blob.into());
+            let source = attachment.file.cache_path(&cache, url, Some(token));
+            fs::create_dir_all(source.parent().unwrap()).await.unwrap();
+            fs::write(&source, bytes).await.unwrap();
+            let path = attachment
+                .materialize(&client, &hub, &cache, None)
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(&path).await.unwrap(), bytes);
+            assert!(!seen.contains(&path));
+            fs::write(&path, "my edits").await.unwrap();
+            let again = attachment
+                .materialize(&client, &hub, &cache, None)
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(&again).await.unwrap(), "my edits");
+            assert_eq!(fs::read_to_string(&source).await.unwrap(), bytes);
+            seen.push(path);
+        }
+        fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]
@@ -322,7 +363,8 @@ mod tests {
             .materialize(&client, &hub, &cache, None)
             .await
             .unwrap();
-        assert!(editable.ends_with("open-cache/a/image.png"));
+        assert_eq!(editable.file_name().unwrap(), "image.png");
+        assert!(editable.starts_with(dir.join("open-cache")));
         fs::write(&editable, b"modified").await.unwrap();
         let reopened = image
             .materialize(&client, &hub, &cache, None)
