@@ -336,6 +336,25 @@ async function grid(t, items = examples(), options = {}) {
   return page;
 }
 
+test('opening an older compact note reveals that post and Back returns to its Grid', async t => {
+  const items = Array.from({ length: 48 }, (_, i) => post('note-' + i, 'Field note ' + i));
+  const page = await grid(t, items);
+  await button(page, 'Justified').click();
+  const tile = page.locator('[data-sheet-cell="note-39"] button');
+  await tile.scrollIntoViewIfNeeded();
+  await tile.click();
+  const row = page.locator('article[data-item-id="note-39"]');
+  await row.waitFor();
+  assert.ok(await row.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return box.top >= feed.top && box.bottom <= feed.bottom;
+  }));
+  await page.goBack();
+  await page.locator('[data-wzyrm-part="contact-sheet"][data-layout="justified"]').waitFor();
+  await tile.waitFor();
+});
+
 test('stacks preserve dates and totals, expand inline, and Lightbox follows the displayed order', async t => {
   const page = await grid(t);
   const headcounts = ['6', '1', '1', '1'];

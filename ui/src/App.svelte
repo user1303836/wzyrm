@@ -5840,6 +5840,7 @@
                   onInspectAttachment={(att, item) => openInspector(item, att.id)}
                   onOpenTabDump={(target) => openTabDump(target.id)}
                   onOpenArena={openArena}
+                  onJumpItem={jumpToResult}
                   onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
                   onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
                   onRemoveAttachmentTag={removeAttachmentTag}

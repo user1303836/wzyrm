@@ -47,6 +47,7 @@
     onInspectAttachment,
     onOpenTabDump,
     onOpenArena,
+    onJumpItem,
     onJumpChannel,
     activeTag,
     onClickTag,
@@ -75,6 +76,7 @@
     onInspectAttachment: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
     onOpenArena: OpenArena;
+    onJumpItem: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
     activeTag?: string;
     onClickTag: (tag: string) => void;
@@ -864,7 +866,7 @@
     <button
       type="button"
       oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
-      onclick={() => tile.item.channel_slug && onJumpChannel(tile.item.channel_slug)}
+      onclick={() => onJumpItem(tile.item)}
       class="w-full h-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer"
     >
       <div
