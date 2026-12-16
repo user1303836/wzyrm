@@ -1480,6 +1480,41 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
+// Global lens counts can start at the matching files or links. Keep ordered
+// page reads on items so they can stop as soon as they fill the page.
+func itemCountFrom(f ListItemsFilter, from string) string {
+	if f.ChannelID != "" || f.Tag != "" || f.Ext != "" || f.After != nil || f.Before != nil {
+		return from
+	}
+	kind := f.Lens
+	if kind == "" || kind == "everything" || kind == "media" && (f.Type == "image" || f.Type == "video") {
+		kind = f.Type
+	} else if f.Type != "" && f.Type != kind {
+		return from
+	}
+
+	const files = "SELECT DISTINCT item_id FROM attachments WHERE deleted_at IS NULL AND kind="
+	const images, videos = files + "'image'", files + "'video'"
+	var ids string
+	switch kind {
+	case "media":
+		ids = images + " UNION " + videos
+	case "image":
+		ids = images
+	case "video":
+		ids = videos
+	case "audio":
+		ids = files + "'audio'"
+	case "link":
+		ids = "SELECT DISTINCT item_id FROM link_embeds"
+	case "pinned":
+		return " FROM items i INDEXED BY idx_items_global_pinned WHERE i.deleted_at IS NULL AND i.pinned=1"
+	default:
+		return from
+	}
+	return " FROM (" + ids + ") a JOIN items i INDEXED BY idx_items_active_date ON i.id=a.item_id WHERE i.deleted_at IS NULL"
+}
+
 type ItemsPage struct {
 	Items        []model.Item `json:"items"`
 	TotalCount   int          `json:"total_count"`
@@ -1531,12 +1566,13 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 	var available int
 	if totals || f.AroundID != "" {
 		// Count the entire filtered archive and the cursor's side on the same snapshot as hydration.
+		countFrom := itemCountFrom(f, from)
 		if cursor == "" {
-			err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&page.TotalCount)
+			err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+countFrom, args...).Scan(&page.TotalCount)
 			available = page.TotalCount
 		} else {
 			var matched bool
-			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE "+condition+"), COUNT(*) FILTER (WHERE i.id=?)"+from,
+			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE "+condition+"), COUNT(*) FILTER (WHERE i.id=?)"+countFrom,
 				append([]any{cursor, cursor}, args...)...).Scan(&page.TotalCount, &available, &matched)
 			if err == nil && !matched && (f.AroundID != "" || f.Lens == "pinned") {
 				return page, ErrNotFound
@@ -1551,7 +1587,7 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			base.Type, base.Tag, base.Ext = "", "", ""
 			base.After, base.Before = nil, nil
 			all, params := itemListConditions(base)
-			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM items i WHERE "+all, params...).Scan(&page.ArchiveCount); err != nil {
+			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+itemCountFrom(base, " FROM items i WHERE "+all), params...).Scan(&page.ArchiveCount); err != nil {
 				return page, err
 			}
 		}
@@ -1581,7 +1617,15 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			page.HasOlder, page.HasNewer = page.HasNewer, page.HasOlder
 		}
 	}
-	page.Items, err = d.queryAndHydrateItemsQ(ctx, tx, query, args, limit, true)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return page, err
+	}
+	if f.AroundID != "" {
+		available = page.TotalCount
+	}
+	items := make([]model.Item, 0, min(available, limit))
+	page.Items, err = d.scanAndHydrateItems(ctx, tx, rows, items, limit, true)
 	if err != nil {
 		return page, err
 	}
