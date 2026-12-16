@@ -2718,7 +2718,8 @@ test('desktop drag works across Stream, Selection, Shelf, Grid, Audio and Files 
     assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [expected.map(name => '/' + name)]);
     assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
   };
-  await uploadStudioPad(audio);
+  // A late auto-tag grows the bottom-pinned post and moves the grip between hover and press.
+  await uploadStudioPad(audio, 'sample');
   await drag(page.getByRole('button', { name: 'Drag ' + audio + ' to export' }), [audio]);
   const { post, card } = await uploadImages(page, names);
   for (const name of names) await card.getByRole('button', { name: 'Select ' + name }).click();
@@ -3043,12 +3044,13 @@ test('Audio auditions siblings, keeps the dock playing and saves a reversible sa
   await page.getByRole('group', { name: files[1], exact: true }).getByText('Main phrase').waitFor();
 });
 
-async function uploadStudioPad(filename) {
+async function uploadStudioPad(filename, tag) {
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
   const sampleRate = 48000;
   const left = Float32Array.from({ length: sampleRate }, (_, i) => 0.6 * Math.sin(Math.PI * 880 * i / sampleRate));
   const body = new FormData();
+  if (tag) body.append('tags', tag);
   body.append('files', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' }), filename);
   const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
   return { source, sampleRate };
