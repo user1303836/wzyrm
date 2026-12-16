@@ -10,6 +10,56 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+func TestConcurrentChannelUpdatesAndAttachmentTags(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	post := recallPost(t, d, CreateItemInput{Body: "takes", Attachments: []CreateAttachmentInput{
+		{Kind: "audio", Filename: "lead.wav", BlobHash: "a"},
+		{Kind: "audio", Filename: "bass.wav", BlobHash: "b"},
+	}})
+	file := post.Attachments[0].ID
+	name := "recordings"
+	tasks := []func() error{
+		func() error {
+			_, _, err := d.UpdateChannel(ctx, post.ChannelID, UpdateChannelInput{Name: &name}, "test")
+			return err
+		},
+		func() error {
+			_, err := d.ReorderChannels(ctx, ChannelMove{ChannelID: post.ChannelID}, "test")
+			return err
+		},
+		func() error {
+			_, err := d.DeleteChannel(ctx, "misc", "test")
+			return err
+		},
+	}
+	for _, tag := range []string{"review", "lead"} {
+		tasks = append(tasks, func() error {
+			_, _, err := d.ModifyAttachmentTags(ctx, file, []string{tag}, nil, "manual", "test")
+			return err
+		})
+	}
+	start, result := make(chan struct{}), make(chan error, len(tasks))
+	for _, task := range tasks {
+		go func() { <-start; result <- task() }()
+	}
+	close(start)
+	for range tasks {
+		if err := <-result; err != nil {
+			t.Error(err)
+		}
+	}
+	channels, err := d.ListChannels(ctx)
+	if err != nil || channels[len(channels)-1].Slug != name {
+		t.Fatal("lost channel edit", channels, err)
+	}
+	hits, err := d.Search(ctx, ParseSearchQuery("in:#recordings tag:review tag:lead"))
+	if err != nil || len(hits) != 1 || !slices.Equal(hits[0].MatchedAttachmentIDs, []string{file}) ||
+		len(hits[0].Attachments[0].Tags) != 2 || len(hits[0].Attachments[1].Tags) != 0 {
+		t.Fatal("lost or misattributed concurrent edits", hits, err)
+	}
+}
+
 func TestTagThreeOfNineAttachments(t *testing.T) {
 	ctx := t.Context()
 	d := openTestDB(t)

@@ -409,6 +409,40 @@ func TestSaveVideoClipValidation(t *testing.T) {
 	}
 }
 
+func TestSaveVideoClipLastSilentFrame(t *testing.T) {
+	s, d := newTestServer(t)
+	if !s.media.HasFFmpeg() {
+		t.Skip("requires ffmpeg and ffprobe")
+	}
+	path := filepath.Join(t.TempDir(), "silent.mp4")
+	if out, err := exec.CommandContext(t.Context(), s.media.FFmpegPath(), "-nostdin", "-v", "error",
+		"-f", "lavfi", "-i", "testsrc=size=127x95:rate=25:duration=0.2", "-c:v", "libx264", "-pix_fmt", "yuv444p", path).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	h := s.Handler()
+	payload, _ := json.Marshal(map[string][]string{"local_paths": {path}})
+	rec := doReq(h, "POST", "/api/v1/channels/general/items", bytes.NewReader(payload), nil)
+	var source, clip model.Item
+	if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &source) != nil || len(source.Attachments) != 1 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	route := "/api/v1/attachments/" + source.Attachments[0].ID + "/clips"
+	rec = doReq(h, "POST", route, strings.NewReader(`{"channel_id":"notes","start_ms":160,"end_ms":900,"tags":["lastframe"]}`), nil)
+	if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &clip) != nil || len(clip.Attachments) != 1 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	file := clip.Attachments[0]
+	if file.Filename != "silent_clip_160-200.mp4" || file.ThumbURL == "" || file.AudioChannels != nil || file.DurationMs == nil || *file.DurationMs != 40 {
+		t.Fatal("last frame lost or mislabeled", file)
+	}
+	if hits, err := d.Search(t.Context(), db.ParseSearchQuery("tag:lastframe in:#notes")); err != nil || len(hits) != 1 || hits[0].ID != clip.ID {
+		t.Fatal("saved clip missing from search", hits, err)
+	}
+	if files, err := os.ReadDir(s.store.TempDir); err != nil || len(files) != 0 {
+		t.Fatal("staged clip remained after save", files, err)
+	}
+}
+
 func TestSaveVideoClipRenderFailure(t *testing.T) {
 	s, d := newTestServer(t)
 	source := clipSource(t, s, false)
