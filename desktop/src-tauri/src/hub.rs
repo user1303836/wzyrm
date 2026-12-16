@@ -239,7 +239,12 @@ impl Drop for HubManager {
 /// Normalize a user-supplied hub URL (trims whitespace & trailing slash, adds
 /// `https://` for bare `*.ts.net` hostnames or `http://` for local addresses).
 pub fn normalize_hub_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/');
     if trimmed.is_empty() {
         return DEFAULT_HUB_URL.to_string();
     }
@@ -248,7 +253,11 @@ pub fn normalize_hub_url(raw: &str) -> String {
     }
     let host_only = trimmed.split('/').next().unwrap_or(trimmed);
     let host_no_port = host_only.split(':').next().unwrap_or(host_only);
-    if host_no_port.ends_with(".ts.net") {
+    if host_no_port
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".ts.net")
+    {
         format!("https://{trimmed}")
     } else {
         format!("http://{trimmed}")
@@ -879,6 +888,14 @@ mod tests {
         assert_eq!(normalize_hub_url(""), DEFAULT_HUB_URL);
         assert_eq!(normalize_hub_url("  "), DEFAULT_HUB_URL);
         assert_eq!(
+            normalize_hub_url("Mac.TAILABC.TS.NET:8443/path/"),
+            "https://Mac.TAILABC.TS.NET:8443/path"
+        );
+        assert_eq!(
+            normalize_hub_url("mini.taila.ts.net."),
+            "https://mini.taila.ts.net."
+        );
+        assert_eq!(
             normalize_hub_url("http://127.0.0.1:7433/"),
             "http://127.0.0.1:7433"
         );
@@ -894,6 +911,17 @@ mod tests {
             normalize_hub_url("https://mac-mini.tail1234.ts.net/"),
             "https://mac-mini.tail1234.ts.net"
         );
+    }
+
+    #[test]
+    fn pasted_hub_page_keeps_base_path_without_query_or_fragment() {
+        for (raw, expected) in [
+            ("https://studio.test/root/?t=123#channel/inbox", "https://studio.test/root"),
+            ("studio.tailnet.ts.net#channel/general", "https://studio.tailnet.ts.net"),
+            ("localhost:9020/?q=https://other.test", "http://localhost:9020"),
+        ] {
+            assert_eq!(normalize_hub_url(raw), expected);
+        }
     }
 
     #[test]
