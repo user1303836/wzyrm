@@ -162,6 +162,38 @@ func TestInstallOrUpdateRejectsSHA256MismatchWithZeroLeftover(t *testing.T) {
 	}
 }
 
+func TestInstallPreservesWorkingDownloaderOnProbeFailure(t *testing.T) {
+	m := NewManager(t.TempDir(), "")
+	if err := os.MkdirAll(m.binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ManagedPath(), []byte("working"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const payload = "incompatible binary"
+	digest := sha256.Sum256([]byte(payload))
+	m.SetHTTPClient(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := payload
+		if strings.HasSuffix(req.URL.Path, "/SHA2-256SUMS") {
+			body = hex.EncodeToString(digest[:]) + "  " + AssetName(m.goos, m.goarch) + "\n"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})})
+	m.versionProbe = func(_ context.Context, path string) string {
+		if data, _ := os.ReadFile(path); string(data) == "working" {
+			return "stable"
+		}
+		return ""
+	}
+	if _, err := m.InstallOrUpdate(t.Context()); err == nil {
+		t.Error("accepted a downloader that failed --version")
+	}
+	entries, err := os.ReadDir(m.binDir)
+	if status := m.Status(t.Context()); err != nil || len(entries) != 1 || status.Version != "stable" || status.Installing {
+		t.Errorf("failed update changed working installation: %+v, %v, %v", status, entries, err)
+	}
+}
+
 func TestResolveRejectsNonexistentConfiguredPath(t *testing.T) {
 	mgr := NewManager(t.TempDir(), "/nonexistent/path/to/yt-dlp-missing")
 	if gotPath, managed := mgr.Resolve(); gotPath != "" || managed {

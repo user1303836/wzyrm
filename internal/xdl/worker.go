@@ -213,7 +213,13 @@ func (w *Worker) resolveYtdlpPath() string {
 		return override
 	}
 	if w.cfg != nil && strings.TrimSpace(w.cfg.Media.YtdlpPath) != "" {
-		return media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
+		if configured := media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp"); configured != "" {
+			return configured
+		}
+		if p, managed := tm.Resolve(); managed {
+			return p
+		}
+		return ""
 	}
 	if tm != nil {
 		if p, _ := tm.Resolve(); p != "" {
