@@ -16,6 +16,28 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func TestMCPRejectsInvalidToolArgumentsBeforeRequest(t *testing.T) {
+	client := NewClient("https://fixture.test", "", "test")
+	client.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("invalid arguments reached %s %s", req.Method, req.URL)
+		return cliResponse(200, "{}")
+	})
+	for _, raw := range []string{
+		`{"name":"search_items","arguments":{}}`,
+		`{"name":"get_channel_items","arguments":{"channel":42}}`,
+		`{"name":"get_channel_items","arguments":{"limit":1.5}}`,
+		`{"name":"post_item","arguments":{"channel":"notes","body":"hello","thread_id":9}}`,
+		`{"name":"post_item","arguments":{"channel":"notes","body":"hello","ref_item_ids":"item"}}`,
+		`{"name":"tag_item","arguments":{"item_id":"one","remove":["first",false]}}`,
+	} {
+		got, rpcErr := handleMCPMethod(t.Context(), client, "tools/call", json.RawMessage(raw))
+		res, _ := got.(map[string]any)
+		if rpcErr != nil || res["isError"] != true {
+			t.Errorf("expected argument error for %s: %v, %v", raw, got, rpcErr)
+		}
+	}
+}
+
 func TestMCPEnvelopeAndExactIDs(t *testing.T) {
 	client := NewClient("https://fixture.test", "", "test")
 	calls := 0

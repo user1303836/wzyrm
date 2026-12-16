@@ -200,7 +200,53 @@ func mcpToolDefinitions() []map[string]any {
 	}
 }
 
+func validateMCPArguments(name string, args map[string]any) error {
+	for _, def := range mcpToolDefinitions() {
+		if def["name"] != name {
+			continue
+		}
+		schema := def["inputSchema"].(map[string]any)
+		required, _ := schema["required"].([]string)
+		for _, key := range required {
+			if _, ok := args[key]; !ok {
+				return fmt.Errorf("%s is required", key)
+			}
+		}
+		for key, prop := range schema["properties"].(map[string]any) {
+			value, present := args[key]
+			if !present {
+				continue
+			}
+			switch prop.(map[string]any)["type"] {
+			case "string":
+				if _, ok := value.(string); !ok {
+					return fmt.Errorf("%s must be a string", key)
+				}
+			case "integer":
+				if v, ok := value.(float64); !ok || v != float64(int(v)) {
+					return fmt.Errorf("%s must be an integer", key)
+				}
+			case "array":
+				values, ok := value.([]any)
+				if !ok {
+					return fmt.Errorf("%s must be an array of strings", key)
+				}
+				for _, v := range values {
+					if _, ok := v.(string); !ok {
+						return fmt.Errorf("%s must contain only strings", key)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown tool %q", name)
+}
+
 func invokeMCPTool(ctx context.Context, client *Client, name string, args map[string]any) (any, error) {
+	if err := validateMCPArguments(name, args); err != nil {
+		return nil, err
+	}
 	strArg := func(k string) string {
 		if v, ok := args[k].(string); ok {
 			return v
