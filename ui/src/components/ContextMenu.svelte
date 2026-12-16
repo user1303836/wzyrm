@@ -341,6 +341,7 @@
             }}
             onclick={(e) => {
               e.stopPropagation();
+              activeIdx = idx;
               showSubmenu(entry, e.currentTarget, true);
             }}
             class={`w-[calc(100%-8px)] mx-1 h-[30px] px-2 flex items-center justify-between gap-2.5 text-left transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -423,7 +424,7 @@
       style:left={subX + 'px'} style:top={subY + 'px'} style:--menu-origin={subOrigin}
       class="menu-surface fixed z-[951] min-w-[180px] max-w-[min(340px,calc(100vw-16px))] text-[13px] select-none"
     >
-      <div class="max-h-[258px] overflow-y-auto py-1">
+      <div class="max-h-[min(258px,calc(100dvh-18px))] overflow-y-auto py-1">
         {#each openSubmenu.items as sub, sIdx (sub.kind === 'divider' ? `sdiv-${sIdx}` : sub.id)}
           {#if sub.kind === 'divider'}
             <div role="separator" class="my-1 mx-3 h-px bg-[var(--border-hairline)]"></div>

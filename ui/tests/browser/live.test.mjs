@@ -3457,6 +3457,38 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('a tapped Move submenu fits a short screen and Escape returns to its own trigger', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
+  t.after(() => context.close());
+  const channels = [];
+  for (let i = 0; i < 10; ++i) {
+    const response = await context.request.post('/api/v1/channels', { data: { name: 'menu-target-' + i } });
+    channels.push((await response.json()).id);
+  }
+  t.after(async () => {
+    for (const id of channels) await fetch(baseURL + '/api/v1/channels/' + id, { method: 'DELETE' });
+  });
+  const page = await openPage(t, context);
+  const note = await save(page, 'Move by touch');
+  await page.setViewportSize({ width: 640, height: 240 });
+  await page.locator(`article[data-item-id="${note.id}"]`).click({ button: 'right' });
+  const move = page.getByRole('menuitem', { name: /^Move to/ });
+  await move.waitFor();
+  await page.keyboard.press('End');
+  await move.tap();
+  const submenu = page.locator('[data-wzyrm-context-submenu]');
+  await submenu.waitFor();
+  await page.keyboard.press('End');
+  const visible = await submenu.evaluate(el => {
+    const row = document.activeElement;
+    return el.contains(row) && row.getBoundingClientRect().bottom <= innerHeight;
+  });
+  await page.keyboard.press('Escape');
+  await submenu.waitFor({ state: 'detached' });
+  const focused = await move.evaluate(el => el === document.activeElement);
+  assert.deepEqual({ visible, focused }, { visible: true, focused: true });
+});
+
 test('a file menu separates individual actions from changes to the whole post', async t => {
   const page = await openPage(t);
   const { card, post } = await uploadImages(page, ['a.png', 'b.png', 'c.png', 'd.png']);
