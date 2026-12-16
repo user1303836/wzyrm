@@ -2132,6 +2132,39 @@ test('a rejected destination keeps the file and note for a single retry in anoth
   await page.getByRole('button', { name: 'Destination #general' }).waitFor();
 });
 
+test('Quick Capture accepts external files but ignores browser and native drags from the workspace', async t => {
+  const page = await browser.newPage({ baseURL, serviceWorkers: 'block', viewport: { width: 560, height: 210 } });
+  t.after(() => page.close());
+  await page.addInitScript(() => {
+    window.listeners = new Map();
+    window.__TAURI__ = {
+      core: { invoke: async name => name === 'get_hub_config' ? { url: location.origin } : null },
+      event: { listen: async (name, fn) => {
+        window.listeners.set(name, fn);
+        return () => window.listeners.delete(name);
+      } }
+    };
+  });
+  await page.goto('/?mode=quick-capture');
+  await dropImage(page, 'textarea');
+  const staged = page.getByRole('button', { name: 'Remove cover.png' });
+  await staged.waitFor();
+  await page.locator('textarea').evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('application/x-wzyrm-attachment', 'internal');
+    dataTransfer.items.add(new File(['internal'], 'cover.png'));
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await staged.count(), 1);
+  const signal = phase => page.evaluate(phase => {
+    window.listeners.get('wzyrm://outbound-drag-' + phase)?.({ payload: { generation: 1, filenames: ['cover.png'] } });
+  }, phase);
+  await signal('start');
+  await dropImage(page, 'textarea');
+  await signal('end');
+  assert.equal(await staged.count(), 1);
+});
+
 test('Quick Capture can retry a failed initial channel lookup without losing a staged image', async t => {
   const general = await renameableGeneral(t);
   await general.update('kpop');
