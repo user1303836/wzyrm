@@ -149,6 +149,29 @@ test('moving the popup to another hub never sends a prefilled token to the new o
   assert.equal((await loadConfig()).apiToken, '');
 });
 
+test('a slow channel preference write cannot switch the extension back to its previous hub', async t => {
+  const { ext, config } = badgeFixture(t);
+  config.apiToken = 'old';
+  const writing = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  ext.storage.local.set = async values => {
+    if (values.lastChannel === 'studio') {
+      writing.resolve();
+      await finish.promise;
+    }
+    Object.assign(config, values);
+  };
+  const channel = saveConfig({ lastChannel: 'studio', lastChannelId: 'old-id' });
+  await writing.promise;
+  const next = saveConfig({ hubUrl: 'https://second.test', apiToken: 'new' });
+  await setImmediate();
+  finish.resolve();
+  await Promise.all([channel, next]);
+  assert.deepEqual(await loadConfig(), {
+    configured: true, hubUrl: 'https://second.test', apiToken: 'new', lastChannel: 'general', lastChannelId: ''
+  });
+});
+
 test('choosing a channel alone does not enable background page checks', async t => {
   const { ext, config, active } = badgeFixture(t);
   delete config.hubUrl;

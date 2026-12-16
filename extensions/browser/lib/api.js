@@ -113,7 +113,15 @@ export async function loadConfig() {
   };
 }
 
-export async function saveConfig(partial) {
+let settingsWrites = Promise.resolve();
+
+export function saveConfig(partial) {
+  const write = settingsWrites.then(() => writeConfig(partial));
+  settingsWrites = write.then(() => {}, () => {});
+  return write;
+}
+
+async function writeConfig(partial) {
   const ext = getExtApi();
   const current = await loadConfig();
   const next = {
