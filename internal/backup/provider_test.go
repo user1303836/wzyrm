@@ -796,6 +796,11 @@ func TestInterruptedProviderDoesNotBlockLocalWrites(t *testing.T) {
 }
 
 func TestLinkedOriginalChangedDuringUpload(t *testing.T) {
+	t.Run("in place", func(t *testing.T) { testLinkedEdit(t, false) })
+	t.Run("atomic save", func(t *testing.T) { testLinkedEdit(t, true) })
+}
+
+func testLinkedEdit(t *testing.T, replace bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	m := backupHub(t)
@@ -817,9 +822,16 @@ func TestLinkedOriginalChangedDuringUpload(t *testing.T) {
 		t.Fatal("linked upload did not start")
 	}
 	path := filepath.Join(lib.drive, "portable.wav")
-	check(t, os.WriteFile(path, bytes.Repeat([]byte{'a'}, len(driveMedia)), 0600))
+	dst := path
+	if replace {
+		dst += ".tmp"
+	}
+	check(t, os.WriteFile(dst, bytes.Repeat([]byte{'a'}, len(driveMedia)), 0600))
 	before := time.Now().Add(-time.Hour)
-	check(t, os.Chtimes(path, before, before))
+	check(t, os.Chtimes(dst, before, before))
+	if replace {
+		check(t, os.Rename(dst, path))
+	}
 	resume()
 	if err := <-done; !errors.Is(err, errLinked) {
 		t.Fatal("published a linked recording that changed during a transfer", err)
@@ -895,6 +907,47 @@ func TestCancelOrCaptureDuringCloudRestore(t *testing.T) {
 	check(t, err)
 	if len(matches) != 1 {
 		t.Fatal("a concurrent capture was lost")
+	}
+}
+
+func TestRetryChecksLinkedBytesAfterLostAcknowledgement(t *testing.T) {
+	ctx := t.Context()
+	cloud := newMockCloud(t, dropbox)
+	m := backupHub(t)
+	ch, err := m.db.GetChannel(ctx, "general")
+	check(t, err)
+	path := filepath.Join(t.TempDir(), "take.wav")
+	check(t, os.WriteFile(path, []byte("take A"), 0600))
+	item, _, err := m.db.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, Attachments: []db.CreateAttachmentInput{
+		{Kind: "audio", StorageMode: "linked", LinkedPath: path, SizeBytes: 6, Filename: "take.wav"},
+	}})
+	check(t, err)
+	cfg := cloud.configure(m)
+	for _, edit := range []bool{false, true} {
+		cloud.change(func() { cloud.loseAck = true })
+		if _, _, err := m.Run(ctx); !errors.Is(err, errProvider) {
+			t.Fatal("expected an ambiguous publication", err)
+		}
+		if edit {
+			check(t, os.WriteFile(path, []byte("take B"), 0600))
+		}
+		st, latest, err := m.Run(ctx)
+		check(t, err)
+		if !edit {
+			if st.SnapshotsCount != 1 {
+				t.Fatal("retry duplicated an unchanged linked recording")
+			}
+			continue
+		}
+		dst := backupHub(t)
+		source := Source{Provider: cloud.id, ConnectionID: cloud.signIn(dst), RecoveryKey: cfg.RecoveryKey}
+		_, err = dst.Recover(ctx, RestoreRequest{Source: source, LibraryID: latest.LibraryID, Snapshot: latest.LatestSnapshot})
+		check(t, err)
+		got, err := dst.db.GetItem(ctx, item.ID)
+		check(t, err)
+		if len(got.Attachments) != 1 || got.Attachments[0].BlobHash != digest([]byte("take B")) {
+			t.Fatal("successful retry restored the previous take")
+		}
 	}
 }
 

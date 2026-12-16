@@ -408,7 +408,6 @@ func (d *DB) ListAllThreadItems(ctx context.Context, threadID string) ([]model.I
 		JOIN channels c ON c.id = i.channel_id
 		WHERE i.thread_id = ? AND i.deleted_at IS NULL
 		ORDER BY i.id ASC
-		LIMIT 2000
 	`, []any{threadID}, 0)
 }
 

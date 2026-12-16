@@ -99,6 +99,21 @@ func (s *Server) renameChannelViews(from, to string, files db.ChannelViewFiles) 
 	return s.store.RenameChannelViews(from, to)
 }
 
+func (s *Server) reconnectStorage(ctx context.Context) storage.ReconnectResult {
+	res := s.store.Reconnect(ctx)
+	if !s.store.EnableViewsMirror || len(res.FlushedHashes) == 0 {
+		return res
+	}
+	// The spool files are gone even if the client disconnected during the flush.
+	defer s.store.BeginRemoval()()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if atts, err := s.db.ListLiveViewsForHashes(ctx, res.FlushedHashes); err == nil {
+		s.refreshViewSymlinks(atts)
+	}
+	return res
+}
+
 func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 	if !s.store.EnableViewsMirror {
 		return
@@ -108,8 +123,20 @@ func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	s.refreshViewSymlinks(atts)
+}
+
+func (s *Server) refreshViewSymlinks(atts []db.ViewAttachmentInfo) {
 	for _, a := range atts {
-		s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+		at := a.CreatedAt
+		if !a.AttachedAt.Equal(at) {
+			// Later additions use the date they were attached, even across a drive move.
+			added := s.store.ViewSymlinkPath(a.ChannelSlug, a.BlobHash, a.LinkedPath, a.Filename, a.AttachedAt)
+			if _, err := os.Readlink(added); err == nil {
+				at = a.AttachedAt
+			}
+		}
+		s.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, at)
 	}
 }
 

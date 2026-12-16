@@ -110,8 +110,7 @@ func (s *S3Store) PutFromFile(ctx context.Context, srcPath string, allowCoW bool
 }
 
 func (s *S3Store) uploadFromCache(ctx context.Context, hash string, size int64) error {
-	// Skip upload if remote object already exists (content-addressed dedup)
-	if _, err := s.headRemote(ctx, hash); err == nil {
+	if remoteSize, err := s.headRemote(ctx, hash); err == nil && remoteSize == size {
 		return nil
 	}
 	return s.writeRemote(ctx, hash, size)
@@ -173,7 +172,10 @@ func (s *S3Store) headRemote(ctx context.Context, hash string) (int64, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, fmt.Errorf("s3 HEAD failed (%d)", resp.StatusCode)
 	}
-	sz, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	sz, err := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	if err != nil || sz < 0 {
+		return 0, fmt.Errorf("s3 HEAD returned an invalid content length")
+	}
 	return sz, nil
 }
 
@@ -207,7 +209,7 @@ func (s *S3Store) Open(ctx context.Context, hash string) (ReadSeekCloser, int64,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, 0, fmt.Errorf("s3 GET failed (%d)", resp.StatusCode)
 	}
-	if _, _, err := s.cache.Put(ctx, resp.Body); err != nil {
+	if _, _, err := s.cache.putStream(resp.Body, s.cache.TempDir, h); err != nil {
 		return nil, 0, err
 	}
 	return s.cache.Open(ctx, h)

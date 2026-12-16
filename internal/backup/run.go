@@ -204,7 +204,7 @@ func (m *Manager) transfer(ctx context.Context, c BackupConfig, rec *statusRecor
 			}
 			// A retry must still capture edits and coverage changes since the lost response.
 			if seq == p.inv.Seq && (!c.IncludeLinkedOriginals || p.Coverage.LinkedExcluded == 0) &&
-				(c.IncludeLinkedOriginals || p.Coverage.LinkedIncluded == 0) {
+				(c.IncludeLinkedOriginals || p.Coverage.LinkedIncluded == 0) && m.linkedUnchanged(ctx, *p) {
 				pending = p
 			}
 		}

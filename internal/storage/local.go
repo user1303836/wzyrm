@@ -88,10 +88,10 @@ func (l *LocalStore) Put(ctx context.Context, r io.Reader) (string, int64, error
 			return "", 0, ErrVolumeOffline
 		}
 	}
-	return l.putStream(r, l.TempDir)
+	return l.putStream(r, l.TempDir, "")
 }
 
-func (l *LocalStore) putStream(r io.Reader, tempDir string) (string, int64, error) {
+func (l *LocalStore) putStream(r io.Reader, tempDir, expectedHash string) (string, int64, error) {
 	tmp, err := os.CreateTemp(tempDir, "blob-*")
 	if err != nil {
 		return "", 0, err
@@ -115,6 +115,9 @@ func (l *LocalStore) putStream(r io.Reader, tempDir string) (string, int64, erro
 	}
 
 	hashHex := hex.EncodeToString(h.Sum(nil))
+	if expectedHash != "" && hashHex != expectedHash {
+		return "", 0, fmt.Errorf("blob checksum mismatch for %s", expectedHash)
+	}
 	if err := l.commitPreparedTemp(tmpPath, hashHex); err != nil {
 		return "", 0, err
 	}
@@ -147,7 +150,7 @@ func (l *LocalStore) PutFromFile(ctx context.Context, srcPath string, allowCoW b
 		return "", 0, "", err
 	}
 	defer f.Close()
-	hash, size, err := l.putStream(f, l.Root)
+	hash, size, err := l.putStream(f, l.Root, "")
 	return hash, size, "managed", err
 }
 

@@ -677,23 +677,25 @@ func (s *Server) handlePublicShareAttachment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer rsc.Close()
-	if !sh.Live && att.StorageMode == "linked" {
-		// A large source can take long enough to verify for the owner to revoke or delete it.
-		active, ok := s.resolveActiveShare(w, r)
-		if !ok {
-			return
-		}
-		if _, err := s.db.SharedAttachment(r.Context(), active, att.ID); err != nil {
-			http.NotFound(w, r)
-			return
-		}
+	// Fetching a remote original or verifying a linked file can outlast the grant.
+	active, ok := s.resolveActiveShare(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.db.SharedAttachment(r.Context(), active, att.ID); err != nil {
+		http.NotFound(w, r)
+		return
 	}
 
 	w.Header().Set("Content-Type", att.MimeType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
-	http.ServeContent(w, r, att.Filename, att.CreatedAt, rsc)
+	modified := att.CreatedAt
+	if sh.Live && att.StorageMode == "linked" {
+		modified = time.Time{}
+	}
+	http.ServeContent(w, r, att.Filename, modified, rsc)
 }
 
 func writeShareStatusHTML(w http.ResponseWriter, code int, msg string) {

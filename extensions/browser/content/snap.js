@@ -217,7 +217,7 @@
     pendingRaf = requestAnimationFrame(() => {
       pendingRaf = 0;
       const el = pickElementAt(cx, cy);
-      if (el && el !== activeEl) {
+      if (el !== activeEl) {
         activeEl = el;
         childStack = [];
         renderBox(activeEl);
@@ -332,7 +332,8 @@
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-    const target = activeEl || pickElementAt(e.clientX, e.clientY);
+    // A click can beat the queued hover frame. Preserve explicit keyboard expansion.
+    const target = childStack.length && !pendingRaf ? activeEl : pickElementAt(e.clientX, e.clientY);
     void snapTarget(target);
   }
 

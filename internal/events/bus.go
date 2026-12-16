@@ -10,6 +10,7 @@ type Subscriber struct {
 	ID       uint64
 	Channels map[string]struct{} // empty = all channels
 	C        chan model.Event
+	Missed   chan struct{} // Coalesced notification that a durable event did not fit.
 }
 
 type Bus struct {
@@ -41,6 +42,7 @@ func (b *Bus) Subscribe(channelIDs []string, buf int) *Subscriber {
 		ID:       b.nextID,
 		Channels: chMap,
 		C:        make(chan model.Event, buf),
+		Missed:   make(chan struct{}, 1),
 	}
 	b.subs[sub.ID] = sub
 	b.mu.Unlock()
@@ -74,7 +76,12 @@ func (b *Bus) Publish(ev *model.Event) {
 		select {
 		case sub.C <- *ev:
 		default:
-			// Slow consumer: drop live frame; client can catch up via since_seq
+			if ev.Seq > 0 {
+				select {
+				case sub.Missed <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}
 }

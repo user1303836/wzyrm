@@ -78,7 +78,7 @@ func (p *Processor) renderVideoClip(ctx context.Context, inputPath, filename str
 	// Seek before decoding, then re-encode so the export cannot include an earlier keyframe.
 	cmd := exec.CommandContext(ctx, p.FFmpegPath(), "-nostdin", "-y", "-v", "error",
 		"-ss", fmt.Sprintf("%dms", start), "-protocol_whitelist", "file", "-i", inputPath, "-t", fmt.Sprintf("%dms", end-start),
-		"-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+		"-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
 		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-movflags", "+faststart", path)
 	if err := cmd.Run(); err != nil {

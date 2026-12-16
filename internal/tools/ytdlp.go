@@ -138,11 +138,13 @@ func (m *Manager) Resolve() (path string, managed bool) {
 				return p, false
 			}
 		}
-		return "", false
 	}
 	mp := m.ManagedPath()
 	if isExecutableFile(mp) {
 		return mp, true
+	}
+	if m.configuredPath != "" {
+		return "", false
 	}
 	if sys := media.FindBinary("", "yt-dlp"); sys != "" {
 		return sys, false
@@ -255,7 +257,11 @@ func (m *Manager) doInstall(ctx context.Context) (ToolStatus, error) {
 		return m.Status(ctx), fmt.Errorf("create bin dir: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp(m.binDir, ".yt-dlp-dl-*")
+	pattern := ".yt-dlp-dl-*"
+	if m.goos == "windows" {
+		pattern += ".exe"
+	}
+	tmpFile, err := os.CreateTemp(m.binDir, pattern)
 	if err != nil {
 		return m.Status(ctx), fmt.Errorf("create temp file: %w", err)
 	}
@@ -311,18 +317,23 @@ func (m *Manager) doInstall(ctx context.Context) (ToolStatus, error) {
 		return m.Status(ctx), fmt.Errorf("chmod %s: %w", asset, err)
 	}
 
+	if m.goos == "darwin" {
+		_ = exec.CommandContext(ctx, "xattr", "-d", "com.apple.quarantine", tmpPath).Run()
+	}
+
+	version := strings.TrimSpace(m.versionProbe(ctx, tmpPath))
+	if err := ctx.Err(); err != nil {
+		return m.Status(ctx), err
+	}
+	if version == "" {
+		return m.Status(ctx), errors.New("the downloaded yt-dlp could not run on this computer")
+	}
 	destPath := m.ManagedPath()
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return m.Status(ctx), fmt.Errorf("install binary: %w", err)
 	}
 	cleanup = false
-
-	if m.goos == "darwin" {
-		_ = exec.CommandContext(ctx, "xattr", "-d", "com.apple.quarantine", destPath).Run()
-	}
-
-	version := m.versionProbe(ctx, destPath)
-	if info, err := os.Stat(destPath); err == nil && version != "" {
+	if info, err := os.Stat(destPath); err == nil {
 		m.mu.Lock()
 		m.verPath = destPath
 		m.verMtime = info.ModTime().UnixNano()

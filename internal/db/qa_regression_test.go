@@ -107,6 +107,89 @@ func TestGetAttachmentExcludesSoftDeletedItem(t *testing.T) {
 	}
 }
 
+func TestSyncCursorCoversOnlyReturnedChanges(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(body string) string {
+		t.Helper()
+		it, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	a, b, c := create("a"), create("b"), create("c")
+	for _, id := range []string{a, c} {
+		if _, err := d.SoftDeleteItem(ctx, id, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := create("last")
+	end, err := d.AppendEvent(ctx, "prefs.updated", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cursor int64
+	for _, id := range []string{b, a, c, last} {
+		items, deleted, next, err := d.ListItemsSince(ctx, cursor, 1)
+		if err != nil || next <= cursor || len(items)+len(deleted) != 1 {
+			t.Fatalf("page after %d returned %d items, %v deletions and cursor %d: %v", cursor, len(items), deleted, next, err)
+		}
+		if id == a || id == c {
+			if len(deleted) != 1 || deleted[0] != id {
+				t.Fatalf("missing deletion %s at %d", id, next)
+			}
+		} else if len(items) != 1 || items[0].ID != id {
+			t.Fatalf("missing item %s at %d", id, next)
+		}
+		cursor = next
+	}
+	if cursor != end.Seq {
+		t.Fatalf("final cursor %d, want %d", cursor, end.Seq)
+	}
+}
+
+func TestSyncRetainsPurgedDeletionsWithoutHidingRestores(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := d.CreateItem(ctx, CreateItemInput{ChannelID: ch.ID, Body: "discarded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.SoftDeleteItem(ctx, item.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Restore(ctx, "item", item.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	live, deleted, _, err := d.ListItemsSince(ctx, item.Seq, 1)
+	if err != nil || len(deleted) != 0 || len(live) != 1 || live[0].ID != item.ID {
+		t.Fatal("restored post was removed by an earlier deletion", live, deleted, err)
+	}
+	last, err := d.SoftDeleteItem(ctx, item.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PurgeTrash(ctx, "item", item.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, after := range []int64{item.Seq, first.Seq} {
+		live, deleted, cursor, err := d.ListItemsSince(ctx, after, 1)
+		if err != nil || len(live) != 0 || len(deleted) != 1 || deleted[0] != item.ID || cursor != last.Seq {
+			t.Fatalf("purge missed or repeated the deletion after %d: %v %d %v", after, deleted, cursor, err)
+		}
+	}
+}
+
 func TestEventLogReplayPopulatesPayloads(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)

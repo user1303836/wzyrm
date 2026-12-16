@@ -5,6 +5,38 @@ import (
 	"testing"
 )
 
+func TestTabDumpResumeReturnsEveryActiveTab(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	ch, err := d.GetChannel(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump, err := d.CreateTabDump(ctx, CreateTabDumpInput{
+		ChannelID: ch.ID,
+		Tabs:      []TabDumpTabInput{{URL: "https://example.test/first"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.sql.ExecContext(ctx, `
+		WITH RECURSIVE tabs(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM tabs WHERE n<2001)
+		INSERT INTO items(id, seq, channel_id, thread_id, body, created_at, updated_at, deleted_at)
+		SELECT printf('tab-%04d', n), seq+n, channel_id, thread_id, 'https://example.test/'||n,
+		       created_at, updated_at, CASE WHEN n=1 THEN created_at END
+		FROM tabs CROSS JOIN items WHERE items.id=?`, dump.Children[0].ItemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tabs, err := d.ListAllThreadItems(ctx, dump.Thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tabs) != 2001 || tabs[len(tabs)-1].Body != "https://example.test/2001" {
+		t.Fatalf("resume returned %d of 2001 active tabs", len(tabs))
+	}
+}
+
 func TestTabDumpTypeFilterAndSearch(t *testing.T) {
 	ctx := context.Background()
 	d := openTestDB(t)

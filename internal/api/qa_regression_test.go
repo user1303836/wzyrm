@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -670,6 +671,59 @@ func TestResumedUploadOnlyUsesAcknowledgedBytes(t *testing.T) {
 				t.Fatalf("saved %q, want %q: %v", got, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestUploadCompletionRetriesAfterDatabaseFailure(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	conn, err := sql.Open("sqlite", s.cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	rec := doReq(h, "POST", "/api/v1/uploads", strings.NewReader(`{"filename":"take.wav"}`), nil)
+	var session model.UploadSession
+	if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &session) != nil {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	path := "/api/v1/uploads/" + session.ID
+	if rec := doReq(h, "PATCH", path, strings.NewReader("first"), nil); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	before, err := d.GetUploadSession(t.Context(), session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := s.store.Store.Put(t.Context(), strings.NewReader("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`CREATE TRIGGER reject_complete BEFORE UPDATE OF status ON upload_sessions
+		BEGIN SELECT RAISE(ABORT,'cannot finalize'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(h, "POST", path+"/complete", nil, nil); rec.Code < 400 {
+		t.Fatal("reported success despite failed database write")
+	}
+	if _, err := conn.Exec("DROP TRIGGER reject_complete"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(h, "PATCH", path, strings.NewReader(" more"), map[string]string{"X-Upload-Offset": "5"}); rec.Code != 200 {
+		t.Fatalf("resume after failed finalization: %d %s", rec.Code, rec.Body)
+	}
+	rec = doReq(h, "POST", path+"/complete", nil, nil)
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &session) != nil || session.ReceivedBytes != 10 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for key, want := range map[string]string{hash: "first", session.SHA256: "first more"} {
+		p, _ := s.store.Store.LocalPath(key)
+		if got, err := os.ReadFile(p); err != nil || string(got) != want {
+			t.Fatalf("wrong blob after resume: %q, want %q: %v", got, want, err)
+		}
+	}
+	if _, err := os.Stat(before.TempPath); !os.IsNotExist(err) {
+		t.Fatal("completed upload left staging file", err)
 	}
 }
 

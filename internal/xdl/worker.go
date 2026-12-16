@@ -213,7 +213,13 @@ func (w *Worker) resolveYtdlpPath() string {
 		return override
 	}
 	if w.cfg != nil && strings.TrimSpace(w.cfg.Media.YtdlpPath) != "" {
-		return media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp")
+		if configured := media.FindBinary(w.cfg.Media.YtdlpPath, "yt-dlp"); configured != "" {
+			return configured
+		}
+		if p, managed := tm.Resolve(); managed {
+			return p
+		}
+		return ""
 	}
 	if tm != nil {
 		if p, _ := tm.Resolve(); p != "" {
@@ -474,6 +480,9 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	}
 
 	var downloadErr error
+	if downloaded > 0 {
+		downloadErr = ytErr
+	}
 	for i, file := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -551,6 +560,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	extractedTranscript, cues := readSubtitlesFromDir(tmpDir)
 
 	attached, duplicates := 0, 0
+	var outputErr error
 	firstAttID := ""
 	for _, name := range names {
 		if isIgnoredYtdlpFile(name) {
@@ -558,7 +568,12 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		}
 		fp := filepath.Join(tmpDir, name)
 		st, err := os.Stat(fp)
-		if err != nil || st.Size() <= 0 || st.Size() > maxBytes {
+		if err != nil || st.Size() <= 0 {
+			outputErr = errors.New("downloaded media is empty or unreadable")
+			continue
+		}
+		if st.Size() > maxBytes {
+			outputErr = errDownloadLimit
 			continue
 		}
 
@@ -567,6 +582,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		if err != nil {
 			finish()
 			log.Printf("xdl: store yt-dlp output %s: %v", name, err)
+			outputErr = errors.New("could not save the downloaded file to storage")
 			continue
 		}
 		if existingHashes[hash] {
@@ -599,6 +615,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 		if err != nil {
 			finish()
 			log.Printf("xdl: attach yt-dlp file %s: %v", filename, err)
+			outputErr = errors.New("could not attach the downloaded file to the post")
 			continue
 		}
 
@@ -625,7 +642,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 			}
 		}
 	}
-	return attached + duplicates, nil
+	return attached + duplicates, outputErr
 }
 
 func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) []string {

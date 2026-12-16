@@ -1,6 +1,7 @@
 import {
   buildPageBody,
   dataUrlToBlob,
+  fetchImageBlob,
   inferImageFilename,
   isRestrictedTabUrl,
   loadConfig,
@@ -39,59 +40,6 @@ if (ext.runtime.onStartup) {
   ext.runtime.onStartup.addListener(() => {
     registerContextMenus();
   });
-}
-
-async function fetchInTabImage(tabId, imageUrl) {
-  const results = await ext.scripting.executeScript({
-    target: { tabId },
-    args: [imageUrl],
-    func: async (url) => {
-      try {
-        const res = await fetch(url, { credentials: 'include' });
-        if (!res.ok) return null;
-        const blob = await res.blob();
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('read failed'));
-          reader.readAsDataURL(blob);
-        });
-        return { dataUrl, type: blob.type || '' };
-      } catch {
-        return null;
-      }
-    }
-  });
-  const payload = results?.[0]?.result;
-  if (!payload?.dataUrl) return null;
-  return dataUrlToBlob(payload.dataUrl);
-}
-
-async function fetchImageBlob(imageUrl, tabId) {
-  if (!imageUrl) return null;
-  if (/^data:/i.test(imageUrl)) {
-    try {
-      const blob = dataUrlToBlob(imageUrl);
-      return blob.size > 0 ? blob : null;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const res = await fetch(imageUrl);
-    if (res.ok) {
-      const blob = await res.blob();
-      if (blob.size > 0) return blob;
-    }
-  } catch {}
-
-  if (tabId != null) {
-    try {
-      const blob = await fetchInTabImage(tabId, imageUrl);
-      if (blob && blob.size > 0) return blob;
-    } catch {}
-  }
-  return null;
 }
 
 async function handleContextMenuClick(info, tab) {

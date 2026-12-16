@@ -102,12 +102,14 @@ func (d *DB) ListChannelViews(ctx context.Context, channel string) ([]ViewAttach
 	return d.listViews(ctx, "c.id = ? OR c.slug = ?", channel, channel)
 }
 
-func (d *DB) ListThreadViews(ctx context.Context, thread string) ([]ViewAttachmentInfo, error) {
-	return d.listViews(ctx, `i.thread_id IN (
+const threadItemsFilter = `i.thread_id IN (
 		WITH RECURSIVE nested(id) AS (
 			SELECT ? UNION SELECT t.id FROM nested n JOIN items p ON p.thread_id=n.id
 				JOIN threads t ON t.parent_item_id=p.id
-		) SELECT id FROM nested)`, thread)
+		) SELECT id FROM nested)`
+
+func (d *DB) ListThreadViews(ctx context.Context, thread string) ([]ViewAttachmentInfo, error) {
+	return d.listViews(ctx, threadItemsFilter, thread)
 }
 
 func (d *DB) listViews(ctx context.Context, filter string, args ...any) ([]ViewAttachmentInfo, error) {

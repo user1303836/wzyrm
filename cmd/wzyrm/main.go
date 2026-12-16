@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/version"
@@ -537,7 +538,7 @@ func cmdThread(ctx context.Context, c *Client, args []string, jsonOut bool) erro
 func cmdWatch(ctx context.Context, c *Client, args []string) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	ch := fs.String("channel", "", "Optional channel slug filter")
-	since := fs.Int64("since", 0, "Replay events after seq")
+	since := fs.Int64("since", -1, "Replay events after seq (0 replays all retained events)")
 	if err := parseFlagsInterleaved(fs, args); err != nil {
 		return err
 	}
@@ -646,6 +647,19 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 		safeSlug := sanitizeExportSegment(ch.Slug)
 		chDir := filepath.Join(outDir, safeSlug)
 		attDir := filepath.Join(chDir, "attachments")
+		index := filepath.Join(chDir, safeSlug+".md")
+		for _, target := range []string{chDir, attDir, index} {
+			info, err := os.Lstat(target)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if target == index && !info.Mode().IsRegular() || target != index && !info.IsDir() {
+				return fmt.Errorf("unexpected file or link at export path %s", target)
+			}
+		}
 		if err := os.MkdirAll(chDir, 0o755); err != nil {
 			return err
 		}
@@ -684,12 +698,42 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 			}
 			md.WriteString("\n---\n\n")
 		}
-		if err := os.WriteFile(filepath.Join(chDir, safeSlug+".md"), []byte(md.String()), 0o644); err != nil {
+		if err := writeExportIndex(index, md.String()); err != nil {
 			return err
 		}
 		fmt.Printf("exported #%s (%d items) -> %s\n", ch.Slug, len(items), chDir)
 	}
 	return errors.Join(failures...)
+}
+
+func writeExportIndex(path, markdown string) error {
+	mode := os.FileMode(0o600)
+	if old, err := os.Lstat(path); err == nil {
+		mode = old.Mode().Perm()
+		if !old.Mode().IsRegular() || mode&0o222 == 0 {
+			return fmt.Errorf("cannot replace export index %s: %w", path, os.ErrPermission)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".wzyrm-index-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.WriteString(markdown); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.Item, error) {
@@ -705,16 +749,22 @@ func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.
 		if err := c.doJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
 			return nil, err
 		}
+		if page == nil {
+			return nil, fmt.Errorf("export #%s: expected an item list", slug)
+		}
 		if len(page) == 0 {
 			break
+		}
+		if before != "" && page[0].ID >= before {
+			return nil, fmt.Errorf("export #%s: hub did not advance past %s", slug, before)
 		}
 		all = append(all, page...)
 		if len(page) < pageSize {
 			break
 		}
 		nextBefore := page[len(page)-1].ID
-		if nextBefore == "" || nextBefore == before {
-			break
+		if nextBefore == "" || before != "" && nextBefore >= before {
+			return nil, fmt.Errorf("export #%s: invalid page cursor", slug)
 		}
 		before = nextBefore
 	}
@@ -730,35 +780,47 @@ func sanitizeExportSegment(slug string) string {
 }
 
 func uniqueExportFilename(origName, attID string, used map[string]bool) string {
-	base := filepath.Base(strings.TrimSpace(origName))
-	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+	base := strings.TrimSpace(origName[strings.LastIndexAny(origName, `/\`)+1:])
+	if base == "" || base == "." || base == ".." {
 		base = "attachment"
 	}
-	if !used[strings.ToLower(base)] {
-		used[strings.ToLower(base)] = true
-		return base
-	}
 	ext := filepath.Ext(base)
+	if len(ext) > 33 || ext == base {
+		ext = ""
+	}
 	stem := strings.TrimSuffix(base, ext)
-	if stem == "" {
-		stem = "attachment"
+	reserve := func(suffix string) string {
+		n := 255 - len(ext) - len(suffix)
+		head := stem
+		if len(head) > n {
+			for !utf8.RuneStart(head[n]) {
+				n--
+			}
+			head = strings.TrimRight(head[:n], " .")
+			if head == "" {
+				head = "attachment"
+			}
+		}
+		name := head + suffix + ext
+		key := strings.ToLower(name)
+		if used[key] {
+			return ""
+		}
+		used[key] = true
+		return name
 	}
-	shortID := attID
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
+	if name := reserve(""); name != "" {
+		return name
 	}
-	if shortID != "" {
-		cand := fmt.Sprintf("%s_%s%s", stem, shortID, ext)
-		if !used[strings.ToLower(cand)] {
-			used[strings.ToLower(cand)] = true
-			return cand
+	shortID := attID[:min(len(attID), 8)]
+	if shortID != "" && utf8.ValidString(shortID) && !strings.ContainsAny(shortID, `/\`) {
+		if name := reserve("_" + shortID); name != "" {
+			return name
 		}
 	}
 	for n := 2; ; n++ {
-		cand := fmt.Sprintf("%s_%d%s", stem, n, ext)
-		if !used[strings.ToLower(cand)] {
-			used[strings.ToLower(cand)] = true
-			return cand
+		if name := reserve(fmt.Sprintf("_%d", n)); name != "" {
+			return name
 		}
 	}
 }

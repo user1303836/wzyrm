@@ -12,6 +12,33 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+func TestGlobalItemsHonorsMCPThreadFilter(t *testing.T) {
+	s, d := newTestServer(t)
+	ch, err := d.GetChannel(t.Context(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump, err := d.CreateTabDump(t.Context(), db.CreateTabDumpInput{
+		ChannelID: ch.ID,
+		Tabs:      []db.TabDumpTabInput{{URL: "https://example.test/thread"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/items", "/api/v1/channels/general/items"} {
+		for id, want := range map[string]int{dump.Thread.ID: 1, "missing": 0} {
+			rec := doReq(s.Handler(), http.MethodGet, path+"?thread_id="+id, nil, nil)
+			var items []model.Item
+			if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != want || want == 1 && items[0].ID != dump.Children[0].ItemID {
+				t.Errorf("%s thread=%s got %d items, want %d", path, id, len(items), want)
+			}
+		}
+	}
+}
+
 func TestTabDump50TabsAppClassificationAutoExtractAndBatch(t *testing.T) {
 	srv, _ := newTestServer(t)
 	h := srv.Handler()

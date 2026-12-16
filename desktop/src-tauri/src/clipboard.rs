@@ -1,7 +1,7 @@
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
@@ -130,13 +130,13 @@ impl DoubleCopyDetector {
 
         let within_window = self
             .last_copy_ms
-            .map(|prev| now_ms.saturating_sub(prev) <= DOUBLE_COPY_WINDOW_MS)
-            .unwrap_or(false);
+            .and_then(|prev| now_ms.checked_sub(prev))
+            .is_some_and(|elapsed| elapsed <= DOUBLE_COPY_WINDOW_MS);
         let same_content = self.last_fingerprint == Some(fp);
         let past_cooldown = self
             .last_stash_ms
-            .map(|prev| now_ms.saturating_sub(prev) >= STASH_COOLDOWN_MS)
-            .unwrap_or(true);
+            .and_then(|prev| now_ms.checked_sub(prev))
+            .is_none_or(|elapsed| elapsed >= STASH_COOLDOWN_MS);
 
         if within_window && same_content && past_cooldown {
             self.last_stash_ms = Some(now_ms);
@@ -250,6 +250,7 @@ fn spawn_watcher_loop(
 ) -> JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut detector = DoubleCopyDetector::default();
+        let started = Instant::now();
         if let Some(count) = read_clipboard_change_count() {
             detector.seed(count);
         }
@@ -283,7 +284,7 @@ fn spawn_watcher_loop(
                         continue;
                     }
                     let fp = payload.as_ref().map(ClipboardPayload::fingerprint);
-                    if detector.observe(count, fp, now_ms()) {
+                    if detector.observe(count, fp, started.elapsed().as_millis() as u64) {
                         if let Some(item) = payload {
                             let app_clone = app.clone();
                             tauri::async_runtime::spawn(async move {
@@ -712,6 +713,17 @@ mod tests {
 
         // Rapid identical copy after cooldown triggers again.
         assert!(d.observe(18, Some(fp_b), 6000));
+    }
+
+    #[test]
+    fn clock_rollback_cannot_trigger_or_disable_double_copy() {
+        let mut detector = DoubleCopyDetector::default();
+        let fp = Some(ClipboardPayload::Text("notes".into()).fingerprint());
+        assert!(!detector.observe(1, fp, 10_000));
+        assert!(!detector.observe(2, fp, 5_000));
+        assert!(detector.observe(3, fp, 5_450));
+        assert!(!detector.observe(4, fp, 1_000));
+        assert!(detector.observe(5, fp, 1_200));
     }
 
     async fn scratchpad_request(payload: ClipboardPayload, kind: &str) -> Vec<u8> {

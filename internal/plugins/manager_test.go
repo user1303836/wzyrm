@@ -2,14 +2,46 @@ package plugins
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/model"
 )
+
+func TestPluginEndpointDoesNotReportTruncatedOutputAsSuccess(t *testing.T) {
+	const limit = 64 * 1024
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/interrupted":
+			w.Header().Set("Content-Length", "100")
+			io.WriteString(w, "unfinished")
+		case "/large":
+			io.WriteString(w, strings.Repeat("a", limit+1))
+		case "/exact":
+			io.WriteString(w, strings.Repeat("b", limit))
+		}
+	}))
+	defer srv.Close()
+	m := NewManager(t.TempDir(), events.NewBus())
+	for _, path := range []string{"/interrupted", "/large", "/exact"} {
+		m.manifests = []Manifest{{Name: "test", Actions: []ActionSpec{{ID: "export", Endpoint: srv.URL + path}}}}
+		out, err := m.InvokeAction(t.Context(), "test", "export", nil)
+		if path == "/exact" {
+			if err != nil || len(out) != limit {
+				t.Errorf("valid response: %d, %v", len(out), err)
+			}
+		} else if err == nil {
+			t.Errorf("%s reported success with %d bytes", path, len(out))
+		}
+	}
+}
 
 func TestChannelSlugFilterNotBypassedForNonItemPayload(t *testing.T) {
 	dir := t.TempDir()

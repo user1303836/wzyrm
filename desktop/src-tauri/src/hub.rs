@@ -239,7 +239,12 @@ impl Drop for HubManager {
 /// Normalize a user-supplied hub URL (trims whitespace & trailing slash, adds
 /// `https://` for bare `*.ts.net` hostnames or `http://` for local addresses).
 pub fn normalize_hub_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/');
     if trimmed.is_empty() {
         return DEFAULT_HUB_URL.to_string();
     }
@@ -248,7 +253,11 @@ pub fn normalize_hub_url(raw: &str) -> String {
     }
     let host_only = trimmed.split('/').next().unwrap_or(trimmed);
     let host_no_port = host_only.split(':').next().unwrap_or(host_only);
-    if host_no_port.ends_with(".ts.net") {
+    if host_no_port
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".ts.net")
+    {
         format!("https://{trimmed}")
     } else {
         format!("http://{trimmed}")
@@ -332,13 +341,39 @@ pub fn load_hub_config_from_path(path: &Path) -> HubConfig {
 }
 
 pub fn save_hub_config_to_path(path: &Path, cfg: &HubConfig) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create config dir: {e}"))?;
     }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("failed to serialize hub config: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("failed to write hub config: {e}"))
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let (tmp, mut file) = loop {
+        let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}.{nonce}", std::process::id()));
+        match options.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("failed to create hub config: {e}")),
+        }
+    };
+    let written = file.write_all(json.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = written.and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("failed to write hub config: {err}"));
+    }
+    Ok(())
 }
 
 pub fn load_hub_config(app: &AppHandle) -> HubConfig {
@@ -352,7 +387,9 @@ pub fn update_hub_config<F>(app: &AppHandle, mutate: F) -> Result<HubConfig, Str
 where
     F: FnOnce(&mut HubConfig),
 {
+    static UPDATES: Mutex<()> = Mutex::new(());
     let path = config_file_path(app)?;
+    let _guard = UPDATES.lock().map_err(|_| "Hub settings unavailable")?;
     let mut cfg = load_hub_config_from_path(&path);
     mutate(&mut cfg);
     normalize_hub_config(&mut cfg);
@@ -851,6 +888,14 @@ mod tests {
         assert_eq!(normalize_hub_url(""), DEFAULT_HUB_URL);
         assert_eq!(normalize_hub_url("  "), DEFAULT_HUB_URL);
         assert_eq!(
+            normalize_hub_url("Mac.TAILABC.TS.NET:8443/path/"),
+            "https://Mac.TAILABC.TS.NET:8443/path"
+        );
+        assert_eq!(
+            normalize_hub_url("mini.taila.ts.net."),
+            "https://mini.taila.ts.net."
+        );
+        assert_eq!(
             normalize_hub_url("http://127.0.0.1:7433/"),
             "http://127.0.0.1:7433"
         );
@@ -866,6 +911,17 @@ mod tests {
             normalize_hub_url("https://mac-mini.tail1234.ts.net/"),
             "https://mac-mini.tail1234.ts.net"
         );
+    }
+
+    #[test]
+    fn pasted_hub_page_keeps_base_path_without_query_or_fragment() {
+        for (raw, expected) in [
+            ("https://studio.test/root/?t=123#channel/inbox", "https://studio.test/root"),
+            ("studio.tailnet.ts.net#channel/general", "https://studio.tailnet.ts.net"),
+            ("localhost:9020/?q=https://other.test", "http://localhost:9020"),
+        ] {
+            assert_eq!(normalize_hub_url(raw), expected);
+        }
     }
 
     #[test]
@@ -920,6 +976,33 @@ mod tests {
                 Some("127.0.0.1:7433")
             );
         }
+    }
+
+    #[test]
+    fn hub_config_reader_sees_one_complete_session_during_switch() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("wzyrm-switch-{}", std::process::id()));
+        let path = dir.join("hub.json");
+        let mut cfg = HubConfig {
+            url: "https://first.test".into(),
+            token: Some("session-A".into()),
+            ..HubConfig::default()
+        };
+        save_hub_config_to_path(&path, &cfg).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let prefix = std::fs::read_to_string(&path).unwrap();
+        let mut snapshot = vec![0; prefix.find("session-A").unwrap()];
+        reader.read_exact(&mut snapshot).unwrap();
+        cfg.url = "https://other.test".into();
+        cfg.token = Some("session-B".into());
+        save_hub_config_to_path(&path, &cfg).unwrap();
+        reader.read_to_end(&mut snapshot).unwrap();
+        let old: HubConfig = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(old.url, "https://first.test");
+        assert_eq!(old.token.as_deref(), Some("session-A"));
+        assert_eq!(load_hub_config_from_path(&path), cfg);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

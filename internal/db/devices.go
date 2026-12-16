@@ -264,11 +264,22 @@ func (d *DB) GetPairingSessionByToken(ctx context.Context, id, pairToken string)
 	return sess, nil
 }
 
+func pairingExpired(sess *model.PairingSession, now time.Time) bool {
+	switch sess.Status {
+	case "expired":
+		return true
+	case "waiting", "requested", "approved":
+		return !now.Before(sess.ExpiresAt)
+	default:
+		return false
+	}
+}
+
 func (d *DB) applyPairingExpiry(ctx context.Context, sess *model.PairingSession) {
 	if sess == nil {
 		return
 	}
-	if time.Now().UTC().After(sess.ExpiresAt) && (sess.Status == "waiting" || sess.Status == "requested" || sess.Status == "approved") {
+	if sess.Status != "expired" && pairingExpired(sess, time.Now()) {
 		sess.Status = "expired"
 		d.writeMu.Lock()
 		_, _ = d.sql.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'expired' WHERE id = ? AND status IN ('waiting','requested','approved')`, sess.ID)
@@ -293,12 +304,12 @@ func (d *DB) ApprovePairingSession(ctx context.Context, id string) (*model.Pairi
 	if err != nil {
 		return nil, nil, err
 	}
+	now := time.Now().UTC()
+	if pairingExpired(sess, now) {
+		return nil, nil, ErrPairingExpired
+	}
 	if sess.Status != "requested" {
 		return nil, nil, ErrConflict
-	}
-	now := time.Now().UTC()
-	if !now.Before(sess.ExpiresAt) {
-		return nil, nil, ErrPairingExpired
 	}
 
 	// Reserve the ID for older clients that expect a device in the approval response.
@@ -335,6 +346,9 @@ func (d *DB) DenyPairingSession(ctx context.Context, id string) (*model.PairingS
 	sess, _, err := scanPairingSession(row)
 	if err != nil {
 		return nil, err
+	}
+	if pairingExpired(sess, time.Now()) {
+		return nil, ErrPairingExpired
 	}
 	if sess.Status != "waiting" && sess.Status != "requested" && sess.Status != "approved" {
 		return nil, ErrConflict

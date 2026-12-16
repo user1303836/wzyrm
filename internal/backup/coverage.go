@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 type Review struct {
@@ -101,9 +102,32 @@ func (m *Manager) linkedOriginal(path string) (string, os.FileInfo) {
 	return real, st
 }
 
-func sameOriginal(f *os.File, before os.FileInfo) bool {
-	now, err := f.Stat()
-	return err == nil && os.SameFile(before, now) && now.Size() == before.Size() && now.ModTime().Equal(before.ModTime())
+func sameOriginal(before, now os.FileInfo) bool {
+	return now != nil && os.SameFile(before, now) && now.Size() == before.Size() && now.ModTime().Equal(before.ModTime())
+}
+
+// External edits don't advance the library sequence. Recheck each attachment
+// before accepting an earlier publication whose acknowledgement was lost.
+func (m *Manager) linkedUnchanged(ctx context.Context, p point) bool {
+	if p.Coverage.LinkedIncluded == 0 {
+		return true
+	}
+	files, err := m.db.BackupContents(ctx)
+	if err != nil || len(files.Linked) != len(p.inv.Linked) || len(files.Linked) != p.Coverage.LinkedIncluded {
+		return false
+	}
+	for _, link := range files.Linked {
+		path, before := m.linkedOriginal(link.Path)
+		if before == nil {
+			return false
+		}
+		hash, err := storage.HashLinkedFile(ctx, path, before.Size())
+		after, _ := os.Stat(link.Path)
+		if err != nil || hash != p.inv.Linked[link.ID] || !sameOriginal(before, after) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) coverage(files db.BackupContents, include bool) Coverage {
@@ -158,6 +182,7 @@ func (m *Manager) prepare(ctx context.Context, path string, c BackupConfig, repo
 	}
 	progress(0)
 	if c.IncludeLinkedOriginals {
+		inv.Linked = make(map[string]string, len(files.Linked))
 		for _, link := range files.Linked {
 			path, before := m.linkedOriginal(link.Path)
 			if before == nil {
@@ -167,20 +192,23 @@ func (m *Manager) prepare(ctx context.Context, path string, c BackupConfig, repo
 			if err != nil {
 				return inv, missingLink(rec)
 			}
-			if !sameOriginal(f, before) {
+			opened, _ := f.Stat()
+			if !sameOriginal(before, opened) {
 				f.Close()
 				return inv, missingLink(rec)
 			}
 			record, err := repo.upload(ctx, "b", f, before.Size(), progress)
-			unchanged := sameOriginal(f, before)
+			// Editors can atomically replace the path while the old file stays open.
+			after, _ := os.Stat(link.Path)
 			f.Close()
-			if errors.Is(err, errSource) || !unchanged {
+			if errors.Is(err, errSource) || !sameOriginal(before, after) {
 				return inv, missingLink(rec)
 			}
 			if err != nil {
 				return inv, err
 			}
 			linked[link.ID] = db.ManagedBlobInfo{Hash: record.Sum, SizeBytes: record.Size}
+			inv.Linked[link.ID] = record.Sum
 			inv.Originals[record.Sum] = record
 		}
 	}

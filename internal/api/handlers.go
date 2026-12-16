@@ -150,7 +150,7 @@ func (s *Server) handleStorageReconnect(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	res := s.store.Reconnect(r.Context())
+	res := s.reconnectStorage(r.Context())
 	st := s.buildStorageStatus(r.Context(), true)
 	if s.bus != nil {
 		s.bus.Publish(&model.Event{
@@ -190,7 +190,7 @@ func (s *Server) StartStorageMonitor(ctx context.Context) {
 				if !s.store.IsExternal() {
 					continue
 				}
-				res := s.store.Reconnect(ctx)
+				res := s.reconnectStorage(ctx)
 				cur := s.store.VolumeStatus(false)
 				if res.FlushedCount > 0 || cur.Available != prev.Available || cur.SpooledCount != prev.SpooledCount || cur.OfflineReason != prev.OfflineReason {
 					if s.bus != nil {
@@ -630,6 +630,9 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 // --- Items ---
 
 func applyListItemQueryParams(q url.Values, f *db.ListItemsFilter) {
+	if tid := q.Get("thread_id"); tid != "" {
+		f.ThreadID = &tid
+	}
 	f.Ext = strings.TrimSpace(q.Get("ext"))
 	f.Tag = strings.TrimSpace(q.Get("tag"))
 	f.BeforeID = strings.TrimSpace(q.Get("before_id"))
@@ -713,19 +716,14 @@ func (s *Server) handleListChannelItems(w http.ResponseWriter, r *http.Request) 
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	var threadID *string
-	if tid := q.Get("thread_id"); tid != "" {
-		threadID = &tid
-	}
 	lens := strings.ToLower(strings.TrimSpace(q.Get("lens")))
 	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
-	topLevel := threadID == nil && q.Get("include_threads") != "true"
-	if lens == "pinned" && threadID == nil && q.Get("include_threads") != "false" {
+	topLevel := q.Get("thread_id") == "" && q.Get("include_threads") != "true"
+	if lens == "pinned" && q.Get("include_threads") != "false" {
 		topLevel = false
 	}
 	filter := db.ListItemsFilter{
 		ChannelID:   channelID,
-		ThreadID:    threadID,
 		ArenaSlug:   q.Get("arena_slug"),
 		RepliesOnly: q.Get("replies_only") == "true",
 		TopLevel:    topLevel,

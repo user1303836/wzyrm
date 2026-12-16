@@ -326,19 +326,24 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 		st.ETASeconds = 0
 	}, true)
 
-	verified := make(map[string]bool, len(blobs))
+	verified := make(map[string]os.FileInfo, len(blobs))
 	for _, b := range blobs {
 		if ctx.Err() != nil {
 			m.fail(ctx.Err())
 			return
 		}
 		dst := blobPathInDir(targetBlobDir, b.Hash)
+		info, err := migrationBlobInfo(dst)
+		if err != nil {
+			m.fail(err)
+			return
+		}
 		actual, err := hashFileSHA256(dst)
 		if err != nil || actual != b.Hash {
 			m.fail(fmt.Errorf("verification failed for blob %s", b.Hash[:12]))
 			return
 		}
-		verified[b.Hash] = true
+		verified[b.Hash] = info
 		pct := 78 + len(verified)*14/len(blobs)
 		m.updateState(func(st *MigrationState) {
 			st.Percent = pct
@@ -390,7 +395,7 @@ func (m *Migrator) run(ctx context.Context, sourceBlobDir, targetBlobDir, baseDi
 	}
 }
 
-func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeID, label string, verified map[string]bool) error {
+func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeID, label string, verified map[string]os.FileInfo) error {
 	// Drain writers on the old store and keep new writes out until routing changes.
 	m.mgr.writes.Lock()
 	defer m.mgr.writes.Unlock()
@@ -404,8 +409,10 @@ func (m *Migrator) catchUpAndSwitch(ctx context.Context, source, target, volumeI
 			return err
 		}
 		totalBytes += b.SizeBytes
-		if verified[b.Hash] {
-			if info, err := os.Stat(blobPathInDir(target, b.Hash)); err == nil && info.Size() == b.SizeBytes {
+		if previous := verified[b.Hash]; previous != nil {
+			info, err := migrationBlobInfo(blobPathInDir(target, b.Hash))
+			if err == nil && os.SameFile(previous, info) && info.Size() == b.SizeBytes &&
+				previous.Size() == info.Size() && previous.ModTime().Equal(info.ModTime()) {
 				continue
 			}
 		}
@@ -500,8 +507,8 @@ func (m *Migrator) Cleanup(ctx context.Context) (CleanupResult, error) {
 			return CleanupResult{}, ctx.Err()
 		}
 		dst := blobPathInDir(st.TargetBlobDir, f.hash)
-		dstStat, err := os.Stat(dst)
-		if err != nil || dstStat.IsDir() || dstStat.Size() != f.size {
+		dstStat, err := migrationBlobInfo(dst)
+		if err != nil || dstStat.Size() != f.size {
 			return CleanupResult{}, fmt.Errorf("destination missing or size-mismatched blob %s; cleanup aborted safely", f.hash[:12])
 		}
 		actual, herr := hashFileSHA256(dst)
@@ -578,10 +585,12 @@ func (m *Migrator) collectInventory(ctx context.Context, sourceBlobDir string) (
 
 func (m *Migrator) copyAndVerifyBlob(ctx context.Context, sourceBlobDir, targetBlobDir, hash string) error {
 	dst := blobPathInDir(targetBlobDir, hash)
-	if _, err := os.Stat(dst); err == nil {
+	if _, err := migrationBlobInfo(dst); err == nil {
 		if actual, herr := hashFileSHA256(dst); herr == nil && actual == hash {
 			return nil
 		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 
 	// Locate source bytes from spool, sourceBlobDir, offline cache, or active store.
@@ -632,6 +641,29 @@ func (m *Migrator) copyAndVerifyBlob(ctx context.Context, sourceBlobDir, targetB
 		return err
 	}
 	return nil
+}
+
+// A link at either shard or at the blob can point back to the original
+// storage. Its checksum would still match until cleanup removed the source.
+func migrationBlobInfo(path string) (os.FileInfo, error) {
+	dir := filepath.Dir(path)
+	for _, shard := range []string{filepath.Dir(dir), dir} {
+		info, err := os.Lstat(shard)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("migration requires a real directory at %s", shard)
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("migration requires a regular file at %s", path)
+	}
+	return info, nil
 }
 
 func blobPathInDir(root, hash string) string {

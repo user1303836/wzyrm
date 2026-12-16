@@ -47,6 +47,29 @@ func TestS3StoreRejectsShortAndInvalidHashesWithoutPanic(t *testing.T) {
 	}
 }
 
+func TestViewSurvivesOfflinePinEviction(t *testing.T) {
+	mgr := migrationStore(t)
+	ctx := t.Context()
+	hash, _, err := mgr.Store.Put(ctx, strings.NewReader("original"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := mgr.HydrateOfflineBlobs(ctx, []string{hash}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	now := time.Now()
+	if err := mgr.EnsureViewSymlink("mix", "managed", hash, "", "take.wav", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := mgr.PruneOfflineCache(nil); n != 1 {
+		t.Fatal(n)
+	}
+	view := mgr.ViewSymlinkPath("mix", hash, "", "take.wav", now)
+	if data, err := os.ReadFile(view); err != nil || string(data) != "original" {
+		t.Fatalf("evicting the pin broke the mirror: %q %v", data, err)
+	}
+}
+
 func TestViewsMirrorScratchpadUnicodeAndLinkedDedup(t *testing.T) {
 	cfg := config.Default()
 	cfg.SetDataDir(t.TempDir())

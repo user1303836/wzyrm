@@ -144,9 +144,13 @@ func (r *routerStore) Stat(ctx context.Context, hash string) (int64, error) {
 			return sz, nil
 		}
 	}
-	r.m.mu.RLock()
-	st := r.m.activeStore
-	r.m.mu.RUnlock()
+	return r.m.StatOriginal(ctx, hash)
+}
+
+func (m *Manager) StatOriginal(ctx context.Context, hash string) (int64, error) {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
 	return st.Stat(ctx, hash)
 }
 
@@ -185,6 +189,28 @@ func (m *Manager) OriginalLocalPath(hash string) (string, bool) {
 	st := m.activeStore
 	m.mu.RUnlock()
 	return st.LocalPath(hash)
+}
+
+// VerifyOriginal bypasses evictable offline pins when accepting a library handoff.
+func (m *Manager) VerifyOriginal(ctx context.Context, hash string, size int64) error {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
+	f, n, err := st.Open(ctx, hash)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if n != size {
+		return ErrBlobNotFound
+	}
+	stop := context.AfterFunc(ctx, func() { f.Close() })
+	defer stop()
+	h := sha256.New()
+	if n, err := io.Copy(h, f); err != nil || n != size || hex.EncodeToString(h.Sum(nil)) != hash {
+		return ErrBlobNotFound
+	}
+	return ctx.Err()
 }
 
 func NewManager(cfg *config.Config) (*Manager, error) {
@@ -354,6 +380,22 @@ func (m *Manager) RestoreOriginal(ctx context.Context, staged, hash string, size
 // CommitTempFile finalizes a staged upload file into the active BlobStore, honoring offline spooling.
 func (m *Manager) CommitTempFile(ctx context.Context, tempPath string) (string, int64, error) {
 	return m.commitTempFile(ctx, tempPath, "")
+}
+
+// RestageUpload restores the writable file after a failed session update.
+// An unknown-length upload can resume with more chunks, so never hard-link it to a blob.
+func (m *Manager) RestageUpload(tempPath, hash string) error {
+	if _, err := os.Stat(tempPath); err == nil {
+		return nil
+	}
+	src, ok := m.OriginalLocalPath(hash)
+	if !ok {
+		return ErrBlobNotFound
+	}
+	if m.EnableCoWClone && cloneFileCoW(src, tempPath) == nil {
+		return nil
+	}
+	return copyFileAtomic(src, tempPath)
 }
 
 func (m *Manager) commitTempFile(ctx context.Context, tempPath, restoredHash string) (string, int64, error) {
@@ -556,7 +598,7 @@ func (m *Manager) EnsureViewSymlink(channelSlug, storageMode, blobHash, linkedPa
 	var target string
 	if storageMode == "linked" {
 		target = linkedPath
-	} else if lp, ok := m.Store.LocalPath(blobHash); ok {
+	} else if lp, ok := m.OriginalLocalPath(blobHash); ok {
 		target = lp
 	}
 	if target == "" {

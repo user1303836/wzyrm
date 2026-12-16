@@ -351,6 +351,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_channel ON events(channel_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_deleted ON events(seq, item_id) WHERE type = 'item.deleted';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     item_id UNINDEXED,

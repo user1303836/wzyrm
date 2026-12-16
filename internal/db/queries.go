@@ -579,11 +579,33 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 	return updated, ev, nil
 }
 
-func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string) (*model.Event, error) {
-	ch, err := d.GetChannel(ctx, idOrSlug)
+// SQLite cascades through the full conversation. Indexes, watch records and
+// offline clients also need each affected item ID before those rows disappear.
+func recordCascadeTx(ctx context.Context, tx *sql.Tx, filter, id, actorID string) error {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO events (seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at)
+		SELECT (SELECT value FROM meta WHERE key='seq') + ROW_NUMBER() OVER (ORDER BY i.seq, i.id),
+			'item.deleted', i.channel_id, i.thread_id, i.id, ?, json_object('item_id', i.id, 'channel_id', i.channel_id), ?
+		FROM items i WHERE i.deleted_at IS NULL AND `+filter, actorID, time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE meta SET value = value + ? WHERE key='seq'", count); err != nil {
+		return err
+	}
+	for _, table := range []string{"items_fts", "watched_files"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE item_id IN (SELECT i.id FROM items i WHERE "+filter+")", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string) (*model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -593,8 +615,20 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 	}
 	defer tx.Rollback()
 
-	// Clean FTS rows for channel's items
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE channel_id = ?)`, ch.ID); err != nil {
+	ch, err := d.getChannelQ(ctx, tx, idOrSlug)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE api_tokens SET scopes_json = (
+			SELECT json_group_array(value) FROM json_each(scopes_json)
+			WHERE value NOT IN (?1, ?2, ?3)
+		) WHERE EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value IN (?1, ?2, ?3))`,
+		"items:write:"+ch.Slug, "items:read:"+ch.Slug, "channels:read:"+ch.Slug); err != nil {
+		return nil, err
+	}
+
+	if err := recordCascadeTx(ctx, tx, "i.channel_id = ?", ch.ID, actorID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM channels WHERE id = ?`, ch.ID); err != nil {
@@ -755,12 +789,13 @@ func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *s
 }
 
 func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	th, err := d.GetThread(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -768,7 +803,7 @@ func (d *DB) DeleteThread(ctx context.Context, id string, actorID string) (*mode
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ?)`, th.ID); err != nil {
+	if err := recordCascadeTx(ctx, tx, threadItemsFilter, th.ID, actorID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, th.ID); err != nil {
@@ -905,6 +940,9 @@ func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput
 func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
+	if d.RelocatedTo(ctx) != "" {
+		return nil, nil, fmt.Errorf("%w: library relocated", ErrConflict)
+	}
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -1408,24 +1446,25 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 	var args []any
 	where = append(where, "i.deleted_at IS NULL")
 
-	if f.ChannelID == "" && (f.Lens == "" || f.Lens == "everything" || f.Lens == "recent") && f.Type == "" {
+	inThread := f.ThreadID != nil && *f.ThreadID != ""
+	if f.ChannelID == "" && !inThread && (f.Lens == "" || f.Lens == "everything" || f.Lens == "recent") && f.Type == "" {
 		where = append(where, "(i.thread_id IS NULL OR i.actor_id <> 'system:arena')")
 	}
 	if f.ChannelID != "" {
 		where = append(where, "i.channel_id = ?")
 		args = append(args, f.ChannelID)
-		if f.ThreadID != nil && *f.ThreadID != "" {
-			where = append(where, "i.thread_id = ?")
-			args = append(args, *f.ThreadID)
-			if f.RepliesOnly {
-				where = append(where, "i.actor_id <> 'system:arena'")
-			} else if f.ArenaSlug != "" {
-				where = append(where, "i.actor_id = 'system:arena' AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?")
-				args = append(args, f.ArenaSlug)
-			}
-		} else if f.TopLevel {
-			where = append(where, "i.thread_id IS NULL")
+	}
+	if inThread {
+		where = append(where, "i.thread_id = ?")
+		args = append(args, *f.ThreadID)
+		if f.RepliesOnly {
+			where = append(where, "i.actor_id <> 'system:arena'")
+		} else if f.ArenaSlug != "" {
+			where = append(where, "i.actor_id = 'system:arena' AND json_extract(i.metadata_json, '$.arena_channel_slug') = ?")
+			args = append(args, f.ArenaSlug)
 		}
+	} else if f.ChannelID != "" && f.TopLevel {
+		where = append(where, "i.thread_id IS NULL")
 	}
 
 	if f.Lens == "recent" {
@@ -3340,22 +3379,34 @@ func (d *DB) CompleteUploadSession(ctx context.Context, id, sha256Hex string, re
 // --- Events & Sync ---
 
 func (d *DB) ListEventsSince(ctx context.Context, sinceSeq int64, channelID string, limit int) ([]model.Event, error) {
+	var channels []string
+	if channelID != "" {
+		channels = []string{channelID}
+	}
+	return d.ListEventRange(ctx, sinceSeq, 0, channels, limit)
+}
+
+// ListEventRange returns the next ordered page in (after, through]. Zero leaves the upper end open.
+func (d *DB) ListEventRange(ctx context.Context, after, through int64, channels []string, limit int) ([]model.Event, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	var q string
-	var args []any
-	if channelID != "" {
-		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
-		     FROM events WHERE seq > ? AND channel_id = ? ORDER BY seq ASC LIMIT ?`
-		args = []any{sinceSeq, channelID, limit}
-	} else {
-		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
-		     FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`
-		args = []any{sinceSeq, limit}
+	q := `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
+	      FROM events WHERE seq > ?`
+	args := []any{after}
+	if through > 0 {
+		q += " AND seq <= ?"
+		args = append(args, through)
 	}
-
-	rows, err := d.sql.QueryContext(ctx, q, args...)
+	if len(channels) > 0 {
+		filter, values, err := itemIDFilter(channels)
+		if err != nil {
+			return nil, err
+		}
+		q += " AND channel_id IN " + filter
+		args = append(args, values...)
+	}
+	rows, err := d.sql.QueryContext(ctx, q+" ORDER BY seq ASC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -3383,39 +3434,60 @@ func (d *DB) ListEventsSince(ctx context.Context, sinceSeq int64, channelID stri
 	return out, rows.Err()
 }
 
-// ListItemsSince returns items (including soft-deleted IDs) changed after sinceSeq for client cache sync.
+// ListItemsSince returns one page of changes and the last sequence safe to acknowledge.
 func (d *DB) ListItemsSince(ctx context.Context, sinceSeq int64, limit int) ([]model.Item, []string, int64, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 250
 	}
-	latest, err := d.LatestSeq(ctx)
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	defer tx.Rollback()
 
-	items, err := d.queryAndHydrateItems(ctx, `
-		SELECT `+itemSelectColumns+`
-		FROM items i
-		JOIN channels c ON c.id = i.channel_id
-		WHERE i.seq > ? AND i.deleted_at IS NULL
-		ORDER BY i.seq ASC
-		LIMIT ?
-	`, []any{sinceSeq, limit}, limit)
+	// Purge keeps deletion events after removing the item. A restored item
+	// supersedes all its older deletions.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT seq, CASE WHEN deleted_at IS NULL THEN '' ELSE id END FROM items WHERE seq > ?1
+		UNION ALL
+		SELECT MAX(e.seq), e.item_id FROM events e
+		WHERE e.seq > ?1 AND e.type = 'item.deleted'
+		  AND NOT EXISTS (SELECT 1 FROM items WHERE id=e.item_id)
+		GROUP BY e.item_id
+		ORDER BY 1 LIMIT ?2`, sinceSeq, limit+1)
 	if err != nil {
-		return nil, nil, latest, err
+		return nil, nil, 0, err
 	}
-
-	drows, err := d.sql.QueryContext(ctx, `SELECT id FROM items WHERE seq > ? AND deleted_at IS NOT NULL ORDER BY seq ASC LIMIT ?`, sinceSeq, limit)
-	if err != nil {
-		return items, nil, latest, err
-	}
-	defer drows.Close()
+	defer rows.Close()
 	deletedIDs := make([]string, 0)
-	for drows.Next() {
+	var cursor int64
+	var count int
+	for rows.Next() {
+		count++
+		if count > limit {
+			break
+		}
 		var id string
-		if err := drows.Scan(&id); err == nil {
+		if err := rows.Scan(&cursor, &id); err != nil {
+			return nil, nil, 0, err
+		}
+		if id != "" {
 			deletedIDs = append(deletedIDs, id)
 		}
 	}
-	return items, deletedIDs, latest, nil
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	if count <= limit {
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='seq'").Scan(&cursor); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	items, err := d.queryAndHydrateItemsQ(ctx, tx, `
+		SELECT `+itemSelectColumns+`
+		FROM items i JOIN channels c ON c.id = i.channel_id
+		WHERE i.seq > ? AND i.seq <= ? AND i.deleted_at IS NULL
+		ORDER BY i.seq`, []any{sinceSeq, cursor}, limit, true)
+	return items, deletedIDs, cursor, err
 }

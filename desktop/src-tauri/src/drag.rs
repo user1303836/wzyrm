@@ -58,16 +58,38 @@ pub struct DragAttachment {
 
 pub type DragFileInput = DragAttachment;
 
+fn cache_scope(fields: &[&str]) -> String {
+    // Credentials and URLs must never appear in a cache path.
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field);
+    }
+    let digest = format!("{:x}", hash.finalize());
+    digest[..24].to_owned()
+}
+
 impl DragAttachment {
-    fn expected_size(&self) -> Option<u64> {
+    fn managed_original(&self) -> bool {
         // Derived audio/video URLs still carry the byte count of the original.
         let route = self
             .content_url
             .split(['?', '#'])
             .next()
             .unwrap_or_default();
-        self.size_bytes
-            .filter(|_| !self.linked && route.ends_with("/content"))
+        !self.linked && route.ends_with("/content")
+    }
+
+    fn expected_size(&self) -> Option<u64> {
+        self.size_bytes.filter(|_| self.managed_original())
+    }
+
+    fn expected_hash(&self) -> Option<&str> {
+        self.blob_hash.as_deref().filter(|hash| {
+            self.managed_original()
+                && hash.len() == 64
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        })
     }
 
     fn valid_size(&self, size: u64) -> bool {
@@ -76,14 +98,16 @@ impl DragAttachment {
     }
 
     pub(crate) fn cache_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
+        if self.linked {
+            return fresh_path(root, &sanitize_id(&self.id), &sanitize_filename(&self.filename));
+        }
+        self.scoped_path(root, hub, token)
+    }
+
+    fn scoped_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
         let name = sanitize_filename(&self.filename);
         let id = sanitize_id(&self.id);
-        if self.linked {
-            return fresh_path(root, &id, &name);
-        }
-        // Credentials and URLs must never appear in the filename or cache directory.
-        let mut hash = Sha256::new();
-        for field in [
+        let scope = cache_scope(&[
             hub,
             token.unwrap_or_default(),
             self.library_id.as_deref().unwrap_or_default(),
@@ -91,12 +115,8 @@ impl DragAttachment {
             &self.content_url,
             &name,
             self.blob_hash.as_deref().unwrap_or_default(),
-        ] {
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field);
-        }
-        let digest = format!("{:x}", hash.finalize());
-        root.join(format!("{id}_{}", &digest[..24])).join(name)
+        ]);
+        root.join(format!("{id}_{scope}")).join(name)
     }
 
     async fn cached(&self, path: &Path) -> bool {
@@ -557,17 +577,22 @@ impl OriginalAttachment {
                     "Could not open the linked original. Check the file and its drive.".to_owned()
                 });
             }
-            let dir = cache.with_file_name("open-cache").join(&self.file.id);
-            tokio::fs::create_dir_all(&dir)
+            let path = self.file.scoped_path(
+                &cache.with_file_name("open-cache"),
+                &hub.url,
+                hub.token.as_deref(),
+            );
+            let dir = path.parent().ok_or("Missing editor folder.")?;
+            tokio::fs::create_dir_all(dir)
                 .await
                 .map_err(|e| e.to_string())?;
-            if !tokio::fs::symlink_metadata(&dir)
+            if !tokio::fs::symlink_metadata(dir)
                 .await
                 .is_ok_and(|m| m.is_dir())
             {
                 return Err("Could not prepare the editor folder.".into());
             }
-            dir.join(sanitize_filename(&self.file.filename))
+            path
         };
         match tokio::fs::symlink_metadata(&dest).await {
             Ok(m) if export_to.is_none() && m.is_file() => return Ok(normalize_os_path(dest)),
@@ -576,40 +601,29 @@ impl OriginalAttachment {
             Err(e) => return Err(e.to_string()),
         }
 
+        let expected_size = if linked { None } else { self.file.size_bytes };
+        let expected_hash = if linked {
+            None
+        } else {
+            self.file.expected_hash()
+        };
         if let Some(source) = source {
-            let mut input = tokio::fs::File::open(source)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut output = tokio::fs::File::create_new(&dest)
-                .await
-                .map_err(|e| e.to_string())?;
-            let copied = async {
-                tokio::io::copy(&mut input, &mut output).await?;
-                output.flush().await
-            }
-            .await;
-            if let Err(err) = copied {
-                drop(output);
-                let _ = tokio::fs::remove_file(&dest).await;
-                return Err(err.to_string());
-            }
+            let (pending, file) = PendingFile::create(dest.clone()).map_err(|e| e.to_string())?;
+            copy_checked(&source, file, expected_size, expected_hash).await?;
+            pending.persist();
         } else {
             let url = resolve_attachment_url(&hub.url, &self.file.content_url)?;
             let token = auth_token_for_url(&hub.url, &url, hub.token.as_deref());
-            download_to_path(client, &url, token, &dest).await?;
-        }
-        if !linked {
-            if let Some(expected) = self.file.size_bytes {
-                if tokio::fs::metadata(&dest)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .len()
-                    != expected
-                {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    return Err("The downloaded file is incomplete.".into());
-                }
-            }
+            download_with_limits(
+                client,
+                &url,
+                token,
+                &dest,
+                expected_size,
+                expected_hash,
+                DOWNLOAD_IDLE,
+            )
+            .await?;
         }
         Ok(normalize_os_path(dest))
     }
@@ -699,13 +713,73 @@ fn reserve_download_path(dir: &Path, filename: &str) -> std::io::Result<PendingF
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
+fn verify_original(
+    written: u64,
+    expected_size: Option<u64>,
+    digest: Option<Sha256>,
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
+    if expected_size.is_some_and(|size| size != written) {
+        return Err("The downloaded file is incomplete. Try again.".into());
+    }
+    if let (Some(digest), Some(expected)) = (digest, expected_hash) {
+        if !expected.eq_ignore_ascii_case(&format!("{:x}", digest.finalize())) {
+            return Err("The file does not match the original. Try downloading it again.".into());
+        }
+    }
+    Ok(())
+}
+
+async fn copy_checked(
+    source: &Path,
+    file: std::fs::File,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+    let mut input = tokio::fs::File::open(source)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut output = tokio::fs::File::from_std(file);
+    let mut digest = expected_hash.map(|_| Sha256::new());
+    let mut buf = vec![0; 128 * 1024];
+    let mut written = 0;
+    loop {
+        let n = input.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if let Some(hash) = digest.as_mut() {
+            hash.update(&buf[..n]);
+        }
+        output
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| e.to_string())?;
+        written += n as u64;
+    }
+    output.flush().await.map_err(|e| e.to_string())?;
+    let verified = verify_original(written, expected_size, digest, expected_hash);
+    // Only immutable drag-cache entries carry a digest. Never evict a linked source.
+    if verified.is_err() && expected_hash.is_some() {
+        let modified = input.metadata().await.and_then(|m| m.modified());
+        drop(input);
+        if let (Ok(stamp), Ok(current)) = (modified, tokio::fs::symlink_metadata(source).await) {
+            if current.is_file() && current.modified().ok() == Some(stamp) {
+                let _ = tokio::fs::remove_file(source).await;
+            }
+        }
+    }
+    verified
+}
+
 async fn download_to_path(
     client: &reqwest::Client,
     url: &str,
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), String> {
-    download_with_limits(client, url, token, dest, None, DOWNLOAD_IDLE).await
+    download_with_limits(client, url, token, dest, None, None, DOWNLOAD_IDLE).await
 }
 
 async fn download_with_limits(
@@ -714,6 +788,7 @@ async fn download_with_limits(
     token: Option<&str>,
     dest: &Path,
     expected_size: Option<u64>,
+    expected_hash: Option<&str>,
     idle: Duration,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
@@ -732,7 +807,7 @@ async fn download_with_limits(
         .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
         .map_err(|e| format!("Could not reach the hub: {}", e.without_url()))?;
 
-    if !resp.status().is_success() {
+    if resp.status() != reqwest::StatusCode::OK {
         return Err(format!(
             "Could not download the file (HTTP {}).",
             resp.status()
@@ -760,19 +835,21 @@ async fn download_with_limits(
         let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();
         let mut written = 0;
+        let mut digest = expected_hash.map(|_| Sha256::new());
         while let Some(chunk) = tokio::time::timeout(idle, stream.next())
             .await
             .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
         {
             let bytes = chunk.map_err(|e| format!("Download interrupted: {}", e.without_url()))?;
             written += bytes.len() as u64;
+            if let Some(hash) = digest.as_mut() {
+                hash.update(&bytes);
+            }
             file.write_all(&bytes)
                 .await
                 .map_err(|e| format!("failed to write temp file: {e}"))?;
         }
-        if expected_size.is_some_and(|size| size != written) {
-            return Err("The downloaded file is incomplete. Try again.".into());
-        }
+        verify_original(written, expected_size, digest, expected_hash)?;
         file.flush()
             .await
             .map_err(|e| format!("failed to flush temp file: {e}"))?;
@@ -1072,6 +1149,7 @@ async fn prepare_drag_files_in_dir(
                     scoped_token,
                     path,
                     file.expected_size(),
+                    file.expected_hash(),
                     DOWNLOAD_IDLE,
                 )
                 .await?;
@@ -1453,8 +1531,9 @@ pub async fn start_native_drag(
     }
 }
 
-pub fn revealed_attachment_path(
+fn revealed_attachment_path(
     cache_base: &Path,
+    scope: &str,
     attachment_id: &str,
     filename: &str,
 ) -> PathBuf {
@@ -1462,7 +1541,7 @@ pub fn revealed_attachment_path(
     let short_id = truncate_utf8_bytes(&safe_id, 48);
     let safe_name = sanitize_filename(filename);
     let combined = sanitize_filename(&format!("{short_id}_{safe_name}"));
-    cache_base.join("revealed").join(combined)
+    cache_base.join("revealed").join(scope).join(combined)
 }
 
 pub fn resolve_existing_local_path(local_path: Option<&str>) -> Option<PathBuf> {
@@ -1553,6 +1632,44 @@ pub fn reveal_in_finder(path: String) -> Result<(), String> {
     reveal_path_in_os_file_manager(&target).map(|_| ())
 }
 
+async fn prepare_reveal(
+    client: &reqwest::Client,
+    hub_cfg: &crate::hub::HubConfig,
+    cache_base: &Path,
+    attachment_id: &str,
+    filename: &str,
+    download_url: Option<&str>,
+    local_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    if crate::hub::is_loopback_url(&hub_cfg.url) {
+        if let Some(existing) = resolve_existing_local_path(local_path) {
+            return Ok(existing);
+        }
+    }
+    let scope = cache_scope(&[
+        &hub_cfg.url,
+        hub_cfg.token.as_deref().unwrap_or_default(),
+        hub_cfg.library_id.as_deref().unwrap_or_default(),
+        attachment_id,
+        download_url.unwrap_or_default(),
+    ]);
+    let dest = revealed_attachment_path(cache_base, &scope, attachment_id, filename);
+
+    let cached_ok = tokio::fs::symlink_metadata(&dest)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !cached_ok {
+        let raw_url = download_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("attachment is not available locally and no downloadUrl was provided")?;
+        let full_url = resolve_attachment_url(&hub_cfg.url, raw_url)?;
+        let scoped_token = auth_token_for_url(&hub_cfg.url, &full_url, hub_cfg.token.as_deref());
+        download_to_path(client, &full_url, scoped_token, &dest).await?;
+    }
+    Ok(normalize_os_path(dest))
+}
+
 #[tauri::command]
 pub async fn reveal_in_file_manager(
     app: AppHandle,
@@ -1562,37 +1679,20 @@ pub async fn reveal_in_file_manager(
     download_url: Option<String>,
     local_path: Option<String>,
 ) -> Result<String, String> {
-    let target = if let Some(existing) = resolve_existing_local_path(local_path.as_deref()) {
-        existing
-    } else {
-        let cache_base = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("failed to locate app cache dir: {e}"))?;
-        let dest = revealed_attachment_path(&cache_base, &attachment_id, &filename);
-
-        let cached_ok = tokio::fs::metadata(&dest)
-            .await
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
-
-        if !cached_ok {
-            let raw_url = download_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    "attachment is not available locally and no downloadUrl was provided".to_string()
-                })?;
-            let hub_cfg = crate::hub::load_hub_config(&app);
-            let full_url = resolve_attachment_url(&hub_cfg.url, raw_url)?;
-            let scoped_token =
-                auth_token_for_url(&hub_cfg.url, &full_url, hub_cfg.token.as_deref());
-            download_to_path(&state.http_client, &full_url, scoped_token, &dest).await?;
-        }
-
-        normalize_os_path(dest)
-    };
+    let cache_base = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("failed to locate app cache dir: {e}"))?;
+    let target = prepare_reveal(
+        &state.http_client,
+        &crate::hub::load_hub_config(&app),
+        &cache_base,
+        &attachment_id,
+        &filename,
+        download_url.as_deref(),
+        local_path.as_deref(),
+    )
+    .await?;
 
     tokio::task::spawn_blocking(move || reveal_path_in_os_file_manager(&target))
         .await
@@ -1630,7 +1730,11 @@ pub async fn save_attachment_to_downloads(
     if let Ok(cache_root) = drag_cache_root(&app) {
         let cached = att.cache_path(&cache_root, &hub_url, token.as_deref());
         if att.cached(&cached).await {
-            tokio::fs::copy(&cached, &dest.path)
+            let output = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&dest.path)
+                .map_err(|e| e.to_string())?;
+            copy_checked(&cached, output, att.expected_size(), att.expected_hash())
                 .await
                 .map_err(|e| format!("failed to copy cached file to Downloads: {e}"))?;
             let normalized = normalize_os_path(dest.persist());
@@ -1640,7 +1744,16 @@ pub async fn save_attachment_to_downloads(
 
     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
     let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
-    download_to_path(&state.http_client, &full_url, scoped_token, &dest.path).await?;
+    download_with_limits(
+        &state.http_client,
+        &full_url,
+        scoped_token,
+        &dest.path,
+        att.expected_size(),
+        att.expected_hash(),
+        DOWNLOAD_IDLE,
+    )
+    .await?;
 
     let normalized = normalize_os_path(dest.persist());
     Ok(normalized.to_string_lossy().into_owned())
@@ -1848,6 +1961,7 @@ mod tests {
                 None,
                 &dest,
                 Some(4),
+                None,
                 Duration::from_millis(150),
             );
             tokio::select! {
@@ -1867,8 +1981,15 @@ mod tests {
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
             };
-            let download =
-                download_with_limits(&client, &url, None, &dest, Some(4), Duration::from_secs(2));
+            let download = download_with_limits(
+                &client,
+                &url,
+                None,
+                &dest,
+                Some(4),
+                None,
+                Duration::from_secs(2),
+            );
             let (_, result) = tokio::join!(server, download);
             if bytes == "xx" {
                 assert!(result.unwrap_err().contains("incomplete"));
@@ -2084,20 +2205,69 @@ mod tests {
     #[test]
     fn revealed_attachment_path_sanitizes_and_enforces_byte_budget() {
         let base = PathBuf::from("/tmp/wzyrm-cache");
-        let normal = revealed_attachment_path(&base, "att_01JABC", "acid_loop_128bpm.wav");
-        assert_eq!(normal, base.join("revealed").join("att_01JABC_acid_loop_128bpm.wav"));
+        let folder = base.join("revealed").join("scope");
+        let normal = revealed_attachment_path(&base, "scope", "att_01JABC", "acid_loop_128bpm.wav");
+        assert_eq!(normal, folder.join("att_01JABC_acid_loop_128bpm.wav"));
 
-        let traversal = revealed_attachment_path(&base, "../../bad/id", "../../etc/passwd");
-        assert_eq!(traversal.parent(), Some(base.join("revealed").as_path()));
+        let traversal = revealed_attachment_path(&base, "scope", "../../bad/id", "../../etc/passwd");
+        assert_eq!(traversal.parent(), Some(folder.as_path()));
         assert_eq!(traversal.file_name().unwrap(), "bad_id_passwd");
 
         let long_id = "a".repeat(120);
         let long_name = format!("{}.wav", "🎵".repeat(65));
-        let bounded = revealed_attachment_path(&base, &long_id, &long_name);
+        let bounded = revealed_attachment_path(&base, "scope", &long_id, &long_name);
         let fname = bounded.file_name().unwrap().to_str().unwrap();
-        assert_eq!(bounded.parent(), Some(base.join("revealed").as_path()));
+        assert_eq!(bounded.parent(), Some(folder.as_path()));
         assert!(fname.len() <= MAX_FILENAME_BYTES, "len={}", fname.len());
         assert!(fname.ends_with(".wav"));
+    }
+
+    #[tokio::test]
+    async fn reveal_never_reuses_another_hubs_path_or_session() {
+        use crate::hub::HubConfig;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("wzyrm-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("take.wav");
+        std::fs::write(&local, b"unrelated").unwrap();
+        let client = reqwest::Client::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut hub = HubConfig {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("one".into()),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            for response in ["one", "two"] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.read_exact(&mut [0; 4]).await.unwrap();
+                let msg = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{response}"
+                );
+                sock.write_all(msg.as_bytes()).await.unwrap();
+            }
+        });
+        let url = Some("/api/v1/attachments/same/content");
+        let first = prepare_reveal(&client, &hub, &dir, "same", "take.wav", url, None)
+            .await
+            .unwrap();
+        hub.token = Some("two".into());
+        let second = prepare_reveal(&client, &hub, &dir, "same", "take.wav", url, None)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        hub.url = "https://remote.invalid".into();
+        let other = prepare_reveal(&client, &hub, &dir, "same", "take.wav", None, local.to_str());
+        let got_local = other.await.ok();
+        assert_eq!(
+            (std::fs::read(&second).unwrap(), got_local),
+            (b"two".to_vec(), None)
+        );
+        hub.url = "http://localhost".into();
+        let original = prepare_reveal(&client, &hub, &dir, "same", "take.wav", None, local.to_str());
+        assert_eq!(original.await.unwrap(), local);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

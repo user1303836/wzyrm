@@ -583,7 +583,13 @@ type apiRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f apiRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testManagedYtdlpInstall(t, "") })
+	t.Run("missing override", func(t *testing.T) { testManagedYtdlpInstall(t, filepath.Join(t.TempDir(), "missing")) })
+}
+
+func testManagedYtdlpInstall(t *testing.T, configured string) {
 	srv, _ := newTestServer(t)
+	srv.cfg.Media.YtdlpPath = configured
 	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {
 		return model.TailscaleStatus{Mode: "serve"}
 	})
@@ -594,7 +600,7 @@ func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
 	sumHex := hex.EncodeToString(sum[:])
 	asset := tools.AssetName(runtime.GOOS, runtime.GOARCH)
 
-	tm := tools.NewManager(srv.cfg.DataDir, "")
+	tm := tools.NewManager(srv.cfg.DataDir, configured)
 	tm.SetReleaseBaseURL("https://mock.releases/yt-dlp")
 	tm.SetHTTPClient(&http.Client{
 		Transport: apiRoundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -663,6 +669,9 @@ func TestWave2ManagedYtdlpInstallAndRetryMedia(t *testing.T) {
 	}
 
 	// Confirm /api/v1/status reflects ytdlp_managed, ytdlp_version, ytdlp_path, ytdlp_enabled
+	if !xdlW.HasYtdlp() {
+		t.Error("downloader cannot see the freshly installed binary")
+	}
 	stRec := doReq(h, http.MethodGet, "/api/v1/status", nil, nil)
 	var st model.SystemStatus
 	_ = json.Unmarshal(stRec.Body.Bytes(), &st)

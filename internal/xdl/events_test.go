@@ -2,6 +2,7 @@ package xdl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -317,6 +319,68 @@ func TestPostMediaEvents(t *testing.T) {
 			}
 			if requests != wantRequests || runs != wantRuns {
 				t.Errorf("got %d HTTP requests and %d yt-dlp runs, want %d and %d", requests, runs, wantRequests, wantRuns)
+			}
+		})
+	}
+}
+
+type fullStorage struct{ storage.BlobStore }
+
+func (fullStorage) PutFromFile(context.Context, string, bool) (string, int64, string, error) {
+	return "", 0, "", errors.New("disk full")
+}
+
+func TestDownloaderOutputFailureCanBeRetried(t *testing.T) {
+	for _, mode := range []string{"oversize", "database", "partial", "storage"} {
+		t.Run(mode, func(t *testing.T) {
+			w, d, _, _ := newTestWorkerEnv(t)
+			w.ytdlpPath = "/fake/yt-dlp"
+			w.maxDownloadBytes = 8
+			w.runYtdlp = func(_ context.Context, _, _, dir string) error {
+				if mode == "partial" {
+					if err := os.WriteFile(filepath.Join(dir, "a.mp3"), []byte("good"), 0600); err != nil {
+						return err
+					}
+				}
+				return os.WriteFile(filepath.Join(dir, "b.mp3"), []byte("ninebytes"), 0600)
+			}
+			var conn *sql.DB
+			original := w.store.Store
+			switch mode {
+			case "storage":
+				w.maxDownloadBytes = 32
+				w.store.Store = fullStorage{original}
+			case "database":
+				w.maxDownloadBytes = 32
+				var err error
+				conn, err = sql.Open("sqlite", w.cfg.DBPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if _, err := conn.Exec("CREATE TRIGGER reject BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'no space'); END"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			item, _ := processPost(t, w, "https://soundcloud.com/artist/broken-track", "failed")
+			want := 0
+			if mode == "partial" {
+				want = 1
+			}
+			if len(item.Attachments) != want {
+				t.Fatal("unexpected successful file count", len(item.Attachments))
+			}
+			w.store.Store = original
+			if conn != nil {
+				if _, err := conn.Exec("DROP TRIGGER reject"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.maxDownloadBytes = 32
+			w.ProcessItem(t.Context(), item.ID)
+			item, err := d.GetItem(t.Context(), item.ID)
+			if err != nil || len(item.Attachments) != want+1 {
+				t.Fatal("retry failed or duplicated a successful attachment", err)
 			}
 		})
 	}

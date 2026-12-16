@@ -351,10 +351,15 @@ func (p *Processor) extractVideoOrImageThumbFFmpeg(ctx context.Context, att *mod
 	defer cancel()
 
 	meta := p.probeMedia(probeCtx, inputPath)
-	// A filesystem drop often labels audio-only WebM as video/webm.
-	if !isImage && FileExtension(att.Filename) == "webm" && meta.HasAudio && !meta.HasVideo {
-		p.saveAudioDetails(ctx, att, inputPath, "audio/webm", meta)
-		return
+	if !isImage && meta.HasAudio && !meta.HasVideo {
+		switch FileExtension(att.Filename) {
+		case "webm":
+			p.saveAudioDetails(ctx, att, inputPath, "audio/webm", meta)
+			return
+		case "mp4", "m4v":
+			p.saveAudioDetails(ctx, att, inputPath, "audio/mp4", meta)
+			return
+		}
 	}
 
 	var thumbPath, spritePath string
@@ -712,6 +717,9 @@ type ffprobeOutput struct {
 		BitRate          string            `json:"bit_rate"`
 		Duration         string            `json:"duration"`
 		Tags             map[string]string `json:"tags"`
+		Disposition      struct {
+			AttachedPic int `json:"attached_pic"`
+		} `json:"disposition"`
 	} `json:"streams"`
 	Format struct {
 		FormatName string            `json:"format_name"`
@@ -775,6 +783,9 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 	}
 
 	for _, st := range parsed.Streams {
+		if st.Disposition.AttachedPic != 0 {
+			continue
+		}
 		if st.CodecType == "video" && res.Width == nil {
 			res.HasVideo = true
 			if st.Width > 0 && st.Height > 0 {
