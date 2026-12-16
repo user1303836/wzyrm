@@ -149,6 +149,38 @@ func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
 	}
 }
 
+func TestStoredImageSignatureUsesLiveHashedCopy(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	file := CreateAttachmentInput{Kind: "image", Filename: "photo.png", BlobHash: strings.Repeat("a", 64)}
+	save := func(hash string) *model.Item {
+		t.Helper()
+		it := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{file}})
+		if hash != "" {
+			meta := MediaMetaUpdate{Metadata: map[string]any{"dhash": hash}}
+			if err := d.SaveAttachmentMetadata(ctx, it.Attachments[0].ID, meta); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return it
+	}
+	live := save("0123456789abcdef")
+	save("")
+	if _, err := d.SoftDeleteItem(ctx, save("ffffffffffffffff").ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	sig, err := d.StoredImageSignature(ctx, file.BlobHash)
+	if err != nil || sig == nil || sig.DHash != "0123456789abcdef" || sig.BlobHash != file.BlobHash {
+		t.Fatal(sig, err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, live.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if sig, err = d.StoredImageSignature(ctx, file.BlobHash); err != nil || sig == nil || sig.DHash != "" {
+		t.Fatal(sig, err)
+	}
+}
+
 func TestRecallColorAndScreenHeuristics(t *testing.T) {
 	for name, hex := range map[string]string{
 		"red": "#e23332", "orange": "#ffa500", "yellow": "#ffdb01", "green": "#008000", "teal": "#008080", "blue": "#00f", "purple": "#8833cc", "pink": "#ff69b4", "brown": "#a52a2a", "black": "#000", "white": "#fff", "gray": "#8a8a8a",

@@ -19,7 +19,7 @@ const imageHashExpr = `CASE WHEN json_valid(metadata_json) THEN json_extract(met
 
 func (d *DB) StoredImageSignature(ctx context.Context, hash string) (*model.ImageSignature, error) {
 	var raw string
-	err := d.sql.QueryRowContext(ctx, `SELECT a.metadata_json FROM attachments a
+	err := d.sql.QueryRowContext(ctx, `SELECT a.metadata_json FROM attachments a INDEXED BY idx_attachments_hash
 		JOIN items i ON i.id = a.item_id WHERE a.deleted_at IS NULL AND a.kind = 'image' AND a.blob_hash = ? AND i.deleted_at IS NULL
 		ORDER BY CASE WHEN json_valid(a.metadata_json) THEN json_extract(a.metadata_json, '$.dhash') END IS NOT NULL DESC,
 		a.id DESC LIMIT 1`, hash).Scan(&raw)

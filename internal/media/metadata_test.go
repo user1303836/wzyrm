@@ -159,6 +159,40 @@ func TestDifferenceHashUsesAll64BitsAndResistsScaling(t *testing.T) {
 	}
 }
 
+func TestImageSignatureCopiesCachedPalette(t *testing.T) {
+	for _, colors := range []any{[]string{"#112233", "#abcdef"}, []any{"#112233", "#abcdef"}} {
+		att := model.Attachment{BlobHash: "photo", Metadata: map[string]any{
+			"dhash": "0123456789abcdef", "dominant_colors": colors,
+		}}
+		var p Processor
+		sig := p.ImageSignature(t.Context(), &att)
+		if sig.BlobHash != att.BlobHash || sig.DHash != "0123456789abcdef" || !slices.Equal(sig.Colors, []string{"#112233", "#abcdef"}) {
+			t.Fatal(sig)
+		}
+		sig.Colors[0] = "changed"
+		if p.ImageSignature(t.Context(), &att).Colors[0] != "#112233" {
+			t.Fatal("signature modified the attachment palette")
+		}
+	}
+}
+
+func TestDifferenceHashMatchesGenericPixels(t *testing.T) {
+	bounds := image.Rect(-17, 5, 90, 72)
+	alpha := image.NewNRGBA(bounds)
+	photo := image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420)
+	for _, plane := range [][]byte{alpha.Pix, photo.Y, photo.Cb, photo.Cr} {
+		for i := range plane {
+			plane[i] = byte(37*i + i/23)
+		}
+	}
+	for _, img := range []image.Image{alpha, photo} {
+		want := differenceHash(struct{ image.Image }{img})
+		if got := differenceHash(img); got != want {
+			t.Fatalf("%T: got %016x, want %016x", img, got, want)
+		}
+	}
+}
+
 func TestExtractAttachmentMetadataVideoAndAudioFFprobe(t *testing.T) {
 	cfg := config.Default()
 	cfg.SetDataDir(t.TempDir())
