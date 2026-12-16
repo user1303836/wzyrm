@@ -31,6 +31,9 @@ type Client struct {
 }
 
 func NewClient(baseURL, token, device string) *Client {
+	if end := strings.IndexAny(baseURL, "?#"); end >= 0 {
+		baseURL = baseURL[:end]
+	}
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	explicitURL := trimmed != ""
 	if trimmed == "" {
@@ -215,10 +218,13 @@ func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment,
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+att.ContentURL+"?download=1", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+att.ContentURL, nil)
 	if err != nil {
 		return "", err
 	}
+	q := req.URL.Query()
+	q.Set("download", "1")
+	req.URL.RawQuery = q.Encode()
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -264,7 +270,7 @@ func (c *Client) DownloadAttachmentAs(ctx context.Context, att model.Attachment,
 }
 
 func (c *Client) WatchEvents(ctx context.Context, channelSlug string, sinceSeq int64, onEvent func(raw []byte)) error {
-	u, err := url.Parse(c.BaseURL)
+	u, err := url.Parse(c.BaseURL + "/api/v1/events")
 	if err != nil {
 		return err
 	}
@@ -273,7 +279,6 @@ func (c *Client) WatchEvents(ctx context.Context, channelSlug string, sinceSeq i
 	} else {
 		u.Scheme = "ws"
 	}
-	u.Path = "/api/v1/events"
 	q := u.Query()
 	if channelSlug != "" {
 		q.Set("channels", strings.TrimPrefix(channelSlug, "#"))

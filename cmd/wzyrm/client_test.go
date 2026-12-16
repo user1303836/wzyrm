@@ -18,6 +18,23 @@ func cliResponse(status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
+func TestCLIPastedHubAndAttachmentQueries(t *testing.T) {
+	for _, base := range []string{"https://fixture.test/root", "https://fixture.test/root/?t=1#channel/music"} {
+		client := NewClient(base, "", "test")
+		client.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			q := req.URL.Query()
+			if req.URL.Path != "/root/content" || q.Get("version") != "2" || q.Get("download") != "1" || q.Has("t") {
+				t.Errorf("incorrect request %s", req.URL)
+			}
+			return cliResponse(200, "bytes")
+		})
+		_, err := client.DownloadAttachment(t.Context(), model.Attachment{Filename: "take.wav", ContentURL: "/content?version=2"}, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestPostRequiresVerifiedUpload(t *testing.T) {
 	for _, mode := range []string{"short ack", "wrong hash", "missing ack", "wrong id", "open", "replaced source", "lost patch response", "ok"} {
 		t.Run(mode, func(t *testing.T) {
