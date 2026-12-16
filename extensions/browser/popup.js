@@ -132,6 +132,10 @@ function activeChannel() {
   return els.channelSelect.value;
 }
 
+function currentConnection(config) {
+  return state.config.hubUrl === config.hubUrl && state.config.apiToken === config.apiToken;
+}
+
 function selectedChannel() {
   return state.channels.find(ch => ch.slug === activeChannel());
 }
@@ -207,7 +211,9 @@ function populateChannels(channels) {
 }
 
 async function refreshRetries() {
-  const clips = await unsentClips(state.config);
+  const { config } = state;
+  const clips = await unsentClips(config);
+  if (!currentConnection(config)) return;
   els.retryClips.hidden = clips.length === 0;
   els.retryClips.textContent = `Retry (${clips.length})`;
   els.retryClips.title = clips.map(c => `${c.channel ? '#' + c.channel : 'Default channel'} · ${c.files[0]?.filename || c.body.slice(0, 48)}`).join('\n');
@@ -249,15 +255,19 @@ async function sendFromPopup(destination, { body, files = [] }) {
 }
 
 async function retryUnsent() {
+  const { config } = state;
   els.retryClips.disabled = true;
   try {
-    for (const clip of await unsentClips(state.config)) {
-      await retryClip(state.config, clip);
+    for (const clip of await unsentClips(config)) {
+      if (!currentConnection(config)) return;
+      await retryClip(config, clip);
       clipSaved();
     }
+    if (!currentConnection(config)) return;
     markHubReachable();
     setStatus('Saved pending clips', 'ok');
   } catch (err) {
+    if (!currentConnection(config)) return;
     syncHubError(err);
     setStatus(err?.message || 'Retry failed', 'err');
   } finally {
@@ -369,12 +379,14 @@ function syncHubError(err) {
 
 async function handleSavePage() {
   if (state.savingPage || !state.activeTab?.url) return;
+  const { config } = state;
+  const note = els.pageNote.value;
   const ch = activeChannel();
   if (!ch) return promptForChannel();
   const body = buildPageBody({
     title: els.pageTitle.value,
     url: state.activeTab.url,
-    note: els.pageNote.value
+    note
   });
   if (!body) return;
 
@@ -383,10 +395,12 @@ async function handleSavePage() {
   setStatus(`Saving to ${channelLabel(ch)}...`);
   try {
     await sendFromPopup(selectedChannel(), { body });
+    if (!currentConnection(config)) return;
     markHubReachable();
-    els.pageNote.value = '';
+    if (els.pageNote.value === note) els.pageNote.value = '';
     setStatus(`Saved page to ${channelLabel(ch)}`, 'ok');
   } catch (err) {
+    if (!currentConnection(config)) return;
     syncHubError(err);
     setStatus(err?.message || 'Save failed', 'err');
   } finally {
@@ -612,7 +626,7 @@ async function handleUploadHarvest() {
   const ch = activeChannel();
   if (!ch) return promptForChannel();
   const destination = selectedChannel();
-  const hub = state.config.hubUrl;
+  const { config } = state;
   state.uploadingHarvest = true;
   els.btnUploadHarvest.disabled = true;
   els.harvestPermBanner.hidden = true;
@@ -661,11 +675,12 @@ async function handleUploadHarvest() {
     const note = els.harvestNote.value.trim();
     const body = note && pageUrl ? `${note}\n${pageUrl}` : (note || pageUrl);
 
-    if (state.config.hubUrl !== hub) throw new Error('Hub changed. Select a channel and try again.');
+    if (!currentConnection(config)) return;
     setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}...`);
     await sendFromPopup(destination, { body, files });
+    if (!currentConnection(config)) return;
     markHubReachable();
-    if (!failedUrls.length) els.harvestNote.value = '';
+    if (!failedUrls.length && els.harvestNote.value.trim() === note) els.harvestNote.value = '';
     for (const { url } of selected) if (!failedUrls.includes(url)) state.selectedUrls.delete(url);
     syncTileSelection();
     syncHarvestChrome();
@@ -676,8 +691,10 @@ async function handleUploadHarvest() {
       setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}`, 'ok');
     }
   } catch (err) {
-    syncHubError(err);
-    setStatus(err?.message || 'Upload failed', 'err');
+    if (currentConnection(config)) {
+      syncHubError(err);
+      setStatus(err?.message || 'Upload failed', 'err');
+    }
   } finally {
     state.uploadingHarvest = false;
     updateHarvestUploadButton();
@@ -974,7 +991,8 @@ async function handleDumpTabs({ closeAfter }) {
 
   if (!activeChannel()) return promptForChannel();
   const config = state.config;
-  const title = els.tabsTitle.value.trim() || defaultTabDumpTitle();
+  const draft = els.tabsTitle.value;
+  const title = draft.trim() || defaultTabDumpTitle();
   state.dumpingTabs = true;
   state.confirmingTabClose = false;
   els.tabsConfirmBar.hidden = true;
@@ -984,17 +1002,20 @@ async function handleDumpTabs({ closeAfter }) {
 
   try {
     const target = selectedChannel() || await resolveDefaultChannel(config);
+    if (!currentConnection(config)) return;
     const ch = target.slug;
     const res = await createTabDump(config, target.id || ch, {
       title,
       browser: detectBrowserName(),
       tabs: payloadTabs
     });
+    if (!currentConnection(config)) return;
     markHubReachable();
     const savedCount = Number(res?.tab_count) || payloadTabs.length;
     clipSaved();
     if (res?.item?.id) {
       await ext.storage.local.set({ lastDump: { hub: config.hubUrl, id: res.item.id } }).catch(() => {});
+      if (!currentConnection(config)) return;
       if (!closeAfter) void refreshResume();
     }
 
@@ -1006,23 +1027,27 @@ async function handleDumpTabs({ closeAfter }) {
       // Tab IDs survive navigation while the dump is being saved.
       const recheck = async () => buildTabDumpPayload(selected, { ...options, liveTabs: await ext.tabs.query({}) });
       const { tabIdsToClose, closeWindowCount } = await recheck();
+      if (!currentConnection(config)) return;
       let closedCount = tabIdsToClose.length;
       try {
         if (closedCount) await ext.tabs.remove(tabIdsToClose);
       } catch {
         const remaining = new Set((await recheck()).tabIdsToClose);
+        if (!currentConnection(config)) return;
         const settled = await Promise.allSettled(tabIdsToClose.filter(id => remaining.has(id)).map(id => ext.tabs.remove(id)));
         closedCount = settled.filter((r) => r.status === 'fulfilled').length;
       }
-      els.tabsTitle.value = '';
+      if (!currentConnection(config)) return;
+      if (els.tabsTitle.value === draft) els.tabsTitle.value = '';
       const winSuffix = closeWindowCount > 1 ? ` across ${closeWindowCount} windows` : '';
       setStatus(`Dumped ${savedCount} tabs & closed ${closedCount}${winSuffix} to #${ch}`, 'ok');
       await loadWindowTabs();
     } else {
-      els.tabsTitle.value = '';
+      if (els.tabsTitle.value === draft) els.tabsTitle.value = '';
       setStatus(`Dumped ${savedCount} ${savedCount === 1 ? 'tab' : 'tabs'} to #${ch}`, 'ok');
     }
   } catch (err) {
+    if (!currentConnection(config)) return;
     syncHubError(err);
     setStatus(err?.message || 'Tab dump failed', 'err');
   } finally {
