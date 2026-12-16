@@ -12,17 +12,27 @@
   let cursor = $state<number | null>(null);
   let dragging = $state<number | null>(null);
   let scrollTop = $state(0);
+  let keyboardDate = $state<string | null>(null);
   const tops = $derived(groups.map(group => group.top));
   const extent = $derived(tops.at(-1) || 1);
   const railHeight = $derived(height - 32);
   const ratio = $derived(devicePixelRatio.current || 1);
-  const active = $derived(scrollTop > 0 && scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1
-    ? groups.length - 1 : tops.reduce((i, top, j) => top <= scrollTop + 1 ? j : i, 0));
+  const active = $derived.by(() => {
+    if (scrollTop > 0 && scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1) {
+      // Several short days can share the same clamped scroll position.
+      const i = keyboardDate === null ? -1 : groups.findIndex(group => group.key === keyboardDate);
+      return i >= 0 && tops[i] >= scrollTop - 1 ? i : groups.length - 1;
+    }
+    return tops.reduce((i, top, j) => top <= scrollTop + 1 ? j : i, 0);
+  });
   const index = $derived(cursor === null ? active : timelineIndex(tops, cursor));
 
   $effect(() => {
-    const update = () => scrollTop = scroller.scrollTop;
-    update();
+    scrollTop = scroller.scrollTop;
+    const update = () => {
+      if (scrollTop !== scroller.scrollTop) keyboardDate = null;
+      scrollTop = scroller.scrollTop;
+    };
     scroller.addEventListener('scroll', update, { passive: true });
     return () => scroller.removeEventListener('scroll', update);
   });
@@ -37,6 +47,7 @@
 
   function point(e: PointerEvent) {
     clearTimeout(hoverTimer);
+    keyboardDate = null;
     const rect = rail.getBoundingClientRect();
     cursor = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     if (e.pointerId === dragging) jump(index, false);
@@ -57,7 +68,9 @@
     e.preventDefault();
     clearTimeout(hoverTimer);
     cursor = null;
-    jump(next);
+    jump(next, false);
+    scrollTop = scroller.scrollTop;
+    keyboardDate = groups[next].key;
   }
 </script>
 
@@ -65,6 +78,7 @@
   role="slider" tabindex="0" aria-label="Browse by date" aria-orientation="vertical"
   aria-valuemin="1" aria-valuemax={groups.length} aria-valuenow={index + 1} aria-valuetext={groups[index].label}
   onkeydown={keydown}
+  onblur={() => keyboardDate = null}
   onpointerenter={point}
   onpointermove={point}
   onpointerdown={(e) => {

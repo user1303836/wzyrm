@@ -336,6 +336,26 @@ async function grid(t, items = examples(), options = {}) {
   return page;
 }
 
+test('Grid timeline arrows can step back through dates that share the bottom scroll position', async t => {
+  const items = Array.from({ length: 14 }, (_, i) => post('day-' + i, 'Field note ' + i, 28 - i));
+  const page = await grid(t, items);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const rail = page.getByRole('slider', { name: 'Browse by date' });
+  const value = () => rail.getAttribute('aria-valuenow');
+  const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await rail.press('End');
+  await frame();
+  assert.equal(await value(), '14');
+  for (let index = 13; index >= 1; --index) {
+    await rail.press('ArrowUp');
+    await frame();
+    assert.equal(await value(), String(index));
+  }
+  await rail.press('ArrowDown');
+  await frame();
+  assert.equal(await value(), '2');
+});
+
 test('opening an older compact note reveals that post and Back returns to its Grid', async t => {
   const items = Array.from({ length: 48 }, (_, i) => post('note-' + i, 'Field note ' + i));
   const page = await grid(t, items);
