@@ -105,8 +105,10 @@
 
   export function handleKey(e: KeyboardEvent): boolean {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
-    if (e.target instanceof Element && e.target.closest('[data-library-status]')) return false;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('[data-library-status]')) return false;
     const k = e.key.toLowerCase();
+    if (k === ' ' && target?.closest('button:not(.sample-name), a[href], [role="button"]')) return false;
     if (k === 'l') {
       if (!e.repeat) audioEngine.setOption('loop');
       return true;
@@ -121,7 +123,8 @@
       return true;
     }
     if (!rows.length) return false;
-    const index = rows.findIndex(row => row.file.id === cursor);
+    const rowId = target?.closest<HTMLElement>('[data-audio-row]')?.dataset.audioRow ?? cursor;
+    const index = rows.findIndex(row => row.file.id === rowId);
     if (k === 'arrowdown' || k === 'arrowup') {
       const next = index < 0 ? k === 'arrowdown' ? 0 : rows.length - 1
         : Math.max(0, Math.min(rows.length - 1, index + (k === 'arrowdown' ? 1 : -1)));

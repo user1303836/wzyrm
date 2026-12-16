@@ -2966,6 +2966,27 @@ async function uploadStudioPad(filename) {
   return { source, sampleRate };
 }
 
+test('Audio Space acts on the focused button or sample even when another track was auditioned', async t => {
+  await uploadStudioPad('keys-first.wav');
+  await uploadStudioPad('keys-second.wav');
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Audio' }).click();
+  const panel = page.locator('[data-wzyrm-part="audio-browser"]');
+  const action = name => panel.getByRole('button', { name, exact: true });
+  const search = panel.getByLabel('Search audio');
+  await search.fill('keys-');
+  await search.press('ArrowDown');
+  await action('Pause keys-second.wav').waitFor();
+  await action('Loop').press('Space');
+  assert.equal(await action('Loop').getAttribute('aria-pressed'), 'true');
+  await action('Play keys-first.wav').press('Space');
+  await action('Pause keys-first.wav').waitFor();
+  await panel.getByRole('group', { name: 'keys-second.wav' }).locator('.sample-name').press('Space');
+  await action('Pause keys-second.wav').waitFor();
+  await page.getByRole('button', { name: 'Settings', exact: true }).press('Space');
+  await page.getByRole('dialog', { name: 'Settings' }).waitFor();
+});
+
 test('Sample Editor keeps keyboard focus on the controls and captures vertical drags beyond a dial', async t => {
   await uploadStudioPad('Encoder.wav');
   const page = await openPage(t);
