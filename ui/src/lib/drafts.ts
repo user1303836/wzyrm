@@ -351,8 +351,8 @@ export class TransferDrafts {
     if (!held || submitted) return;
     const { draft, post } = held;
     const value = draft.value;
-    if (!post.files.every(file => value.files.includes(file))) return;
     const files = value.files.filter(file => !post.files.includes(file));
+    if (post.files.length && files.length === value.files.length) return;
     let body = value.body;
     if (!post.files.length || post.files.includes(value.files[0])) {
       if (body.trim() === post.body) {

@@ -373,6 +373,27 @@ test('reordering, splitting and recombining a rejected capture leave no duplicat
   assert.equal(await transfers.count(), 0);
 });
 
+test('Transfers clears the rest of a partly removed batch without touching new composer files', async t => {
+  const page = await openPage(t);
+  const input = page.locator('main textarea');
+  const add = (...names) => page.locator('main input[type=file]').setInputFiles(names.map(name =>
+    ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  const transfers = page.locator('[data-outbox-trigger]');
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
+  await input.fill('Print run');
+  await add('original.txt', 'proof.txt');
+  await input.press('Enter');
+  await transfers.getByText('1 needs attention').waitFor();
+  await page.getByRole('button', { name: 'Remove original.txt' }).click();
+  await add('new.txt');
+  await input.fill('Next run');
+  await transfers.click();
+  await page.locator('[data-outbox-retry]').click();
+  await transfers.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.locator('[data-staged-file]').evaluateAll(els => els.map(el => el.dataset.stagedFile)), ['new.txt']);
+  assert.equal(await input.inputValue(), 'Next run');
+});
+
 test('rejected replies preserve both the original draft and text typed while sending', { timeout: 12000 }, async t => {
   const page = await openPage(t);
   const post = await page.request.post('/api/v1/channels/general/items', { data: { body: 'Thread parent' } });
