@@ -84,6 +84,13 @@ test('a bridge cannot chain together dissimilar endpoints, even when it arrives 
   }
 });
 
+test('an ambiguous image joins the first matching band and only one stack', () => {
+  const a = tile('a', 'a', flip(0x0f00000000000000n));
+  const b = tile('b', 'b', flip(0x000f000000000000n));
+  const bridge = tile('bridge', 'c', signature);
+  assert.deepEqual(keys(duplicateStacks([a, b, bridge])), [['a'], ['b', 'bridge']]);
+});
+
 test('cover favors available resolution then recency, keeping the first match’s sheet position', () => {
   const small = tile('small', 'a', signature, { width: 150, height: 100 });
   const old = tile('old', 'b', signature, { width: 1200, height: 800, day: 11 });

@@ -132,6 +132,19 @@ func TestRecallFiltersTargetOneAttachmentBeforePaging(t *testing.T) {
 	}
 }
 
+func TestDeviceFilterPreservesAliasesAndLiteralWildcards(t *testing.T) {
+	d := openTestDB(t)
+	for _, device := range []string{"S25 Ultra", "s10", "S2", "ANDROID", "Pixel", "Galaxy", "iPhone", "MAC%_1", "macXX1"} {
+		recallPost(t, d, CreateItemInput{Body: "Studio", SourceDevice: device})
+	}
+	for query, want := range map[string]int{"device:phone": 6, "device:mac%_1": 1, "device:MAC": 2} {
+		items, total, err := d.SearchPage(t.Context(), ParseSearchQuery(query))
+		if err != nil || total != want || len(items) != want {
+			t.Fatalf("%s: got %d items, total %d, want %d, err %v", query, len(items), total, want, err)
+		}
+	}
+}
+
 func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
 	d := openTestDB(t)
 	for _, ms := range []int64{5900, 600000, 600001} {
@@ -149,6 +162,38 @@ func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
 	}
 }
 
+func TestStoredImageSignatureUsesLiveHashedCopy(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	file := CreateAttachmentInput{Kind: "image", Filename: "photo.png", BlobHash: strings.Repeat("a", 64)}
+	save := func(hash string) *model.Item {
+		t.Helper()
+		it := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{file}})
+		if hash != "" {
+			meta := MediaMetaUpdate{Metadata: map[string]any{"dhash": hash}}
+			if err := d.SaveAttachmentMetadata(ctx, it.Attachments[0].ID, meta); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return it
+	}
+	live := save("0123456789abcdef")
+	save("")
+	if _, err := d.SoftDeleteItem(ctx, save("ffffffffffffffff").ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	sig, err := d.StoredImageSignature(ctx, file.BlobHash)
+	if err != nil || sig == nil || sig.DHash != "0123456789abcdef" || sig.BlobHash != file.BlobHash {
+		t.Fatal(sig, err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, live.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if sig, err = d.StoredImageSignature(ctx, file.BlobHash); err != nil || sig == nil || sig.DHash != "" {
+		t.Fatal(sig, err)
+	}
+}
+
 func TestRecallColorAndScreenHeuristics(t *testing.T) {
 	for name, hex := range map[string]string{
 		"red": "#e23332", "orange": "#ffa500", "yellow": "#ffdb01", "green": "#008000", "teal": "#008080", "blue": "#00f", "purple": "#8833cc", "pink": "#ff69b4", "brown": "#a52a2a", "black": "#000", "white": "#fff", "gray": "#8a8a8a",
@@ -162,6 +207,35 @@ func TestRecallColorAndScreenHeuristics(t *testing.T) {
 		!isScreenshot("IMG.jpg", "", 500, 250, true) || isScreenshot("sun.jpg", "", 1080, 2400, false) ||
 		isScreenshot("tiny.png", "", 48, 48, false) {
 		t.Error("screenshot classification")
+	}
+}
+
+func TestRankedPageCountsFilteredPostsAndKeepsFileTags(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+	var ids []string
+	for _, body := range []string{"wave field", "wave field", "wave wave wave"} {
+		post := recallPost(t, d, CreateItemInput{Body: body, Attachments: []CreateAttachmentInput{
+			{Kind: "audio", Filename: "loop.wav"}, {Kind: "image", Filename: "art.jpg"},
+		}})
+		id := post.Attachments[0].ID
+		if _, _, err := d.ModifyAttachmentTags(ctx, id, []string{"pick"}, nil, "", "tester"); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	recallPost(t, d, CreateItemInput{Body: "wave wave wave wave"})
+	q := ParseSearchQuery("wave in:general tag:pick")
+	q.Limit = 1
+	for offset, want := range []string{ids[2], ids[1], ids[0], ""} {
+		q.Offset = offset
+		page, total, err := d.SearchPage(ctx, q)
+		if err != nil || total != 3 || len(page) != min(1, 3-offset) {
+			t.Fatalf("offset %d: got %d of %d, err %v", offset, len(page), total, err)
+		}
+		if want != "" && (len(page[0].MatchedAttachmentIDs) != 1 || page[0].MatchedAttachmentIDs[0] != want) {
+			t.Fatalf("offset %d: got files %v, want %s", offset, page[0].MatchedAttachmentIDs, want)
+		}
 	}
 }
 

@@ -49,6 +49,46 @@ func TestFilesLensTypes(t *testing.T) {
 	}
 }
 
+func TestGlobalLensCountsLivePostsOnce(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	files := []CreateAttachmentInput{
+		{Kind: "image", Filename: "a.png"}, {Kind: "image", Filename: "b.png"},
+		{Kind: "video", Filename: "c.mp4"}, {Kind: "audio", Filename: "d.wav"},
+	}
+	mixed := recallPost(t, d, CreateItemInput{
+		Body: "https://one.example/a https://two.example/b", Attachments: files, Pinned: true,
+	})
+	video := recallPost(t, d, CreateItemInput{Attachments: files[2:3]})
+	kept := recallPost(t, d, CreateItemInput{Body: "keep", Attachments: files[:1]})
+	trash := recallPost(t, d, CreateItemInput{Attachments: files, Pinned: true})
+	if _, _, err := d.DeleteAttachment(ctx, kept.Attachments[0].ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, trash.ID, "me"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		filter         ListItemsFilter
+		total, archive int
+	}{
+		{ListItemsFilter{Lens: "media", BeforeID: video.ID}, 2, 2},
+		{ListItemsFilter{Lens: "media", Type: "image", AroundID: mixed.ID}, 1, 2},
+		{ListItemsFilter{Lens: "media", Type: "audio"}, 1, 2},
+		{ListItemsFilter{Lens: "video", BeforeID: video.ID}, 2, 2},
+		{ListItemsFilter{Type: "audio"}, 1, 3},
+		{ListItemsFilter{Lens: "link"}, 1, 1},
+		{ListItemsFilter{Lens: "pinned"}, 1, 1},
+	} {
+		page, err := d.ListItemsPage(ctx, tc.filter)
+		if err != nil || page.TotalCount != tc.total || page.ArchiveCount != tc.archive ||
+			page.HasOlder || page.HasNewer != (tc.total > 1) || len(page.Items) != 1 || page.Items[0].ID != mixed.ID {
+			t.Fatalf("%+v: total %d, archive %d, older %t, newer %t, items %d, err %v", tc.filter,
+				page.TotalCount, page.ArchiveCount, page.HasOlder, page.HasNewer, len(page.Items), err)
+		}
+	}
+}
+
 func TestFilesBeyondFirstHundred(t *testing.T) {
 	d := openTestDB(t)
 	archive := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{
@@ -69,6 +109,31 @@ func TestFilesBeyondFirstHundred(t *testing.T) {
 		if page.TotalCount != 101 || !page.HasMore || len(page.Items) != 1 || page.Items[0].ID != archive.ID ||
 			!maps.Equal(page.Extensions, map[string]int{"txt": 50, "csv": 50, "zip": 1}) {
 			t.Fatalf("%s: %+v", sort, page)
+		}
+	}
+}
+
+func TestAudioPageWaveformsMatchSingleFile(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	for _, raw := range []string{"", "[]", "[0.25,0.75,1]", "[1,null,0]", "[", "[0.5,]"} {
+		post := recallPost(t, d, CreateItemInput{Attachments: []CreateAttachmentInput{{Kind: "audio", Filename: "loop.wav"}}})
+		if _, err := d.sql.Exec("UPDATE attachments SET waveform_json=? WHERE item_id=?", raw, post.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := libraryPage(t, d, FileQuery{Audio: true})
+	if len(page.Items) != 6 {
+		t.Fatal(len(page.Items))
+	}
+	for _, item := range page.Items {
+		file := item.Attachments[0]
+		single, err := d.GetAttachment(ctx, file.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (single.Waveform == nil) != (file.Waveform == nil) || !slices.Equal(single.Waveform, file.Waveform) {
+			t.Fatalf("waveform for %s: got %#v, want %#v", file.ID, file.Waveform, single.Waveform)
 		}
 	}
 }

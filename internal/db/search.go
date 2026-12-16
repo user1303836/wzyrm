@@ -202,7 +202,7 @@ func (d *DB) searchWithMatches(ctx context.Context, q model.SearchQuery, total *
 type searchSQL struct {
 	from, order, plainText string
 	args                   []any
-	files, visual          bool
+	files, visual, ranked  bool
 }
 
 func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
@@ -330,11 +330,11 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.Device != "" {
-		condition := `LOWER(i.source_device) LIKE ? ESCAPE '\'`
+		condition := `i.source_device LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(q.Device)+"%")
 		if q.Device == "phone" {
-			condition += ` OR LOWER(i.source_device) LIKE '%android%' OR LOWER(i.source_device) LIKE '%pixel%'
-				OR LOWER(i.source_device) LIKE '%galaxy%' OR LOWER(i.source_device) GLOB 's[0-9][0-9]*'
+			condition += ` OR i.source_device LIKE '%android%' OR i.source_device LIKE '%pixel%'
+				OR i.source_device LIKE '%galaxy%' OR i.source_device GLOB '[sS][0-9][0-9]*'
 				OR i.actor_id IN (SELECT 'device:' || id FROM devices WHERE kind IN ('android','ios'))`
 		}
 		where = append(where, "("+condition+")")
@@ -367,12 +367,14 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	var plainText string
+	var ranked bool
 	if q.Usage != nil {
 		orderBy = usageOrder(q)
 	} else if q.OldestFirst {
 		orderBy = "i.id ASC"
 	} else if ftsExpr != "" && !q.NewestFirst {
-		if !fileSearch && len(where) == baseConditions {
+		ranked = !fileSearch
+		if ranked && len(where) == baseConditions {
 			plainText = ftsExpr
 		}
 		orderBy = "bm25(items_fts), i.id DESC"
@@ -383,7 +385,7 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 		JOIN channels c ON c.id = i.channel_id
 		` + strings.Join(joins, " ") + `
 		WHERE ` + strings.Join(where, " AND ")
-	return searchSQL{from: from, order: orderBy, args: args, files: fileSearch, visual: visual, plainText: plainText}
+	return searchSQL{from: from, order: orderBy, args: args, files: fileSearch, visual: visual, plainText: plainText, ranked: ranked}
 }
 
 func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
@@ -392,11 +394,6 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		limit = 60
 	}
 	plan := buildSearchSQL(q, false)
-	if plan.plainText != "" && (total != nil || q.Offset == 0) {
-		if hits, complete, err := d.textPage(ctx, plan.plainText, limit, q.Offset, total); err != nil || complete {
-			return hits, err
-		}
-	}
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -413,46 +410,55 @@ func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]mod
 		}
 		return items, err
 	}
-	if total != nil {
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+plan.from, plan.args...).Scan(total); err != nil {
+	var items []model.Item
+	var complete bool
+	if plan.ranked && (total != nil || plan.plainText != "" && q.Offset == 0) {
+		items, complete, err = d.textPage(ctx, tx, plan, limit, q.Offset, total)
+		if err != nil {
 			return nil, err
 		}
 	}
-	args := append(plan.args, limit, q.Offset)
-	sqlQuery := "SELECT " + itemSelectColumns + plan.from + " ORDER BY " + plan.order + " LIMIT ? OFFSET ?"
-	items, err := d.queryAndHydrateItemsQ(ctx, tx, sqlQuery, args, limit, true)
+	if !complete {
+		if total != nil {
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+plan.from, plan.args...).Scan(total); err != nil {
+				return nil, err
+			}
+		}
+		args := append(plan.args, limit, q.Offset)
+		sqlQuery := "SELECT " + itemSelectColumns + plan.from + " ORDER BY " + plan.order + " LIMIT ? OFFSET ?"
+		items, err = d.queryAndHydrateItemsQ(ctx, tx, sqlQuery, args, limit, true)
+	}
 	if err == nil && len(q.Tags) == 1 {
 		matchSingleTag(items, q.Tags[0])
 	}
 	return items, err
 }
 
-func (d *DB) textPage(ctx context.Context, expr string, limit, offset int, total *int) ([]model.Item, bool, error) {
-	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, false, err
-	}
-	defer tx.Rollback()
-
+func (d *DB) textPage(ctx context.Context, tx *sql.Tx, plan searchSQL, limit, offset int, total *int) ([]model.Item, bool, error) {
+	var err error
 	var ids string
 	var count int
 	if total != nil {
 		// Count and rank the same live IDs in one FTS pass, hydrating only the page.
-		err = tx.QueryRowContext(ctx, `
-			WITH matches AS MATERIALIZED (
-				SELECT item_id, bm25(items_fts) AS score FROM items_fts
-				JOIN items i INDEXED BY idx_items_active_date ON i.id=items_fts.item_id
-				WHERE i.deleted_at IS NULL AND items_fts MATCH ?
-			)
+		const start = `WITH matches AS MATERIALIZED (
+			SELECT fts.item_id, bm25(items_fts) AS score`
+		const end = `)
 			SELECT (SELECT count(*) FROM matches), json_group_array(item_id), count(*) FROM (
 				SELECT item_id FROM matches ORDER BY score, item_id DESC LIMIT ? OFFSET ?
-			)`, expr, limit, offset).Scan(total, &ids, &count)
+			)`
+		if plan.plainText != "" {
+			err = tx.QueryRowContext(ctx, start+` FROM items_fts fts
+				JOIN items i INDEXED BY idx_items_active_date ON i.id=fts.item_id
+				WHERE i.deleted_at IS NULL AND items_fts MATCH ?`+end, plan.plainText, limit, offset).Scan(total, &ids, &count)
+		} else {
+			err = tx.QueryRowContext(ctx, start+plan.from+end, append(plan.args, limit, offset)...).Scan(total, &ids, &count)
+		}
 	} else {
 		err = tx.QueryRowContext(ctx, `
 			SELECT json_group_array(item_id), count(*) FROM (
 				SELECT item_id FROM items_fts WHERE items_fts MATCH ?
 				ORDER BY bm25(items_fts), item_id DESC LIMIT ?
-			)`, expr, limit).Scan(&ids, &count)
+			)`, plan.plainText, limit).Scan(&ids, &count)
 	}
 	if err != nil {
 		return nil, false, err
@@ -461,13 +467,7 @@ func (d *DB) textPage(ctx context.Context, expr string, limit, offset int, total
 		return []model.Item{}, true, nil
 	}
 
-	hits, err := d.queryAndHydrateItemsQ(ctx, tx, `
-		SELECT `+itemSelectColumns+`
-		FROM json_each(?) hit
-		JOIN items i ON i.id = hit.value
-		JOIN channels c ON c.id = i.channel_id
-		WHERE i.deleted_at IS NULL
-		ORDER BY hit.key`, []any{ids}, count, true)
+	hits, err := d.hydratePage(ctx, tx, ids, count, true)
 	// A stale FTS row can displace a live result. Fall back to filtering before LIMIT.
 	return hits, len(hits) == count, err
 }

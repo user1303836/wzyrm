@@ -69,9 +69,9 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 	defer stmt.Close()
 	natural := collate.New(language.Und, collate.Loose, collate.Numeric)
 	var buf collate.Buffer
+	var id, item, channel, kind, name, saved, posted, metadata, body, itemMeta, extracted, fileTags, postTags string
+	var size, duration int64
 	for rows.Next() {
-		var id, item, channel, kind, name, saved, posted, metadata, body, itemMeta, extracted, fileTags, postTags string
-		var size, duration int64
 		if err := rows.Scan(&id, &item, &channel, &kind, &name, &size, &saved, &posted, &metadata, &duration,
 			&body, &itemMeta, &extracted, &fileTags, &postTags); err != nil {
 			return err
@@ -92,10 +92,15 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 		var music MusicInfo
 		var text string
 		if kind == "audio" {
-			var tags, inherited []string
-			_ = json.Unmarshal([]byte(fileTags), &tags)
-			_ = json.Unmarshal([]byte(postTags), &inherited)
-			tags = append(tags, inherited...)
+			var tags []string
+			if fileTags != "[]" {
+				_ = json.Unmarshal([]byte(fileTags), &tags)
+			}
+			if postTags != "[]" {
+				var inherited []string
+				_ = json.Unmarshal([]byte(postTags), &inherited)
+				tags = append(tags, inherited...)
+			}
 			music = audioInfo(name, meta, tags)
 			terms := []string{name, body, extracted, music.Key}
 			if music.BPM != 0 {
@@ -113,12 +118,14 @@ func indexFiles(ctx context.Context, tx *sql.Tx, condition string, args ...any) 
 			}
 			text = strings.ToLower(strings.Join(terms, " "))
 		}
-		if saved == "" {
-			saved = posted
+		postedAt := formatSortableTime(parseTime(posted))
+		savedAt := postedAt
+		if saved != "" && saved != posted {
+			savedAt = formatSortableTime(parseTime(saved))
 		}
 		buf.Reset()
 		if _, err := stmt.ExecContext(ctx, id, item, channel, kind, ext, strings.ToLower(name), natural.KeyFromString(&buf, name),
-			typeKey, size, formatSortableTime(parseTime(saved)), formatSortableTime(parseTime(posted)), music.BPM, music.Key, text); err != nil {
+			typeKey, size, savedAt, postedAt, music.BPM, music.Key, text); err != nil {
 			return err
 		}
 	}

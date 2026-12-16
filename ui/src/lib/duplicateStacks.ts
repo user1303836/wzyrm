@@ -46,9 +46,10 @@ export function imageSignatures(tiles: readonly Tile[], cached?: ImageSignatures
   for (const { att } of tiles) {
     if (att?.kind !== 'image') continue;
     const key = imageKey(att);
-    const value = imageSignature(att);
     const previous = signatures.get(key);
-    if (value && (!previous || (!previous.colors.length && value.colors.length))) signatures.set(key, value);
+    if (previous?.colors.length) continue;
+    const value = imageSignature(att);
+    if (value && (!previous || value.colors.length)) signatures.set(key, value);
     else if (!previous && cached?.has(key)) signatures.set(key, cached.get(key)!);
   }
   return signatures;
@@ -68,10 +69,10 @@ function similarColors(a: number[], b: number[], tolerance: number) {
 }
 
 function near(a: Signature, b: Signature) {
-  const distance = bits(a.hash ^ b.hash, 7);
-  if (distance > 6) return false;
   const dimensions = a.ratio && b.ratio;
   if (dimensions && Math.max(a.ratio, b.ratio) > Math.min(a.ratio, b.ratio) * 1.1) return false;
+  const distance = bits(a.hash ^ b.hash, 7);
+  if (distance > 6) return false;
   const colors = Math.min(a.colors.length, b.colors.length);
   // Solid colors can have identical dHashes. Small crops need stronger evidence than a re-save.
   const sparse = a.sparse || b.sparse;
@@ -89,19 +90,24 @@ function betterCover(candidate: Attachment, current: Attachment) {
 }
 
 export function duplicateStacks<T extends Tile>(tiles: readonly T[], signatures = imageSignatures(tiles)): T[][] {
-  type Group = { tiles: T[]; signatures: Signature[] };
+  type Group = { tiles: T[]; signatures: Signature[]; checked?: Signature };
   const groups: Group[] = [];
   const exact = new Map<string, Group>();
   const profiles = new Map<string, Group>();
   const index = new Map<string, Group[]>();
   function bucket(key: string) {
-    if (!index.has(key)) index.set(key, []);
-    return index.get(key)!;
+    const existing = index.get(key);
+    if (existing) return existing;
+    const entries: Group[] = [];
+    index.set(key, entries);
+    return entries;
   }
   function lookup(value: Signature) {
     if (value.sparse) return [bucket(value.hex)];
     // Six changed bits leave at least one of seven disjoint bands intact.
-    return Array.from({ length: 7 }, (_, j) => bucket(j + ':' + value.hex.slice(2 * j, j === 6 ? 16 : 2 * j + 2)));
+    const buckets: Group[][] = [];
+    for (let j = 0; j < 7; j++) buckets.push(bucket(j + ':' + value.hex.slice(2 * j, j === 6 ? 16 : 2 * j + 2)));
+    return buckets;
   }
   for (const tile of tiles) {
     const att = tile.att;
@@ -114,14 +120,18 @@ export function duplicateStacks<T extends Tile>(tiles: readonly T[], signatures 
       if (profile) group = profiles.get(profile);
       const buckets = value && !group ? lookup(value) : [];
       if (value && !group) {
-        // Every pair must match. A late intermediate image cannot join two unrelated stacks.
-        const candidates = value.sparse ? buckets[0] : new Set(buckets.flat());
-        for (const candidate of candidates) {
-          if (candidate.signatures.every(other => near(value, other))) {
-            group = candidate;
-            group.signatures.push(value);
-            break;
+        // A group can share several bands. Check it once, in first-band order.
+        for (const bucket of buckets) {
+          for (const candidate of bucket) {
+            if (candidate.checked === value) continue;
+            candidate.checked = value;
+            if (candidate.signatures.every(other => near(value, other))) {
+              group = candidate;
+              group.signatures.push(value);
+              break;
+            }
           }
+          if (group) break;
         }
       }
       if (!group) {
@@ -162,9 +172,11 @@ function packRun(run: Stacked<Tile>[], width: number, prefs: SheetPreferences) {
     for (let start = 0; start < boxes.length;) {
       let end = start + 1;
       while (end < boxes.length && boxes[end].y === boxes[start].y) end++;
-      if (boxes.slice(start, end).some((box, i) => run[start + i].stack && (box.width < 86 || box.height < 86))) {
+      for (let i = start; i < end; i++) {
+        if (!run[i].stack || (boxes[i].width >= 86 && boxes[i].height >= 86)) continue;
         const row = packSheet(dimensions.slice(start, end), width, { ...prefs, layout: 'square' });
         boxes.splice(start, row.length, ...row);
+        break;
       }
       start = end;
     }

@@ -158,17 +158,10 @@ func (l *LocalStore) CommitTempFile(tempPath string) (string, int64, error) {
 			return "", 0, ErrVolumeOffline
 		}
 	}
-	f, err := os.Open(tempPath)
+	hashHex, size, err := hashFileWithSize(tempPath)
 	if err != nil {
 		return "", 0, err
 	}
-	h := sha256.New()
-	size, err := io.Copy(h, f)
-	f.Close()
-	if err != nil {
-		return "", 0, err
-	}
-	hashHex := hex.EncodeToString(h.Sum(nil))
 	if err := l.commitPreparedTemp(tempPath, hashHex); err != nil {
 		return "", 0, err
 	}

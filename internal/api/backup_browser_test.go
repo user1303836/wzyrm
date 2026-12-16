@@ -40,7 +40,11 @@ func TestGuidedBackupBrowser(t *testing.T) {
 		server := httptest.NewUnstartedServer(nil)
 		t.Setenv("WZYRM_BACKUP_OAUTH_BASE_URL", "http://"+server.Listener.Addr().String())
 		s, database := newTestServer(t)
-		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus { return model.TailscaleStatus{} })
+		const origin = "https://studio.example.ts.net"
+		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+			return model.TailscaleStatus{Connected: true, ServeActive: true, ServeURL: origin, DNSName: "studio.example.ts.net"}
+		})
+		s.pairingTransport = serveHealth(t, s.Handler(), origin)
 		if seed {
 			ch, err := database.GetChannel(t.Context(), "general")
 			if err != nil {

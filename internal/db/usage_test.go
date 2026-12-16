@@ -88,6 +88,27 @@ func TestUsageRetainsEachAssetByLastUse(t *testing.T) {
 	}
 }
 
+func TestUsageBreaksTimestampTiesBeforePaging(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	post := recallPost(t, d, CreateItemInput{Body: "Session"})
+	stamp := formatSortableTime(time.Now())
+	if _, err := d.sql.Exec(`INSERT INTO asset_usage (id, item_id, action, source_device, used_at) VALUES
+		('b', ?1, 'drag', 'Studio', ?2), ('a', ?1, 'copy', 'Phone', ?2)`, post.ID, stamp); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ filter, action, device string }{
+		{"used:true", "drag", "Studio"},
+		{"used:copy", "copy", "Phone"},
+	} {
+		got, total, err := d.SearchPage(ctx, ParseSearchQuery(tc.filter))
+		if err != nil || total != 1 || len(got) != 1 || got[0].LastUsed == nil ||
+			got[0].LastUsed.Action != tc.action || got[0].LastUsed.SourceDevice != tc.device {
+			t.Fatalf("%s: %+v, total %d, %v", tc.filter, got, total, err)
+		}
+	}
+}
+
 func TestUsageFiltersApplyToTheSameFileAndEvent(t *testing.T) {
 	d := openTestDB(t)
 	ctx := t.Context()

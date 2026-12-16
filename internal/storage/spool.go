@@ -277,17 +277,30 @@ func (s *SpoolingStore) FlushSpool(ctx context.Context) ReconnectResult {
 	}
 }
 
+type hashBuffer [32 * 1024]byte
+
+var hashBuffers = sync.Pool{New: func() any { return new(hashBuffer) }}
+
 func hashFileSHA256(path string) (string, error) {
+	hash, _, err := hashFileWithSize(path)
+	return hash, err
+}
+
+func hashFileWithSize(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	buf := hashBuffers.Get().(*hashBuffer)
+	// Hide File.WriteTo so CopyBuffer uses the borrowed buffer.
+	n, err := io.CopyBuffer(h, struct{ io.Reader }{f}, buf[:])
+	hashBuffers.Put(buf)
+	if err != nil {
+		return "", 0, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 func pruneEmptySubdirs(root string) {

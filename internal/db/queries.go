@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -1480,6 +1479,41 @@ func itemListConditions(f ListItemsFilter) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
+// Global lens counts can start at the matching files or links. Keep ordered
+// page reads on items so they can stop as soon as they fill the page.
+func itemCountFrom(f ListItemsFilter, from string) string {
+	if f.ChannelID != "" || f.Tag != "" || f.Ext != "" || f.After != nil || f.Before != nil {
+		return from
+	}
+	kind := f.Lens
+	if kind == "" || kind == "everything" || kind == "media" && (f.Type == "image" || f.Type == "video") {
+		kind = f.Type
+	} else if f.Type != "" && f.Type != kind {
+		return from
+	}
+
+	const files = "SELECT DISTINCT item_id FROM attachments WHERE deleted_at IS NULL AND kind="
+	const images, videos = files + "'image'", files + "'video'"
+	var ids string
+	switch kind {
+	case "media":
+		ids = images + " UNION " + videos
+	case "image":
+		ids = images
+	case "video":
+		ids = videos
+	case "audio":
+		ids = files + "'audio'"
+	case "link":
+		ids = "SELECT DISTINCT item_id FROM link_embeds"
+	case "pinned":
+		return " FROM items i INDEXED BY idx_items_global_pinned WHERE i.deleted_at IS NULL AND i.pinned=1"
+	default:
+		return from
+	}
+	return " FROM (" + ids + ") a JOIN items i INDEXED BY idx_items_active_date ON i.id=a.item_id WHERE i.deleted_at IS NULL"
+}
+
 type ItemsPage struct {
 	Items        []model.Item `json:"items"`
 	TotalCount   int          `json:"total_count"`
@@ -1531,12 +1565,13 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 	var available int
 	if totals || f.AroundID != "" {
 		// Count the entire filtered archive and the cursor's side on the same snapshot as hydration.
+		countFrom := itemCountFrom(f, from)
 		if cursor == "" {
-			err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&page.TotalCount)
+			err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+countFrom, args...).Scan(&page.TotalCount)
 			available = page.TotalCount
 		} else {
 			var matched bool
-			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE "+condition+"), COUNT(*) FILTER (WHERE i.id=?)"+from,
+			err = tx.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE "+condition+"), COUNT(*) FILTER (WHERE i.id=?)"+countFrom,
 				append([]any{cursor, cursor}, args...)...).Scan(&page.TotalCount, &available, &matched)
 			if err == nil && !matched && (f.AroundID != "" || f.Lens == "pinned") {
 				return page, ErrNotFound
@@ -1551,7 +1586,7 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			base.Type, base.Tag, base.Ext = "", "", ""
 			base.After, base.Before = nil, nil
 			all, params := itemListConditions(base)
-			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM items i WHERE "+all, params...).Scan(&page.ArchiveCount); err != nil {
+			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+itemCountFrom(base, " FROM items i WHERE "+all), params...).Scan(&page.ArchiveCount); err != nil {
 				return page, err
 			}
 		}
@@ -1581,7 +1616,15 @@ func (d *DB) listItems(ctx context.Context, f ListItemsFilter, totals bool) (Ite
 			page.HasOlder, page.HasNewer = page.HasNewer, page.HasOlder
 		}
 	}
-	page.Items, err = d.queryAndHydrateItemsQ(ctx, tx, query, args, limit, true)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return page, err
+	}
+	if f.AroundID != "" {
+		available = page.TotalCount
+	}
+	items := make([]model.Item, 0, min(available, limit))
+	page.Items, err = d.scanAndHydrateItems(ctx, tx, rows, items, limit, true)
 	if err != nil {
 		return page, err
 	}
@@ -1610,13 +1653,27 @@ func (d *DB) queryAndHydrateItemsQ(ctx context.Context, q sqlQueryer, query stri
 		return nil, err
 	}
 
-	items := make([]model.Item, 0)
+	return d.scanAndHydrateItems(ctx, q, rows, []model.Item{}, capacity, hydrateRefs)
+}
+
+func (d *DB) hydratePage(ctx context.Context, tx *sql.Tx, ids string, count int, hydrateRefs bool) ([]model.Item, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+itemSelectColumns+`
+		FROM json_each(?) hit JOIN items i ON i.id=hit.value
+		JOIN channels c ON c.id=i.channel_id
+		WHERE i.deleted_at IS NULL ORDER BY hit.key`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return d.scanAndHydrateItems(ctx, tx, rows, make([]model.Item, 0, count), count, hydrateRefs)
+}
+
+func (d *DB) scanAndHydrateItems(ctx context.Context, q sqlQueryer, rows *sql.Rows, items []model.Item, capacity int, hydrateRefs bool) ([]model.Item, error) {
 	var threadID, pinnedAt, expiresAt, deletedAt sql.NullString
 	var pinned int
 	var metaJSON, createdAt, updatedAt string
 	for rows.Next() {
 		// Reserve a page only after small or sparse result sets have had a chance to end.
-		if len(items) == 16 && capacity > 16 {
+		if len(items) == 16 && capacity > cap(items) {
 			items = slices.Grow(items, min(capacity, 128)-len(items))
 		}
 		items = append(items, model.Item{})
@@ -1696,6 +1753,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	var a model.Attachment
 	var w, h, sr, bd, ac, sf, dur sql.NullInt64
 	var wfJSON, metaJSON, createdAt string
+	var fileCount int
 	for arows.Next() {
 		a = model.Attachment{}
 		if err := arows.Scan(&a.ID, &a.ItemID, &a.Kind, &a.StorageMode, &a.StorageBackend, &a.BlobHash,
@@ -1733,7 +1791,12 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 			a.SpriteFrames = &v
 		}
 		if wfJSON != "" {
-			_ = json.Unmarshal([]byte(wfJSON), &a.Waveform)
+			if wfJSON[0] == '[' {
+				a.Waveform = make([]float32, 0, 1+strings.Count(wfJSON, ","))
+			}
+			if err := json.Unmarshal([]byte(wfJSON), &a.Waveform); err != nil && len(a.Waveform) == 0 {
+				a.Waveform = nil
+			}
 		}
 		if metaJSON != "" && metaJSON != "{}" {
 			_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
@@ -1748,19 +1811,23 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		a.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[a.ItemID]; ok {
 			items[idx].Attachments = append(items[idx].Attachments, a)
+			fileCount++
 		}
 	}
 	if err := arows.Err(); err != nil {
 		return err
 	}
-	files := make(map[string]*model.Attachment)
+	files := make(map[string]*model.Attachment, fileCount)
+	// itemIDFilter has already copied the bindings, so the ID buffer can be reused.
+	fileIDs := slices.Grow(ids[:0], fileCount)
 	for i := range items {
 		for j := range items[i].Attachments {
 			file := &items[i].Attachments[j]
 			files[file.ID] = file
+			fileIDs = append(fileIDs, file.ID)
 		}
 	}
-	if err := hydrateAttachmentTags(ctx, q, files); err != nil {
+	if err := hydrateAttachmentTags(ctx, q, files, fileIDs); err != nil {
 		return err
 	}
 
@@ -2491,17 +2558,17 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
 	}
 	a.CreatedAt = parseTime(createdAt)
-	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}); err != nil {
+	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}, []string{id}); err != nil {
 		return nil, err
 	}
 	return &a, nil
 }
 
-func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment) error {
+func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment, ids []string) error {
 	if len(files) == 0 {
 		return nil
 	}
-	in, args, err := itemIDFilter(slices.Collect(maps.Keys(files)))
+	in, args, err := itemIDFilter(ids)
 	if err != nil {
 		return err
 	}

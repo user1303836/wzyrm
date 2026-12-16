@@ -68,9 +68,9 @@ export function createGrainTextureStretch(source: SampleSource, outputRate: numb
     return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
   }
 
-  function distance(a: number, b: number, stride: number) {
+  function distance(a: number, b: number, stride: number, limit = Infinity) {
     let cost = 0;
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < 10 && cost < limit; k++) {
       const l = sample(left, a) - sample(left, b), r = sample(right, a) - sample(right, b);
       cost += l * l + r * r;
       // Stagger the taps so a periodic tone can't land on the same phase at every tap.
@@ -100,7 +100,7 @@ export function createGrainTextureStretch(source: SampleSource, outputRate: numb
     if (!slope) return Math.min(upper, Math.round(target));
     let best = lo, score = Infinity;
     for (let i = lo; i <= hi; i++) {
-      const cost = distance(base, i, stride) + Math.abs(i - target) * energy * 1e-6;
+      const cost = distance(base, i, stride, score) + Math.abs(i - target) * energy * 1e-6;
       if (cost < score) {
         best = i;
         score = cost;

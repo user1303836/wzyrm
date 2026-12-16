@@ -1,9 +1,10 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	"math"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/draw"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
@@ -34,6 +37,31 @@ func TestFindBinaryRejectsNonexistentConfiguredPath(t *testing.T) {
 	}
 	if got := FindBinary(bin, "ffmpeg"); got != bin {
 		t.Fatalf("FindBinary existing configured path = %q, want %q", got, bin)
+	}
+}
+
+func TestUnscaledThumbnailPreservesJPEG(t *testing.T) {
+	bounds := image.Rect(3, 5, 36, 24)
+	alpha := image.NewNRGBA(bounds)
+	for i := range alpha.Pix {
+		alpha.Pix[i] = byte(i * 23)
+	}
+	rgba := image.NewRGBA(bounds)
+	draw.Draw(rgba, bounds, alpha, bounds.Min, draw.Src)
+	path := filepath.Join(t.TempDir(), "thumb.jpg")
+	for _, src := range []image.Image{alpha, rgba} {
+		ref := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+		draw.CatmullRom.Scale(ref, ref.Bounds(), src, bounds, draw.Over, nil)
+		var want bytes.Buffer
+		if err := jpeg.Encode(&want, ref, &jpeg.Options{Quality: 82}); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveResizedJPEG(src, path, bounds.Dx(), 82); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want.Bytes()) {
+			t.Fatalf("thumbnail changed for %T: %v", src, err)
+		}
 	}
 }
 

@@ -102,14 +102,7 @@ func (d *DB) ListItemsAround(ctx context.Context, anchorItemID string, windowSec
 	if err != nil {
 		return nil, err
 	}
-	items, err := d.queryAndHydrateItemsQ(ctx, tx, `
-		SELECT `+itemSelectColumns+`
-		FROM json_each(?) page
-		JOIN items i ON i.id = page.value
-		JOIN channels c ON c.id = i.channel_id
-		WHERE i.deleted_at IS NULL
-		ORDER BY page.key
-	`, []any{string(ordered)}, len(ids), true)
+	items, err := d.hydratePage(ctx, tx, string(ordered), len(ids), true)
 	if err != nil {
 		return nil, err
 	}

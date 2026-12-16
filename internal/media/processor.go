@@ -934,8 +934,9 @@ func saveResizedJPEG(src image.Image, dstPath string, maxDim int, quality int) e
 	if w <= 0 || h <= 0 {
 		return io.ErrUnexpectedEOF
 	}
-	newW, newH := w, h
+	dst, _ := src.(*image.RGBA)
 	if w > maxDim || h > maxDim {
+		newW, newH := w, h
 		if w >= h {
 			newW = maxDim
 			newH = int(math.Max(1, math.Round(float64(h)*float64(maxDim)/float64(w))))
@@ -943,10 +944,12 @@ func saveResizedJPEG(src image.Image, dstPath string, maxDim int, quality int) e
 			newH = maxDim
 			newW = int(math.Max(1, math.Round(float64(w)*float64(maxDim)/float64(h))))
 		}
+		dst = image.NewRGBA(image.Rect(0, 0, newW, newH))
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
+	} else if dst == nil {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(dst, dst.Bounds(), src, bounds.Min, draw.Src)
 	}
-
-	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 
 	tmp := dstPath + ".tmp"
 	f, err := os.Create(tmp)

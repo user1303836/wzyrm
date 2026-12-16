@@ -553,16 +553,27 @@ func buildVideoMetadata(ext, mimeType string, m probedMedia) map[string]any {
 // Average small cells before comparing neighbors so resizing and JPEG noise change few bits.
 func differenceHash(img image.Image) uint64 {
 	b := img.Bounds()
+	direct, _ := img.(image.RGBA64Image)
+	var xs [9][8]int
+	for col := range xs {
+		for dx := range xs[col] {
+			xs[col][dx] = b.Min.X + (16*col+2*dx+1)*b.Dx()/(16*9)
+		}
+	}
 	var hash uint64
 	for row := range 8 {
 		var previous uint64
-		for col := range 9 {
+		for col := range xs {
 			var sum uint64
 			for dy := range 8 {
 				y := b.Min.Y + (16*row+2*dy+1)*b.Dy()/(16*8)
-				for dx := range 8 {
-					x := b.Min.X + (16*col+2*dx+1)*b.Dx()/(16*9)
-					r, g, bl, _ := img.At(x, y).RGBA()
+				for _, x := range xs[col] {
+					var r, g, bl uint32
+					if direct != nil {
+						r, g, bl, _ = direct.RGBA64At(x, y).RGBA()
+					} else {
+						r, g, bl, _ = img.At(x, y).RGBA()
+					}
 					sum += uint64(299*r + 587*g + 114*bl)
 				}
 			}
@@ -792,6 +803,22 @@ func (p *Processor) ImageSignature(ctx context.Context, att *model.Attachment) m
 			}
 			_ = p.db.SaveAttachmentMetadata(ctx, att.ID, update)
 			meta = extracted
+		}
+	}
+	// Fresh palettes are []string. Stored JSON decodes into []any.
+	if hash, ok := meta["dhash"].(string); ok {
+		switch colors := meta["dominant_colors"].(type) {
+		case []string:
+			return model.ImageSignature{BlobHash: att.BlobHash, DHash: hash, Colors: slices.Clone(colors)}
+		case []any:
+			if colors == nil {
+				break
+			}
+			palette := make([]string, len(colors))
+			for i, color := range colors {
+				palette[i], _ = color.(string)
+			}
+			return model.ImageSignature{BlobHash: att.BlobHash, DHash: hash, Colors: palette}
 		}
 	}
 	var sig model.ImageSignature
