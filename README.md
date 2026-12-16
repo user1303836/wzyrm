@@ -135,7 +135,7 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 
 `wzyrm post --file` verifies each chunk offset and the hub’s final SHA-256 checksum before posting. If the source changes during upload, retry with the saved file.
 
-`wzyrm get <item-id> --download <dir>` keeps existing files and gives duplicate names a suffix. `wzyrm export` continues past unavailable attachments, lists them in the Markdown, and exits with an error if any download failed.
+`wzyrm get <item-id> --download <dir>` keeps existing files and gives duplicate names a suffix. `wzyrm export` continues past unavailable attachments, lists them in the Markdown, and exits with an error if any download failed. Within the export directory, use regular channel folders, attachment folders and Markdown files. Export refuses symbolic links at those locations.
 
 </details>
 

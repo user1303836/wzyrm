@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -16,6 +17,90 @@ import (
 
 func cliResponse(status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestExportIndexRespectsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes")
+	}
+	path := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExportIndex(path, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0640 {
+		t.Errorf("export mode changed: %v (%v)", st, err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExportIndex(path, "overwrite"); err == nil {
+		t.Errorf("replaced read-only export")
+	}
+}
+
+func TestExportDoesNotOverwriteThroughLinks(t *testing.T) {
+	client := NewClient("https://fixture.test", "", "test")
+	client.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/v1/channels":
+			return cliResponse(200, `[{"slug":"general","name":"General"}]`)
+		case "/api/v1/channels/general/items":
+			return cliResponse(200, `[{"id":"item","body":"new","attachments":[{"filename":"take.wav","content_url":"/take"}]}]`)
+		default:
+			return cliResponse(200, "new")
+		}
+	})
+	for _, mode := range []string{"channel", "attachments", "markdown", "hardlink"} {
+		t.Run(mode, func(t *testing.T) {
+			out, other := t.TempDir(), t.TempDir()
+			channel := filepath.Join(out, "general")
+			if mode != "channel" {
+				if err := os.Mkdir(channel, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := "general.md"
+			if mode == "attachments" {
+				name = "take.wav"
+			}
+			original := filepath.Join(other, name)
+			if err := os.WriteFile(original, []byte("unrelated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch mode {
+			case "channel":
+				err = os.Symlink(other, channel)
+			case "attachments":
+				err = os.Symlink(other, filepath.Join(channel, "attachments"))
+			case "markdown":
+				err = os.Symlink(original, filepath.Join(channel, name))
+			case "hardlink":
+				err = os.Link(original, filepath.Join(channel, name))
+			}
+			if err != nil {
+				t.Skipf("links unavailable: %v", err)
+			}
+			err = cmdExport(t.Context(), client, []string{out})
+			if got, readErr := os.ReadFile(original); readErr != nil || string(got) != "unrelated" {
+				t.Errorf("overwrote another file: %q, error=%v", got, readErr)
+			}
+			if mode == "hardlink" {
+				got, readErr := os.ReadFile(filepath.Join(channel, name))
+				if err != nil || readErr != nil || !strings.Contains(string(got), "new") {
+					t.Fatalf("export failed: %v, %v", err, readErr)
+				}
+			} else if err == nil {
+				t.Error("followed a symlink")
+			}
+		})
+	}
 }
 
 func TestCLIPastedHubAndAttachmentQueries(t *testing.T) {

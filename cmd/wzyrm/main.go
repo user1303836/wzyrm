@@ -647,6 +647,19 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 		safeSlug := sanitizeExportSegment(ch.Slug)
 		chDir := filepath.Join(outDir, safeSlug)
 		attDir := filepath.Join(chDir, "attachments")
+		index := filepath.Join(chDir, safeSlug+".md")
+		for _, target := range []string{chDir, attDir, index} {
+			info, err := os.Lstat(target)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if target == index && !info.Mode().IsRegular() || target != index && !info.IsDir() {
+				return fmt.Errorf("unexpected file or link at export path %s", target)
+			}
+		}
 		if err := os.MkdirAll(chDir, 0o755); err != nil {
 			return err
 		}
@@ -685,12 +698,42 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 			}
 			md.WriteString("\n---\n\n")
 		}
-		if err := os.WriteFile(filepath.Join(chDir, safeSlug+".md"), []byte(md.String()), 0o644); err != nil {
+		if err := writeExportIndex(index, md.String()); err != nil {
 			return err
 		}
 		fmt.Printf("exported #%s (%d items) -> %s\n", ch.Slug, len(items), chDir)
 	}
 	return errors.Join(failures...)
+}
+
+func writeExportIndex(path, markdown string) error {
+	mode := os.FileMode(0o600)
+	if old, err := os.Lstat(path); err == nil {
+		mode = old.Mode().Perm()
+		if !old.Mode().IsRegular() || mode&0o222 == 0 {
+			return fmt.Errorf("cannot replace export index %s: %w", path, os.ErrPermission)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".wzyrm-index-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.WriteString(markdown); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.Item, error) {
