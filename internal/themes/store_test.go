@@ -2,6 +2,8 @@ package themes
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -28,6 +30,28 @@ func TestParseHeaderMetadata(t *testing.T) {
 	noHeader := ParseHeader(`:root { --bg-canvas: #fff; }`)
 	if noHeader.Appearance != "light" || noHeader.Name != "" {
 		t.Fatalf("expected default light appearance without header, got %+v", noHeader)
+	}
+}
+
+func TestThemeSaveDoesNotPublishAnotherWritersFile(t *testing.T) {
+	store := NewStore(t.TempDir())
+	first, err := os.Create(filepath.Join(store.Dir, "tape.css.tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if _, err := first.WriteString("first"); err != nil {
+		t.Fatal(err)
+	}
+	const second = ":root { --title: 'second' }"
+	if _, err := store.Save("tape", second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.WriteString(" late bytes"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadCSS("tape"); err != nil || string(got) != second {
+		t.Fatalf("concurrent write changed published theme: %q, %v", got, err)
 	}
 }
 

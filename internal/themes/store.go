@@ -230,16 +230,24 @@ func (s *Store) Save(requestedID, css string) (*model.CustomTheme, error) {
 		return nil, err
 	}
 	fp := filepath.Join(s.Dir, slug+".css")
-	tmp := fp + ".tmp"
-	if err := os.WriteFile(tmp, []byte(css), 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, fp); err != nil {
-		_ = os.Remove(tmp)
-		return nil, err
-	}
-	info, err := os.Stat(fp)
+	tmp, err := os.CreateTemp(s.Dir, "."+slug+"-*.tmp")
 	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(css); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	info, err := tmp.Stat()
+	closeErr := tmp.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := os.Rename(tmp.Name(), fp); err != nil {
 		return nil, err
 	}
 	th := buildThemeMeta(slug, css, info.Size(), info.ModTime().UTC())
