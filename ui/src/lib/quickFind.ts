@@ -126,11 +126,17 @@ export function searchTerms(query: string) {
 export function matchingAttachments(item: Item, query: string): Attachment[] {
   if (item.last_used) return item.attachments?.filter(file => file.id === item.last_used?.attachment_id) ?? [];
   let attachments = matchedAttachments(item);
+  if (!attachments.length) return attachments;
   const { filters, text } = parseSearchFilters(query, undefined, true);
-  const tags = filters.filter(f => f.kind === 'tag').map(f => f.value);
-  const kinds = filters.filter(f => f.kind === 'type').map(f => f.value);
-  const extensions = filters.filter(f => f.kind === 'ext').map(f => f.value);
-  if (filters.some(f => f.kind === 'url') && !kinds.length && !extensions.length && !item.matched_attachment_ids?.length) return [];
+  const tags: string[] = [], kinds: string[] = [], extensions: string[] = [];
+  let url = false;
+  for (const { kind, value } of filters) {
+    if (kind === 'tag') tags.push(value);
+    else if (kind === 'type') kinds.push(value);
+    else if (kind === 'ext') extensions.push(value);
+    else if (kind === 'url') url = true;
+  }
+  if (url && !kinds.length && !extensions.length && !item.matched_attachment_ids?.length) return [];
   const matchesKind = (file: Attachment) => kinds.includes(file.kind) ||
     (kinds.includes('media') && ['image', 'video'].includes(file.kind));
   const matchesExtension = (file: Attachment) => extensions.some(ext => file.filename.toLowerCase().endsWith(`.${ext}`));
@@ -143,6 +149,7 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
     }
     if (extensions.length) attachments = attachments.filter(matchesExtension);
   }
+  if (attachments.length <= 1) return attachments;
   const filename = text.trim().replace(/^"|"$/g, '').toLowerCase();
   if (filename && !item.similarity) {
     const exact = attachments.filter(file => file.filename.toLowerCase() === filename);
@@ -151,26 +158,33 @@ export function matchingAttachments(item: Item, query: string): Attachment[] {
   const direct = item.similarity?.attachment_id ?? item.match_context?.attachment_id;
   const source = direct && attachments.find(a => a.id === direct);
   if (source && !(tags.length && item.match_context?.source === 'tag')) return [source];
-  if (!query.trim() || attachments.length <= 1) return attachments;
+  if (!query.trim()) return attachments;
   const terms = freeWords(text);
-  const scored = attachments.map((attachment) => {
+  const normalized = terms.map(words);
+  const best: Attachment[] = [];
+  let high = -1;
+  for (const attachment of attachments) {
     const name = attachment.filename.toLowerCase();
-    const text = terms.length ? attachment.extracted_text?.toLowerCase() : '';
-    const normalized = words(name);
+    const extracted = terms.length ? attachment.extracted_text?.toLowerCase() : '';
+    const plain = words(name);
     let score = 0;
     if (matchesExtension(attachment)) score += 100;
     if (matchesKind(attachment)) score += 50;
-    for (const term of terms) {
+    for (let i = 0; i < terms.length; i++) {
+      const term = terms[i];
       if (name === term) score += 30;
       else if (name.includes(term)) score += 10;
-      else if (words(term) && normalized.includes(words(term))) score += 9;
-      else if (text?.includes(term)) score += 5;
+      else if (normalized[i] && plain.includes(normalized[i])) score += 9;
+      else if (extracted?.includes(term)) score += 5;
       else if (attachment.tags?.some(tag => tag.name.toLowerCase().includes(term))) score += 4;
     }
-    return { attachment, score };
-  });
-  const best = Math.max(...scored.map((entry) => entry.score));
-  return scored.filter((entry) => entry.score === best).map((entry) => entry.attachment);
+    if (score > high) {
+      high = score;
+      best.length = 0;
+    }
+    if (score === high) best.push(attachment);
+  }
+  return best;
 }
 
 export function matchedLink(item: Item): (Partial<LinkEmbed> & Pick<LinkEmbed, 'url' | 'domain'>) | undefined {

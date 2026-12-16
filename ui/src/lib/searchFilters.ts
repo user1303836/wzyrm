@@ -200,11 +200,11 @@ function phrase(words: string[], i: number): [string, number] | null {
 
 export function parseSearchFilters(raw: string, now = new Date(), literal = false): ParsedSearch {
   const tokens = raw.match(/(?:[^"\s]|"[^"]*"?)+/g) ?? [];
-  const words = tokens.map(t => t.toLowerCase());
+  const words = literal ? null : tokens.map(t => t.toLowerCase());
   const filters: SearchFilter[] = [];
   const free: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
-    const natural = !literal && phrase(words, i);
+    const natural = words && phrase(words, i);
     if (natural) {
       const [query, size] = natural;
       const [filter] = parseToken(query, now);
