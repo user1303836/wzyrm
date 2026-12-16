@@ -326,10 +326,26 @@ func (d *DB) RelocatedTo(ctx context.Context) string {
 }
 
 func (d *DB) SetRelocatedTo(ctx context.Context, targetURL string) error {
-	targetURL = strings.TrimRight(strings.TrimSpace(targetURL), "/")
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
+	return d.setRelocatedTo(ctx, targetURL)
+}
 
+func (d *DB) RetireHandoff(ctx context.Context, targetURL, libraryID string, seq int64) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	current, err := d.LatestSeq(ctx)
+	if err != nil {
+		return err
+	}
+	if id, err := d.LibraryID(ctx); err != nil || id != libraryID || current != seq {
+		return fmt.Errorf("the source library changed during the move. Review both hubs before retrying")
+	}
+	return d.setRelocatedTo(ctx, targetURL)
+}
+
+func (d *DB) setRelocatedTo(ctx context.Context, targetURL string) error {
+	targetURL = strings.TrimRight(strings.TrimSpace(targetURL), "/")
 	if targetURL == "" {
 		if _, err := d.sql.ExecContext(ctx, `DELETE FROM meta WHERE key = 'library.relocated_to'`); err != nil {
 			return err

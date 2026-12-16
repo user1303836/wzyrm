@@ -906,6 +906,9 @@ func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput
 func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
+	if d.RelocatedTo(ctx) != "" {
+		return nil, nil, fmt.Errorf("%w: library relocated", ErrConflict)
+	}
 
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {

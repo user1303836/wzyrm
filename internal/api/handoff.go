@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
@@ -95,7 +96,7 @@ func (s *Server) handleHandoffCheckBlobs(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		seen[h] = true
-		if sz, err := s.store.Store.Stat(r.Context(), h); err == nil && sz >= 0 {
+		if sz, err := s.store.StatOriginal(r.Context(), h); err == nil && sz >= 0 {
 			existing = append(existing, h)
 		} else {
 			missing = append(missing, h)
@@ -198,8 +199,7 @@ func (s *Server) handleHandoffCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	safetyPath := filepath.Join(s.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-handoff-%s", time.Now().UTC().Format("20060102-150405")))
-	libID, err := s.db.ImportHandoff(r.Context(), tmpPath, safetyPath)
+	libID, err := s.importHandoff(r.Context(), tmpPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -225,6 +225,23 @@ func (s *Server) handleHandoffCommit(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) importHandoff(ctx context.Context, snapshot string) (string, error) {
+	// A purge can race the initial inventory. Keep every verified original
+	// alive until the incoming references commit.
+	defer s.store.BeginIngest()()
+	files, err := db.SnapshotContents(ctx, snapshot)
+	if err != nil {
+		return "", fmt.Errorf("could not read incoming library: %w", err)
+	}
+	for _, f := range files.Managed {
+		if err := s.store.VerifyOriginal(ctx, f.Hash, f.SizeBytes); err != nil {
+			return "", fmt.Errorf("an original file is missing or damaged. Check storage and retry the move")
+		}
+	}
+	safetyPath := filepath.Join(s.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-handoff-%s", time.Now().UTC().Format("20060102-150405")))
+	return s.db.ImportHandoff(ctx, snapshot, safetyPath)
 }
 
 // --- Source (Originating Hub) Orchestration Endpoints ---
@@ -564,6 +581,17 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 		s.failHandoff(fmt.Errorf("snapshot database: %w", err))
 		return
 	}
+	contents, err := db.SnapshotContents(ctx, snapPath)
+	if err != nil {
+		s.failHandoff(fmt.Errorf("read outgoing library: %w", err))
+		return
+	}
+	for _, file := range contents.Managed {
+		if _, ok := sizeByHash[file.Hash]; !ok {
+			s.failHandoff(fmt.Errorf("a new file arrived during the move. Retry to include it"))
+			return
+		}
+	}
 	snapSHA, snapSize, err := hashFileAndSize(snapPath)
 	if err != nil {
 		s.failHandoff(err)
@@ -607,6 +635,14 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 		s.failHandoff(fmt.Errorf("destination commit failed (HTTP %d): %s", commitResp.StatusCode, strings.TrimSpace(string(rawCommit))))
 		return
 	}
+	var ack struct {
+		OK        bool   `json:"ok"`
+		LibraryID string `json:"library_id"`
+	}
+	if json.Unmarshal(rawCommit, &ack) != nil || !ack.OK || ack.LibraryID != libID {
+		s.failHandoff(fmt.Errorf("destination did not confirm this library. Check the destination before retrying"))
+		return
+	}
 
 	// 4. Retire source hub cleanly to enforce single-writer invariant.
 	relocVal := ""
@@ -618,7 +654,7 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 		s.handoffMu.Unlock()
 		s.emitHandoffProgress(st, true)
 
-		if err := s.db.SetRelocatedTo(ctx, targetURL); err != nil {
+		if err := s.db.RetireHandoff(ctx, targetURL, libID, contents.Seq); err != nil {
 			s.failHandoff(fmt.Errorf("retire source hub: %w", err))
 			return
 		}

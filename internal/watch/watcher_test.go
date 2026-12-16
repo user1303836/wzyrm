@@ -81,4 +81,25 @@ func TestWatcherCoWAndLinkedDeduplication(t *testing.T) {
 	if len(inspoItems2) != 1 || len(audioItems2) != 1 {
 		t.Fatalf("expected zero duplicates on rescan, got inspo=%d audio=%d", len(inspoItems2), len(audioItems2))
 	}
+
+	if err := database.SetRelocatedTo(ctx, "https://nas.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.CreateItem(ctx, db.CreateItemInput{ChannelID: inspoCh.ID, Body: "in flight"}); err == nil {
+		t.Error("retired source accepted an in-flight save")
+	}
+	if err := os.WriteFile(filepath.Join(cowDir, "new.png"), []byte("late screenshot"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.ScanOnce(ctx)
+	if items, err := database.ListItems(ctx, db.ListItemsFilter{ChannelID: inspoCh.ID}); err != nil || len(items) != 1 {
+		t.Fatalf("retired source accepted a capture: %d items, %v", len(items), err)
+	}
+	if err := database.SetRelocatedTo(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	w.ScanOnce(ctx)
+	if items, err := database.ListItems(ctx, db.ListItemsFilter{ChannelID: inspoCh.ID}); err != nil || len(items) != 2 {
+		t.Fatalf("reactivated watcher missed the file: %d items, %v", len(items), err)
+	}
 }

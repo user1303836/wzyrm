@@ -78,7 +78,7 @@ func (w *Watcher) ScanOnce(ctx context.Context) {
 }
 
 func (w *Watcher) scanWatch(ctx context.Context, wc config.WatchConfig) {
-	if wc.Path == "" {
+	if wc.Path == "" || w.db.RelocatedTo(ctx) != "" {
 		return
 	}
 	entries, err := os.ReadDir(wc.Path)

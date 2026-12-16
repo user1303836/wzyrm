@@ -144,9 +144,13 @@ func (r *routerStore) Stat(ctx context.Context, hash string) (int64, error) {
 			return sz, nil
 		}
 	}
-	r.m.mu.RLock()
-	st := r.m.activeStore
-	r.m.mu.RUnlock()
+	return r.m.StatOriginal(ctx, hash)
+}
+
+func (m *Manager) StatOriginal(ctx context.Context, hash string) (int64, error) {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
 	return st.Stat(ctx, hash)
 }
 
@@ -185,6 +189,28 @@ func (m *Manager) OriginalLocalPath(hash string) (string, bool) {
 	st := m.activeStore
 	m.mu.RUnlock()
 	return st.LocalPath(hash)
+}
+
+// VerifyOriginal bypasses evictable offline pins when accepting a library handoff.
+func (m *Manager) VerifyOriginal(ctx context.Context, hash string, size int64) error {
+	m.mu.RLock()
+	st := m.activeStore
+	m.mu.RUnlock()
+	f, n, err := st.Open(ctx, hash)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if n != size {
+		return ErrBlobNotFound
+	}
+	stop := context.AfterFunc(ctx, func() { f.Close() })
+	defer stop()
+	h := sha256.New()
+	if n, err := io.Copy(h, f); err != nil || n != size || hex.EncodeToString(h.Sum(nil)) != hash {
+		return ErrBlobNotFound
+	}
+	return ctx.Err()
 }
 
 func NewManager(cfg *config.Config) (*Manager, error) {
