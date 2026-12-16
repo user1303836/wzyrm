@@ -3435,6 +3435,27 @@ test('a file menu separates individual actions from changes to the whole post', 
   await action('Unpin entire post').waitFor();
 });
 
+test('Undo stays with Settings until it closes and preserves the deleted post for workspace Undo', async t => {
+  const page = await openPage(t);
+  const note = await save(page, 'Recover only from the workspace');
+  const card = page.locator(`main article[data-item-id="${note.id}"]`);
+  await card.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete entire post', exact: true }).click();
+  await card.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const close = page.getByRole('button', { name: 'Close settings' });
+  await close.focus();
+  const unhandled = await close.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'z', ctrlKey: true, bubbles: true, cancelable: true
+  })));
+  assert.ok(unhandled);
+  await page.keyboard.press('Escape');
+  await close.waitFor({ state: 'detached' });
+  assert.equal(await card.count(), 0);
+  await page.keyboard.press('Control+z');
+  await card.waitFor();
+});
+
 test('removing one file and deleting a post can be reversed by Undo or Recently Deleted', async t => {
   const page = await openPage(t);
   const note = await save(page, 'A note to recover');

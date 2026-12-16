@@ -4655,12 +4655,6 @@
       return;
     }
     const editing = isEditing(e);
-    if (undo.current && isUndoShortcut(e, editing) && !quickFind && !lightboxEntry && !readerLink) {
-      e.preventDefault();
-      void performUndo();
-      return;
-    }
-
     if (isTauri() && (e.metaKey || e.ctrlKey) && !e.altKey) {
       if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
         e.preventDefault();
@@ -4688,6 +4682,12 @@
       Boolean(pendingDeleteChannel) ||
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
+
+    if (!modalActive && undo.current && isUndoShortcut(e, editing)) {
+      e.preventDefault();
+      void performUndo();
+      return;
+    }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
