@@ -1,9 +1,12 @@
 import type { Attachment } from './types';
-import { dayHeaderHeight, layoutDays, packSheet, type Rect, type SheetPreferences } from './contactSheet.ts';
+import {
+  dayHeaderHeight, layoutDays, packSheet, packTileRun, tileDimensions,
+  type Rect, type SheetPreferences, type SheetTile
+} from './contactSheet.ts';
 import { localYMDFromISO } from './dateFilter.ts';
 import { formatDateDivider } from './format.ts';
 
-type Tile = { key: string; att?: Attachment };
+type Tile = SheetTile;
 type Signature = { hash: bigint; hex: string; sparse: boolean; ratio: number; colors: number[] };
 export type ImageSignatures = Map<string, Signature>;
 
@@ -147,8 +150,9 @@ type Frame = Rect & { stack: ImageStack };
 export const stackHeaderHeight = 38;
 
 function packRun(run: Stacked<Tile>[], width: number, prefs: SheetPreferences) {
-  const dimensions = run.map(({ att, stack }) => {
-    if (!stack || !att?.width || !att.height) return att;
+  const dimensions = run.map(tile => {
+    const { att, stack } = tile;
+    if (!stack || !att?.width || !att.height) return tileDimensions(tile);
     // Panoramas and scrolling screenshots still need room for the stack controls.
     const ratio = Math.max(110 / prefs.size, Math.min(3.5, width / 110, att.width / att.height));
     return { width: ratio, height: 1 };
@@ -230,24 +234,12 @@ export function layoutStacks<T extends Tile>(
       if (!run.length || width <= 0) return;
       const inset = stack ? 8 : 0;
       const available = width - 2 * inset;
-      const gap = prefs.spacing === 'tight' ? 4 : 12;
       const boxes = packRun(run, available, prefs);
       const y = top;
       if (stack) top += stackHeaderHeight;
-      let x = inset, rowTop = top;
-      for (const [i, box] of boxes.entries()) {
-        const tile = run[i];
-        if (i && box.x === 0) {
-          rowTop = top + gap;
-          x = inset;
-        }
-        // A stack or a short run next to it can otherwise become a screen-high justified tile.
-        const scale = prefs.layout === 'justified' ? Math.min(1, prefs.size * 1.5 / box.height) : 1;
-        const height = box.height * scale;
-        cells.push({ tile, file: tile.att, x, y: rowTop, width: box.width * scale, height });
-        x += box.width * scale + gap;
-        top = rowTop + height;
-      }
+      const packed = packTileRun(run, boxes, available, inset, top, prefs);
+      cells.push(...packed.cells);
+      top = packed.bottom;
       if (stack) {
         top += inset;
         frames.push({ x: 0, y, width, height: top - y, stack });

@@ -30,6 +30,151 @@ export function sheetPreferences(raw: string | null, density: GridDensity = 'sta
 export interface Rect { x: number; y: number; width: number; height: number }
 type Dimensions = { width?: number; height?: number } | undefined;
 
+export interface SheetTile {
+  key: string;
+  att?: Attachment;
+  kind?: 'arena' | 'tab_dump' | 'attachment' | 'link' | 'note';
+  item?: { body?: string };
+  title?: string;
+  imageUrl?: string;
+}
+
+interface CompactTextSpec {
+  text: string;
+  maxLines: number;
+}
+
+export function compactTextSpec(tile: SheetTile): CompactTextSpec | undefined {
+  if (tile.kind === 'note') return { text: tile.item?.body?.trim() ?? '', maxLines: 6 };
+  if (tile.kind === 'link' && !tile.imageUrl) return { text: tile.title?.trim() ?? '', maxLines: 3 };
+  return undefined;
+}
+
+export function tileDimensions(tile: SheetTile): Dimensions {
+  if (tile.att) return tile.att;
+  const spec = compactTextSpec(tile);
+  if (spec) return { width: spec.text.length > 100 ? 1.5 : 1.15, height: 1 };
+  return undefined;
+}
+
+export function estimateCompactCardHeight(text: string, maxLines: number, cardWidth: number): number {
+  const innerWidth = Math.max(72, cardWidth - 24);
+  const charsPerLine = Math.max(10, Math.floor(innerWidth / 6.7));
+  let lines = 0;
+  for (const paragraph of text.split(/\r?\n/)) {
+    const trimmed = paragraph.trim();
+    lines += trimmed.length ? Math.ceil(trimmed.length / charsPerLine) : 1;
+    if (lines >= maxLines) {
+      lines = maxLines;
+      break;
+    }
+  }
+  lines = Math.max(1, Math.min(maxLines, lines));
+  return Math.max(76, Math.round(48 + lines * 17));
+}
+
+function compactCardMaxWidth(spec: CompactTextSpec, availableWidth: number, prefs: SheetPreferences): number {
+  const len = spec.text.length;
+  const target = spec.maxLines > 3 && len > 180
+    ? Math.max(280, Math.round(prefs.size * 2.1))
+    : spec.maxLines > 3 && len > 80
+      ? Math.max(220, Math.round(prefs.size * 1.6))
+      : Math.max(160, Math.round(prefs.size * 1.25));
+  return Math.min(availableWidth, target);
+}
+
+export function packTileRun<T extends SheetTile>(
+  run: T[],
+  boxes: Rect[],
+  availableWidth: number,
+  inset: number,
+  startY: number,
+  prefs: SheetPreferences
+): { cells: (Rect & { tile: T; file?: Attachment })[]; bottom: number } {
+  const cells: (Rect & { tile: T; file?: Attachment })[] = [];
+  if (!run.length || !boxes.length) return { cells, bottom: startY };
+  const gap = prefs.spacing === 'tight' ? 4 : 12;
+  let rowTop = startY;
+
+  for (let start = 0; start < boxes.length;) {
+    let end = start + 1;
+    while (end < boxes.length && boxes[end].y === boxes[start].y) end++;
+    if (start > 0) rowTop += gap;
+
+    const rowTiles = run.slice(start, end);
+    const rowBoxes = boxes.slice(start, end);
+    const specs = rowTiles.map(compactTextSpec);
+    const allCompact = specs.every((spec): spec is CompactTextSpec => !!spec);
+
+    let rowHeight = rowBoxes[0].height;
+
+    if (allCompact) {
+      let widths: number[];
+      let xs: number[];
+      if (prefs.layout === 'justified') {
+        const maxWidths = specs.map(spec => compactCardMaxWidth(spec, availableWidth, prefs));
+        const overstretched = rowBoxes.some((box, j) => box.width > maxWidths[j] + 1);
+        if (overstretched) {
+          widths = rowBoxes.map((box, j) => Math.min(box.width, maxWidths[j]));
+          xs = [];
+          let cursor = inset;
+          for (const w of widths) {
+            xs.push(cursor);
+            cursor += w + gap;
+          }
+        } else {
+          widths = rowBoxes.map(box => box.width);
+          xs = rowBoxes.map(box => inset + box.x);
+        }
+      } else {
+        widths = rowBoxes.map(box => box.width);
+        xs = rowBoxes.map(box => inset + box.x);
+      }
+
+      const estimated = Math.max(
+        ...widths.map((w, j) => estimateCompactCardHeight(specs[j].text, specs[j].maxLines, w))
+      );
+      const heightCap = prefs.layout === 'justified'
+        ? Math.min(rowHeight, prefs.size * 1.5)
+        : rowHeight;
+      rowHeight = Math.min(heightCap, estimated);
+
+      for (let j = 0; j < rowTiles.length; j++) {
+        cells.push({
+          tile: rowTiles[j],
+          file: rowTiles[j].att,
+          x: xs[j],
+          y: rowTop,
+          width: widths[j],
+          height: rowHeight
+        });
+      }
+    } else {
+      const scale = prefs.layout === 'justified' ? Math.min(1, (prefs.size * 1.5) / rowHeight) : 1;
+      rowHeight = rowHeight * scale;
+      let cursor = inset;
+      for (let j = 0; j < rowTiles.length; j++) {
+        const w = rowBoxes[j].width * scale;
+        const x = scale < 1 ? cursor : inset + rowBoxes[j].x;
+        cells.push({
+          tile: rowTiles[j],
+          file: rowTiles[j].att,
+          x,
+          y: rowTop,
+          width: w,
+          height: rowHeight
+        });
+        cursor += w + gap;
+      }
+    }
+
+    rowTop += rowHeight;
+    start = end;
+  }
+
+  return { cells, bottom: rowTop };
+}
+
 function aspect(dimensions: Dimensions) {
   const { width, height } = dimensions ?? {};
   if (!width || !height || width <= 0 || height <= 0) return 1;
@@ -104,19 +249,18 @@ export function packSheet(files: Dimensions[], width: number, prefs: SheetPrefer
 
 export const dayHeaderHeight = 40;
 
-export function layoutDays<T extends { key: string; att?: Attachment }>(
+export function layoutDays<T extends SheetTile>(
   days: { key: string; label: string; tiles: T[]; count?: number }[], collapsed: Set<string>, width: number, prefs: SheetPreferences
 ) {
   let top = 0;
   const groups = days.map(day => {
     const start = top;
     if (prefs.groupByDate) top += dayHeaderHeight;
-    const boxes = prefs.groupByDate && collapsed.has(day.key) ? [] : packSheet(day.tiles.map(tile => tile.att), width, prefs);
-    const cells = boxes.map((box, index) => ({
-      ...box, y: top + box.y, tile: day.tiles[index], file: day.tiles[index].att
-    }));
-    const last = cells.at(-1);
-    if (last) top = last.y + last.height + 8;
+    const boxes = prefs.groupByDate && collapsed.has(day.key)
+      ? []
+      : packSheet(day.tiles.map(tileDimensions), width, prefs);
+    const { cells, bottom } = packTileRun(day.tiles, boxes, width, 0, top, prefs);
+    if (cells.length) top = bottom + 8;
     return { ...day, count: day.count ?? day.tiles.length, top: start, height: top - start, cells };
   });
   return { groups, cells: groups.flatMap(group => group.cells), height: top };

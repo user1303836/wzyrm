@@ -189,3 +189,60 @@ test('a continuous sheet reserves no header or collapsed day and saved flags ove
   assert.deepEqual(sheet.cells.map(cell => cell.tile), tiles);
   assert.equal(sheet.cells[3].y, sheet.cells[0].height + 4);
 });
+
+test('text notes and imageless links stay compact in justified and square day grids', () => {
+  const longQuote = '"i want you to get out of distribution and hallucinate as much as you possibly can. ' +
+    'force yourself to reject all your assumptions about what you think you should do and intentionally ' +
+    'do things that you think are bad ideas. break every standard practice you know. if what you\'ve done makes any sense to you, try again"';
+  const days = [
+    { key: '2026-12-16', label: 'Today', tiles: [{ key: 'n1', kind: 'note', item: { body: longQuote } }] },
+    { key: '2026-12-15', label: 'Yesterday', tiles: [{ key: 'l1', kind: 'link', title: 'zoomer (@zoomerfied)' }] },
+    {
+      key: '2026-12-14',
+      label: 'Dec 14',
+      tiles: [
+        { key: 'img1', kind: 'attachment', att: { id: 'img1', width: 410, height: 425 } },
+        { key: 'l2', kind: 'link', title: 'Trezor (@Trezor)' },
+        ...['sdfg', 'dfg', 'sdfg', 'dfgs', 'asl;dkfj;lfgjhsdfjkl', 'lkj;lakfjsd;lfkjasl;kdfj'].map((body, i) => ({
+          key: `short-${i}`, kind: 'note', item: { body }
+        }))
+      ]
+    }
+  ];
+
+  const j = layoutDays(days, new Set(), 1000, justified);
+  const [todayJ] = j.groups[0].cells;
+  const [yestJ] = j.groups[1].cells;
+  assert.ok(todayJ.width <= 425 && todayJ.height <= 160, `justified lone note blew up: ${todayJ.width}x${todayJ.height}`);
+  assert.ok(yestJ.width <= 260 && yestJ.height <= 90, `justified lone link blew up: ${yestJ.width}x${yestJ.height}`);
+  const dec14RowsJ = [...new Set(j.groups[2].cells.map(c => c.y))];
+  assert.ok(dec14RowsJ.length >= 2);
+  const pureNoteRowJ = j.groups[2].cells.filter(c => c.y === dec14RowsJ.at(-1));
+  assert.ok(pureNoteRowJ.every(c => c.height <= 90), 'pure short-note row in justified mode should be compact');
+
+  const s = layoutDays(days, new Set(), 1000, square);
+  const [todayS] = s.groups[0].cells;
+  const [yestS] = s.groups[1].cells;
+  assert.ok(todayS.height < todayS.width, `square lone note should shrink vertically: ${todayS.width}x${todayS.height}`);
+  assert.ok(yestS.height <= 90, `square lone link should shrink vertically: ${yestS.width}x${yestS.height}`);
+  // Mixed first row of Dec 14 keeps full square height for the photo; pure-note second row shrinks.
+  const dec14MixedS = s.groups[2].cells[0];
+  const dec14NotesRowS = s.groups[2].cells.at(-1);
+  near(dec14MixedS.height, dec14MixedS.width);
+  assert.ok(dec14NotesRowS.height <= 90 && dec14NotesRowS.width === dec14MixedS.width);
+  // Keyboard navigation still traverses from Today -> Yesterday -> Dec 14 cleanly.
+  assert.equal(s.cells[moveInSheet(s.cells, 0, 'ArrowDown')].tile.key, 'l1');
+  assert.equal(s.cells[moveInSheet(s.cells, 1, 'ArrowDown')].tile.key, 'img1');
+});
+
+test('a lone photo in justified mode is capped instead of stretching to full container height', () => {
+  const days = [{
+    key: '2026-12-16',
+    label: 'Today',
+    tiles: [{ key: 'p1', kind: 'attachment', att: { id: 'p1', width: 1000, height: 1000 } }]
+  }];
+  const sheet = layoutDays(days, new Set(), 1000, justified);
+  assert.equal(sheet.cells.length, 1);
+  near(sheet.cells[0].height, justified.size * 1.5);
+  near(sheet.cells[0].width, justified.size * 1.5);
+});
