@@ -110,26 +110,44 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	sub := s.bus.Subscribe(filterIDs, 128)
 	defer s.bus.Unsubscribe(sub)
 
-	// Replay missed events if client provides since_seq
-	var lastSentSeq int64
-	if rawSince := r.URL.Query().Get("since_seq"); rawSince != "" {
-		if sinceSeq, err := strconv.ParseInt(rawSince, 10, 64); err == nil && sinceSeq >= 0 {
-			chFilter := ""
-			if len(filterIDs) == 1 {
-				chFilter = filterIDs[0]
+	if len(filterIDs) > 0 {
+		filterIDs = append(filterIDs, "") // The live bus also delivers global events.
+	}
+	send := func(ev model.Event) error {
+		if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
+			return nil
+		}
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return wsjson.Write(wctx, conn, ev)
+	}
+	var cursor int64 = -1
+	replay := func(through int64) error {
+		const page = 500
+		for cursor < through {
+			missed, err := s.db.ListEventRange(ctx, cursor, through, filterIDs, page)
+			if err != nil {
+				return err
 			}
-			missed, err := s.db.ListEventsSince(ctx, sinceSeq, chFilter, 500)
-			if err == nil {
-				for _, ev := range missed {
-					ev.Replayed = true
-					if err := wsjson.Write(ctx, conn, ev); err != nil {
-						return
-					}
-					if ev.Seq > lastSentSeq {
-						lastSentSeq = ev.Seq
-					}
+			for _, ev := range missed {
+				ev.Replayed = true
+				if err := send(ev); err != nil {
+					return err
 				}
+				cursor = ev.Seq
 			}
+			if len(missed) < page {
+				break
+			}
+		}
+		cursor = through
+		return nil
+	}
+	if since, err := strconv.ParseInt(r.URL.Query().Get("since_seq"), 10, 64); err == nil && since >= 0 {
+		cursor = since
+		latest, err := s.db.LatestSeq(ctx)
+		if err != nil || replay(latest) != nil {
+			return
 		}
 	}
 
@@ -188,19 +206,20 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if !open || ctx.Err() != nil {
 				return
 			}
-			if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
-				continue
+			if ev.Type == "library.restored" {
+				cursor = -1
 			}
-			if ev.Seq > 0 && ev.Seq <= lastSentSeq {
-				continue
+			if ev.Seq > 0 {
+				if ev.Seq <= cursor {
+					continue
+				}
+				// Concurrent requests can publish in a different order than they commit.
+				if cursor >= 0 && ev.Seq > cursor+1 && replay(ev.Seq-1) != nil {
+					return
+				}
+				cursor = ev.Seq
 			}
-			if ev.Seq > lastSentSeq {
-				lastSentSeq = ev.Seq
-			}
-			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-			err := wsjson.Write(wctx, conn, ev)
-			wcancel()
-			if err != nil {
+			if send(ev) != nil {
 				return
 			}
 		}

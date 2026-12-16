@@ -3273,22 +3273,34 @@ func (d *DB) CompleteUploadSession(ctx context.Context, id, sha256Hex string, re
 // --- Events & Sync ---
 
 func (d *DB) ListEventsSince(ctx context.Context, sinceSeq int64, channelID string, limit int) ([]model.Event, error) {
+	var channels []string
+	if channelID != "" {
+		channels = []string{channelID}
+	}
+	return d.ListEventRange(ctx, sinceSeq, 0, channels, limit)
+}
+
+// ListEventRange returns the next ordered page in (after, through]. Zero leaves the upper end open.
+func (d *DB) ListEventRange(ctx context.Context, after, through int64, channels []string, limit int) ([]model.Event, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	var q string
-	var args []any
-	if channelID != "" {
-		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
-		     FROM events WHERE seq > ? AND channel_id = ? ORDER BY seq ASC LIMIT ?`
-		args = []any{sinceSeq, channelID, limit}
-	} else {
-		q = `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
-		     FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`
-		args = []any{sinceSeq, limit}
+	q := `SELECT seq, type, channel_id, thread_id, item_id, actor_id, payload_json, created_at
+	      FROM events WHERE seq > ?`
+	args := []any{after}
+	if through > 0 {
+		q += " AND seq <= ?"
+		args = append(args, through)
 	}
-
-	rows, err := d.sql.QueryContext(ctx, q, args...)
+	if len(channels) > 0 {
+		filter, values, err := itemIDFilter(channels)
+		if err != nil {
+			return nil, err
+		}
+		q += " AND channel_id IN " + filter
+		args = append(args, values...)
+	}
+	rows, err := d.sql.QueryContext(ctx, q+" ORDER BY seq ASC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
