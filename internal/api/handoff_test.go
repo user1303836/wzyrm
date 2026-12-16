@@ -119,3 +119,25 @@ func TestHandoffRetiresOnlyAnAcknowledgedUnchangedSource(t *testing.T) {
 		})
 	}
 }
+
+func TestHandoffRejectsInconsistentInventory(t *testing.T) {
+	s, _ := newTestServer(t)
+	hash := strings.Repeat("a", 64)
+	for name, reply := range map[string]checkBlobsResponse{
+		"short":       {MissingHashes: []string{"bad"}, MissingCount: 1},
+		"unknown":     {MissingHashes: []string{strings.Repeat("b", 64)}, MissingCount: 1},
+		"duplicate":   {ExistingHashes: []string{hash}, ExistingCount: 1, MissingHashes: []string{hash}, MissingCount: 1},
+		"omitted":     {},
+		"wrong count": {ExistingHashes: []string{hash}, ExistingCount: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(reply)
+			}))
+			defer server.Close()
+			if _, err := s.callTargetCheckBlobs(t.Context(), server.URL, "", "source", []string{hash}); err == nil {
+				t.Error("accepted inconsistent destination inventory")
+			}
+		})
+	}
+}

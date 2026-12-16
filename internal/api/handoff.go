@@ -279,6 +279,22 @@ func (s *Server) callTargetCheckBlobs(ctx context.Context, targetURL, token, lib
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode check-blobs response: %w", err)
 	}
+	// Transfer only originals from this inventory, each exactly once.
+	pending := make(map[string]bool, len(hashes))
+	for _, h := range hashes {
+		pending[h] = true
+	}
+	for _, group := range [][]string{out.ExistingHashes, out.MissingHashes} {
+		for _, h := range group {
+			if !pending[h] || !isValidSHA256Hex(h) {
+				return nil, fmt.Errorf("destination returned an unexpected file in its inventory")
+			}
+			delete(pending, h)
+		}
+	}
+	if len(pending) != 0 || int64(len(out.ExistingHashes)) != out.ExistingCount || int64(len(out.MissingHashes)) != out.MissingCount {
+		return nil, fmt.Errorf("destination returned an incomplete file inventory")
+	}
 	return &out, nil
 }
 
