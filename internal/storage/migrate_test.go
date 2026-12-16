@@ -189,6 +189,100 @@ func TestMigrationCleanupProtectsActiveStorage(t *testing.T) {
 	}
 }
 
+func TestMigrationRechecksChangedFilesAtCutover(t *testing.T) {
+	for _, mode := range []string{"replacement", "rewrite", "symlink"} {
+		t.Run(mode, func(t *testing.T) {
+			mgr := migrationStore(t)
+			hash, _, err := mgr.Store.Put(t.Context(), bytes.NewBufferString("take"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := mgr.CurrentBlobDir()
+			done := make(chan MigrationState, 1)
+			m := NewMigrator(mgr, MigratorHooks{OnProgress: func(st MigrationState) {
+				switch st.Phase {
+				case "catching_up":
+					dest := blobPathInDir(st.TargetBlobDir, hash)
+					switch mode {
+					case "replacement":
+						info, err := os.Stat(dest)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if err := os.WriteFile(dest+".new", []byte("lost"), 0600); err != nil {
+							t.Error(err)
+						} else if err := os.Chtimes(dest+".new", info.ModTime(), info.ModTime()); err != nil {
+							t.Error(err)
+						} else if err := os.Rename(dest+".new", dest); err != nil {
+							t.Error(err)
+						}
+					case "rewrite":
+						if err := os.WriteFile(dest, []byte("lost"), 0600); err != nil {
+							t.Error(err)
+						} else if err := os.Chtimes(dest, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+							t.Error(err)
+						}
+					case "symlink":
+						if err := os.Remove(dest); err != nil {
+							t.Error(err)
+						} else if err := os.Symlink(blobPathInDir(source, hash), dest); err != nil {
+							t.Error(err)
+						}
+					}
+				case "completed", "failed":
+					done <- st
+				}
+			}})
+			if _, err := m.Start(t.TempDir(), ""); err != nil {
+				t.Fatal(err)
+			}
+			st := <-done
+			if st.Phase == "failed" && mgr.CurrentBlobDir() != source {
+				t.Fatal("switched despite failed verification")
+			}
+			path, ok := mgr.Store.LocalPath(hash)
+			info, err := os.Lstat(path)
+			if err != nil || !ok || !info.Mode().IsRegular() {
+				t.Fatalf("active file depends on previous storage: %v, %v", info, err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "take" {
+				t.Fatalf("activated damaged file %q, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestMigrationCleanupRejectsLinksToOldStorage(t *testing.T) {
+	for _, depth := range []int{0, 1, 2} {
+		mgr := migrationStore(t)
+		hash, _, err := mgr.Store.Put(t.Context(), bytes.NewBufferString("original"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, target := mgr.CurrentBlobDir(), t.TempDir()
+		src, dest := blobPathInDir(source, hash), blobPathInDir(target, hash)
+		for range depth {
+			src, dest = filepath.Dir(src), filepath.Dir(dest)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(src, dest); err != nil {
+			t.Skip(err)
+		}
+		if err := mgr.SwapDestination(target, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pendingCleanup(mgr, source, target).Cleanup(t.Context()); err == nil {
+			t.Errorf("cleanup followed a symlink at depth %d", depth)
+		}
+		if _, ok := mgr.Store.LocalPath(hash); !ok {
+			t.Errorf("cleanup destroyed the only copy at depth %d", depth)
+		}
+	}
+}
+
 func TestMigrationCleanupVerifiesEveryDestinationBeforeRemovingOriginals(t *testing.T) {
 	mgr := migrationStore(t)
 	source := mgr.CurrentBlobDir()
