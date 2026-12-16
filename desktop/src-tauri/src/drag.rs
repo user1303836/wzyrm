@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +27,9 @@ const FALLBACK_DRAG_ICON_PNG: &[u8] = include_bytes!("../icons/drag-badge.png");
 const FALLBACK_DRAG_ICON_FILENAME: &str = "_fallback_drag_badge.png";
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
+const PREVIEW_BUDGET: Duration = Duration::from_millis(50);
 const DOWNLOAD_TIMEOUT_MESSAGE: &str =
-    "File download timed out. Check the hub connection and drag again.";
+    "File download timed out. Check the hub connection and try again.";
 pub const OUTBOUND_DRAG_GRACE_MS: u64 = 750;
 pub const EAGER_PREWARM_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const DRAG_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -59,8 +61,13 @@ pub type DragFileInput = DragAttachment;
 impl DragAttachment {
     fn expected_size(&self) -> Option<u64> {
         // Derived audio/video URLs still carry the byte count of the original.
+        let route = self
+            .content_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default();
         self.size_bytes
-            .filter(|_| !self.linked && self.content_url.ends_with("/content"))
+            .filter(|_| !self.linked && route.ends_with("/content"))
     }
 
     fn valid_size(&self, size: u64) -> bool {
@@ -109,6 +116,7 @@ pub struct OutboundDragEventPayload {
 struct OutboundDragState {
     generation: u64,
     active_paths: Option<Vec<PathBuf>>,
+    preparing: HashMap<u64, Vec<PathBuf>>,
     last_ended_at: Option<Instant>,
 }
 
@@ -116,7 +124,46 @@ struct OutboundDragState {
 #[derive(Debug, Clone, Default)]
 pub struct OutboundDragTracker(Arc<Mutex<OutboundDragState>>);
 
+struct CacheReservation {
+    tracker: OutboundDragTracker,
+    id: u64,
+}
+
+impl CacheReservation {
+    async fn warm(
+        self,
+        root: PathBuf,
+        max_bytes: u64,
+        previews: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        // Let slow previews finish in the background without pinning originals indefinitely.
+        let job = tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(5), previews).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                evict_drag_cache_lru(&root, max_bytes, &self.tracker)
+            })
+            .await;
+        });
+        let _ = tokio::time::timeout(PREVIEW_BUDGET, job).await;
+    }
+}
+
+impl Drop for CacheReservation {
+    fn drop(&mut self) {
+        self.tracker.0.lock().unwrap().preparing.remove(&self.id);
+    }
+}
+
 impl OutboundDragTracker {
+    fn reserve(&self, paths: Vec<PathBuf>) -> CacheReservation {
+        let id = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
+        self.0.lock().unwrap().preparing.insert(id, paths);
+        CacheReservation {
+            tracker: self.clone(),
+            id,
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -568,20 +615,26 @@ impl OriginalAttachment {
     }
 }
 
-fn ensure_fallback_drag_icon_file(app: &AppHandle) -> Result<PathBuf, String> {
-    let cache_root = drag_cache_root(app)?;
-    std::fs::create_dir_all(&cache_root)
-        .map_err(|e| format!("failed to create drag-cache dir: {e}"))?;
-    let icon_file = cache_root.join(FALLBACK_DRAG_ICON_FILENAME);
-    let needs_write = match std::fs::metadata(&icon_file) {
-        Ok(meta) => meta.len() != FALLBACK_DRAG_ICON_PNG.len() as u64,
-        Err(_) => true,
-    };
-    if needs_write {
-        std::fs::write(&icon_file, FALLBACK_DRAG_ICON_PNG)
-            .map_err(|e| format!("failed to materialize fallback drag icon: {e}"))?;
+fn cached_preview_png(path: &Path) -> Option<Vec<u8>> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
     }
-    Ok(icon_file)
+    let bytes = std::fs::read(path).ok()?;
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    reader.limits(limits);
+    reader.decode().ok()?;
+    Some(bytes)
+}
+
+fn drag_badge(preview: Option<&Path>) -> Vec<u8> {
+    preview
+        .and_then(cached_preview_png)
+        .unwrap_or_else(|| FALLBACK_DRAG_ICON_PNG.to_vec())
 }
 
 /// Check if an optional user-supplied `icon_path` points to a readable image
@@ -736,25 +789,17 @@ async fn download_with_limits(
     Ok(())
 }
 
-fn clump_preview_cache_path(cache_root: &Path, items: &[PreviewItemInput]) -> PathBuf {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for item in items {
-        for byte in item
-            .staged_path
-            .to_string_lossy()
-            .as_bytes()
-            .iter()
-            .chain(&[0u8])
-            .chain(item.filename.as_bytes())
-            .chain(&[1u8, item.kind as u8])
-        {
-            hash ^= *byte as u64;
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+fn clump_preview_cache_path<'a>(
+    root: &Path,
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+) -> PathBuf {
+    let mut hash = Sha256::new();
+    for path in paths {
+        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update([0]);
     }
-    cache_root
-        .join("_previews")
-        .join(format!("clump_{hash:016x}.png"))
+    root.join("_previews")
+        .join(format!("clump_{:x}.png", hash.finalize()))
 }
 
 fn drag_sidecar(staged_path: &Path, name: &str) -> PathBuf {
@@ -787,18 +832,6 @@ fn build_preview_input_from_staged(
         })
         .unwrap_or_else(|| "attachment".to_string());
 
-    let persisted_kind = explicit_kind
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            staged_path
-                .parent()
-                .and_then(|_| std::fs::read_to_string(drag_sidecar(staged_path, "_kind.txt")).ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-
     let thumb_path = staged_path
         .parent()
         .map(|_| drag_sidecar(staged_path, "_thumb.bin"))
@@ -806,29 +839,26 @@ fn build_preview_input_from_staged(
 
     PreviewItemInput {
         staged_path: staged_path.to_path_buf(),
-        kind: infer_preview_kind(persisted_kind.as_deref(), &filename),
+        kind: infer_preview_kind(explicit_kind, &filename),
         filename,
         thumb_path,
     }
 }
 
-async fn ensure_cached_preview_png(dest: PathBuf, items: Vec<PreviewItemInput>) -> Option<PathBuf> {
-    let cached_ok = tokio::fs::metadata(&dest)
-        .await
-        .map(|m| m.is_file() && m.len() > 64)
-        .unwrap_or(false);
-    if cached_ok {
-        return Some(dest);
-    }
-
-    tokio::task::spawn_blocking(move || {
-        let bytes = generate_drag_preview_png(&items).ok()?;
-        write_preview_png_atomic(&dest, &bytes).ok()?;
-        Some(dest)
+async fn ensure_cached_preview_png(dest: PathBuf, items: Vec<PreviewItemInput>) {
+    static RENDERS: Semaphore = Semaphore::const_new(2);
+    let Ok(permit) = RENDERS.acquire().await else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if cached_preview_png(&dest).is_none() {
+            if let Ok(bytes) = generate_drag_preview_png(&items) {
+                let _ = write_preview_png_atomic(&dest, &bytes);
+            }
+        }
     })
-    .await
-    .ok()
-    .flatten()
+    .await;
 }
 
 fn touch_mtime(path: &Path) {
@@ -868,48 +898,16 @@ fn dir_size_and_newest_mtime(dir: &Path) -> (u64, SystemTime) {
     (total, newest)
 }
 
-fn is_path_protected(entry_path: &Path, is_dir: bool, protected: &[PathBuf]) -> bool {
-    let canonical_entry = std::fs::canonicalize(entry_path)
-        .map(normalize_os_path)
-        .unwrap_or_else(|_| normalize_os_path(entry_path.to_path_buf()));
-    for p in protected {
-        if is_dir {
-            if p == entry_path || p.starts_with(entry_path) || p == &canonical_entry || p.starts_with(&canonical_entry) {
-                return true;
-            }
-        } else if p == entry_path || p == &canonical_entry {
-            return true;
-        }
-    }
-    false
-}
-
-/// Evict oldest `drag-cache` entries by mtime until total cache size is `<= max_bytes`.
-/// Never evicts `protected_paths` (currently preparing or dragging) or the fallback drag badge.
-pub fn evict_drag_cache_lru(
-    cache_root: &Path,
-    max_bytes: u64,
-    protected_paths: &[PathBuf],
-) -> u64 {
+fn evict_drag_cache_lru(cache_root: &Path, max_bytes: u64, tracker: &OutboundDragTracker) -> u64 {
     let Ok(read_dir) = std::fs::read_dir(cache_root) else {
         return 0;
     };
-
-    let norm_protected: Vec<PathBuf> = protected_paths
-        .iter()
-        .map(|p| {
-            std::fs::canonicalize(p)
-                .map(normalize_os_path)
-                .unwrap_or_else(|_| normalize_os_path(p.clone()))
-        })
-        .collect();
 
     struct CacheEntry {
         path: PathBuf,
         is_dir: bool,
         bytes: u64,
         mtime: SystemTime,
-        protected: bool,
     }
 
     let mut entries = Vec::new();
@@ -933,14 +931,12 @@ pub fn evict_drag_cache_lru(
                         if p_meta.is_file() {
                             let bytes = p_meta.len();
                             let mtime = p_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                            let protected = is_path_protected(&p_path, false, &norm_protected);
                             total_bytes = total_bytes.saturating_add(bytes);
                             entries.push(CacheEntry {
                                 path: p_path,
                                 is_dir: false,
                                 bytes,
                                 mtime,
-                                protected,
                             });
                         }
                     }
@@ -948,26 +944,22 @@ pub fn evict_drag_cache_lru(
             }
         } else if meta.is_dir() {
             let (bytes, mtime) = dir_size_and_newest_mtime(&path);
-            let protected = is_path_protected(&path, true, &norm_protected);
             total_bytes = total_bytes.saturating_add(bytes);
             entries.push(CacheEntry {
                 path,
                 is_dir: true,
                 bytes,
                 mtime,
-                protected,
             });
         } else if meta.is_file() {
             let bytes = meta.len();
             let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            let protected = is_path_protected(&path, false, &norm_protected);
             total_bytes = total_bytes.saturating_add(bytes);
             entries.push(CacheEntry {
                 path,
                 is_dir: false,
                 bytes,
                 mtime,
-                protected,
             });
         }
     }
@@ -976,13 +968,25 @@ pub fn evict_drag_cache_lru(
         return 0;
     }
 
-    let mut evictable: Vec<CacheEntry> = entries.into_iter().filter(|e| !e.protected).collect();
-    evictable.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
+    entries.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
 
     let mut reclaimed = 0u64;
-    for entry in evictable {
+    for entry in entries {
         if total_bytes <= max_bytes {
             break;
+        }
+        // Downloads and native starts can race a slow directory scan.
+        let canonical = std::fs::canonicalize(&entry.path)
+            .map(normalize_os_path)
+            .unwrap_or_else(|_| entry.path.clone());
+        let state = tracker.0.lock().unwrap();
+        let mut in_use = state
+            .active_paths
+            .iter()
+            .flatten()
+            .chain(state.preparing.values().flatten());
+        if in_use.any(|p| p.starts_with(&entry.path) || p.starts_with(&canonical)) {
+            continue;
         }
         let removed = if entry.is_dir {
             std::fs::remove_dir_all(&entry.path).is_ok()
@@ -1000,7 +1004,7 @@ pub fn evict_drag_cache_lru(
 
 struct PrepareDragOptions {
     eager: bool,
-    protected_paths: Vec<PathBuf>,
+    tracker: OutboundDragTracker,
     max_cache_bytes: u64,
 }
 
@@ -1014,7 +1018,7 @@ async fn prepare_drag_files_in_dir(
 ) -> Result<Vec<String>, String> {
     let PrepareDragOptions {
         eager,
-        mut protected_paths,
+        tracker,
         max_cache_bytes,
     } = opts;
     if items.is_empty() {
@@ -1024,122 +1028,115 @@ async fn prepare_drag_files_in_dir(
     tokio::fs::create_dir_all(cache_root)
         .await
         .map_err(|e| format!("failed to create drag-cache dir: {e}"))?;
-
-    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
-
-    let tasks = items.into_iter().map(|att| {
-        let sem = Arc::clone(&semaphore);
-        let client = client.clone();
-        let hub_url = hub_url.to_string();
-        let token = token.map(str::to_string);
-        let cache_root = cache_root.to_path_buf();
-
-        async move {
-            let dest = att.cache_path(&cache_root, &hub_url, token.as_deref());
-            let cached_ok = att.cached(&dest).await;
-
-            if !cached_ok && should_skip_eager_prewarm(&att, eager) {
-                return Ok::<(String, Option<PreviewItemInput>), String>((String::new(), None));
-            }
-
-            if !cached_ok {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| "download queue closed".to_string())?;
-                // Re-check after acquiring permit in case concurrent caller populated it.
-                if !att.cached(&dest).await {
-                    let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
-                    let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
-                    download_with_limits(
-                        &client,
-                        &full_url,
-                        scoped_token,
-                        &dest,
-                        att.expected_size(),
-                        DOWNLOAD_IDLE,
-                    )
-                    .await?;
-                }
-            } else {
-                let touch_path = dest.clone();
-                let _ = tokio::task::spawn_blocking(move || touch_mtime(&touch_path)).await;
-            }
-
-            if dest.parent().is_some() {
-                if let Some(kind_str) = att.kind.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                {
-                    let kind_file = drag_sidecar(&dest, "_kind.txt");
-                    if !tokio::fs::metadata(&kind_file).await.is_ok_and(|m| m.is_file()) {
-                        let _ = tokio::fs::write(&kind_file, kind_str.as_bytes()).await;
-                    }
-                }
-
-                if let Some(raw_thumb) = att
-                    .thumb_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let thumb_dest = drag_sidecar(&dest, "_thumb.bin");
-                    let thumb_ok = tokio::fs::metadata(&thumb_dest)
-                        .await
-                        .map(|m| m.is_file() && m.len() > 0)
-                        .unwrap_or(false);
-                    if !thumb_ok {
-                        if let Ok(full_thumb_url) = resolve_attachment_url(&hub_url, raw_thumb) {
-                            let scoped_token =
-                                auth_token_for_url(&hub_url, &full_thumb_url, token.as_deref());
-                            let _ = download_to_path(&client, &full_thumb_url, scoped_token, &thumb_dest).await;
-                        }
-                    }
-                }
-            }
-
-            let canonical = tokio::fs::canonicalize(&dest).await.unwrap_or(dest);
-            let normalized = normalize_os_path(canonical);
-            let preview_input = build_preview_input_from_staged(
-                &normalized,
-                att.kind.as_deref(),
-                Some(&att.filename),
-            );
-            if let Some(single_dest) = single_preview_path_for(&normalized) {
-                let _ = ensure_cached_preview_png(single_dest, vec![preview_input.clone()]).await;
-            }
-            Ok::<(String, Option<PreviewItemInput>), String>((
-                normalized.to_string_lossy().into_owned(),
-                Some(preview_input),
-            ))
-        }
-    });
-
-    let results = try_join_all(tasks).await?;
-    let all_staged = results.iter().all(|(_, p)| p.is_some());
-    let preview_items: Vec<PreviewItemInput> = results
-        .iter()
-        .filter_map(|(_, p)| p.clone())
+    let root = normalize_os_path(
+        tokio::fs::canonicalize(cache_root)
+            .await
+            .map_err(|e| e.to_string())?,
+    );
+    let files: Vec<_> = items
+        .into_iter()
+        .map(|file| {
+            let path = file.cache_path(&root, hub_url, token);
+            (file, path)
+        })
         .collect();
+    let clump =
+        (files.len() > 1).then(|| clump_preview_cache_path(&root, files.iter().map(|(_, p)| p)));
+    let reserved = tracker.reserve(
+        files
+            .iter()
+            .map(|(_, path)| path.clone())
+            .chain(clump.clone())
+            .collect(),
+    );
 
-    for (path_str, _) in &results {
-        if !path_str.is_empty() {
-            protected_paths.push(PathBuf::from(path_str));
+    let semaphore = Semaphore::new(MAX_CONCURRENT_DOWNLOADS);
+    let tasks = files.iter().map(|(file, path)| async {
+        if file.cached(path).await {
+            let touch_path = path.clone();
+            let _ = tokio::task::spawn_blocking(move || touch_mtime(&touch_path)).await;
+        } else {
+            if should_skip_eager_prewarm(file, eager) {
+                return Ok::<String, String>(String::new());
+            }
+            let _permit = semaphore
+                .acquire()
+                .await
+                .map_err(|_| "Download queue closed.")?;
+            if !file.cached(path).await {
+                let url = resolve_attachment_url(hub_url, &file.content_url)?;
+                let scoped_token = auth_token_for_url(hub_url, &url, token);
+                download_with_limits(
+                    client,
+                    &url,
+                    scoped_token,
+                    path,
+                    file.expected_size(),
+                    DOWNLOAD_IDLE,
+                )
+                .await?;
+            }
+        }
+        Ok(path.to_string_lossy().into_owned())
+    });
+    let paths = tokio::time::timeout(Duration::from_secs(15 * 60), try_join_all(tasks))
+        .await
+        .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)??;
+
+    let client = client.clone();
+    let hub_url = hub_url.to_owned();
+    let token = token.map(str::to_owned);
+    let ready: Vec<_> = files
+        .into_iter()
+        .zip(&paths)
+        .filter_map(|(file, path)| (!path.is_empty()).then_some(file))
+        .collect();
+    let clump = clump.filter(|_| ready.len() == paths.len());
+    reserved
+        .warm(root, max_cache_bytes, async move {
+            let tasks: Vec<_> = ready
+                .iter()
+                .map(|(file, path)| warm_preview(&client, &hub_url, token.as_deref(), file, path))
+                .collect();
+            let previews = futures_util::stream::iter(tasks)
+                .buffered(MAX_CONCURRENT_DOWNLOADS)
+                .collect::<Vec<_>>()
+                .await;
+            if let Some(dest) = clump {
+                ensure_cached_preview_png(dest, previews).await;
+            }
+        })
+        .await;
+    Ok(paths)
+}
+
+async fn warm_preview(
+    client: &reqwest::Client,
+    hub_url: &str,
+    token: Option<&str>,
+    file: &DragAttachment,
+    path: &Path,
+) -> PreviewItemInput {
+    let mut input =
+        build_preview_input_from_staged(path, file.kind.as_deref(), Some(&file.filename));
+    if let Some(raw) = file
+        .thumb_url
+        .as_deref()
+        .filter(|_| input.thumb_path.is_none())
+    {
+        if let Ok(url) = resolve_attachment_url(hub_url, raw) {
+            let dest = drag_sidecar(path, "_thumb.bin");
+            let token = auth_token_for_url(hub_url, &url, token);
+            let download = download_to_path(client, &url, token, &dest);
+            if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(1), download).await {
+                input.thumb_path = Some(dest);
+            }
         }
     }
-
-    if all_staged && preview_items.len() >= 2 {
-        let clump_dest = clump_preview_cache_path(cache_root, &preview_items);
-        if let Some(clump_path) = ensure_cached_preview_png(clump_dest, preview_items).await {
-            protected_paths.push(clump_path);
-        }
+    if let Some(dest) = single_preview_path_for(path) {
+        ensure_cached_preview_png(dest, vec![input.clone()]).await;
     }
-
-    let evict_root = cache_root.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || {
-        evict_drag_cache_lru(&evict_root, max_cache_bytes, &protected_paths)
-    })
-    .await;
-
-    Ok(results.into_iter().map(|(path, _)| path).collect())
+    input
 }
 
 #[tauri::command]
@@ -1152,7 +1149,6 @@ pub async fn prepare_drag_files(
     eager: Option<bool>,
 ) -> Result<Vec<String>, String> {
     let cache_root = drag_cache_root(&app)?;
-    let protected = state.outbound_drag.protected_paths();
     prepare_drag_files_in_dir(
         &state.http_client,
         &cache_root,
@@ -1161,7 +1157,7 @@ pub async fn prepare_drag_files(
         items,
         PrepareDragOptions {
             eager: eager.unwrap_or(false),
-            protected_paths: protected,
+            tracker: state.outbound_drag.clone(),
             max_cache_bytes: DRAG_CACHE_MAX_BYTES,
         },
     )
@@ -1255,20 +1251,21 @@ async fn stage_generated_drag(
     tokio::fs::create_dir_all(path.parent().ok_or("Missing drag cache")?)
         .await
         .map_err(|e| e.to_string())?;
+    let reserved = state.outbound_drag.reserve(vec![path.clone()]);
     tokio::fs::write(&path, bytes)
         .await
         .map_err(|e| e.to_string())?;
     let path = normalize_os_path(path);
-    if let Some(dest) = single_preview_path_for(&path) {
-        let kind = if ext == "wav" { "audio" } else { "image" };
-        let input = build_preview_input_from_staged(&path, Some(kind), None);
-        let _ = ensure_cached_preview_png(dest, vec![input]).await;
-    }
-    let mut protected = state.outbound_drag.protected_paths();
-    protected.push(path.clone());
-    tokio::task::spawn_blocking(move || {
-        let _ = evict_drag_cache_lru(&root, DRAG_CACHE_MAX_BYTES, &protected);
-    });
+    let staged = path.clone();
+    let kind = if ext == "wav" { "audio" } else { "image" };
+    reserved
+        .warm(root, DRAG_CACHE_MAX_BYTES, async move {
+            if let Some(dest) = single_preview_path_for(&staged) {
+                let input = build_preview_input_from_staged(&staged, Some(kind), None);
+                ensure_cached_preview_png(dest, vec![input]).await;
+            }
+        })
+        .await;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1285,6 +1282,9 @@ pub async fn start_native_drag(
         return Err("cannot start native drag with zero files".to_string());
     }
 
+    let _reserved = state
+        .outbound_drag
+        .reserve(paths.iter().map(PathBuf::from).collect());
     let mut resolved_paths = Vec::with_capacity(paths.len());
     for (index, raw) in paths.into_iter().enumerate() {
         let p = PathBuf::from(&raw);
@@ -1307,42 +1307,12 @@ pub async fn start_native_drag(
         .filter(|p| is_supported_drag_icon_path(p))
         .map(|p| normalize_os_path(std::fs::canonicalize(&p).unwrap_or(p)));
 
-    let preview_icon_path = if let Some(icon) = explicit_icon {
-        icon
+    let preview = if resolved_paths.len() == 1 {
+        single_preview_path_for(&resolved_paths[0])
     } else {
-        let preview_inputs: Vec<PreviewItemInput> = resolved_paths
-            .iter()
-            .enumerate()
-            .map(|(idx, p)| {
-                let meta = items.as_ref().and_then(|list| list.get(idx));
-                build_preview_input_from_staged(
-                    p,
-                    meta.and_then(|m| m.kind.as_deref()),
-                    meta.map(|m| m.filename.as_str()),
-                )
-            })
-            .collect();
-
-        let generated = if preview_inputs.len() == 1 {
-            if let Some(dest) = single_preview_path_for(&resolved_paths[0]) {
-                ensure_cached_preview_png(dest, preview_inputs).await
-            } else {
-                None
-            }
-        } else if let Ok(cache_root) = drag_cache_root(&app) {
-            let dest = clump_preview_cache_path(&cache_root, &preview_inputs);
-            ensure_cached_preview_png(dest, preview_inputs).await
-        } else {
-            None
-        };
-
-        match generated {
-            Some(p) => normalize_os_path(std::fs::canonicalize(&p).unwrap_or(p)),
-            None => {
-                let fallback = ensure_fallback_drag_icon_file(&app)?;
-                normalize_os_path(std::fs::canonicalize(&fallback).unwrap_or(fallback))
-            }
-        }
+        drag_cache_root(&app)
+            .ok()
+            .map(|root| clump_preview_cache_path(&root, &resolved_paths))
     };
 
     // Native drag sessions MUST be initiated on the main UI thread (AppKit on
@@ -1355,7 +1325,10 @@ pub async fn start_native_drag(
             .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
             .collect();
         let mut active_protected = resolved_paths.clone();
-        active_protected.push(preview_icon_path.clone());
+        active_protected.extend(explicit_icon.clone());
+        let preview_icon = explicit_icon
+            .map(drag::Image::File)
+            .unwrap_or_else(|| drag::Image::Raw(drag_badge(preview.as_deref())));
         let drag_gen = state.outbound_drag.begin_with_paths(active_protected);
         let payload = OutboundDragEventPayload {
             filenames,
@@ -1376,7 +1349,6 @@ pub async fn start_native_drag(
                 return;
             }
             let drag_item = drag::DragItem::Files(resolved_paths);
-            let preview_icon = drag::Image::File(preview_icon_path);
             #[cfg(target_os = "linux")]
             let source = match win_for_ui.gtk_window() {
                 Ok(source) => source,
@@ -1476,7 +1448,7 @@ pub async fn start_native_drag(
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        let _ = (&state, &window, &resolved_paths, &preview_icon_path);
+        let _ = (&state, &window, &resolved_paths, &preview, &explicit_icon);
         Err("Dragging files out requires macOS, Windows or Linux.".into())
     }
 }
@@ -1812,6 +1784,20 @@ mod tests {
     fn fallback_drag_icon_is_valid_png_signature() {
         assert!(FALLBACK_DRAG_ICON_PNG.len() > 64);
         assert_eq!(&FALLBACK_DRAG_ICON_PNG[0..8], b"\x89PNG\r\n\x1a\n");
+        assert!(image::load_from_memory(FALLBACK_DRAG_ICON_PNG).is_ok());
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_preview_falls_back_without_touching_the_original() {
+        let root = std::env::temp_dir().join(format!("wzyrm_badge_{}", std::process::id()));
+        let dest = root.join("preview.png");
+        assert_eq!(drag_badge(Some(&dest)), FALLBACK_DRAG_ICON_PNG);
+        write_preview_png_atomic(&dest, &[0; 512]).unwrap();
+        assert_eq!(drag_badge(Some(&dest)), FALLBACK_DRAG_ICON_PNG);
+        let png = crate::drag_preview::encode_preview_png(&image::RgbaImage::new(24, 24)).unwrap();
+        write_preview_png_atomic(&dest, &png).unwrap();
+        assert_eq!(drag_badge(Some(&dest)), png);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2008,6 +1994,8 @@ mod tests {
         assert_eq!(file.expected_size(), Some(42));
         assert!(!file.valid_size(11));
         assert!(file.valid_size(42));
+        file.content_url.push_str("?download=1");
+        assert_eq!(file.expected_size(), Some(42));
         for url in [
             "/api/v1/attachments/a/slice?start_ms=0",
             "/api/v1/attachments/a/video-slice?start_ms=0",
@@ -2247,6 +2235,64 @@ mod tests {
         assert!(!should_skip_eager_prewarm(&legacy, true));
     }
 
+    async fn wait_for_preview_jobs(tracker: &OutboundDragTracker) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !tracker.0.lock().unwrap().preparing.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_thumbnail_cannot_hold_a_ready_original() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = format!("http://{}", listener.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("wzyrm_slow_thumb_{}", std::process::id()));
+        let file = DragAttachment {
+            id: "clip".into(),
+            filename: "clip.mov".into(),
+            content_url: "/api/v1/attachments/clip/content".into(),
+            thumb_url: Some("/api/v1/attachments/clip/thumb".into()),
+            size_bytes: Some(5),
+            ..Default::default()
+        };
+        let path = file.cache_path(&dir, &hub, None);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"video").unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 4]).await.unwrap();
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+        });
+        let tracker = OutboundDragTracker::new();
+        let result = tokio::time::timeout(
+            Duration::from_millis(750),
+            prepare_drag_files_in_dir(
+                &reqwest::Client::new(),
+                &dir,
+                &hub,
+                None,
+                vec![file],
+                PrepareDragOptions {
+                    eager: false,
+                    tracker: tracker.clone(),
+                    max_cache_bytes: DRAG_CACHE_MAX_BYTES,
+                },
+            ),
+        )
+        .await;
+        server.abort();
+        wait_for_preview_jobs(&tracker).await;
+        let staged = result
+            .expect("optional thumbnail blocked the drag")
+            .unwrap();
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"video");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn prepare_drag_files_skips_oversized_on_eager_and_downloads_on_demand() {
         use std::sync::atomic::AtomicUsize;
@@ -2297,6 +2343,10 @@ mod tests {
         };
 
         // Eager prewarm downloads `small` and skips `huge` (returning "" at index 1).
+        let truncated = small.cache_path(&dir, &hub, None);
+        std::fs::create_dir_all(truncated.parent().unwrap()).unwrap();
+        std::fs::write(&truncated, b"stale").unwrap();
+        let tracker = OutboundDragTracker::new();
         let eager_paths = prepare_drag_files_in_dir(
             &client,
             &dir,
@@ -2305,7 +2355,7 @@ mod tests {
             vec![small.clone(), huge.clone()],
             PrepareDragOptions {
                 eager: true,
-                protected_paths: Vec::new(),
+                tracker: tracker.clone(),
                 max_cache_bytes: DRAG_CACHE_MAX_BYTES,
             },
         )
@@ -2314,6 +2364,7 @@ mod tests {
         assert_eq!(eager_paths.len(), 2);
         assert!(!eager_paths[0].is_empty());
         assert!(Path::new(&eager_paths[0]).is_file());
+        assert_eq!(std::fs::metadata(&eager_paths[0]).unwrap().len(), 1024);
         assert!(eager_paths[1].is_empty());
         assert_eq!(req_count.load(Ordering::SeqCst), 1);
 
@@ -2326,7 +2377,7 @@ mod tests {
             vec![small, huge],
             PrepareDragOptions {
                 eager: false,
-                protected_paths: Vec::new(),
+                tracker: tracker.clone(),
                 max_cache_bytes: DRAG_CACHE_MAX_BYTES,
             },
         )
@@ -2341,7 +2392,32 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 2);
 
         server.await.unwrap();
+        wait_for_preview_jobs(&tracker).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eviction_checks_preparations_and_drags_started_after_the_request() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_protected_{}", std::process::id()));
+        let pending = dir.join("pending").join("recording.wav");
+        let active = dir.join("active").join("cover.png");
+        for path in [&pending, &active] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"data").unwrap();
+        }
+        let tracker = OutboundDragTracker::new();
+        let first = tracker.reserve(vec![pending.clone()]);
+        let second = tracker.reserve(vec![pending.clone()]);
+        let generation = tracker.begin_with_paths(vec![active.clone()]);
+        drop(first);
+        assert_eq!(evict_drag_cache_lru(&dir, 0, &tracker), 0);
+        drop(second);
+        assert_eq!(evict_drag_cache_lru(&dir, 0, &tracker), 4);
+        assert!(active.exists());
+        assert!(!pending.exists());
+        tracker.end(generation);
+        assert_eq!(evict_drag_cache_lru(&dir, 0, &tracker), 4);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2373,7 +2449,9 @@ mod tests {
 
         // Total = 1600B across 4 entries; cap at 900B -> must evict `att_old` & `att_mid` (800B),
         // keeping `att_protected` (even though oldest!) and `att_new` + fallback icon.
-        let reclaimed = evict_drag_cache_lru(&dir, 900, std::slice::from_ref(&oldest_protected));
+        let tracker = OutboundDragTracker::new();
+        tracker.begin_with_paths(vec![oldest_protected.clone()]);
+        let reclaimed = evict_drag_cache_lru(&dir, 900, &tracker);
         assert_eq!(reclaimed, 800);
         assert!(oldest_protected.is_file());
         assert!(!old_evictable.exists());

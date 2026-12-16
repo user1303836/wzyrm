@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
@@ -61,9 +62,17 @@ pub fn infer_preview_kind(explicit_kind: Option<&str>, filename: &str) -> Previe
 }
 
 fn load_image_from_path(path: &Path) -> Option<DynamicImage> {
-    let bytes = std::fs::read(path).ok()?;
-    if let Ok(img) = image::load_from_memory(&bytes) {
-        return Some(img);
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    match reader.decode() {
+        Ok(img) => return Some(img),
+        Err(image::ImageError::Limits(_)) => return None,
+        Err(_) => {}
     }
     #[cfg(target_os = "macos")]
     {
@@ -426,24 +435,31 @@ fn render_generic_file_card(w: u32, h: u32) -> RgbaImage {
     img
 }
 
-fn render_item_content_card(item: &PreviewItemInput, card_w: u32, card_h: u32, is_clump: bool) -> RgbaImage {
+fn preview_image(item: &PreviewItemInput) -> Option<DynamicImage> {
     match item.kind {
-        PreviewKind::Image => {
-            if let Some(img) = load_image_from_path(&item.staged_path) {
-                return resize_cover(&img, card_w, card_h);
-            }
-            if let Some(ref tp) = item.thumb_path {
-                if let Some(img) = load_image_from_path(tp) {
-                    return resize_cover(&img, card_w, card_h);
-                }
-            }
-            render_generic_file_card(card_w, card_h)
-        }
+        PreviewKind::Image => item
+            .thumb_path
+            .as_deref()
+            .and_then(load_image_from_path)
+            .or_else(|| load_image_from_path(&item.staged_path)),
+        PreviewKind::Video => item.thumb_path.as_deref().and_then(load_image_from_path),
+        _ => None,
+    }
+}
+
+fn render_item_content_card(
+    item: &PreviewItemInput,
+    media: Option<DynamicImage>,
+    card_w: u32,
+    card_h: u32,
+    is_clump: bool,
+) -> RgbaImage {
+    match item.kind {
+        PreviewKind::Image => media
+            .map(|img| resize_cover(&img, card_w, card_h))
+            .unwrap_or_else(|| render_generic_file_card(card_w, card_h)),
         PreviewKind::Video => {
-            let mut base = item
-                .thumb_path
-                .as_deref()
-                .and_then(load_image_from_path)
+            let mut base = media
                 .map(|img| resize_cover(&img, card_w, card_h))
                 .unwrap_or_else(|| fill_vertical_gradient(card_w, card_h, [30, 33, 42], [17, 19, 25]));
             let r = (card_w.min(card_h) as f32 * if is_clump { 0.21 } else { 0.19 }).max(10.0);
@@ -699,37 +715,30 @@ fn draw_count_badge(canvas: &mut RgbaImage, count: usize, cx: f32, cy: f32) {
 }
 
 pub fn render_single_drag_preview_rgba(item: &PreviewItemInput) -> RgbaImage {
-    let (card_w, card_h, radius_pt) = match item.kind {
-        PreviewKind::Image => {
-            if let Some(img) = load_image_from_path(&item.staged_path) {
-                let (sw, sh) = img.dimensions();
-                let (w, h) = fit_single_dimensions(sw, sh, 114.0);
-                (w, h, 10.0)
+    let media = preview_image(item);
+    let (card_w, card_h, radius_pt) = if let Some(img) = &media {
+        let (w, h) = fit_single_dimensions(img.width(), img.height(), 114.0);
+        (w, h, 10.0)
+    } else if item.kind == PreviewKind::Video {
+        (
+            (110.0 * PREVIEW_SCALE).round() as u32,
+            (74.0 * PREVIEW_SCALE).round() as u32,
+            10.0,
+        )
+    } else {
+        let side = (86.0 * PREVIEW_SCALE).round() as u32;
+        (
+            side,
+            side,
+            if item.kind == PreviewKind::Image {
+                13.0
             } else {
-                let s = (86.0 * PREVIEW_SCALE).round() as u32;
-                (s, s, 13.0)
-            }
-        }
-        PreviewKind::Video => {
-            if let Some(img) = item.thumb_path.as_deref().and_then(load_image_from_path) {
-                let (sw, sh) = img.dimensions();
-                let (w, h) = fit_single_dimensions(sw, sh, 114.0);
-                (w, h, 10.0)
-            } else {
-                (
-                    (110.0 * PREVIEW_SCALE).round() as u32,
-                    (74.0 * PREVIEW_SCALE).round() as u32,
-                    10.0,
-                )
-            }
-        }
-        PreviewKind::Audio | PreviewKind::File => {
-            let s = (86.0 * PREVIEW_SCALE).round() as u32;
-            (s, s, 14.0)
-        }
+                14.0
+            },
+        )
     };
 
-    let card = render_item_content_card(item, card_w, card_h, false);
+    let card = render_item_content_card(item, media, card_w, card_h, false);
     let pad = (11.0 * PREVIEW_SCALE).round() as u32;
     let canvas_w = card_w + pad * 2;
     let canvas_h = card_h + pad * 2;
@@ -783,7 +792,8 @@ pub fn render_clump_drag_preview_rgba(items: &[PreviewItemInput]) -> RgbaImage {
 
     for idx in (0..shown.len()).rev() {
         let (dx_pt, dy_pt, angle_deg) = poses[idx];
-        let card = render_item_content_card(shown[idx], card_side, card_side, true);
+        let item = shown[idx];
+        let card = render_item_content_card(item, preview_image(item), card_side, card_side, true);
         blit_rounded_card(
             &mut canvas,
             &card,
@@ -886,14 +896,10 @@ pub fn write_preview_png_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String>
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create preview dir '{}': {e}", parent.display()))?;
     }
-    let tmp = dest.with_extension(format!("png.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, bytes)
-        .map_err(|e| format!("failed to write drag preview temp file: {e}"))?;
-    #[cfg(target_os = "windows")]
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
-    if let Err(e) = std::fs::rename(&tmp, dest) {
+    static NEXT_WRITER: AtomicU64 = AtomicU64::new(0);
+    let nonce = NEXT_WRITER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dest.with_extension(format!("png.tmp.{}.{nonce}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, dest)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("failed to finalize drag preview '{}': {e}", dest.display()));
     }
@@ -922,6 +928,49 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn a_thumbnail_preserves_aspect_without_decoding_the_original() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_thumb_only_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let thumb = dir.join("_thumb.bin");
+        let photo = make_test_photo(200, 100, [1, 2, 3], [32, 64, 128], [200, 200, 200]);
+        DynamicImage::ImageRgba8(photo)
+            .to_rgb8()
+            .save_with_format(&thumb, ImageFormat::Jpeg)
+            .unwrap();
+        let item = PreviewItemInput {
+            staged_path: dir.join("unavailable.heic"),
+            filename: "unavailable.heic".to_string(),
+            kind: PreviewKind::Image,
+            thumb_path: Some(thumb),
+        };
+        let preview = render_single_drag_preview_rgba(&item);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(preview.width() > preview.height());
+    }
+
+    #[test]
+    fn overlapping_preview_jobs_publish_one_complete_file() {
+        let dir = std::env::temp_dir().join(format!("wzyrm_preview_race_{}", std::process::id()));
+        let dest = dir.join("preview.png");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for value in 0..8 {
+                let (dest, barrier) = (&dest, &barrier);
+                s.spawn(move || {
+                    let bytes = vec![value; 128 * 1024];
+                    barrier.wait();
+                    write_preview_png_atomic(dest, &bytes).unwrap();
+                });
+            }
+        });
+        let bytes = std::fs::read(&dest).unwrap();
+        assert_eq!(bytes.len(), 128 * 1024);
+        assert!(bytes.iter().all(|v| *v == bytes[0]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
