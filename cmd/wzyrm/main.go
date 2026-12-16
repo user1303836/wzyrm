@@ -705,16 +705,22 @@ func fetchAllChannelItems(ctx context.Context, c *Client, slug string) ([]model.
 		if err := c.doJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
 			return nil, err
 		}
+		if page == nil {
+			return nil, fmt.Errorf("export #%s: expected an item list", slug)
+		}
 		if len(page) == 0 {
 			break
+		}
+		if before != "" && page[0].ID >= before {
+			return nil, fmt.Errorf("export #%s: hub did not advance past %s", slug, before)
 		}
 		all = append(all, page...)
 		if len(page) < pageSize {
 			break
 		}
 		nextBefore := page[len(page)-1].ID
-		if nextBefore == "" || nextBefore == before {
-			break
+		if nextBefore == "" || before != "" && nextBefore >= before {
+			return nil, fmt.Errorf("export #%s: invalid page cursor", slug)
 		}
 		before = nextBefore
 	}

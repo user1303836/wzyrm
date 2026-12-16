@@ -83,7 +83,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in any, out an
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
 		var apiErr struct {
 			Error string `json:"error"`
 		}
@@ -92,7 +92,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in any, out an
 		}
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	if out != nil && len(raw) > 0 {
+	if out != nil {
 		return json.Unmarshal(raw, out)
 	}
 	return nil
