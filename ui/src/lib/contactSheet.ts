@@ -101,71 +101,42 @@ export function packTileRun<T extends SheetTile>(
     while (end < boxes.length && boxes[end].y === boxes[start].y) end++;
     if (start > 0) rowTop += gap;
 
-    const rowTiles = run.slice(start, end);
-    const rowBoxes = boxes.slice(start, end);
-    const specs = rowTiles.map(compactTextSpec);
-    const allCompact = specs.every((spec): spec is CompactTextSpec => !!spec);
+    const specs: CompactTextSpec[] = [];
+    for (let i = start; i < end; i++) {
+      const spec = compactTextSpec(run[i]);
+      if (!spec) break;
+      specs.push(spec);
+    }
 
-    let rowHeight = rowBoxes[0].height;
-
-    if (allCompact) {
-      let widths: number[];
-      let xs: number[];
+    let rowHeight = boxes[start].height;
+    let scale = 1;
+    let widths: number[] | undefined;
+    if (specs.length === end - start) {
       if (prefs.layout === 'justified') {
-        const maxWidths = specs.map(spec => compactCardMaxWidth(spec, availableWidth, prefs));
-        const overstretched = rowBoxes.some((box, j) => box.width > maxWidths[j] + 1);
-        if (overstretched) {
-          widths = rowBoxes.map((box, j) => Math.min(box.width, maxWidths[j]));
-          xs = [];
-          let cursor = inset;
-          for (const w of widths) {
-            xs.push(cursor);
-            cursor += w + gap;
-          }
-        } else {
-          widths = rowBoxes.map(box => box.width);
-          xs = rowBoxes.map(box => inset + box.x);
+        const caps = specs.map(spec => compactCardMaxWidth(spec, availableWidth, prefs));
+        if (caps.some((cap, j) => boxes[start + j].width > cap + 1)) {
+          widths = caps.map((cap, j) => Math.min(boxes[start + j].width, cap));
         }
-      } else {
-        widths = rowBoxes.map(box => box.width);
-        xs = rowBoxes.map(box => inset + box.x);
+        rowHeight = Math.min(rowHeight, prefs.size * 1.5);
       }
+      let estimated = 0;
+      for (let j = 0; j < specs.length; j++) {
+        const width = widths?.[j] ?? boxes[start + j].width;
+        estimated = Math.max(estimated, estimateCompactCardHeight(specs[j].text, specs[j].maxLines, width));
+      }
+      rowHeight = Math.min(rowHeight, estimated);
+    } else if (prefs.layout === 'justified') {
+      scale = Math.min(1, (prefs.size * 1.5) / rowHeight);
+      rowHeight *= scale;
+    }
 
-      const estimated = Math.max(
-        ...widths.map((w, j) => estimateCompactCardHeight(specs[j].text, specs[j].maxLines, w))
-      );
-      const heightCap = prefs.layout === 'justified'
-        ? Math.min(rowHeight, prefs.size * 1.5)
-        : rowHeight;
-      rowHeight = Math.min(heightCap, estimated);
-
-      for (let j = 0; j < rowTiles.length; j++) {
-        cells.push({
-          tile: rowTiles[j],
-          file: rowTiles[j].att,
-          x: xs[j],
-          y: rowTop,
-          width: widths[j],
-          height: rowHeight
-        });
-      }
-    } else {
-      const scale = prefs.layout === 'justified' ? Math.min(1, (prefs.size * 1.5) / rowHeight) : 1;
-      rowHeight = rowHeight * scale;
-      let cursor = inset;
-      for (let j = 0; j < rowTiles.length; j++) {
-        const w = rowBoxes[j].width * scale;
-        const x = scale < 1 ? cursor : inset + rowBoxes[j].x;
-        cells.push({
-          tile: rowTiles[j],
-          file: rowTiles[j].att,
-          x,
-          y: rowTop,
-          width: w,
-          height: rowHeight
-        });
-        cursor += w + gap;
-      }
+    let cursor = inset;
+    for (let i = start; i < end; i++) {
+      const tile = run[i];
+      const width = widths?.[i - start] ?? boxes[i].width * scale;
+      const x = widths || scale < 1 ? cursor : inset + boxes[i].x;
+      cells.push({ tile, file: tile.att, x, y: rowTop, width, height: rowHeight });
+      cursor += width + gap;
     }
 
     rowTop += rowHeight;
@@ -234,7 +205,8 @@ export function packSheet(files: Dimensions[], width: number, prefs: SheetPrefer
   let y = 0;
   for (let start = 0; start < ratios.length; start = ends[start]) {
     const end = ends[start];
-    const sum = ratios.slice(start, end).reduce((a, b) => a + b);
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += ratios[i];
     const height = (width - (end - start - 1) * gap) / sum;
     let x = 0;
     for (let i = start; i < end; i++) {
