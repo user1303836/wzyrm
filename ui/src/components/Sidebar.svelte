@@ -11,7 +11,7 @@
   import { formatTTL } from '../lib/format';
   import { formatComboDisplay } from '../lib/hotkeys';
   import { shouldIgnoreFileDrop } from '../lib/native';
-  import { subscribeChannelMoveDrag, type ChannelMoveDragState } from '../lib/dragPreview';
+  import { subscribeChannelMoveDrag, watchDragReset, type ChannelMoveDragState } from '../lib/dragPreview';
   import Icon from './Icon.svelte';
   import TagLabel from './TagLabel.svelte';
 
@@ -198,8 +198,8 @@
     if (width !== prefs.width) prefs = { ...prefs, width };
   }
 
-  function finishResize(e: PointerEvent) {
-    if (resizing?.id !== e.pointerId) return;
+  function finishResize(e?: PointerEvent) {
+    if (!resizing || (e && resizing.id !== e.pointerId)) return;
     resizing = null;
     save({ width: prefs.width });
   }
@@ -284,7 +284,13 @@
   function endReorder() {
     moving = undefined;
     insertion = undefined;
+    dragOverSlug = null;
   }
+
+  onMount(() => watchDragReset(() => {
+    endReorder();
+    finishResize();
+  }));
 
   function reorderTarget(e: DragEvent, group: ChannelGroup, row?: Channel) {
     if (!moving || !e.dataTransfer?.types.includes(channelMime)) return;
@@ -440,7 +446,7 @@
   }
 </script>
 
-<svelte:window ondragend={endReorder} onblur={endReorder} />
+<svelte:window ondragend={endReorder} ondrop={endReorder} />
 
 {#snippet renameField(label: string)}
   <form class="px-1.5 py-0.5" use:escape={() => renaming = null}

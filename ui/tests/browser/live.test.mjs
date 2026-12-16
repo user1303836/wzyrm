@@ -2307,6 +2307,71 @@ test('composer appends global and local clipboard images, reorders them and spli
   assert.deepEqual(item.attachments.map(file => file.filename), ['image-2.png', 'image.png']);
 });
 
+test('a fresh press clears a stranded palette and sidebar reorder without a drop', async t => {
+  const page = await openPage(t);
+  const rail = page.locator('aside[data-wzyrm-part="rail"]');
+  const palette = page.locator('[data-wzyrm-part="drop-palette"]');
+  await dropImage(page, 'main', { type: 'dragover', altKey: true });
+  await palette.waitFor();
+  assert.ok(await rail.evaluate(el => el.classList.contains('dragging')));
+  const channel = rail.locator('[data-channel-drop-slug="general"]');
+  await channel.dispatchEvent('dragstart', { dataTransfer: await page.evaluateHandle(() => new DataTransfer()) });
+  await page.locator('main').evaluate(el => {
+    el.addEventListener('pointerdown', e => e.stopPropagation(), { once: true });
+    el.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, isPrimary: true }));
+  });
+  await palette.waitFor({ state: 'detached' });
+  assert.ok(!await rail.evaluate(el => el.classList.contains('dragging')));
+  await dropImage(page, 'main', { type: 'dragover' });
+  const hint = page.locator('[data-wzyrm-part="file-drop"]');
+  await hint.waitFor();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+  await hint.waitFor({ state: 'detached' });
+});
+
+test('a slow desktop image drag survives child handlers and never opens a preview on release', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.addInitScript(() => {
+    localStorage.wzyrm_hub_url = location.origin;
+    window.staging = Promise.withResolvers();
+    window.exports = [];
+    window.__TAURI__ = { core: { invoke: async (name, args) => {
+      if (name === 'get_hub_config') return { url: location.origin };
+      if (name === 'prepare_drag_files') {
+        await window.staging.promise;
+        return args.items.map(file => '/' + file.filename);
+      }
+      if (name === 'start_native_drag') window.exports.push(args.paths);
+      return null;
+    } } };
+  });
+  const page = await openPage(t, context);
+  await page.locator('main [data-wzyrm-part="header"]').waitFor();
+  const { card } = await uploadImages(page, ['first.png', 'second.png']);
+  const photo = card.locator('[data-preview-id] img').first();
+  await photo.evaluate(el => el.addEventListener('pointermove', e => e.stopPropagation()));
+  const { x, y } = await photo.boundingBox();
+  await page.mouse.move(x + 50, y + 50);
+  await page.mouse.down();
+  await page.mouse.move(x + 74, y + 51);
+  await page.locator('[data-drag-preview]').waitFor();
+  await delay(300);
+  await page.mouse.up();
+  await page.locator('[data-drag-preview]').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  await page.evaluate(() => window.staging.resolve());
+  await page.getByText(/File staged/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+  await page.mouse.down();
+  await page.mouse.move(-12, y + 51);
+  await page.waitForFunction(() => window.exports.length > 0);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => window.exports), [['/first.png']]);
+  await photo.click();
+  await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
+});
+
 test('the open drop palette and sidebar follow a renamed favorite by ID during a drag', async t => {
   const general = await renameableGeneral(t);
   const page = await openPage(t);

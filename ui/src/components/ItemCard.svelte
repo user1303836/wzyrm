@@ -1,7 +1,6 @@
 <script lang="ts">
   import { copyFeedback } from '../lib/copyFeedback';
   import ExpiryBadge from './ExpiryBadge.svelte';
-  import { onDestroy } from 'svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import TagInput from './TagInput.svelte';
@@ -129,16 +128,11 @@
   let addingTag = $state(false);
   let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
-  let dragTimer: ReturnType<typeof setTimeout>;
-  onDestroy(() => {
-    clearTimeout(dragTimer);
-  });
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let brokenEmbedImgs = $state<Set<string>>(new Set());
   let failedMediaIds = $state<Set<string>>(new Set());
   let mediaRetryNonce = $state<Record<string, number>>({});
   let draggingMove = $state(false);
-  let suppressClickAfterDrag = false;
 
   $effect(() => {
     if (storageAvailable && failedMediaIds.size > 0) {
@@ -382,20 +376,11 @@
   function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {
     if (!inTauri || att.source_offline) return;
     beginNativePointerDrag(e, () => dragTargetsFor(att), {
-      onDragStart: () => {
-        suppressClickAfterDrag = true;
-        clearTimeout(dragTimer);
-        dragTimer = setTimeout(() => (suppressClickAfterDrag = false), 220);
-      },
       onError: (msg) => onDragError?.(msg)
     });
   }
 
   function handleImageTileClick(e: MouseEvent, img: Attachment) {
-    if (suppressClickAfterDrag) {
-      e.preventDefault();
-      return;
-    }
     if (e.shiftKey && onRangeSelectAttachment) {
       e.preventDefault();
       onRangeSelectAttachment(img, images);
@@ -1139,10 +1124,6 @@
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
           onclick={(e) => {
-            if (suppressClickAfterDrag) {
-              e.preventDefault();
-              return;
-            }
             if ((e.metaKey || e.ctrlKey) && onToggleSelectAttachment) {
               e.preventDefault();
               onToggleSelectAttachment(f);

@@ -180,6 +180,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 ### Attachment actions
 
+* Desktop `start_native_drag` emits `wzyrm://outbound-drag-start` and `wzyrm://outbound-drag-end` with `{filenames, generation}`. Each window matches events by generation and ignores its own drops through a 750 ms grace period. On macOS the command returns when the session starts. A missing end callback clears after two consecutive released-button samples.
 * `POST /api/v1/attachments/{id}/tags` accepts `add`, `remove` and optional `source`, like `POST /api/v1/items/{id}/tags`, and returns the updated parent post. Removing a file tag leaves the post's tags intact.
 * `POST /api/v1/items/batch` with `action: "tag"` accepts 1–500 distinct `attachment_ids` and `add_tags` or `remove_tags`. File IDs take precedence over `item_ids`. The transaction checks write access to every parent channel before any edit, emits one `item.updated` per post, and reports file and post counts in `affected` and `affected_items`.
 * Item lists accept `?tag=pick`. In search, one file must satisfy all file filters and any tags absent from the post. For example, `#shoot #pick type:image` finds selected images in posts tagged `#shoot` when only those images carry `#pick`. Results retain the full post and identify matching files in `matched_attachment_ids`. A tag inherited by every file needs no ID list.

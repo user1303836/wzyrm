@@ -13,8 +13,10 @@ import {
   setTransparentDragImage,
   startDragPreview,
   stopDragPreview,
+  watchDragReset,
   type DragPreviewThumb
 } from './dragPreview';
+import { dismissLayer } from './layerStack';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
 
@@ -176,32 +178,45 @@ export async function listenTauriEvent<T>(
 
 const OUTBOUND_DRAG_GRACE_MS = 750;
 const OUTBOUND_DRAG_FAILSAFE_MS = 30000;
-let nativeOutboundDragActive = false;
+let nativeSession: AbortController | undefined;
+let nativeGeneration: number | undefined;
+let latestGeneration = 0;
 let nativeOutboundDragEndedAt = 0;
-let outboundSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 let outboundSubscribed = false;
-let browserInternalDragActive = false;
+let browserSession: AbortController | undefined;
 let browserInternalDragEndedAt = 0;
-let browserDragListenersBound = false;
 
-export function markOutboundDragStart(): void {
-  nativeOutboundDragActive = true;
-  if (outboundSafetyTimer) clearTimeout(outboundSafetyTimer);
-  outboundSafetyTimer = setTimeout(() => {
-    outboundSafetyTimer = null;
-    if (nativeOutboundDragActive) {
-      nativeOutboundDragActive = false;
-      nativeOutboundDragEndedAt = Date.now();
-    }
-  }, OUTBOUND_DRAG_FAILSAFE_MS);
+export function markOutboundDragStart(generation?: number): void {
+  if (generation !== undefined) {
+    if (generation <= latestGeneration) return;
+    latestGeneration = generation;
+  }
+  nativeSession?.abort();
+  const { signal } = nativeSession = new AbortController();
+  nativeGeneration = generation;
+  let timer = setTimeout(check, OUTBOUND_DRAG_FAILSAFE_MS);
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  window.addEventListener('pointerdown', e => {
+    if (e.button === 0 && e.isPrimary !== false) markOutboundDragEnd();
+  }, { capture: true, signal });
+  // A real drag can cross Spaces and remain held for longer than the watchdog.
+  window.addEventListener('focus', check, { signal });
+  function check() {
+    clearTimeout(timer);
+    const fallback = timer = setTimeout(() => markOutboundDragEnd(), 3000);
+    void invokeTauri<boolean>('is_outbound_drag_active').then(active => {
+      if (signal.aborted || timer !== fallback) return;
+      clearTimeout(timer);
+      if (active) timer = setTimeout(check, OUTBOUND_DRAG_FAILSAFE_MS);
+      else markOutboundDragEnd();
+    }).catch(() => {});
+  }
 }
 
-export function markOutboundDragEnd(): void {
-  if (outboundSafetyTimer) {
-    clearTimeout(outboundSafetyTimer);
-    outboundSafetyTimer = null;
-  }
-  nativeOutboundDragActive = false;
+export function markOutboundDragEnd(generation?: number): void {
+  if (!nativeSession || (generation !== undefined && generation !== nativeGeneration)) return;
+  nativeSession.abort();
+  nativeSession = undefined;
   nativeOutboundDragEndedAt = Date.now();
 }
 
@@ -215,30 +230,31 @@ export async function checkNativeOutboundDragActive(): Promise<boolean> {
   }
 }
 
-function bindBrowserInternalDragListeners(): void {
-  if (browserDragListenersBound || typeof window === 'undefined') return;
-  browserDragListenersBound = true;
-  const finish = () => {
-    if (!browserInternalDragActive) return;
-    browserInternalDragActive = false;
-    browserInternalDragEndedAt = Date.now();
-  };
-  window.addEventListener('dragend', finish, true);
-  // Bubble-phase drop lets Composer/App see active=true first, then starts the grace window even if dragend never fires.
-  window.addEventListener('drop', finish, false);
-}
-
 export function markBrowserInternalDragStart(): void {
-  bindBrowserInternalDragListeners();
-  browserInternalDragActive = true;
+  browserSession?.abort();
+  const session = browserSession = new AbortController();
+  const { signal } = session;
+  const finish = () => {
+    session.abort();
+    browserSession = undefined;
+    browserInternalDragEndedAt = Date.now();
+    stopDragPreview();
+  };
+  watchDragReset(finish, session);
+  window.addEventListener('dragend', finish, { capture: true, signal });
+  // A handled drop can stop propagation. The grace period still covers delivery.
+  window.addEventListener('drop', finish, { capture: true, signal });
+  window.addEventListener('pointermove', e => { if (!e.buttons) finish(); }, { signal });
+  const timer = setTimeout(finish, OUTBOUND_DRAG_FAILSAFE_MS);
+  signal.addEventListener('abort', () => clearTimeout(timer));
 }
 
 export function isOutboundDragActive(): boolean {
   const now = Date.now();
-  if (nativeOutboundDragActive || now - nativeOutboundDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
+  if (nativeSession || now - nativeOutboundDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
     return true;
   }
-  if (browserInternalDragActive || now - browserInternalDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
+  if (browserSession || now - browserInternalDragEndedAt < OUTBOUND_DRAG_GRACE_MS) {
     return true;
   }
   return isInternalMoveDragActive();
@@ -258,14 +274,11 @@ export function shouldIgnoreFileDrop(e: DragEvent): boolean {
 export async function subscribeNativeOutboundDragEvents(): Promise<() => void> {
   if (!isTauri()) return () => {};
   outboundSubscribed = true;
-  const unStart = await listenTauriEvent<{ filenames?: string[] }>(
-    'wzyrm://outbound-drag-start',
-    () => markOutboundDragStart()
-  );
-  const unEnd = await listenTauriEvent<{ filenames?: string[] }>(
-    'wzyrm://outbound-drag-end',
-    () => markOutboundDragEnd()
-  );
+  type OutboundEvent = { filenames: string[]; generation: number };
+  const [unStart, unEnd] = await Promise.all([
+    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-start', event => markOutboundDragStart(event.generation)),
+    listenTauriEvent<OutboundEvent>('wzyrm://outbound-drag-end', event => markOutboundDragEnd(event.generation))
+  ]);
   return () => {
     outboundSubscribed = false;
     unStart();
@@ -457,12 +470,11 @@ export async function startNativeDrag(
   iconPath?: string | null,
   items?: DragAttachment[] | null
 ): Promise<void> {
-  if (!isTauri() || paths.length === 0) return;
-  if (!outboundSubscribed) {
-    await subscribeNativeOutboundDragEvents();
-  }
+  if (!isTauri() || !paths.length) throw new Error('Desktop drag unavailable.');
+  if (!outboundSubscribed) void subscribeNativeOutboundDragEvents();
   stopDragPreview();
   markOutboundDragStart();
+  const session = nativeSession;
   try {
     // On macOS, start_native_drag returns when NSDraggingSession begins; wzyrm://outbound-drag-end clears the guard on drop/cancel.
     await invokeTauri<void>('start_native_drag', {
@@ -471,7 +483,7 @@ export async function startNativeDrag(
       items: items ?? null
     });
   } catch (err) {
-    markOutboundDragEnd();
+    if (session === nativeSession) markOutboundDragEnd();
     throw err;
   }
 }
@@ -516,7 +528,7 @@ export async function startNativeDragForAttachments(
     } catch (error) {
       // Rust can evict staged files while the window still remembers their paths.
       const message = error instanceof Error ? error.message : String(error);
-      if (!message.startsWith('file does not exist on disk: ')) throw error;
+      if (!message.startsWith('file does not exist on disk: ') || scope !== currentDragScope()) throw error;
       for (const file of valid) preparedPathCache.delete(dragCacheKey(file));
       preparedGroupCache.delete(dragGroupKey(valid));
       if (!retry) throw error;
@@ -541,6 +553,21 @@ export async function startNativeDragForAttachments(
   }
 }
 
+let pointerGesture = 0;
+
+// AppKit can swallow the release, or WebKit can send a click long after staging began.
+function suppressDragClick(source: EventTarget | null) {
+  if (!source) return;
+  const events = new AbortController();
+  const clear = watchDragReset(() => events.abort(), events);
+  source.addEventListener('click', event => {
+    if (!(event as MouseEvent).detail) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    clear();
+  }, { capture: true, signal: events.signal });
+}
+
 export function beginNativePointerDrag(
   e: PointerEvent,
   getTargets: () => Attachment[],
@@ -551,83 +578,88 @@ export function beginNativePointerDrag(
     onError?: (err: string) => void;
   }
 ): void {
-  if (!isTauri() || e.button !== 0) return;
+  if (!isTauri() || e.button !== 0 || e.isPrimary === false) return;
   const targets = getTargets();
-  if (targets.length === 0) return;
-
-  prewarmDragAttachments(targets);
-
-  const startX = e.clientX;
-  const startY = e.clientY;
+  if (!targets.length) return;
+  const gesture = ++pointerGesture;
+  const source = e.currentTarget;
+  const scope = currentDragScope();
+  const events = new AbortController();
+  const { signal } = events;
+  const options = { capture: true, signal };
   let fired = false;
   let released = false;
+  let preparing = false;
 
-  const stopMoveTracking = () => {
-    window.removeEventListener('pointermove', onMove);
-  };
+  function setPreparing(value: boolean) {
+    if (preparing === value || signal.aborted) return;
+    preparing = value;
+    opts?.onPreparingChange?.(value);
+  }
 
-  const cleanupReleaseTracking = () => {
-    window.removeEventListener('pointerup', onRelease);
-    window.removeEventListener('pointercancel', onRelease);
-    window.removeEventListener('blur', onRelease);
-  };
-
-  const onRelease = () => {
-    released = true;
-    stopMoveTracking();
-    cleanupReleaseTracking();
-    stopDragPreview();
-  };
+  function finish() {
+    if (signal.aborted) return;
+    setPreparing(false);
+    events.abort();
+    if (fired) stopDragPreview();
+  }
 
   const onMove = (me: PointerEvent) => {
-    if (fired || released || me.pointerId !== e.pointerId) return;
-    if ((me.buttons & 1) === 0) {
-      onRelease();
-      return;
+    // A move can sample the button mask out of step with pointerup. Wait for
+    // a positive primary sample, but don't disarm on one empty sample.
+    if (fired || me.pointerId !== e.pointerId || !(me.buttons & 1)) return;
+    if (Math.hypot(me.clientX - e.clientX, me.clientY - e.clientY) < 6) return;
+    if (opts?.shouldStart && !opts.shouldStart(me)) return;
+    if (scope !== currentDragScope()) return finish();
+    fired = true;
+    suppressDragClick(source);
+    opts?.onDragStart?.();
+    const valid = targets.filter(a => !a.source_offline);
+    if (valid.length && !cachedPaths(valid)) {
+      const first = valid[0];
+      startDragPreview({
+        kind: 'file',
+        title: valid.length === 1 ? first.filename : `${valid.length} files`,
+        subtitle: 'Preparing native drag…',
+        thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
+        thumbs: buildAttachmentPreviewThumbs(valid),
+        icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
+        count: valid.length
+      }, me.clientX, me.clientY);
     }
-    if (Math.hypot(me.clientX - startX, me.clientY - startY) >= 6) {
-      if (opts?.shouldStart && !opts.shouldStart(me)) return;
-      fired = true;
-      stopMoveTracking();
-      opts?.onDragStart?.();
-      const valid = targets.filter((a) => !a.source_offline);
-      if (valid.length && !cachedPaths(valid)) {
-        const first = valid[0];
-        startDragPreview(
-          {
-            kind: 'file',
-            title: valid.length === 1 ? first.filename : `${valid.length} files`,
-            subtitle: 'Preparing native drag…',
-            thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
-            thumbs: buildAttachmentPreviewThumbs(valid),
-            icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
-            count: valid.length
-          },
-          me.clientX,
-          me.clientY
-        );
+    void startNativeDragForAttachments(targets, {
+      onPreparingChange: setPreparing,
+      shouldCommit: () => !signal.aborted && gesture === pointerGesture,
+      onDeferredReady: () => {
+        if (released && gesture === pointerGesture) opts?.onError?.('File staged — drag again to export.');
       }
-      startNativeDragForAttachments(targets, {
-        onPreparingChange: opts?.onPreparingChange,
-        shouldCommit: () => !released,
-        onDeferredReady: () => {
-          opts?.onError?.('File staged — drag again to export.');
-        }
-      })
-        .catch((err) => {
-          opts?.onError?.(err instanceof Error ? err.message : 'Native drag failed');
-        })
-        .finally(() => {
-          cleanupReleaseTracking();
-          stopDragPreview();
-        });
-    }
+    }).catch(err => {
+      if (gesture === pointerGesture && (!signal.aborted || released)) {
+        opts?.onError?.(err instanceof Error ? err.message : String(err || 'Native drag failed'));
+      }
+    }).finally(finish);
   };
 
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onRelease);
-  window.addEventListener('pointercancel', onRelease);
-  window.addEventListener('blur', onRelease);
+  prewarmDragAttachments(targets);
+  // Keep clicks on the original child (e.g. an image inside a preview button).
+  const target = e.target as Element | null;
+  try { target?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
+  watchDragReset(finish, events);
+  window.addEventListener('pointermove', onMove, options);
+  window.addEventListener('pointerup', event => {
+    if (event.pointerId !== e.pointerId) return;
+    released = true;
+    finish();
+  }, options);
+  window.addEventListener('pointercancel', event => {
+    if (event.pointerId === e.pointerId) finish();
+  }, options);
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (fired) dismissLayer(event, [finish]);
+    else finish();
+  }, options);
+  window.addEventListener('dragstart', event => event.preventDefault(), options);
 }
 
 export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {

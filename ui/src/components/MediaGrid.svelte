@@ -460,7 +460,6 @@
   function handlePointerDown(e: PointerEvent, att: Attachment) {
     if (!inTauri || e.shiftKey || att.source_offline) return;
     beginNativePointerDrag(e, () => dragTargetsFor(att), {
-      onDragStart: () => suppressClickAfterDrag = true,
       onError: (msg) => onDragError?.(msg)
     });
   }
@@ -485,6 +484,7 @@
   let frame = 0;
 
   function startMarquee(e: PointerEvent) {
+    if (drag) cancelMarquee();
     suppressClickAfterDrag = false;
     extension = undefined;
     if (!e.isPrimary || e.button !== 0 || e.pointerType === 'touch' || !(e.target instanceof Element)) return;

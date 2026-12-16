@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +24,9 @@ use crate::AppState;
 const FALLBACK_DRAG_ICON_PNG: &[u8] = include_bytes!("../icons/drag-badge.png");
 const FALLBACK_DRAG_ICON_FILENAME: &str = "_fallback_drag_badge.png";
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
+const DOWNLOAD_TIMEOUT_MESSAGE: &str =
+    "File download timed out. Check the hub connection and drag again.";
 pub const OUTBOUND_DRAG_GRACE_MS: u64 = 750;
 pub const EAGER_PREWARM_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const DRAG_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -46,18 +49,41 @@ pub struct DragAttachment {
 
 pub type DragFileInput = DragAttachment;
 
+impl DragAttachment {
+    fn expected_size(&self) -> Option<u64> {
+        // Derived audio/video URLs still carry the byte count of the original.
+        self.size_bytes
+            .filter(|_| self.content_url.ends_with("/content"))
+    }
+
+    fn valid_size(&self, size: u64) -> bool {
+        self.expected_size()
+            .map_or(size > 0, |expected| size == expected)
+    }
+
+    async fn cached(&self, path: &Path) -> bool {
+        tokio::fs::symlink_metadata(path)
+            .await
+            .is_ok_and(|meta| meta.is_file() && self.valid_size(meta.len()))
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OutboundDragEventPayload {
     pub filenames: Vec<String>,
+    pub generation: u64,
 }
 
 #[derive(Debug, Default)]
-pub struct OutboundDragTracker {
-    active: AtomicBool,
-    generation: AtomicU64,
-    last_ended_at: Mutex<Option<Instant>>,
-    active_paths: Mutex<Vec<PathBuf>>,
+struct OutboundDragState {
+    generation: u64,
+    active_paths: Option<Vec<PathBuf>>,
+    last_ended_at: Option<Instant>,
 }
+
+// A late drop callback and a new start must never update the guard and its paths separately.
+#[derive(Debug, Clone, Default)]
+pub struct OutboundDragTracker(Arc<Mutex<OutboundDragState>>);
 
 impl OutboundDragTracker {
     pub fn new() -> Self {
@@ -69,36 +95,36 @@ impl OutboundDragTracker {
     }
 
     pub fn begin_with_paths(&self, paths: Vec<PathBuf>) -> u64 {
-        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut guard) = self.active_paths.lock() {
-            *guard = paths;
-        }
-        self.active.store(true, Ordering::SeqCst);
-        gen
+        let mut state = self.0.lock().unwrap();
+        state.generation += 1;
+        state.active_paths = Some(paths);
+        state.generation
     }
 
-    pub fn end(&self, gen: u64) {
-        self.end_at(gen, Instant::now());
+    fn is_current(&self, generation: u64) -> bool {
+        let state = self.0.lock().unwrap();
+        state.generation == generation && state.active_paths.is_some()
     }
 
-    pub fn end_at(&self, gen: u64, now: Instant) {
-        if self.generation.load(Ordering::SeqCst) != gen {
-            return;
+    pub fn end(&self, generation: u64) -> bool {
+        self.end_at(generation, Instant::now())
+    }
+
+    pub fn end_at(&self, generation: u64, now: Instant) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.generation != generation || state.active_paths.take().is_none() {
+            return false;
         }
-        // Record timestamp before clearing `active` so there is no gap between active and grace window.
-        if let Ok(mut guard) = self.last_ended_at.lock() {
-            *guard = Some(now);
-        }
-        if let Ok(mut guard) = self.active_paths.lock() {
-            guard.clear();
-        }
-        self.active.store(false, Ordering::SeqCst);
+        state.last_ended_at = Some(now);
+        true
     }
 
     pub fn protected_paths(&self) -> Vec<PathBuf> {
-        self.active_paths
+        self.0
             .lock()
-            .map(|g| g.clone())
+            .unwrap()
+            .active_paths
+            .clone()
             .unwrap_or_default()
     }
 
@@ -107,16 +133,49 @@ impl OutboundDragTracker {
     }
 
     pub fn is_active_at(&self, now: Instant) -> bool {
-        if self.active.load(Ordering::SeqCst) {
-            return true;
+        let state = self.0.lock().unwrap();
+        state.active_paths.is_some()
+            || state.last_ended_at.is_some_and(|ended| {
+                now.saturating_duration_since(ended) < Duration::from_millis(OUTBOUND_DRAG_GRACE_MS)
+            })
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn wait_for_release(
+        &self,
+        generation: u64,
+        interval: Duration,
+        buttons: impl Fn() -> usize,
+    ) {
+        // A single button snapshot can disagree with the event stream during a drag.
+        let mut released = false;
+        loop {
+            tokio::time::sleep(interval).await;
+            if !self.is_current(generation) {
+                return;
+            }
+            let down = primary_pressed(buttons());
+            if !down && released {
+                return;
+            }
+            released = !down;
         }
-        let guard = match self.last_ended_at.lock() {
-            Ok(g) => g,
-            Err(_) => return false,
-        };
-        guard
-            .map(|ended| now.saturating_duration_since(ended) < Duration::from_millis(OUTBOUND_DRAG_GRACE_MS))
-            .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn primary_pressed(buttons: usize) -> bool {
+    buttons & 1 != 0
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn finish_outbound_drag(app: &AppHandle, payload: &OutboundDragEventPayload) {
+    if app
+        .state::<AppState>()
+        .outbound_drag
+        .end(payload.generation)
+    {
+        let _ = app.emit("wzyrm://outbound-drag-end", payload);
     }
 }
 
@@ -585,6 +644,17 @@ async fn download_to_path(
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), String> {
+    download_with_limits(client, url, token, dest, None, DOWNLOAD_IDLE).await
+}
+
+async fn download_with_limits(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    dest: &Path,
+    expected_size: Option<u64>,
+    idle: Duration,
+) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -596,16 +666,15 @@ async fn download_to_path(
         req = req.bearer_auth(tok);
     }
 
-    let resp = req
-        .send()
+    let resp = tokio::time::timeout(idle, req.send())
         .await
-        .map_err(|e| format!("failed to fetch '{url}': {e}"))?;
+        .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
+        .map_err(|e| format!("Could not reach the hub: {}", e.without_url()))?;
 
     if !resp.status().is_success() {
         return Err(format!(
-            "hub returned HTTP {} for '{}'",
-            resp.status(),
-            url
+            "Could not download the file (HTTP {}).",
+            resp.status()
         ));
     }
 
@@ -629,11 +698,19 @@ async fn download_to_path(
         let capacity = resp.content_length().unwrap_or(u64::MAX).min(128 * 1024) as usize;
         let mut file = BufWriter::with_capacity(capacity, file);
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("stream error downloading '{url}': {e}"))?;
+        let mut written = 0;
+        while let Some(chunk) = tokio::time::timeout(idle, stream.next())
+            .await
+            .map_err(|_| DOWNLOAD_TIMEOUT_MESSAGE)?
+        {
+            let bytes = chunk.map_err(|e| format!("Download interrupted: {}", e.without_url()))?;
+            written += bytes.len() as u64;
             file.write_all(&bytes)
                 .await
                 .map_err(|e| format!("failed to write temp file: {e}"))?;
+        }
+        if expected_size.is_some_and(|size| size != written) {
+            return Err("The downloaded file is incomplete. Try again.".into());
         }
         file.flush()
             .await
@@ -951,10 +1028,7 @@ async fn prepare_drag_files_in_dir(
 
         async move {
             let dest = cached_attachment_path(&cache_root, &att);
-            let cached_ok = tokio::fs::metadata(&dest)
-                .await
-                .map(|m| m.is_file() && m.len() > 0)
-                .unwrap_or(false);
+            let cached_ok = att.cached(&dest).await;
 
             if !cached_ok && should_skip_eager_prewarm(&att, eager) {
                 return Ok::<(String, Option<PreviewItemInput>), String>((String::new(), None));
@@ -966,15 +1040,18 @@ async fn prepare_drag_files_in_dir(
                     .await
                     .map_err(|_| "download queue closed".to_string())?;
                 // Re-check after acquiring permit in case concurrent caller populated it.
-                let still_missing = !tokio::fs::metadata(&dest)
-                    .await
-                    .map(|m| m.is_file() && m.len() > 0)
-                    .unwrap_or(false);
-                if still_missing {
+                if !att.cached(&dest).await {
                     let full_url = resolve_attachment_url(&hub_url, &att.content_url)?;
-                    let scoped_token =
-                        auth_token_for_url(&hub_url, &full_url, token.as_deref());
-                    download_to_path(&client, &full_url, scoped_token, &dest).await?;
+                    let scoped_token = auth_token_for_url(&hub_url, &full_url, token.as_deref());
+                    download_with_limits(
+                        &client,
+                        &full_url,
+                        scoped_token,
+                        &dest,
+                        att.expected_size(),
+                        DOWNLOAD_IDLE,
+                    )
+                    .await?;
                 }
             } else {
                 let touch_path = dest.clone();
@@ -1197,9 +1274,13 @@ pub async fn start_native_drag(
     }
 
     let mut resolved_paths = Vec::with_capacity(paths.len());
-    for raw in paths {
+    for (index, raw) in paths.into_iter().enumerate() {
         let p = PathBuf::from(&raw);
-        if !p.is_file() {
+        let file = items.as_ref().and_then(|items| items.get(index));
+        if !p
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && file.is_none_or(|att| att.valid_size(m.len())))
+        {
             return Err(format!("file does not exist on disk: {raw}"));
         }
         let canonical = std::fs::canonicalize(&p).unwrap_or(p);
@@ -1264,20 +1345,24 @@ pub async fn start_native_drag(
         let mut active_protected = resolved_paths.clone();
         active_protected.push(preview_icon_path.clone());
         let drag_gen = state.outbound_drag.begin_with_paths(active_protected);
-        let start_payload = OutboundDragEventPayload {
-            filenames: filenames.clone(),
+        let payload = OutboundDragEventPayload {
+            filenames,
+            generation: drag_gen,
         };
-        let _ = app.emit("wzyrm://outbound-drag-start", &start_payload);
+        let _ = app.emit("wzyrm://outbound-drag-start", &payload);
 
-        let ended_once = Arc::new(AtomicBool::new(false));
-        let ended_for_cb = Arc::clone(&ended_once);
+        let tracker = state.outbound_drag.clone();
         let app_for_cb = app.clone();
-        let filenames_for_cb = filenames.clone();
+        let payload_for_cb = payload.clone();
 
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
         let win_for_ui = window.clone();
 
         let dispatch = window.run_on_main_thread(move || {
+            if tx.is_closed() || !tracker.is_current(drag_gen) {
+                let _ = tx.send(Err("Drag cancelled.".to_string()));
+                return;
+            }
             let drag_item = drag::DragItem::Files(resolved_paths);
             let preview_icon = drag::Image::File(preview_icon_path);
             #[cfg(target_os = "linux")]
@@ -1301,7 +1386,7 @@ pub async fn start_native_drag(
                 }
                 // AppKit's beginDraggingSessionWithItems returns nil (which panics inside
                 // objc2-app-kit 0.3) if the primary mouse button is no longer held down.
-                if (objc2_app_kit::NSEvent::pressedMouseButtons() & 1) == 0 {
+                if !primary_pressed(objc2_app_kit::NSEvent::pressedMouseButtons()) {
                     let _ = tx.send(Err(
                         "Drag cancelled: release happened while preparing file. Drag again to export."
                             .to_string(),
@@ -1318,17 +1403,7 @@ pub async fn start_native_drag(
                     &source,
                     drag_item,
                     preview_icon,
-                    move |_result, _cursor_pos| {
-                        if !ended_for_cb.swap(true, Ordering::SeqCst) {
-                            app_for_cb.state::<AppState>().outbound_drag.end(drag_gen);
-                            let _ = app_for_cb.emit(
-                                "wzyrm://outbound-drag-end",
-                                OutboundDragEventPayload {
-                                    filenames: filenames_for_cb.clone(),
-                                },
-                            );
-                        }
-                    },
+                    move |_, _| finish_outbound_drag(&app_for_cb, &payload_for_cb),
                     drag::Options::default(),
                 )
             }))
@@ -1345,19 +1420,43 @@ pub async fn start_native_drag(
         });
 
         let final_res = match dispatch {
-            Ok(()) => rx
-                .await
-                .map_err(|_| "native drag dispatch cancelled".to_string())
-                .and_then(|r| r),
+            Ok(()) => {
+                let receipt = async {
+                    rx.await
+                        .unwrap_or_else(|_| Err("Native drag dispatch cancelled.".into()))
+                };
+                // DoDragDrop blocks through the entire user gesture. AppKit and GTK return on start.
+                #[cfg(not(target_os = "windows"))]
+                let receipt = async {
+                    tokio::time::timeout(Duration::from_secs(5), receipt)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err("Native drag did not start in time. Drag again.".into())
+                        })
+                };
+                receipt.await
+            }
             Err(e) => Err(format!("failed to dispatch native drag onto main thread: {e}")),
         };
 
-        if final_res.is_err() && !ended_once.swap(true, Ordering::SeqCst) {
-            state.outbound_drag.end(drag_gen);
-            let _ = app.emit(
-                "wzyrm://outbound-drag-end",
-                OutboundDragEventPayload { filenames },
-            );
+        if final_res.is_err() || cfg!(target_os = "windows") {
+            finish_outbound_drag(&app, &payload);
+        } else {
+            #[cfg(not(target_os = "windows"))]
+            tauri::async_runtime::spawn(async move {
+                #[cfg(target_os = "macos")]
+                app.state::<AppState>()
+                    .outbound_drag
+                    .wait_for_release(
+                        drag_gen,
+                        Duration::from_secs(1),
+                        objc2_app_kit::NSEvent::pressedMouseButtons,
+                    )
+                    .await;
+                #[cfg(target_os = "linux")]
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                finish_outbound_drag(&app, &payload);
+            });
         }
 
         final_res
@@ -1546,11 +1645,7 @@ pub async fn save_attachment_to_downloads(
     // Fast path: reuse drag-cache copy if already downloaded locally.
     if let Ok(cache_root) = drag_cache_root(&app) {
         let cached = cached_attachment_path(&cache_root, &att);
-        let cached_ok = tokio::fs::metadata(&cached)
-            .await
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
-        if cached_ok {
+        if att.cached(&cached).await {
             tokio::fs::copy(&cached, &dest.path)
                 .await
                 .map_err(|e| format!("failed to copy cached file to Downloads: {e}"))?;
@@ -1730,6 +1825,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_headers_and_stalled_bodies_expire_without_poisoning_a_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("wzyrm_idle_{}", std::process::id()));
+        let dest = dir.join("take.wav");
+        let client = reqwest::Client::new();
+        for partial in [false, true] {
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read_exact(&mut [0; 4]).await.unwrap();
+                if partial {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
+                        .await
+                        .unwrap();
+                }
+                std::future::pending::<()>().await
+            };
+            let download = download_with_limits(
+                &client,
+                &url,
+                None,
+                &dest,
+                Some(4),
+                Duration::from_millis(150),
+            );
+            tokio::select! {
+                _ = server => unreachable!(),
+                result = download => assert!(result.unwrap_err().contains("timed out")),
+                _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("drag download stalled"),
+            }
+            assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        }
+        for bytes in ["xx", "take"] {
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read_exact(&mut [0; 4]).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
+                    bytes.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let download =
+                download_with_limits(&client, &url, None, &dest, Some(4), Duration::from_secs(2));
+            let (_, result) = tokio::join!(server, download);
+            if bytes == "xx" {
+                assert!(result.unwrap_err().contains("incomplete"));
+                assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+            } else {
+                result.unwrap();
+                assert_eq!(std::fs::read(&dest).unwrap(), b"take");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn cancelling_a_drag_removes_incomplete_downloads() {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1827,6 +1981,25 @@ mod tests {
         assert_eq!(entries.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_original_files_use_the_reported_byte_count() {
+        let mut file: DragAttachment = serde_json::from_str(
+            r#"{"id":"a","filename":"a.wav","content_url":"/api/v1/attachments/a/content","size_bytes":42}"#,
+        ).unwrap();
+        assert_eq!(file.expected_size(), Some(42));
+        assert!(!file.valid_size(11));
+        assert!(file.valid_size(42));
+        for url in [
+            "/api/v1/attachments/a/slice?start_ms=0",
+            "/api/v1/attachments/a/video-slice?start_ms=0",
+            "blob:local",
+        ] {
+            file.content_url = url.into();
+            assert_eq!(file.expected_size(), None);
+            assert!(file.valid_size(11));
+        }
     }
 
     #[test]
@@ -1989,6 +2162,55 @@ mod tests {
         assert!(!tracker.is_active_at(t0 + Duration::from_secs(6)));
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_lost_appkit_callback_recovers_after_release_and_ignores_transient_samples() {
+        use std::cell::Cell;
+
+        let tracker = OutboundDragTracker::new();
+        let path = PathBuf::from("held");
+        let generation = tracker.begin_with_paths(vec![path.clone()]);
+        let samples = [1, 0, 3, 2, 0];
+        let index = Cell::new(0);
+        let interval = Duration::from_millis(1);
+        tracker
+            .wait_for_release(generation, interval, || {
+                assert_eq!(tracker.protected_paths(), vec![path.clone()]);
+                let i = index.replace(index.get() + 1);
+                samples[i]
+            })
+            .await;
+        assert_eq!(index.get(), samples.len());
+        assert!(tracker.end(generation));
+        assert!(!tracker.end(generation));
+        assert!(tracker.is_active());
+        assert!(tracker.protected_paths().is_empty());
+        let next = tracker.begin();
+        tracker
+            .wait_for_release(generation, interval, || panic!("sampled a new drag"))
+            .await;
+        assert!(!tracker.end(generation));
+        assert!(tracker.is_current(next));
+    }
+
+    #[test]
+    fn late_drag_ends_cannot_extend_grace_or_unprotect_another_drag() {
+        let tracker = OutboundDragTracker::new();
+        let start = Instant::now();
+        let g1 = tracker.begin_with_paths(vec![PathBuf::from("first")]);
+        tracker.end_at(g1, start);
+        assert!(tracker.protected_paths().is_empty());
+        tracker.end_at(g1, start + Duration::from_secs(2));
+        assert!(!tracker.is_active_at(start + Duration::from_secs(2)));
+
+        let path = PathBuf::from("next");
+        let g2 = tracker.begin_with_paths(vec![path.clone()]);
+        tracker.end(g1);
+        assert_eq!(tracker.protected_paths(), vec![path]);
+        tracker.end(g2);
+        assert!(tracker.protected_paths().is_empty());
+    }
+
     #[test]
     fn drag_attachment_deserializes_legacy_and_extended_fields() {
         let legacy: DragAttachment = serde_json::from_str(
@@ -2022,18 +2244,18 @@ mod tests {
         let req_count_srv = Arc::clone(&req_count);
 
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            for size in [1024, EAGER_PREWARM_MAX_BYTES + 1] {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 2048];
                 let _ = sock.read(&mut buf).await;
                 req_count_srv.fetch_add(1, Ordering::SeqCst);
-                let body = b"FAKE_MEDIA_PAYLOAD";
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
                 );
                 sock.write_all(resp.as_bytes()).await.unwrap();
-                sock.write_all(body).await.unwrap();
+                tokio::io::copy(&mut tokio::io::repeat(1).take(size), &mut sock)
+                    .await
+                    .unwrap();
             }
         });
 
@@ -2097,7 +2319,10 @@ mod tests {
         .unwrap();
         assert_eq!(demand_paths.len(), 2);
         assert!(Path::new(&demand_paths[0]).is_file());
-        assert!(Path::new(&demand_paths[1]).is_file());
+        assert_eq!(
+            std::fs::metadata(&demand_paths[1]).unwrap().len(),
+            EAGER_PREWARM_MAX_BYTES + 1
+        );
         assert_eq!(req_count.load(Ordering::SeqCst), 2);
 
         server.await.unwrap();

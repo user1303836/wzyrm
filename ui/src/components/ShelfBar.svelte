@@ -21,6 +21,7 @@
   import Icon from './Icon.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
+  import { watchDragReset } from '../lib/dragPreview';
 
   let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
     shelf: ShelfStore;
@@ -145,6 +146,8 @@
     origin = null;
   }
 
+  $effect(() => watchDragReset(resetDrag));
+
   function insideTrack(e: PointerEvent) {
     if (!track) return false;
     const box = track.getBoundingClientRect();
@@ -241,7 +244,7 @@
 </script>
 
 <svelte:window onpointermove={pointerMove} onpointerup={pointerUp}
-  onpointercancel={(e) => { if (origin?.pointer === e.pointerId) resetDrag(); }} onblur={resetDrag} />
+  onpointercancel={(e) => { if (origin?.pointer === e.pointerId) resetDrag(); }} />
 
 {#if entries.length}
   <div class="shelf mt-1 mx-3 sm:mx-5" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
