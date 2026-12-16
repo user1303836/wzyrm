@@ -6,9 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-16
+
+Focused dogfooding polish release — real saved MP4 video clips with previews, reliable macOS & remote Tailscale drag-out recovery, crisp sidebar focus rings, and compact Grid view cards for text notes and imageless links.
+
 ### Fixed
 
-- **Save Clip** now posts a playable MP4 with a thumbnail and scrub preview. **From** reopens the original selection, and earlier clip references still support **Drag Clip**.
+- **Real Saved Video Clips (`POST /api/v1/attachments/{id}/clips`):** Lightbox **Save Clip** now materializes a real, playable `.mp4` attachment with thumbnail, hover-scrub sprite, and duration metadata; **From** reopens the original source trim window, and legacy clip references continue supporting **Drag Clip**.
+- **Reliable Desktop Drag-Out & Focus Ring Polish:** Fixes stuck main-view drag-out on macOS and remote Tailscale hubs via bounded staging/thumbnail timeouts, hub-scoped drag caches, stale-selection pruning, and lost native drag-end recovery; fixes the clipped top-left blue sidebar `:focus-visible` corner.
+- **Compact Grid View Text & Link Cards:** Sizes pure text-note and imageless-link rows in Grid view tightly to their wrapped text height in both **Justified** and **Square** modes, and caps sparse single-item Justified rows consistently so lone notes, links, or photos never stretch across the full viewport height.
 
 ## [0.4.0] - 2026-12-15
 
