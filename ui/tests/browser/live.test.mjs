@@ -79,6 +79,34 @@ async function cardAction(page, card, name) {
   await page.getByRole('menuitem', { name, exact: true }).click();
 }
 
+test('Add a device keeps keyboard focus when a pairing retry replaces the focused button', async t => {
+  const page = await openPage(t);
+  const opener = page.locator('[data-sidebar-add-device]');
+  const panel = page.locator('[data-add-device-modal]');
+  const copy = panel.locator('[data-copy-pair-link]');
+  const session = {
+    id: 'fixture', method: 'tailscale', state: 'waiting', status: 'waiting', verify_code: '123456',
+    pair_url: baseURL + '/pair?token=fixture', expires_at: new Date(Date.now() + 60_000).toISOString()
+  };
+  let retry = false;
+  await page.route('**/api/v1/pairing**', route => {
+    if (retry) return route.fulfill({ json: session });
+    retry = true;
+    return route.fulfill({ status: 409, json: { message: 'Device unavailable' } });
+  });
+  await opener.press('Enter');
+  await panel.locator('[data-pair-mode-tailscale]').press('Enter');
+  await panel.getByRole('button', { name: 'Try again' }).press('Enter');
+  await copy.waitFor();
+  for (const key of [null, 'Tab', 'Shift+Tab']) {
+    if (key) await page.keyboard.press(key);
+    assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), key ?? 'After retry');
+  }
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
+  assert.ok(await opener.evaluate(el => el === document.activeElement));
+});
+
 test('a rename between the first empty bootstrap and socket connection is replayed', async t => {
   const general = await renameableGeneral(t);
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
