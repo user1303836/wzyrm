@@ -602,18 +602,19 @@ export function dataUrlToBlob(dataUrl) {
     return new Blob([bytes], { type: mime });
   }
 
-  let decoded;
-  try {
-    decoded = decodeURIComponent(payload);
-  } catch {
-    // Inline SVGs frequently contain unencoded "%" (e.g. width="100%").
-    decoded = payload.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
-      try {
-        return decodeURIComponent(seq);
-      } catch {
-        return seq;
+  // Percent escapes represent arbitrary bytes, alongside raw UTF-8 and literal SVG percents.
+  const bytes = new TextEncoder().encode(payload);
+  let written = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x25 && i + 2 < bytes.length) {
+      const hex = String.fromCharCode(bytes[i + 1], bytes[i + 2]);
+      if (/^[0-9a-f]{2}$/i.test(hex)) {
+        bytes[written++] = parseInt(hex, 16);
+        i += 2;
+        continue;
       }
-    });
+    }
+    bytes[written++] = bytes[i];
   }
-  return new Blob([decoded], { type: mime });
+  return new Blob([bytes.subarray(0, written)], { type: mime });
 }

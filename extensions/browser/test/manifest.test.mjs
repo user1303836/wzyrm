@@ -172,6 +172,10 @@ await test('dataUrlToBlob handles raw SVG percent signs, uppercase BASE64, and w
   assert.equal(upperB64.type, 'image/png');
   assert.equal(upperB64.size, 8);
 
+  const binary = dataUrlToBlob('data:image/png,%89PNG%0D%0A%1A%0A%00%FF');
+  assert.deepEqual([...new Uint8Array(await binary.arrayBuffer())], [137, 80, 78, 71, 13, 10, 26, 10, 0, 255]);
+  assert.equal(await dataUrlToBlob('data:image/svg+xml,雪%20%E2%98%83%25').text(), '雪 ☃%');
+
   assert.equal(inferImageFilename('DATA:IMAGE/SVG+XML,<svg/>', 'image/svg+xml', 1), 'image-2.svg');
 });
 
