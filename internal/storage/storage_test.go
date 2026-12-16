@@ -265,6 +265,30 @@ func TestS3StoreRoundTripAndReadThroughCache(t *testing.T) {
 		t.Fatalf("read-through mismatch: got %q", string(got))
 	}
 
+	t.Run("truncated remote", func(t *testing.T) {
+		for key := range objects {
+			objects[key] = data[:3]
+		}
+		if err := localCache.Delete(ctx, hash); err != nil {
+			t.Fatal(err)
+		}
+		if file, _, err := s3Store.Open(ctx, hash); err == nil {
+			file.Close()
+			t.Fatal("accepted a truncated object")
+		}
+		if n, size, err := localCache.Stats(); err != nil || n != 0 {
+			t.Errorf("cached damaged response: %d blobs, %d bytes, %v", n, size, err)
+		}
+		if _, _, err := s3Store.Put(ctx, bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		for _, remote := range objects {
+			if !bytes.Equal(remote, data) {
+				t.Errorf("re-upload left truncated object on remote: %q", remote)
+			}
+		}
+	})
+
 	mu.Lock()
 	for key := range objects {
 		objects[key] = bytes.Repeat([]byte{'?'}, len(data))
