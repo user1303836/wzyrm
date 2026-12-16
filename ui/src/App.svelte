@@ -17,7 +17,7 @@
   import { UndoStack, priorLocation, priorRoute, isUndoShortcut, type UndoAction } from './lib/undo';
   import {
     createNavHistory, navFromHash, sameWorkspace, savedViewState, workspaceQuery, workspaceState,
-    type NavSnapshot, type QuickFindState, type WorkspaceState
+    type NavSnapshot, type QuickFindState, type TabDumpHistory, type WorkspaceState
   } from './lib/navHistory';
   import { sheetStorageKey, type SheetPreferences } from './lib/contactSheet';
   import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
@@ -520,7 +520,10 @@
   let tabDumpRefreshNonce = $state(0);
   let actionsHeight = $state(0);
   let tabDumpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  let tabDumpViewRef: { clearSelection: () => boolean } | undefined = $state();
+  let tabDumpViewRef: {
+    clearSelection: () => boolean;
+    snapshot: (id: string) => TabDumpHistory | undefined;
+  } | undefined = $state();
   let tabDumpModalOpen = $state(false);
   let tabDumpModalChannelId = $state<string | null>(null);
   let pendingDeleteChannel = $state<Channel | null>(null);
@@ -588,7 +591,7 @@
   let readerQuote = $state.raw<Quote | null>(null);
   let readerMatch = $state.raw<MatchContext>();
   let noteMatch = $state.raw<{ id: string; match: MatchContext }>();
-  let selectedTabIds = $state.raw<string[]>([]);
+  let tabDumpInitial = $state.raw<TabDumpHistory>({});
   let readerLink = $state<LinkEmbed | null>(null);
 
   let disconnectWS: (() => void) | null = null;
@@ -1291,7 +1294,7 @@
     if (feedViewportEl) feedScroll.save(feedViewportEl.scrollTop);
     closeDrawers();
     activeArena = null;
-    selectedTabIds = selection;
+    tabDumpInitial = { selectedTabIds: selection };
     activeTabDumpId = id;
     clearSelection();
     navigation.push(before);
@@ -3435,7 +3438,7 @@
       piece: $state.snapshot(edit ?? lightboxEntry?.piece),
       overlayItemId: edit?.source_item_id ?? lightboxEntry?.item.id ?? readerLink?.item_id,
       activeTabDumpId: activeTabDumpId ?? undefined,
-      selectedTabIds: activeTabDumpId ? selectedTabIds : undefined,
+      ...(activeTabDumpId && (tabDumpViewRef?.snapshot(activeTabDumpId) ?? tabDumpInitial)),
       activeArenaItemId: activeArena?.parent.id,
       arenaSlug: activeArena?.collection.slug,
       arenaFocusId: activeArena?.initialFocus
@@ -3473,7 +3476,7 @@
     if ($sampleEditor) sampleEditor.set(null);
     lightboxEntry = readerLink = null;
     activeTabDumpId = state.activeTabDumpId ?? null;
-    selectedTabIds = state.selectedTabIds ?? [];
+    tabDumpInitial = { selectedTabIds: state.selectedTabIds, tabDumpView: state.tabDumpView };
     if (activeArena?.parent.id !== state.activeArenaItemId || activeArena?.collection.slug !== state.arenaSlug) {
       activeArena = null;
     }
@@ -5425,7 +5428,7 @@
             bind:this={tabDumpViewRef}
             bind:actionsHeight
             itemId={activeTabDumpId}
-            initialSelection={selectedTabIds}
+            initial={tabDumpInitial}
             {channels}
             {tauriMac}
             refreshNonce={tabDumpRefreshNonce}

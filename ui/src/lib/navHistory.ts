@@ -26,7 +26,20 @@ export interface WorkspaceState {
   filesSort: FileSort;
 }
 
-export interface NavSnapshot extends WorkspaceState {
+export type TabGroupMode = 'chronological' | 'site' | 'tag' | 'type';
+
+export interface TabDumpHistory {
+  selectedTabIds?: string[];
+  tabDumpView?: {
+    filterText: string;
+    groupBy: TabGroupMode;
+    mode: 'list' | 'grid';
+    destinationId: string;
+    scrollTop: number;
+  };
+}
+
+export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   activeNav: NavTarget;
   library?: LibraryHistory;
   scrollTop: number;
@@ -41,7 +54,6 @@ export interface NavSnapshot extends WorkspaceState {
   readerQuote?: Quote;
   piece?: MediaPiece;
   activeTabDumpId?: string;
-  selectedTabIds?: string[];
   activeArenaItemId?: string;
   arenaSlug?: string;
   arenaFocusId?: string;

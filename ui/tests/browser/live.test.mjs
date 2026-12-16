@@ -3457,6 +3457,49 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {
+  const page = await openPage(t);
+  const tabs = Array.from({ length: 24 }, (_, i) => ({
+    url: baseURL + '/research/' + i, title: i ? 'Study ' + i : 'Unrelated'
+  }));
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', { data: { title: 'Research', tabs } });
+  const { item } = await result.json();
+  await page.locator(`article[data-item-id="${item.id}"]`).press('Enter');
+  const filter = page.getByLabel('Filter tabs');
+  const action = name => page.getByRole('button', { name, exact: true });
+  await filter.fill('Study');
+  await action('By Site').click();
+  await action('Grid').click();
+  await action('Select Study 1').click();
+  await action('Select Study 2').click();
+  const destination = page.getByLabel('Destination channel');
+  await destination.selectOption({ label: '#notes' });
+  const list = page.locator('.dump > .overflow-y-auto');
+  await list.evaluate(el => el.scrollTop = 200);
+  const snapshot = () => page.locator('.dump').evaluate(el => ({
+    filter: el.querySelector('[aria-label="Filter tabs"]').value,
+    selected: Array.from(el.querySelectorAll('[aria-label^="Deselect Study"]'), b => b.ariaLabel),
+    destination: el.querySelector('[aria-label="Destination channel"]')?.value,
+    grouped: !!el.querySelector('[aria-label^="Select all in "]'),
+    grid: !!el.querySelector('[aria-label="Open Study 1 in browser"]'),
+    top: el.querySelector(':scope > .overflow-y-auto').scrollTop
+  }));
+  const before = await snapshot();
+  assert.ok(before.grouped && before.grid && before.top > 0 && before.selected.length === 2);
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.locator('main textarea').waitFor();
+  await page.goBack();
+  await action('Select Study 3').waitFor();
+  assert.deepEqual(await snapshot(), before);
+  await action('Clear selection').click();
+  await page.goForward();
+  await page.locator('main textarea').waitFor();
+  await page.goBack();
+  await action('Select Study 1').waitFor();
+  assert.equal(await filter.inputValue(), 'Study');
+  assert.equal(await destination.count(), 0);
+});
+
 test('a tapped Move submenu fits a short screen and Escape returns to its own trigger', async t => {
   const context = await browser.newContext({ baseURL, serviceWorkers: 'block', hasTouch: true });
   t.after(() => context.close());

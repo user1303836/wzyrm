@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { channelLabel, channelIndex } from '../lib/channels';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
@@ -11,8 +13,6 @@
   import TagLabel from './TagLabel.svelte';
   import TagInput from './TagInput.svelte';
   import { autofocus } from '../lib/focus';
-
-  type GroupMode = 'chronological' | 'site' | 'tag' | 'type';
 
   interface TabGroup {
     key: string;
@@ -38,7 +38,7 @@
 
   let {
     itemId,
-    initialSelection = [],
+    initial = {},
     actionsHeight = $bindable(0),
     channels,
     tauriMac = false,
@@ -56,7 +56,7 @@
     onToast
   }: {
     itemId: string;
-    initialSelection?: string[];
+    initial?: TabDumpHistory;
     actionsHeight?: number;
     channels: Channel[];
     tauriMac?: boolean;
@@ -94,6 +94,7 @@
   const bulkMoveSlug = $derived(channels.find((ch) => ch.id === bulkMoveId)?.slug ?? '');
   let bulkTagOpen = $state(false);
   let filterInput: HTMLInputElement;
+  let viewport: HTMLDivElement;
   let inlineTagInput: TagInput | undefined = $state();
 
   let addingTagItemId = $state<string | null>(null);
@@ -278,6 +279,7 @@
 
   async function loadDump(silent = false) {
     const reqSeq = ++loadRequestSeq;
+    const restoreTop = !detail && initial.tabDumpView?.scrollTop;
     if (!silent) {
       loading = true;
       loadError = null;
@@ -303,6 +305,10 @@
     } finally {
       if (reqSeq === loadRequestSeq) {
         loading = false;
+        if (restoreTop) {
+          await tick();
+          if (reqSeq === loadRequestSeq && viewport) viewport.scrollTop = restoreTop;
+        }
       }
     }
   }
@@ -318,9 +324,12 @@
       detail = null;
       loading = true;
       loadError = null;
-      selectedIds = new Set(initialSelection);
+      selectedIds = new Set(initial.selectedTabIds);
       lastCheckedId = null;
-      filterText = '';
+      filterText = initial.tabDumpView?.filterText ?? '';
+      groupBy = initial.tabDumpView?.groupBy ?? 'chronological';
+      dumpViewMode = initial.tabDumpView?.mode ?? 'list';
+      bulkMoveId = initial.tabDumpView?.destinationId ?? '';
       bulkTagOpen = false;
       addingTagItemId = null;
       loadDump(false);
@@ -343,6 +352,14 @@
       actionsHeight = 0;
     }
   });
+
+  export function snapshot(id: string): TabDumpHistory | undefined {
+    if (id !== loadedForId || !detail) return;
+    return {
+      selectedTabIds: [...selectedIds],
+      tabDumpView: { filterText, groupBy, mode: dumpViewMode, destinationId: bulkMoveId, scrollTop: viewport.scrollTop }
+    };
+  }
 
   export function clearSelection(): boolean {
     if (selectedIds.size === 0) return false;
@@ -847,7 +864,7 @@
   </div>
 
   <!-- Main scrollable tab triage workspace -->
-  <div class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
+  <div bind:this={viewport} class="flex-1 overflow-y-auto px-3 sm:px-6 py-4"
     style:padding-bottom={actionsHeight ? `${actionsHeight + 24}px` : undefined}
     style:scroll-padding-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
     <div class={`${dumpViewMode === 'grid' ? 'max-w-5xl' : 'max-w-4xl'} mx-auto pb-16 space-y-5`}>
