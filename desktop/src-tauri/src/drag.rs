@@ -58,6 +58,17 @@ pub struct DragAttachment {
 
 pub type DragFileInput = DragAttachment;
 
+fn cache_scope(fields: &[&str]) -> String {
+    // Credentials and URLs must never appear in a cache path.
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field);
+    }
+    let digest = format!("{:x}", hash.finalize());
+    digest[..24].to_owned()
+}
+
 impl DragAttachment {
     fn managed_original(&self) -> bool {
         // Derived audio/video URLs still carry the byte count of the original.
@@ -96,9 +107,7 @@ impl DragAttachment {
     fn scoped_path(&self, root: &Path, hub: &str, token: Option<&str>) -> PathBuf {
         let name = sanitize_filename(&self.filename);
         let id = sanitize_id(&self.id);
-        // Credentials and URLs must never appear in the filename or cache directory.
-        let mut hash = Sha256::new();
-        for field in [
+        let scope = cache_scope(&[
             hub,
             token.unwrap_or_default(),
             self.library_id.as_deref().unwrap_or_default(),
@@ -106,12 +115,8 @@ impl DragAttachment {
             &self.content_url,
             &name,
             self.blob_hash.as_deref().unwrap_or_default(),
-        ] {
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field);
-        }
-        let digest = format!("{:x}", hash.finalize());
-        root.join(format!("{id}_{}", &digest[..24])).join(name)
+        ]);
+        root.join(format!("{id}_{scope}")).join(name)
     }
 
     async fn cached(&self, path: &Path) -> bool {
@@ -1526,8 +1531,9 @@ pub async fn start_native_drag(
     }
 }
 
-pub fn revealed_attachment_path(
+fn revealed_attachment_path(
     cache_base: &Path,
+    scope: &str,
     attachment_id: &str,
     filename: &str,
 ) -> PathBuf {
@@ -1535,7 +1541,7 @@ pub fn revealed_attachment_path(
     let short_id = truncate_utf8_bytes(&safe_id, 48);
     let safe_name = sanitize_filename(filename);
     let combined = sanitize_filename(&format!("{short_id}_{safe_name}"));
-    cache_base.join("revealed").join(combined)
+    cache_base.join("revealed").join(scope).join(combined)
 }
 
 pub fn resolve_existing_local_path(local_path: Option<&str>) -> Option<PathBuf> {
@@ -1626,6 +1632,44 @@ pub fn reveal_in_finder(path: String) -> Result<(), String> {
     reveal_path_in_os_file_manager(&target).map(|_| ())
 }
 
+async fn prepare_reveal(
+    client: &reqwest::Client,
+    hub_cfg: &crate::hub::HubConfig,
+    cache_base: &Path,
+    attachment_id: &str,
+    filename: &str,
+    download_url: Option<&str>,
+    local_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    if crate::hub::is_loopback_url(&hub_cfg.url) {
+        if let Some(existing) = resolve_existing_local_path(local_path) {
+            return Ok(existing);
+        }
+    }
+    let scope = cache_scope(&[
+        &hub_cfg.url,
+        hub_cfg.token.as_deref().unwrap_or_default(),
+        hub_cfg.library_id.as_deref().unwrap_or_default(),
+        attachment_id,
+        download_url.unwrap_or_default(),
+    ]);
+    let dest = revealed_attachment_path(cache_base, &scope, attachment_id, filename);
+
+    let cached_ok = tokio::fs::symlink_metadata(&dest)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !cached_ok {
+        let raw_url = download_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("attachment is not available locally and no downloadUrl was provided")?;
+        let full_url = resolve_attachment_url(&hub_cfg.url, raw_url)?;
+        let scoped_token = auth_token_for_url(&hub_cfg.url, &full_url, hub_cfg.token.as_deref());
+        download_to_path(client, &full_url, scoped_token, &dest).await?;
+    }
+    Ok(normalize_os_path(dest))
+}
+
 #[tauri::command]
 pub async fn reveal_in_file_manager(
     app: AppHandle,
@@ -1635,37 +1679,20 @@ pub async fn reveal_in_file_manager(
     download_url: Option<String>,
     local_path: Option<String>,
 ) -> Result<String, String> {
-    let target = if let Some(existing) = resolve_existing_local_path(local_path.as_deref()) {
-        existing
-    } else {
-        let cache_base = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("failed to locate app cache dir: {e}"))?;
-        let dest = revealed_attachment_path(&cache_base, &attachment_id, &filename);
-
-        let cached_ok = tokio::fs::metadata(&dest)
-            .await
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
-
-        if !cached_ok {
-            let raw_url = download_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    "attachment is not available locally and no downloadUrl was provided".to_string()
-                })?;
-            let hub_cfg = crate::hub::load_hub_config(&app);
-            let full_url = resolve_attachment_url(&hub_cfg.url, raw_url)?;
-            let scoped_token =
-                auth_token_for_url(&hub_cfg.url, &full_url, hub_cfg.token.as_deref());
-            download_to_path(&state.http_client, &full_url, scoped_token, &dest).await?;
-        }
-
-        normalize_os_path(dest)
-    };
+    let cache_base = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("failed to locate app cache dir: {e}"))?;
+    let target = prepare_reveal(
+        &state.http_client,
+        &crate::hub::load_hub_config(&app),
+        &cache_base,
+        &attachment_id,
+        &filename,
+        download_url.as_deref(),
+        local_path.as_deref(),
+    )
+    .await?;
 
     tokio::task::spawn_blocking(move || reveal_path_in_os_file_manager(&target))
         .await
@@ -2178,20 +2205,69 @@ mod tests {
     #[test]
     fn revealed_attachment_path_sanitizes_and_enforces_byte_budget() {
         let base = PathBuf::from("/tmp/wzyrm-cache");
-        let normal = revealed_attachment_path(&base, "att_01JABC", "acid_loop_128bpm.wav");
-        assert_eq!(normal, base.join("revealed").join("att_01JABC_acid_loop_128bpm.wav"));
+        let folder = base.join("revealed").join("scope");
+        let normal = revealed_attachment_path(&base, "scope", "att_01JABC", "acid_loop_128bpm.wav");
+        assert_eq!(normal, folder.join("att_01JABC_acid_loop_128bpm.wav"));
 
-        let traversal = revealed_attachment_path(&base, "../../bad/id", "../../etc/passwd");
-        assert_eq!(traversal.parent(), Some(base.join("revealed").as_path()));
+        let traversal = revealed_attachment_path(&base, "scope", "../../bad/id", "../../etc/passwd");
+        assert_eq!(traversal.parent(), Some(folder.as_path()));
         assert_eq!(traversal.file_name().unwrap(), "bad_id_passwd");
 
         let long_id = "a".repeat(120);
         let long_name = format!("{}.wav", "🎵".repeat(65));
-        let bounded = revealed_attachment_path(&base, &long_id, &long_name);
+        let bounded = revealed_attachment_path(&base, "scope", &long_id, &long_name);
         let fname = bounded.file_name().unwrap().to_str().unwrap();
-        assert_eq!(bounded.parent(), Some(base.join("revealed").as_path()));
+        assert_eq!(bounded.parent(), Some(folder.as_path()));
         assert!(fname.len() <= MAX_FILENAME_BYTES, "len={}", fname.len());
         assert!(fname.ends_with(".wav"));
+    }
+
+    #[tokio::test]
+    async fn reveal_never_reuses_another_hubs_path_or_session() {
+        use crate::hub::HubConfig;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("wzyrm-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("take.wav");
+        std::fs::write(&local, b"unrelated").unwrap();
+        let client = reqwest::Client::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut hub = HubConfig {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("one".into()),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            for response in ["one", "two"] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.read_exact(&mut [0; 4]).await.unwrap();
+                let msg = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{response}"
+                );
+                sock.write_all(msg.as_bytes()).await.unwrap();
+            }
+        });
+        let url = Some("/api/v1/attachments/same/content");
+        let first = prepare_reveal(&client, &hub, &dir, "same", "take.wav", url, None)
+            .await
+            .unwrap();
+        hub.token = Some("two".into());
+        let second = prepare_reveal(&client, &hub, &dir, "same", "take.wav", url, None)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        hub.url = "https://remote.invalid".into();
+        let other = prepare_reveal(&client, &hub, &dir, "same", "take.wav", None, local.to_str());
+        let got_local = other.await.ok();
+        assert_eq!(
+            (std::fs::read(&second).unwrap(), got_local),
+            (b"two".to_vec(), None)
+        );
+        hub.url = "http://localhost".into();
+        let original = prepare_reveal(&client, &hub, &dir, "same", "take.wav", None, local.to_str());
+        assert_eq!(original.await.unwrap(), local);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
