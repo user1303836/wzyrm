@@ -39,37 +39,43 @@ func runMCPServerRW(ctx context.Context, client *Client, in io.Reader, out io.Wr
 			Method  string          `json:"method"`
 			Params  json.RawMessage `json:"params"`
 		}
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      nil,
-				"error": map[string]any{
-					"code":    -32700,
-					"message": "parse error",
-				},
-			})
+		decodeErr := json.Unmarshal([]byte(line), &req)
+		id := bytes.TrimSpace(req.ID)
+		validID := len(id) == 0 || id[0] == '"' || id[0] == '-' || (id[0] >= '0' && id[0] <= '9') || bytes.Equal(id, []byte("null"))
+		if decodeErr != nil || req.JSONRPC != "2.0" || req.Method == "" || !validID {
+			code, message := -32600, "invalid request"
+			if decodeErr != nil && !json.Valid([]byte(line)) {
+				code, message = -32700, "parse error"
+			}
+			if !validID || decodeErr != nil {
+				req.ID = nil
+			}
+			if err := enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"error": map[string]any{"code": code, "message": message},
+			}); err != nil {
+				return err
+			}
 			continue
 		}
-		trimmedID := bytes.TrimSpace(req.ID)
 		// JSON-RPC 2.0 notifications omit `id` (or use `notifications/*` with null id) and expect no response.
-		if len(trimmedID) == 0 || (bytes.Equal(trimmedID, []byte("null")) && strings.HasPrefix(req.Method, "notifications/")) {
+		if len(id) == 0 || (bytes.Equal(id, []byte("null")) && strings.HasPrefix(req.Method, "notifications/")) {
 			continue
 		}
-
-		var idVal any
-		_ = json.Unmarshal(trimmedID, &idVal)
 
 		res, rpcErr := handleMCPMethod(ctx, client, req.Method, req.Params)
 		resp := map[string]any{
 			"jsonrpc": "2.0",
-			"id":      idVal,
+			"id":      req.ID,
 		}
 		if rpcErr != nil {
 			resp["error"] = rpcErr
 		} else {
 			resp["result"] = res
 		}
-		_ = enc.Encode(resp)
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
 	}
 	return scanner.Err()
 }
