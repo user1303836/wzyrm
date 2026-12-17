@@ -112,6 +112,9 @@
   let viewportHeight = $state(0);
   let windowTop = $state(0);
   let scrollStep = $state(0);
+  let scrubbing = $state(false);
+  let zoomEnd = 0;
+  $effect(() => () => clearTimeout(zoomEnd));
   let focused = $state('');
   let collapsed = $state.raw(new Set<string>());
   let expanded = $state.raw(new Set<string>());
@@ -301,7 +304,8 @@
   function visibleCells(cells: typeof sheet.cells) {
     if (!windowed) return cells;
     // Leave time to load the next rows even when a fling crosses several in a frame.
-    const overscan = Math.min(preferences.size * 10, Math.max(480, (preferences.size + 12) * 3, scrollStep * 3));
+    const row = preferences.size + 12;
+    const overscan = scrubbing ? Math.max(240, row) : Math.min(preferences.size * 10, Math.max(480, row * 3, scrollStep * 3));
     const top = windowTop - overscan, bottom = windowTop + viewportHeight + overscan;
     const active = tabStop, post = focusedCell?.tile.item;
     const gallery = (post?.attachments?.length ?? 0) <= windowThreshold ? post : undefined;
@@ -326,6 +330,7 @@
       top = viewport.scrollTop;
       if (lock?.scrollTop === top) return;
       lock = undefined;
+      scrubbing = false;
       cancelAnimationFrame(settle);
       if (!pending) pending = requestAnimationFrame(() => {
         pending = 0;
@@ -413,6 +418,11 @@
   }
 
   function changePreferences(change: Partial<SheetPreferences>) {
+    if (change.size !== undefined) {
+      scrubbing = !!zoomEnd;
+      clearTimeout(zoomEnd);
+      zoomEnd = window.setTimeout(() => { scrubbing = false; zoomEnd = 0; }, 80);
+    }
     showStackNotice = change.stackDuplicates === true || (change.stackDuplicates === false && !grouped.stackCount)
       || (stacking && change.groupByDate !== undefined);
     if (change.stackDuplicates === false || change.groupByDate !== undefined) expanded = new Set();
