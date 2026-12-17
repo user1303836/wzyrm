@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-16
+
+Focused macOS desktop drag-out reliability release — fixes six intermittent image drag-out failure paths across WKWebView, AppKit, remote staging, and preview surfaces.
+
+### Fixed
+
+- **WKWebView Pointer & First-Press Image Drag-Out:** Enables `acceptFirstMouse` on the Main, Quick Find, and detached Shelf windows so grabbing an image directly from another focused app works on the first press; captures the stable containing control instead of replaceable thumbnail nodes; preserves activation across `visibilitychange`; and allows trusted captured macOS mouse drags to defer an empty `pointermove` `buttons` mask to AppKit's physical button check instead of silently falling through to Lightbox.
+- **Native macOS AppKit Drag Session Stability (`desktop/src-tauri/src/drag/macos.rs`):** Tracks the real initiating `LeftMouseDown`/`LeftMouseUp` event and press generation on the main thread, validates source window and physical button state, safely handles nullable `beginDraggingSessionWithItems` rejections without panicking, retries once with a fresh synthetic drag event while held, validates drag icons with a bundled PNG fallback, and prevents stale completion callbacks from clearing newer sessions.
+- **Faster Cold/Remote Staging, Escape Precedence & Preview Drag Surfaces:** Retries transient hover-prewarm download failures once while the pointer stays held, surfaces library-scope aborts instead of failing silently, removes the 50 ms post-staging preview/eviction wait before handing ready originals to AppKit, prioritizes cancelling in-flight drag previews on `Escape` before closing Lightbox or Quick Find, and connects native outbound original-file drag handlers to fitted Lightbox, Lightbox Compare, Lightbox Filmstrip, Inspector previews, and References.
+
 ## [0.4.2] - 2026-12-16
 
 Major reliability, data-integrity, and whole-stack performance release — 71 verified frontend, backend, desktop, browser extension, and CLI/MCP bug fixes plus verified SQLite, media, Grid, Quick Find, and Sample Editor speedups.
