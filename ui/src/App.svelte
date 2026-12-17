@@ -8,7 +8,7 @@
   import { dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -371,6 +371,7 @@
   let feedRequestSeq = 0;
   let feedSearch: AbortController | undefined;
   let historyRequest: AbortController | undefined;
+  let restoringAnchor = false;
   let historyChanges: Map<string, Item | null> | undefined;
   let countRequest: AbortController | undefined;
   let countTimer: ReturnType<typeof setTimeout>;
@@ -872,7 +873,7 @@
     untrack(() => {
       const viewport = feedViewportEl;
       const scroll = feedScroll;
-      if (historyRequest || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
+      if (historyRequest || restoringAnchor || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
       const anchor = captureFeedAnchor(viewport);
       if (!anchor) return;
       void tick().then(() => {
@@ -2957,13 +2958,18 @@
     if (restore || sort !== 'newest') feedScroll.save(restore?.scrollTop ?? 0);
   }
 
+  function historyAnchor(viewport: HTMLElement) {
+    // A windowed stream's estimated height can change even on the first page.
+    const estimated = viewMode === 'stream' && hasFeedWindow(viewport);
+    if (hasNewer || (items.length > 100 || estimated) && awayFromLatest) return visibleAnchor(viewport);
+  }
+
   async function loadFeed(
     nav: NavTarget,
     opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot; retryDelays?: readonly number[] }
   ) {
     const history = nav.kind === 'channel' || nav.kind === 'lens';
-    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && (hasNewer || items.length > 100 && awayFromLatest)
-      && feedViewportEl ? visibleAnchor(feedViewportEl) : undefined);
+    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && feedViewportEl ? historyAnchor(feedViewportEl) : undefined);
     if (opts?.silent) invalidateFeeds();
     else if (!opts?.warm) {
       liveChannelId = undefined;
@@ -3102,7 +3108,10 @@
     } finally {
       if (reqSeq === feedRequestSeq) {
         loadingFeed = false;
+        // Don't overwrite Back's saved position with the cached page's temporary offset.
+        restoringAnchor = !!anchor;
         await tick();
+        restoringAnchor = false;
         if (reqSeq !== feedRequestSeq) return;
         if (anchor && feedViewportEl) {
           feedScroll.release();
@@ -3439,8 +3448,7 @@
       library: libraryView ? audioBrowser?.libraryHistory() ?? browseRef?.libraryHistory?.() : undefined,
       ...currentWorkspace, dateFilter: $state.snapshot(dateFilter),
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
-      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') && (hasNewer || items.length > 100 && awayFromLatest)
-        ? visibleAnchor(viewport) : undefined,
+      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') ? historyAnchor(viewport) : undefined,
       following: viewport ? viewMode === 'stream' && !feedScroll.reading && atEnd(viewport) : navigation.current?.following,
       focusedItemId,
       quickFind: quickFind && (quickFindRef?.snapshot() ?? quickFind),

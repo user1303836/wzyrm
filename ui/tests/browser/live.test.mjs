@@ -4848,6 +4848,23 @@ test('a windowed stream holds the reading line across history, preserves drafts 
   await page.locator('[data-channel-drop-slug="recordings"]').click();
   await card(219).waitFor();
   assert.ok((await scrollState(feed)).gap <= 1);
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight * .75);
+  await scrollState(feed);
+  const reading = await feed.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const post = [...el.querySelectorAll('article')].find(row => row.getBoundingClientRect().top >= top);
+    return { id: post.dataset.itemId, y: post.getBoundingClientRect().top };
+  });
+  await page.locator('[data-channel-drop-slug="general"]').first().click();
+  await card(219).waitFor({ state: 'detached' });
+  await page.goBack();
+  const restored = feed.locator(`article[data-item-id="${reading.id}"]`);
+  await page.waitForFunction(({ id, y }) => {
+    const post = document.querySelector(`article[data-item-id="${id}"]`);
+    return post && Math.abs(post.getBoundingClientRect().top - y) <= 1;
+  }, reading);
+  await scrollState(feed);
+  assert.ok(Math.abs((await restored.boundingBox()).y - reading.y) <= 1);
   const held = Promise.withResolvers();
   await page.route(url => url.searchParams.has('before_id'), route => held.resolve(route), { times: 1 });
   await feed.evaluate(el => el.scrollTop = 95);

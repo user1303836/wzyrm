@@ -11,6 +11,10 @@ export interface FeedAnchor {
 type RevealRow = (id: string, rowKey?: string) => void;
 const windows = new WeakMap<HTMLElement, RevealRow>();
 
+export function hasFeedWindow(viewport: HTMLElement) {
+  return windows.has(viewport);
+}
+
 export function registerFeedWindow(viewport: HTMLElement, reveal: RevealRow) {
   windows.set(viewport, reveal);
   return () => { windows.delete(viewport); };
