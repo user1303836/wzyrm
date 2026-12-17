@@ -63,6 +63,12 @@ func TestCopyEntriesToThread(t *testing.T) {
 	if items[1].Metadata["audio_regions"].(map[string]any)[b.ID] == nil || len(items[0].Metadata["audio_regions"].(map[string]any)) != 0 {
 		t.Fatal("audio region was lost or leaked to another file")
 	}
+	var indexed int
+	err = d.sql.QueryRowContext(ctx, `SELECT count(*) FROM file_index f JOIN items i ON i.id=f.item_id
+		WHERE i.thread_id=? AND f.channel_id=? AND f.filename IN ('hero.jpg', 'live.wav')`, th.ID, post.ChannelID).Scan(&indexed)
+	if err != nil || indexed != 4 {
+		t.Fatalf("file index contains %d of 4 copied files: %v", indexed, err)
+	}
 	hits, err := d.Search(ctx, ParseSearchQuery("summer tag:cover"))
 	if err != nil || len(hits) != 3 {
 		t.Fatal("search", hits, err)

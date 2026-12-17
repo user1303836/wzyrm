@@ -81,11 +81,12 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 	}
 
 	ids := make([]string, len(in.Entries))
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `UPDATE meta SET value=value+?1 WHERE key='seq' RETURNING value-?1`, len(ids)).Scan(&seq); err != nil {
+		return nil, nil, err
+	}
 	for i, entry := range in.Entries {
-		seq, err := d.nextSeqTx(ctx, tx)
-		if err != nil {
-			return nil, nil, err
-		}
+		seq++
 		id := d.NewID()
 		ids[i] = id
 		res, err := tx.ExecContext(ctx, `INSERT INTO items
@@ -101,12 +102,15 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 		if err := d.copyContentsTx(ctx, tx, entry, id, stamp, in.LinkPreview); err != nil {
 			return nil, nil, err
 		}
-		if err := d.insertItemFTSTx(ctx, tx, id); err != nil {
+		if err := d.indexItemTx(ctx, tx, id, false); err != nil {
 			return nil, nil, err
 		}
 	}
 
 	data, _ := json.Marshal(ids)
+	if err := indexFiles(ctx, tx, "a.item_id IN (SELECT value FROM json_each(?))", string(data)); err != nil {
+		return nil, nil, err
+	}
 	items, err := d.hydratePage(ctx, tx, string(data), len(ids), true)
 	if err != nil {
 		return nil, nil, err
