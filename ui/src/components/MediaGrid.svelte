@@ -551,6 +551,12 @@
     if (drag && suppressClickAfterDrag && !frame) frame = requestAnimationFrame(paintMarquee);
   }
 
+  $effect(() => {
+    // Late image dimensions can repack rows without resizing the canvas.
+    void sheet.cells;
+    scheduleMarquee();
+  });
+
   function paintMarquee(now?: number) {
     frame = 0;
     if (!drag || !scrollContainer) return;

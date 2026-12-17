@@ -133,6 +133,35 @@ test('Grid marquee covers date space, margins, gutters and modified tiles with r
   }
 });
 
+async function assertBandMatchesTiles(page, start, end) {
+  await page.waitForFunction(({ start, end }) => [...document.querySelectorAll('[data-sheet-cell]')].every(el => {
+    const r = el.getBoundingClientRect();
+    const inside = r.right > start[0] && r.left < end[0] && r.bottom > start[1] && r.top < end[1];
+    return el.classList.contains('selected') === inside;
+  }), { start, end }, { timeout: 2000 });
+}
+
+test('a stationary marquee follows a repacked row even when the canvas stays the same size', async t => {
+  const { page } = await fixture(t, { count: 6 });
+  await grid(page);
+  const cell = page.locator(tile).first();
+  const first = await cell.boundingBox();
+  const from = [first.x - 6, first.y + 5], to = [first.x + 512, first.y + 58];
+  await startBand(page, from, to);
+  await assertBandMatchesTiles(page, from, to);
+  const initial = await picked(page);
+  await page.getByRole('slider', { name: 'Thumbnail size' }).evaluate(el => {
+    el.value = '110';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.waitForFunction(w => document.querySelector('[data-sheet-cell]').getBoundingClientRect().width < w, first.width);
+  await assertBandMatchesTiles(page, from, to);
+  const repacked = await picked(page);
+  assert.ok(repacked.length > initial.length);
+  await release(page);
+  assert.deepEqual(await picked(page), repacked);
+});
+
 test('Grid edge scroll extends and retracts the same content-coordinate marquee across screens', async t => {
   const { page } = await fixture(t, { count: 84 });
   await grid(page);
@@ -683,7 +712,9 @@ for (const theme of ['light', 'charcoal']) {
     const first = await cells.first().boundingBox();
     const box = await page.locator(feed).boundingBox();
     const from = [first.x - 7, first.y - 7];
-    await startBand(page, from, [first.x + box.width * 0.65, first.y + 260]);
+    const to = [first.x + box.width * 0.65, first.y + 260];
+    await startBand(page, from, to);
+    await assertBandMatchesTiles(page, from, to);
     const count = (await picked(page)).length;
     assert.ok(count > 4 && count < 18);
     await capture('marquee');
