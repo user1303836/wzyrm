@@ -2,15 +2,101 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
+
+func TestUpgradeV020AudioLibrary(t *testing.T) {
+	dir := t.TempDir()
+	fixture, err := os.ReadFile("testdata/library_v020.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.NewLocalStore(filepath.Join(dir, "blobs"), filepath.Join(dir, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := store.Put(t.Context(), strings.NewReader("RIFF1234WAVE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := sql.Open("sqlite", filepath.Join(dir, "wzyrm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(string(fixture)); err != nil {
+		old.Close()
+		t.Fatal(err)
+	}
+	_, err = old.Exec(`UPDATE attachments SET blob_hash=?,size_bytes=? WHERE id='bounce'`, hash, size)
+	old.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"first open", "reopen"} {
+		t.Run(name, func(t *testing.T) {
+			s, d := newTestServerAt(t, dir)
+			if id, err := d.LibraryID(t.Context()); err != nil || id != "legacy-library" {
+				t.Fatalf("library %q, %v", id, err)
+			}
+			h := s.Handler()
+			get := func(path string, ids ...string) db.FilePage {
+				t.Helper()
+				rec := doReq(h, "GET", "/api/v1/"+path, nil, nil)
+				var page db.FilePage
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &page) != nil {
+					t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+				}
+				var got []string
+				for _, row := range page.Rows {
+					got = append(got, row.AttachmentID)
+				}
+				if !slices.Equal(got, ids) || page.TotalCount != len(ids) || page.HasMore {
+					t.Fatalf("%s: %v, count %d, more %v", path, got, page.TotalCount, page.HasMore)
+				}
+				return page
+			}
+			audio := get("audio", "bounce", "mix", "loop", "take")
+			if len(audio.Items) != 2 || audio.Channels["audio"] != 4 || audio.Keys["Am"] != 1 {
+				t.Fatalf("audio: %+v", audio)
+			}
+			get("audio?bpm_min=90&sort=bpm_asc", "mix", "loop")
+			get("files", "bounce", "zip", "score", "mix", "loop", "take")
+			get("files?kind=other", "zip")
+			edit := get("files?ext=wav", "bounce")
+			if len(edit.Items) != 1 || edit.Items[0].Metadata["derived_kind"] != "audio_edit" ||
+				len(edit.Items[0].Refs) != 1 || edit.Items[0].Refs[0].TargetItemID != "original" ||
+				len(edit.Items[0].Attachments) != 1 {
+				t.Fatalf("edit: %+v", edit.Items)
+			}
+			url := edit.Items[0].Attachments[0].ContentURL
+			const origin = "tauri://localhost"
+			rec := doReq(h, "GET", url, nil, map[string]string{"Range": "bytes=8-11", "Origin": origin})
+			if rec.Code != 206 || rec.Body.String() != "WAVE" || rec.Header().Get("Content-Range") != "bytes 8-11/12" ||
+				rec.Header().Get("Content-Type") != "audio/wav" || rec.Header().Get("Access-Control-Allow-Origin") != origin {
+				t.Fatalf("seek: %d %v %s", rec.Code, rec.Header(), rec.Body)
+			}
+			preflight := doReq(h, "OPTIONS", url, nil, map[string]string{
+				"Origin": origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization,range",
+			})
+			if preflight.Code != 204 || !strings.Contains(preflight.Header().Get("Access-Control-Allow-Headers"), "Range") {
+				t.Fatalf("seek preflight: %d %v", preflight.Code, preflight.Header())
+			}
+		})
+	}
+}
 
 func TestLargeLibraryRetrieval(t *testing.T) {
 	s, database := newTestServer(t)
