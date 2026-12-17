@@ -66,6 +66,9 @@ pub fn run() {
             icons::set_dock_icon();
 
             let cfg = hub::load_hub_config(app.handle());
+            if cfg.autostart_local && hub::is_loopback_url(&cfg.url) {
+                hub::autostart_local_hub(app.handle());
+            }
 
             // Build `main` from tauri.conf.json here so external link navigation & target=_blank handlers attach.
             if let Some(main_cfg) = app.config().app.windows.first().cloned() {
@@ -98,13 +101,6 @@ pub fn run() {
                 app.state::<AppState>()
                     .clipboard
                     .set_enabled(app.handle(), true);
-            }
-
-            if cfg.autostart_local && hub::is_loopback_url(&cfg.url) {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = hub::ensure_local_hub_running(&handle).await;
-                });
             }
 
             // Support passing local files via CLI args (e.g. dropping onto Windows .exe).
