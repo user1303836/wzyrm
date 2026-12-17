@@ -669,10 +669,14 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 		if p != nil && (decodePath == "" || att.Width == nil || att.Height == nil) {
 			if inPath, err := p.ResolveInputPath(ctx, att); err == nil {
 				if f, err := os.Open(inPath); err == nil {
+					orientation, _ := imageProperties(f)
 					if cfg, fmtName, decErr := image.DecodeConfig(f); decErr == nil {
 						format = fmtName
 						if (att.Width == nil || att.Height == nil) && cfg.Width > 0 {
 							wv, hv := cfg.Width, cfg.Height
+							if orientation >= 5 {
+								wv, hv = hv, wv
+							}
 							wPtr, hPtr = &wv, &hv
 						}
 					}
@@ -684,6 +688,12 @@ func (p *Processor) ExtractAttachmentMetadata(ctx context.Context, att *model.At
 			}
 		}
 		if decodePath != "" && !strings.Contains(strings.ToLower(att.MimeType), "svg") {
+			if p != nil && decodePath != att.ThumbPath {
+				if p.acquireImageSlot(ctx) != nil {
+					return nil, update
+				}
+				defer p.releaseImageSlot()
+			}
 			if f, err := os.Open(decodePath); err == nil {
 				decoded, fmtName, decErr := decodeVisual(f)
 				f.Close()
