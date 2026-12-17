@@ -4318,6 +4318,14 @@ test('large library finds old files and samples and keeps the Quick Find cursor 
   assert.equal(ids.length, 60);
   assert.equal(new Set(ids).size, 60);
   assert.equal(await page.getByRole('button', { name: 'Show more results' }).count(), 0);
+  const last = results.getByRole('option').last();
+  const description = () => last.evaluate(el => el.getAttribute('aria-describedby').split(' ')
+    .map(id => document.getElementById(id).textContent));
+  const original = await description();
+  const height = await results.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollHeight; });
+  await last.locator('.thumb').waitFor();
+  assert.deepEqual(await description(), original);
+  assert.equal(await results.evaluate(el => el.scrollHeight), height);
 });
 
 test('Lightbox history restores the active comparison, swapped sides and an explicit exit', async t => {
