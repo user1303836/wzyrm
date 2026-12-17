@@ -79,7 +79,7 @@ Keep the library computer awake and online. **Keep running in background** lets 
 
 ### Send something between devices
 
-For later saves, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. **From devices** and an empty global Quick Find keep saves from other devices within reach.
+For later saves, use the arrival above the status strip to drag, copy, keep on the Shelf or **Show** the post. A dot on **Devices** in the sidebar signals a new save from another device. Choose **Devices** to open **From devices**, or open Quick Find with an empty search.
 
 - **Paste on your computer.** In Android’s share sheet, turn on **Copy to computer clipboard** for this share. For an existing file or note, choose **Send to other devices' clipboard** from its menu. Paste after the receiving computer confirms the copy. Ordinary saves leave the clipboard alone.
 - **Receiving** is on by default for paired devices and the hub computer. Change **Accept clipboard handoffs from my paired devices** in **Settings → General** on each receiver. Keep the receiving app connected. Reopening it won’t replace the clipboard with an old request. Browsers may require a tap on **Copy**.

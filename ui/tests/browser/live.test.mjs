@@ -1,52 +1,16 @@
 // Run with Playwright available to Node and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
+import { startHub } from './hub.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 let browser, closeHub, home, baseURL, generalItems;
-
-async function startHub() {
-  const binary = resolve(process.env.WZYRM_TEST_DAEMON);
-  const socket = createServer().listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const listen = '127.0.0.1:' + socket.address().port;
-  await new Promise(done => socket.close(done));
-  const baseURL = 'http://' + listen;
-  const home = await mkdtemp(join(tmpdir(), 'wzyrm-bughunt-'));
-  const daemon = spawn(binary, ['--data-dir', home, '--listen', listen, '--ts-mode', 'none'], {
-    env: { HOME: home, WZYRM_DATA_DIR: home, WZYRM_LAN_DISCOVERY: 'false', WZYRM_AUTO_DOWNLOAD_MEDIA: 'false' },
-    stdio: 'inherit'
-  });
-  async function close() {
-    if (daemon.pid && daemon.exitCode === null) {
-      const exited = once(daemon, 'exit');
-      daemon.kill();
-      await exited;
-    }
-    await rm(home, { recursive: true, force: true });
-  }
-  try {
-    await once(daemon, 'spawn');
-    for (let i = 0; i < 100; ++i) {
-      if (daemon.exitCode !== null) throw new Error('Test hub exited');
-      if (await fetch(baseURL).then(r => r.ok).catch(() => false)) return { baseURL, home, close };
-      await delay(50);
-    }
-    throw new Error('Test hub did not start');
-  } catch (err) {
-    await close();
-    throw err;
-  }
-}
 
 before(async () => {
   ({ home, baseURL, close: closeHub } = await startHub());

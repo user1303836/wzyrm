@@ -302,7 +302,7 @@ export const CUSTOM_THEME_STARTER_TEMPLATE = `/* @wzyrm-theme
   --wave-played: #1d4ed8;
 }
 
-/* Stable layout hooks: rail, header, feed, card, composer, status-strip,
+/* Stable layout hooks: rail, lenses, header, feed, card, composer, status-strip,
    pinned-drawer, thread-drawer, quick-find, quick-capture, float-board, reader,
    modal, contact-sheet, files-list, shelf, staged-attachments */
 

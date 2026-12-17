@@ -23,6 +23,33 @@ export interface SidebarPrefs {
   showAll: boolean;
 }
 
+// A saved order can put other lenses on either side of Everything.
+export function lensRows(visible: GlobalLens[]): GlobalLens[][] {
+  function group(ids: GlobalLens[]) {
+    if (ids.length <= 3) return ids.length ? [ids] : [];
+    const split = Math.ceil(ids.length / 2);
+    return [ids.slice(0, split), ids.slice(split)];
+  }
+  const anchor = visible.indexOf('everything');
+  if (anchor < 0) return group(visible);
+  return [...group(visible.slice(0, anchor)), ['everything'], ...group(visible.slice(anchor + 1))];
+}
+
+const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+
+export function lensTile(id: GlobalLens, wide: boolean, libraryCount: number, freshDevices: boolean) {
+  const { label, icon } = lenses[id];
+  const fresh = id === 'recent' && freshDevices;
+  const count = id === 'everything' && libraryCount > 0 ? libraryCount : 0;
+  const description = fresh ? 'New saves from another device' : count
+    ? `${count.toLocaleString()} ${count === 1 ? 'item' : 'items'} in library` : undefined;
+  return {
+    label, icon, fresh, description,
+    caption: id === 'recent' && !wide ? 'Devices' : label,
+    count: count ? compactCount.format(count).replace('K', 'k') : ''
+  };
+}
+
 export function clampSidebarWidth(width: number) {
   return Number.isFinite(width)
     ? Math.max(sidebarWidth.min, Math.min(sidebarWidth.max, Math.round(width)))

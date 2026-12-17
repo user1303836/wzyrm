@@ -289,6 +289,10 @@
 
 :where(:root[data-low-contrast-hover]) { --accent-hover-ink: var(--ink-primary); }
 
+:where([data-wzyrm-part="lenses"]) {
+  --lens-active-border: color-mix(in srgb, var(--accent) 70%, var(--accent-border));
+}
+
 html,
 body,
 #app {

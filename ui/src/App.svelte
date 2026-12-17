@@ -463,6 +463,7 @@
   let device = $state.raw<DeviceIdentity>({ name: detectDefaultDevice() });
   let acceptHandoffs = $state(acceptsHandoffs());
   let incoming = $state<IncomingDeviceToast>();
+  let freshDeviceSaves = $state.raw<Pick<Item, 'id' | 'channel_id' | 'thread_id'>[]>([]);
   let composeHeight = $state(0);
   let toastHeight = $state(0);
   let connectionRevision = $state(0);
@@ -2300,6 +2301,7 @@
         quietSession = undefined;
         resetRecovery();
         connectionRevision++;
+        freshDeviceSaves = [];
         latestSeq = 0;
         pickedCapture = undefined;
         channels = [];
@@ -2461,6 +2463,7 @@
   async function handleLibraryRestored() {
     clearLocalCache(feedHub, activeLibraryId);
     resetRecovery();
+    freshDeviceSaves = [];
     storageInitialAction = 'none';
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -3527,6 +3530,7 @@
     readerLink = lightboxEntry = null;
     pickedCapture = undefined;
     activeNav = nav;
+    if (recentView) freshDeviceSaves = [];
     revealFeed();
     aroundAnchor = null;
     activeArena = null;
@@ -3626,6 +3630,7 @@
 
   async function jumpToItem(item: Item, initial = false) {
     item = currentChannels.item(item);
+    freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== item.id);
     if (!quickFind) rememberOpened(activeLibraryId, item.id);
     const origin = item.metadata?.arena_parent_id;
     if (item.actor_id === 'system:arena' && item.thread_id && typeof origin === 'string') {
@@ -3794,11 +3799,20 @@
     return saved;
   }
 
+  function markDeviceSave({ id, channel_id, thread_id }: Item) {
+    const others = freshDeviceSaves.filter(save => save.id !== id);
+    freshDeviceSaves = [...others.slice(-199), { id, channel_id, thread_id }];
+  }
+
   function reconcileSource(id: string, source?: Item) {
     pendingPinnedChanges?.add(id);
     pendingReplyChanges?.add(id);
     reconcileDragFiles(id, source);
     incoming?.reconcile(id, source);
+    const fresh = freshDeviceSaves.find(save => save.id === id);
+    if (source && fresh && (source.channel_id !== fresh.channel_id || source.thread_id !== fresh.thread_id)) {
+      markDeviceSave(source);
+    }
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
     if (selectedAttachments.some(missing)) {
@@ -3911,6 +3925,7 @@
   }
 
   function handleItemRemoved(itemId: string) {
+    freshDeviceSaves = freshDeviceSaves.filter(save => save.id !== itemId);
     undo.forget('clip:' + itemId);
     if (recallId === itemId) recallId = undefined;
     reconcileSource(itemId);
@@ -3949,7 +3964,8 @@
 
   function handleContainerRemoved(ev: Pick<WSEvent, 'type' | 'channel_id' | 'thread_id' | 'payload'>) {
     const channel = ev.type === 'channel.deleted';
-    const removed = (row: Item) => channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
+    const removed = (row: Pick<Item, 'channel_id' | 'thread_id'>) =>
+      channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
     const visible = [
       ...items, ...pinnedItems, ...threadReplies, activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
       ...$shelf.entries.map(entry => entry.item), ...$shelf.lastClearedShelf.map(entry => entry.item)
@@ -3964,6 +3980,7 @@
       if (!channel && ev.thread_id && row.reply_thread_id === ev.thread_id) refreshLive(row.id);
     }
     incoming?.removeWhere(removed);
+    freshDeviceSaves = freshDeviceSaves.filter(save => !removed(save));
     for (const id of ids) handleItemRemoved(id);
     if (!channel && ev.thread_id === activeReplyThreadId) {
       repliesRequestSeq++;
@@ -4129,7 +4146,10 @@
       return;
     }
     if (ev.type === 'item.created' && ev.item_id && ev.item_id === ev.payload?.id) {
-      if (liveArrival(ev, device, clientId)) incoming?.arrive(ev.payload);
+      if (liveArrival(ev, device, clientId)) {
+        incoming?.arrive(ev.payload);
+        if (!recentView && ev.actor_id !== 'system:arena') markDeviceSave(ev.payload);
+      }
       if (inTauri && !ev.replayed && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
         confirmedCapture(true, ev.payload);
       }
@@ -4899,6 +4919,7 @@
     wsConnected = false;
     const attempt = ++connectionAttempt;
     connectionRevision++;
+    freshDeviceSaves = [];
     pairedDevice = firstDrop = null;
     cancelLiveRefresh();
     feedRequestSeq++;
@@ -5341,6 +5362,8 @@
         {draggingFiles}
         {tags}
         libraryId={activeLibraryId}
+        libraryCount={statusInfo?.hub?.item_count ?? totalLibraryItems}
+        freshDevices={freshDeviceSaves.length > 0}
         {savedViews}
         {activeNav}
         collapsed={sidebarCollapsed}
@@ -5684,7 +5707,10 @@
 
         <div class="relative flex-1 min-h-0 flex flex-col">
           <div bind:this={feedViewportEl} data-wzyrm-part="feed"
-            role="presentation" onpointermove={() => pointToPreview = true}
+            role="presentation" onpointermove={() => {
+              // Space itself makes a pointer-clicked lens match :focus-visible.
+              pointToPreview ||= !document.activeElement?.matches('[data-lens]:focus-visible');
+            }}
             onscroll={(e) => { if (arrivals.length && atLatest(e.currentTarget)) arrivals = []; checkFeedPosition(); }}
             onfocusin={(e) => {
               const id = e.target instanceof Element && e.target.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;

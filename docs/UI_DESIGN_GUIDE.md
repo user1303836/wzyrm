@@ -107,6 +107,7 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | Hook | Surface |
 | :--- | :--- |
 | `rail` | Left navigation sidebar (`Sidebar.svelte`) |
+| `lenses` | Sidebar field tiles. Target a destination by `data-lens` and the active tile by `[aria-current="page"]`. |
 | `header` | Top channel / lens header (`App.svelte`) |
 | `active-filters` | Contextual row for active filters, Save view and Clear |
 | `utility-rail` | Desktop workspace tools (`RightUtilityRail.svelte`) |
@@ -209,8 +210,8 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 * **Geometry:** `viewBox="0 0 24 24"`, `fill="none"`, `stroke="currentColor"`, `stroke-width="1.5"`, `stroke-linecap="round"`, `stroke-linejoin="round"`.
 * **Optical sizing:**
   * `13px`–`14px`: Status strip icons, metadata indicators, hover action buttons, close `×`, chevrons.
-  * `15px`–`16px`: Sidebar lenses, channel `#` hash, header toolbar buttons, composer `+`.
-  * `18px`–`20px`: Empty-state mark, full-window drop target arrow.
+  * `15px`–`17px`: Full-width lens, channel `#` hash, header toolbar buttons, composer `+`.
+  * `18px`–`20px`: Stacked lens icons, empty-state mark, full-window drop target arrow.
 * **No emoji chrome, no raw Unicode symbols.** Replace every v0.1 symbol with named vector icons:
 
 | v0.1 Anti-Slop Glyph | Replacement `<Icon name="..." />` |
@@ -238,7 +239,9 @@ Build a single lightweight, zero-dependency SVG icon component (`Icon.svelte`) m
 
 ### 4.1 Sidebar (`Sidebar.svelte`)
 * Pair the wordmark with Configure lenses and keep one Quick Find button below it.
-* Show the global lenses in a single column of `30px` rows with `16px` icons. Keep at least one lens visible. Remember lens order, visibility, sidebar width and favorites locally for each library.
+* **Field tiles** start with a full-width Everything button and a compact nonzero library count. The next two rows show Devices, Media, Audio, then Links, Files, Pinned. Keep **From devices** as the accessible name. A live save from another device marks Devices with a dot until the user visits the lens or opens the save. Arrivals never reorder the tiles.
+* Use `5px` gaps, `8px` corners and a `1px` hairline. Stack a `19px` icon above an `11.5px` label in each `65px` tile. Single destinations span the row with a `17px` icon and a `13px` label at `35px` high (`44px` on touch or narrow screens). Leave room for the focus outline inside the scroll area.
+* Keep at least one lens visible. Honor the saved order, keeping Everything full width wherever it appears and balancing the rows on either side. Remember lens order, visibility, sidebar width and favorites locally for each library.
 * Show favorite channels and saved views once, above Channels. Omit the section when empty. Hide zero counts and collapse a category together with every channel and thread inside it.
 * Reorder channels by dragging to a 2px accent line or using Alt/Option with Up/Down. Group headers accept channel drops. Preserve file capture and post moves on rows, and keep Scratchpad fixed.
 * A fresh workspace opens permanent `#general`. Fold unused extra starter channels under More channels. Show Scratchpad with its configured expiry (`14d` by default) and retain `#_` for search, capture and automation.
