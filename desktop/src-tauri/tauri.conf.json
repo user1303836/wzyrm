@@ -28,6 +28,7 @@
           "y": 24.0
         },
         "backgroundColor": "#ffffff",
+        "acceptFirstMouse": true,
         "dragDropEnabled": false
       }
     ],

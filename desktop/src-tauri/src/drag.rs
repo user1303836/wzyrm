@@ -27,7 +27,6 @@ const FALLBACK_DRAG_ICON_PNG: &[u8] = include_bytes!("../icons/drag-badge.png");
 const FALLBACK_DRAG_ICON_FILENAME: &str = "_fallback_drag_badge.png";
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
-const PREVIEW_BUDGET: Duration = Duration::from_millis(50);
 const DOWNLOAD_TIMEOUT_MESSAGE: &str =
     "File download timed out. Check the hub connection and try again.";
 pub const OUTBOUND_DRAG_GRACE_MS: u64 = 750;
@@ -150,21 +149,20 @@ struct CacheReservation {
 }
 
 impl CacheReservation {
-    async fn warm(
+    fn warm_in_background(
         self,
         root: PathBuf,
         max_bytes: u64,
         previews: impl std::future::Future<Output = ()> + Send + 'static,
     ) {
         // Let slow previews finish in the background without pinning originals indefinitely.
-        let job = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _ = tokio::time::timeout(Duration::from_secs(5), previews).await;
             let _ = tokio::task::spawn_blocking(move || {
                 evict_drag_cache_lru(&root, max_bytes, &self.tracker)
             })
             .await;
         });
-        let _ = tokio::time::timeout(PREVIEW_BUDGET, job).await;
     }
 }
 
@@ -1170,21 +1168,19 @@ async fn prepare_drag_files_in_dir(
         .filter_map(|(file, path)| (!path.is_empty()).then_some(file))
         .collect();
     let clump = clump.filter(|_| ready.len() == paths.len());
-    reserved
-        .warm(root, max_cache_bytes, async move {
-            let tasks: Vec<_> = ready
-                .iter()
-                .map(|(file, path)| warm_preview(&client, &hub_url, token.as_deref(), file, path))
-                .collect();
-            let previews = futures_util::stream::iter(tasks)
-                .buffered(MAX_CONCURRENT_DOWNLOADS)
-                .collect::<Vec<_>>()
-                .await;
-            if let Some(dest) = clump {
-                ensure_cached_preview_png(dest, previews).await;
-            }
-        })
-        .await;
+    reserved.warm_in_background(root, max_cache_bytes, async move {
+        let tasks: Vec<_> = ready
+            .iter()
+            .map(|(file, path)| warm_preview(&client, &hub_url, token.as_deref(), file, path))
+            .collect();
+        let previews = futures_util::stream::iter(tasks)
+            .buffered(MAX_CONCURRENT_DOWNLOADS)
+            .collect::<Vec<_>>()
+            .await;
+        if let Some(dest) = clump {
+            ensure_cached_preview_png(dest, previews).await;
+        }
+    });
     Ok(paths)
 }
 
@@ -1336,14 +1332,12 @@ async fn stage_generated_drag(
     let path = normalize_os_path(path);
     let staged = path.clone();
     let kind = if ext == "wav" { "audio" } else { "image" };
-    reserved
-        .warm(root, DRAG_CACHE_MAX_BYTES, async move {
-            if let Some(dest) = single_preview_path_for(&staged) {
-                let input = build_preview_input_from_staged(&staged, Some(kind), None);
-                ensure_cached_preview_png(dest, vec![input]).await;
-            }
-        })
-        .await;
+    reserved.warm_in_background(root, DRAG_CACHE_MAX_BYTES, async move {
+        if let Some(dest) = single_preview_path_for(&staged) {
+            let input = build_preview_input_from_staged(&staged, Some(kind), None);
+            ensure_cached_preview_png(dest, vec![input]).await;
+        }
+    });
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1762,6 +1756,34 @@ pub async fn save_attachment_to_downloads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_delivers_the_activating_press_to_image_drag_handlers() {
+        let config: tauri::utils::config::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = config.app.windows.iter().find(|w| w.label == "main").unwrap();
+        assert!(main.accept_first_mouse);
+        assert!(!main.drag_drop_enabled);
+    }
+
+    #[tokio::test]
+    async fn handing_off_staged_paths_never_waits_for_preview_work() {
+        let tracker = OutboundDragTracker::new();
+        let root = std::env::temp_dir().join(format!("wzyrm_preview_{}", std::process::id()));
+        let reserved = tracker.reserve(vec![root.join("image.png")]);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        reserved.warm_in_background(root, DRAG_CACHE_MAX_BYTES, async move {
+            tx.send(()).unwrap();
+        });
+        // On this single-thread runtime the preview cannot run until we yield.
+        assert_eq!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(tracker.0.lock().unwrap().preparing.len(), 1);
+        rx.await.unwrap();
+        wait_for_preview_jobs(&tracker).await;
+    }
 
     #[test]
     fn generated_crops_use_distinct_safe_cache_paths() {
