@@ -249,7 +249,7 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 	if _, ok := requireScope(w, r, "attachments:read"); !ok {
 		return
 	}
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	att, err := s.db.AttachmentForServing(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -262,7 +262,7 @@ func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Req
 	if _, ok := requireScope(w, r, "attachments:read"); !ok {
 		return
 	}
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	att, err := s.db.AttachmentForServing(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
 		return
@@ -367,7 +367,7 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 	if _, ok := requireScope(w, r, "attachments:read"); !ok {
 		return
 	}
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	att, err := s.db.AttachmentForServing(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "thumbnail not ready")
 		return
@@ -400,7 +400,7 @@ func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Requ
 	if _, ok := requireScope(w, r, "attachments:read"); !ok {
 		return
 	}
-	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	att, err := s.db.AttachmentForServing(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "sprite not ready")
 		return

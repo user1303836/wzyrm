@@ -10,6 +10,29 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+// AttachmentForServing fetches only the fields used to stream original bytes and renditions.
+// Metadata, extracted text, waveforms and tag hydration belong to GetAttachment.
+func (d *DB) AttachmentForServing(ctx context.Context, id string) (*model.Attachment, error) {
+	a := model.Attachment{ID: id}
+	var created string
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT a.kind, a.storage_mode, a.blob_hash, a.linked_path, a.filename, a.mime_type,
+		       a.thumb_path, a.sprite_path, a.duration_ms, a.sprite_frames, a.created_at
+		FROM attachments a JOIN items i ON i.id = a.item_id
+		WHERE a.id = ? AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+	`, id).Scan(&a.Kind, &a.StorageMode, &a.BlobHash, &a.LinkedPath, &a.Filename, &a.MimeType,
+		&a.ThumbPath, &a.SpritePath, &a.DurationMs, &a.SpriteFrames, &created)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.CreatedAt = parseTime(created)
+	a.SetMediaURLs()
+	return &a, nil
+}
+
 func (a CreateAttachmentInput) markUploadAttached(ctx context.Context, tx *sql.Tx) error {
 	if a.UploadID == "" {
 		return nil
