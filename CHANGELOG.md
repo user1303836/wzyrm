@@ -6,9 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-17
+
+Sidebar **Field Tiles** redesign, zero-dependency Discord-style Markdown with 23-language syntax-highlighted code blocks, and resilient Audio/Files compatibility + automatic stale local sidecar recovery.
+
 ### Added
 
-- Notes and replies now render Discord-style Markdown, including quotes, task lists, spoilers and syntax-highlighted code with a Copy button. Quick Find can jump inside snippets. Inline and fenced code stays searchable without creating tags or link previews.
+- **Sidebar Field Tiles Redesign:** Replaces the plain vertical smart-lens stack with a full-width **Everything** anchor tile (showing abbreviated library totals) above a tactile 3×2 tile grid (**Devices · Media · Audio** / **Links · Files · Pinned**) across all 5 built-in themes and touch drawers — preserving unread device-arrival dots without shifting tile positions, honoring saved lens ordering/visibility, and exposing nested `data-wzyrm-part="lenses"` / `data-lens` custom-theme hooks.
+- **Discord-Style Markdown & 23-Language Syntax-Highlighted Code Blocks:** Notes, replies, pins, file details, Quick Find previews, and compact Grid note tiles now unobtrusively render inline code, fenced backtick/tilde code blocks with 23 language lexers + 1-click **Copy** button, `>` / `>>>` blockquotes, bold/italic/underline/strikethrough (preserving `snake_case` & filenames), interactive `||spoilers||`, `# ` headings (keeping `#tags` intact), lists & task checkboxes, `-# ` subtext, dividers, and safe `[label](url)` links (including sanitized desktop `mailto:` validation). Quick Find jumps into matches inside code snippets, while the hub skips inline/fenced code during tag, auto-tag, and URL-preview extraction without sacrificing FTS5 search.
+
+### Fixed
+
+- **Audio & Files Resilience on Older Hubs + Safe Stale Sidecar Upgrade:** When a newer client hits `404` on `/api/v1/audio` or `/api/v1/files` against an older hub (`v0.2.0`–`v0.3.x`), it cleanly falls back to paginated legacy item endpoints with local filtering/sorting and shows an **Older hub** version notice in Settings and the Status Strip; fixes cross-origin `Range`/`HEAD` preflights and Web Audio CORS cache reuse with playback retries; ties desktop-managed `wzyrmd` sidecars to a parent stdin pipe (`WZYRM_DESKTOP_PIPE=1`) so children drain cleanly on crash or update; and safely replaces verified orphaned local desktop sidecars on launch while leaving external/NAS/supervised daemons untouched.
 
 ## [0.4.4] - 2026-12-17
 
