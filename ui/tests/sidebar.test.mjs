@@ -2,7 +2,51 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelLabel, displayChannels } from '../src/lib/channels.ts';
 import { parseBodySegments } from '../src/lib/format.ts';
-import { clampSidebarWidth, isUnusedStarter, moveLens, sidebarPrefs, toggleEntry } from '../src/lib/sidebar.ts';
+import { clampSidebarWidth, isUnusedStarter, lensRows, lensTile, moveLens, sidebarPrefs, toggleEntry } from '../src/lib/sidebar.ts';
+
+test('Field tiles show one wide anchor and two rows with stable names and icons', () => {
+  const rows = lensRows(sidebarPrefs(null).order);
+  assert.deepEqual(rows, [['everything'], ['recent', 'media', 'audio'], ['link', 'file', 'pinned']]);
+  const tiles = rows.flatMap(row => row.map(id => lensTile(id, row.length === 1, 148, false)));
+  assert.deepEqual(tiles.map(t => t.label), ['Everything', 'From devices', 'Media', 'Audio', 'Links', 'Files', 'Pinned']);
+  assert.deepEqual(tiles.map(t => t.caption), ['Everything', 'Devices', 'Media', 'Audio', 'Links', 'Files', 'Pinned']);
+  assert.deepEqual(tiles.map(t => t.icon), ['layers', 'smartphone', 'image', 'music', 'link', 'file', 'pin']);
+  assert.deepEqual(tiles.filter(t => t.count).map(t => t.label), ['Everything']);
+  assert.ok(tiles.every(t => !t.fresh));
+});
+
+test('moving or hiding lenses keeps the chosen order and balances partial rows', () => {
+  const order = moveLens(sidebarPrefs(null).order, 'recent', -1);
+  assert.deepEqual(lensRows(order), [['recent'], ['everything'], ['media', 'audio', 'link'], ['file', 'pinned']]);
+  assert.deepEqual(lensRows(['audio', 'pinned', 'file', 'recent']), [['audio', 'pinned'], ['file', 'recent']]);
+  assert.deepEqual(lensRows(['everything']), [['everything']]);
+  for (let mask = 1; mask < 1 << order.length; mask++) {
+    const visible = order.filter((_, i) => mask & (1 << i));
+    const rows = lensRows(visible);
+    assert.deepEqual(rows.flat(), visible);
+    assert.ok(rows.every(row => row.length <= 3 && (row.length === 1 || !row.includes('everything'))));
+  }
+});
+
+test('a fresh device save has a separate description and never renames or reorders the lens', () => {
+  for (const wide of [false, true]) {
+    const quiet = lensTile('recent', wide, 9, false);
+    const fresh = lensTile('recent', wide, 9, true);
+    assert.equal(fresh.label, 'From devices');
+    assert.equal(fresh.caption, wide ? 'From devices' : 'Devices');
+    assert.deepEqual(fresh, { ...quiet, fresh: true, description: 'New saves from another device' });
+  }
+  const active = sidebarPrefs(null).order.filter(id => lensTile(id, false, 9, true).fresh);
+  assert.deepEqual(active, ['recent']);
+});
+
+test('Everything hides zero, abbreviates large totals and describes the exact library count', () => {
+  for (const [total, count] of [[0, ''], [1, '1'], [9, '9'], [148, '148'], [12846, '12.8k'], [99999, '100k'], [1250000, '1.3M']]) {
+    const tile = lensTile('everything', true, total, false);
+    assert.equal(tile.count, count);
+    assert.equal(tile.description, total ? `${total.toLocaleString()} ${total === 1 ? 'item' : 'items'} in library` : undefined);
+  }
+});
 
 test('lens order round-trips, repairs duplicates and appends new lenses without hiding everything', () => {
   const defaults = sidebarPrefs(null);

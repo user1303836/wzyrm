@@ -224,7 +224,7 @@ A standalone block keeps its original post URL and stores the source in `canonic
 
 * **Aesthetic Direction:** Modern, minimal, high-craft dark workspace—high information density, refined hairline borders, crisp monospace metadata badges, smooth micro-interactions, and zero multiplayer chat clutter (no Server Boosts, Events, Member Lists, Voice Docks, GIF/Sticker/Nitro buttons).
 * **Left Rail:**
-  * Global Lenses: **`Everything`**, **`From devices`** (route `#lens/recent`), **`Media`** (visual grid across all channels), **`Audio`**, **`Links`**, **`Files`**, plus **`Cmd/Ctrl+K`** Search Palette.
+  * Global lenses include **Everything**, **Devices** (opens **From devices** at `#lens/recent`), **Media** (visual grid across all channels), **Audio**, **Links**, **Files** and **Pinned**. Quick Find opens with `Cmd/Ctrl+K`.
   * Scratchpad (`#_`) stays in its own position and shows its expiry.
   * Drag channels or press Alt+Up/Down to move them within or across categories. Favorites stay in their own section.
 * **Main Canvas:**

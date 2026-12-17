@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
+  import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
-    clampSidebarWidth, isUnusedStarter, lenses, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
+    clampSidebarWidth, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
   } from '../lib/sidebar';
   import type { Category, Channel, GlobalLens, NavTarget, SavedView, Tag } from '../lib/types';
   import { formatTTL } from '../lib/format';
@@ -20,6 +20,8 @@
     channels,
     draggingFiles,
     libraryId,
+    libraryCount,
+    freshDevices,
     tags,
     savedViews = [],
     activeNav,
@@ -53,6 +55,8 @@
     channels: Channel[];
     draggingFiles: boolean;
     libraryId: string | null;
+    libraryCount: number;
+    freshDevices: boolean;
     tags: Tag[];
     savedViews?: SavedView[];
     activeNav: NavTarget;
@@ -254,6 +258,7 @@
     return prefs.favorites.map((key) => available.get(key)).filter((entry) => entry !== undefined);
   });
   const visibleLenses = $derived(prefs.order.filter((id) => !prefs.hidden.includes(id)));
+  const rows = $derived(lensRows(visibleLenses));
   const views = $derived(savedViews.filter((view) => !prefs.favorites.includes(`view:${view.id}`)));
   const regular = $derived(channels.filter((ch) => ch.kind !== 'scratchpad' && !prefs.favorites.includes(`channel:${ch.id}`)));
   const scratchpad = $derived(channels.find((ch) => ch.kind === 'scratchpad'));
@@ -350,6 +355,23 @@
 
   function isLensActive(l: GlobalLens): boolean {
     return activeNav.kind === 'lens' && activeNav.lens === l;
+  }
+
+  function lensKey(e: KeyboardEvent, row: number, column: number) {
+    const key = navigationKey(e);
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      column += key === 'ArrowLeft' ? -1 : 1;
+    } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+      row += key === 'ArrowUp' ? -1 : 1;
+      if (!rows[row]) return;
+      column = Math.min(column, rows[row].length - 1);
+    } else return;
+    const id = rows[row][column];
+    const target = id && rail.querySelector<HTMLElement>(`[data-lens="${id}"]`);
+    if (target) {
+      e.preventDefault();
+      focusNearest(target);
+    }
   }
 
   function isViewActive(viewId: string): boolean {
@@ -629,7 +651,7 @@
   {/if}
 
   <!-- Quick Find Bar -->
-  <div class="px-2 pb-2">
+  <div class="px-2 pb-1">
     <button
       type="button"
       aria-label="Quick Find" data-shortcut={formatComboDisplay(quickFindCombo)}
@@ -647,34 +669,30 @@
   </div>
 
   <!-- Scrollable navigation -->
-  <div class="flex-1 overflow-y-auto px-2 pb-3 space-y-4"
+  <div class="flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4"
     use:rovingList={{
-      rows: 'nav button, .nav-row, [data-sidebar-thread], button[aria-expanded], [data-sidebar-tag]',
+      rows: '.lens-row, .nav-row, [data-sidebar-thread], button[aria-expanded], [data-sidebar-tag]',
       stops: '.nav-row:has([data-channel-drop-slug]), [data-sidebar-thread]'
     }}>
-    <!-- Global Lenses (Single-column calm vertical list) -->
-    <nav aria-label="Views" class="space-y-0.5">
-      {#each visibleLenses as id (id)}
-        {@const l = lenses[id]}
-        <button
-          type="button"
-          onclick={() => {
-            onSelect({ kind: 'lens', lens: id });
-            onCloseMobile();
-          }}
-          class={`w-full h-[30px] px-2 rounded-md text-[13px] flex items-center gap-3 transition cursor-pointer ${
-            isLensActive(id)
-              ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
-              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <Icon
-            name={l.icon}
-            size={16}
-            class={isLensActive(id) ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}
-          />
-          <span class="truncate">{l.label}</span>
-        </button>
+    <nav aria-label="Views" data-wzyrm-part="lenses">
+      {#each rows as row, i}
+        {@const wide = row.length === 1}
+        <div class="lens-row" class:pair={row.length === 2}>
+          {#each row as id, j (id)}
+            {@const tile = lensTile(id, wide, libraryCount, freshDevices)}
+            <button type="button" class="lens" class:wide data-lens={id}
+              aria-label={tile.label}
+              aria-current={isLensActive(id) ? 'page' : undefined}
+              title={tile.description ?? (tile.caption !== tile.label ? tile.label : undefined)}
+              onkeydowncapture={(e) => lensKey(e, i, j)}
+              onclick={() => { onSelect({ kind: 'lens', lens: id }); onCloseMobile(); }}>
+              <Icon name={tile.icon} size={wide ? 17 : 19} />
+              <span>{tile.caption}</span>
+              {#if tile.count}<span class="lens-count font-mono-meta">{tile.count}</span>{/if}
+              {#if tile.fresh}<span class="arrival" aria-hidden="true"></span>{/if}
+            </button>
+          {/each}
+        </div>
       {/each}
     </nav>
 
@@ -957,6 +975,80 @@
     aside:has(> .resize.resizing) { box-shadow: inset -1px 0 var(--border-strong); }
   }
   .resize:focus-visible { background: var(--accent); }
+  nav, .lens-row {
+    display: grid;
+    gap: 5px;
+  }
+  .lens-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    scroll-margin-block: 4px;
+  }
+  .lens-row.pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lens {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    height: 65px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-card);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: -0.005em;
+    cursor: pointer;
+    transition: background-color 90ms, border-color 90ms;
+  }
+  .lens.wide {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: start;
+    height: 35px;
+    padding-inline: 10px;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .lens-count {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+  .lens:not(:hover, [aria-current]) :is(:global(svg), .lens-count) { color: var(--ink-muted); }
+  .lens:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+  .lens[aria-current] {
+    background: var(--accent-soft);
+    border-color: var(--lens-active-border);
+    color: var(--accent-hover-ink);
+    font-weight: 550;
+  }
+  .lens[aria-current]:hover { background: var(--accent-soft-hover); }
+  .arrival {
+    position: absolute;
+    inset: 6px 6px auto auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .wide .arrival { position: static; margin-left: auto; }
+  @media (pointer: coarse), (width < 48rem) {
+    .lens.wide { height: 44px; }
+  }
+  @media (forced-colors: active) {
+    .lens[aria-current] { border: 2px solid Highlight; }
+    .arrival { border: 3px solid ButtonText; }
+  }
   .section-title {
     padding-inline: 8px;
     margin-bottom: 4px;
