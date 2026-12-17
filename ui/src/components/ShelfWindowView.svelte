@@ -6,7 +6,7 @@
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
-  import { hasShelfSource, ShelfStore } from '../lib/shelf';
+  import { hasShelfSource, shelfSources, ShelfStore } from '../lib/shelf';
   import { isUndoShortcut } from '../lib/undo';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
@@ -19,6 +19,7 @@
   provideMediaTools(() => status, next => status = next);
   let bar = $state<ReturnType<typeof ShelfBar>>();
   let pending = $state(0);
+  let invalidated = $state(false);
   let connected = $state(false);
   let notice = $state('');
   let action = $state<{ label: string; run: () => void } | null>(null);
@@ -39,6 +40,10 @@
     if (isTauri()) void closeShelfWindow().catch((err) => notify(String(err)));
     else window.close();
   }
+
+  $effect(() => {
+    if (invalidated && !pending) close();
+  });
 
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
@@ -61,9 +66,10 @@
     function changedHub() {
       controller.abort();
       disconnect?.();
+      clearTimeout(reload);
       libraryId = null;
       channels = [];
-      close();
+      invalidated = true;
     }
 
     async function updateChannels() {
@@ -107,8 +113,15 @@
         getSinceSeq: () => since,
         onStatusChange: value => connected = value,
         onEvent: ev => {
+          if (signal.aborted) return;
           since = Math.max(since, ev.seq || 0);
           if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
+          if ((ev.type === 'channel.deleted' && ev.channel_id) || (ev.type === 'thread.deleted' && ev.thread_id)) {
+            const removed = shelfSources($shelf).filter(({ item }) => ev.type === 'channel.deleted'
+              ? item.channel_id === ev.channel_id : item.thread_id === ev.thread_id);
+            if (removed.length) void shelf.reconcileMany(new Map(removed.map(({ item }) => [item.id, undefined])))
+              .catch(() => notify('Could not update shelf'));
+          }
           if (/^(channels?|thread)\./.test(ev.type)) {
             clearTimeout(reload);
             reload = setTimeout(updateChannels, 80);

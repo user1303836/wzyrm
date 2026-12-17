@@ -19,7 +19,7 @@
     selected: Set<string>;
     small?: boolean;
     manual: boolean;
-    onSelect: (entry: ShelfEntry, range: boolean) => void;
+    onSelect: (entry: ShelfEntry, range: boolean, from?: ShelfEntry) => void;
     onPreview: (entry: ShelfEntry) => void;
     onReveal: (entry: ShelfEntry) => void;
     onRemove: (keys: string[]) => Promise<void>;
@@ -144,7 +144,7 @@
 
   async function remove(entry: ShelfEntry, index: number, selection = false) {
     leave();
-    await onRemove(selection && selected.has(entry.key) ? [...selected] : [entry.key]);
+    await onRemove(selection && selected.has(entry.key) ? entries.filter(row => selected.has(row.key)).map(row => row.key) : [entry.key]);
     if (track?.isConnected) await focusAt(index);
   }
 
@@ -160,7 +160,7 @@
       const next = Math.min(entries.length - 1, Math.max(0, index + delta));
       if (e.altKey) void move(entry.key, entries[next].key, true);
       else {
-        if (e.shiftKey && !strip) onSelect(entries[next], true);
+        if (e.shiftKey && !strip) onSelect(entries[next], true, entry);
         void focusAt(next);
       }
     } else if (e.key === 'Home' || e.key === 'End') void focusAt(e.key === 'Home' ? 0 : entries.length - 1);
@@ -170,6 +170,10 @@
       else if (e.key === 'x' || (e.shiftKey && e.key === ' ')) onSelect(entry, false);
       else onPreview(entry);
     }
+  }
+
+  export function pendingMove() {
+    return moving || origin ? resetDrag : undefined;
   }
 
   function resetDrag() {

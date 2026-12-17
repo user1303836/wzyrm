@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { HttpError, postShelfReference } from '../lib/api';
   import { channelLabel, isPermanentChannel, permanentDestination } from '../lib/channels';
   import { formatTTL } from '../lib/format';
@@ -28,9 +29,11 @@
   let note = $state('');
   let busy = $state(false);
   let error = $state('');
+  const short = new MediaQuery('(max-height: 344px)');
+  let saveMode = $state(false);
   let disposed = false;
   let attempt: { key: string; id: string } | undefined;
-  let list: HTMLDivElement;
+  let list = $state<HTMLDivElement>();
 
   const rows = $derived.by(() => {
     const matches = query.trim().toLowerCase().replace(/^#/, '');
@@ -71,53 +74,65 @@
 </script>
 
 <ShelfPopover {anchor} label="Save as Reference" {busy} {onClose}>
-  <form onsubmit={e => { e.preventDefault(); void send(); }}>
+  <form onsubmit={e => { e.preventDefault(); if (!short.current || saveMode) void send(); }}>
     <header>
-      <strong>Send to</strong>
-      <span>{keys.length} {keys.length === 1 ? 'item as a reference' : 'items as references'}</span>
+      {#if short.current}
+        <div class="modes">
+          <button type="button" aria-pressed={!saveMode} onclick={() => saveMode = false}>Send to</button>
+          <button type="button" aria-pressed={saveMode} onclick={() => saveMode = true}>Save as Reference</button>
+        </div>
+        <span>{keys.length} {keys.length === 1 ? 'item' : 'items'}</span>
+      {:else}
+        <strong>Send to</strong>
+        <span>{keys.length} {keys.length === 1 ? 'item as a reference' : 'items as references'}</span>
+      {/if}
       <button type="button" class="close" disabled={busy} aria-label="Close destinations" onclick={onClose}><Icon name="x" size={14} /></button>
     </header>
-    <label class="search">
-      <Icon name="search" size={14} />
-      <input use:autofocus type="search" placeholder="Find a channel or thread" aria-label="Find a channel or thread"
-        disabled={busy} bind:value={query} onkeydown={e => {
-          if (e.isComposing) return;
-          if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('button')?.focus(); }
-          if (e.key === 'Enter') { e.preventDefault(); if (rows.length) void send(rows[0]); }
-        }} />
-    </label>
-    <div class="destinations" use:rovingList={'button'} bind:this={list}>
-      {#each rows as row (row.id)}
-        {@const name = channelLabel(row.channel)}
-        <button type="button" disabled={busy || changed} class:thread={!!row.thread}
-          aria-label={`Send to ${name}${row.thread ? ' / ' + row.thread.title : ''}`}
-          onclick={() => send(row)}>
-          <Icon name={row.thread ? 'reply' : row.channel.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
-          <bdi>{row.thread?.title || channelLabel(row.channel, false)}</bdi>
-          {#if row.thread}<span class="source">{name}</span>{/if}
-          {#if row.channel.default_ttl_sec}<span>Expires in {formatTTL(row.channel.default_ttl_sec)}</span>{/if}
-          <span class="arrow"><Icon name="arrow-right" size={14} /></span>
-        </button>
-      {:else}
-        <div class="feedback">No matching destinations</div>
-      {/each}
-    </div>
-    <div class="save">
-      <label for="shelf-note"><Icon name="bookmark" size={14} /> Save as Reference</label>
-      <input id="shelf-note" disabled={busy} aria-label="Optional note" placeholder="Optional note" bind:value={note} />
-      <div class="footer">
-        <select disabled={busy} bind:value={destination} aria-label="Destination channel">
-          {#if !chosen}<option disabled value={destination}>Choose a channel</option>{/if}
-          {#each permanent as channel (channel.id)}
-            <option value={channel.id}>{channelLabel(channel)}</option>
-          {/each}
-        </select>
-        <button type="submit" class="primary" disabled={busy || changed || !chosen || !entries.length}>{busy ? 'Saving…' : 'Save'}</button>
+    {#if !short.current || !saveMode}
+      <label class="search">
+        <Icon name="search" size={14} />
+        <input use:autofocus type="search" placeholder="Find a channel or thread" aria-label="Find a channel or thread"
+          disabled={busy} bind:value={query} onkeydown={e => {
+            if (e.isComposing) return;
+            if (e.key === 'ArrowDown') { e.preventDefault(); list?.querySelector('button')?.focus(); }
+            if (e.key === 'Enter') { e.preventDefault(); if (rows.length) void send(rows[0]); }
+          }} />
+      </label>
+      <div class="destinations" use:rovingList={'button'} bind:this={list}>
+        {#each rows as row (row.id)}
+          {@const name = channelLabel(row.channel)}
+          <button type="button" disabled={busy || changed} class:thread={!!row.thread}
+            aria-label={`Send to ${name}${row.thread ? ' / ' + row.thread.title : ''}`}
+            onclick={() => send(row)}>
+            <Icon name={row.thread ? 'reply' : row.channel.kind === 'scratchpad' ? 'inbox' : 'hash'} size={15} />
+            <bdi>{row.thread?.title || channelLabel(row.channel, false)}</bdi>
+            {#if row.thread}<span class="source">{name}</span>{/if}
+            {#if row.channel.default_ttl_sec}<span>Expires in {formatTTL(row.channel.default_ttl_sec)}</span>{/if}
+            <span class="arrow"><Icon name="arrow-right" size={14} /></span>
+          </button>
+        {:else}
+          <div class="feedback">No matching destinations</div>
+        {/each}
       </div>
-      {#if changed || error || !chosen}
-        <p role="alert">{changed ? 'Shelf changed. Reopen Send to review the items.' : error || 'Choose a channel without automatic expiry.'}</p>
-      {/if}
-    </div>
+    {/if}
+    {#if !short.current || saveMode}
+      <div class="save">
+        {#if !short.current}<label for="shelf-note"><Icon name="bookmark" size={14} /> Save as Reference</label>{/if}
+        <input id="shelf-note" disabled={busy} aria-label="Optional note" placeholder="Optional note" bind:value={note} />
+        <div class="footer">
+          <select disabled={busy} bind:value={destination} aria-label="Destination channel">
+            {#if !chosen}<option disabled value={destination}>Choose a channel</option>{/if}
+            {#each permanent as channel (channel.id)}
+              <option value={channel.id}>{channelLabel(channel)}</option>
+            {/each}
+          </select>
+          <button type="submit" class="primary" disabled={busy || changed || !chosen || !entries.length}>{busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      </div>
+    {/if}
+    {#if changed || error || (!chosen && (!short.current || saveMode))}
+      <p role="alert">{changed ? 'Shelf changed. Reopen Send to review the items.' : error || 'Choose a channel without automatic expiry.'}</p>
+    {/if}
   </form>
 </ShelfPopover>
 
@@ -152,10 +167,13 @@
   .primary { padding: 6px 16px; font-weight: 500; background: var(--action-primary-bg); color: var(--action-primary-ink); }
   .primary:hover, .primary:focus-visible { background: var(--action-primary-hover); }
   button:disabled { opacity: .6; cursor: default; }
-  p { color: var(--status-danger-ink); }
+  p { padding: 0 12px 10px; color: var(--status-danger-ink); }
   @media (max-height: 344px) {
-    form { max-height: none; }
-    header { padding-block: 5px; }
-    .destinations { max-height: 92px; }
+    header { padding: 7px 10px; }
+    .modes { display: flex; gap: 2px; padding: 2px; background: var(--bg-subtle); border-radius: var(--radius-control); }
+    .modes button { padding: 3px 7px; font-weight: 500; color: var(--ink-secondary); }
+    .modes button[aria-pressed="true"] { color: var(--ink-primary); background: var(--bg-elevated); }
+    .destinations { min-height: 34px; }
+    .save { border: 0; padding-top: 2px; }
   }
 </style>

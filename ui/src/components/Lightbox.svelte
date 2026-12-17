@@ -15,7 +15,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
+  import { formatComboDisplay, isEditableTarget, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
   import { isUndoShortcut } from '../lib/undo';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
@@ -32,7 +32,7 @@
   type Entry = { att: Attachment; item: Item };
   let {
     entry, items, selectedIds, selectedAttachments, channel, tauriMac, storageAvailable, storageVolumeLabel,
-    initialShowText = false, highlightQuery, initialTimestampMs,
+    initialShowText = false, highlightQuery, initialTimestampMs, shelfCombo,
     onReconnectStorage, onClose, onNavigate, onToggle, onShelf, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
@@ -42,6 +42,7 @@
     initialShowText?: boolean;
     highlightQuery?: MatchContext;
     initialTimestampMs?: number;
+    shelfCombo: string;
     channel?: string;
     tauriMac: boolean;
     storageAvailable: boolean;
@@ -308,6 +309,12 @@
       }
       return;
     }
+    if (browsing && ownsFocus() && matchesHotkey(e, shelfCombo)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) void onShelf(entry.item, att, tell);
+      return;
+    }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
     if (e.metaKey || e.ctrlKey || (!volume && isEditableTarget(e.target)) || !ownsFocus()) return;
     if (dismissLayer(e, [dismiss])) return;
@@ -316,7 +323,6 @@
     } else if (key === 'alt' && image && primary.corsMode && !cropping && !viewer?.isDragging()) {
       if (!e.repeat) option = true;
     } else if (e.altKey) return;
-    else if (browsing && e.shiftKey && key === 's') { if (!e.repeat) void onShelf(entry.item, att, tell); }
     else if (!player?.handleKey(e)) {
       if (volume || document.fullscreenElement) return;
       if (image && (key === '+' || key === '=')) viewer?.zoom('in');
@@ -577,7 +583,8 @@
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
     {#if browsing}
-      <button type="button" title="Add to Shelf (Shift+S)" aria-label="Add to Shelf" aria-keyshortcuts="Shift+S" onclick={() => onShelf(entry.item, att, tell)}>
+      <button type="button" title={`Add to Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Add to Shelf"
+        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')} onclick={() => onShelf(entry.item, att, tell)}>
         <Icon name="layers" size={16} />
       </button>
     {/if}

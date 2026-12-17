@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Attachment } from '../lib/types';
+  import { formatComboDisplay, isMacPlatform } from '../lib/hotkeys';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -11,6 +12,7 @@
 
   let {
     selected,
+    shelfCombo,
     actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
@@ -22,6 +24,7 @@
     onDragError
   }: {
     selected: Attachment[];
+    shelfCombo: string;
     actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
@@ -105,7 +108,8 @@
     <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
     <button
-      type="button" onclick={onKeepOnShelf} title="Keep on Shelf (Shift+S)" aria-label="Keep on Shelf" aria-keyshortcuts="Shift+S"
+      type="button" onclick={onKeepOnShelf} title={`Keep on Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Keep on Shelf"
+      aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')}
       class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>

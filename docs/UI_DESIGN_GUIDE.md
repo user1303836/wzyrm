@@ -123,7 +123,7 @@ Major layout surfaces expose stable `data-wzyrm-part="..."` attributes so custom
 | `incoming` | Live cross-device arrival above the status strip |
 | `recent` | Newest saves from other devices, with one action row per file |
 | `quick-find` | In-app and global Quick Find (`QuickFind.svelte`) |
-| `shelf` | Persistent strip or collapsed pill above the composer and in the detached window |
+| `shelf` | Dock, collapsed stack and grid/list browser above the composer or in the detached window |
 | `shelf-window` | Always-on-top Shelf window and its drop target |
 | `shelf-collection` | Ordered references in a saved Shelf post |
 | `around-time` | Cross-channel timeline with the original save marked by `[data-anchor="true"]` |
@@ -294,6 +294,8 @@ This is a signature realization of `Memory → Find → Act`:
   * On macOS, accept the activating press in the workspace, Shelf and Quick Find so a drag can start while another app has focus.
   * Drag the original from a referenced thumbnail, Inspector, the Lightbox filmstrip or a fitted image. Zoomed images pan. Crop, color sampling and comparison flick keep their own gestures. Escape cancels a pending drag before dismissing its window.
   * **Browser/PWA fallback:** When not inside Tauri, set HTML5 `DownloadURL` for single files and offer 1-click Download / Batch Download in the Selection Pill.
+* **Shelf.** Keep the grip and count visible in the dock, collapsed stack and floating window. Keep the filmstrip steady under the pointer and show a larger thumbnail with details on deliberate hover. Browse opens a windowed grid or list. A selection takes precedence over filtered results. Keep **Send** visible and move secondary actions into **Shelf actions** when space is tight. A visible drop target accepts saved items even on an empty Shelf.
+  * For Shelf drags, wait for movement before staging a group. Only prewarm one eligible local file of at most 1 MiB after 220 ms of hover on a loopback hub. Cancel the timer on exit, scroll or press. Skip remote storage, large images, generated clips, notes and offline files.
 * **Floating Bottom-Center Selection Pill:**
   * Appears smoothly (`translateY(4px) → 0`, `140ms`) centered just above the Composer whenever `selected.length >= 1`.
   * Surface: `--action-primary-bg` (`#1F1F23` in light) with `--action-primary-ink` text (high contrast, unmistakably a live tool bar without neon noise), `rounded-full` or `rounded-xl`, soft overlay shadow.

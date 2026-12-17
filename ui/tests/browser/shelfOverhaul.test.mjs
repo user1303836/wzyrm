@@ -82,7 +82,7 @@ async function setup(t) {
     await page.waitForFunction(() => localStorage.wzyrm_library_id);
     return page;
   }
-  return { post, upload, photos, open, context };
+  return { post, upload, photos, open, context, origin: hub.baseURL };
 }
 
 // Exercise migration from the persisted shelf format, using actual item and attachment IDs.
@@ -113,6 +113,7 @@ async function capture(page, label, themes = ['light', 'charcoal']) {
     await page.evaluate(theme => {
       document.documentElement.dataset.theme = theme;
       document.documentElement.classList.toggle('dark', theme === 'charcoal' || theme === 'dark');
+      document.documentElement.style.colorScheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
     }, theme);
     await page.waitForTimeout(220);
     await page.screenshot({ path: join(shots, 'shelf-overhaul-' + label + '-' + theme + '.png'), animations: 'disabled' });
@@ -208,10 +209,11 @@ async function collection(fixture) {
   const link = await post('channels/visual/items', { body: 'https://example.invalid/lookbook' });
   const refs = await upload([['In the garden.jpg', images[2]], ['Midnight.jpg', images[4]]], 'visual');
   const sampleRate = 44100;
-  const left = Float32Array.from({ length: sampleRate }, (_, n) => Math.sin(n * .08) * .45);
-  const sound = await upload([['Rhodes 92bpm.wav', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' })]]);
+  const left = Float32Array.from({ length: sampleRate }, (_, n) => Math.sin(n * .08) * (.12 + .68 * Math.abs(Math.sin(n / 4200))));
+  const audio = await upload([['Rhodes 92bpm.wav', new Blob([renderWav({ left, sampleRate }, defaultPatch(1))], { type: 'audio/wav' })]]);
   const long = await upload([['مرجع — Étude.日本語.' + 'landscape-'.repeat(8) + '001.jpg', images[7]]], 'visual');
   const imagesOnly = await photos(12);
+  const sound = await (await fixture.context.request.get('/api/v1/items/' + audio.id)).json();
   const entries = [shelfEntry(refs), imagesOnly[0], shelfEntry(note), shelfEntry(sound), imagesOnly[1],
     shelfEntry(long, long.attachments[0]), shelfEntry(link), ...imagesOnly.slice(2)];
   return { entries, channel, thread, note, sound };
@@ -248,7 +250,7 @@ test('Shelf inspector filters, sorts, selects and sends ordered references to a 
   await check.nth(0).click();
   await check.nth(2).click();
   await button(shelf, 'Drag selected').waitFor();
-  await capture(page, 'grid');
+  await capture(page, 'grid', ['light', 'paper', 'mono', 'dark', 'charcoal']);
   await button(shelf, 'Shelf list').click();
   await fit(page);
   await capture(page, 'list');
@@ -383,6 +385,14 @@ test('Shelf fits phone and compact desktop, syncs detached drops, clear, undo an
   await tiles(floating).first().waitFor();
   await fit(floating);
   await capture(floating, 'detached');
+  await panel.getByRole('button', { name: /^Send to/ }).click();
+  await floating.getByRole('searchbox').fill('redesign');
+  await capture(floating, 'detached-send', ['light']);
+  await button(floating, 'Save as Reference').click();
+  await floating.getByLabel('Optional note').fill('A second pass');
+  await capture(floating, 'detached-save', ['charcoal']);
+  assert.ok(await button(floating, 'Save').evaluate(button => button.getBoundingClientRect().bottom <= innerHeight));
+  await button(floating, 'Close destinations').click();
   await button(panel, 'Shelf list').click();
   await floating.setViewportSize({ width: 360, height: 186 });
   await fit(floating);
@@ -568,4 +578,75 @@ test('Shelf destinations reject a stale cross-window selection and duplicate rem
   assert.ok(await button(dialog, 'Send to #general').isDisabled());
   await button(dialog, 'Close destinations').click();
   await expectCount(page, 10);
+});
+
+test('Shelf accepts the first Grid or Stream drag in an empty workspace without affecting the draft', async t => {
+  const { photos, open, post } = await setup(t);
+  await photos(3);
+  const note = await post('channels/general/items', { body: 'Keep the reflections in the water' });
+  const page = await open();
+  const draft = page.locator('main textarea').first();
+  await draft.fill('Unfinished draft');
+  const writes = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/items$/.test(req.url())) writes.push(req.url());
+  });
+  const card = page.locator('article[data-item-id="' + note.id + '"]');
+  await card.hover();
+  async function collect(source) {
+    const box = await source.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(622, 440, { steps: 12 });
+    const zone = page.locator('[data-shelf-drop]');
+    await zone.waitFor();
+    const rect = await zone.boundingBox();
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2, { steps: 10 });
+    await page.locator('[data-shelf-drop].over').waitFor();
+    await page.mouse.up();
+    await expectCount(page, 1);
+    assert.equal(await draft.inputValue(), 'Unfinished draft');
+  }
+  await collect(card.locator('[data-move-item-grip]'));
+  assert.equal((await stored(page))[0].key, 'item:' + note.id);
+  await tiles(page).first().press('Delete');
+  await dock(page).waitFor({ state: 'detached' });
+  const files = await grid(page);
+  const id = await files.first().getAttribute('data-attachment-id');
+  await collect(files.first());
+  assert.equal((await stored(page))[0].key, 'attachment:' + id);
+  assert.deepEqual(writes, []);
+});
+
+test('Shelf handles remapped collect, range growth and reversal, and reorder with workspace history', async t => {
+  const { photos, open, context, origin } = await setup(t);
+  await photos(8);
+  await context.addInitScript(origin => {
+    if (location.origin === origin) localStorage.wzyrm_hotkeys_v1 = JSON.stringify({ add_to_shelf: 'Shift+B' });
+  }, origin);
+  const page = await open();
+  const files = await grid(page);
+  await files.first().focus();
+  await page.keyboard.press('Shift+End');
+  assert.equal(await button(page, 'Keep on Shelf').getAttribute('aria-keyshortcuts'), 'Shift+B');
+  await page.keyboard.press('Shift+b');
+  await expectCount(page, 8);
+  const shelf = dock(page);
+  await button(shelf, 'Browse shelf').click();
+  await tiles(page).first().focus();
+  const picked = shelf.getByRole('checkbox', { checked: true });
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  assert.equal(await picked.count(), 3);
+  await page.keyboard.press('Shift+ArrowLeft');
+  assert.equal(await picked.count(), 2);
+  await page.keyboard.press('Delete');
+  await expectCount(page, 6);
+  await page.keyboard.press('Control+z');
+  await expectCount(page, 8);
+  const active = (await stored(page))[1].key;
+  await tiles(page).nth(1).press('Alt+ArrowLeft');
+  await page.waitForFunction(key => document.querySelector('.shelf [data-key]').dataset.key === key, active);
+  await button(shelf, 'Close shelf browser').click();
+  await files.first().waitFor();
 });

@@ -8,6 +8,7 @@ export type HotkeyActionId =
   | 'toggle_sidebar'
   | 'toggle_quiet'
   | 'focus_composer'
+  | 'add_to_shelf'
   | 'quick_capture_channel'
   | 'open_settings'
   | 'open_hotkeys'
@@ -100,6 +101,13 @@ export const HOTKEY_DEFS: HotkeyActionDef[] = [
     category: 'Workspace',
     defaultCombo: '/',
     allowInInput: false
+  },
+  {
+    id: 'add_to_shelf',
+    label: 'Keep on Shelf',
+    description: 'Collect selected files, the focused post or the open preview',
+    category: 'Workspace',
+    defaultCombo: 'Shift+S'
   },
   {
     id: 'quick_capture_channel',

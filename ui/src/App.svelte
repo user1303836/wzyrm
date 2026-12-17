@@ -4599,7 +4599,7 @@
 
   function handleHistoryKey(e: KeyboardEvent) {
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
-        e.target.closest('[data-staged-file]')) return;
+        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"]')) return;
     if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
     const direction = historyDirection(e, hotkeys);
     if (direction && navigation.go(direction)) {
@@ -4725,7 +4725,7 @@
     }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
-        e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 's' &&
+        matchesHotkey(e, hotkeys.add_to_shelf) &&
         !(e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]'))) {
       const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
       const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
@@ -4852,7 +4852,7 @@
     }
 
     for (const def of HOTKEY_DEFS) {
-      if (def.id === 'quick_capture_channel' || def.id === 'history_back' || def.id === 'history_forward') continue;
+      if (def.id === 'quick_capture_channel' || def.id === 'add_to_shelf' || def.id === 'history_back' || def.id === 'history_forward') continue;
       const combo = hotkeys[def.id];
       if (!combo) continue;
       if (!matchesHotkey(e, combo, Boolean(def.allowInInput))) continue;
@@ -6028,6 +6028,7 @@
           {/if}
 
           <SelectionBar
+            shelfCombo={hotkeys.add_to_shelf}
             bind:actionsHeight
             selected={selectedAttachments}
             onDownloadAll={handleDownloadSelected}
@@ -6311,6 +6312,7 @@
   {/if}
   {#if lightboxEntry}
     <Lightbox
+      shelfCombo={hotkeys.add_to_shelf}
       bind:this={lightboxRef}
       entry={lightboxEntry}
       onShelf={keepOnShelf}

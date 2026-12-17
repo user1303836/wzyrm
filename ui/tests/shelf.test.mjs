@@ -293,6 +293,14 @@ test('a virtual clip tracks the original file without inheriting its waveform, n
   assert.deepEqual((await store.restore(removed.removal.id)).entries, [shelfEntry(note)]);
   await store.add([saved]);
   assert.deepEqual((await store.reconcile(original.id)).entries, [shelfEntry(note)]);
+  const orphan = { ...cut, refs: [] };
+  assert.throws(() => shelfEntry(orphan), /source of this clip/);
+  await store.add([saved]);
+  assert.deepEqual((await store.reconcile(cut.id, orphan)).entries, [shelfEntry(note)]);
+  assert.deepEqual(collectionEntries({
+    metadata: { kind: 'shelf_collection', shelf_entries: [{ item_id: cut.id }] },
+    refs: [{ target_item_id: cut.id, target: orphan }]
+  }), []);
 });
 
 test('quota pressure evicts only older undo records and keeps the latest clear reversible after reload', async t => {

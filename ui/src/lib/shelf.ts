@@ -73,9 +73,21 @@ export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
   if (!item.id || item._queued) throw new Error('Wait for this item to finish saving.');
   if (item.deleted_at) throw new Error('This item is no longer available.');
   if (attachment && (!attachment.id || attachment.item_id !== item.id)) throw new Error('This file belongs to another item.');
+  const entry = buildEntry(item, attachment);
+  if (!entry) throw new Error('The source of this clip is no longer available.');
+  return entry;
+}
+
+function needsRegion(item: Item) {
+  const kind = item.metadata?.derived_kind;
+  return !item.attachments?.length && (kind === 'audio_loop' || kind === 'video_clip');
+}
+
+function buildEntry(item: Item, attachment?: Attachment): ShelfEntry | undefined {
   const { refs, links, attachments, matched_attachment_ids, match_context, similarity, last_used, routing_applied, ...rest } = item;
   const file = attachment && snapshot(attachment);
   const region = !attachment && savedRegionFile(item);
+  if (!attachment && !region && needsRegion(item)) return;
   return {
     key: file ? `attachment:${file.id}` : `item:${item.id}`,
     item: {
@@ -106,7 +118,8 @@ export function collectionEntries(collection: Item): ShelfEntry[] {
     if (!item || item.deleted_at || item._queued) continue;
     const file = item.attachments?.find((att) => att.id === target.attachment_id);
     if (target.attachment_id && !file) continue;
-    entries.push(shelfEntry(item, file));
+    const entry = buildEntry(item, file);
+    if (entry) entries.push(entry);
   }
   return unique(entries);
 }
@@ -117,6 +130,7 @@ export function itemDragFiles(item: Item, attachment?: Attachment): Attachment[]
   if (item.attachments?.length) return item.attachments;
   const region = savedRegionFile(item);
   if (region) return [region];
+  if (needsRegion(item)) return [];
   const title = item.body.trim().split('\n')[0]?.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().slice(0, 52);
   return [{
     id: `note-${item.id}`, item_id: item.id, filename: `${title || 'Note'}.txt`,
@@ -151,6 +165,7 @@ function validEntries(entries: unknown): ShelfEntry[] {
     if (item.links != null && (!Array.isArray(item.links) || !item.links.every((link: unknown) => link && typeof link === 'object'))) return false;
     if (item.attachments != null && (!Array.isArray(item.attachments) || !item.attachments.every(valid))) return false;
     if (entry.region && (!valid(entry.region) || entry.region.id !== 'region-' + item.id)) return false;
+    if (!entry.region && !entry.attachment && needsRegion(item)) return false;
     return entry.attachment ? valid(entry.attachment) && entry.key === 'attachment:' + entry.attachment.id
       : entry.key === 'item:' + item.id;
   }));
@@ -437,8 +452,8 @@ export class ShelfStore {
         const target = entry.attachment;
         const file = target && source.attachments?.find(att => att.id === target.id);
         if (entry.attachment && !file) return;
-        const next = shelfEntry(source, file);
-        if (entry.region && !next.region && !source.attachments?.length) return;
+        const next = buildEntry(source, file);
+        if (!next || (entry.region && !next.region && !source.attachments?.length)) return;
         return encodeEntry(entry) === encodeEntry(next) ? entry : next;
       });
     });

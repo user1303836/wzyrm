@@ -66,6 +66,7 @@
   let query = $state('');
   let selection = $state.raw(new Set<string>());
   let anchor = '';
+  let rangeBase: Set<string> | undefined;
   let preview = $state.raw<ShelfEntry>();
   let menu = $state(false);
   let sending = $state(false);
@@ -212,11 +213,12 @@
     }, options);
     window.addEventListener('keydown', e => {
       if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
-      if (dismissLayer(e, [picked.length > 0 && clearSelection, !!query && (() => query = ''),
+      if (dismissLayer(e, [track?.pendingMove(), picked.length > 0 && clearSelection, !!query && (() => query = ''),
         kind !== 'all' && (() => kind = 'all'), !detached && close])) return;
       if (!el.contains(e.target as Node) || isEditableTarget(e.target) || e.altKey || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === 'a') {
         e.preventDefault();
+        clearSelection();
         selection = new Set(results.map(entry => entry.key));
       } else if (e.key.toLowerCase() === 'c' && scope.length) {
         e.preventDefault();
@@ -237,6 +239,7 @@
   function clearSelection() {
     selection = new Set();
     anchor = '';
+    rangeBase = undefined;
   }
 
   function resetFilters() {
@@ -270,24 +273,30 @@
     } catch (err) { report(err); }
   }
 
-  function select(entry: ShelfEntry, range: boolean) {
+  function select(entry: ShelfEntry, range: boolean, from?: ShelfEntry) {
     if (!open) void expand(false);
-    const next = new Set(selection);
+    if (range && from && !anchor) anchor = from.key;
     const start = results.findIndex(row => row.key === anchor);
     if (range && start >= 0) {
+      rangeBase ??= selection;
+      const next = new Set(rangeBase);
       const end = results.indexOf(entry);
       for (const row of results.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(row.key);
+      selection = next;
     } else {
+      rangeBase = undefined;
+      const next = new Set(selection);
       if (next.has(entry.key)) next.delete(entry.key);
       else next.add(entry.key);
       anchor = entry.key;
+      selection = next;
     }
-    selection = next;
   }
 
   function selectAll() {
-    if (picked.length === results.length) clearSelection();
-    else selection = new Set(results.map(row => row.key));
+    const all = picked.length === results.length;
+    clearSelection();
+    if (!all) selection = new Set(results.map(row => row.key));
   }
 
   export async function remove(keys?: string[]) {
@@ -303,7 +312,11 @@
       else onNotify(message, {
         actionLabel: 'Undo', durationMs: 6500, onAction: () => { void restore().catch(report); }
       });
-      if (selection.size) selection = new Set([...selection].filter(key => entries.some(row => row.key === key)));
+      if (selection.size) {
+        anchor = '';
+        rangeBase = undefined;
+        selection = new Set(picked.map(row => row.key));
+      }
     } catch (err) { report(err); }
   }
 
@@ -497,7 +510,7 @@
           {#if open}
             {@render handle()}
             {#if picked.length}
-              <button type="button" class="remove" aria-label="Remove selected" title="Remove selected" onclick={() => remove([...selection])}>
+              <button type="button" class="remove" aria-label="Remove selected" title="Remove selected" onclick={() => remove(picked.map(row => row.key))}>
                 <Icon name="minus" size={14} /><span>Remove</span>
               </button>
             {/if}
@@ -618,7 +631,7 @@
   }
   .open .drop-label { inset: auto 0 0; height: min(508px, var(--room)); }
   .detached .drop-label { inset: 2px 6px; height: auto; }
-  .collapsed .drop-label { min-width: min(310px, 100%); margin: auto; max-width: fit-content; padding: 0 12px; }
+  .collapsed .drop-label { min-width: min(310px, 100%); margin-right: auto; max-width: fit-content; padding: 0 12px; }
   .shelf {
     --shelf-well: color-mix(in srgb, var(--ink-primary) 6%, var(--bg-elevated));
     --thumb-ground: var(--shelf-well);
