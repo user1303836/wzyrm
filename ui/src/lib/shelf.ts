@@ -349,8 +349,7 @@ export class ShelfStore {
       clearTimeout(live.timer);
       this.live = undefined;
     }
-    const write = () => {
-      const previous = this.read();
+    const write = (previous = this.read()) => {
       const state = { ...previous };
       if (live) refreshSources(state, live.sources);
       change?.(state);
@@ -383,8 +382,15 @@ export class ShelfStore {
       }
       return state;
     };
-    // Read inside the lock so simultaneous drops in different windows compose.
-    return navigator.locks ? navigator.locks.request(this.key, async () => write()) : write();
+    if (!navigator.locks) return write();
+    return navigator.locks.request(this.key, async () => {
+      const previous = this.read();
+      const state = write(previous);
+      // Storage propagation and lock handoff use different browser tasks. Let the write
+      // reach the other window before a queued edit there reads its local snapshot.
+      if (state !== previous) await new Promise<void>(resolve => setTimeout(resolve, 4));
+      return state;
+    });
   }
 
   setChannel(channel: string, channelId: string) {

@@ -421,6 +421,48 @@ test('Shelf fits phone and compact desktop, syncs detached drops, clear, undo an
   assert.ok(!(await stored(page)).some(row => row.item.id === note.id));
 });
 
+test('Shelf serializes simultaneous main and detached window edits and restores both in order', async t => {
+  const { photos, open } = await setup(t);
+  const entries = await photos(5);
+  const main = await open();
+  await seed(main, entries);
+  const panel = await open(true);
+  await tiles(panel).nth(2).waitFor();
+
+  // Hold the real per-library lock until both windows have queued their updates.
+  await main.evaluate(() => new Promise(held => {
+    const key = 'wzyrm_shelf:' + localStorage.wzyrm_library_id;
+    void navigator.locks.request(key, () => new Promise(release => {
+      window.releaseShelf = release;
+      held();
+    }));
+  }));
+  try {
+    await Promise.all([tiles(main).first(), tiles(panel).nth(2)].map(tile =>
+      tile.dispatchEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })));
+    await main.waitForFunction(async () => {
+      const key = 'wzyrm_shelf:' + localStorage.wzyrm_library_id;
+      return (await navigator.locks.query()).pending.filter(lock => lock.name === key).length >= 2;
+    });
+    assert.equal((await stored(main)).length, 5);
+  } finally {
+    await main.evaluate(() => window.releaseShelf());
+  }
+  const keys = rows => rows.map(row => row.key);
+  await expectCount(main, 3);
+  assert.deepEqual(keys(await stored(main)), keys([entries[1], entries[3], entries[4]]));
+  await tiles(panel).nth(3).waitFor({ state: 'detached' });
+  await tiles(panel).first().press('Control+z');
+  await tiles(main).nth(3).waitFor();
+  await tiles(main).first().press('Control+z');
+  await tiles(panel).nth(4).waitFor();
+  assert.deepEqual(keys(await stored(panel)), keys(entries));
+
+  await Promise.all([dropFile(main, dock(main), 'main.png'), dropFile(panel, dock(panel), 'panel.png')]);
+  await expectCount(main, 7);
+  assert.deepEqual((await stored(panel)).slice(5).map(row => row.attachment.filename).sort(), ['main.png', 'panel.png']);
+});
+
 test('Shelf windows a hundred items and reaches both ends by scroll and keyboard', async t => {
   const { photos, open } = await setup(t);
   const rows = await photos(100);
