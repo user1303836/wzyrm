@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-17
+
+Fast, resilient large-image preview architecture — on-demand 2400 px display previews on the hub and progressive, abort-safe viewers across the desktop and web app so 20–40+ MB 4K–7K PNGs open instantly over Tailscale and Wi-Fi without touching originals.
+
+### Added
+
+- **Bounded On-Demand Display Preview Tier (`GET /api/v1/attachments/{id}/preview`):** Advertises `preview_url` for PNG, JPEG, and WebP images ≥ 2 MiB or ≥ 6 MP (and regenerates missing thumbnails on request), serving EXIF-oriented ≤ 2400 px previews (JPEG q86 for opaque images, PNG when alpha is present) while passing small images, SVG, GIF, and animated WebP/APNG through unchanged. Content-addressed by SHA-256 under `derived/display-v1/` with `singleflight` deduplication, 2 bounded decode slots, an `8192²` pixel ceiling, oldest-first eviction above 512 MiB / 2048 files, purge cleanup, `no-store` linked-file previews, separate ETags, Range, and CORS headers. Stored originals in `blobs/` remain 100% uncompressed and untouched.
+
+### Fixed
+
+- **Instant Progressive Previews & Zero Remote Bandwidth Starvation:** Lightbox, Compare, Peek, Quick Find, Inspector, Stream, Grid, Pinned, Tab Dump, and Float windows paint the cached thumbnail immediately (`~31 ms` vs `13.2 s` on throttled links), decode the display preview offscreen (`−99.3%` bytes vs raw 32 MB PNGs), retain the best visible layer on transient errors (distinguishing timeout, network failure, offline storage, and missing sources), and abort stale fetches when stepping rapidly through images.
+- **Exact Original Upgrades & Deferred Large-File Drag Prewarm:** Zooming to `1:1`/past preview resolution, Cropping, and Eyedropper color sampling automatically upgrade to and wait for the full uncompressed original; Drag-Out, Copy exact, Download, Open With, and Export always use the original URL; and large images (`≥ 2 MiB` / `6 MP`) wait for deliberate drag movement (`> 6 px`) instead of triggering speculative 30 MB Rust downloads on click, hover, selection, or Lightbox open.
+
 ## [0.4.3] - 2026-12-16
 
 Focused macOS desktop drag-out reliability release — fixes six intermittent image drag-out failure paths across WKWebView, AppKit, remote staging, and preview surfaces.
