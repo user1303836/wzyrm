@@ -37,7 +37,7 @@ export function trackDragSurface(
   let targets: Target[] = [];
   let current: Target | undefined;
   let x = -1, y = -1, measuredTop = 0, railScroll = 0;
-  let dirty = true, frame = 0, last = 0, remainder = 0;
+  let dirty = true, frame = 0, last = 0, remainder = 0, scrollAfter = 0;
   let dwell: ReturnType<typeof setTimeout> | undefined;
   const events = new AbortController();
   const { signal } = events;
@@ -75,7 +75,11 @@ export function trackDragSurface(
   function updateScroll() {
     const region = regions.find(({ rect }) => containsPoint(rect, x, y));
     const speed = region ? edgeVelocity(y, region.rect.top, region.rect.bottom) : 0;
-    if (!speed || scrolling !== region?.node) last = remainder = 0;
+    if (!speed || scrolling !== region?.node) {
+      last = remainder = 0;
+      // Crossing the feed from the Shelf shouldn't nudge the content under the pointer.
+      scrollAfter = speed && region?.node === feed ? performance.now() + 65 : 0;
+    }
     scrolling = speed ? region?.node : undefined;
     return speed;
   }
@@ -103,16 +107,17 @@ export function trackDragSurface(
     }
     const speed = updateScroll();
     if (scrolling && speed) {
+      if (now < scrollAfter) return schedule();
       const delta = scrollStep(speed, now, last) + remainder;
       remainder = delta % 1;
       last = now;
       const step = Math.trunc(delta);
-      const next = (scrolling === rail ? measuredTop + railScroll : scrolling.scrollTop) + step;
+      const before = scrolling === rail ? measuredTop + railScroll : scrolling.scrollTop;
       if (step) {
-        scrolling.scrollTop = next;
+        scrolling.scrollTop = before + step;
         if (scrolling === rail) scrolled();
       }
-      if (scrolling.scrollTop === next) schedule();
+      if (!step || scrolling.scrollTop !== before) schedule();
       else last = 0;
     }
   }

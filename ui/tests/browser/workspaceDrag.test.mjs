@@ -431,6 +431,44 @@ test('a desktop drag from a quoted image adds only the original file to the thre
   assert.deepEqual(await page.evaluate(() => window.exports), []);
 });
 
+test('a copied file can be tagged in Inspector and exported from Lightbox without changing the source', async t => {
+  const { page, source, items } = await fixture(t, { count: 3, init: desktop });
+  await page.evaluate(() => window.staging.resolve());
+  const original = source.attachments[1];
+  const target = website(page);
+  const card = page.locator('main article[data-item-id="' + source.id + '"]');
+  await card.hover();
+  await hoverDrop(page, card.locator('[data-move-item-grip]'), target);
+  const [post] = await dropCopies(page, target, 1);
+  const copy = post.attachments[1];
+  assert.equal(copy.blob_hash, original.blob_hash);
+  assert.notEqual(copy.id, original.id);
+  await target.click();
+  await button(page, 'Stream').click();
+  const image = page.locator('main article[data-item-id="' + post.id + '"]').getByAltText(original.filename);
+  await image.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Tag this file', exact: true }).click();
+  const inspector = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const input = inspector.getByRole('group', { name: 'This file' }).getByRole('textbox', { name: 'Tag name' });
+  await input.fill('reference');
+  await input.press('Enter');
+  await inspector.getByText('reference', { exact: true }).waitFor();
+  await input.press('Escape');
+  const [updated] = await items();
+  assert.deepEqual(updated.attachments.filter(file => file.tags?.some(tag => tag.name === 'reference')).map(file => file.id), [copy.id]);
+  assert.ok((await items(null))[0].attachments.every(file => !file.tags?.length));
+  await inspector.getByAltText(original.filename).click();
+  const viewer = page.locator('[data-wzyrm-part="lightbox"]');
+  const canvas = viewer.locator('[data-pane="A"] img').first();
+  await canvas.hover();
+  const [x, y] = await center(canvas);
+  await page.mouse.down();
+  await page.mouse.move(x + 28, y);
+  await page.waitForFunction(() => window.exports.length);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => window.exports), [['/' + original.filename]]);
+});
+
 test('holding a desktop post at either rail edge scrolls without a DOM hit test or new input', async t => {
   const { page } = await fixture(t, { count: 2, init: async (page, post) => {
     await desktop(page);

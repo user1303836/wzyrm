@@ -558,12 +558,13 @@
     const velocity = marqueeVelocity(drag.clientY, drag.top, drag.bottom);
     if (now && velocity) {
       const delta = scrollStep(velocity, now, drag.lastTime) + drag.remainder;
-      const next = scrollTop + Math.trunc(delta);
+      const before = scrollTop;
+      const step = Math.trunc(delta);
       drag.remainder = delta % 1;
       drag.lastTime = now;
-      if (next !== scrollTop) scrollContainer.scrollTop = next;
+      if (step) scrollContainer.scrollTop = before + step;
       scrollTop = scrollContainer.scrollTop;
-      if (scrollTop === next) scheduleMarquee();
+      if (!step || scrollTop !== before) scheduleMarquee();
     } else {
       drag.lastTime = drag.remainder = 0;
     }
