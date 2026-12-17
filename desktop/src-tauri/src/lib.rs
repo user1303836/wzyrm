@@ -174,8 +174,12 @@ pub fn run() {
         .build(app_context())
         .expect("error while building wzyrm desktop application");
 
-    app.run(|app_handle, event| match event {
+    #[cfg(target_os = "macos")]
+    let mut mouse_monitor = drag::macos::monitor_presses();
+    app.run(move |app_handle, event| match event {
         RunEvent::Exit => {
+            #[cfg(target_os = "macos")]
+            drop(mouse_monitor.take());
             let state = app_handle.state::<AppState>();
             state.clipboard.stop();
             state.hub.stop_managed();

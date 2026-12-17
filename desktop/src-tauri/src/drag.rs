@@ -23,6 +23,9 @@ use crate::drag_preview::{
 };
 use crate::AppState;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 const FALLBACK_DRAG_ICON_PNG: &[u8] = include_bytes!("../icons/drag-badge.png");
 const FALLBACK_DRAG_ICON_FILENAME: &str = "_fallback_drag_badge.png";
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
@@ -627,20 +630,28 @@ impl OriginalAttachment {
     }
 }
 
-fn cached_preview_png(path: &Path) -> Option<Vec<u8>> {
+fn checked_icon(path: &Path, format: Option<image::ImageFormat>) -> Option<Vec<u8>> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 1024 * 1024 {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    if format.is_some() && format != reader.format() {
+        return None;
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(512);
     limits.max_image_height = Some(512);
     reader.limits(limits);
     reader.decode().ok()?;
     Some(bytes)
+}
+
+fn cached_preview_png(path: &Path) -> Option<Vec<u8>> {
+    checked_icon(path, Some(image::ImageFormat::Png))
 }
 
 fn drag_badge(preview: Option<&Path>) -> Vec<u8> {
@@ -1350,6 +1361,8 @@ pub async fn start_native_drag(
     icon_path: Option<String>,
     items: Option<Vec<DragAttachment>>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let press = macos::press_generation();
     if paths.is_empty() {
         return Err("cannot start native drag with zero files".to_string());
     }
@@ -1387,9 +1400,7 @@ pub async fn start_native_drag(
             .map(|root| clump_preview_cache_path(&root, &resolved_paths))
     };
 
-    // Native drag sessions MUST be initiated on the main UI thread (AppKit on
-    // macOS, OLE DoDragDrop on Windows). Construct `DragItem` inside the UI
-    // closure because its `Data` variant is `!Send` while `Vec<PathBuf>` is `Send`.
+    // Pass only Send data to the main thread. AppKit objects and DragItem stay there.
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let filenames: Vec<String> = resolved_paths
@@ -1398,9 +1409,19 @@ pub async fn start_native_drag(
             .collect();
         let mut active_protected = resolved_paths.clone();
         active_protected.extend(explicit_icon.clone());
+        #[cfg(target_os = "macos")]
+        let preview_icon = explicit_icon
+            .as_deref()
+            .and_then(|path| checked_icon(path, None))
+            .unwrap_or_else(|| drag_badge(preview.as_deref()));
+        #[cfg(not(target_os = "macos"))]
         let preview_icon = explicit_icon
             .map(drag::Image::File)
             .unwrap_or_else(|| drag::Image::Raw(drag_badge(preview.as_deref())));
+        #[cfg(target_os = "macos")]
+        if press != macos::press_generation() {
+            return Err(macos::RELEASED.into());
+        }
         let drag_gen = state.outbound_drag.begin_with_paths(active_protected);
         let payload = OutboundDragEventPayload {
             filenames,
@@ -1420,7 +1441,6 @@ pub async fn start_native_drag(
                 let _ = tx.send(Err("Drag cancelled.".to_string()));
                 return;
             }
-            let drag_item = drag::DragItem::Files(resolved_paths);
             #[cfg(target_os = "linux")]
             let source = match win_for_ui.gtk_window() {
                 Ok(source) => source,
@@ -1429,35 +1449,28 @@ pub async fn start_native_drag(
                     return;
                 }
             };
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
             let source = win_for_ui.clone();
 
             // OLE blocks until drop. AppKit and GTK need the source mapped until the session starts.
             let is_find = win_for_ui.label() == crate::windows::QUICK_FIND_LABEL;
             #[cfg(target_os = "macos")]
-            {
-                if !win_for_ui.is_visible().unwrap_or(false) {
-                    let _ = tx.send(Err("Drag cancelled: window is not visible.".to_string()));
-                    return;
-                }
-                // AppKit's beginDraggingSessionWithItems returns nil (which panics inside
-                // objc2-app-kit 0.3) if the primary mouse button is no longer held down.
-                if !primary_pressed(objc2_app_kit::NSEvent::pressedMouseButtons()) {
-                    let _ = tx.send(Err(
-                        "Drag cancelled: release happened while preparing file. Drag again to export."
-                            .to_string(),
-                    ));
-                    return;
-                }
-            }
+            let result = macos::start(
+                &win_for_ui,
+                press,
+                &resolved_paths,
+                preview_icon,
+                move || finish_outbound_drag(&app_for_cb, &payload_for_cb),
+            );
             #[cfg(target_os = "windows")]
             if is_find {
                 let _ = crate::windows::QuickWindow::Find.hide(win_for_ui.app_handle(), true);
             }
+            #[cfg(not(target_os = "macos"))]
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 drag::start_drag(
                     &source,
-                    drag_item,
+                    drag::DragItem::Files(resolved_paths),
                     preview_icon,
                     move |_, _| finish_outbound_drag(&app_for_cb, &payload_for_cb),
                     drag::Options::default(),
@@ -1766,6 +1779,85 @@ mod tests {
         assert!(!main.drag_drop_enabled);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn appkit_can_reject_a_session_without_panicking_or_replaying_a_release() {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let send = |kind| {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, Default::default(), NSEventModifierFlags::empty(), 12.0,
+                7, None, 41, 1, 1.0,
+            ).unwrap();
+            macos::track_mouse(&event);
+            macos::press_generation()
+        };
+        let down = || send(NSEventType::LeftMouseDown);
+        let never = |_: Option<&NSEvent>| panic!("cannot start a stale or foreign drag");
+
+        macos::begin_session(0, 7, || true, |event| Ok(event.is_none())).unwrap();
+        let stale = down();
+        let press = down();
+        assert_eq!(send(NSEventType::MouseMoved), press);
+        assert!(macos::begin_session(stale, 7, || true, never).is_err());
+        assert!(macos::begin_session(press, 8, || true, never).is_err());
+        let mut attempts = Vec::new();
+        macos::begin_session(
+            press,
+            7,
+            || true,
+            |event| {
+                attempts.push(event.map(NSEvent::eventNumber));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, [Some(41)]);
+        assert!(macos::begin_session(press, 7, || true, never).is_err());
+
+        attempts.clear();
+        macos::begin_session(
+            down(),
+            7,
+            || true,
+            |event| {
+                attempts.push(event.map(NSEvent::eventNumber));
+                Ok(event.is_none())
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, [Some(41), None]);
+
+        attempts.clear();
+        assert!(macos::begin_session(
+            down(),
+            7,
+            || true,
+            |event| {
+                attempts.push(event.map(NSEvent::eventNumber));
+                Ok(false)
+            }
+        )
+        .is_err());
+        assert_eq!(attempts, [Some(41), None]);
+
+        let mut checks = [true, false].into_iter();
+        attempts.clear();
+        assert!(macos::begin_session(
+            down(),
+            7,
+            || checks.next().unwrap(),
+            |event| {
+                attempts.push(event.map(NSEvent::eventNumber));
+                Ok(false)
+            }
+        )
+        .is_err());
+        assert_eq!(attempts, [Some(41)]);
+        assert!(macos::begin_session(down(), 7, || false, never).is_err());
+        let released = send(NSEventType::LeftMouseUp);
+        assert!(macos::begin_session(released, 7, || true, never).is_err());
+    }
+
     #[tokio::test]
     async fn handing_off_staged_paths_never_waits_for_preview_work() {
         let tracker = OutboundDragTracker::new();
@@ -1932,6 +2024,24 @@ mod tests {
         let png = crate::drag_preview::encode_preview_png(&image::RgbaImage::new(24, 24)).unwrap();
         write_preview_png_atomic(&dest, &png).unwrap();
         assert_eq!(drag_badge(Some(&dest)), png);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_explicit_icon_must_decode_within_the_same_limits_as_a_cached_badge() {
+        let root = std::env::temp_dir().join(format!("wzyrm_icon_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("image.jpg");
+        std::fs::write(&file, b"bad header").unwrap();
+        assert_eq!(checked_icon(&file, None), None);
+        image::RgbImage::new(513, 1).save(&file).unwrap();
+        assert_eq!(checked_icon(&file, None), None);
+        image::RgbImage::new(48, 48).save(&file).unwrap();
+        assert_eq!(
+            checked_icon(&file, None).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
+        assert_eq!(drag_badge(Some(&file)), FALLBACK_DRAG_ICON_PNG);
         std::fs::remove_dir_all(root).unwrap();
     }
 
