@@ -1,0 +1,15 @@
+{
+  "name": "wzyrm-site",
+  "version": "0.4.5",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node scripts/serve.mjs --dev",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/serve.mjs",
+    "test": "node --test test/device.test.mjs test/releases.test.mjs"
+  }
+}
