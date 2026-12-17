@@ -88,7 +88,9 @@
       const store = shelf;
       try {
         const item = deleted ? undefined : await fetchItem(id, signal);
-        if (!signal.aborted) await store.reconcile(id, item);
+        if (signal.aborted) return;
+        if (item) store.queueSource(item, () => notify('Could not update shelf'));
+        else await store.reconcile(id);
       } catch (err) {
         if (err instanceof HttpError && err.status === 404) await store.reconcile(id);
       }

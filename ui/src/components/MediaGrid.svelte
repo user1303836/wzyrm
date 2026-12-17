@@ -1,6 +1,5 @@
 <script lang="ts">
-  import ShelfBadge from './ShelfBadge.svelte';
-  import { useShelfMembership } from '../lib/shelfMembership.svelte';
+  import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { tick, untrack } from 'svelte';
   import {
@@ -630,6 +629,9 @@
               </div>
             {/if}
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
+              {@attach onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
+                visual: !!cell.file && visualTile(cell.file), video: cell.file?.kind === 'video', stacked: !!stack && !frame
+              }) : undefined}
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
               class:selected={cell.file && selectedIds.has(cell.file.id)}
@@ -637,9 +639,6 @@
               style:width={`${cell.width}px`} style:height={`${cell.height}px`}
               onfocusin={() => focusTile(tile)}>
               {@render content(cell)}
-              {#if onShelf(tile.item.id, cell.file?.id)}
-                <ShelfBadge visual={!!cell.file && visualTile(cell.file)} video={cell.file?.kind === 'video'} stacked={!!stack && !frame} />
-              {/if}
             </div>
           {/each}
         </section>

@@ -422,7 +422,14 @@ test('Shelf windows a hundred items and reaches both ends by scroll and keyboard
   const { photos, open } = await setup(t);
   const rows = await photos(100);
   const page = await open();
+  const cells = await grid(page);
   await seed(page, rows);
+  const badges = page.locator('[data-sheet-cell] [aria-label="On shelf"]');
+  await badges.first().waitFor();
+  assert.ok(await badges.count() < 50);
+  await cells.last().scrollIntoViewIfNeeded();
+  await page.locator('[data-sheet-cell]').last().getByLabel('On shelf').waitFor();
+  assert.ok(await badges.count() < 50);
   const shelf = dock(page);
   const track = shelf.locator('.track');
   await shelf.locator('[data-key]').nth(8).waitFor();

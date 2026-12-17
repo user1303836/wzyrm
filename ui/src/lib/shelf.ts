@@ -235,6 +235,30 @@ function updateSources(state: ShelfState, change: (entry: ShelfEntry) => ShelfEn
   if (history.some((action, i) => action !== state.history[i])) state.history = history.filter(action => action.entries.length);
 }
 
+function refreshSources(state: ShelfState, sources: Map<string, Item | undefined>) {
+  updateSources(state, entry => {
+    const id = entry.item.id;
+    if (entry.region) {
+      const original = entry.item.metadata?.source_item_id;
+      if (typeof original === 'string' && sources.has(original)) {
+        const parent = sources.get(original);
+        if (!parent || parent.deleted_at || !parent.attachments?.some(file =>
+          file.id === entry.item.metadata?.source_attachment_id)) return;
+      }
+    }
+    if (!sources.has(id)) return entry;
+    const source = sources.get(id);
+    if (!source || source.deleted_at || source._queued) return;
+    if (source.id !== id || entry.item.seq > source.seq) return entry;
+    const target = entry.attachment;
+    const file = target && source.attachments?.find(att => att.id === target.id);
+    if (entry.attachment && !file) return;
+    const next = buildEntry(source, file);
+    if (!next || (entry.region && !next.region && !source.attachments?.length)) return;
+    return encodeEntry(entry) === encodeEntry(next) ? entry : next;
+  });
+}
+
 export function shelfSources(state: ShelfState) {
   return [...state.entries, ...state.history.flatMap(action => action.entries)];
 }
@@ -258,6 +282,7 @@ export class ShelfStore {
   private unlisten?: Promise<() => void>;
   private cached?: { raw: string | null; state: ShelfState };
   private published?: ShelfState;
+  private live?: { sources: Map<string, Item>; flush: () => void; timer: ReturnType<typeof setTimeout> };
   private lastSignal = 0;
   private pendingSignal?: ReturnType<typeof setTimeout>;
 
@@ -304,6 +329,7 @@ export class ShelfStore {
       if (!this.subscribers.size) {
         window.removeEventListener('storage', this.storageChanged);
         void this.unlisten?.then((remove) => remove());
+        this.live?.flush();
         if (this.pendingSignal) this.signal();
       }
     };
@@ -316,12 +342,18 @@ export class ShelfStore {
     void this.events?.emit(this.libraryId!).catch(() => {});
   };
 
-  private async update(change: (state: ShelfState) => void): Promise<ShelfState> {
+  private async update(change?: (state: ShelfState) => void): Promise<ShelfState> {
     if (!this.libraryId) throw new Error('Connect to a library to use the shelf.');
+    const live = this.live;
+    if (live) {
+      clearTimeout(live.timer);
+      this.live = undefined;
+    }
     const write = () => {
       const previous = this.read();
       const state = { ...previous };
-      change(state);
+      if (live) refreshSources(state, live.sources);
+      change?.(state);
       if (state.entries === previous.entries && state.history === previous.history &&
         state.collapsed === previous.collapsed && state.channel === previous.channel && state.channelId === previous.channelId) {
         this.publish(previous);
@@ -346,7 +378,7 @@ export class ShelfStore {
       this.cached = { raw, state };
       this.publish(state);
       if (this.events && !this.pendingSignal) {
-        if (Date.now() - this.lastSignal >= 80) this.signal();
+        if (!this.subscribers.size || Date.now() - this.lastSignal >= 80) this.signal();
         else this.pendingSignal = setTimeout(this.signal, 80);
       }
       return state;
@@ -433,30 +465,19 @@ export class ShelfStore {
     return this.reconcileMany(new Map([[id, source]]));
   }
 
+  // Thumbnail and metadata events often arrive in bursts for different files of the same post.
+  queueSource(source: Item, onError: () => void) {
+    if (!this.live) {
+      const flush = () => { void this.update().catch(onError); };
+      this.live = { sources: new Map(), flush, timer: setTimeout(flush, 96) };
+    }
+    const previous = this.live.sources.get(source.id);
+    if (previous && previous.seq > source.seq) return;
+    this.live.sources.set(source.id, source);
+  }
+
   reconcileMany(sources: Map<string, Item | undefined>) {
-    return this.update(state => {
-      updateSources(state, entry => {
-        const id = entry.item.id;
-        if (entry.region) {
-          const original = entry.item.metadata?.source_item_id;
-          if (typeof original === 'string' && sources.has(original)) {
-            const parent = sources.get(original);
-            if (!parent || parent.deleted_at || !parent.attachments?.some(file =>
-              file.id === entry.item.metadata?.source_attachment_id)) return;
-          }
-        }
-        if (!sources.has(id)) return entry;
-        const source = sources.get(id);
-        if (!source || source.deleted_at || source._queued) return;
-        if (source.id !== id || entry.item.seq > source.seq) return entry;
-        const target = entry.attachment;
-        const file = target && source.attachments?.find(att => att.id === target.id);
-        if (entry.attachment && !file) return;
-        const next = buildEntry(source, file);
-        if (!next || (entry.region && !next.region && !source.attachments?.length)) return;
-        return encodeEntry(entry) === encodeEntry(next) ? entry : next;
-      });
-    });
+    return this.update(state => refreshSources(state, sources));
   }
 
   restore(id?: string) {

@@ -3839,7 +3839,9 @@
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
     if (hasShelfSource($shelf, id)) {
-      void shelf.reconcile(id, source).catch(() => showToast('Could not update shelf'));
+      const failed = () => showToast('Could not update shelf');
+      if (source) shelf.queueSource(source, failed);
+      else void shelf.reconcile(id).catch(failed);
     }
     const target = source && { ...source, refs: undefined };
     function refreshRefs(rows: Item[]) {

@@ -320,3 +320,43 @@ test('quota pressure evicts only older undo records and keeps the latest clear r
   assert.deepEqual(restored.entries.map(entry => entry.key), ['item:note']);
   assert.equal(restored.history.length, 0);
 });
+
+test('live metadata bursts share one write with the next action and never overwrite a newer snapshot', async t => {
+  storage(t);
+  const store = new ShelfStore('live');
+  const rows = [shelfEntry({ ...item, seq: 1 }, a), shelfEntry(note)];
+  await store.add(rows);
+  let writes = 0;
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => { writes++; set(key, value); };
+  const errors = [];
+  const update = source => store.queueSource(source, () => errors.push('write failed'));
+  for (let seq = 2; seq <= 50; seq++) update({ ...item, seq, body: 'version ' + seq });
+  update({ ...item, seq: 10, body: 'older' });
+  update({ ...note, seq: 4, channel_slug: 'visual' });
+  assert.equal(writes, 0);
+  const removed = await store.remove(rows[0].key);
+  assert.equal(writes, 1);
+  assert.equal(removed.entries[0].item.channel_slug, 'visual');
+  assert.equal(removed.removal.entries[0].item.body, 'version 50');
+  update({ ...item, seq: 51, body: 'newer' });
+  const restored = await store.restore(removed.removal.id);
+  assert.equal(writes, 2);
+  assert.equal(restored.entries[0].item.body, 'newer');
+  update({ ...item, seq: 52 });
+  await store.reconcile(item.id);
+  assert.equal(writes, 3);
+  assert.deepEqual((await new ShelfStore('live').restore()).entries.map(entry => entry.item.id), [note.id]);
+  assert.deepEqual(errors, []);
+});
+
+test('the final subscription flushes pending Shelf metadata on teardown and cancels its timer', async t => {
+  storage(t);
+  const store = new ShelfStore('teardown');
+  const stop = store.subscribe(() => {});
+  await store.add([shelfEntry(note)]);
+  store.queueSource({ ...note, body: 'Updated', seq: 9 }, assert.fail);
+  stop();
+  const reopened = await new ShelfStore('teardown').restore();
+  assert.equal(reopened.entries[0].item.body, 'Updated');
+});

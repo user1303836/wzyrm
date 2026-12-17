@@ -1,6 +1,5 @@
 <script lang="ts">
-  import ShelfBadge from './ShelfBadge.svelte';
-  import { useShelfMembership } from '../lib/shelfMembership.svelte';
+  import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import ExpiryBadge from './ExpiryBadge.svelte';
@@ -417,6 +416,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
+  {@attach onShelf(item.id) ? shelfBadge({ stream: true }) : undefined}
   data-wzyrm-part="card"
   data-item-id={item.id}
   tabindex="-1"
@@ -442,7 +442,6 @@
         : 'hover:bg-[var(--bg-hover)]/45'
   }`}
 >
-  {#if onShelf(item.id)}<ShelfBadge stream />{/if}
   {#if !grouped}
     <div data-capture-meta class="@container/meta flex items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px] mb-1">
       {#if item.author_kind !== 'user'}

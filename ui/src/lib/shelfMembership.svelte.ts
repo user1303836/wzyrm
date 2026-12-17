@@ -1,4 +1,5 @@
-import { getContext, setContext, untrack } from 'svelte';
+import ShelfBadge from '../components/ShelfBadge.svelte';
+import { getContext, mount, setContext, unmount, untrack, type ComponentProps } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import type { ShelfEntry } from './shelf';
 
@@ -27,4 +28,35 @@ export function useShelfMembership() {
   return (itemId: string, fileId?: string) => fileId
     ? keys?.has('attachment:' + fileId) || keys?.has('item:' + itemId)
     : keys?.has('parent:' + itemId);
+}
+
+const badges = new Map<Element, (visible: boolean) => void>();
+let observer: IntersectionObserver | undefined;
+
+// Selecting a long Grid range should create badges only for cards near the viewport.
+export function shelfBadge(props: ComponentProps<typeof ShelfBadge>) {
+  return (node: HTMLElement) => {
+    observer ??= new IntersectionObserver(changes => {
+      for (const entry of changes) badges.get(entry.target)?.(entry.isIntersecting);
+    }, { rootMargin: '100px' });
+    let badge: ReturnType<typeof mount> | undefined;
+    function update(visible: boolean) {
+      if (visible && !badge) badge = mount(ShelfBadge, { target: node, props });
+      else if (!visible && badge) {
+        void unmount(badge);
+        badge = undefined;
+      }
+    }
+    badges.set(node, update);
+    observer.observe(node);
+    return () => {
+      update(false);
+      observer?.unobserve(node);
+      badges.delete(node);
+      if (!badges.size) {
+        observer?.disconnect();
+        observer = undefined;
+      }
+    };
+  };
 }
