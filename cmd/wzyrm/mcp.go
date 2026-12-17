@@ -146,12 +146,13 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "get_channel_items",
-			"description": "List recent items from a channel or global media lens.",
+			"description": "List posts and their attachments (filename and content_url) in a channel, thread or global lens.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"channel":   map[string]any{"type": "string", "description": "Channel slug or ID (omit for global view)"},
 					"thread_id": map[string]any{"type": "string", "description": "Optional thread ID"},
+					"thread":    map[string]any{"type": "string", "description": "Standalone thread title in channel, case insensitive. Omit thread_id."},
 					"lens":      map[string]any{"type": "string", "description": "Optional lens: media, image, video, audio, link, file, pinned"},
 					"limit":     map[string]any{"type": "integer"},
 				},
@@ -270,7 +271,8 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 	switch name {
 	case "list_channels":
 		var chs []model.Channel
-		return chs, client.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs)
+		err := client.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs)
+		return chs, err
 
 	case "search_items":
 		q := strArg("query")
@@ -285,7 +287,16 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 	case "get_channel_items":
 		ch := strings.TrimPrefix(strArg("channel"), "#")
 		vals := url.Values{}
-		if tid := strArg("thread_id"); tid != "" {
+		if thread := strArg("thread"); thread != "" {
+			if strArg("thread_id") != "" {
+				return nil, fmt.Errorf("specify thread or thread_id, not both")
+			}
+			id, err := resolveThread(ctx, client, ch, thread)
+			if err != nil {
+				return nil, err
+			}
+			vals.Set("thread_id", id)
+		} else if tid := strArg("thread_id"); tid != "" {
 			vals.Set("thread_id", tid)
 		}
 		if lens := strArg("lens"); lens != "" {
@@ -302,7 +313,8 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 			path += "?" + enc
 		}
 		var items []model.Item
-		return items, client.doJSON(ctx, http.MethodGet, path, nil, &items)
+		err := client.doJSON(ctx, http.MethodGet, path, nil, &items)
+		return items, err
 
 	case "get_item":
 		id := strings.TrimSpace(strArg("id"))

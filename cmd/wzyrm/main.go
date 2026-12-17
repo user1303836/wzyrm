@@ -146,7 +146,7 @@ Usage:
 Commands:
   setup [--enable-serve] [--install-ytdlp]  Guided setup (creates config, checks Tailscale, optionally installs yt-dlp)
   doctor                              Check data dir, storage permissions, hub reachability, ffmpeg & Tailscale
-  ls [channel]                        List channels, or recent items in a channel
+  ls [channel] [--thread title-or-id] List channels, or recent items in a channel or thread
   post <#channel> [body] [flags]      Post text, links, uploaded/CoW/linked files, or refs
   search <query>                      Search across all channels (supports type:, in:, tag:, domain:, from:)
   get <item-id> [--download dir]      Fetch an item (and optionally download attachments)
@@ -208,15 +208,45 @@ func parseFlagsInterleaved(fs *flag.FlagSet, args []string) error {
 	return fs.Parse(reordered)
 }
 
+func resolveThread(ctx context.Context, c *Client, channel, name string) (string, error) {
+	if channel == "" || strings.TrimSpace(name) == "" {
+		return "", fmt.Errorf("specify a channel and a thread name or ID")
+	}
+	var threads []model.Thread
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels/"+url.PathEscape(channel)+"/threads", nil, &threads); err != nil {
+		return "", err
+	}
+	var matches []string
+	for _, thread := range threads {
+		if thread.ID == name {
+			return name, nil
+		}
+		if thread.ParentItemID == nil && strings.EqualFold(thread.Title, strings.TrimSpace(name)) {
+			matches = append(matches, thread.ID)
+		}
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("multiple threads named %q in #%s, specify a thread ID: %s", name, channel, strings.Join(matches, ", "))
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("thread %q not found in #%s", name, channel)
+	}
+	return matches[0], nil
+}
+
 func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	lens := fs.String("lens", "", "Global/channel lens: media|image|video|audio|link|file|pinned")
+	thread := fs.String("thread", "", "Standalone thread title or thread ID")
 	limit := fs.Int("limit", 30, "Max items")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
 	if err := parseFlagsInterleaved(fs, args); err != nil {
 		return err
 	}
 
+	if *thread != "" && fs.NArg() == 0 {
+		return fmt.Errorf("usage: wzyrm ls <#channel> --thread <title-or-id>")
+	}
 	if fs.NArg() == 0 && *lens == "" {
 		var chs []model.Channel
 		if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs); err != nil {
@@ -238,6 +268,13 @@ func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 	if fs.NArg() > 0 {
 		ch := strings.TrimPrefix(fs.Arg(0), "#")
 		path = fmt.Sprintf("/api/v1/channels/%s/items?limit=%d", url.PathEscape(ch), *limit)
+		if *thread != "" {
+			id, err := resolveThread(ctx, c, ch, *thread)
+			if err != nil {
+				return err
+			}
+			path += "&thread_id=" + url.QueryEscape(id)
+		}
 	}
 	if *lens != "" {
 		path += "&lens=" + url.QueryEscape(*lens)

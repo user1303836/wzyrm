@@ -1971,6 +1971,13 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 				refRows.Close()
 				return err
 			}
+			// Copies already own their contents. Expanding every sibling of a
+			// source post here would turn a selection of N files into N² files.
+			if r.Relation == "copy" {
+				idx := idxByID[r.SourceItemID]
+				items[idx].Refs = append(items[idx].Refs, r)
+				continue
+			}
 			rawRefs = append(rawRefs, r)
 			targetSet[r.TargetItemID] = struct{}{}
 		}

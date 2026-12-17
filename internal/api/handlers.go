@@ -702,6 +702,15 @@ func (s *Server) handleListGlobalItems(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 	}
 	applyListItemQueryParams(q, &filter)
+	if channel := q.Get("channel"); channel != "" {
+		id, _, err := s.db.ResolveChannel(r.Context(), channel)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		filter.ChannelID = id
+		filter.TopLevel = filter.ThreadID == nil && q.Get("include_threads") != "true"
+	}
 	s.writeItemsPage(w, r, filter)
 }
 

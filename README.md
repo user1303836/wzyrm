@@ -124,11 +124,15 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 ```bash
 ./bin/wzyrm post #audio --file ./bass_v3.wav --tag dsp "acid bassline bounce"
 ./bin/wzyrm --json search "type:image,link after:7d"
+./bin/wzyrm --json thread ls visual
+./bin/wzyrm --json ls visual --thread Website-redesign
 ./bin/wzyrm ref #notes --note "Reference board" <item_id_1> <item_id_2>
 ./bin/wzyrm watch --channel inspo
 ./bin/wzyrm export ./obsidian-export
 ./bin/wzyrm mcp
 ```
+
+`wzyrm ls` accepts a thread ID or a case-insensitive standalone title. An MCP client can call `get_channel_items` with `{"channel":"visual","thread":"Website-redesign"}`. Each file includes its original name and `content_url` relative to the hub.
 
 `wzyrm setup --json` prints its report and exits with an error if a requested `--enable-serve` or `--install-ytdlp` action fails.
 
