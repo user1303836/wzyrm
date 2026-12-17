@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { thumbnailSource } from '../lib/imagePreview';
   import { stripFade } from '../lib/stripFade';
   import { resolveAssetUrl } from '../lib/api';
   import { matchedLink } from '../lib/quickFind';
@@ -16,7 +17,7 @@
 
   const link = $derived(matchedLink(item));
   const image = $derived(attachment
-    ? attachment.thumb_url || (attachment.kind === 'image' && !attachment.source_offline ? attachment.content_url : '')
+    ? thumbnailSource(attachment)
     : link?.image_url || link?.favicon_url);
   let failed = $state('');
   const favicon = $derived(!attachment && !link?.image_url && !!link?.favicon_url);

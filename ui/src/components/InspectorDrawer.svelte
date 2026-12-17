@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { thumbnailSource } from '../lib/imagePreview';
   import { preserveSuffix } from '../lib/filename';
   import { copyFeedback } from '../lib/copyFeedback';
   import { channelLabel } from '../lib/channels';
@@ -82,6 +83,7 @@
   } = $props();
 
   let selectedAttId = $state<string | null>(null);
+  let failedThumb = $state('');
   let switcher = $state<HTMLDivElement>();
   let noteDraft = $state('');
   let savingNote = $state(false);
@@ -423,6 +425,7 @@
       <!-- Top Preview Header -->
       {#if effectiveAtt}
         {#if effectiveAtt.kind === 'image'}
+          {@const thumbnail = thumbnailSource(effectiveAtt)}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] overflow-hidden relative group">
             <button
               type="button"
@@ -431,12 +434,17 @@
               class="w-full block cursor-zoom-in"
               aria-label={`Open ${effectiveAtt.filename} in Lightbox`}
             >
-              <img
-                src={resolveAssetUrl(effectiveAtt.thumb_url || effectiveAtt.content_url)}
-                alt={effectiveAtt.filename}
-                draggable="false"
-                class="w-full max-h-[210px] object-contain bg-[var(--bg-subtle)] block"
-              />
+              {#if thumbnail && thumbnail !== failedThumb}
+                <img
+                  src={resolveAssetUrl(thumbnail)}
+                  alt={effectiveAtt.filename}
+                  draggable="false"
+                  onerror={() => failedThumb = thumbnail}
+                  class="w-full max-h-[210px] object-contain bg-[var(--bg-subtle)] block"
+                />
+              {:else}
+                <span class="flex h-24 items-center justify-center"><Icon name="image" size={18} /></span>
+              {/if}
             </button>
             <span class="pointer-events-none absolute top-2 right-2 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white uppercase">
               {effectiveMeta.format || fileExtension(effectiveAtt.filename)}

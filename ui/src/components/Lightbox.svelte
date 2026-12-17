@@ -23,7 +23,9 @@
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
-  import LightboxCompare, { PreviewMedia, type Backdrop } from './LightboxCompare.svelte';
+  import LightboxCompare, { type Backdrop } from './LightboxCompare.svelte';
+  import ImagePreviewStatus from './ImagePreviewStatus.svelte';
+  import { PreviewMedia } from '../lib/previewMedia.svelte';
   import LightboxFilmstrip from './LightboxFilmstrip.svelte';
   import type VideoPlayer from './VideoPlayer.svelte';
 
@@ -106,7 +108,7 @@
   const secondary = $derived(reference && new PreviewMedia(reference.att));
   const flick = $derived(!!secondary?.image && (flickKey || flickButton));
   const picking = $derived(isImage && !!primary.corsMode && !cropping && (eyedropper || option));
-  const hasCrop = $derived(cropping && !adjusting && !!(image && crop?.w && crop.h));
+  const hasCrop = $derived(cropping && primary.original && !adjusting && !!(crop?.w && crop.h));
   const frame = $derived(primary.frame(secondary));
   const scale = $derived(transformFor(frame, view).scale);
   const browsing = $derived(!cropping && !trimming);
@@ -172,32 +174,29 @@
     copyTimer = setTimeout(() => copied = false, 1500);
   }
 
-  function handleMediaError(media: PreviewMedia) {
-    if (media === primary) {
-      video = undefined;
-      cropping = adjusting = eyedropper = option = false;
-    }
-    media.error(storageAvailable);
+  function handleVideoError() {
+    video = undefined;
+    primary.videoError(storageAvailable);
   }
 
   $effect(() => {
     if (storageAvailable) untrack(() => {
-      if (primary.failed) primary.reload();
-      if (secondary?.failed) secondary.reload();
+      if (primary.failed || primary.issue) primary.reload();
+      if (secondary?.failed || secondary?.issue) secondary.reload();
     });
   });
 
   $effect(() => {
     rendered = null;
     copied = false;
-    if (!image || !cropping || !crop?.w || !crop.h || adjusting) return;
+    if (!image || !hasCrop || !crop) return;
     const piece: MediaPiece = { ...mediaSource(att), derived_kind: 'image_crop', crop: { ...crop } };
     let cancelled = false;
     let file: Attachment | undefined;
     const source = att;
     void capturePng(image, piece.crop).then((blob) => {
       if (cancelled) return;
-      file = { ...source, content_url: URL.createObjectURL(blob), thumb_url: undefined, mime_type: 'image/png',
+      file = { ...source, content_url: URL.createObjectURL(blob), thumb_url: undefined, preview_url: undefined, mime_type: 'image/png',
         filename: pieceFilename(source, piece), width: piece.crop.w, height: piece.crop.h, size_bytes: blob.size };
       rendered = { blob, file, piece };
     }).catch(() => { if (!cancelled) tell('Could not render this crop.'); });
@@ -321,7 +320,7 @@
       if (image && (key === '+' || key === '=')) viewer?.zoom('in');
       else if (image && key === '-') viewer?.zoom('out');
       else if (image && key === '0') viewer?.zoom('fit');
-      else if (image && key === '1') viewer?.zoom('actual');
+      else if (isImage && key === '1') viewer?.zoom('actual');
       else if (image && primary.corsMode && key === 'c') { if (!e.repeat) toggleCrop(); }
       else if (!browsing) return;
       else if (key === 'arrowleft') step(-1);
@@ -375,8 +374,7 @@
       if (isImage) {
         if (!image) return;
         if (!cropping && action === 'copy') {
-          if (native || !primary.corsMode) await copyAttachments([att], 'exact');
-          else await copyPng(capturePng(image, { x: 0, y: 0, w: image.naturalWidth, h: image.naturalHeight }), att);
+          await copyAttachments([att], 'exact');
           if (primary === source) confirmCopy();
           return;
         }
@@ -472,10 +470,13 @@
 {#snippet still()}
   {#if isImage}
     <LightboxCompare bind:this={viewer} {primary} {secondary} bind:view {backdrop} {flick} {picking}
-      {cropping} {adjusting} {selectedIds} {selectedAttachments} {onToggle} {onClose} {offline} onError={handleMediaError} onDragError={tell}
+      {cropping} {adjusting} {selectedIds} {selectedAttachments} {onToggle} {onClose} onDragError={tell}
       onPick={pickColor} onReadError={() => { eyedropper = option = false; tell('Could not read image pixels.'); }}>
+      {#snippet status(media: PreviewMedia)}
+        <ImagePreviewStatus {media} {storageAvailable} {storageVolumeLabel} {onReconnectStorage} />
+      {/snippet}
       {#snippet overlay()}
-        {#if image}
+        {#if image && primary.original}
           <CropOverlay width={image.naturalWidth} height={image.naturalHeight} bind:rect={crop} bind:adjusting />
         {/if}
       {/snippet}
@@ -502,7 +503,7 @@
     </button>
     <strong title={att.filename} data-tauri-drag-region>{att.filename}</strong>
     {#if entry.peek}<span class="peek">Peek</span>{/if}
-    {#if image && !secondary}<span class="meta dimensions">{image.naturalWidth} × {image.naturalHeight}</span>{/if}
+    {#if image && !secondary && primary.dimensionsKnown}<span class="meta dimensions">{primary.size.width} × {primary.size.height}</span>{/if}
     <span class="meta bytes">{formatBytes(att.size_bytes)}</span>
     {#if entry.item.channel_slug}
       <button type="button" class="channel" title={`#${entry.item.channel_slug}`}
@@ -588,7 +589,7 @@
       {#await import('./VideoPlayer.svelte') then { default: Player }}
         {#key `${att.id}:${primary.corsMode}:${primary.retry}`}
           <Player bind:this={player} bind:trimming {att} {initial} {initialTimestampMs} src={primary.src} corsMode={primary.corsMode} {stage}
-            onReady={(node) => video = node} onError={() => handleMediaError(primary)} onNotice={tell}>
+            onReady={(node) => video = node} onError={handleVideoError} onNotice={tell}>
             {#snippet clipActions(clip: Attachment | null, region: Region)}
               {@render drag(clip, 'Drag Clip', true)}
               <button type="button" class="primary" disabled={!clip || busy} aria-busy={pending === 'clip'}

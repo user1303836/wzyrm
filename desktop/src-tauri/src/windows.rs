@@ -21,11 +21,19 @@ const MAX_FLOAT_ITEMS: usize = 8;
 const BLUR_GRACE_MS: u64 = 250;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FloatImage {
+    #[serde(flatten)]
+    pub file: DragAttachment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FloatPayload {
     pub label: String,
     pub hub_url: String,
     pub token: Option<String>,
-    pub items: Vec<DragAttachment>,
+    pub items: Vec<FloatImage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,7 +182,7 @@ fn permanent_destination(channels: Vec<StashChannel>) -> Option<StashChannel> {
         .min_by_key(|ch| ch.slug != "general")
 }
 
-pub fn cap_float_items(items: Vec<DragAttachment>) -> Result<Vec<DragAttachment>, String> {
+pub fn cap_float_items(items: Vec<FloatImage>) -> Result<Vec<FloatImage>, String> {
     if items.is_empty() {
         return Err("at least one attachment is required to open a float window".to_string());
     }
@@ -509,7 +517,7 @@ pub async fn open_float_window(
     state: State<'_, AppState>,
     hub_url: String,
     token: Option<String>,
-    items: Vec<DragAttachment>,
+    items: Vec<FloatImage>,
 ) -> Result<String, String> {
     let capped = cap_float_items(items)?;
     let id = state.windows.float_counter.fetch_add(1, Ordering::Relaxed);
@@ -786,18 +794,34 @@ mod tests {
     fn cap_float_items_enforces_non_empty_and_upper_bound() {
         assert!(cap_float_items(vec![]).is_err());
 
-        let many: Vec<DragAttachment> = (0..12)
-            .map(|i| DragAttachment {
-                id: format!("att_{i}"),
-                filename: format!("img_{i}.png"),
-                content_url: format!("/api/v1/attachments/att_{i}/content"),
-                ..Default::default()
+        let many: Vec<FloatImage> = (0..12)
+            .map(|i| FloatImage {
+                file: DragAttachment {
+                    id: format!("att_{i}"),
+                    filename: format!("img_{i}.png"),
+                    content_url: format!("/api/v1/attachments/att_{i}/content"),
+                    ..Default::default()
+                },
+                preview_url: Some(format!("/api/v1/attachments/att_{i}/preview")),
             })
             .collect();
         let capped = cap_float_items(many).unwrap();
         assert_eq!(capped.len(), MAX_FLOAT_ITEMS);
-        assert_eq!(capped[0].id, "att_0");
-        assert_eq!(capped[7].id, "att_7");
+        assert_eq!(capped[0].file.id, "att_0");
+        assert_eq!(capped[7].file.id, "att_7");
+    }
+
+    #[test]
+    fn float_preview_preserves_the_original_and_accepts_legacy_items() {
+        let mut input =
+            serde_json::json!({"id":"a","filename":"image.png","content_url":"/content"});
+        let old: FloatImage = serde_json::from_value(input.clone()).unwrap();
+        assert!(old.preview_url.is_none());
+        input["preview_url"] = "/preview".into();
+        let item: FloatImage = serde_json::from_value(input).unwrap();
+        let output = serde_json::to_value(item).unwrap();
+        assert_eq!(output["preview_url"], "/preview");
+        assert_eq!(output["content_url"], "/content");
     }
 
     #[test]

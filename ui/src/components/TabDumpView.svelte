@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { thumbnailSource } from '../lib/imagePreview';
+  import AssetThumbnail from './AssetThumbnail.svelte';
   import { tick } from 'svelte';
   import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
   import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
@@ -419,7 +421,7 @@
       .map((t) => {
         const visual = t.attachments?.find((a) => a.kind === 'image' || a.thumb_url);
         const imgUrl = visual
-          ? resolveAssetUrl(visual.thumb_url || visual.content_url)
+          ? resolveAssetUrl(thumbnailSource(visual))
           : t.links?.[0]?.image_url
             ? resolveAssetUrl(t.links[0].image_url)
             : null;
@@ -1000,27 +1002,7 @@
                           class="w-full h-full block cursor-zoom-in relative"
                           aria-label={`Preview ${visualAtt.filename}`}
                         >
-                          {#if visualAtt.kind === 'image'}
-                            <img
-                              src={resolveAssetUrl(visualAtt.thumb_url || visualAtt.content_url)}
-                              alt={visualAtt.filename}
-                              loading="lazy"
-                              draggable="false"
-                              class="w-full h-full object-cover"
-                            />
-                          {:else if visualAtt.thumb_url}
-                            <img
-                              src={resolveAssetUrl(visualAtt.thumb_url)}
-                              alt={visualAtt.filename}
-                              loading="lazy"
-                              draggable="false"
-                              class="w-full h-full object-cover"
-                            />
-                          {:else}
-                            <div class="w-full h-full flex items-center justify-center text-[var(--ink-muted)]">
-                              <Icon name="video" size={22} />
-                            </div>
-                          {/if}
+                          <AssetThumbnail item={tab} attachment={visualAtt} fill />
                           {#if visualAtt.kind === 'video'}
                             <span class="pointer-events-none absolute bottom-1.5 right-1.5 font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-black/70 text-white inline-flex items-center gap-1">
                               <Icon name="play" size={9} />

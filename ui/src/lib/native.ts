@@ -1,3 +1,4 @@
+import { largeImage, thumbnailSource } from './imagePreview';
 import type { ShelfEvents } from './shelf';
 import type { ShortcutStatus } from './firstRun';
 import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
@@ -69,11 +70,13 @@ export interface HostSettings {
   launch_at_login: boolean;
 }
 
+export type FloatImage = DragAttachment & { preview_url?: string };
+
 export interface FloatPayload {
   label: string;
   hub_url: string;
   token: string | null;
-  items: DragAttachment[];
+  items: FloatImage[];
 }
 
 export interface StashEventPayload {
@@ -357,7 +360,7 @@ function buildAttachmentPreviewThumbs(attachments: Attachment[]): DragPreviewThu
   return attachments.slice(0, 3).map((a) => ({
     url:
       a.kind === 'image'
-        ? resolveAssetUrl(a.thumb_url || a.content_url)
+        ? resolveAssetUrl(thumbnailSource(a))
         : a.kind === 'video' && a.thumb_url
           ? resolveAssetUrl(a.thumb_url)
           : null,
@@ -474,7 +477,9 @@ export async function prepareDragFiles(
 }
 
 export function prewarmDragAttachments(attachments: Attachment[], opts?: { eager?: boolean }): void {
-  void prepareDragFiles(attachments, opts).catch(() => {});
+  // A click to preview starts as a potential drag. Wait for real movement
+  // before staging heavy images, including selection and non-eager presses.
+  void prepareDragFiles(attachments.filter(file => !largeImage(file)), opts).catch(() => {});
 }
 
 export async function startNativeDrag(
@@ -657,7 +662,7 @@ export function beginNativePointerDrag(
         kind: 'file',
         title: valid.length === 1 ? first.filename : `${valid.length} files`,
         subtitle: 'Preparing native drag…',
-        thumbUrl: first.kind === 'image' ? resolveAssetUrl(first.thumb_url || first.content_url) : null,
+        thumbUrl: first.kind === 'image' ? resolveAssetUrl(thumbnailSource(first)) : null,
         thumbs: buildAttachmentPreviewThumbs(valid),
         icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
         count: valid.length
@@ -748,7 +753,7 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
       subtitle: att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
       thumbUrl:
         att.kind === 'image'
-          ? resolveAssetUrl(att.thumb_url || att.content_url)
+          ? resolveAssetUrl(thumbnailSource(att))
           : att.kind === 'video' && att.thumb_url
             ? resolveAssetUrl(att.thumb_url)
             : null,
@@ -1022,7 +1027,7 @@ export function closeShelfWindow() {
 
 export async function openFloatWindow(attachments: Attachment[]): Promise<string | null> {
   if (!isTauri() || attachments.length === 0) return null;
-  const items = attachments.slice(0, 8).map(toDragAttachment);
+  const items = attachments.slice(0, 8).map(file => ({ ...toDragAttachment(file), preview_url: file.preview_url }));
   return invokeTauri<string>('open_float_window', {
     hubUrl: getEffectiveHubUrl(),
     token: getAuthToken(),

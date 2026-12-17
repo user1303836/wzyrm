@@ -30,13 +30,13 @@ function desktop(t, invoke) {
 
 const files = ['left', 'right'].map(id => ({ id, filename: id + '.wav', content_url: '/' + id }));
 const flush = () => new Promise(setImmediate);
-function pointer(type, data = {}) {
+function pointer(type, data = {}, target = window) {
   const { trusted = false, ...fields } = data;
   const event = Object.assign(new Event(type, { cancelable: true }), {
     clientX: 0, clientY: 0, pointerId: 1, isPrimary: true, button: 0, buttons: 1, ...fields
   });
   if (trusted) Object.defineProperty(event, 'isTrusted', { value: true });
-  window.dispatchEvent(event);
+  target.dispatchEvent(event);
   return event;
 }
 
@@ -45,16 +45,18 @@ test('only a captured, trusted Mac mouse drag can defer an empty buttons mask to
   desktop(t, async (cmd, args) => cmd === 'prepare_drag_files' ? ['/left'] : starts.push(args.paths));
   t.after(() => { delete navigator.platform; });
   let captured;
-  window.setPointerCapture = id => captured = id;
-  window.hasPointerCapture = id => captured === id;
-  window.releasePointerCapture = () => captured = null;
-  window.addEventListener('pointerdown', event => native.beginNativePointerDrag(event, () => [files[0]]));
+  // The tile handles the press after the window's capture phase has finished.
+  const tile = new EventTarget();
+  tile.setPointerCapture = id => captured = id;
+  tile.hasPointerCapture = id => captured === id;
+  tile.releasePointerCapture = () => captured = null;
+  tile.addEventListener('pointerdown', event => native.beginNativePointerDrag(event, () => [files[0]]));
   for (const [platform, pointerType, trusted, lost] of [
     ['Win32', 'mouse', true], ['MacIntel', 'touch', true], ['MacIntel', 'mouse', false],
     ['MacIntel', 'mouse', true, true], ['MacIntel', 'mouse', true]
   ]) {
     Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
-    pointer('pointerdown', { buttons: 0, pointerType, trusted });
+    pointer('pointerdown', { buttons: 0, pointerType, trusted }, tile);
     if (lost) captured = null;
     pointer('pointermove', { buttons: 0, clientX: 18, pointerType, trusted });
     await flush();
@@ -578,4 +580,45 @@ test('restaging a stale path respects pointer release before a new native drag',
     shouldCommit: () => preparations < 2, onDeferredReady: () => ready++
   });
   assert.deepEqual([started, starts, ready], [false, 1, 1]);
+});
+
+test('a remote image click, hover, selection and Lightbox prewarm wait for deliberate drag movement', async t => {
+  const requests = [];
+  desktop(t, async (cmd, args) => {
+    if (cmd !== 'prepare_drag_files') return;
+    requests.push(args);
+    return args.items.map(a => '/' + a.filename);
+  });
+  for (const mib of [23, 38]) {
+    const image = {
+      id: 'proof-' + mib, kind: 'image', filename: 'proof.png', size_bytes: mib * 1024 ** 2,
+      content_url: '/original/' + mib, thumb_url: '/thumb', preview_url: '/preview'
+    };
+    native.prewarmDragAttachments([image], { eager: true });
+    native.prewarmDragAttachments([image]);
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [image]);
+    pointer('pointerup');
+    await flush();
+    assert.equal(requests.length, 0);
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [image]);
+    pointer('pointermove', { clientX: 10 });
+    await flush();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].items[0].content_url, image.content_url);
+    assert.equal(requests[0].items[0].preview_url, undefined);
+    assert.equal(requests[0].eager, false);
+    requests.length = 0;
+    pointer('pointerup');
+  }
+});
+
+test('Float carries both the preview and the original on a remote hub', async t => {
+  let call;
+  desktop(t, async (cmd, args) => { call = { cmd, args }; });
+  await native.openFloatWindow([{
+    id: 'a', filename: 'proof.png', kind: 'image', content_url: '/content', thumb_url: '/thumb', preview_url: '/preview'
+  }]);
+  assert.equal(call.cmd, 'open_float_window');
+  const [image] = call.args.items;
+  assert.deepEqual([image.thumb_url, image.preview_url, image.content_url], ['/thumb', '/preview', '/content']);
 });

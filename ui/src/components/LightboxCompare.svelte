@@ -1,59 +1,14 @@
 <script module lang="ts">
-  import type { Attachment } from '../lib/types';
-  import { resolveAssetUrl } from '../lib/api';
-  import { appendAssetQueryParam, withCorsParam } from '../lib/assetUrl';
-  import { transformFor, type View } from '../lib/lightboxZoom';
-
   export type Backdrop = 'dark' | 'light' | 'checkerboard' | 'gray';
-
-  export class PreviewMedia {
-    file: Attachment;
-    image = $state.raw<HTMLImageElement>();
-    corsMode = $state<'anonymous' | undefined>('anonymous');
-    failed = $state(false);
-    retry = $state(0);
-    width = $state(0);
-    height = $state(0);
-
-    constructor(file: Attachment) {
-      this.file = file;
-    }
-
-    get src() {
-      let url = resolveAssetUrl(this.file.content_url);
-      if (this.corsMode) url = withCorsParam(url);
-      return this.retry ? appendAssetQueryParam(url, 'retry', String(this.retry)) : url;
-    }
-
-    get size() {
-      return { width: this.image?.naturalWidth || 1, height: this.image?.naturalHeight || 1 };
-    }
-
-    frame(peer?: PreviewMedia) {
-      return {
-        image: this.size, peer: peer?.image && peer.size,
-        viewport: { width: this.width || 1, height: this.height || 1 }
-      };
-    }
-
-    error(available: boolean) {
-      this.image = undefined;
-      if (this.corsMode && available && !this.file.source_offline) this.corsMode = undefined;
-      else this.failed = true;
-    }
-
-    reload() {
-      this.failed = false;
-      this.corsMode = 'anonymous';
-      this.retry++;
-    }
-  }
 </script>
 
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
+  import type { Attachment } from '../lib/types';
+  import type { Layer, PreviewMedia } from '../lib/previewMedia.svelte';
+  import { needsOriginal } from '../lib/imagePreview';
   import {
-    actualSize, doubleClickZoom, nextScale, panBy, pinchZoom, zoomAt, type Point
+    actualSize, doubleClickZoom, nextScale, panBy, pinchZoom, transformFor, zoomAt, type Point, type View
   } from '../lib/lightboxZoom';
   import { gridSize, pixelAt, pixelReader } from '../lib/eyedropper';
   import { attachmentDragProps } from '../lib/native';
@@ -61,7 +16,7 @@
 
   let {
     primary, secondary, view = $bindable(), backdrop, flick, picking, cropping, adjusting,
-    selectedIds, selectedAttachments, onToggle, onError, onDragError, onClose, onPick, onReadError, overlay, offline
+    selectedIds, selectedAttachments, onToggle, onDragError, onClose, onPick, onReadError, overlay, status
   }: {
     primary: PreviewMedia;
     secondary?: PreviewMedia;
@@ -75,12 +30,11 @@
     selectedAttachments: Attachment[];
     onDragError: (message: string) => void;
     onToggle: (file: Attachment) => void;
-    onError: (media: PreviewMedia) => void;
     onClose: () => void;
     onPick: (hex: string) => void;
     onReadError: () => void;
     overlay: Snippet;
-    offline: Snippet<[PreviewMedia]>;
+    status: Snippet<[PreviewMedia]>;
   } = $props();
 
   let animated = $state.raw<PreviewMedia>();
@@ -99,8 +53,24 @@
     return media.frame(media === primary ? secondary : primary);
   }
 
+  async function ready(media: PreviewMedia, layer: Layer, img: Element) {
+    const previous = await media.ready(layer, img);
+    // The first decoded layer can precede the hub's original dimensions.
+    if (view && view.source === previous) view = { ...view, source: media.size };
+  }
+
+  $effect(() => {
+    for (const media of panes) {
+      const scale = view ? transformFor(frameFor(media), view).scale : null;
+      const precision = picking || (cropping && media === primary);
+      if (needsOriginal(media.current?.tier ?? 'thumb', media.size, media.image?.naturalWidth ?? 0, scale, precision)) {
+        untrack(() => media.upgrade());
+      }
+    }
+  });
+
   export function zoom(action: 'in' | 'out' | 'fit' | 'actual') {
-    if (!primary.image || adjusting) return;
+    if (adjusting || (!primary.image && action !== 'actual')) return;
     const frame = frameFor(primary);
     const scale = transformFor(frame, view).scale;
     animated = cropping || picking ? undefined : primary;
@@ -115,6 +85,7 @@
   }
 
   function gestures(node: HTMLElement, media: PreviewMedia) {
+    const stop = media.start();
     let gesture: { scale: number; anchor: Point; view: View } | undefined;
     let wheelZoomUntil = 0;
 
@@ -158,6 +129,7 @@
     for (const type of events) window.addEventListener(type, pinch, { capture: true, passive: false });
     window.addEventListener('blur', reset);
     return { destroy() {
+      stop();
       if (drag?.media === media) drag = undefined;
       if (cursor?.media === media) cursor = undefined;
       if (animated === media) animated = undefined;
@@ -195,7 +167,7 @@
 
   function sample(media: PreviewMedia, point: Point) {
     const image = media.image;
-    if (!image || !media.corsMode) return;
+    if (!image || !media.original) return;
     const cell = pixelAt(point, image.getBoundingClientRect(), media.size);
     if (!cell) return;
     try {
@@ -251,19 +223,22 @@
 
 {#snippet picture(media: PreviewMedia, mirror = false)}
   {@const transform = transformFor(frameFor(media), view)}
-  {#key `${media.corsMode}:${media.retry}`}
-    <img crossorigin={media.corsMode} src={media.src} alt={mirror ? '' : media.file.filename}
-      {...mirror || view || picking || cropping || adjusting || flick
-        ? { draggable: false } : attachmentDragProps(media.file, onDragError, selectedAttachments)}
-      class:mirror class:sharp={transform.scale >= 2}
-      class:hidden={mirror ? !flick : media === primary && flick}
-      onload={(e) => { if (!mirror && e.currentTarget instanceof HTMLImageElement) media.image = e.currentTarget; }}
-      onerror={() => { if (!mirror) onError(media); }}
-      style:width={media.size.width + 'px'} style:height={media.size.height + 'px'}
-      style:visibility={media.image ? undefined : 'hidden'}
-      style:--scale={transform.scale}
-      style:transform={`translate3d(calc(-50% + ${transform.x}px), calc(-50% + ${transform.y}px), 0) scale(${transform.scale})`} />
-  {/key}
+  {#each media.layers as layer (layer)}
+    {@const visible = layer === media.current}
+    {#if !mirror || (visible && flick)}
+      <img src={layer.url} alt={mirror || !visible ? '' : media.file.filename} data-image-tier={layer.tier}
+        {...mirror || view || picking || cropping || adjusting || flick
+          ? { draggable: false } : attachmentDragProps(media.file, onDragError, selectedAttachments)}
+        class:mirror class:sharp={transform.scale >= 2 && media.original}
+        class:hidden={!mirror && media === primary && flick}
+        onload={(e) => { if (!mirror) void ready(media, layer, e.currentTarget); }}
+        onerror={() => { if (!mirror) media.decodeError(layer); }}
+        style:width={media.size.width + 'px'} style:height={media.size.height + 'px'}
+        style:visibility={visible && media.image ? undefined : 'hidden'}
+        style:--scale={transform.scale}
+        style:transform={`translate3d(calc(-50% + ${transform.x}px), calc(-50% + ${transform.y}px), 0) scale(${transform.scale})`} />
+    {/if}
+  {/each}
 {/snippet}
 
 <div class="panes" class:compare={secondary} class:smooth={animated === primary && !cropping && !inspecting} class:zoomed={view} class:dragging={drag}
@@ -276,8 +251,8 @@
         <div class="caption">
           <b>{i || flick ? 'B' : 'A'}</b>
           <span title={showing.file.filename}>{showing.file.filename}</span>
-          {#if showing.image}
-            <small>{showing.image.naturalWidth} × {showing.image.naturalHeight}</small>
+          {#if showing.image && showing.dimensionsKnown}
+            <small>{showing.size.width} × {showing.size.height}</small>
             <small class="scale">{Math.round(transformFor(frameFor(showing), view).scale * 100)}%</small>
           {/if}
           <button type="button" aria-pressed={selectedIds.has(showing.file.id)} onclick={() => onToggle(showing.file)}
@@ -291,18 +266,15 @@
         onpointerdown={(e) => start(e, media)} onpointermove={(e) => move(e, media)}
         onpointerup={end} onpointercancel={end} onlostpointercapture={end} onpointerleave={() => cursor = undefined}
         onclick={(e) => click(e, media)} ondblclick={(e) => doubleClick(e, media)}>
-        {#if media.failed}
-          {@render offline(media)}
-        {:else}
-          {@render picture(media)}
-          {#if !i && secondary && !secondary.failed}{@render picture(secondary, true)}{/if}
-          {#if !i && cropping && media.image}
-            <div class="overlay" style:width={media.image.naturalWidth * transform.scale + 'px'}
-              style:height={media.image.naturalHeight * transform.scale + 'px'}
-              style:transform={`translate(calc(-50% + ${transform.x}px), calc(-50% + ${transform.y}px))`}>
-              {@render overlay()}
-            </div>
-          {/if}
+        {@render picture(media)}
+        {#if !i && secondary}{@render picture(secondary, true)}{/if}
+        {@render status(showing)}
+        {#if !i && cropping && media.original}
+          <div class="overlay" style:width={media.size.width * transform.scale + 'px'}
+            style:height={media.size.height * transform.scale + 'px'}
+            style:transform={`translate(calc(-50% + ${transform.x}px), calc(-50% + ${transform.y}px))`}>
+            {@render overlay()}
+          </div>
         {/if}
       </div>
     </section>

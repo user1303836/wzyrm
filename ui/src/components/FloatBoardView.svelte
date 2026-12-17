@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { setAuthToken, setHubBaseUrl, resolveAssetUrl } from '../lib/api';
-  import { closeFloatWindow, getFloatPayload, isTauri, type DragAttachment } from '../lib/native';
+  import { setAuthToken, setHubBaseUrl } from '../lib/api';
+  import { closeFloatWindow, getFloatPayload, isTauri, type FloatImage } from '../lib/native';
   import Icon from './Icon.svelte';
+  import ImagePreview from './ImagePreview.svelte';
 
   let label = $state('');
-  let items = $state<DragAttachment[]>([]);
+  let items = $state<FloatImage[]>([]);
   let opacityPct = $state(100);
   let layout = $state<'auto' | '1' | '2'>('auto');
   let loading = $state(true);
@@ -17,10 +18,6 @@
     if (layout === '2') return 'grid-cols-2';
     return items.length <= 4 ? 'grid-cols-2' : 'grid-cols-3';
   });
-
-  function resolveItemSrc(att: DragAttachment): string {
-    return resolveAssetUrl(att.content_url);
-  }
 
   onMount(async () => {
     const params = new URLSearchParams(window.location.search);
@@ -37,7 +34,7 @@
       const raw = params.get('items');
       if (raw) {
         try {
-          items = JSON.parse(raw) as DragAttachment[];
+          items = JSON.parse(raw) as FloatImage[];
         } catch {}
       }
     }
@@ -122,24 +119,14 @@
     {:else if items.length === 0}
       <div class="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">No images floated</div>
     {:else if items.length === 1}
-      <div class="h-full w-full flex items-center justify-center">
-        <img
-          src={resolveItemSrc(items[0])}
-          alt={items[0].filename}
-          draggable="false"
-          class="max-w-full max-h-full object-contain rounded-md"
-        />
+      <div class="relative h-full w-full flex items-center justify-center">
+        <ImagePreview file={items[0]} fit="natural" />
       </div>
     {:else}
       <div class={`grid gap-1.5 ${gridClass}`}>
         {#each items as img (img.id)}
-          <div class="rounded-md overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
-            <img
-              src={resolveItemSrc(img)}
-              alt={img.filename}
-              draggable="false"
-              class="w-full h-full object-cover block"
-            />
+          <div class="relative flex items-center justify-center min-h-24 rounded-md overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+            <ImagePreview file={img} fit="cover" />
           </div>
         {/each}
       </div>

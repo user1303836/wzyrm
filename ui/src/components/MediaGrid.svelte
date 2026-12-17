@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { thumbnailSource } from '../lib/imagePreview';
   import { tick, untrack } from 'svelte';
   import {
     dayHeaderHeight, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
@@ -135,7 +136,7 @@
 
   function visualTile(att: Attachment) {
     return (att.kind === 'image' || att.kind === 'video') &&
-      unavailableThumbnails[att.id] !== (att.thumb_url || att.content_url);
+      (!!att.preview_url || unavailableThumbnails[att.id] !== thumbnailSource(att));
   }
 
   function markMediaFailed(attId: string) {
@@ -701,6 +702,7 @@
     {@const stack = tile.stack}
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
+    {@const thumbnail = thumbnailSource(att)}
     {@const isSel = selectedIds.has(att.id)}
     <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
       role="group" aria-label={att.filename}>
@@ -750,16 +752,16 @@
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
-            {#if att.kind === 'image' || att.thumb_url}
-              <img src={mediaUrlFor(att.thumb_url || att.content_url, att.id)}
+            {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
+              <img src={mediaUrlFor(thumbnail, att.id)}
                 alt={att.filename} loading="lazy" draggable="false"
                 onerror={() => {
                   if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
-                  else unavailableThumbnails[att.id] = att.thumb_url || att.content_url;
+                  else unavailableThumbnails[att.id] = thumbnail;
                 }}
                 class="w-full h-full object-cover" />
             {:else}
-              <Icon name="video" size={20} />
+              <Icon name={att.kind === 'image' ? 'image' : 'video'} size={18} />
               <span class="filename">{att.filename}</span>
             {/if}
             {#if att.sprite_url && (att.sprite_frames ?? 0) > 1 && scrubId === att.id}

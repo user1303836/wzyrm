@@ -76,6 +76,7 @@ export interface Attachment {
   bit_depth?: number;
   audio_channels?: number;
   thumb_url?: string;
+  preview_url?: string;
   sprite_url?: string;
   sprite_frames?: number;
   content_url: string;
