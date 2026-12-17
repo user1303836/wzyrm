@@ -165,3 +165,36 @@ func BenchmarkCopyThread18(b *testing.B) {
 		}
 	}
 }
+
+func TestCopyKeepsOrderAndEmbeddedReferences(t *testing.T) {
+	d, ctx := openTestDB(t), t.Context()
+	quoted := recallPost(t, d, CreateItemInput{Body: "Old brief"})
+	in := CreateItemInput{Body: "Iteration", RefItemIDs: []string{quoted.ID}}
+	for i := 0; i < 36; i++ {
+		in.Attachments = append(in.Attachments, CreateAttachmentInput{
+			Kind: "image", Filename: fmt.Sprintf("frame-%02d.jpg", i), BlobHash: fmt.Sprintf("%064x", i),
+		})
+	}
+	source := recallPost(t, d, in)
+	batch := CopyItemsInput{ChannelID: source.ChannelID, ActorID: "me"}
+	for i := len(source.Attachments) - 1; i >= 0; i-- {
+		batch.Entries = append(batch.Entries, CopyEntry{ItemID: source.ID, AttachmentID: source.Attachments[i].ID})
+	}
+	items, events, err := d.CopyItems(ctx, batch)
+	if err != nil || len(items) != len(in.Attachments) || len(events) != len(items) {
+		t.Fatal(err, len(items), len(events))
+	}
+	for i, item := range items {
+		original := source.Attachments[len(items)-1-i]
+		if len(item.Attachments) != 1 || item.Attachments[0].Filename != original.Filename || item.Attachments[0].BlobHash != original.BlobHash {
+			t.Fatalf("wrong file at %d: %+v", i, item.Attachments)
+		}
+		if len(item.Refs) != 2 || item.Refs[0].Relation != "copy" || item.Refs[0].TargetItemID != source.ID ||
+			item.Refs[1].Relation != "embed" || item.Refs[1].Target == nil || item.Refs[1].Target.Body != quoted.Body {
+			t.Fatalf("lost context: %+v", item.Refs)
+		}
+		if events[i].Seq != events[0].Seq+int64(i) || events[i].ItemID != item.ID {
+			t.Fatal("wrong event order", i)
+		}
+	}
+}

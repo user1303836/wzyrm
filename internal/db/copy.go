@@ -80,28 +80,36 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 		}
 	}
 
+	type postCopy struct {
+		CopyEntry
+		ID string `json:"id"`
+	}
 	ids := make([]string, len(in.Entries))
+	posts := make([]postCopy, len(ids))
+	for i, entry := range in.Entries {
+		ids[i] = d.NewID()
+		posts[i] = postCopy{entry, ids[i]}
+	}
+	batch, _ := json.Marshal(posts)
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `UPDATE meta SET value=value+?1 WHERE key='seq' RETURNING value-?1`, len(ids)).Scan(&seq); err != nil {
 		return nil, nil, err
 	}
-	for i, entry := range in.Entries {
-		seq++
-		id := d.NewID()
-		ids[i] = id
-		res, err := tx.ExecContext(ctx, `INSERT INTO items
-			(id,seq,channel_id,thread_id,actor_id,source_device,body,expires_at,metadata_json,created_at,updated_at)
-			SELECT ?,?,?,?,?,?,body,?,metadata_json,?,? FROM items WHERE id=? AND deleted_at IS NULL`,
-			id, seq, in.ChannelID, in.ThreadID, in.ActorID, in.SourceDevice, expires, stamp, stamp, entry.ItemID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return nil, nil, ErrNotFound
-		}
-		if err := d.copyContentsTx(ctx, tx, entry, id, stamp, in.LinkPreview); err != nil {
-			return nil, nil, err
-		}
+	res, err := tx.ExecContext(ctx, `INSERT INTO items
+		(id,seq,channel_id,thread_id,actor_id,source_device,body,expires_at,metadata_json,created_at,updated_at)
+		SELECT p.value->>'id',?+p.key+1,?,?,?,?,i.body,?,i.metadata_json,?,?
+		FROM json_each(?) p JOIN items i ON i.id=p.value->>'item_id' WHERE i.deleted_at IS NULL`,
+		seq, in.ChannelID, in.ThreadID, in.ActorID, in.SourceDevice, expires, stamp, stamp, string(batch))
+	if err != nil {
+		return nil, nil, err
+	}
+	if n, _ := res.RowsAffected(); n != int64(len(ids)) {
+		return nil, nil, ErrNotFound
+	}
+	if err := d.copyContentsTx(ctx, tx, string(batch), stamp, in); err != nil {
+		return nil, nil, err
+	}
+	for _, id := range ids {
 		if err := d.indexItemTx(ctx, tx, id, false); err != nil {
 			return nil, nil, err
 		}
@@ -129,25 +137,29 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 	return items, events, nil
 }
 
-func (d *DB) copyContentsTx(ctx context.Context, tx *sql.Tx, source CopyEntry, id, stamp string, link func(string, string, string) string) error {
+func (d *DB) copyContentsTx(ctx context.Context, tx *sql.Tx, batch, stamp string, in CopyItemsInput) error {
 	for _, query := range []string{
-		`INSERT INTO item_tags(item_id,tag_id,source) SELECT ?,tag_id,source FROM item_tags WHERE item_id=?`,
-		`INSERT INTO item_refs(source_item_id,target_item_id,relation,position) VALUES(?,?,'copy',-1)`,
+		`INSERT INTO item_tags(item_id,tag_id,source)
+			SELECT p.value->>'id',t.tag_id,t.source FROM json_each(?) p JOIN item_tags t ON t.item_id=p.value->>'item_id'`,
 		`INSERT INTO item_refs(source_item_id,target_item_id,relation,position)
-			SELECT ?,target_item_id,relation,position FROM item_refs WHERE source_item_id=? AND relation!='copy'`,
+			SELECT value->>'id',value->>'item_id','copy',-1 FROM json_each(?)`,
+		`INSERT INTO item_refs(source_item_id,target_item_id,relation,position)
+			SELECT p.value->>'id',r.target_item_id,r.relation,r.position
+			FROM json_each(?) p JOIN item_refs r ON r.source_item_id=p.value->>'item_id' WHERE r.relation!='copy'`,
 	} {
-		if _, err := tx.ExecContext(ctx, query, id, source.ItemID); err != nil {
+		if _, err := tx.ExecContext(ctx, query, batch); err != nil {
 			return err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM link_embeds WHERE item_id=? ORDER BY created_at,rowid`, source.ItemID)
+	rows, err := tx.QueryContext(ctx, `SELECT p.value->>'id',l.id FROM json_each(?) p
+		JOIN link_embeds l ON l.item_id=p.value->>'item_id' ORDER BY p.key,l.created_at,l.rowid`, batch)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var old string
-		if err := rows.Scan(&old); err != nil {
+		var id, old string
+		if err := rows.Scan(&id, &old); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO link_embeds
@@ -162,50 +174,65 @@ func (d *DB) copyContentsTx(ctx context.Context, tx *sql.Tx, source CopyEntry, i
 		return err
 	}
 
-	files, err := tx.QueryContext(ctx, `SELECT id,thumb_path,sprite_path FROM attachments
-		WHERE item_id=?1 AND deleted_at IS NULL AND (?2='' OR id=?2) ORDER BY created_at,rowid`, source.ItemID, source.AttachmentID)
+	files, err := tx.QueryContext(ctx, `SELECT p.key,p.value->>'id',a.id,a.thumb_path,a.sprite_path
+		FROM json_each(?) p JOIN attachments a ON a.item_id=p.value->>'item_id'
+		WHERE a.deleted_at IS NULL AND (p.value->>'attachment_id' IS NULL OR a.id=p.value->>'attachment_id')
+		ORDER BY p.key,a.created_at,a.rowid`, batch)
 	if err != nil {
 		return err
 	}
 	defer files.Close()
-	fileIDs := make(map[string]string)
+	type fileCopy struct {
+		ID     string `json:"id"`
+		Source string `json:"source"`
+		Item   string `json:"item"`
+		Thumb  string `json:"thumb"`
+		Sprite string `json:"sprite"`
+	}
+	matched := make([]bool, len(in.Entries))
+	copies := make([]fileCopy, 0, len(matched))
 	for files.Next() {
-		var old, thumb, sprite string
-		if err := files.Scan(&old, &thumb, &sprite); err != nil {
+		var i int
+		var f fileCopy
+		var thumb, sprite string
+		if err := files.Scan(&i, &f.Item, &f.Source, &thumb, &sprite); err != nil {
 			return err
 		}
-		newID := d.NewID()
-		fileIDs[old] = newID
-		if link != nil {
-			thumb, sprite = link(thumb, old, newID), link(sprite, old, newID)
+		matched[i] = true
+		f.ID = d.NewID()
+		if link := in.LinkPreview; link != nil {
+			f.Thumb, f.Sprite = link(thumb, f.Source, f.ID), link(sprite, f.Source, f.ID)
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO attachments
-			(id,item_id,kind,storage_mode,storage_backend,blob_hash,linked_path,filename,mime_type,size_bytes,
-			width,height,duration_ms,sample_rate,bit_depth,audio_channels,thumb_path,sprite_path,sprite_frames,
-			waveform_json,extracted_text,transcript_cues_json,metadata_json,created_at)
-			SELECT ?,?,kind,storage_mode,storage_backend,blob_hash,linked_path,filename,mime_type,size_bytes,
-			width,height,duration_ms,sample_rate,bit_depth,audio_channels,?,?,sprite_frames,
-			waveform_json,extracted_text,transcript_cues_json,metadata_json,? FROM attachments WHERE id=?`,
-			newID, id, thumb, sprite, stamp, old)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO attachment_tags(attachment_id,tag_id,source)
-			SELECT ?,tag_id,source FROM attachment_tags WHERE attachment_id=?`, newID, old); err != nil {
-			return err
-		}
+		copies = append(copies, f)
 	}
 	if err := files.Err(); err != nil {
 		return err
 	}
-	if len(fileIDs) == 0 && source.AttachmentID != "" {
-		return fmt.Errorf("%w: the selected file is no longer on this post", ErrInvalidInput)
+	for i, entry := range in.Entries {
+		if !matched[i] && entry.AttachmentID != "" {
+			return fmt.Errorf("%w: the selected file is no longer on this post", ErrInvalidInput)
+		}
+	}
+	mapping, _ := json.Marshal(copies)
+	_, err = tx.ExecContext(ctx, `INSERT INTO attachments
+		(id,item_id,kind,storage_mode,storage_backend,blob_hash,linked_path,filename,mime_type,size_bytes,
+		width,height,duration_ms,sample_rate,bit_depth,audio_channels,thumb_path,sprite_path,sprite_frames,
+		waveform_json,extracted_text,transcript_cues_json,metadata_json,created_at)
+		SELECT f.value->>'id',f.value->>'item',kind,storage_mode,storage_backend,blob_hash,linked_path,filename,mime_type,size_bytes,
+		width,height,duration_ms,sample_rate,bit_depth,audio_channels,f.value->>'thumb',f.value->>'sprite',sprite_frames,
+		waveform_json,extracted_text,transcript_cues_json,metadata_json,?
+		FROM json_each(?) f JOIN attachments a ON a.id=f.value->>'source' ORDER BY f.key`, stamp, string(mapping))
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO attachment_tags(attachment_id,tag_id,source)
+		SELECT f.value->>'id',t.tag_id,t.source FROM json_each(?) f JOIN attachment_tags t ON t.attachment_id=f.value->>'source'`, string(mapping)); err != nil {
+		return err
 	}
 	// Region names belong to attachment IDs. Exclude unpicked siblings.
-	mapping, _ := json.Marshal(fileIDs)
 	_, err = tx.ExecContext(ctx, `UPDATE items SET metadata_json=json_set(metadata_json,'$.audio_regions',
-		json((SELECT json_group_object(m.value,json(r.value)) FROM json_each(items.metadata_json,'$.audio_regions') r
-		 JOIN json_each(?) m ON m.key=r.key WHERE r.type='object')))
-		WHERE id=? AND json_type(metadata_json,'$.audio_regions')='object'`, string(mapping), id)
+		json((SELECT json_group_object(f.value->>'id',json(r.value)) FROM json_each(items.metadata_json,'$.audio_regions') r
+		 JOIN json_each(?) f ON f.value->>'source'=r.key WHERE f.value->>'item'=items.id AND r.type='object')))
+		WHERE id IN (SELECT value->>'id' FROM json_each(?)) AND json_type(metadata_json,'$.audio_regions')='object'`, string(mapping), batch)
 	return err
 }

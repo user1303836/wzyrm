@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,5 +162,69 @@ func TestCopyRejectsForgedAndMissingFiles(t *testing.T) {
 		if res := doReq(h, "POST", "/api/v1/channels/general/items/copy", strings.NewReader(body), nil); res.Code != 400 {
 			t.Fatal(res.Code, res.Body.String())
 		}
+	}
+}
+
+func TestCopySurvivesSourcePurgeAndFailedBatch(t *testing.T) {
+	s, d := newTestServer(t)
+	h, ctx := s.Handler(), t.Context()
+	post := selectionFixture(t, h, "Reference", "board.jpg")
+	file := post.Attachments[0]
+	thumb := filepath.Join(s.store.DerivedDir, file.ID+".jpg")
+	if err := os.WriteFile(thumb, []byte("poster"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpdateAttachmentMediaDetails(ctx, file.ID, db.MediaMetaUpdate{ThumbPath: thumb}); err != nil {
+		t.Fatal(err)
+	}
+	thread, _, err := d.CreateThread(ctx, post.ChannelID, nil, "Website-redesign", "", "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyFiles := func(entries ...db.CopyEntry) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"thread_id": thread.ID, "entries": entries})
+		return doReq(h, "POST", "/api/v1/channels/general/items/copy", bytes.NewReader(body), nil)
+	}
+	first := db.CopyEntry{ItemID: post.ID, AttachmentID: file.ID}
+	before, err := os.ReadDir(s.store.DerivedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := copyFiles(first, db.CopyEntry{ItemID: post.ID, AttachmentID: "gone"})
+	after, err := os.ReadDir(s.store.DerivedDir)
+	if err != nil || failed.Code != 400 || len(before) != len(after) {
+		t.Fatal("failed copy left a derivative behind", failed.Code, before, after, err)
+	}
+	resp := copyFiles(first)
+	var copies []model.Item
+	if resp.Code != 201 || json.Unmarshal(resp.Body.Bytes(), &copies) != nil || len(copies) != 1 || len(copies[0].Attachments) != 1 {
+		t.Fatal(resp.Code, copies)
+	}
+	copy := copies[0].Attachments[0]
+	a, err := os.Stat(thumb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(filepath.Join(s.store.DerivedDir, copy.ID+".jpg"))
+	if err != nil || !os.SameFile(a, b) {
+		t.Fatal("thumbnail is not shared", err)
+	}
+	for _, path := range []string{"/api/v1/items/" + post.ID, "/api/v1/trash/item/" + post.ID} {
+		if res := doReq(h, "DELETE", path, nil, nil); res.Code != 200 {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+	for path, want := range map[string]string{copy.ContentURL: file.Filename, copy.ThumbURL: "poster"} {
+		if res := doReq(h, "GET", path, nil, nil); res.Code != 200 || res.Body.String() != want {
+			t.Fatal(path, res.Code, res.Body.String())
+		}
+	}
+	path, kind := s.attachmentPath(ctx, &copy, &copies[0])
+	if s.store.EnableViewsMirror && kind != "view" {
+		t.Fatalf("source deletion removed a shared view: %q (%s)", path, kind)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != file.Filename {
+		t.Fatal("copied file no longer readable after source purge", path, err)
 	}
 }
