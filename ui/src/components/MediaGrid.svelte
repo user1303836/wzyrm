@@ -111,6 +111,7 @@
   let canvasLeft = $state(0);
   let viewportHeight = $state(0);
   let windowTop = $state(0);
+  let scrollStep = $state(0);
   let focused = $state('');
   let collapsed = $state.raw(new Set<string>());
   let expanded = $state.raw(new Set<string>());
@@ -298,7 +299,9 @@
   // Keep the full geometry for ranges, marquee and preview order. Only mount nearby cells.
   function visibleCells(cells: typeof sheet.cells) {
     if (!windowed) return cells;
-    const top = windowTop - 480, bottom = windowTop + viewportHeight + 480;
+    // Leave time to load the next rows even when a fling crosses several in a frame.
+    const overscan = Math.min(preferences.size * 10, Math.max(480, (preferences.size + 12) * 3, scrollStep * 3));
+    const top = windowTop - overscan, bottom = windowTop + viewportHeight + overscan;
     const active = tabStop, gallery = focusedCell?.tile.item;
     return cells.filter(cell => cell === active || cell.tile.item === gallery || (cell.y < bottom && cell.y + cell.height > top)
       || (cell.tile.position === 0 && frames.has(cell.tile.key)));
@@ -314,15 +317,19 @@
   $effect(() => {
     const viewport = scrollContainer;
     if (!viewport) return;
-    let pending = 0;
+    let pending = 0, settle = 0;
     let top = viewport.scrollTop;
     windowTop = top;
     const update = () => {
       top = viewport.scrollTop;
-      if (lock?.scrollTop !== top) lock = undefined;
+      if (lock?.scrollTop === top) return;
+      lock = undefined;
+      cancelAnimationFrame(settle);
       if (!pending) pending = requestAnimationFrame(() => {
         pending = 0;
+        scrollStep = Math.abs(top - windowTop);
         windowTop = top;
+        if (scrollStep) settle = requestAnimationFrame(() => { scrollStep = 0; });
       });
     };
     const unregister = registerFeedWindow(viewport, (id, key) =>
@@ -330,6 +337,7 @@
     viewport.addEventListener('scroll', update, { passive: true });
     return () => {
       cancelAnimationFrame(pending);
+      cancelAnimationFrame(settle);
       unregister();
       viewport.removeEventListener('scroll', update);
     };
@@ -802,7 +810,7 @@
           {#if visual}
             {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
               <img src={mediaUrlFor(thumbnail, att.id)}
-                alt={att.filename} loading="lazy" draggable="false"
+                alt={att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
                 onerror={() => {
                   if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
                   else unavailableThumbnails[att.id] = thumbnail;

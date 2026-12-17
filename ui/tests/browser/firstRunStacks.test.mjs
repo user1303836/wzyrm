@@ -394,6 +394,20 @@ test('a long contact sheet keeps focus, ranges and the same photo across window 
   await button(page, 'Grid').click();
   await middle.waitFor();
   assert.ok(await inView(middle));
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('End');
+  const gap = await feed.evaluate(async el => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    el.scrollTop = 0;
+    await frame();
+    await frame();
+    await frame();
+    // Inspect the first fling frame, before the next scroll event can extend the window.
+    el.scrollTop = 1024;
+    const bottoms = [...el.querySelectorAll('[data-sheet-cell]')].map(tile => tile.getBoundingClientRect().bottom);
+    return el.getBoundingClientRect().bottom - Math.max(...bottoms);
+  });
+  assert.ok(gap <= 1, `Uncovered grid space: ${gap}px`);
 });
 
 test('Grid timeline arrows can step back through dates that share the bottom scroll position', async t => {
