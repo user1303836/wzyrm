@@ -137,6 +137,7 @@ type Attachment struct {
 	StorageBackend string    `json:"storage_backend"` // "local" | "s3"
 	BlobHash       string    `json:"blob_hash,omitempty"`
 	LinkedPath     string    `json:"linked_path,omitempty"`
+	LocalPath      string    `json:"local_path,omitempty"` // Opt-in listing, on the hub filesystem.
 	SourceOffline  bool      `json:"source_offline,omitempty"`
 	Filename       string    `json:"filename"`
 	MimeType       string    `json:"mime_type"`

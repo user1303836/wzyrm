@@ -146,7 +146,7 @@ Usage:
 Commands:
   setup [--enable-serve] [--install-ytdlp]  Guided setup (creates config, checks Tailscale, optionally installs yt-dlp)
   doctor                              Check data dir, storage permissions, hub reachability, ffmpeg & Tailscale
-  ls [channel] [--thread title-or-id] List channels, or recent items in a channel or thread
+  ls [channel] [--thread title-or-id] [--paths]  List channels, items or hub file paths
   post <#channel> [body] [flags]      Post text, links, uploaded/CoW/linked files, or refs
   search <query>                      Search across all channels (supports type:, in:, tag:, domain:, from:)
   get <item-id> [--download dir]      Fetch an item (and optionally download attachments)
@@ -238,6 +238,7 @@ func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	lens := fs.String("lens", "", "Global/channel lens: media|image|video|audio|link|file|pinned")
 	thread := fs.String("thread", "", "Standalone thread title or thread ID")
+	paths := fs.Bool("paths", false, "Show hub paths (content URLs for remote files)")
 	limit := fs.Int("limit", 30, "Max items")
 	jsonFlag := fs.Bool("json", jsonOut, "JSON output")
 	if err := parseFlagsInterleaved(fs, args); err != nil {
@@ -248,6 +249,9 @@ func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 		return fmt.Errorf("usage: wzyrm ls <#channel> --thread <title-or-id>")
 	}
 	if fs.NArg() == 0 && *lens == "" {
+		if *paths {
+			return fmt.Errorf("specify a channel or lens with --paths")
+		}
 		var chs []model.Channel
 		if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &chs); err != nil {
 			return err
@@ -279,12 +283,27 @@ func cmdLS(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 	if *lens != "" {
 		path += "&lens=" + url.QueryEscape(*lens)
 	}
+	if *paths {
+		path += "&include_paths=true"
+	}
 	var items []model.Item
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &items); err != nil {
 		return err
 	}
 	if *jsonFlag {
 		return printJSON(items)
+	}
+	if *paths {
+		for _, it := range items {
+			for _, file := range it.Attachments {
+				if file.LocalPath != "" {
+					fmt.Println(file.LocalPath)
+				} else {
+					fmt.Println(file.ContentURL)
+				}
+			}
+		}
+		return nil
 	}
 	printItemsTable(items)
 	return nil

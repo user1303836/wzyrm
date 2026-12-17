@@ -150,11 +150,12 @@ func mcpToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"channel":   map[string]any{"type": "string", "description": "Channel slug or ID (omit for global view)"},
-					"thread_id": map[string]any{"type": "string", "description": "Optional thread ID"},
-					"thread":    map[string]any{"type": "string", "description": "Standalone thread title in channel, case insensitive. Omit thread_id."},
-					"lens":      map[string]any{"type": "string", "description": "Optional lens: media, image, video, audio, link, file, pinned"},
-					"limit":     map[string]any{"type": "integer"},
+					"channel":       map[string]any{"type": "string", "description": "Channel slug or ID (omit for global view)"},
+					"thread_id":     map[string]any{"type": "string", "description": "Optional thread ID"},
+					"thread":        map[string]any{"type": "string", "description": "Standalone thread title in channel, case insensitive. Omit thread_id."},
+					"include_paths": map[string]any{"type": "boolean", "description": "Include local_path for attachments on the hub computer. Use content_url from other devices."},
+					"lens":          map[string]any{"type": "string", "description": "Optional lens: media, image, video, audio, link, file, pinned"},
+					"limit":         map[string]any{"type": "integer"},
 				},
 			},
 		},
@@ -298,6 +299,9 @@ func invokeMCPTool(ctx context.Context, client *Client, name string, args map[st
 			vals.Set("thread_id", id)
 		} else if tid := strArg("thread_id"); tid != "" {
 			vals.Set("thread_id", tid)
+		}
+		if include, _ := args["include_paths"].(bool); include {
+			vals.Set("include_paths", "true")
 		}
 		if lens := strArg("lens"); lens != "" {
 			vals.Set("lens", lens)

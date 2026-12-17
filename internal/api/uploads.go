@@ -435,7 +435,7 @@ func (s *Server) handleServeAttachmentSprite(w http.ResponseWriter, r *http.Requ
 	http.ServeContent(w, r, att.ID+media.SpriteFilenameSuffix, att.CreatedAt, f)
 }
 
-func (s *Server) resolveAttachmentLocation(ctx context.Context, att *model.Attachment) map[string]any {
+func (s *Server) attachmentPath(ctx context.Context, att *model.Attachment, item *model.Item) (string, string) {
 	localPath := ""
 	kind := "remote"
 
@@ -445,7 +445,10 @@ func (s *Server) resolveAttachmentLocation(ctx context.Context, att *model.Attac
 	}
 
 	if localPath == "" && s.store.EnableViewsMirror {
-		if item, err := s.db.GetItem(ctx, att.ItemID); err == nil && item != nil {
+		if item == nil {
+			item, _ = s.db.GetItem(ctx, att.ItemID)
+		}
+		if item != nil {
 			for _, ts := range []time.Time{item.CreatedAt, att.CreatedAt} {
 				cand := s.store.ViewSymlinkPath(item.ChannelSlug, att.BlobHash, att.LinkedPath, att.Filename, ts)
 				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
@@ -464,6 +467,11 @@ func (s *Server) resolveAttachmentLocation(ctx context.Context, att *model.Attac
 		}
 	}
 
+	return localPath, kind
+}
+
+func (s *Server) resolveAttachmentLocation(ctx context.Context, att *model.Attachment) map[string]any {
+	localPath, kind := s.attachmentPath(ctx, att, nil)
 	return map[string]any{
 		"attachment_id": att.ID,
 		"filename":      att.Filename,

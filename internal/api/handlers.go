@@ -672,6 +672,15 @@ func (s *Server) writeItemsPage(w http.ResponseWriter, r *http.Request, filter d
 	}
 	s.markLinkedStatus(page.Items)
 	q := r.URL.Query()
+	if q.Get("include_paths") == "true" {
+		for i := range page.Items {
+			item := &page.Items[i]
+			for j := range item.Attachments {
+				file := &item.Attachments[j]
+				file.LocalPath, _ = s.attachmentPath(r.Context(), file, item)
+			}
+		}
+	}
 	if q.Get("page") == "1" || q.Get("paged") == "true" || q.Has("kind") || filter.AroundID != "" || filter.AfterID != "" {
 		writeJSON(w, http.StatusOK, page)
 		return

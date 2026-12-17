@@ -104,6 +104,25 @@ func TestCopyThreadReferencesAndUndo(t *testing.T) {
 	check("/api/v1/items?channel=notes&thread_id="+th.ID, 2)
 	check("/api/v1/items?channel=general&thread_id="+th.ID, 0)
 	check("/api/v1/channels/notes/items?thread_id="+th.ID, 2)
+	for _, route := range []string{"/api/v1/items?channel=notes&", "/api/v1/channels/notes/items?"} {
+		path := route + "thread_id=" + th.ID
+		if res := doReq(h, "GET", path, nil, headers); strings.Contains(res.Body.String(), "local_path") {
+			t.Fatal("paths must be opt-in", res.Body.String())
+		}
+		var items []model.Item
+		res := doReq(h, "GET", path+"&include_paths=true", nil, headers)
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &items) != nil || len(items) != 2 {
+			t.Fatal(res.Code, res.Body.String())
+		}
+		for _, item := range items {
+			for _, att := range item.Attachments {
+				data, err := os.ReadFile(att.LocalPath)
+				if err != nil || string(data) != att.Filename {
+					t.Fatal("incorrect path", att, err)
+				}
+			}
+		}
+	}
 	if res := doReq(h, "GET", single[0].ContentURL, nil, map[string]string{"Range": "bytes=0-2"}); res.Code != 206 || res.Body.String() != "sec" {
 		t.Fatal(res.Code, res.Body.String())
 	}
