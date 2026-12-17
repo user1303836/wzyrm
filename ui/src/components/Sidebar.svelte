@@ -518,7 +518,7 @@
   {#if ch.threads?.length}
     <div class="ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5">
       {#each ch.threads as th (th.id)}
-        <button type="button" data-sidebar-thread aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
+        <button type="button" data-sidebar-thread={th.id} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
             isChannelActive(ch.slug, th.id)
@@ -1070,7 +1070,7 @@
     color: var(--ink-primary);
     font-weight: 500;
   }
-  .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent-border); }
+  button:global([data-shelf-destination]), .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent-border); }
   [data-insert] { position: relative; }
   [data-insert]::after {
     content: '';

@@ -1,6 +1,7 @@
 import { fetchItem } from './api';
 import { isInternalMoveDragActive, updateDragPreview, watchDragReset } from './dragPreview';
 import { checkNativeOutboundDragActive, isOutboundDragActive, isTauri, onFileDragStarted, shouldIgnoreFileDrop } from './native';
+import { shelfCarryType } from './shelfCarry';
 import { shelfEntry, type ShelfTarget } from './shelf';
 import type { Attachment, Item } from './types';
 
@@ -103,7 +104,7 @@ export function watchShelfDrops({ library, detached, show, receive, save }: Drop
 
   function over(e: DragEvent) {
     const data = e.dataTransfer;
-    if (!data || data.types.includes('application/x-wzyrm-shelf-entry') || data.types.includes('application/x-wzyrm-shelf-carry')) return;
+    if (!data || data.types.includes('application/x-wzyrm-shelf-entry') || data.types.includes(shelfCarryType)) return;
     const internal = source && (data.types.includes('application/x-wzyrm-attachment') ||
       (isTauri() && data.types.includes('Files') && isOutboundDragActive()));
     external = !internal && data.types.includes('Files') && !shouldIgnoreFileDrop(e);
@@ -128,7 +129,7 @@ export function watchShelfDrops({ library, detached, show, receive, save }: Drop
     const data = e.dataTransfer;
     reset();
     if (!data || !target(e.target) || data.types.includes('application/x-wzyrm-shelf-entry') ||
-        data.types.includes('application/x-wzyrm-shelf-carry')) return;
+        data.types.includes(shelfCarryType)) return;
     const files = Array.from(data.files);
     const ids = data.getData('application/x-wzyrm-attachment');
     const matches = source && (ids ? ids === source.ids

@@ -72,7 +72,8 @@ export function shelfView(entries: ShelfEntry[], kind: ShelfKind, query: string,
 }
 
 export function shelfRange(length: number, offset: number, viewport: number, step: number, columns: number) {
-  const start = Math.max(0, Math.floor(offset / step) - 2);
+  // Advance in small blocks, leaving at least one row on either side of the viewport.
+  const start = Math.max(0, Math.floor((offset / step - 1) / 3) * 3);
   const rows = Math.ceil(length / columns);
   const visible = Math.ceil(viewport / step) + 5;
   const first = Math.min(start, Math.max(0, rows - visible));

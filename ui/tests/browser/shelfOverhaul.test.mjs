@@ -447,3 +447,30 @@ test('Shelf windows a hundred items and reaches both ends by scroll and keyboard
   await tiles(page).last().press('Home');
   await page.waitForFunction(key => document.activeElement.closest('[data-key]')?.dataset.key === key, rows[0].key);
 });
+
+test('Shelf carries references to sidebar destinations without moving or uploading the source post', async t => {
+  const { open, photos, post } = await setup(t);
+  const channel = await post('channels', { name: 'sketches' });
+  const thread = await post('channels/sketches/threads', { title: 'Launch art' });
+  const rows = await photos(3);
+  const page = await open();
+  await seed(page, rows);
+  async function drag(source, target) {
+    const request = page.waitForResponse(r => r.request().method() === 'POST' &&
+      r.url().endsWith('/channels/' + channel.id + '/items'));
+    await source.dragTo(target);
+    const saved = await (await request).json();
+    assert.equal(saved.channel_id, channel.id);
+    assert.ok(!saved.attachments?.length);
+    assert.equal(await page.locator('[data-shelf-destination]').count(), 0);
+    return saved;
+  }
+  const sent = await drag(button(dock(page), 'Drag All'), page.locator('[data-channel-drop-slug="sketches"]'));
+  assert.deepEqual(sent.metadata.shelf_entries.map(row => row.attachment_id), rows.map(row => row.attachment.id));
+  const reply = await drag(tiles(page).first(), page.locator('[data-sidebar-thread]').filter({ hasText: thread.title }));
+  assert.equal(reply.thread_id, thread.id);
+  assert.equal(reply.metadata.shelf_entries.length, 1);
+  const original = await (await page.request.get('/api/v1/items/' + rows[0].item.id)).json();
+  assert.equal(original.channel_id, rows[0].item.channel_id);
+  assert.equal((await stored(page)).length, 3);
+});

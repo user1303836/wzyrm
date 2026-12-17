@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ShelfBadge from './ShelfBadge.svelte';
   import { useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
@@ -441,9 +442,7 @@
         : 'hover:bg-[var(--bg-hover)]/45'
   }`}
 >
-  {#if onShelf(item.id)}
-    <span role="img" aria-label="On shelf" title="On shelf" class="absolute top-1.5 right-3 pointer-events-none text-[var(--ink-secondary)] bg-[var(--bg-elevated)] rounded-sm p-0.5 group-hover:invisible group-focus-within:invisible"><Icon name="layers" size={14} /></span>
-  {/if}
+  {#if onShelf(item.id)}<ShelfBadge stream />{/if}
   {#if !grouped}
     <div data-capture-meta class="@container/meta flex items-center min-w-0 whitespace-nowrap gap-1.5 text-[11px] mb-1">
       {#if item.author_kind !== 'user'}

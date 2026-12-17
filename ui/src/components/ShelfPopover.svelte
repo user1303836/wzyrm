@@ -1,14 +1,38 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { showDialog } from '../lib/focus';
+  import { dismissLayer } from '../lib/layerStack';
+  import { restoreFocus, showDialog } from '../lib/focus';
 
-  let { anchor, label, busy = false, onClose, children }: {
+  let { anchor, label, menu = false, busy = false, onClose, children }: {
     anchor: HTMLElement;
     label: string;
     busy?: boolean;
+    menu?: boolean;
     onClose: () => void;
     children: Snippet;
   } = $props();
+
+  function display(node: HTMLDialogElement) {
+    if (!menu || typeof node.showPopover !== 'function') return showDialog(node, () => { if (!busy) onClose(); });
+    const restore = restoreFocus(node);
+    const events = new AbortController();
+    const options = { capture: true, signal: events.signal };
+    node.popover = 'manual';
+    node.showPopover();
+    node.open = true;
+    function outside(event: Event) {
+      if (!busy && !node.contains(event.target as Node) && !anchor.contains(event.target as Node)) onClose();
+    }
+    window.addEventListener('pointerdown', outside, options);
+    window.addEventListener('focusin', outside, options);
+    window.addEventListener('keydown', e => dismissLayer(e, [!busy && onClose]), options);
+    queueMicrotask(() => node.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true }));
+    return { destroy() {
+      events.abort();
+      if (node.matches(':popover-open')) node.hidePopover();
+      restore.destroy();
+    } };
+  }
 
   function position(node: HTMLDialogElement) {
     function align() {
@@ -31,7 +55,7 @@
   }
 </script>
 
-<dialog use:showDialog={() => { if (!busy) onClose(); }} use:position aria-label={label}
+<dialog use:display use:position aria-label={label}
   oncancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
   {@render children()}
 </dialog>

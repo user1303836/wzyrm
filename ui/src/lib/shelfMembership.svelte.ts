@@ -10,6 +10,7 @@ export function provideShelfMembership(entries: () => ShelfEntry[]) {
   $effect(() => {
     const rows = entries();
     untrack(() => {
+      if (!rows.length) return keys.clear();
       const next = new Set<string>();
       for (const entry of rows) {
         next.add(entry.key);

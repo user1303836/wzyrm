@@ -38,25 +38,33 @@
   let height = $state(0);
   let offset = $state(0);
   const columns = $derived(layout === 'grid' ? Math.max(1, Math.floor(width / (small ? 96 : 164))) : 1);
-  const step = $derived(strip ? 56 : list ? 52 : small ? 94 : 176);
+  const step = $derived.by(() => {
+    if (strip) return 56;
+    if (!height) return list ? 52 : small ? 94 : 176;
+    if (list && small) return Math.max(36, Math.floor(height / Math.max(2, Math.round(height / 46))));
+    if (list) return 52;
+    const desired = small ? 96 : 176;
+    const fitted = Math.floor(height / Math.max(1, Math.round(height / desired)));
+    return Math.min(desired + 12, Math.max(desired - 20, fitted));
+  });
   const length = $derived(Math.ceil(entries.length / columns) * step);
   const rowOffset = $derived(Math.floor(offset / step) * step);
+  let moving = $state('');
+  const range = $derived(shelfRange(entries.length, rowOffset, strip ? width : height, step, columns));
+  const start = $derived(range.start);
+  const end = $derived(range.end);
+  const movingIndex = $derived(moving ? entries.findIndex(row => row.key === moving) : -1);
   const windowed = $derived.by(() => {
-    const { start, end } = shelfRange(entries.length, rowOffset, strip ? width : height, step, columns);
-    const result = entries.slice(start, end).map((entry, index) => ({ entry, index: start + index }));
+    const result = entries.slice(start, end);
     // Keep the HTML drag source mounted while auto-scrolling across virtual rows.
-    if (moving) {
-      const index = entries.findIndex(entry => entry.key === moving);
-      if (index >= 0 && (index < start || index >= end)) result.push({ entry: entries[index], index });
-    }
+    if (movingIndex >= 0 && (movingIndex < start || movingIndex >= end)) result.push(entries[movingIndex]);
     return result;
   });
   let tabKey = $state('');
-  const stop = $derived(windowed.find(row => row.entry.key === tabKey)?.entry.key ??
-    windowed.find(row => row.index >= Math.floor(offset / step) * columns)?.entry.key ?? entries[0]?.key);
+  const stop = $derived(windowed.find(row => row.key === tabKey)?.key ??
+    entries[Math.floor(rowOffset / step) * columns]?.key ?? entries[0]?.key);
   let peek = $state.raw<{ entry: ShelfEntry; left: number }>();
   let peekTimer: ReturnType<typeof setTimeout>;
-  let moving = $state('');
   let over = $state('');
   let sliding = $state(false);
   let slideTimer: ReturnType<typeof setTimeout>;
@@ -102,9 +110,11 @@
   }
 
   export function resetPosition() {
-    track.scrollTo(0, 0);
     tabKey = '';
-    scroll();
+    if (offset) {
+      track.scrollTo(0, 0);
+      offset = 0;
+    }
   }
 
   export async function focusAt(index: number) {
@@ -114,11 +124,13 @@
     const position = Math.floor(index / columns) * step;
     const viewport = strip ? width : height;
     const target = Math.max(0, Math.min(position, Math.max(offset, position + step - viewport)));
-    if (strip) track.scrollLeft = target;
-    else track.scrollTop = target;
-    scroll();
+    if (target !== offset) {
+      if (strip) track.scrollLeft = target;
+      else track.scrollTop = target;
+      scroll();
+    }
     await tick();
-    track.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(tabKey)}"] .tile`)?.focus({ preventScroll: true });
+    track?.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(tabKey)}"] .tile`)?.focus({ preventScroll: true });
   }
 
   async function move(key: string, to: string, focus: boolean) {
@@ -127,7 +139,7 @@
     clearTimeout(slideTimer);
     slideTimer = setTimeout(() => sliding = false, 150);
     await onMove(key, to);
-    if (focus) await focusAt(entries.findIndex(entry => entry.key === key));
+    if (focus && track?.isConnected) await focusAt(entries.findIndex(entry => entry.key === key));
   }
 
   async function remove(entry: ShelfEntry, index: number, selection = false) {
@@ -267,7 +279,7 @@
   onkeydown={e => { if (e.key === 'Escape' && (origin || moving)) resetDrag(); }}
   ondragend={resetDrag} ondrop={resetDrag} />
 
-<div class="viewport" class:strip class:list class:small class:sliding class:dragging={!!moving}>
+<div class="viewport" class:strip class:list class:small class:sliding class:dragging={!!moving} style:--step={step + 'px'}>
   <div bind:this={track} bind:clientWidth={width} bind:clientHeight={height}
     class="track" class:before={strip && offset > 1} class:after={strip && offset + width < length - 1}
     role="group" aria-label="Shelf items" onwheel={wheel} onscroll={scroll}
@@ -275,7 +287,8 @@
       if (!track.contains(e.relatedTarget as Node | null)) { pointer = undefined; over = ''; }
     }}>
     <div class="runway" style:width={strip ? length + 'px' : '100%'} style:height={strip ? '100%' : length + 'px'}>
-      {#each windowed as { entry, index } (entry.key)}
+      {#each windowed as entry, local (entry.key)}
+        {@const index = entry.key === moving ? movingIndex : start + local}
         {@const details = shelfDetails(entry)}
         {@const file = details.file}
         {@const title = details.title}
@@ -283,7 +296,7 @@
         {@const channel = channelLabel(entry.item.channel_slug)}
         {@const chosen = selected.has(entry.key)}
         <div class="slot" class:chosen data-key={entry.key}
-          class:later={over === entry.key && entries.findIndex(row => row.key === moving) < index}
+          class:later={over === entry.key && movingIndex < index}
           class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}
           style:transform={`translate3d(${strip ? index * step + 'px' : (index % columns) * 100 + '%'}, ${strip ? 0 : Math.floor(index / columns) * step}px, 0)`}
           style:width={strip ? step + 'px' : 100 / columns + '%'}
@@ -303,7 +316,7 @@
               {#if !strip && !list && !small && details.kind === 'note'}
                 <span class="paper" dir="auto">{entry.item.body.slice(0, 240).replace(/^[^\n]+\n+/, '')}</span>
               {:else}
-                <AssetThumbnail item={entry.item} attachment={file} fill size={strip ? 48 : list ? 40 : small ? 72 : 148} />
+                <AssetThumbnail item={entry.item} attachment={file} fill eager size={strip ? 48 : list ? 40 : small ? 72 : 148} />
               {/if}
               {#if file?.source_offline}
                 <span class="mark"><Icon name="wifi-off" size={12} /></span>
@@ -392,6 +405,10 @@
   .slot:hover .art { outline: 1px solid var(--border-strong); outline-offset: -1px; }
   .list .tile { align-items: center; gap: 10px; flex-direction: row; padding: 6px 32% 6px 34px; }
   .list .art { flex: none; width: 40px; height: 40px; }
+  .small.list .tile { padding-block: 2px; gap: 7px; }
+  .small.list .art { width: min(36px, var(--step) - 9px); height: min(36px, var(--step) - 9px); }
+  .small.list .caption { gap: 0; }
+  .small.list .detail { font-size: 10.5px; }
   .list .slot:hover .tile { background: var(--bg-subtle); }
   .slot.chosen .art { outline: 2px solid var(--accent); outline-offset: 1px; }
   .list .slot.chosen .tile { background: var(--accent-soft); }
@@ -421,7 +438,7 @@
     border-radius: inherit;
     font-size: 12px;
     line-height: 17px;
-    background: var(--bg-subtle);
+    background: var(--shelf-well);
     color: var(--ink-secondary);
   }
   .mark, .remove, .select {
@@ -456,8 +473,8 @@
   .strip .remove { right: -2px; top: 3px; }
   .select { top: 13px; left: 13px; border-radius: 5px; border-color: var(--ink-secondary); }
   .chosen .select { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-  .list .select { left: 6px; top: 18px; }
-  .list .remove { top: 17px; right: 6px; border: none; background: transparent; }
+  .list .select { left: 6px; top: calc(50% - 9px); }
+  .list .remove { top: calc(50% - 9px); right: 6px; border: none; background: transparent; }
   .slot:is(:hover, :has(:focus-visible)) :is(.select, .remove), .select.visible, .list .select {
     opacity: 1;
     pointer-events: auto;
@@ -485,7 +502,7 @@
   .source:hover { color: var(--accent); background: var(--accent-soft); }
   .viewport:not(.list):not(.small) .caption { padding-bottom: 18px; }
   .meta .detail { flex-shrink: 0; max-width: 68%; }
-  .list .meta { left: 72%; right: 34px; top: 17px; bottom: auto; }
+  .list .meta { left: 72%; right: 30px; top: calc(50% - 9px); bottom: auto; }
   .list .caption { padding: 0; }
   .list .source { max-width: 100%; line-height: 18px; }
   .small:not(.list) .slot { padding: 6px; }

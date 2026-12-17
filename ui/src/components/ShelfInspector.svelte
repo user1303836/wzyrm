@@ -113,16 +113,16 @@
   strong { gap: 7px; font-weight: 600; letter-spacing: -.015em; font-size: 15px; }
   strong :global(svg) { pointer-events: none; }
   strong span, .matches { color: var(--ink-secondary); font: 11px/16px var(--font-mono); font-variant-numeric: tabular-nums; }
-  strong span { background: var(--bg-subtle); border-radius: 4px; padding: 1px 5px; }
+  strong span { background: var(--shelf-well); border-radius: 4px; padding: 1px 5px; }
   .space { flex: 1; align-self: stretch; }
   .small { min-height: 36px; padding: 4px 7px 4px 12px; gap: 4px; border-bottom: 1px solid var(--border-hairline); }
   .small strong { font-size: 13px; }
-  .search { gap: 6px; min-width: 0; width: clamp(144px, 25%, 228px); padding: 0 8px; height: 28px; background: var(--bg-subtle); border-radius: var(--radius-control); color: var(--ink-secondary); }
+  .search { gap: 6px; min-width: 0; width: clamp(144px, 25%, 228px); padding: 0 8px; height: 28px; background: var(--shelf-well); border-radius: var(--radius-control); color: var(--ink-secondary); }
   .search:focus-within, .order:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
   input { color: var(--ink-primary); font-size: 12px; min-width: 0; width: 100%; outline: none; }
   input:focus-visible { outline: none !important; }
   input::placeholder { color: var(--ink-secondary); }
-  .switch { padding: 2px; background: var(--bg-subtle); border-radius: var(--radius-control); }
+  .switch { padding: 2px; background: var(--shelf-well); border-radius: var(--radius-control); }
   button, .order { justify-content: center; padding: 0 7px; gap: 5px; height: 27px; cursor: pointer; font: 500 12px/16px var(--font-sans); border-radius: var(--radius-control); color: var(--ink-secondary); }
   button:disabled { cursor: default; opacity: .6; }
   .switch button { height: 23px; border-radius: 4px; }

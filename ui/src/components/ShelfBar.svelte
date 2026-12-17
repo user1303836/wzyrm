@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { fetchItem, HttpError } from '../lib/api';
+  import { fetchItem, getEffectiveHubUrl, HttpError, isLoopbackHub, postShelfReference } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { saveCaptures } from '../lib/capture';
   import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
@@ -13,6 +13,7 @@
   import {
     beginNativePointerDrag, isTauri, openShelfWindow, prewarmDragAttachments, setBrowserAttachmentDragData, showSavedItem
   } from '../lib/native';
+  import { watchShelfCarry } from '../lib/shelfCarry';
   import { collectTargets, watchShelfDrops } from '../lib/shelfDrop';
   import { addedMessage, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import { canWarmShelf, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
@@ -353,13 +354,29 @@
   function cancelWarm() { clearTimeout(warmTimer); }
   function warm(entry?: ShelfEntry) {
     cancelWarm();
-    if (!native) return;
+    if (!native || !isLoopbackHub(getEffectiveHubUrl())) return;
     const targets = entry ? shelfFiles([entry]) : files;
     if (canWarmShelf(targets)) {
       warmTimer = setTimeout(() => prewarmDragAttachments(targets, { eager: true }), 220);
     }
   }
-  onDestroy(cancelWarm);
+  let endCarry: (() => void) | undefined;
+  let disposed = false;
+  onDestroy(() => {
+    disposed = true;
+    cancelWarm();
+    endCarry?.();
+  });
+
+  function destinations(transfer: DataTransfer | null, rows: ShelfEntry[], targets: Attachment[]) {
+    endCarry?.();
+    endCarry = watchShelfCarry(transfer, targets, () => channels, async ({ channel, thread }) => {
+      try {
+        const saved = await postShelfReference(channel.id, '', shelfTargets(rows), thread?.id);
+        if (!disposed) posted(saved);
+      } catch (err) { if (!disposed) report(err); }
+    });
+  }
 
   function carry(event: PointerEvent | DragEvent, entry?: ShelfEntry,
     shouldStart?: (e: PointerEvent) => boolean, started?: () => void) {
@@ -373,17 +390,19 @@
       return;
     }
     if (event.type === 'dragstart') {
-      if (native) return event.preventDefault();
+      if (native || targets.every(file => file.source_offline)) return event.preventDefault();
       const drag = event as DragEvent;
       suppressClick = true;
       setBrowserAttachmentDragData(drag, targets);
+      if (drag.dataTransfer) destinations(drag.dataTransfer, rows, targets);
       if (targets.length === 1 && !firstFile(rows[0])) drag.dataTransfer?.setData('text/plain', rows[0].item.body);
     } else if (native) {
       beginNativePointerDrag(event as PointerEvent, () => targets, {
-        shouldStart, prewarm: canWarmShelf(targets), onPreparingChange: value => preparing = value,
+        shouldStart, prewarm: false, onPreparingChange: value => preparing = value,
         onDragStart: () => {
           suppressClick = true;
           started?.();
+          destinations(null, rows, targets);
           if (targets.some(file => file.source_offline)) onNotify('Offline files skipped');
         },
         onError: report
@@ -394,13 +413,13 @@
 
 {#snippet handle()}
   <button type="button" class="grip" draggable={!native} aria-label={dragLabel}
-    title={`Drag ${files.length} ${files.length === 1 ? 'file' : 'files'} to another app${open ? '' : ' · Click to browse'}`}
+    title={`Drag ${files.length} ${files.length === 1 ? 'file' : 'files'} to a channel, thread or another app${open ? '' : ' · Click to browse'}`}
     disabled={!scope.length}
     onpointerenter={() => warm()} onpointerleave={cancelWarm} onpointerdown={e => carry(e)} ondragstart={e => carry(e)}
     onclick={e => {
       if (suppressClick && e.detail) return;
       if (!open) void expand();
-      else onNotify('Drag the handle to another app');
+      else onNotify('Drag to a channel, thread or another app');
     }}>
     <Icon name="grip" size={16} />
     <span class="stack-info">
@@ -484,7 +503,7 @@
             aria-label="Send to… or Save as Reference" disabled={!scope.length} onclick={() => sending = true}>
             Send <Icon name="arrow-right" size={14} />
           </button>
-          <button type="button" bind:this={more} aria-label="Shelf actions" aria-expanded={menu} title="Shelf actions" onclick={() => menu = true}>
+          <button type="button" bind:this={more} aria-label="Shelf actions" aria-expanded={menu} title="Shelf actions" onclick={() => menu = !menu}>
             <Icon name="more" size={16} />
           </button>
           {#if !open}
@@ -513,7 +532,7 @@
 {/if}
 
 {#if menu && more}
-  <ShelfPopover anchor={more} label="Shelf actions" onClose={() => menu = false}>
+  <ShelfPopover anchor={more} menu label="Shelf actions" onClose={() => menu = false}>
     <div class="menu" use:rovingList={'button:enabled'}>
       {#if !direct}
         {@render actions(true)}
@@ -586,6 +605,8 @@
   .detached .drop-label { inset: 2px 6px; height: auto; }
   .collapsed .drop-label { min-width: min(310px, 100%); margin: auto; max-width: fit-content; padding: 0 12px; }
   .shelf {
+    --shelf-well: color-mix(in srgb, var(--ink-primary) 6%, var(--bg-elevated));
+    --thumb-ground: var(--shelf-well);
     container-type: inline-size;
     flex: none;
     position: relative;
@@ -646,7 +667,7 @@
   button:disabled { opacity: .6; cursor: default; }
   button:enabled:is(:hover, :focus-visible) { color: var(--ink-primary); background: var(--bg-hover); }
   .grip, .unfold { color: var(--ink-primary); cursor: grab; touch-action: none; }
-  .grip { padding: 6px 10px 6px 5px; gap: 5px; background: var(--bg-subtle); border-radius: var(--radius-card); }
+  .grip { padding: 6px 10px 6px 5px; gap: 5px; background: var(--shelf-well); border-radius: var(--radius-card); }
   .grip:active, .unfold:active { cursor: grabbing; }
   .grip :global(svg) { color: var(--ink-secondary); }
   .stack-info { display: grid; gap: 2px; text-align: left; }

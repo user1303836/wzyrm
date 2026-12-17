@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ShelfBadge from './ShelfBadge.svelte';
   import { useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { tick, untrack } from 'svelte';
@@ -637,7 +638,7 @@
               onfocusin={() => focusTile(tile)}>
               {@render content(cell)}
               {#if onShelf(tile.item.id, cell.file?.id)}
-                <span class="on-shelf" title="On shelf" role="img" aria-label="On shelf"><Icon name="layers" size={14} /></span>
+                <ShelfBadge visual={!!cell.file && visualTile(cell.file)} video={cell.file?.kind === 'video'} stacked={!!stack && !frame} />
               {/if}
             </div>
           {/each}
@@ -938,19 +939,6 @@
     font-size: 11px;
     font-weight: 400;
   }
-  .on-shelf {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    background: var(--bg-elevated);
-    color: var(--ink-primary);
-    border-radius: var(--radius-control);
-    padding: 3px;
-    pointer-events: none;
-  }
-  .visual ~ .on-shelf { color: var(--media-control-border); background: color-mix(in srgb, var(--bg-media) 80%, transparent); }
-  .cell:has(.video-label) .on-shelf { top: 32px; }
-  .cell.stacked .on-shelf { margin-top: 9px; }
   .cell { position: absolute; border-radius: var(--radius-card); }
   .card-clamp {
     display: -webkit-box;
