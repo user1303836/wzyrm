@@ -47,6 +47,25 @@ Paste screenshots one after another. Drag the previews into order or focus a pre
 
 To skip the composer, drop files directly onto a sidebar channel. Or hold `Option` on Mac or `Alt` on Windows and Linux while dragging files over the window. Drop on a channel in the palette. If a save is outside the current view, choose **Show** beside **Saved to #general** or the other destination. **Back** returns to the previous view and filters.
 
+### Format a note or save code
+
+Use `Shift+Enter` for a new line. Press `Enter` to save, even inside a code block. **Edit note** shows the original Markdown. Press `Cmd/Ctrl+Enter` to save your edits.
+
+````text
+# Delay settings #mixing
+> Keep the first repeat **quiet**.
+- [x] Print the dry track
+- [ ] Check `feedback` in mono
+```py
+def delay_ms(bpm):
+    return 60_000 / bpm
+```
+````
+
+Use a space after `#` for a heading. Keep `#mixing` together to make a tag. Start a line with `>>> ` to quote the rest of the note. Wrap text in `||` on both sides to hide a spoiler until you click it. Anyone with the original text, including a share recipient, can read it.
+
+Use three backticks or tildes on their own lines around code. Add a language such as `py`, `ts` or `sql` after the opening marks for highlighting. **Copy** on the block copies just the code. Quick Find searches it, and links and tags inside code stay literal.
+
 ### Global Quick Capture, Dock Drop & Double-Copy (Desktop)
 
 - **Global Quick-Capture (`Cmd/Ctrl+Shift+Space`):** Press the shortcut from any app to toggle a compact floating capture bar. Press `Cmd/Ctrl+J` (or `Tab` on an empty box / `Alt+↑↓`) to fuzzy-switch channels without touching the mouse, paste or type, and hit `Enter` to save and dismiss (`Esc` to cancel). Customize shortcuts in **Settings -> General** / **Hotkeys**.

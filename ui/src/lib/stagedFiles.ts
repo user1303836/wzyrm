@@ -1,3 +1,5 @@
+import { markdownTags, parseMarkdown } from './markdown.ts';
+
 export interface CapturePost {
   body: string;
   files: File[];
@@ -51,28 +53,11 @@ export function keyboardMove<T>(files: T[], from: number, key: string): T[] {
   return moveFile(files, from, from + (key === 'ArrowLeft' ? -1 : 1));
 }
 
-// Match db.ParseInlineTags so splitting doesn't turn headings, color codes or URL fragments into tags.
-function inlineTags(body: string) {
-  const tags = new Set<string>();
-  let inFence = false;
-  for (const line of body.replace(/https?:\/\/[^\s<>()]+/g, ' ').split('\n')) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('```')) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || trimmed.startsWith('# ') || trimmed.startsWith('##')) continue;
-    for (const [, name] of line.matchAll(/(?:^|[\s,(])#([a-zA-Z][a-zA-Z0-9_-]{1,39})\b/g)) {
-      if (!/^[0-9a-f]{3}(?:[0-9a-f]{3}|[0-9a-f]{5})?$/i.test(name)) tags.add('#' + name.toLowerCase());
-    }
-  }
-  return [...tags].join(' ');
-}
-
 export function planPosts(text: string, files: File[], split: boolean): CapturePost[] {
   const body = text.trim();
   if (!body && !files.length) return [];
   if (!split || files.length < 2) return [{ body, files }];
-  const tags = inlineTags(body);
+  // Headings belong to the first file. Only copy prose tags to subsequent files.
+  const tags = Array.from(markdownTags(parseMarkdown(body), false), name => '#' + name).join(' ');
   return files.map((file, i) => ({ body: i === 0 ? body : tags, files: [file] }));
 }

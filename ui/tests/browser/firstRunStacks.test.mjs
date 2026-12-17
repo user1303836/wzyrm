@@ -136,6 +136,7 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
           case 'get_quick_find_shortcut': return desktop.status;
           case 'get_updater_info': return { current_version: '0.3.2', can_install: false };
           case 'copy_text_to_clipboard': window.copied = args.text; break;
+          case 'open_external_url': (window.openedUrls ??= []).push(args.url); break;
           case 'hide_quick_find': listeners.get('wzyrm://quick-find-hidden')?.({}); break;
           case 'prepare_drag_files': return args.items.map(file => '/' + file.filename);
           case 'start_native_drag': window.dragged = args.paths; break;
@@ -701,4 +702,73 @@ test('the stack header stays reachable while inspecting the lower rows of a larg
   await page.locator('[data-stack-selected="1"]').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.dataset.attachmentId), 'scan0');
   assert.deepEqual(await visible(page), ['scan0', 'red', 'blue']);
+});
+
+test('Markdown renders inert HTML, permits only safe link schemes and keeps a pending URL visible', async t => {
+  const raw = '<script>window.ran = true</script> <img src=x onerror="window.ran = true">';
+  const ready = 'https://example.test/with_preview';
+  const pending = 'https://example.test/processing';
+  const url = 'https://example.test/path_to/*resource*/a_(b)';
+  const items = [
+    { ...post('ready', ready), links: [{ id: 'link', url: ready, domain: 'example.test', title: 'Ready' }] },
+    { ...post('pending', pending), links: [{ id: 'waiting', url: pending, domain: 'example.test' }] },
+    post('safe', [
+      raw, '[bad](javascript:alert(1)) [bad](vbscript:run()) [bad](data:text/html,x)',
+      '[**Open**](' + url + ') [Write](mailto:artist@example.test)', url,
+      '```html', raw, '```'
+    ].join('\n'))
+  ];
+  const page = await workspace(t, { items });
+  const body = page.locator('[data-item-id="safe"] [data-message-body]');
+  await body.locator('pre').waitFor();
+  assert.equal(await page.evaluate(() => window.ran), undefined);
+  assert.equal(await body.locator('script, img, [onerror]').count(), 0);
+  assert.equal(await body.locator('pre code').textContent(), raw);
+  assert.equal(await body.locator('a strong').innerText(), 'Open');
+  assert.deepEqual(await body.locator('a').evaluateAll(links => links.map(a => [a.getAttribute('href'), a.target, a.rel])),
+    [url, 'mailto:artist@example.test', url].map(href => [href, '_blank', 'noopener noreferrer']));
+  await page.locator('[data-item-id="ready"] [data-link-embed]').waitFor();
+  assert.equal(await page.locator('[data-item-id="ready"] [data-message-body]').count(), 0);
+  assert.equal(await page.locator('[data-item-id="pending"] [data-message-body] a').innerText(), pending);
+});
+
+test('Markdown leaves grouped code selectable and Copy accessible next to the post toolbar', async t => {
+  const code = 'let sampleName = "Keys";';
+  const items = [post('code', '```ts\n' + code + '\n```'), post('note', 'Two ||separate|| **bold** ||bits||')];
+  const page = await workspace(t, { items, desktop: {} });
+  const spoiler = button(page, 'Reveal spoiler');
+  await spoiler.first().click();
+  await page.locator('.revealed').getByText('separate').waitFor();
+  assert.equal(await spoiler.count(), 1);
+  await spoiler.press('Enter');
+  assert.equal(await spoiler.count(), 0);
+  const frame = page.locator('main pre code');
+  await frame.hover();
+  const box = await frame.boundingBox();
+  await page.mouse.move(box.x + 1, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => getSelection().toString()), code);
+  const copy = button(page, 'Copy code');
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied), code);
+  const toolbar = page.locator('[data-item-id="code"] .card-actions');
+  const actions = await toolbar.boundingBox();
+  const target = await copy.boundingBox();
+  assert.equal(await page.locator('article[data-grouped][data-item-id="code"]').count(), 1);
+  assert.ok(actions.y + actions.height <= target.y, 'post actions obscure part of Copy');
+});
+
+test('Markdown sends only supported external links through the desktop bridge', async t => {
+  const email = 'mailto:artist@example.test?subject=Feedback';
+  const web = 'https://example.test/first_mix';
+  const body = '[Mix](' + web + ') [Mail](' + email + ') [invalid](javascript:run())';
+  const page = await workspace(t, { items: [post('links', body)], desktop: {} });
+  const anchors = page.locator('main [data-message-body] a');
+  await anchors.first().waitFor();
+  assert.equal(await anchors.count(), 2);
+  await anchors.first().click();
+  await anchors.last().click();
+  assert.deepEqual(await page.evaluate(() => window.openedUrls), [web, email]);
 });

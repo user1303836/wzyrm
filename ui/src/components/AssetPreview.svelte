@@ -11,6 +11,7 @@
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import RichText from './RichText.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
 
   let { item, attachment, onSelect, onError, onDownload }: {
@@ -111,7 +112,7 @@
     </div>
   {/if}
   {#if item.body && item.body !== link?.url}
-    <p class="note">{item.body}</p>
+    <RichText body={item.body} itemId={item.id} />
   {/if}
   {#if item.metadata?.kind === 'tab_dump'}
     <div class="meta"><Icon name="app-window" size={14} /> Tab dump
@@ -182,5 +183,4 @@
   p { white-space: pre-wrap; line-height: 1.55; }
   .link-info strong { text-wrap: balance; }
   .link-info p { color: var(--ink-secondary); text-wrap: pretty; }
-  .note { font-size: 13.5px; }
 </style>

@@ -16,6 +16,7 @@
   import AttachmentTags from './AttachmentTags.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import RichText from './RichText.svelte';
   import LibraryStatus from './LibraryStatus.svelte';
 
   let {
@@ -384,7 +385,7 @@
                     <div>
                       <strong>{file.filename}</strong>
                       <p>{row.channel} · {formatTimeExact(row.saved)}</p>
-                      {#if item.body}<p>{item.body}</p>{/if}
+                      {#if item.body}<RichText body={item.body} itemId={item.id} {onClickTag} {onJumpChannel} />{/if}
                     </div>
                   </div>
                 {/if}

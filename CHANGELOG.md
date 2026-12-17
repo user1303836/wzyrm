@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Notes and replies now render Discord-style Markdown, including quotes, task lists, spoilers and syntax-highlighted code with a Copy button. Quick Find can jump inside snippets. Inline and fenced code stays searchable without creating tags or link previews.
+
 ## [0.4.4] - 2026-12-17
 
 Fast, resilient large-image preview architecture — on-demand 2400 px display previews on the hub and progressive, abort-safe viewers across the desktop and web app so 20–40+ MB 4K–7K PNGs open instantly over Tailscale and Wi-Fi without touching originals.

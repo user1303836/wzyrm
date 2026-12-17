@@ -1,3 +1,4 @@
+import { safeExternalLink } from './externalLink';
 import { largeImage, thumbnailSource } from './imagePreview';
 import type { ShelfEvents } from './shelf';
 import type { ShortcutStatus } from './firstRun';
@@ -1053,7 +1054,7 @@ export async function closeFloatWindow(label: string): Promise<void> {
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {
-  if (!/^https?:\/\//i.test(url)) return false;
+  if (!safeExternalLink(url)) return false;
   if (isTauri()) {
     await invokeTauri<void>('open_external_url', { url });
     return true;

@@ -29,6 +29,7 @@
   } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
+  import RichText from './RichText.svelte';
 
   let {
     items,
@@ -881,10 +882,9 @@
       onclick={() => onJumpItem(tile.item)}
       class="w-full h-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 hover:border-[var(--border-strong)] p-3 text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer"
     >
-      <div
-        class="text-xs text-[var(--ink-primary)] card-clamp whitespace-pre-wrap break-words min-h-0"
-        style:--card-lines={Math.max(2, Math.floor((cell.height - 46) / 16))}
-      >{tile.item.body}</div>
+      <div class="text-xs leading-4 overflow-hidden min-h-0 w-full">
+        <RichText body={tile.item.body} compact />
+      </div>
       <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] shrink-0">{channelLabel(tile.item.channel_slug)}</div>
     </button>
   {/if}

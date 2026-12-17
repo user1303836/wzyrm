@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/user1303836/wzyrm/internal/db"
 )
 
 const (
@@ -183,7 +185,7 @@ func buildItemText(in Input) string {
 			b.WriteByte(' ')
 		}
 	}
-	write(in.Item.Body)
+	write(db.MessageProse(in.Item.Body))
 	for _, att := range in.Item.Attachments {
 		fn := strings.TrimSuffix(filepath.Base(att.Filename), filepath.Ext(att.Filename))
 		fn = strings.NewReplacer("_", " ", "-", " ", ".", " ").Replace(fn)

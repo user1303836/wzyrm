@@ -86,6 +86,7 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 ## What It Does
 
 ### Capture
+- **Save formatted notes and code.** Type Markdown for headings, quotes, tasks and spoilers. Add a language to a code fence for syntax highlighting, then copy the snippet in one click or find it again with Quick Find.
 - **Drop anything in place.** Paste screenshots, links, files, or `#tags` from anywhere in the app. Each channel keeps its own draft. Reorder files before sending, split posts, or drop files straight onto a sidebar channel. Drag channel rows to reorder them across devices.
 - **Global Quick Capture.** Press `Cmd/Ctrl+Shift+Space` from any app and switch channels with `Cmd/Ctrl+J`. On Mac and Windows, opt in to **Double-Copy Silent Stash** to save text, links, or images to Scratchpad.
 - **Tab Dump & Session Resume.** Collapse an entire browser window into one searchable card (via the browser extension or macOS **Dump browser tabs**), group by site/tag/type, auto-file with rules, or **Reopen missing** tabs against your live browser windows.

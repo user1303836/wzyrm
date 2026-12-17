@@ -1236,7 +1236,7 @@
     if (!card || !feedViewportEl) return;
     const scroller = feedScroll.reading ? undefined : feedViewportEl;
     if (scroller) feedScroll.release();
-    return highlightPassage(card.querySelector<HTMLElement>('.whitespace-pre-wrap') ?? card, noteMatch.match, scroller, 'note-match');
+    return highlightPassage(card.querySelector<HTMLElement>('[data-message-body], .whitespace-pre-wrap') ?? card, noteMatch.match, scroller, 'note-match');
   });
 
   function closeDrawers() {
@@ -5037,7 +5037,7 @@
       const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
       if (!anchor || anchor.hasAttribute('download')) return;
       const href = anchor.href;
-      if (!href || !/^https?:\/\//i.test(href)) return;
+      if (!/^(?:https?:\/\/|mailto:)/i.test(href)) return;
       try {
         const u = new URL(href);
         if (isSameHubOrigin(href) && u.pathname.startsWith('/api/')) return;
@@ -6107,6 +6107,8 @@
         onClose={() => (pinnedDrawerOpen = false)}
         onRetry={() => loadPinnedForActiveChannel()}
         onJumpItem={jumpToItem}
+        onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+        onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
         onItemContextMenu={openItemContextMenu}
         onAttachmentContextMenu={openAttachmentContextMenu}
         onUnpin={handleTogglePin}

@@ -157,7 +157,7 @@ test('keyboard-opened Settings shows focus on its controls and restores the open
   assert.ok(await opener.evaluate(el => el === document.activeElement));
 });
 
-test('status and tag labels clear 4.97:1 on their composited fills in all five themes', async t => {
+test('status, tag and syntax labels clear 4.97:1 on their composited fills in all five themes', async t => {
   const page = await openPage(t);
   const ratios = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
@@ -189,6 +189,10 @@ test('status and tag labels clear 4.97:1 on their composited fills in all five t
         const bg = luminance('bg-' + surface);
         results[[theme, 'tag', surface].join('/')] = (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05);
       }
+      for (const type of ['keyword', 'name', 'string', 'number', 'comment']) {
+        const ink = luminance('syntax-' + type), bg = luminance('bg-subtle');
+        results[[theme, 'syntax', type].join('/')] = (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05);
+      }
       for (const status of ['status-ok', 'status-warn', 'status-danger']) {
         const ink = luminance(status + '-ink');
         for (const surface of ['frame', 'sidebar', 'canvas', 'subtle', 'hover', 'selected', 'elevated']) {
@@ -199,7 +203,7 @@ test('status and tag labels clear 4.97:1 on their composited fills in all five t
     }
     return results;
   });
-  assert.equal(Object.keys(ratios).length, 130);
+  assert.equal(Object.keys(ratios).length, 155);
   for (const [name, ratio] of Object.entries(ratios)) assert.ok(ratio >= 4.97, name + ' measured ' + ratio);
 });
 
@@ -4603,4 +4607,218 @@ test('large Lightbox, Peek, Float and Quick Find reserve the original for 1:1 wh
   await source.waitFor();
   assert.equal((await source.boundingBox()).width, 4096);
   assert.equal(originals.length, 1);
+});
+
+async function markdownChannel(t, slug) {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+  t.after(() => context.close());
+  const response = await context.request.post('/api/v1/channels', { data: { name: slug, slug } });
+  assert.equal(response.status(), 201);
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => window.copied = value } });
+  });
+  const page = await openPage(t, context);
+  await page.locator('[data-channel-drop-slug="' + slug + '"]').click();
+  await page.waitForURL('**/#channel/' + slug);
+  return page;
+}
+
+test('Markdown posts keep code literal, copy the exact snippet and reveal spoilers from the keyboard', async t => {
+  const page = await markdownChannel(t, 'snippets');
+  const input = page.locator('main textarea');
+  const python = '# Keep the original #take\nfor track in ["keys", "drums"]:\n    print(track, 120)';
+  const ts = 'const tempo: number = 120;';
+  const source = [
+    '# Session notes #studio', 'Try `porch_keys_118bpm.wav` at **120 BPM** with *swing* and ~~reverb~~.',
+    '> Use **take two**.\n> Keep the room sound. #roomtone', '- [x] Print stems #exports\n- [ ] Send mix',
+    '```py', python, '```', '~~~ts', ts, '~~~', '||Bridge enters here||'
+  ].join('\n');
+  await page.evaluate(text => {
+    document.activeElement.blur();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData, cancelable: true }));
+  }, source);
+  assert.equal(await input.inputValue(), source);
+  await input.press('Enter');
+  const card = page.locator('main article').filter({ hasText: 'Session notes' });
+  await card.locator('pre code').first().waitFor();
+  assert.deepEqual(await card.locator('pre code').allTextContents(), [python, ts]);
+  assert.deepEqual(await card.locator('pre .keyword').allTextContents(), ['for', 'in', 'const', 'number']);
+  assert.equal(await card.locator('blockquote strong').innerText(), 'take two');
+  assert.equal(await card.locator('p em').innerText(), 'swing');
+  assert.equal(await card.locator('s').innerText(), 'reverb');
+  assert.equal(await card.locator('p code').innerText(), 'porch_keys_118bpm.wav');
+  assert.equal(await card.locator('li').count(), 2);
+  assert.equal(await card.getByRole('button', { name: 'Tag studio' }).count(), 1);
+  assert.equal(await card.getByRole('button', { name: 'Tag take' }).count(), 0);
+  const copy = card.getByRole('button', { name: 'Copy code', exact: true }).first();
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied), python);
+  await card.getByText('Copied', { exact: true }).waitFor();
+  const spoiler = card.getByRole('button', { name: 'Reveal spoiler' });
+  await spoiler.press('Space');
+  await card.getByText('Bridge enters here', { exact: true }).waitFor();
+  const [saved] = await (await page.request.get('/api/v1/channels/snippets/items')).json();
+  assert.equal(saved.body, source);
+  assert.deepEqual(saved.tags.map(tag => tag.name).sort(), ['exports', 'roomtone', 'studio']);
+  for (const [selector, tag] of [['blockquote', 'roomtone'], ['li', 'exports']]) {
+    await card.locator(selector).getByRole('button', { name: 'Tag ' + tag }).click();
+    const remove = page.getByRole('button', { name: 'Remove tag ' + tag + ' filter' });
+    await remove.waitFor();
+    await card.waitFor();
+    await remove.click();
+    await card.waitFor();
+  }
+});
+
+test('Markdown edits re-render from source and carry through pins, thread replies and bounded grid tiles', async t => {
+  const page = await markdownChannel(t, 'playback');
+  const input = page.locator('main textarea');
+  await input.fill('# Raw #session');
+  await input.press('Shift+Enter');
+  await page.keyboard.insertText('```py');
+  await input.press('Shift+Enter');
+  await page.keyboard.insertText('print("one")');
+  const original = '# Raw #session\n```py\nprint("one")';
+  assert.equal(await input.inputValue(), original);
+  await input.press('Enter');
+  const card = page.locator('main article').filter({ hasText: 'Raw' });
+  await card.locator('pre code').waitFor();
+  await cardAction(page, card, 'Edit note');
+  const note = page.locator('[data-inspector-note]');
+  assert.equal(await note.inputValue(), original);
+  await note.press('Shift+Enter');
+  await page.keyboard.insertText('```\n> **Revised** #mixroom\n' + 'line\n'.repeat(20));
+  await note.press('Control+Enter');
+  await card.locator('blockquote strong').getByText('Revised').waitFor();
+  await page.getByRole('button', { name: 'Close inspector' }).click();
+  await card.getByRole('button', { name: 'Pin', exact: true }).press('Enter');
+  await card.getByRole('button', { name: 'Unpin', exact: true }).waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Pinned items', exact: true }).click();
+  const pins = page.locator('[data-wzyrm-part="pinned-drawer"]');
+  await pins.locator('blockquote strong').waitFor();
+  assert.equal(await pins.locator('pre code').textContent(), 'print("one")');
+  await pins.getByRole('button', { name: 'Copy code', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.copied), 'print("one")');
+  assert.ok(await pins.isVisible());
+  await pins.getByRole('button', { name: 'Close pinned drawer' }).click();
+  await cardAction(page, card, 'Reply');
+  const thread = page.locator('[data-wzyrm-part="thread-drawer"]');
+  await thread.locator('textarea').fill('> **Reply** #echo\n~~~ts\nlet value = 1\n~~~');
+  await thread.locator('textarea').press('Enter');
+  await thread.locator('blockquote strong').filter({ hasText: 'Reply' }).waitFor();
+  assert.equal(await thread.locator('pre code').last().textContent(), 'let value = 1');
+  await thread.getByRole('button', { name: 'Close thread' }).click();
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const tile = page.locator('[data-sheet-cell]').filter({ hasText: 'Raw' });
+  await tile.locator('[data-message-body] .heading').waitFor();
+  assert.equal(await tile.locator('button button, button a').count(), 0);
+  assert.ok(await tile.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1));
+});
+
+test('Markdown Quick Find jumps to rendered text, quotes and offscreen code instead of the code header', async t => {
+  const page = await markdownChannel(t, 'retrieval');
+  const input = page.locator('main textarea');
+  const source = ['# **Arrangermark** #mixsearch', '> Keep *roomneedle* here', '```ts',
+    'const tracks = ["' + 'recording'.repeat(28) + '", "Copy", "sequenceneedle"];', '```'].join('\n');
+  await input.fill(source);
+  await input.press('Enter');
+  const card = page.locator('main article').filter({ hasText: 'Arrangermark' });
+  await card.locator('pre').waitFor();
+  for (const [query, selector] of [['Arrangermark', 'strong'], ['roomneedle', 'blockquote em'], ['sequenceneedle', 'pre code']]) {
+    const search = await find(page, query);
+    await search.press('Enter');
+    await page.waitForFunction(({ query, selector }) => {
+      const hit = Array.from(CSS.highlights.get('note-match') ?? [])[0];
+      return hit?.toString() === query && hit.startContainer.parentElement.closest(selector);
+    }, { query, selector });
+  }
+  assert.ok(await card.locator('pre').evaluate(el => {
+    const hit = Array.from(CSS.highlights.get('note-match'))[0].getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return hit.left >= box.left && hit.right <= box.right;
+  }), 'the matched token should be horizontally visible');
+  await (await find(page, 'Copy sequenceneedle')).press('Enter');
+  await page.waitForFunction(() => {
+    const hits = Array.from(CSS.highlights.get('note-match') ?? []);
+    return hits.length === 2 && hits.every(r => r.startContainer.parentElement.closest('pre code'));
+  });
+  await card.getByRole('button', { name: 'Tag mixsearch' }).click();
+  await page.getByRole('button', { name: 'Remove tag mixsearch filter' }).waitFor();
+  await card.waitFor();
+});
+
+test('Markdown long lines scroll inside the code frame on desktop and mobile in every theme', async t => {
+  const page = await markdownChannel(t, 'studio');
+  const source = [
+    '# Tape delay #mixing',
+    'Set `wow_depth` to **0.25** and leave *flutter* off for the first pass.',
+    '> The second repeat should fall just behind the snare.',
+    '> Try a **dotted eighth** on the return.',
+    '```python',
+    'def delay_ms(bpm, beats=0.75):',
+    '    # Beats to milliseconds',
+    '    return round(60_000 * beats / bpm)',
+    '',
+    'print("Delay", delay_ms(120))',
+    '```',
+    '## Print settings',
+    '- [x] Bounce the dry signal',
+    '- [ ] Check the return in mono',
+    '~~~typescript',
+    'const feedback: number = 0.32;',
+    'const preset = {',
+    '  name: "Studio A", feedback,',
+    '  highCut: 4200, lowCut: 120',
+    '};',
+    '~~~',
+    '-# Saved with the session notes'
+  ].join('\n');
+  const input = page.locator('main textarea');
+  await input.fill(source);
+  await input.press('Enter');
+  const card = page.locator('main article').filter({ hasText: 'Tape delay' });
+  await card.locator('pre').last().waitFor();
+  await input.blur();
+  await page.mouse.move(1, 1);
+  async function showTheme(theme) {
+    await page.evaluate(async theme => {
+      const root = document.documentElement;
+      root.dataset.theme = theme;
+      root.classList.toggle('dark', ['dark', 'charcoal'].includes(theme));
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    }, theme);
+  }
+  const sizes = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
+  const dir = process.env.WZYRM_MARKDOWN_SCREENSHOTS;
+  if (dir) {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      for (const theme of ['light', 'mono', 'charcoal']) {
+        await showTheme(theme);
+        const name = 'markdown-' + theme + (size.width === 390 ? '-mobile' : '') + '.png';
+        await page.screenshot({ path: join(dir, name), animations: 'disabled' });
+      }
+    }
+  }
+
+  const longLine = 'const sample = "' + 'studio'.repeat(100) + '";';
+  await input.fill('```js\n' + longLine + '\n```');
+  await input.press('Enter');
+  const long = page.locator('main pre').filter({ hasText: longLine });
+  await long.waitFor();
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    for (const theme of ['light', 'paper', 'mono', 'dark', 'charcoal']) {
+      await showTheme(theme);
+      const overflow = await page.evaluate(() => Array.from(document.querySelectorAll(
+        'html, body, main, [data-wzyrm-part="feed"], main article, [data-message-body], .code-block'
+      )).filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > innerWidth + 1)
+        .map(el => [el.tagName, el.className, el.scrollWidth, el.clientWidth]));
+      assert.deepEqual(overflow, [], theme + ' at ' + size.width);
+      assert.ok(await long.evaluate(pre => pre.scrollWidth > pre.clientWidth && getComputedStyle(pre).overflowX === 'auto'));
+    }
+  }
 });
