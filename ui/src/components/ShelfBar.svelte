@@ -1,7 +1,7 @@
 <script lang="ts">
   import { preserveSuffix } from '../lib/filename';
   import { copyFeedback } from '../lib/copyFeedback';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { autofocus, showDialog } from '../lib/focus';
   import { fetchItem, HttpError, postShelfReference } from '../lib/api';
   import { channelLabel, channelIndex, isPermanentChannel, permanentDestination } from '../lib/channels';
@@ -12,7 +12,8 @@
   } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
   import { recordTargets } from '../lib/usage';
-  import { shelfFiles, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { canWarmShelf } from '../lib/shelfView';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
   import ShareDialog from './ShareDialog.svelte';
   import AssetQuickLook from './AssetQuickLook.svelte';
@@ -23,14 +24,14 @@
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import { watchDragReset } from '../lib/dragPreview';
 
-  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
+  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onRemoved }: {
     shelf: ShelfStore;
     channels: Channel[];
     status?: StatusResponse | null;
     connected?: boolean;
     detached?: boolean;
     onNotify: (message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) => void;
-    onCleared?: (restore: () => Promise<unknown>) => void;
+    onRemoved?: (message: string, restore: () => Promise<unknown>) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
   } = $props();
 
@@ -61,19 +62,25 @@
   $effect(() => {
     const store = shelf;
     if (!connected || !store.libraryId) return;
-    const ids = untrack(() => new Set([...$shelf.entries, ...$shelf.lastClearedShelf].map(entry => entry.item.id)));
+    const ids = untrack(() => new Set(shelfSources($shelf).map(entry => entry.item.id)));
     const controller = new AbortController();
     const { signal } = controller;
     async function refresh() {
-      for (const id of ids) {
-        if (signal.aborted) return;
-        let item: Item | undefined;
-        try {
-          item = await fetchItem(id, signal);
-        } catch (err) {
-          if (!(err instanceof HttpError && err.status === 404)) continue;
+      const queue = [...ids];
+      for (let i = 0; i < queue.length && !signal.aborted; i += 20) {
+        const sources = new Map<string, Item | undefined>();
+        const batch = queue.slice(i, i + 20).values();
+        async function worker() {
+          for (const id of batch) {
+            if (signal.aborted) return;
+            try { sources.set(id, await fetchItem(id, signal)); }
+            catch (err) {
+              if (err instanceof HttpError && err.status === 404) sources.set(id, undefined);
+            }
+          }
         }
-        if (!signal.aborted) await store.reconcile(id, item);
+        await Promise.all(Array.from({ length: 4 }, worker));
+        if (!signal.aborted && sources.size) await store.reconcileMany(sources);
       }
     }
     void refresh().catch(report);
@@ -89,15 +96,14 @@
   async function remove(key?: string) {
     try {
       const store = shelf;
-      const state = await store.remove(key);
-      if (!state.entries.length) {
-        if (onCleared) onCleared(() => store.restore(state.lastClearedShelf));
-        else onNotify('Shelf cleared', {
-          actionLabel: 'Restore shelf',
-          durationMs: 6500,
-          onAction: () => { void store.restore().catch(report); }
-        });
-      }
+      const { removal } = await store.remove(key);
+      if (!removal || shelf !== store) return;
+      const message = removal.cleared ? 'Shelf cleared' : 'Removed from shelf';
+      const restore = () => store.restore(removal.id);
+      if (onRemoved) onRemoved(message, restore);
+      else onNotify(message, {
+        actionLabel: 'Undo', durationMs: 6500, onAction: () => { void restore().catch(report); }
+      });
     } catch (err) { report(err); }
   }
 
@@ -154,6 +160,16 @@
     return e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
   }
 
+  let warmTimer: ReturnType<typeof setTimeout>;
+  function cancelWarm() { clearTimeout(warmTimer); }
+  function warm(targets: Attachment[]) {
+    cancelWarm();
+    if (native && canWarmShelf(targets)) {
+      warmTimer = setTimeout(() => prewarmDragAttachments(targets, { eager: true }), 220);
+    }
+  }
+  onDestroy(cancelWarm);
+
   function pointerDown(e: PointerEvent, entry?: ShelfEntry) {
     suppressClick = false;
     if (!native || e.button !== 0) return;
@@ -165,7 +181,9 @@
       if (!entry) prompt?.show();
       return;
     }
+    cancelWarm();
     beginNativePointerDrag(e, () => targets, {
+      prewarm: canWarmShelf(targets),
       shouldStart: (event) => !entry || !insideTrack(event),
       onPreparingChange: (value) => preparing = value,
       onDragStart: () => {
@@ -255,7 +273,7 @@
       <div class="strip">
         <div class="toolbar">
           <button type="button" class="grip" draggable={!native} title={native ? 'Drag all files' : 'Download all'}
-            aria-label="Drag All" onpointerenter={() => !needsTools && prewarmDragAttachments(files, { eager: true })}
+            aria-label="Drag All" onpointerenter={() => warm(files)} onpointerleave={cancelWarm}
             onpointerdown={(e) => pointerDown(e)} ondragstart={(e) => browserDrag(e, files)}
             onclick={(e) => {
               if (suppressClick && e.detail) return;
@@ -288,7 +306,7 @@
             <div class="slot" data-key={entry.key} class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}>
               <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · ${channelLabel(entry.item.channel_slug)}`}
                 draggable={!native}
-                onpointerenter={() => !(tools.missing && entry.region) && prewarmDragAttachments(shelfFiles([entry]), { eager: true })}
+                onpointerenter={() => native && warm(shelfFiles([entry]))} onpointerleave={cancelWarm}
                 onpointerdown={(e) => pointerDown(e, entry)}
                 onkeydown={(e) => tileKey(e, index)}
                 ondragstart={(e) => browserDrag(e, shelfFiles([entry]), entry)}

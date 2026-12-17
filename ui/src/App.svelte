@@ -248,7 +248,7 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
-  import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
+  import { addedMessage, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
   import RecentDevices from './components/RecentDevices.svelte';
@@ -1818,8 +1818,9 @@
 
   async function keepOnShelf(item: Item, att?: Attachment) {
     try {
-      await shelf.add([shelfEntry(item, att)]);
-      showToast('Added to shelf');
+      const store = shelf;
+      const { added } = await store.add([shelfEntry(item, att)]);
+      if (store === shelf) showToast(addedMessage(added, 1));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not add to shelf');
     }
@@ -1834,9 +1835,10 @@
       const missing = [...new Set(selection.map((att) => att.item_id))].filter((id) => !owners.has(id));
       for (const it of await Promise.all(missing.map((id) => fetchItem(id)))) owners.set(it.id, it);
       if (store !== shelf) return;
-      await store.add(selection.map((att) => shelfEntry(owners.get(att.item_id)!, att)));
+      const { added } = await store.add(selection.map((att) => shelfEntry(owners.get(att.item_id)!, att)));
+      if (store !== shelf) return;
       if (selectedAttachments === selection) clearSelection();
-      showToast('Selection kept on shelf');
+      showToast(addedMessage(added, selection.length));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not keep selection');
     }
@@ -3833,7 +3835,7 @@
     }
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
-    if ([$shelf.entries, $shelf.lastClearedShelf].some((entries) => entries.some((entry) => entry.item.id === id))) {
+    if ($shelf.entries.some(entry => entry.item.id === id) || $shelf.history.some(action => action.entries.some(entry => entry.item.id === id))) {
       void shelf.reconcile(id, source).catch(() => showToast('Could not update shelf'));
     }
     const target = source && { ...source, refs: undefined };
@@ -3974,7 +3976,7 @@
       channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
     const visible = [
       ...items, ...pinnedItems, ...threadReplies, activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
-      ...$shelf.entries.map(entry => entry.item), ...$shelf.lastClearedShelf.map(entry => entry.item)
+      ...shelfSources($shelf).map(entry => entry.item)
     ];
     const ids = new Set<string>();
     for (const row of visible) {
@@ -6027,7 +6029,7 @@
         {/if}
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
-            onCleared={(restore) => offerUndo('Shelf cleared', restore, 'shelf', 'Restore')}
+            onRemoved={(message, restore) => offerUndo(message, restore, 'shelf')}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
         {/key}
         {#if (!activeTabDumpId && !activeArena) || !panels}

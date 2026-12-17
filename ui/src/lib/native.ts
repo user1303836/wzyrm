@@ -605,6 +605,7 @@ export function beginNativePointerDrag(
   getTargets: () => Attachment[],
   opts?: {
     shouldStart?: (event: PointerEvent) => boolean;
+    prewarm?: boolean;
     onPreparingChange?: (preparing: boolean) => void;
     onDragStart?: () => void;
     onError?: (err: string) => void;
@@ -689,7 +690,7 @@ export function beginNativePointerDrag(
   for (const file of targets) {
     if (file.storage_mode === 'linked') preparedPathCache.delete(dragCacheKey(file));
   }
-  prewarmDragAttachments(targets);
+  if (opts?.prewarm !== false) prewarmDragAttachments(targets);
   // Keep a preview button clickable even if its thumbnail is replaced mid-press.
   try { capture?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
   watchDragReset(finish, events);
