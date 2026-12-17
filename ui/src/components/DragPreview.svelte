@@ -1,22 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
-    advanceDragPreview,
+    dragPreviewTransform,
+    subscribeDragMotion,
     subscribeDragPreview,
     type DragPreviewState,
     type DragPreviewThumb
   } from '../lib/dragPreview';
   import Icon, { type IconName } from './Icon.svelte';
 
-  let preview = $state<DragPreviewState>({
+  let preview = $state.raw<DragPreviewState>({
     active: false,
     kind: 'item',
     title: '',
     x: 0,
     y: 0
   });
-
-  let pose = $state.raw({ x: 0, y: 0, rotation: 0 });
 
   const iconName = $derived.by((): IconName => {
     if (preview.icon) return preview.icon;
@@ -84,38 +83,35 @@
         : 'text-[var(--ink-secondary)]'
   );
 
-  onMount(() => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let frame = 0;
-    let last = 0;
+  onMount(() => subscribeDragPreview(next => preview = next));
 
-    function step(now: number) {
-      pose = advanceDragPreview(pose, preview, now - last);
-      last = Math.max(last, now);
-      frame = requestAnimationFrame(step);
-    }
-
-    function reset() {
-      cancelAnimationFrame(frame);
-      if (!preview.active) return;
-      pose = { x: preview.x, y: preview.y, rotation: 0 };
-      last = performance.now();
-      if (!reduced.matches) frame = requestAnimationFrame(step);
-    }
-
-    const unsubscribe = subscribeDragPreview((next) => {
-      const changed = next.active !== preview.active;
-      preview = next;
-      if (changed || reduced.matches) reset();
-    });
-    reduced.addEventListener('change', reset);
-    return () => {
-      unsubscribe();
-      reduced.removeEventListener('change', reset);
-      cancelAnimationFrame(frame);
-    };
-  });
   function topLayer(node: HTMLElement) {
+    let width = 0, height = 0, x = 0, y = 0, frame = 0;
+    let vw = window.innerWidth, vh = window.innerHeight;
+    function place() {
+      node.style.transform = dragPreviewTransform(x, y, width, height, vw, vh);
+    }
+    function resize() {
+      vw = window.innerWidth;
+      vh = window.innerHeight;
+      place();
+    }
+    const unsubscribe = subscribeDragMotion((left, top) => {
+      x = left;
+      y = top;
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        place();
+      });
+    });
+    place();
+    const observer = new ResizeObserver(([entry]) => {
+      width = entry.contentRect.width;
+      height = entry.contentRect.height;
+      place();
+    });
+    observer.observe(node);
+    window.addEventListener('resize', resize);
     if (typeof node.showPopover === 'function') {
       try {
         node.showPopover();
@@ -123,6 +119,10 @@
     }
     return {
       destroy() {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+        window.removeEventListener('resize', resize);
+        unsubscribe();
         if (typeof node.hidePopover === 'function') {
           try {
             node.hidePopover();
@@ -141,7 +141,7 @@
     data-drag-preview-mode={displayMode}
     aria-hidden="true"
     class="drag-preview-layer pointer-events-none fixed top-0 left-0 z-[999] will-change-transform select-none"
-    style={`transform: translate3d(${(pose.x + 14).toFixed(1)}px, ${(pose.y + 14).toFixed(1)}px, 0) rotate(${pose.rotation.toFixed(2)}deg);`}
+    data-drag-action={preview.subtitleTone === 'accent' ? 'active' : undefined}
   >
     {#if displayMode === 'clump'}
       <div class="flex flex-col items-start gap-1.5">
@@ -180,14 +180,14 @@
         </div>
 
         <div
-          class="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-2 py-1 max-w-[210px]"
+          class="rounded-md bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-2 py-1 max-w-[310px]"
           style="box-shadow: var(--shadow-toolbar);"
         >
           <div class="text-[11px] font-medium text-[var(--ink-primary)] truncate leading-tight">
             {preview.title}
           </div>
           {#if preview.subtitle}
-            <div class={`font-mono-meta text-[10px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
+            <div class={`drag-subtitle text-[11px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
               {preview.subtitle}
             </div>
           {/if}
@@ -196,7 +196,7 @@
     {:else if displayMode === 'thumb'}
       {@const thumb = visualThumbs[0]}
       <div
-        class="rounded-lg overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-strong)] w-[132px]"
+        class="single rounded-lg overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-strong)] w-[132px]"
         style="box-shadow: var(--shadow-popover);"
       >
         <div class="relative w-full h-[80px] bg-[var(--bg-subtle)] overflow-hidden">
@@ -214,7 +214,7 @@
             {preview.title}
           </div>
           {#if preview.subtitle}
-            <div class={`font-mono-meta text-[10px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
+            <div class={`drag-subtitle text-[11px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
               {preview.subtitle}
             </div>
           {/if}
@@ -228,7 +228,7 @@
           ></div>
         {/if}
         <div
-          class="relative rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-2.5 py-1.5 flex items-center gap-2 max-w-[240px]"
+          class="relative rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-2.5 py-1.5 flex items-center gap-2 max-w-[340px]"
           style="box-shadow: var(--shadow-popover);"
         >
           <div class="w-7 h-7 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">
@@ -240,7 +240,7 @@
               {preview.title}
             </div>
             {#if preview.subtitle}
-              <div class={`font-mono-meta text-[10px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
+              <div class={`drag-subtitle text-[11px] truncate mt-0.5 leading-tight ${subtitleClass}`}>
                 {preview.subtitle}
               </div>
             {/if}
@@ -271,5 +271,17 @@
     inset: auto;
     top: 0;
     left: 0;
+  }
+  [data-drag-action] .single { width: max-content; min-width: 132px; max-width: 310px; }
+  [data-drag-action] .single img { position: absolute; inset: 0; }
+  [data-drag-action] :global(.drag-subtitle) { font-weight: 500; font-size: 12px; }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-drag-action] :global(.drag-subtitle), [data-drag-preview-count] {
+      animation: settle 100ms ease-out;
+    }
+  }
+  @keyframes settle {
+    from { transform: translateY(2px); opacity: 0.8; }
+    to { transform: translateY(0); opacity: 1; }
   }
 </style>

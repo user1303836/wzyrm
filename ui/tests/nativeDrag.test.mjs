@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { beginChannelMovePointerDrag, isInternalMoveDragActive, subscribeDragPreview } from '../src/lib/dragPreview.ts';
+import { beginChannelMovePointerDrag, isInternalMoveDragActive, registerWorkspaceDrops, subscribeDragPreview } from '../src/lib/dragPreview.ts';
 
 const hooks = registerHooks({
   resolve(id, context, next) {
@@ -621,4 +621,85 @@ test('Float carries both the preview and the original on a remote hub', async t 
   assert.equal(call.cmd, 'open_float_window');
   const [image] = call.args.items;
   assert.deepEqual([image.thumb_url, image.preview_url, image.content_url], ['/thumb', '/preview', '/content']);
+});
+
+function workspace(t, invoke) {
+  desktop(t, invoke);
+  Object.assign(window, { innerWidth: 900, innerHeight: 720 });
+  const drops = [];
+  let reads = 0;
+  const node = {
+    dataset: { threadDropId: 'thread', channelDropId: 'visual', dropLabel: 'Design' },
+    getBoundingClientRect() { reads++; return { left: 60, right: 180, top: 100, bottom: 135, width: 120, height: 35 }; },
+    setAttribute() {}, removeAttribute() {}
+  };
+  globalThis.document = { body: { style: { userSelect: '' } }, querySelectorAll: () => [node] };
+  t.after(() => { delete globalThis.document; });
+  const unregister = registerWorkspaceDrops((source, target) => drops.push({ source, target }));
+  t.after(unregister);
+  const file = { ...files[0], item_id: 'album', size_bytes: 9 * 1024 * 1024, kind: 'image' };
+  const { workspace } = native.workspaceSelection(file, [file]);
+  function press() {
+    native.beginNativePointerDrag(pointer('pointerdown', { clientX: 420, clientY: 290 }), () => [file], { workspace });
+  }
+  return { drops, press, unregister, reads: () => reads };
+}
+
+test('internal selection hover uses cached rects, revalidates on drop and never stages a large image', async t => {
+  const calls = [];
+  const { drops, press, reads } = workspace(t, async cmd => calls.push(cmd));
+  press();
+  pointer('pointermove', { clientX: 390, clientY: 255 });
+  const initial = reads();
+  for (let x = 170; x >= 63; x--) pointer('pointermove', { clientX: x, clientY: 125 });
+  assert.equal(reads(), initial);
+  pointer('pointerup', { clientX: 100, clientY: 113 });
+  await flush();
+  assert.equal(reads(), initial + 1);
+  assert.equal(drops.length, 1);
+  assert.equal(drops[0].target.threadId, 'thread');
+  assert.deepEqual(drops[0].source.entries, [{ item_id: 'album', attachment_id: 'left' }]);
+  assert.deepEqual(calls, []);
+});
+
+test('edge preparation can return to a thread or be cancelled without a late external export', async t => {
+  const pending = Promise.withResolvers();
+  const starts = [];
+  const { drops, press, unregister } = workspace(t, async (cmd, args) => {
+    if (cmd === 'prepare_drag_files') return pending.promise;
+    starts.push(args.paths);
+  });
+  press();
+  pointer('pointermove', { clientX: 898, clientY: 200 });
+  pointer('pointermove', { clientX: 135, clientY: 120 });
+  pending.resolve(['/left']);
+  await flush();
+  assert.deepEqual(starts, []);
+  pointer('pointerup', { clientX: 135, clientY: 120 });
+  assert.equal(drops.length, 1);
+  press();
+  pointer('pointermove', { clientX: 135, clientY: 120 });
+  unregister();
+  pointer('pointermove', { clientX: 901, clientY: 420 });
+  pointer('pointerup', { clientX: 135, clientY: 120 });
+  await flush();
+  assert.deepEqual(starts, []);
+  assert.equal(drops.length, 1);
+});
+
+test('desktop uses a short approach to stage large images while retaining the initiating press until the edge', async t => {
+  const calls = [];
+  const { drops, press } = workspace(t, async cmd => {
+    calls.push(cmd);
+    if (cmd === 'prepare_drag_files') return ['/left'];
+  });
+  press();
+  pointer('pointermove', { clientX: 840, clientY: 210 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files']);
+  pointer('pointermove', { clientX: 901, clientY: 210 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files', 'start_native_drag']);
+  pointer('pointerup', { clientX: 100, clientY: 110 });
+  assert.deepEqual(drops, []);
 });

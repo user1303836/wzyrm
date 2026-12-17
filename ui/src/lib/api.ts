@@ -1095,9 +1095,17 @@ export function savePiece(channel: string | undefined, piece: Piece, options?: {
   });
 }
 
-export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[]): Promise<Item> {
+export function copyItems(channelId: string, entries: ShelfTarget[], threadId?: string): Promise<Item[]> {
+  return reqJSON<Item[]>('/api/v1/channels/' + encodeURIComponent(channelId) + '/items/copy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entries, thread_id: threadId })
+  });
+}
+
+export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[], threadId?: string): Promise<Item> {
   return postItem(channelId, {
-    body,
+    body, threadId,
     refItemIds: [...new Set(entries.map((target) => target.item_id))],
     metadata: { kind: 'shelf_collection', shelf_entries: entries }
   });

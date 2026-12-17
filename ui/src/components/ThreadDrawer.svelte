@@ -134,6 +134,9 @@
     use:focusPanel={'drawer'}
     use:rovingList={'article[data-item-id]'}
     data-wzyrm-part="thread-drawer"
+    data-drawer-parent={parentItem.id}
+    data-drawer-thread={parentItem.reply_thread_id}
+    data-channel-drop-id={parentItem.channel_id}
     class="workspace-drawer w-[380px] lg:w-[400px]"
   >
     <div class="workspace-header px-3.5" data-tauri-drag-region>

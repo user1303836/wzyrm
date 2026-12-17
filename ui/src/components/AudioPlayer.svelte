@@ -15,7 +15,7 @@
   import { mediaSource, regionAttachment, type Region } from '../lib/pieces';
   import { getDownloadUrl, resolveAssetUrl, savePiece } from '../lib/api';
   import {
-    attachmentDragTargets,
+    workspaceSelection,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -33,6 +33,7 @@
     selected = false,
     selectionMode = false,
     selectedGroup = [],
+    selectedPosts = [],
     themeKey = 'light',
     auditionActive = false,
     auditionNonce = 0,
@@ -48,6 +49,7 @@
     selected?: boolean;
     selectionMode?: boolean;
     selectedGroup?: Attachment[];
+    selectedPosts?: Item[];
     themeKey?: string;
     auditionActive?: boolean;
     auditionNonce?: number;
@@ -367,14 +369,16 @@
     trimMode = false;
   }
 
-  function dragTargets(): Attachment[] {
-    return attachmentDragTargets(attachment, selected, selectedGroup);
+  function dragTargets() {
+    return workspaceSelection(attachment, selected ? selectedGroup : [], selected ? selectedPosts : [], item?.thread_id);
   }
 
   function handleHandlePointerDown(e: PointerEvent) {
     if (!inTauri || attachment.source_offline) return;
     e.stopPropagation();
-    beginNativePointerDrag(e, dragTargets, {
+    const { files, workspace } = dragTargets();
+    beginNativePointerDrag(e, () => files, {
+      workspace,
       onPreparingChange: (p) => (preparingDrag = p),
       onError: (msg) => onDragError?.(msg)
     });
@@ -441,7 +445,11 @@
           tabindex="0"
           draggable={!inTauri}
           onpointerdown={handleHandlePointerDown}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargets())}
+          ondragstart={(e) => {
+            if (inTauri) return e.preventDefault();
+            const { files, workspace } = dragTargets();
+            setBrowserAttachmentDragData(e, files, workspace);
+          }}
           class={`p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0 transition ${
             preparingDrag ? 'text-[var(--accent)]' : ''
           }`}

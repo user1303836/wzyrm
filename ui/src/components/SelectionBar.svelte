@@ -18,6 +18,7 @@
     onCopySelected,
     onTagSelected,
     onKeepOnShelf,
+    onAddToThread,
     onFloatImages,
     onShareSelected,
     onClear,
@@ -30,6 +31,7 @@
     onCopySelected: (event: MouseEvent) => void;
     onTagSelected: (tags: string[]) => void;
     onKeepOnShelf: () => void;
+    onAddToThread?: (button: HTMLButtonElement) => void;
     onFloatImages?: (images: Attachment[]) => void;
     onShareSelected?: () => void;
     onClear: () => void;
@@ -56,6 +58,7 @@
   function handlePointerDown(e: PointerEvent) {
     if (!inTauri) return;
     beginNativePointerDrag(e, () => selected, {
+      workspace: { kind: 'selection', entries },
       onPreparingChange: (p) => (preparing = p),
       onError: (msg) => onDragError?.(msg)
     });
@@ -63,7 +66,7 @@
 
   function handleBrowserDragStart(e: DragEvent) {
     if (inTauri || selected.length === 0) return;
-    setBrowserAttachmentDragData(e, selected);
+    setBrowserAttachmentDragData(e, selected, { kind: 'selection', entries });
   }
 </script>
 
@@ -99,6 +102,13 @@
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>
     </button>
+    {#if onAddToThread}
+      <button type="button" onclick={(e) => onAddToThread?.(e.currentTarget)}
+        title="Add to Thread" aria-label="Add to Thread" aria-haspopup="menu"
+        class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
+        <Icon name="reply" size={14} /><span class="hidden @[680px]/feed:inline">Add to Thread</span>
+      </button>
+    {/if}
     {#if inTauri && selectedImages.length > 0 && onFloatImages}
       <button
         type="button"

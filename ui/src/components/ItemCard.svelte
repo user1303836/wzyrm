@@ -12,7 +12,7 @@
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     attachmentDragProps,
-    attachmentDragTargets,
+    workspaceSelection,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -52,6 +52,7 @@
     auditionToggleNonce = 0,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
+    selectedPosts = [],
     themeKey = 'light',
     downloadState = null,
     storageAvailable = true,
@@ -94,6 +95,7 @@
     auditionToggleNonce?: number;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
+    selectedPosts?: Item[];
     themeKey?: string;
     downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
     storageAvailable?: boolean;
@@ -125,6 +127,7 @@
   } = $props();
 
   const source = $derived(provenance(item));
+  const references = $derived(item.refs?.filter(ref => ref.relation !== 'copy' && ref.target) ?? []);
   const savedRegion = $derived(savedRegionFile(item));
   const collection = $derived(collectionEntries(item));
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
@@ -307,7 +310,7 @@
   }
 
   function handleMoveItemPointerDown(e: PointerEvent) {
-    if (item._queued || !onMoveItem) return;
+    if (item._queued || !onMoveItem || e.button !== 0 || e.pointerType === 'touch') return;
     const firstAtt = allAttachments[0];
     const firstLink = item.links?.[0];
     const title =
@@ -336,10 +339,11 @@
     beginChannelMovePointerDrag(e, {
       itemIds: [item.id],
       sourceChannelSlug: item.channel_slug ?? null,
+      threadId: item.thread_id,
       preview: {
         kind: 'item',
         title,
-        subtitle: 'Drop on a channel',
+        subtitle: 'Drag to a thread or channel',
         thumbUrl: thumbs[0]?.url ?? null,
         thumbs,
         icon: firstLink ? 'link' : firstAtt?.kind === 'audio' ? 'music' : firstAtt?.kind === 'video' ? 'video' : firstAtt ? 'file-text' : 'grip',
@@ -382,15 +386,16 @@
     } catch { onDragError?.('Copy failed'); }
   }
 
-  function dragTargetsFor(att: Attachment): Attachment[] {
-    return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
-  }
-
   function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {
     if (!inTauri || att.source_offline) return;
-    beginNativePointerDrag(e, () => dragTargetsFor(att), {
-      onError: (msg) => onDragError?.(msg)
-    });
+    const { files, workspace } = workspaceSelection(att, selectedAttachments, selectedPosts, item.thread_id);
+    beginNativePointerDrag(e, () => files, { workspace, onError: onDragError });
+  }
+
+  function handleAttachmentDragStart(e: DragEvent, att: Attachment) {
+    if (inTauri || item._queued) return e.preventDefault();
+    const { files, workspace } = workspaceSelection(att, selectedAttachments, selectedPosts, item.thread_id);
+    setBrowserAttachmentDragData(e, files, workspace);
   }
 
   function handleImageTileClick(e: MouseEvent, img: Attachment) {
@@ -418,6 +423,10 @@
   data-item-id={item.id}
   tabindex="-1"
   data-grouped={grouped || undefined}
+  onpointerdown={(e) => {
+    if (!(e.target instanceof Element) || e.target.closest('button, a, input, [role="button"]')) return;
+    if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
+  }}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {
@@ -803,7 +812,7 @@
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(img))}
+          ondragstart={(e) => handleAttachmentDragStart(e, img)}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, img, item, openTagEditor);
           }}
@@ -1018,7 +1027,7 @@
                     e.stopPropagation();
                     handleAttachmentPointerDown(e, vid);
                   }}
-                  ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(vid))}
+                  ondragstart={(e) => handleAttachmentDragStart(e, vid)}
                   class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0"
                   title="Drag video file to export"
                   aria-label={`Drag ${vid.filename} to export`}
@@ -1083,6 +1092,7 @@
             selected={selectedIds.has(aud.id)}
             {selectionMode}
             selectedGroup={selectedAttachments}
+            {selectedPosts}
             {themeKey}
             auditionActive={auditionActive && aIdx === 0}
             auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
@@ -1108,7 +1118,7 @@
           draggable={!inTauri && !f.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([f], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(f))}
+          ondragstart={(e) => handleAttachmentDragStart(e, f)}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
@@ -1241,9 +1251,9 @@
     </div>
   {:else if item.metadata?.kind === 'shelf_collection' || source?.derived_kind === 'tab_collection'}
     <div class="mt-2 text-xs text-[var(--ink-muted)]">Referenced items unavailable</div>
-  {:else if !source && item.refs && item.refs.length > 0}
+  {:else if !source && references.length}
     <div class="mt-2 space-y-1.5 border-l-2 border-[var(--border-strong)] pl-3">
-      {#each item.refs as ref (ref.target_item_id)}
+      {#each references as ref (ref.target_item_id)}
         {#if ref.target}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-2.5 flex items-start gap-3">
             {#if ref.target.attachments?.[0]?.kind === 'image'}

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { resolveAction } from '../src/lib/contextMenu.ts';
 import { copyFeedbackPosition } from '../src/lib/copyFeedback.ts';
 import { createDrafts } from '../src/lib/drafts.ts';
-import { advanceDragPreview } from '../src/lib/dragPreview.ts';
+import { dragPreviewTransform } from '../src/lib/dragPreview.ts';
 import { filenameSuffix } from '../src/lib/filename.ts';
 import { edgeVelocity } from '../src/lib/edgeScroll.ts';
 import { captureFeedAnchor, restoreFeedAnchor } from '../src/lib/feedScroll.ts';
@@ -218,20 +218,11 @@ test('five captures can overlap and out-of-order failures return ahead of newer 
   assert.equal(createDrafts()('library', 'channel:1').value.body, draft.value.body);
 });
 
-test('the drag preview covers the same distance in the same time at different refresh rates', () => {
-  const start = { x: 0, y: 8, rotation: 0 };
-  const target = { x: 600, y: -120 };
-  const tick = (pose, hz) => advanceDragPreview(pose, target, 1000 / hz);
-  assert.deepEqual(advanceDragPreview(start, target, 0), start);
-  assert.ok(Math.abs(tick(start, 60).x - 168) < 1e-6);
-  assert.ok(Math.abs(tick(start, 60).rotation - 1.04) < 1e-6);
-  for (const hz of [60, 90, 120, 240]) {
-    let pose = start;
-    for (let i = 0; i < hz / 10; i++) pose = tick(pose, hz);
-    const reference = advanceDragPreview(start, target, 100);
-    for (const key of ['x', 'y', 'rotation']) assert.ok(Math.abs(pose[key] - reference[key]) < 1e-6);
-  }
-  assert.equal(advanceDragPreview(start, { x: -800, y: 0 }, 3000).rotation, -4);
+test('the drag preview tracks the current sample immediately and stays inside the viewport', () => {
+  const place = (x, y) => dragPreviewTransform(x, y, 180, 80, 1024, 768);
+  assert.equal(place(600, 40), 'translate3d(614px, 54px, 0)');
+  assert.equal(place(0, 0), 'translate3d(14px, 14px, 0)');
+  assert.equal(place(1000, 762), 'translate3d(806px, 668px, 0)');
 });
 
 test('only short, non-leading final extensions can be reserved in a clipped label', () => {

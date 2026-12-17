@@ -2759,6 +2759,9 @@ test('desktop drag works on every Stream image layout without hover or a competi
       });
       assert.deepEqual([draggable, css, cancelled], [false, 'none', true], name);
       await page.mouse.move(x + width / 2 + 12, y + height / 2);
+      await page.locator('[data-drag-preview]').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.exports), []);
+      await page.mouse.move(1, y + height / 2);
       await page.waitForFunction(() => window.exports.length);
       await page.mouse.up();
       assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [['/' + name]]);
@@ -2809,6 +2812,9 @@ test('desktop image drag keeps the preview button through a thumbnail swap and r
   await page.mouse.move(x + width / 2 + 14, y + height / 2);
   await page.locator('[data-drag-preview]').waitFor();
   await page.evaluate(() => window.staging.resolve());
+  assert.ok(await capture());
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+  await page.mouse.move(1, y + height / 2);
   await page.waitForFunction(() => window.exports.length === 1);
   assert.equal(await capture(), false);
   assert.deepEqual(await page.evaluate(() => window.exports), [['/swap.png']]);
@@ -2860,6 +2866,7 @@ test('a slow desktop image drag survives child handlers and never opens a previe
   await page.mouse.down();
   await page.mouse.move(x + 74, y + 51);
   await page.locator('[data-drag-preview]').waitFor();
+  await page.mouse.move(1, y + 51);
   await delay(300);
   await page.mouse.up();
   await page.locator('[data-drag-preview]').waitFor({ state: 'detached' });
@@ -2867,6 +2874,7 @@ test('a slow desktop image drag survives child handlers and never opens a previe
   await page.evaluate(() => window.staging.resolve());
   await page.getByText(/File staged/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.exports), []);
+  await page.mouse.move(x + 50, y + 50);
   await page.mouse.down();
   await page.mouse.move(-12, y + 51);
   await page.waitForFunction(() => window.exports.length > 0);
@@ -2882,13 +2890,18 @@ test('desktop drag works across Stream, Selection, Shelf, Grid, Audio and Files 
   const names = ['drag-one.png', 'drag-two.png'];
   const audio = 'drag-take.wav';
   const lens = name => page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name, exact: true }).click();
-  const drag = async (target, expected) => {
+  const drag = async (target, expected, workspace = true) => {
     await target.scrollIntoViewIfNeeded();
     const rect = await target.boundingBox();
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x, y - 85, { steps: 5 });
+    await page.mouse.move(x, y - 32, { steps: 5 });
+    if (workspace) {
+      await page.locator('[data-drag-preview]').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.exports), []);
+      await page.mouse.move(x, 1);
+    }
     await page.waitForFunction(() => window.exports.length);
     await page.mouse.up();
     assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [expected.map(name => '/' + name)]);
@@ -2908,9 +2921,9 @@ test('desktop drag works across Stream, Selection, Shelf, Grid, Audio and Files 
   await lens('Media');
   await drag(page.locator(`[data-attachment-id="${post.attachments[1].id}"]`), [names[1]]);
   await lens('Audio');
-  await drag(page.getByRole('button', { name: 'Drag ' + audio, exact: true }), [audio]);
+  await drag(page.getByRole('button', { name: 'Drag ' + audio, exact: true }), [audio], false);
   await lens('Files');
-  await drag(page.locator(`[data-file-row="${post.attachments[0].id}"] .filename`), [names[0]]);
+  await drag(page.locator(`[data-file-row="${post.attachments[0].id}"] .filename`), [names[0]], false);
 });
 
 test('the open drop palette and sidebar follow a renamed favorite by ID during a drag', async t => {

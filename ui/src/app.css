@@ -946,3 +946,9 @@ mark.qf-mark {
   .wzyrm-spin { animation: none; }
   .wzyrm-loading-delayed { animation: none; opacity: 1; }
 }
+
+:is([data-wzyrm-part="thread-drawer"], [data-wzyrm-part="shelf"], [data-empty-shelf-drop])[data-workspace-drop-active] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background-color: var(--accent-soft);
+}

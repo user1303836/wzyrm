@@ -153,3 +153,358 @@ test('Grid edge scroll extends and retracts the same content-coordinate marquee 
   await release(page);
   assert.deepEqual(await picked(page), []);
 });
+
+const shelf = '[data-wzyrm-part="shelf"]';
+const drawer = '[data-wzyrm-part="thread-drawer"]';
+const preview = '[data-drag-preview]';
+const channel = (page, slug) => page.locator('[data-channel-drop-slug="' + slug + '"]').first();
+const website = page => page.locator('[data-thread-drop-id]').filter({ hasText: 'Website-redesign' }).first();
+const toast = '[data-wzyrm-part="action-toast"]';
+
+async function hoverDrop(page, from, to, action = 'add') {
+  await from.scrollIntoViewIfNeeded();
+  const [x, y] = await center(from);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, y - 42, { steps: 3 });
+  await page.locator(preview).waitFor();
+  await page.mouse.move(...await center(to), { steps: 6 });
+  await page.mouse.move(...await center(to));
+  await page.locator('[data-workspace-drop-active="' + action + '"]').first().waitFor();
+  assert.equal(await to.getAttribute('data-workspace-drop-active'), action);
+}
+
+async function dropCopies(page, target, count) {
+  const response = page.waitForResponse(res => res.url().endsWith('/items/copy'));
+  await page.mouse.up();
+  const res = await response;
+  assert.equal(res.status(), 201, await res.text());
+  const copies = await res.json();
+  assert.equal(copies.length, count);
+  assert.ok(copies.every(post => post.refs.some(ref => ref.relation === 'copy')));
+  await page.locator(toast).filter({ hasText: 'Added ' + count }).waitFor();
+  if (await target.count()) assert.equal(await target.getAttribute('data-workspace-drop-active'), null);
+  assert.equal(await page.locator(preview).count(), 0);
+  return copies;
+}
+
+async function undoDrop(page) {
+  const response = page.waitForResponse(res => res.url().endsWith('/items/batch'));
+  await page.locator(toast).getByRole('button', { name: 'Undo' }).click();
+  assert.equal((await response).status(), 200);
+  await page.locator(toast).filter({ hasText: 'Undone' }).waitFor();
+}
+
+async function selectRow(page, count = 3) {
+  const cells = page.locator(tile);
+  const a = await cells.first().boundingBox();
+  await startBand(page, [a.x - 6, a.y + 4], await center(cells.nth(count - 1)));
+  assert.equal((await picked(page)).length, count);
+  await release(page);
+}
+
+test('Grid sends just the unselected tile or every marquee pick, and the button offers the same named thread', async t => {
+  const { page, source, items } = await fixture(t);
+  await grid(page);
+  await selectRow(page);
+  const target = website(page);
+  const files = page.locator(tile + ' [data-attachment-id]');
+  await hoverDrop(page, files.nth(3), target);
+  assert.match(await page.locator(preview).innerText(), /Add 1 item to Website-redesign/);
+  const [single] = await dropCopies(page, target, 1);
+  assert.deepEqual(single.attachments.map(file => file.filename), [source.attachments[3].filename]);
+  assert.equal((await picked(page)).length, 3);
+  await hoverDrop(page, files.nth(1), target);
+  assert.equal(await page.locator('[data-drag-preview-count]').innerText(), '3');
+  assert.match(await page.locator(preview).innerText(), /Add 3 items to Website-redesign/);
+  const batch = await dropCopies(page, target, 3);
+  assert.deepEqual(batch.map(post => post.attachments[0].filename), source.attachments.slice(0, 3).map(f => f.filename));
+  assert.equal((await items()).length, 4);
+  assert.equal((await items(null))[0].attachments.length, 12);
+  await undoDrop(page);
+  assert.deepEqual((await items()).map(post => post.id), [single.id]);
+  await button(page, 'Add to Thread').click();
+  await page.getByRole('menuitem', { name: /Website-redesign/ }).click();
+  await page.locator(toast).filter({ hasText: 'Added 3' }).waitFor();
+  assert.equal((await items()).length, 4);
+});
+
+test('Grid to empty Shelf, Shelf batch and single thumbnail to thread and channel, with isolated Undo', async t => {
+  const { page, source, items } = await fixture(t);
+  await grid(page);
+  await selectRow(page, 5);
+  await hoverDrop(page, page.locator(tile + ' [data-attachment-id]').first(), page.locator('[data-empty-shelf-drop]'), 'keep');
+  await page.mouse.up();
+  const handle = button(page, 'Drag All');
+  await handle.waitFor();
+  assert.match(await handle.innerText(), /5\s+on shelf/);
+  const target = website(page);
+  await hoverDrop(page, handle, target);
+  assert.match(await page.locator(preview).innerText(), /Add 5 items to Website-redesign/);
+  const copies = await dropCopies(page, target, 5);
+  assert.ok(copies.every(post => post.refs[0].target_item_id === source.id));
+  assert.equal((await items()).length, 5);
+  assert.deepEqual((await items(null)).map(post => post.id), [source.id]);
+  await target.click();
+  await page.locator('[data-thread-drop-id][aria-current="page"]').first().waitFor();
+  await grid(page);
+  await page.locator(tile).nth(4).waitFor();
+  assert.equal(await page.locator(tile).count(), 5);
+  await button(page, 'Stream').click();
+  await page.locator('main article').nth(4).waitFor();
+  assert.equal(await page.locator('main article [data-preview-id]').count(), 5);
+  await undoDrop(page);
+  assert.equal((await items()).length, 0);
+  await page.locator('main article').first().waitFor({ state: 'detached' });
+  assert.equal((await items(null))[0].attachments.length, 12);
+  const picked = page.locator(shelf + ' button.tile').nth(1);
+  await hoverDrop(page, picked, target);
+  const [one] = await dropCopies(page, target, 1);
+  assert.equal(one.attachments[0].filename, source.attachments[1].filename);
+  const other = channel(page, 'general');
+  await hoverDrop(page, handle, other);
+  assert.match(await page.locator(preview).innerText(), /Add 5 items to #general/);
+  const added = await dropCopies(page, other, 5);
+  assert.ok(added.every(post => !post.thread_id && post.channel_slug === 'general'));
+  assert.equal((await items(null))[0].attachments.length, 12);
+  assert.equal(await page.locator(shelf + ' button.tile').count(), 5);
+});
+
+test('Stream keeps card, individual attachment and multi-selection scope distinct, including channel moves', async t => {
+  const { page, source, items } = await fixture(t, { count: 4 });
+  const article = page.locator('main article[data-item-id="' + source.id + '"]');
+  const target = website(page);
+  await article.hover();
+  const grip = article.locator('[data-move-item-grip]');
+  await hoverDrop(page, grip, target);
+  const [card] = await dropCopies(page, target, 1);
+  assert.equal(card.attachments.length, 4);
+  const files = article.locator('[data-preview-id]');
+  await hoverDrop(page, files.nth(2), target);
+  const [one] = await dropCopies(page, target, 1);
+  assert.deepEqual(one.attachments.map(a => a.filename), [source.attachments[2].filename]);
+  for (const file of source.attachments.slice(0, 2)) await button(page, 'Select ' + file.filename).click();
+  await hoverDrop(page, files.first(), target);
+  const copies = await dropCopies(page, target, 2);
+  assert.deepEqual(copies.map(post => post.attachments[0].filename), source.attachments.slice(0, 2).map(file => file.filename));
+  assert.equal((await items()).length, 4);
+  assert.deepEqual((await items(null)).map(post => post.id), [source.id]);
+  await button(page, 'Clear selection').click();
+  await article.hover();
+  await hoverDrop(page, grip, channel(page, 'general'), 'move');
+  assert.match(await page.locator(preview).innerText(), /Move to #general/);
+  await page.mouse.up();
+  await article.waitFor({ state: 'detached' });
+  assert.equal((await items(null)).length, 0);
+  await page.locator(toast).getByRole('button', { name: 'Undo' }).click();
+  await article.waitFor();
+  assert.equal((await items(null))[0].attachments.length, 4);
+});
+
+test('dropping onto an empty reply drawer creates the thread once and immediately renders the new replies', async t => {
+  const { page, items } = await fixture(t, {
+    count: 3, init: (_page, post) => post('channels/visual/items', { body: 'Review candidates' })
+  });
+  const parent = page.locator('main article').filter({ hasText: 'Review candidates' });
+  await parent.hover();
+  await parent.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  const target = page.locator(drawer);
+  await target.waitFor();
+  const file = page.locator('main article [data-preview-id]').first();
+  await hoverDrop(page, file, target);
+  const [copy] = await dropCopies(page, target, 1);
+  assert.ok(copy.thread_id);
+  await target.locator('[data-item-id="' + copy.id + '"]').waitFor();
+  await hoverDrop(page, file, target);
+  const [again] = await dropCopies(page, target, 1);
+  assert.equal(again.thread_id, copy.thread_id);
+  assert.equal((await items(copy.thread_id)).length, 2);
+  await undoDrop(page);
+  assert.equal((await items(copy.thread_id)).length, 1);
+  assert.equal((await items(null)).length, 2);
+});
+
+async function desktop(page) {
+  await page.addInitScript(() => {
+    localStorage.wzyrm_hub_url = location.origin;
+    window.exports = [];
+    window.staging = Promise.withResolvers();
+    window.__TAURI__ = { core: { invoke: async (name, args) => {
+      if (name === 'get_hub_config') return { url: location.origin };
+      if (name === 'prepare_drag_files') {
+        await window.staging.promise;
+        return args.items.map(file => '/' + file.filename);
+      }
+      if (name === 'start_native_drag') window.exports.push(args.paths);
+      return null;
+    } } };
+  });
+}
+
+test('desktop pointer capture routes Grid and Shelf internally, cancels an edge handoff on return and exports at all edges', async t => {
+  const { page, source, items } = await fixture(t, { count: 6, init: desktop });
+  await grid(page);
+  await selectRow(page, 3);
+  const file = page.locator(tile + ' [data-attachment-id]').nth(1);
+  const target = website(page);
+  await hoverDrop(page, file, target);
+  await page.mouse.move(0, 150);
+  await page.mouse.move(...await center(target));
+  await page.evaluate(() => window.staging.resolve());
+  await dropCopies(page, target, 3);
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+  await button(page, 'Keep on Shelf').click();
+  const handle = button(page, 'Drag All');
+  await hoverDrop(page, handle, target);
+  await dropCopies(page, target, 3);
+  const thumbnail = page.locator(shelf + ' button.tile').first();
+  await hoverDrop(page, thumbnail, target);
+  await dropCopies(page, target, 1);
+  await hoverDrop(page, handle, target);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await page.locator(preview).count(), 0);
+  assert.equal((await items()).length, 7);
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+  const all = source.attachments.slice(0, 3).map(f => '/' + f.filename);
+  for (const [from, point, expected] of [
+    [file, [-15, 200], [all[1]]], [handle, [800, 1], all],
+    [thumbnail, [850, 855], [all[0]]], [handle, [1279, 340], all]
+  ]) {
+    const [x, y] = await center(from);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 65, { steps: 4 });
+    await page.locator(preview).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.exports), []);
+    await page.mouse.move(...point);
+    await page.waitForFunction(() => window.exports.length === 1);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [expected]);
+    assert.equal(await page.locator(preview).count(), 0);
+  }
+  assert.equal((await items()).length, 7);
+});
+
+test('sidebar dwell reveals a folded category only during the gesture and the newly visible thread accepts the drop', async t => {
+  const { page } = await fixture(t, { count: 2, init: async (page, post) => {
+    const category = await post('categories', { name: 'Projects' });
+    for (const [path, data] of [['channels/notes', { category_id: category.id }], ['categories/' + category.id, { collapsed: true }]]) {
+      const response = await page.request.patch('/api/v1/' + path, { data });
+      assert.ok(response.ok());
+    }
+    await post('channels/notes/threads', { title: 'Typography' });
+  } });
+  const thread = page.locator('[data-thread-drop-id]').filter({ hasText: 'Typography' });
+  assert.equal(await thread.count(), 0);
+  await grid(page);
+  await page.mouse.move(...await center(page.locator(tile).first()));
+  await page.mouse.down();
+  const folded = button(page, 'Projects');
+  await page.mouse.move(...await center(folded), { steps: 6 });
+  await page.mouse.move(...await center(folded));
+  await thread.waitFor();
+  await page.mouse.move(...await center(thread), { steps: 4 });
+  await page.mouse.move(...await center(thread));
+  await page.locator('[data-thread-drop-id][data-workspace-drop-active]').waitFor();
+  const [copy] = await dropCopies(page, thread, 1);
+  assert.equal(copy.channel_slug, 'notes');
+  assert.ok(copy.thread_id);
+  await thread.waitFor({ state: 'detached' });
+  assert.equal(await folded.getAttribute('aria-expanded'), 'false');
+});
+
+test('holding a desktop drag at either rail edge scrolls without another input sample', async t => {
+  const { page } = await fixture(t, { count: 2, init: async (page, post) => {
+    await desktop(page);
+    for (let i = 0; i < 22; i++) await post('channels', { name: 'Room ' + i });
+  } });
+  const rail = page.locator('[data-workspace-rail]');
+  await rail.evaluate(el => el.scrollTop = 0);
+  const box = await rail.boundingBox();
+  const x = box.x + 65;
+  await page.mouse.move(...await center(page.locator('main article [data-preview-id]').first()));
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height - 2, { steps: 8 });
+  await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop > 165);
+  await page.mouse.move(x, box.y + 2);
+  await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop === 0);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await page.locator('[data-workspace-drop-active]').count(), 0);
+  assert.equal(await page.locator(preview).count(), 0);
+});
+
+test('Grid note and media selections keep the post body, file scope and independent provenance', async t => {
+  const { page, source, items } = await fixture(t, { count: 4, init: (_page, post) =>
+    post('channels/visual/items', { body: 'Use the winter palette for the homepage' }) });
+  await grid(page);
+  await selectRow(page, 2);
+  assert.match(await page.locator(selection).innerText(), /2 items selected/);
+  const note = page.locator(tile).filter({ hasText: 'winter palette' });
+  await hoverDrop(page, note, website(page));
+  const copies = await dropCopies(page, website(page), 2);
+  assert.equal(copies.filter(post => post.body.includes('winter palette')).length, 1);
+  assert.deepEqual(copies.flatMap(post => post.attachments ?? []).map(file => file.filename), [source.attachments[0].filename]);
+  assert.equal(new Set(copies.map(post => post.refs[0].target_item_id)).size, 2);
+  assert.equal((await items(null)).length, 2);
+});
+
+const screenshots = process.env.WZYRM_DRAG_SCREENSHOTS;
+for (const theme of ['light', 'charcoal']) {
+  test('visual reference board in ' + theme, { skip: !screenshots }, async t => {
+    const { page, items } = await fixture(t, {
+      count: 18, photos: true,
+      init: page => page.addInitScript(theme => { localStorage.wzyrm_theme = theme; }, theme)
+    });
+    const capture = async name => {
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: join(screenshots, 'drag-marquee-' + theme + '-' + name + '.png'), animations: 'disabled' });
+    };
+    const sheet = async () => {
+      await grid(page);
+      await button(page, 'Justified').click();
+      await button(page, 'Tight').click();
+      await page.getByRole('slider', { name: 'Thumbnail size' }).evaluate(el => {
+        el.value = '119';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await page.locator(feed).evaluate(el => el.scrollTop = 0);
+      await page.waitForFunction(() => {
+        const photos = [...document.querySelectorAll('[data-sheet-cell] .target img')];
+        return photos.length === 18 && photos.every(img => img.complete && img.naturalWidth);
+      });
+    };
+    await sheet();
+    const cells = page.locator(tile);
+    const first = await cells.first().boundingBox();
+    const box = await page.locator(feed).boundingBox();
+    const from = [first.x - 7, first.y - 7];
+    await startBand(page, from, [first.x + box.width * 0.65, first.y + 260]);
+    const count = (await picked(page)).length;
+    assert.ok(count > 4 && count < 18);
+    await capture('marquee');
+    const last = await cells.last().boundingBox();
+    await page.mouse.move(box.x + box.width - 28, Math.min(last.y + last.height - 4, box.y + box.height - 3));
+    await page.waitForFunction(() => document.querySelectorAll('[data-sheet-cell].selected').length === 18);
+    await release(page);
+    await button(page, 'Keep on Shelf').click();
+    await page.getByText('Selection kept on shelf').waitFor();
+    await page.getByText('Selection kept on shelf').waitFor({ state: 'detached' });
+    const target = website(page);
+    await hoverDrop(page, button(page, 'Drag All'), target);
+    assert.match(await page.locator(preview).innerText(), /Add 18 items to Website-redesign/);
+    await capture('hover');
+    await dropCopies(page, target, 18);
+    assert.equal((await items()).length, 18);
+    assert.equal((await items(null))[0].attachments.length, 18);
+    await target.click();
+    await page.locator('[data-thread-drop-id][aria-current="page"]').first().waitFor();
+    await sheet();
+    await page.mouse.move(165, 95);
+    await capture('thread');
+    await undoDrop(page);
+    assert.equal((await items()).length, 0);
+  });
+}

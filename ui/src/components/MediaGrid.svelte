@@ -23,7 +23,7 @@
   import { arenaCollections, type ArenaCollection, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import {
-    attachmentDragTargets,
+    workspaceSelection,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
@@ -472,15 +472,16 @@
     return true;
   }
 
-  function dragTargetsFor(att: Attachment) {
-    return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
+  function handlePointerDown(e: PointerEvent, item: Item, file?: Attachment) {
+    if (drag || !inTauri || item._queued || file?.source_offline) return;
+    const { files, workspace } = workspaceSelection(file ?? item, selectedAttachments, selectedPosts, item.thread_id);
+    beginNativePointerDrag(e, () => files, { workspace, onError: onDragError });
   }
 
-  function handlePointerDown(e: PointerEvent, att: Attachment) {
-    if (drag || !inTauri || att.source_offline) return;
-    beginNativePointerDrag(e, () => dragTargetsFor(att), {
-      onError: (msg) => onDragError?.(msg)
-    });
+  function handleDragStart(e: DragEvent, item: Item, file?: Attachment) {
+    if (drag || inTauri || item._queued) return e.preventDefault();
+    const { files, workspace } = workspaceSelection(file ?? item, selectedAttachments, selectedPosts, item.thread_id);
+    setBrowserAttachmentDragData(e, files, workspace);
   }
 
   function openFile(file: Attachment, item: Item) {
@@ -701,6 +702,9 @@
               class:selected={selectedIds.has(cell.file?.id ?? tile.item.id)}
               style:left={`${cell.x}px`} style:top={`${cell.y}px`}
               style:width={`${cell.width}px`} style:height={`${cell.height}px`}
+              draggable={tile.kind !== 'attachment' && !inTauri && !tile.item._queued}
+              onpointerdown={(e) => { if (tile.kind !== 'attachment') handlePointerDown(e, tile.item); }}
+              ondragstart={(e) => { if (tile.kind !== 'attachment') handleDragStart(e, tile.item); }}
               onfocusin={() => focusTile(tile)}>
               {@render content(cell)}
             </div>
@@ -808,11 +812,8 @@
           tabindex={tile.key === (focusedCell ?? sheet.cells[0])?.tile.key ? 0 : -1}
           draggable={!inTauri && !att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
-          onpointerdown={(e) => handlePointerDown(e, att)}
-          ondragstart={(e) => {
-            if (drag || inTauri || e.shiftKey) e.preventDefault();
-            else setBrowserAttachmentDragData(e, dragTargetsFor(att));
-          }}
+          onpointerdown={(e) => handlePointerDown(e, tile.item, att)}
+          ondragstart={(e) => handleDragStart(e, tile.item, att)}
           onpointermove={(e) => {
             if (!drag && att.kind === 'video' && att.sprite_url && (att.sprite_frames ?? 0) > 1) {
               scrubId = att.id;

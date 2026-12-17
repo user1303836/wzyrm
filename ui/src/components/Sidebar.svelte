@@ -487,6 +487,7 @@
   {:else}
     <div class="nav-row" class:active={isChannelActive(ch.slug)} class:drop={isValidDropHighlight(ch.slug)}>
       <button type="button" class="destination" data-channel-drop-slug={ch.slug}
+        data-channel-drop-id={ch.id} data-drop-label={scratch ? name : '#' + ch.slug}
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
         aria-current={isChannelActive(ch.slug) ? 'page' : undefined}
@@ -516,9 +517,11 @@
     </div>
   {/if}
   {#if ch.threads?.length}
-    <div class="ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5">
+    <div class="thread-list ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5"
+      class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#each ch.threads as th (th.id)}
-        <button type="button" data-sidebar-thread aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
+        <button type="button" data-sidebar-thread data-thread-drop-id={th.id}
+          data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
             isChannelActive(ch.slug, th.id)
@@ -526,6 +529,7 @@
               : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}>
           <span class="truncate">{th.title}</span>
+          <span class="thread-add"><Icon name="plus" size={14} /></span>
           {#if th.item_count > 0}<span class="font-mono-meta text-[10.5px]">{th.item_count}</span>{/if}
         </button>
       {/each}
@@ -669,7 +673,7 @@
   </div>
 
   <!-- Scrollable navigation -->
-  <div class="flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4"
+  <div data-workspace-rail class="flex-1 overflow-y-auto px-2 pt-1 pb-3 space-y-4"
     use:rovingList={{
       rows: '.lens-row, .nav-row, [data-sidebar-thread], button[aria-expanded], [data-sidebar-tag]',
       stops: '.nav-row:has([data-channel-drop-slug]), [data-sidebar-thread]'
@@ -836,13 +840,15 @@
 
       <!-- Categorized channels -->
       {#each channelsByCategory as group (group.cat.id)}
+        {@const folded = group.cat.collapsed && !pointerDrag.revealed?.has(group.cat.id)}
         <div class="mt-3">
           {#if renaming?.id === group.cat.id}
             {@render renameField('Rename category')}
           {:else}
             <button
               type="button"
-              aria-expanded={!group.cat.collapsed}
+              aria-expanded={!folded}
+              data-drop-category={folded ? group.cat.id : undefined}
               data-insert={insertion?.id === group.id ? 'after' : undefined}
               ondragover={(e) => reorderTarget(e, group)} ondragleave={leaveChannel}
               ondrop={(e) => reorderTarget(e, group)}
@@ -852,11 +858,11 @@
               ])}
               class="w-full px-2 py-1 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              <Icon name={group.cat.collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+              <Icon name={folded ? 'chevron-right' : 'chevron-down'} size={12} />
               <span class="truncate">{group.cat.name}</span>
             </button>
           {/if}
-          {#if !group.cat.collapsed}
+          {#if !folded}
             <div class="space-y-0.5 mt-0.5">
               {#each group.channels as ch (ch.id)}{@render channelRow(ch, group)}{/each}
             </div>
@@ -916,7 +922,7 @@
   </div>
 
   <!-- Hermes-style bottom utility anchor -->
-  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5" hidden={dragging}>
+  <div class="p-2 border-t border-[var(--border-hairline)] shrink-0 space-y-0.5" hidden={draggingFiles}>
     <button type="button" class="w-full h-[30px] px-2 rounded-md text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-3 cursor-pointer"
       onclick={() => { onOpenTrash(); onCloseMobile(); }}>
       <Icon name="trash" size={16} class="text-[var(--ink-muted)]" />
@@ -1070,7 +1076,17 @@
     color: var(--ink-primary);
     font-weight: 500;
   }
-  .nav-row.drop { background: var(--accent-soft); outline: 1px solid var(--accent-border); }
+  .thread-list.related { border-color: var(--accent); }
+  .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }
+  .thread-add { display: none; }
+  .nav-row.drop, [data-sidebar-thread]:global([data-workspace-drop-active]) {
+    background: var(--accent-soft);
+    color: var(--ink-primary);
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+  :global([data-workspace-drop-active]) .thread-add { display: inline-flex; color: var(--accent); margin-left: auto; }
+  :global([data-workspace-drop-active]) .thread-add + span { display: none; }
   [data-insert] { position: relative; }
   [data-insert]::after {
     content: '';

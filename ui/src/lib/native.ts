@@ -14,11 +14,17 @@ import {
   isInternalMoveDragActive,
   setTransparentDragImage,
   startDragPreview,
+  startWorkspaceDrag,
+  updateDragPreview,
+  startBrowserWorkspaceDrag,
+  type WorkspaceDrag,
+  type DragPreviewPayload,
   stopDragPreview,
   watchDragReset,
   withinDragGrace,
   type DragPreviewThumb
 } from './dragPreview';
+import { atWindowEdge, selectionEntries, selectionFiles, type WorkspaceSource } from './dragTargets';
 import { dismissDragFirst, dismissLayer } from './layerStack';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
@@ -343,6 +349,17 @@ export function attachmentDragTargets(file: Attachment, selected: boolean, selec
   return selection.map(entry => entry.id === file.id ? file : entry);
 }
 
+export function workspaceSelection(
+  pick: Attachment | Item, files: Attachment[], posts: Item[] = [], threadId?: string | null
+) {
+  const file = 'item_id' in pick;
+  const selected = (file ? files : posts).some(entry => entry.id === pick.id);
+  const attachments = file ? attachmentDragTargets(pick, selected, files) : selected ? files : [];
+  const items = selected ? posts : file ? [] : [pick];
+  const workspace: WorkspaceSource = { kind: 'selection', entries: selectionEntries(attachments, items), threadId };
+  return { files: selectionFiles(attachments, items), workspace };
+}
+
 function toDragAttachment(
   att: Pick<Attachment, 'id' | 'filename' | 'content_url'> &
     Partial<Pick<Attachment, 'kind' | 'thumb_url' | 'size_bytes' | 'blob_hash' | 'storage_mode'>>
@@ -600,10 +617,24 @@ function suppressDragClick(source: EventTarget | null) {
   }, { capture: true, signal: events.signal });
 }
 
+function filePreview(targets: Attachment[], source?: WorkspaceSource): DragPreviewPayload {
+  const att = targets[0];
+  const count = source?.entries.length ?? targets.length;
+  return {
+    kind: 'file',
+    title: count === 1 ? att.filename : count + (source && source.entries.some(e => !e.attachment_id) ? ' items' : ' files'),
+    subtitle: source ? 'Drag to a thread or channel' : att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
+    thumbs: buildAttachmentPreviewThumbs(targets),
+    icon: att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text',
+    count
+  };
+}
+
 export function beginNativePointerDrag(
   e: PointerEvent,
   getTargets: () => Attachment[],
   opts?: {
+    workspace?: WorkspaceSource;
     shouldStart?: (event: PointerEvent) => boolean;
     onPreparingChange?: (preparing: boolean) => void;
     onDragStart?: () => void;
@@ -622,6 +653,11 @@ export function beginNativePointerDrag(
   const events = new AbortController();
   const { signal } = events;
   const options = { capture: true, signal };
+  let width = window.innerWidth, height = window.innerHeight;
+  let warmed = false;
+  let workspace: WorkspaceDrag | undefined;
+  let atEdge = false;
+  let committed = false;
   let fired = false;
   let released = false;
   let preparing = false;
@@ -639,42 +675,59 @@ export function beginNativePointerDrag(
     try {
       if (capture?.hasPointerCapture?.(e.pointerId)) capture.releasePointerCapture(e.pointerId);
     } catch { /* The window may already have lost the pointer. */ }
+    workspace?.cancel();
     if (fired) stopDragPreview();
   }
 
   const onMove = (me: PointerEvent) => {
-    if (fired || me.pointerId !== e.pointerId) return;
+    if (committed || (fired && !workspace) || me.pointerId !== e.pointerId) return;
+    if (workspace && !workspace.active) return finish();
     // WKWebView can deliver a captured left drag with an empty mask. AppKit
     // rechecks the physical button before starting a session.
     if (!(me.buttons & 1) && !(macMouse && me.buttons === 0 && me.isTrusted &&
         me.pointerType === 'mouse' && capture?.hasPointerCapture?.(me.pointerId))) return;
-    if (Math.hypot(me.clientX - e.clientX, me.clientY - e.clientY) < 6) return;
-    if (opts?.shouldStart && !opts.shouldStart(me)) return;
-    fired = true;
-    suppressDragClick(source);
-    if (scope !== currentDragScope()) {
-      finish();
-      opts?.onError?.('The library changed. Drag again to export.');
-      return;
+    if (!workspace) {
+      if (Math.hypot(me.clientX - e.clientX, me.clientY - e.clientY) < 6) return;
+      if (opts?.shouldStart && !opts.shouldStart(me)) return;
+      suppressDragClick(source);
+      if (scope !== currentDragScope()) {
+        finish();
+        opts?.onError?.('The library changed. Drag again to export.');
+        return;
+      }
+      dismissDragFirst(finish, signal);
+      opts?.onDragStart?.();
+      if (opts?.workspace) {
+        workspace = startWorkspaceDrag(opts.workspace, filePreview(targets, opts.workspace), me.clientX, me.clientY);
+      }
     }
-    dismissDragFirst(finish, signal);
-    opts?.onDragStart?.();
+    if (workspace) {
+      const overTarget = workspace.move(me.clientX, me.clientY);
+      const wasAtEdge = atEdge;
+      atEdge = atWindowEdge(me.clientX, me.clientY, width, height);
+      if (wasAtEdge && !atEdge && !overTarget) updateDragPreview({ subtitle: 'Drag to a thread or channel' });
+      if (!atEdge && !fired && !warmed && !overTarget && atWindowEdge(me.clientX, me.clientY, width, height, 80)) {
+        warmed = true;
+        if (scope === currentDragScope()) void prepareDragFiles(targets).catch(() => {});
+      }
+      if (!atEdge || fired) return;
+      if (scope !== currentDragScope()) return finish();
+      updateDragPreview({ subtitle: 'Preparing export…', subtitleTone: 'default' });
+    }
+    fired = true;
     const valid = targets.filter(a => !a.source_offline);
-    if (valid.length && !cachedPaths(valid)) {
-      const first = valid[0];
-      startDragPreview({
-        kind: 'file',
-        title: valid.length === 1 ? first.filename : `${valid.length} files`,
-        subtitle: 'Preparing native drag…',
-        thumbUrl: first.kind === 'image' ? resolveAssetUrl(thumbnailSource(first)) : null,
-        thumbs: buildAttachmentPreviewThumbs(valid),
-        icon: first.kind === 'audio' ? 'music' : first.kind === 'video' ? 'video' : 'file-text',
-        count: valid.length
-      }, me.clientX, me.clientY);
+    if (!workspace && valid.length && !cachedPaths(valid)) {
+      startDragPreview({ ...filePreview(valid), subtitle: 'Preparing native drag…' }, me.clientX, me.clientY);
     }
     void startNativeDragForAttachments(targets, {
       onPreparingChange: setPreparing,
-      shouldCommit: () => !signal.aborted && gesture === pointerGesture,
+      shouldCommit: () => {
+        if (signal.aborted || gesture !== pointerGesture || (workspace && !atEdge)) return false;
+        // Keep the original pointer capture and the AppKit press alive until the files are ready.
+        committed = true;
+        workspace?.cancel();
+        return true;
+      },
       onDeferredReady: () => {
         if (released && gesture === pointerGesture) opts?.onError?.('File staged — drag again to export.');
       }
@@ -682,7 +735,10 @@ export function beginNativePointerDrag(
       if (gesture === pointerGesture && (!signal.aborted || released)) {
         opts?.onError?.(err instanceof Error ? err.message : String(err || 'Native drag failed'));
       }
-    }).finally(finish);
+    }).finally(() => {
+      if (workspace && !atEdge && !committed) fired = false;
+      else finish();
+    });
   };
 
   // An external editor can change a linked original without updating the post.
@@ -693,10 +749,18 @@ export function beginNativePointerDrag(
   // Keep a preview button clickable even if its thumbnail is replaced mid-press.
   try { capture?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
   watchDragReset(finish, events);
+  window.addEventListener('resize', () => {
+    width = window.innerWidth;
+    height = window.innerHeight;
+  }, { signal });
   window.addEventListener('pointermove', onMove, options);
   window.addEventListener('pointerup', event => {
     if (event.pointerId !== e.pointerId) return;
-    released = true;
+    released = fired && atEdge;
+    if (workspace && !committed && !atWindowEdge(event.clientX, event.clientY, width, height)) {
+      released = false;
+      if (scope === currentDragScope()) workspace.drop(event.clientX, event.clientY);
+    } else if (!workspace) released = true;
     finish();
   }, options);
   window.addEventListener('pointercancel', event => {
@@ -704,7 +768,7 @@ export function beginNativePointerDrag(
   }, options);
   window.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    if (fired) dismissLayer(event, [finish]);
+    if (fired || workspace) dismissLayer(event, [finish]);
     else finish();
   }, options);
   window.addEventListener('dragstart', event => {
@@ -729,7 +793,7 @@ export function attachmentDragProps(file: Attachment, onError?: (message: string
   };
 }
 
-export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {
+export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[], workspace?: WorkspaceSource): void {
   const targets = (Array.isArray(files) ? files : [files]).filter((att) => !att.source_offline);
   if (!e.dataTransfer || !targets.length) return;
   e.stopPropagation();
@@ -750,24 +814,9 @@ export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | A
     recordDrag(targets);
   } catch {}
   setTransparentDragImage(e);
-  startDragPreview(
-    {
-      kind: 'file',
-      title: targets.length === 1 ? att.filename : targets.length + ' files',
-      subtitle: att.kind === 'audio' ? 'Audio file' : att.kind === 'video' ? 'Video file' : 'Drag to export',
-      thumbUrl:
-        att.kind === 'image'
-          ? resolveAssetUrl(thumbnailSource(att))
-          : att.kind === 'video' && att.thumb_url
-            ? resolveAssetUrl(att.thumb_url)
-            : null,
-      thumbs: buildAttachmentPreviewThumbs(targets),
-      icon: att.kind === 'audio' ? 'music' : att.kind === 'video' ? 'video' : 'file-text',
-      count: targets.length
-    },
-    e.clientX,
-    e.clientY
-  );
+  const preview = filePreview(targets, workspace);
+  if (workspace) startBrowserWorkspaceDrag(workspace, preview, e);
+  else startDragPreview(preview, e.clientX, e.clientY);
 }
 
 function originalAttachment(att: Attachment) {

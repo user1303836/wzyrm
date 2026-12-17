@@ -286,11 +286,14 @@ This is a signature realization of `Memory → Find → Act`:
   * `Shift+Click` selects a contiguous range within the current item/grid.
   * `Escape` dismisses one layer at a time, starting with the innermost menu or editor. Clear selections after overlays and drawers close.
   * Selected state: `2px` solid `--accent` ring (`ring-2 ring-[var(--accent)]`) + checked accent checkbox.
+* A post grip or blank header moves the whole post to another channel. Dropping it on a thread adds a new post with all its files. Dropping a file selection or Shelf entries on a thread, drawer or channel adds one post per entry and leaves originals in place. Support the same thread action on the selection bar. Undo only the returned post IDs.
+* Draw the preview once per frame at the pointer. Use the accent ring on the actual destination and a plus on a thread. Reveal collapsed categories after 220ms without persisting that change. Show an empty Shelf target over the composer during a drag.
 * Increase scroll speed as a drag approaches the top or bottom of the feed, sidebar or drawer. Stop on exit, drop or drag end.
 * **Drag-Out Gestures & Pre-Warming:**
   * **Single-file instant drag:** Dragging any image, file chip, video footer grip, or `AudioPlayer` left-side 6-dot grip handle drags that single file straight into Figma, Ableton Live, REAPER, Renoise, or Finder/Explorer.
   * **Multi-file drag:** Dragging *any* selected attachment OR dragging the floating **Selection Pill** exports ALL selected attachments together in one OS drag session.
   * **Pre-warm cache** on selection and primary pointer press. Limit hover prewarming to 25 MiB per file. For images with a display preview, at least 2 MiB or at least 6 megapixels, wait for actual drag movement before staging the original. Keep original filenames in `<app_cache>/drag-cache/<scoped_id>/<original_filename>`. Only start the OS drag while the initiating gesture is still active. If the user releases early, let the download finish for the next drag.
+  * In the desktop workspace keep pointer capture for internal drops. Anticipate exports near a window edge and start native drag within 3 CSS pixels of the edge or beyond it. If the pointer comes back inside during preparation, resume targeting. Lightbox, Inspector, Quick Find and detached Shelf keep direct native export.
   * On macOS, accept the activating press in the workspace, Shelf and Quick Find so a drag can start while another app has focus.
   * Drag the original from a referenced thumbnail, Inspector, the Lightbox filmstrip or a fitted image. Zoomed images pan. Crop, color sampling and comparison flick keep their own gestures. Escape cancels a pending drag before dismissing its window.
   * **Browser/PWA fallback:** When not inside Tauri, set HTML5 `DownloadURL` for single files and offer 1-click Download / Batch Download in the Selection Pill.
