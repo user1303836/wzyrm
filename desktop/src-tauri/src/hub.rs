@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use url::Url;
 
+use crate::updater::parse_version;
 use crate::AppState;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sidecar;
 
 pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7433";
 pub const DEFAULT_QUICK_CAPTURE_SHORTCUT: &str = "CommandOrControl+Shift+Space";
@@ -131,13 +135,72 @@ pub struct LocalHubStatus {
     pub url: String,
     pub binary_path: Option<String>,
     pub version: Option<String>,
+    pub server_role: Option<String>,
+    pub library_id: Option<String>,
+    pub warning: Option<String>,
     pub error: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 struct HealthResponse {
-    ok: Option<bool>,
+    ok: bool,
     version: Option<String>,
+    server_role: Option<String>,
+    library_id: Option<String>,
+    relocated_to: Option<String>,
+}
+
+impl HealthResponse {
+    fn older_than(&self, version: &str) -> bool {
+        let Some(current) = self.version.as_deref().and_then(|v| parse_version(v).ok()) else {
+            return false;
+        };
+        parse_version(version).is_ok_and(|next| current.cmp_precedence(&next).is_lt())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    fn upgrade_candidate(&self, url: &str, expected: Option<&str>, bundled: &str) -> bool {
+        url == DEFAULT_HUB_URL
+            && self.ok
+            && self.server_role.as_deref() == Some("desktop")
+            && self.relocated_to.is_none()
+            && self
+                .library_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty() && expected.is_none_or(|saved| id == saved))
+            && self.older_than(bundled)
+    }
+}
+
+impl LocalHubStatus {
+    fn from_probe(
+        url: &str,
+        binary: Option<&Path>,
+        running_managed: bool,
+        result: Result<Option<HealthResponse>, String>,
+    ) -> Self {
+        let (health, error) = match result {
+            Ok(Some(health)) => (health, None),
+            Ok(None) => (
+                HealthResponse::default(),
+                Some("Couldn’t reach the hub.".into()),
+            ),
+            Err(error) => (HealthResponse::default(), Some(error)),
+        };
+        let warning = (is_loopback_url(url) && health.older_than(env!("CARGO_PKG_VERSION")))
+            .then(|| "This computer is running an older hub. Update and restart the hub service (wzyrmd) to enable newer features.".to_owned());
+        Self {
+            reachable: health.ok,
+            running_managed,
+            url: url.to_owned(),
+            binary_path: binary.map(|path| path.to_string_lossy().into_owned()),
+            version: health.version,
+            server_role: health.server_role,
+            library_id: health.library_id,
+            warning,
+            error,
+        }
+    }
 }
 
 /// Manages an optional desktop-spawned local `wzyrmd` child process so users
@@ -145,7 +208,8 @@ struct HealthResponse {
 /// shutdown when the desktop app exits.
 pub struct HubManager {
     child: Mutex<Option<Child>>,
-    pub(crate) start_lock: tokio::sync::Mutex<()>,
+    local_client: reqwest::Client,
+    pub(crate) start_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for HubManager {
@@ -158,7 +222,12 @@ impl HubManager {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
-            start_lock: tokio::sync::Mutex::new(()),
+            local_client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("failed to construct local hub client"),
+            start_lock: Default::default(),
         }
     }
 
@@ -179,11 +248,21 @@ impl HubManager {
         false
     }
 
-    pub fn set_child(&self, new_child: Child) {
-        self.stop_managed();
-        if let Ok(mut guard) = self.child.lock() {
-            *guard = Some(new_child);
+    fn spawn_managed(&self, cmd: &mut Command) -> std::io::Result<()> {
+        let mut guard = self
+            .child
+            .lock()
+            .map_err(|_| std::io::Error::other("hub lock poisoned"))?;
+        if let Some(child) = guard.as_mut() {
+            if child.try_wait()?.is_none() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "local hub still running",
+                ));
+            }
         }
+        *guard = Some(cmd.spawn()?);
+        Ok(())
     }
 
     pub fn stop_managed(&self) {
@@ -205,28 +284,26 @@ impl HubManager {
         }
 
         #[cfg(unix)]
-        {
-            let _ = Command::new("/bin/kill")
-                .args(["-TERM", &child.id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                if child.try_wait()?.is_some() {
-                    *guard = None;
-                    return Ok(true);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+        // This is our unreaped Child, so its PID cannot have been recycled.
+        if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        #[cfg(not(unix))]
+        drop(child.stdin.take());
 
-        child.kill()?;
-        child.wait()?;
-        *guard = None;
-        Ok(true)
+        // The daemon allows ten seconds to drain HTTP requests. Never install over a live child.
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            if child.try_wait()?.is_some() {
+                *guard = None;
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "local hub is still stopping",
+        ))
     }
 }
 
@@ -534,41 +611,38 @@ pub fn enriched_unix_path(
     })
 }
 
+// Only a connection failure permits a fresh launch. A listener with invalid health stays untouched.
 async fn probe_hub_health(
     client: &reqwest::Client,
     hub_url: &str,
-) -> (bool, Option<String>, Option<String>) {
-    let base = normalize_hub_url(hub_url);
-    let health_url = format!("{base}/api/v1/health");
-    let res = client
-        .get(&health_url)
+) -> Result<Option<HealthResponse>, String> {
+    let url = format!("{}/api/v1/health", normalize_hub_url(hub_url));
+    let response = match client
+        .get(url)
         .timeout(Duration::from_millis(1500))
         .send()
-        .await;
-
-    match res {
-        Ok(resp) if resp.status().is_success() => {
-            let parsed = resp.json::<HealthResponse>().await.ok();
-            let ok = parsed.as_ref().and_then(|p| p.ok).unwrap_or(true);
-            let version = parsed.and_then(|p| p.version);
-            if ok {
-                (true, version, None)
-            } else {
-                (false, version, Some("hub health check returned ok=false".to_string()))
-            }
-        }
-        Ok(resp) => (
-            false,
-            None,
-            Some(format!("hub returned HTTP {}", resp.status())),
-        ),
-        Err(e) => (false, None, Some(e.to_string())),
+        .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        Ok(_) => return Err("The hub did not return a successful health check.".into()),
+        Err(error) if error.is_connect() => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let health = response
+        .json::<HealthResponse>()
+        .await
+        .map_err(|_| "The hub returned an invalid health response.".to_owned())?;
+    if !health.ok {
+        return Err("The hub is not ready.".into());
     }
+    Ok(Some(health))
 }
 
-/// Return the persisted desktop hub configuration (`url`, `token`, `autostart_local`).
 #[tauri::command]
-pub fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
+pub async fn get_hub_config(app: AppHandle) -> Result<HubConfig, String> {
+    // Bootstrap must not connect to a stale listener while autostart is replacing it.
+    let state = app.state::<AppState>();
+    let _ready = state.hub.start_lock.lock().await;
     Ok(load_hub_config(&app))
 }
 
@@ -638,63 +712,97 @@ pub async fn check_local_hub(
     state: State<'_, AppState>,
 ) -> Result<LocalHubStatus, String> {
     let cfg = load_hub_config(&app);
-    let (reachable, version, error) = probe_hub_health(&state.http_client, &cfg.url).await;
-    let binary_path = find_wzyrmd_binary().map(|p| p.to_string_lossy().into_owned());
-    let running_managed = state.hub.is_running_managed();
-
-    Ok(LocalHubStatus {
-        reachable,
-        running_managed,
-        url: cfg.url,
-        binary_path,
-        version,
-        error: if reachable { None } else { error },
-    })
+    let client = if is_loopback_url(&cfg.url) {
+        &state.hub.local_client
+    } else {
+        &state.http_client
+    };
+    let probe = probe_hub_health(client, &cfg.url).await;
+    Ok(LocalHubStatus::from_probe(
+        &cfg.url,
+        find_wzyrmd_binary().as_deref(),
+        state.hub.is_running_managed(),
+        probe,
+    ))
 }
 
-/// Start a local `wzyrmd` process if not already reachable. Safely avoids
-/// spawning duplicates when an external or already-running hub answers on
-/// `/api/v1/health`.
+pub(crate) fn autostart_local_hub(app: &AppHandle) {
+    let lock = app.state::<AppState>().hub.start_lock.clone();
+    let Ok(guard) = lock.try_lock_owned() else {
+        return;
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let _ = start_locked(&handle).await;
+    });
+}
+
 pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus, String> {
     let state = app.state::<AppState>();
-    // Serialize concurrent autostart + manual start calls so two daemons never race on port bind.
-    let _start_guard = state.hub.start_lock.lock().await;
-    let cfg = load_hub_config(app);
-    let target_url = local_hub_url(&cfg.url);
+    let _guard = state.hub.start_lock.lock().await;
+    start_locked(app).await
+}
 
-    let binary = find_wzyrmd_binary();
-    let binary_str = binary.as_ref().map(|p| p.to_string_lossy().into_owned());
+async fn start_locked(app: &AppHandle) -> Result<LocalHubStatus, String> {
+    let state = app.state::<AppState>();
+    let log_path = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join("wzyrmd.log"));
+    connect_or_start(
+        &state.hub,
+        &load_hub_config(app),
+        find_wzyrmd_binary(),
+        log_path,
+    )
+    .await
+}
 
-    // Already reachable? Do not spawn a duplicate daemon.
-    let (already_up, version, _) = probe_hub_health(&state.http_client, &target_url).await;
-    if already_up {
-        return Ok(LocalHubStatus {
-            reachable: true,
-            running_managed: state.hub.is_running_managed(),
-            url: target_url,
-            binary_path: binary_str,
-            version,
-            error: None,
-        });
-    }
-
-    let Some(bin_path) = binary else {
-        return Ok(LocalHubStatus {
-            reachable: false,
-            running_managed: false,
-            url: target_url,
-            binary_path: None,
-            version: None,
-            error: Some(
-                "Could not find the wzyrmd binary next to the app, in ../bin/wzyrmd, or on PATH."
-                    .to_string(),
-            ),
-        });
+async fn connect_or_start(
+    hub: &HubManager,
+    cfg: &HubConfig,
+    binary: Option<PathBuf>,
+    log_path: Option<PathBuf>,
+) -> Result<LocalHubStatus, String> {
+    let target = local_hub_url(&cfg.url);
+    let status = |result| {
+        LocalHubStatus::from_probe(&target, binary.as_deref(), hub.is_running_managed(), result)
+    };
+    let previous_library = match probe_hub_health(&hub.local_client, &target).await {
+        Ok(Some(health)) => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let replaced = !hub.is_running_managed()
+                && sidecar::stop_stale_orphan(
+                    &hub.local_client,
+                    &target,
+                    cfg,
+                    &health,
+                    binary.as_deref(),
+                    log_path.as_deref(),
+                )
+                .await?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let replaced = false;
+            if !replaced {
+                return Ok(status(Ok(Some(health))));
+            }
+            health.library_id
+        }
+        Ok(None) if !hub.is_running_managed() => None,
+        other => return Ok(status(other)),
+    };
+    let Some(bin_path) = binary.as_deref() else {
+        return Ok(status(Err(
+            "Could not find wzyrmd next to the app or on PATH.".into(),
+        )));
     };
 
-    let mut cmd = Command::new(&bin_path);
-    let listen = extract_listen_addr(&target_url).ok_or("Invalid local hub address")?;
+    let mut cmd = Command::new(bin_path);
+    let listen = extract_listen_addr(&target).ok_or("Invalid local hub address")?;
     cmd.arg("--listen").arg(listen);
+    cmd.env("WZYRM_DESKTOP_PIPE", "1").stdin(Stdio::piped());
 
     // macOS GUI launches inherit a stripped PATH lacking Homebrew/user bins needed by yt-dlp/ffmpeg.
     #[cfg(target_os = "macos")]
@@ -705,20 +813,10 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
     }
 
     // Redirect daemon output to a log file so stdout/stderr pipes never block.
-    let log_stdio = app
-        .path()
-        .app_log_dir()
-        .ok()
-        .and_then(|dir| {
-            std::fs::create_dir_all(&dir).ok()?;
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("wzyrmd.log"))
-                .ok()
-        });
-
-    cmd.stdin(Stdio::null());
+    let log_stdio = log_path.and_then(|path| {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        OpenOptions::new().create(true).append(true).open(path).ok()
+    });
     if let Some(log_file) = log_stdio {
         if let Ok(err_file) = log_file.try_clone() {
             cmd.stdout(Stdio::from(log_file));
@@ -739,53 +837,38 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = cmd
-        .spawn()
+    hub.spawn_managed(&mut cmd)
         .map_err(|e| format!("failed to spawn wzyrmd at '{}': {e}", bin_path.display()))?;
-    state.hub.set_child(child);
 
-    // Poll /api/v1/health up to ~6 seconds until wzyrmd is ready.
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut delay = Duration::from_millis(10);
-    let mut last_err = None;
-    while Instant::now() < deadline {
-        if !state.hub.is_running_managed() {
-            return Ok(LocalHubStatus {
-                reachable: false,
-                running_managed: false,
-                url: target_url,
-                binary_path: binary_str,
-                version: None,
-                error: Some("wzyrmd exited unexpectedly during startup; check app logs.".to_string()),
-            });
+    loop {
+        if !hub.is_running_managed() {
+            return Ok(status(Err(
+                "wzyrmd exited during startup. Check the app logs.".into(),
+            )));
         }
-
-        let (ok, ver, err) = probe_hub_health(&state.http_client, &target_url).await;
-        if ok {
-            return Ok(LocalHubStatus {
-                reachable: true,
-                running_managed: state.hub.is_running_managed(),
-                url: target_url,
-                binary_path: binary_str,
-                version: ver,
-                error: None,
-            });
+        let result = probe_hub_health(&hub.local_client, &target).await;
+        if let Ok(Some(health)) = &result {
+            if previous_library.is_some()
+                && (previous_library != health.library_id
+                    || health.version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
+                    || health.server_role.as_deref() != Some("desktop"))
+            {
+                hub.stop_managed();
+                return Ok(status(Err(
+                    "Couldn’t verify the updated local hub and library. Check the hub settings."
+                        .into(),
+                )));
+            }
+            return Ok(status(result));
         }
-        last_err = err;
+        if Instant::now() >= deadline {
+            return Ok(status(result));
+        }
         tokio::time::sleep(delay).await;
         delay = (delay + delay / 2).min(Duration::from_millis(150));
     }
-
-    Ok(LocalHubStatus {
-        reachable: false,
-        running_managed: state.hub.is_running_managed(),
-        url: target_url,
-        binary_path: binary_str,
-        version: None,
-        error: Some(
-            last_err.unwrap_or_else(|| "timed out waiting for local wzyrmd to start".to_string()),
-        ),
-    })
 }
 
 /// Start the local `wzyrmd` hub daemon if not already running.
@@ -796,9 +879,14 @@ pub async fn start_local_hub(app: AppHandle) -> Result<LocalHubStatus, String> {
 
 /// Gracefully stop the desktop-managed `wzyrmd` daemon if running.
 #[tauri::command]
-pub fn stop_local_hub(state: State<'_, AppState>) -> Result<(), String> {
-    state.hub.stop_managed();
-    Ok(())
+pub async fn stop_local_hub(app: AppHandle) -> Result<(), String> {
+    let lock = app.state::<AppState>().hub.start_lock.clone();
+    let _guard = lock.lock().await;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().hub.try_stop_managed())
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -864,14 +952,31 @@ mod tests {
         use std::io::Read;
         let hub = HubManager::new();
         assert!(!hub.try_stop_managed().unwrap());
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "trap 'printf flushed; exit 0' TERM; printf ready; read -r wait"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
+        hub.spawn_managed(
+            Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "trap 'printf flushed; exit 0' TERM; printf ready; read -r wait",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        )
+        .unwrap();
+        let mut output = hub
+            .child
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .stdout
+            .take()
             .unwrap();
-        let mut output = child.stdout.take().unwrap();
-        hub.set_child(child);
+        assert_eq!(
+            hub.spawn_managed(&mut Command::new("/usr/bin/true"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         let mut ready = [0; 5];
         output.read_exact(&mut ready).unwrap();
         assert_eq!(&ready, b"ready");
@@ -1106,8 +1211,10 @@ mod tests {
         assert_eq!(clamp_ui_zoom(f64::NEG_INFINITY), DEFAULT_UI_ZOOM);
     }
 
-    #[tokio::test]
-    async fn probe_hub_health_parses_version_from_live_endpoint() {
+    async fn probe_response(
+        code: u16,
+        body: &'static str,
+    ) -> Result<Option<HealthResponse>, String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -1118,22 +1225,102 @@ mod tests {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut req_buf = [0u8; 1024];
             let _ = sock.read(&mut req_buf).await;
-            let body = r#"{"ok":true,"version":"0.1.0"}"#;
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
             sock.write_all(resp.as_bytes()).await.unwrap();
         });
 
-        let client = reqwest::Client::new();
-        let (reachable, version, err) = probe_hub_health(&client, &format!("http://{addr}")).await;
+        let client = &HubManager::new().local_client;
+        let health = probe_hub_health(client, &format!("http://{addr}")).await;
         server.await.unwrap();
+        health
+    }
 
-        assert!(reachable);
-        assert_eq!(version.as_deref(), Some("0.1.0"));
-        assert!(err.is_none());
+    #[tokio::test]
+    async fn probe_hub_health_parses_identity_from_live_endpoint() {
+        let body = r#"{"ok":true,"version":"0.2.0","server_role":"desktop","library_id":"lib"}"#;
+        let health = probe_response(200, body).await.unwrap().unwrap();
+
+        assert_eq!(health.version.as_deref(), Some("0.2.0"));
+        assert_eq!(health.server_role.as_deref(), Some("desktop"));
+        assert_eq!(health.library_id.as_deref(), Some("lib"));
+    }
+
+    #[tokio::test]
+    async fn failed_health_does_not_mean_a_free_port() {
+        for (status, body) in [
+            (200, "not JSON"),
+            (200, r#"{"version":"0.2.0"}"#),
+            (200, r#"{"ok":false}"#),
+            (302, r#"{"ok":true}"#),
+            (503, r#"{"ok":true}"#),
+        ] {
+            assert!(probe_response(status, body).await.is_err());
+        }
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert_eq!(
+            probe_hub_health(
+                &HubManager::new().local_client,
+                &format!("http://{address}")
+            )
+            .await,
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn only_an_older_desktop_hub_at_the_local_library_is_an_upgrade_candidate() {
+        let mut health = HealthResponse {
+            ok: true,
+            version: Some("v0.2.0".into()),
+            server_role: Some("desktop".into()),
+            library_id: Some("lib".into()),
+            relocated_to: None,
+        };
+        let eligible = |health: &HealthResponse| {
+            health.upgrade_candidate(DEFAULT_HUB_URL, Some("lib"), "0.4.4")
+        };
+        assert!(eligible(&health));
+        for url in [
+            "http://192.168.1.2:7433",
+            "http://127.0.0.1:8743",
+            "http://127.0.0.1:7433/proxy",
+        ] {
+            assert!(!health.upgrade_candidate(url, None, "0.4.4"));
+        }
+        assert!(!health.upgrade_candidate(DEFAULT_HUB_URL, Some("another"), "0.4.4"));
+        assert!(!health.upgrade_candidate(DEFAULT_HUB_URL, None, "dev"));
+        for version in ["0.4.4+other", "0.10.0", "0.4.10", "dev", "0.2", "0.2.0-01"] {
+            health.version = Some(version.into());
+            assert!(!eligible(&health), "{version}");
+        }
+        health.version = Some("0.4.4-rc.1".into());
+        assert!(eligible(&health));
+        health.relocated_to = Some("https://new-hub".into());
+        assert!(!eligible(&health));
+        health.relocated_to = None;
+        health.library_id = None;
+        assert!(!eligible(&health));
+        health.library_id = Some("lib".into());
+        for role in [
+            None,
+            Some("nas"),
+            Some("standalone"),
+            Some("docker"),
+            Some(""),
+        ] {
+            health.server_role = role.map(str::to_owned);
+            assert!(!eligible(&health));
+        }
+        let status = LocalHubStatus::from_probe(DEFAULT_HUB_URL, None, false, Ok(Some(health)));
+        assert!(status.reachable && !status.running_managed && status.error.is_none());
+        assert!(status.warning.unwrap().contains("wzyrmd"));
     }
 
     #[cfg(unix)]

@@ -46,11 +46,18 @@ export function filenameMusic(filename: string): MusicInfo {
   return { bpm, key };
 }
 
-export function musicInfo(file: Attachment, analysis?: MusicInfo): MusicInfo {
+export function musicInfo(file: Attachment, analysis?: MusicInfo, tags: string[] = []): MusicInfo {
   const meta = file.metadata ?? {}, inferred = filenameMusic(file.filename);
+  let bpm = tempo(meta.bpm) ?? tempo(meta.TBPM) ?? tempo(meta.tbpm) ?? tempo(meta.BPM);
+  let key = musicalKey(meta.key) ?? musicalKey(meta.TKEY) ?? musicalKey(meta.initialkey) ?? musicalKey(meta.tkey) ?? musicalKey(meta['initial key']);
+  for (const tag of tags) {
+    const match = tag.match(/^(?:bpm[:=_ -]*([\d.]+)|([\d.]+)\s*bpm)$/i);
+    if (match) bpm ??= tempo(match[1] ?? match[2]);
+    if (tag.length > 1) key ??= musicalKey(tag.replace(/^key[:=_ -]+/i, ''));
+  }
   return {
-    bpm: tempo(meta.bpm) ?? tempo(meta.TBPM) ?? inferred.bpm ?? analysis?.bpm,
-    key: musicalKey(meta.key) ?? musicalKey(meta.TKEY) ?? musicalKey(meta.initialkey) ?? inferred.key ?? analysis?.key
+    bpm: bpm ?? inferred.bpm ?? analysis?.bpm,
+    key: key ?? inferred.key ?? analysis?.key
   };
 }
 

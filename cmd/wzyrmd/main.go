@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -33,6 +36,7 @@ import (
 func main() {
 	var (
 		showVersion    = flag.Bool("version", false, "Print version and exit")
+		desktopProbe   = flag.Bool("desktop-probe", false, "Print version, role and database path for desktop startup, then exit")
 		configPath     = flag.String("config", "", "Path to config.toml")
 		dataDir        = flag.String("data-dir", "", "Override data directory")
 		listenAddr     = flag.String("listen", "", "Override HTTP listen address (e.g. 127.0.0.1:7433)")
@@ -75,9 +79,32 @@ func main() {
 		cfg.Storage.EnableViewsMirror = false
 	}
 	cfg.Normalize()
+	if *desktopProbe {
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]string{
+			"version": version.Normalized(), "server_role": cfg.Server.Role, "db_path": cfg.DBPath(),
+		}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv("WZYRM_DESKTOP_PIPE") == "1" {
+		_ = os.Unsetenv("WZYRM_DESKTOP_PIPE")
+		// The desktop owns the only writer. EOF also covers crashes and updater exits.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
+
+	// A second desktop launch must not migrate a database served by another listener.
+	ln, err := net.Listen("tcp", cfg.Server.Listen)
+	if err != nil {
+		log.Fatalf("listen %s: %v", cfg.Server.Listen, err)
+	}
+	defer ln.Close()
 
 	database, err := db.Open(cfg.DBPath())
 	if err != nil {
@@ -114,12 +141,6 @@ func main() {
 		log.Printf("plugins: load warning: %v", err)
 	}
 	pluginMgr.Start(ctx)
-
-	ln, err := net.Listen("tcp", cfg.Server.Listen)
-	if err != nil {
-		log.Fatalf("listen %s: %v", cfg.Server.Listen, err)
-	}
-	defer ln.Close()
 
 	remoteMgr := tailscale.NewRemoteAccessManager(cfg)
 	defer func() { _ = remoteMgr.StopTSNet() }()

@@ -31,6 +31,8 @@ Open **Settings → General → Updates** or choose **Check for Updates…** fro
 
 On macOS, Windows or Linux AppImage, save staged files and finish recordings before choosing **Download & Install** and **Install & Restart**. This updates the desktop app and its bundled hub. A separate hub stays running.
 
+If the status strip says **Older hub**, click it to see both versions. Audio and Files still work with older hubs, though large libraries may take longer to load. Update and restart wzyrm on the computer hosting your library. If you run `wzyrmd` as a separate service, update and restart that service.
+
 The browser checks the connected hub version. Open the release page to update it, or copy the Docker Compose command for a NAS. For a Linux `.deb` installation, use your package manager or download the new package.
 
 ### Save without leaving your place

@@ -70,7 +70,12 @@ export function libraryRows(page: LibraryPage | null) {
   for (const item of page.items) {
     for (const file of item.attachments ?? []) files.set(file.id, { item, file });
   }
-  return page.rows.map(({ attachment_id, ...info }) => ({ ...files.get(attachment_id)!, ...info }));
+  return page.rows.flatMap(({ attachment_id, ...info }) => {
+    const owner = files.get(attachment_id);
+    if (!owner) return [];
+    files.delete(attachment_id);
+    return [{ ...owner, ...info }];
+  });
 }
 
 type ReadPage = (query: LibraryQuery, offset: number, limit: number, signal: AbortSignal) => Promise<LibraryPage>;

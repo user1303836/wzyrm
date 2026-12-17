@@ -30,11 +30,15 @@ export function fileOrder(sort: FileSort) {
   return sortKeys[sort.column] + '_' + sort.direction;
 }
 
+export function fileExtension(filename: string) {
+  const base = filename.trim().split(/[\\/]/).pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+}
+
 export function fileRows(page: LibraryPage | null) {
   return libraryRows(page).map(({ item, file }) => {
-    const base = file.filename.trim().split(/[\\/]/).pop() ?? '';
-    const dot = base.lastIndexOf('.');
-    const extension = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const extension = fileExtension(file.filename);
     return {
       item, file, extension, kind: extension.toUpperCase() || file.metadata?.friendly_type || 'File',
       channel: channelLabel(item.channel_slug), saved: file.created_at || item.created_at

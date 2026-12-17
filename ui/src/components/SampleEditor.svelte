@@ -60,6 +60,8 @@
   let busy = $state(false);
   let activeRegion = $state('');
   let disposed = false;
+  const controller = new AbortController();
+  let loadFailed = $state(false);
   const source = $derived(session?.source);
   const frames = $derived(source?.left.length ?? 1);
   const rate = $derived(source?.sampleRate ?? 48000);
@@ -114,10 +116,21 @@
   onMount(() => {
     audioEngine.pause();
     window.dispatchEvent(new CustomEvent('wzyrm-audio-play'));
-    const controller = new AbortController();
     if (!item) fetchItem(file.item_id, controller.signal).then(result => item = result).catch(() => {
       if (!disposed) fail('The source post is unavailable. You can still export the WAV.');
     });
+    loadSource();
+    return () => {
+      disposed = true;
+      controller.abort();
+      session?.dispose();
+      bounce();
+    };
+  });
+
+  function loadSource() {
+    loadFailed = false;
+    error = '';
     loadSample(file, controller.signal).then(({ buffer }) => {
       if (disposed) return;
       session = editorSession(buffer, {
@@ -133,15 +146,11 @@
       });
       change(target.patch ?? defaultPatch(buffer.duration));
     }).catch(e => {
-      if (!disposed) fail(e instanceof Error ? e.message : 'Could not load this sample.');
+      if (disposed) return;
+      loadFailed = !session;
+      fail(e instanceof Error ? e.message : 'Could not load this sample.');
     });
-    return () => {
-      disposed = true;
-      controller.abort();
-      session?.dispose();
-      bounce();
-    };
-  });
+  }
 
   function change(next: SamplerPatch) {
     patch = normalizePatch(next, frames, rate);
@@ -470,6 +479,7 @@
   {#if error}
     <div role="alert" class="error">
       <span>{error}</span>
+      {#if loadFailed}<button type="button" class="header-button" onclick={loadSource}>Retry</button>{/if}
       {#if source && pyramid}<button type="button" class="header-button" onclick={() => error = ''}><Icon name="x" size={14} /></button>{/if}
     </div>
   {/if}

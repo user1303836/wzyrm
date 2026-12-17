@@ -113,7 +113,7 @@ struct GithubRelease {
     body: Option<String>,
 }
 
-fn parse_version(raw: &str) -> Result<Version, &'static str> {
+pub(crate) fn parse_version(raw: &str) -> Result<Version, &'static str> {
     let raw = raw.trim();
     Version::parse(raw.strip_prefix('v').unwrap_or(raw)).map_err(|_| CHECK_ERROR)
 }

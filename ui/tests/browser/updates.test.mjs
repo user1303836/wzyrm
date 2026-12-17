@@ -173,6 +173,7 @@ test('restart waits for voice memos and pending saves, then uses the update insp
 
 test('mobile NAS checks can retry, copy instructions and dismiss a single version', async t => {
   const { page, button, reminder, github } = await workspace(t, 'browser');
+  assert.equal(await button('Older hub').count(), 0);
   await reminder.click();
   await inView(button('Copy'));
   await button('Copy').click();
@@ -196,6 +197,9 @@ test('mobile NAS checks can retry, copy instructions and dismiss a single versio
 
 test('a Debian desktop offers the release page without an installer or remote NAS instructions', async t => {
   const { page, button, reminder } = await workspace(t, 'deb');
+  await button('Older hub').click();
+  await inView(page.getByText(/Update and restart wzyrm on your hub computer/));
+  await button('Close settings').click();
   await reminder.click();
   const link = page.getByRole('link', { name: 'Download Release' });
   await inView(link);

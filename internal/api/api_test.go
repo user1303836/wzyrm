@@ -23,7 +23,11 @@ import (
 
 func newTestServer(t *testing.T) (*Server, *db.DB) {
 	t.Helper()
-	tmp := t.TempDir()
+	return newTestServerAt(t, t.TempDir())
+}
+
+func newTestServerAt(t *testing.T, tmp string) (*Server, *db.DB) {
+	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = tmp
 	cfg.Media.EnableProcessing = false

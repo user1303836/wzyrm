@@ -110,6 +110,9 @@ export interface LocalHubStatus {
   url: string;
   binary_path: string | null;
   version: string | null;
+  server_role: string | null;
+  library_id: string | null;
+  warning: string | null;
   error: string | null;
 }
 

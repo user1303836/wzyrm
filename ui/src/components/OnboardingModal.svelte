@@ -400,13 +400,13 @@
             {#if inTauri && localProbe}
               <div class="text-[11.5px] text-[var(--ink-muted)] flex items-center gap-1.5">
                 <Icon
-                  name={localProbe.reachable ? 'check-circle' : 'alert-circle'}
+                  name={localProbe.reachable && !localProbe.warning ? 'check-circle' : 'alert-circle'}
                   size={13}
-                  class={localProbe.reachable ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-warn-ink)]'}
+                  class={localProbe.reachable && !localProbe.warning ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-warn-ink)]'}
                 />
                 <span>
                   {localProbe.reachable
-                    ? 'Local hub is already running and ready.'
+                    ? localProbe.warning || 'Local hub is already running and ready.'
                     : 'Local hub is stopped.'}
                 </span>
               </div>

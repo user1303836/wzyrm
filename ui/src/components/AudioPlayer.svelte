@@ -61,6 +61,7 @@
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let box = $state<DOMRectReadOnly>();
   let playing = $state(false);
+  let playbackFailed = $state(false);
   let currentTime = $state(0);
   let loadedDuration = $state<number | null>(null);
   let hoverRatio = $state<number | null>(null);
@@ -167,7 +168,7 @@
       lastAuditionNonce = auditionNonce;
       if (audioEl) {
         audioEl.currentTime = sliceRangeMs ? sliceRangeMs.startMs / 1000 : 0;
-        audioEl.play().catch(() => {});
+        playAudio();
       }
     } else if (!auditionActive && playing && lastAuditionNonce > 0) {
       audioEl?.pause();
@@ -267,6 +268,16 @@
     }
   });
 
+  function playAudio() {
+    const el = audioEl;
+    if (!el) return;
+    playbackFailed = false;
+    if (el.error) el.load();
+    el.play().catch(error => {
+      if (el === audioEl && error.name !== 'AbortError') playbackFailed = true;
+    });
+  }
+
   function togglePlay() {
     if (!audioEl) return;
     if (playing) {
@@ -279,7 +290,7 @@
           audioEl.currentTime = s;
         }
       }
-      audioEl.play().catch(() => {});
+      playAudio();
     }
   }
 
@@ -311,7 +322,7 @@
     if (targetDur > 0 && Number.isFinite(targetDur)) {
       audioEl.currentTime = ratio * targetDur;
       currentTime = audioEl.currentTime;
-      if (!playing) audioEl.play().catch(() => {});
+      if (!playing) playAudio();
     }
   }
 
@@ -335,7 +346,7 @@
       prompt.show();
       audioEl.currentTime = sliceRangeMs.startMs / 1000;
       currentTime = audioEl.currentTime;
-      audioEl.play().catch(() => {});
+      playAudio();
     } else {
       sliceStart = null;
       sliceEnd = null;
@@ -561,6 +572,13 @@
     </div>
   </div>
 
+  {#if playbackFailed}
+    <div class="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+      <span role="alert">Couldn’t play this audio file.</span>
+      <button type="button" class="header-button" onclick={e => { e.stopPropagation(); playAudio(); }}>Retry</button>
+    </div>
+  {/if}
+
   {#if sliceRangeMs && sliceAttachment}
     {@const alreadySaved = savedLoop === `${sliceRangeMs.startMs}-${sliceRangeMs.endMs}`}
     <div data-start-ms={sliceRangeMs.startMs} data-end-ms={sliceRangeMs.endMs}
@@ -650,6 +668,10 @@
     bind:this={audioEl}
     src={audioSrc}
     preload="metadata"
+    onerror={() => {
+      if (playing) playbackFailed = true;
+      playing = false;
+    }}
     onplay={() => {
       playing = true;
       window.dispatchEvent(new CustomEvent('wzyrm-audio-play', { detail: instanceId }));

@@ -457,8 +457,8 @@ func (s *Server) corsAndAuth(next http.Handler) http.Handler {
 			if s.isTrustedOrigin(origin, r) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client, X-Wzyrm-Icon-Source")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-Upload-Offset, X-Device-Name, X-Wzyrm-Client, X-Wzyrm-Icon-Source")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS")
 			} else if isAPI && (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 				writeError(w, http.StatusForbidden, "origin not allowed")
 				return

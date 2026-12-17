@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import { resolveApiUrl, sameOriginAuthHeaders } from './api';
+import { withCorsParam } from './assetUrl';
 import type { Attachment, Item } from './types';
 import type { SampleSource, SamplerPatch } from './sampler/types';
 import { loudnessGain, measureLevels, type Analysis, type Levels, type MusicInfo, type NamedRegion } from './audioMetadata';
@@ -48,7 +49,9 @@ type Pending = { result: Promise<Track>; controller: AbortController; users: num
 const pending = new Map<string, Pending>();
 
 async function decode(file: Attachment, signal: AbortSignal): Promise<Track> {
-  const url = resolveApiUrl(file.content_url);
+  const content = resolveApiUrl(file.content_url);
+  // Old hubs cached inline audio without Vary: Origin. Web Audio needs a CORS-readable response.
+  const url = new URL(content, location.href).origin === location.origin ? content : withCorsParam(content);
   const response = await fetch(url, { signal, headers: sameOriginAuthHeaders(url) });
   if (!response.ok) throw new Error('Audio unavailable. Check your connection or source drive.');
   const bytes = await response.arrayBuffer();

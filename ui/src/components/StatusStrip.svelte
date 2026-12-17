@@ -9,6 +9,8 @@
 
   let {
     appVersion,
+    hubNotice,
+    onOpenHubNotice,
     updateVersion,
     updating,
     onOpenUpdates,
@@ -33,6 +35,8 @@
     channels
   }: {
     appVersion?: string;
+    hubNotice: string;
+    onOpenHubNotice: () => void;
     updateVersion: string;
     updating: boolean;
     onOpenUpdates: () => void;
@@ -294,6 +298,12 @@
   </div>
 
   <div class="flex items-center gap-1.5 shrink-0">
+    {#if hubNotice}
+      <button type="button" onclick={onOpenHubNotice} title={hubNotice}
+        class="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[var(--status-warn-ink)] bg-[var(--status-warn-soft)] status-action cursor-pointer">
+        <Icon name="alert-circle" size={12} />Older hub
+      </button>
+    {/if}
     <span class:hidden={!!(updateVersion || updating) && !!outboxBadge}
       class="sm:inline font-mono-meta text-[10.5px] text-[var(--ink-muted)] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)]">
       # {versionLabel}

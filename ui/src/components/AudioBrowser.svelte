@@ -235,7 +235,12 @@
         {/if}
       </div>
     {/if}
-    {#if $audioEngine.error}<div class="error" role="alert">{$audioEngine.error}</div>{/if}
+    {#if $audioEngine.error}
+      <div class="error">
+        <span role="alert">{$audioEngine.error}</span>
+        <button type="button" class="header-button" onclick={() => audioEngine.toggle()}>Retry</button>
+      </div>
+    {/if}
     <div class="columns labels" aria-hidden="true">
       <span></span><span>Name</span><span class="wave">Waveform</span><span class="length">Length</span>
       <span>BPM</span><span>Key</span><span class="format">Format</span><span class="channel">Channel</span><span></span>
@@ -327,7 +332,7 @@
       {:else}<span role="status">No audio files yet</span>{/if}
     </div>
   {/if}
-  <LibraryStatus {pager} label="audio" />
+  <LibraryStatus {pager} label="audio files" />
 </section>
 
 <style>
