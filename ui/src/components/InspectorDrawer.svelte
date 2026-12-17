@@ -21,7 +21,7 @@
   import { openButtonMenu } from '../lib/contextMenu';
   import type { HubPinControl } from '../lib/hubPins';
   import { openWithActions } from '../lib/openWith';
-  import { fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
+  import { attachmentDragProps, fileManagerRevealLabel, isTauri, openExternalUrl } from '../lib/native';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
   import TagLabel from './TagLabel.svelte';
@@ -29,6 +29,7 @@
 
   let {
     item,
+    selectedAttachments,
     initialAttachmentId = null,
     edit,
     getHubPin,
@@ -54,6 +55,7 @@
     onToast
   }: {
     item: Item | null;
+    selectedAttachments: Attachment[];
     initialAttachmentId?: string | null;
     edit?: { field: 'tag' | 'note' };
     getHubPin: (item: Item, att: Attachment) => HubPinControl | null;
@@ -424,6 +426,7 @@
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] overflow-hidden relative group">
             <button
               type="button"
+              {...attachmentDragProps(effectiveAtt, onToast, selectedAttachments)}
               onclick={() => onOpenLightbox(effectiveAtt, item)}
               class="w-full block cursor-zoom-in"
               aria-label={`Open ${effectiveAtt.filename} in Lightbox`}
@@ -431,6 +434,7 @@
               <img
                 src={resolveAssetUrl(effectiveAtt.thumb_url || effectiveAtt.content_url)}
                 alt={effectiveAtt.filename}
+                draggable="false"
                 class="w-full max-h-[210px] object-contain bg-[var(--bg-subtle)] block"
               />
             </button>
@@ -445,6 +449,7 @@
           <div class="rounded-lg border border-[var(--border-subtle)] bg-black overflow-hidden relative">
             <button
               type="button"
+              {...attachmentDragProps(effectiveAtt, onToast, selectedAttachments)}
               onclick={() => onOpenLightbox(effectiveAtt, item)}
               class="w-full block cursor-zoom-in relative"
               aria-label={`Preview ${effectiveAtt.filename}`}
@@ -453,6 +458,7 @@
                 <img
                   src={resolveAssetUrl(effectiveAtt.thumb_url)}
                   alt={effectiveAtt.filename}
+                  draggable="false"
                   class="w-full max-h-[196px] object-contain bg-black block"
                 />
               {:else}

@@ -29,13 +29,14 @@
 
   type Entry = { att: Attachment; item: Item };
   let {
-    entry, items, selectedIds, channel, tauriMac, storageAvailable, storageVolumeLabel,
+    entry, items, selectedIds, selectedAttachments, channel, tauriMac, storageAvailable, storageVolumeLabel,
     initialShowText = false, highlightQuery, initialTimestampMs,
     onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
     items: Entry[];
     selectedIds: Set<string>;
+    selectedAttachments: Attachment[];
     initialShowText?: boolean;
     highlightQuery?: MatchContext;
     initialTimestampMs?: number;
@@ -471,7 +472,7 @@
 {#snippet still()}
   {#if isImage}
     <LightboxCompare bind:this={viewer} {primary} {secondary} bind:view {backdrop} {flick} {picking}
-      {cropping} {adjusting} {selectedIds} {onToggle} {onClose} {offline} onError={handleMediaError}
+      {cropping} {adjusting} {selectedIds} {selectedAttachments} {onToggle} {onClose} {offline} onError={handleMediaError} onDragError={tell}
       onPick={pickColor} onReadError={() => { eyedropper = option = false; tell('Could not read image pixels.'); }}>
       {#snippet overlay()}
         {#if image}
@@ -645,7 +646,8 @@
         {/if}
       </div>
       {#if multiple && stripOpen}
-        <LightboxFilmstrip {items} activeId={att.id} compareId={secondary?.file.id} {selectedIds} onChoose={choose} {onToggle} />
+        <LightboxFilmstrip {items} activeId={att.id} compareId={secondary?.file.id} {selectedIds} {selectedAttachments}
+          onChoose={choose} {onToggle} onDragError={tell} />
       {/if}
       {#if isImage && !primary.failed}
         <div class="zoom" role="group" aria-label="Zoom">

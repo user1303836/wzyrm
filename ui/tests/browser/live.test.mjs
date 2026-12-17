@@ -2843,6 +2843,38 @@ test('desktop image drag keeps the preview button through a thumbnail swap and r
   await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
 });
 
+test('desktop drag from Inspector, fitted Lightbox and filmstrip exports originals while zoom keeps panning', async t => {
+  const page = await openDragPage(t);
+  await page.evaluate(() => window.staging.resolve());
+  const { card } = await uploadImages(page, ['pick-a.png', 'pick-b.png']);
+  const viewer = page.locator('[data-wzyrm-part="lightbox"]');
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  const drag = async (target, name) => {
+    await target.hover();
+    const { x, y, width, height } = await target.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2 + 22, y + height / 2);
+    if (name) await page.waitForFunction(() => window.exports.length);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), name ? [['/' + name]] : []);
+  };
+  await card.getByAltText('pick-a.png').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Tag this file', exact: true }).click();
+  const preview = drawer.getByAltText('pick-a.png');
+  await drag(preview, 'pick-a.png');
+  assert.equal(await viewer.count(), 0);
+  await preview.click();
+  const canvas = viewer.locator('[data-pane="A"] img').first();
+  await drag(canvas, 'pick-a.png');
+  const strip = viewer.getByRole('group', { name: 'Filmstrip' });
+  await drag(strip.getByRole('button', { name: 'Preview pick-b.png' }), 'pick-b.png');
+  assert.equal(await viewer.getAttribute('aria-label'), 'pick-a.png');
+  await canvas.dblclick();
+  await viewer.locator('.panes.zoomed').waitFor();
+  await drag(canvas);
+  await viewer.locator('.panes.zoomed').waitFor();
+});
+
 test('a slow desktop image drag survives child handlers and never opens a preview on release', async t => {
   const page = await openDragPage(t);
   const { card } = await uploadImages(page, ['first.png', 'second.png']);

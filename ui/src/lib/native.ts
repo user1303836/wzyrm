@@ -704,6 +704,22 @@ export function beginNativePointerDrag(
   }, options);
 }
 
+export function attachmentDragProps(file: Attachment, onError?: (message: string) => void, selection: Attachment[] = []) {
+  const native = isTauri();
+  const targets = () => attachmentDragTargets(file, true, selection);
+  return {
+    draggable: !native && !file.source_offline,
+    onpointerenter: () => native && prewarmDragAttachments([file], { eager: true }),
+    onpointerdown: (event: PointerEvent) => {
+      if (native && !file.source_offline) beginNativePointerDrag(event, targets, { onError });
+    },
+    ondragstart: (event: DragEvent) => {
+      if (native || file.source_offline) event.preventDefault();
+      else setBrowserAttachmentDragData(event, targets());
+    }
+  };
+}
+
 export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {
   const targets = (Array.isArray(files) ? files : [files]).filter((att) => !att.source_offline);
   if (!e.dataTransfer || !targets.length) return;
