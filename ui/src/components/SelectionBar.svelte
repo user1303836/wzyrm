@@ -105,7 +105,7 @@
     <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
     <button
-      type="button" onclick={onKeepOnShelf} title="Keep on Shelf" aria-label="Keep on Shelf"
+      type="button" onclick={onKeepOnShelf} title="Keep on Shelf (Shift+S)" aria-label="Keep on Shelf" aria-keyshortcuts="Shift+S"
       class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap"
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>

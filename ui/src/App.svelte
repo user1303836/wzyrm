@@ -248,6 +248,7 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
+  import { provideShelfMembership } from './lib/shelfMembership.svelte';
   import { addedMessage, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
@@ -468,6 +469,7 @@
   let freshDeviceSaves = $state.raw<Pick<Item, 'id' | 'channel_id' | 'thread_id'>[]>([]);
   let composeHeight = $state(0);
   let toastHeight = $state(0);
+  let shelfHeight = $state(0);
   let connectionRevision = $state(0);
   const hubNotice = $derived.by(() => {
     void connectionRevision;
@@ -722,6 +724,7 @@
   }
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
+  provideShelfMembership(() => $shelf.entries);
   $effect(() => {
     if (!auxiliaryWindow && !isPairRoute && activeLibraryId && homeChannel) {
       void shelf.setChannel(homeChannel.slug, homeChannel.id).catch(() => {});
@@ -1816,13 +1819,13 @@
     };
   }
 
-  async function keepOnShelf(item: Item, att?: Attachment) {
+  async function keepOnShelf(item: Item, att?: Attachment, notify: (message: string) => void = showToast) {
     try {
       const store = shelf;
       const { added } = await store.add([shelfEntry(item, att)]);
-      if (store === shelf) showToast(addedMessage(added, 1));
+      if (store === shelf) notify(addedMessage(added, 1));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not add to shelf');
+      notify(err instanceof Error ? err.message : 'Could not add to shelf');
     }
   }
 
@@ -4721,6 +4724,23 @@
       return;
     }
 
+    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
+        e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 's' &&
+        !(e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]'))) {
+      const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
+      const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
+      const fileId = (hover || focused)?.dataset.previewId;
+      const item = fileId ? filteredItems.find(row => row.attachments?.some(att => att.id === fileId))
+        : filteredItems.find(row => row.id === (browseFile?.item_id ?? focusedItemId));
+      if (selectedAttachments.length || item) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (selectedAttachments.length) void keepSelectionOnShelf();
+        else if (item) void keepOnShelf(item, fileId ? item.attachments?.find(att => att.id === fileId) : browseFile);
+        return;
+      }
+    }
+
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
       e.preventDefault();
       return;
@@ -6028,7 +6048,8 @@
           {@render recallHint()}
         {/if}
         {#key activeLibraryId}
-          <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
+          <ShelfBar {shelf} {channels} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
+            getItems={() => [...items, ...threadReplies, ...pinnedItems]}
             onRemoved={(message, restore) => offerUndo(message, restore, 'shelf')}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
         {/key}
@@ -6060,7 +6081,7 @@
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={`calc(${composeHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
+            style:bottom={`calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
             class="fixed right-4 max-w-[calc(100vw-2rem)] z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
@@ -6213,7 +6234,7 @@
     {#key connectionRevision}
       <PersistentAudioDock hidden={!!audioBrowser || quietMode} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
-        bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
+        bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
       appVersion={desktopVersion}
@@ -6292,6 +6313,7 @@
     <Lightbox
       bind:this={lightboxRef}
       entry={lightboxEntry}
+      onShelf={keepOnShelf}
       items={lightboxList}
       {selectedIds}
       {selectedAttachments}

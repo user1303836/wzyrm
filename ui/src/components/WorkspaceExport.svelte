@@ -5,11 +5,13 @@
   import { workspaceEntries, workspaceZipName, type ExportNotice } from '../lib/workspaceExport';
   import Icon from './Icon.svelte';
 
-  let { entries, title = 'wzyrm Shelf', label = 'Export shelf', onNotify }: {
+  let { entries, title = 'wzyrm Shelf', label = 'Export shelf', menu = false, onDone, onNotify }: {
     entries: ShelfEntry[];
     title?: string;
     label?: string;
     onNotify: ExportNotice;
+    menu?: boolean;
+    onDone?: () => void;
   } = $props();
 
   const desktop = isTauri();
@@ -59,13 +61,14 @@
       onNotify(err instanceof Error ? err.message : String(err));
     } finally {
       exporting = false;
+      onDone?.();
     }
   }
 </script>
 
 <button type="button" aria-label={label} title={`${label} ${desktop ? 'to a folder' : 'as a ZIP'}`}
   aria-busy={exporting} disabled={exporting || !entries.length} onclick={run}>
-  <Icon name="archive" size={14} /><span>{exporting ? 'Exporting…' : 'Export'}</span>
+  <Icon name="archive" size={14} /><span>{exporting ? 'Exporting…' : menu ? desktop ? 'Export folder' : 'Export ZIP' : 'Export'}</span>
 </button>
 
 <style>
@@ -85,7 +88,4 @@
   button:enabled:hover { color: var(--ink-primary); background: var(--bg-hover); }
   button:disabled { color: var(--ink-muted); cursor: default; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  @container (max-width: 530px) {
-    :global([data-wzyrm-part="shelf"]) button span { display: none; }
-  }
 </style>

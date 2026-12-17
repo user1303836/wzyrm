@@ -8,7 +8,7 @@
   import type { ChannelIndex } from '../lib/channels';
   import { fetchItem } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
-  import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
+  import { addedMessage, itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import { isMacPlatform } from '../lib/hotkeys';
   import { beginNativePointerDrag, isOutboundDragActive, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { addArrival, transfer, type ClipboardHandoff, type Transfer } from '../lib/transfers';
@@ -136,8 +136,8 @@
     busy = true;
     try {
       if (action === 'shelf') {
-        await shelf.add(entry.files.length ? entry.files.map((file) => shelfEntry(entry.item, file)) : [shelfEntry(entry.item)]);
-        update(entry.item.id, { shelved: true, message: '' });
+        const { added } = await shelf.add(entry.files.length ? entry.files.map((file) => shelfEntry(entry.item, file)) : [shelfEntry(entry.item)]);
+        update(entry.item.id, { shelved: true, message: addedMessage(added, entry.files.length || 1) });
       } else {
         const done = copyFeedback(event ?? null);
         const message = await copy(entry);

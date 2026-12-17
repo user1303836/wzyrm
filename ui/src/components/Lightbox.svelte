@@ -33,7 +33,7 @@
   let {
     entry, items, selectedIds, selectedAttachments, channel, tauriMac, storageAvailable, storageVolumeLabel,
     initialShowText = false, highlightQuery, initialTimestampMs,
-    onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
+    onReconnectStorage, onClose, onNavigate, onToggle, onShelf, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
     items: Entry[];
@@ -49,6 +49,7 @@
     onReconnectStorage: () => Promise<void> | void;
     onClose: () => void;
     onNavigate: (entry: Entry) => void;
+    onShelf: (item: Item, file: Attachment, notify: (message: string) => void) => Promise<void>;
     onToggle: (att: Attachment) => void;
     onJumpChannel: (slug: string) => void;
     onDownload: (att: Attachment) => void;
@@ -315,6 +316,7 @@
     } else if (key === 'alt' && image && primary.corsMode && !cropping && !viewer?.isDragging()) {
       if (!e.repeat) option = true;
     } else if (e.altKey) return;
+    else if (browsing && e.shiftKey && key === 's') { if (!e.repeat) void onShelf(entry.item, att, tell); }
     else if (!player?.handleKey(e)) {
       if (volume || document.fullscreenElement) return;
       if (image && (key === '+' || key === '=')) viewer?.zoom('in');
@@ -574,6 +576,11 @@
       </button>
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
+    {#if browsing}
+      <button type="button" title="Add to Shelf (Shift+S)" aria-label="Add to Shelf" aria-keyshortcuts="Shift+S" onclick={() => onShelf(entry.item, att, tell)}>
+        <Icon name="layers" size={16} />
+      </button>
+    {/if}
     <button type="button" title="Info" aria-label="Info" onclick={() => onInspect(att, entry.item)}>
       <Icon name="info" size={16} />
     </button>

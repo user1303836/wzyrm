@@ -1,63 +1,139 @@
 <script lang="ts">
-  import { preserveSuffix } from '../lib/filename';
-  import { copyFeedback } from '../lib/copyFeedback';
-  import { onDestroy, untrack } from 'svelte';
-  import { autofocus, showDialog } from '../lib/focus';
-  import { fetchItem, HttpError, postShelfReference } from '../lib/api';
-  import { channelLabel, channelIndex, isPermanentChannel, permanentDestination } from '../lib/channels';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { fetchItem, HttpError } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
+  import { saveCaptures } from '../lib/capture';
+  import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
+  import { copyFeedback } from '../lib/copyFeedback';
+  import { rovingList } from '../lib/focus';
+  import { formatBytes } from '../lib/format';
+  import { isEditableTarget } from '../lib/hotkeys';
+  import { dismissLayer } from '../lib/layerStack';
+  import { useMediaTools } from '../lib/mediaTools.svelte';
   import {
-    beginNativePointerDrag, downloadAttachments, isTauri, openShelfWindow, prewarmDragAttachments,
-    setBrowserAttachmentDragData, showSavedItem
+    beginNativePointerDrag, isTauri, openShelfWindow, prewarmDragAttachments, setBrowserAttachmentDragData, showSavedItem
   } from '../lib/native';
-  import { itemTitle } from '../lib/quickFind';
-  import { recordTargets } from '../lib/usage';
-  import { shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
-  import { canWarmShelf } from '../lib/shelfView';
+  import { collectTargets, watchShelfDrops } from '../lib/shelfDrop';
+  import { addedMessage, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { canWarmShelf, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
-  import ShareDialog from './ShareDialog.svelte';
+  import { recordTargets } from '../lib/usage';
+  import type { ExportNotice } from '../lib/workspaceExport';
   import AssetQuickLook from './AssetQuickLook.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
-  import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
-  import { useMediaTools } from '../lib/mediaTools.svelte';
-  import { watchDragReset } from '../lib/dragPreview';
+  import ShareDialog from './ShareDialog.svelte';
+  import ShelfInspector from './ShelfInspector.svelte';
+  import ShelfPopover from './ShelfPopover.svelte';
+  import ShelfSend from './ShelfSend.svelte';
+  import ShelfTrack from './ShelfTrack.svelte';
+  import WorkspaceExport from './WorkspaceExport.svelte';
 
-  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onRemoved }: {
+  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onRemoved,
+    onReveal, onClose, getItems, pending = $bindable(0), extraHeight = $bindable(0) }: {
     shelf: ShelfStore;
     channels: Channel[];
     status?: StatusResponse | null;
     connected?: boolean;
     detached?: boolean;
-    onNotify: (message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) => void;
+    onNotify: ExportNotice;
     onRemoved?: (message: string, restore: () => Promise<unknown>) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
+    onReveal?: (item: Item) => void;
+    onClose?: () => void;
+    extraHeight?: number;
+    pending?: number;
+    getItems?: () => Item[];
   } = $props();
 
   const native = isTauri();
   const tools = useMediaTools();
   let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
-  const currentChannels = $derived(channelIndex(channels));
-  const entries = $derived($shelf.entries);
-  const files = $derived(shelfFiles(entries));
-  const needsTools = $derived(tools.missing && entries.some(entry => entry.region));
-  const destinations = $derived(channels.filter(isPermanentChannel));
-  const reorderType = 'application/x-wzyrm-shelf-entry';
-  let preview = $state.raw<ShelfEntry | null>(null);
-  let form = $state(false);
-  let sharing = $state.raw<ShelfTarget[] | null>(null);
-  let destinationId = $state('');
-  const destination = $derived(destinations.find((channel) => channel.id === destinationId));
-  let note = $state('');
-  let busy = $state(false);
+  let root = $state<HTMLElement>();
+  let track = $state<ReturnType<typeof ShelfTrack>>();
+  let more = $state<HTMLButtonElement>();
+  let browse = $state<HTMLButtonElement>();
+  let send = $state<HTMLButtonElement>();
+  let width = $state(0);
+  let height = $state(0);
+  let room = $state(0);
+  let inspector = $state(false);
+  let layout = $state<ShelfLayout>('grid');
+  let kind = $state<ShelfKind>('all');
+  let sort = $state<ShelfSort>('added');
+  let query = $state('');
+  let selection = $state.raw(new Set<string>());
+  let anchor = '';
+  let preview = $state.raw<ShelfEntry>();
+  let menu = $state(false);
+  let sending = $state(false);
+  let sharing = $state.raw<ShelfTarget[]>();
   let preparing = $state(false);
-  let error = $state('');
-  let track = $state<HTMLDivElement>();
-  let moving = $state('');
-  let over = $state('');
   let suppressClick = false;
-  let origin: { key: string; x: number; y: number; pointer: number } | null = null;
+  let dropKind = $state<'items' | 'files' | null>(null);
+  let over = $state(false);
+
+  const currentChannels = $derived(channelIndex(channels));
+  const current = $derived(currentChannels.resolve($shelf.channelId, $shelf.channel));
+  const destination = $derived(current ?? (!$shelf.channelId ? permanentDestination(channels) : undefined));
+  const dropTitle = $derived(dropKind === 'items' ? 'Add to shelf' :
+    destination ? `Save in ${channelLabel(destination)} and add to shelf` : 'Choose a channel first');
+  const entries = $derived($shelf.entries);
+  const collapsed = $derived(!detached && $shelf.collapsed);
+  const open = $derived(detached || (inspector && !collapsed));
+  const small = $derived(detached && height < 268);
+  const direct = $derived(open && width >= 575);
+  const kinds = $derived.by(() => {
+    const available = new Set(entries.map(shelfKind));
+    return (Object.keys(shelfKinds) as ShelfKind[]).filter(value => value !== 'all' && available.has(value));
+  });
+  const results = $derived(open ? shelfView(entries, kind, query, sort) : entries);
+  const picked = $derived(open && selection.size ? results.filter(entry => selection.has(entry.key)) : []);
+  const scope = $derived(picked.length ? picked : results);
+  const files = $derived(shelfFiles(scope));
+  const size = $derived(files.reduce((sum, file) => sum + (file.size_bytes || 0), 0));
+  const summary = $derived(preparing ? 'Preparing…' : scope.some(row => row.region) || !size
+    ? `${scope.length} ${scope.length === 1 ? 'item' : 'items'}` : formatBytes(size));
+  const dragLabel = $derived(picked.length ? 'Drag selected' : 'Drag All');
+  const manual = $derived(!open || sort === 'added');
+
+  $effect(() => {
+    const store = shelf;
+    if (!store.libraryId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stop = watchShelfDrops({
+      library: store.libraryId, detached,
+      show: (kind, hit) => { dropKind = kind; over = hit; },
+      receive: async targets => {
+        try {
+          const rows = await collectTargets(targets, getItems?.() ?? [], signal);
+          const { added } = await store.add(rows);
+          if (!signal.aborted) onNotify(addedMessage(added, rows.length));
+        } catch (err) { if (!signal.aborted) report(err); }
+      },
+      save: async files => {
+        if (!destination) return onNotify('Choose a channel in the main window.');
+        const channel = destination;
+        pending++;
+        try {
+          const [saved] = await saveCaptures({
+            libraryId: store.libraryId, channel, threadId: null, isCurrent: () => !signal.aborted && store === shelf
+          }, [{ body: '', files }]);
+          if (signal.aborted) return;
+          if (!saved || 'channelSlug' in saved) return onNotify('Files queued. Add them to the shelf once saved.');
+          const item = currentChannels.item(saved);
+          await store.add((item.attachments ?? []).map(att => shelfEntry(item, att)));
+          if (signal.aborted) return;
+          onPosted?.(item, store.libraryId);
+          onNotify(`Saved in ${channelLabel(channel)} and added to shelf`);
+        } catch (err) { if (!signal.aborted) report(err); }
+        finally { pending--; }
+      }
+    });
+    return () => { controller.abort(); stop(); };
+  });
 
   $effect(() => {
     const store = shelf;
@@ -87,339 +163,540 @@
     return () => controller.abort();
   });
 
+  $effect(() => {
+    if (entries.length && !collapsed) return;
+    inspector = menu = sending = false;
+    preview = sharing = undefined;
+    resetFilters();
+  });
+
+  $effect(() => {
+    if (kind !== 'all' && !kinds.includes(kind)) kind = 'all';
+  });
+
+  $effect(() => {
+    query;
+    kind;
+    untrack(() => {
+      clearSelection();
+      track?.resetPosition();
+    });
+  });
+
+  $effect(() => {
+    if (!root || !open || detached) return;
+    const el = root;
+    const update = () => { room = Math.max(0, Math.floor(el.getBoundingClientRect().bottom) - 14); };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el.parentElement!);
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  });
+
+  $effect(() => {
+    const el = root;
+    if (!el || !open) return;
+    const events = new AbortController();
+    const options = { signal: events.signal, capture: true };
+    window.addEventListener('pointerdown', e => {
+      if (detached || el.contains(e.target as Node) || document.querySelector('dialog[open]') ||
+        (e.target instanceof Element && e.target.closest('[data-wzyrm-part="action-toast"]'))) return;
+      close(false);
+    }, options);
+    window.addEventListener('keydown', e => {
+      if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (dismissLayer(e, [picked.length > 0 && clearSelection, !!query && (() => query = ''),
+        kind !== 'all' && (() => kind = 'all'), !detached && close])) return;
+      if (!el.contains(e.target as Node) || isEditableTarget(e.target) || e.altKey || !(e.metaKey || e.ctrlKey)) return;
+      if (e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selection = new Set(results.map(entry => entry.key));
+      } else if (e.key.toLowerCase() === 'c' && scope.length) {
+        e.preventDefault();
+        if (!e.repeat) void copy(e);
+      }
+    }, options);
+    return () => events.abort();
+  });
+
+  $effect(() => {
+    extraHeight = open && !detached && entries.length ? Math.max(0, Math.min(508, room) - 70) : 0;
+  });
+
   function report(err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (form) error = message;
-    else onNotify(message);
+    onNotify(err instanceof Error ? err.message : String(err));
   }
 
-  async function remove(key?: string) {
+  function clearSelection() {
+    selection = new Set();
+    anchor = '';
+  }
+
+  function resetFilters() {
+    kind = 'all';
+    sort = 'added';
+    query = '';
+    clearSelection();
+  }
+
+  function close(restore = true) {
+    if (detached) { onClose?.(); return; }
+    inspector = false;
+    resetFilters();
+    if (restore) void tick().then(() => browse?.focus({ preventScroll: true }));
+  }
+
+  async function expand(focus = true) {
+    cancelWarm();
+    inspector = true;
+    await tick();
+    if (focus) await track?.focusAt(0);
+  }
+
+  async function collapse(value: boolean) {
+    cancelWarm();
+    try {
+      await shelf.collapse(value);
+      await tick();
+      if (value) root?.querySelector<HTMLButtonElement>('.unfold')?.focus({ preventScroll: true });
+      else browse?.focus({ preventScroll: true });
+    } catch (err) { report(err); }
+  }
+
+  function select(entry: ShelfEntry, range: boolean) {
+    if (!open) void expand(false);
+    const next = new Set(selection);
+    const start = results.findIndex(row => row.key === anchor);
+    if (range && start >= 0) {
+      const end = results.indexOf(entry);
+      for (const row of results.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(row.key);
+    } else {
+      if (next.has(entry.key)) next.delete(entry.key);
+      else next.add(entry.key);
+      anchor = entry.key;
+    }
+    selection = next;
+  }
+
+  function selectAll() {
+    if (picked.length === results.length) clearSelection();
+    else selection = new Set(results.map(row => row.key));
+  }
+
+  export async function remove(keys?: string[]) {
+    menu = false;
     try {
       const store = shelf;
-      const { removal } = await store.remove(key);
+      const { removal } = await store.remove(keys);
       if (!removal || shelf !== store) return;
-      const message = removal.cleared ? 'Shelf cleared' : 'Removed from shelf';
+      const message = removal.cleared ? 'Shelf cleared' : removal.entries.length === 1
+        ? 'Removed from shelf' : `Removed ${removal.entries.length} from shelf`;
       const restore = () => store.restore(removal.id);
       if (onRemoved) onRemoved(message, restore);
       else onNotify(message, {
         actionLabel: 'Undo', durationMs: 6500, onAction: () => { void restore().catch(report); }
       });
+      if (selection.size) selection = new Set([...selection].filter(key => entries.some(row => row.key === key)));
     } catch (err) { report(err); }
   }
 
-  async function copy(event: MouseEvent) {
+  async function copy(event: MouseEvent | KeyboardEvent) {
     const done = copyFeedback(event);
-    const text = entries.map(({ item, attachment }) => !attachment && !item.attachments?.length
+    menu = false;
+    const text = scope.map(({ item, attachment, region }) => !attachment && !region && !item.attachments?.length
       ? item.body || item.links?.[0]?.url : undefined);
-    try {
-      if (text.every(Boolean)) {
-        if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
-        recordTargets('copy', entries.map(({ item }) => ({ id: item.id })), shelf.libraryId);
-      } else if (needsTools) return prompt?.show();
-      else await copyAttachments(files);
-      done();
-    } catch (err) { report(err); }
-  }
-
-  function openForm() {
-    error = '';
-    note = '';
-    const saved = currentChannels.resolve($shelf.channelId, $shelf.channel);
-    destinationId = saved && isPermanentChannel(saved) ? saved.id : permanentDestination(channels)?.id ?? '';
-    form = true;
-  }
-
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    if (busy || !entries.length || !destination) return;
-    busy = true;
-    error = '';
+    const rows = scope;
     const library = shelf.libraryId;
     try {
-      const item = await postShelfReference(destination.id, note.trim(), shelfTargets(entries));
-      if (onPosted) onPosted(item, library);
-      else onNotify(`Saved to ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`, {
-        actionLabel: 'Show', onAction: () => void showSavedItem(item).catch(report), durationMs: 7000
-      });
-      form = false;
+      let message;
+      if (text.every(Boolean)) {
+        if (!await copyTextWithFallback(text.join('\n\n'))) throw new Error('Could not copy text');
+        recordTargets('copy', rows.map(({ item }) => ({ id: item.id })), library);
+        message = rows.length === 1 ? 'Copied to clipboard' : `Copied ${rows.length} items`;
+      } else if (tools.missing && rows.some(row => row.region)) return prompt?.show();
+      else message = await copyAttachments(files);
+      done();
+      onNotify(message);
     } catch (err) { report(err); }
-    finally { busy = false; }
   }
 
-  function resetDrag() {
-    moving = '';
-    over = '';
-    origin = null;
+  function posted(item: Item) {
+    sending = false;
+    if (!detached) close(false);
+    if (onPosted) onPosted(item, shelf.libraryId);
+    else onNotify(`Saved to ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`, {
+      actionLabel: 'Show', onAction: () => void showSavedItem(item).catch(report), durationMs: 7000
+    });
   }
 
-  $effect(() => watchDragReset(resetDrag));
-
-  function insideTrack(e: PointerEvent) {
-    if (!track) return false;
-    const box = track.getBoundingClientRect();
-    return e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+  async function reveal(entry: ShelfEntry) {
+    const store = shelf;
+    try {
+      const item = await fetchItem(entry.item.id);
+      if (store !== shelf) return;
+      if (!detached) close(false);
+      if (onReveal) onReveal(item);
+      else await showSavedItem(item);
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 404) {
+        await store.reconcile(entry.item.id).catch(report);
+        onNotify('This item was deleted.');
+      } else report(err);
+    }
   }
 
   let warmTimer: ReturnType<typeof setTimeout>;
   function cancelWarm() { clearTimeout(warmTimer); }
-  function warm(targets: Attachment[]) {
+  function warm(entry?: ShelfEntry) {
     cancelWarm();
-    if (native && canWarmShelf(targets)) {
+    if (!native) return;
+    const targets = entry ? shelfFiles([entry]) : files;
+    if (canWarmShelf(targets)) {
       warmTimer = setTimeout(() => prewarmDragAttachments(targets, { eager: true }), 220);
     }
   }
   onDestroy(cancelWarm);
 
-  function pointerDown(e: PointerEvent, entry?: ShelfEntry) {
-    suppressClick = false;
-    if (!native || e.button !== 0) return;
-    const targets = entry ? shelfFiles([entry]) : files;
-    if (entry) {
-      origin = { key: entry.key, x: e.clientX, y: e.clientY, pointer: e.pointerId };
-    }
-    if (entry ? tools.missing && entry.region : needsTools) {
+  function carry(event: PointerEvent | DragEvent, entry?: ShelfEntry,
+    shouldStart?: (e: PointerEvent) => boolean, started?: () => void) {
+    cancelWarm();
+    const rows = entry && !selection.has(entry.key) ? [entry] : scope;
+    const targets = rows === scope ? files : shelfFiles(rows);
+    if (event.type === 'pointerdown') suppressClick = false;
+    if (!targets.length || (tools.missing && rows.some(row => row.region))) {
+      if (event.type === 'dragstart') event.preventDefault();
       if (!entry) prompt?.show();
       return;
     }
-    cancelWarm();
-    beginNativePointerDrag(e, () => targets, {
-      prewarm: canWarmShelf(targets),
-      shouldStart: (event) => !entry || !insideTrack(event),
-      onPreparingChange: (value) => preparing = value,
-      onDragStart: () => {
-        suppressClick = true;
-        resetDrag();
-        if (targets.some((file) => file.source_offline)) onNotify('Offline files skipped');
-      },
-      onError: report
-    });
-  }
-
-  function pointerMove(e: PointerEvent) {
-    if (!origin || origin.pointer !== e.pointerId || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < 6) return;
-    suppressClick = true;
-    moving = origin.key;
-    if (!track || !insideTrack(e)) {
-      if (tools.missing && entries.some(entry => entry.key === moving && entry.region)) prompt?.show();
-      return;
+    if (event.type === 'dragstart') {
+      if (native) return event.preventDefault();
+      const drag = event as DragEvent;
+      suppressClick = true;
+      setBrowserAttachmentDragData(drag, targets);
+      if (targets.length === 1 && !firstFile(rows[0])) drag.dataTransfer?.setData('text/plain', rows[0].item.body);
+    } else if (native) {
+      beginNativePointerDrag(event as PointerEvent, () => targets, {
+        shouldStart, prewarm: canWarmShelf(targets), onPreparingChange: value => preparing = value,
+        onDragStart: () => {
+          suppressClick = true;
+          started?.();
+          if (targets.some(file => file.source_offline)) onNotify('Offline files skipped');
+        },
+        onError: report
+      });
     }
-    const bounds = track.getBoundingClientRect();
-    if (e.clientX < bounds.left + 22) track.scrollLeft -= 10;
-    if (e.clientX > bounds.right - 22) track.scrollLeft += 10;
-    const closest = Array.from(track.children).map((tile) => {
-      const rect = tile.getBoundingClientRect();
-      return { key: (tile as HTMLElement).dataset.key, distance: Math.abs(rect.left + rect.width / 2 - e.clientX) };
-    }).sort((a, b) => a.distance - b.distance)[0];
-    over = closest?.key ?? '';
-  }
-
-  function pointerUp(e: PointerEvent) {
-    if (origin?.pointer !== e.pointerId) return;
-    if (moving && over && insideTrack(e)) void shelf.move(moving, over).catch(report);
-    resetDrag();
-  }
-
-  function browserDrag(e: DragEvent, targets: Attachment[], entry?: ShelfEntry) {
-    if (native || !e.dataTransfer || !targets.length) return;
-    suppressClick = true;
-    if (entry ? tools.missing && entry.region : needsTools) {
-      prompt?.show();
-      if (!entry) return e.preventDefault();
-    } else setBrowserAttachmentDragData(e, targets);
-    if (targets.length === 1 && entry && !entry.region && !entry.attachment && !entry.item.attachments?.length) {
-      e.dataTransfer.setData('text/plain', entry.item.body);
-    }
-    if (entry) {
-      moving = entry.key;
-      e.dataTransfer.setData(reorderType, moving);
-      e.dataTransfer.effectAllowed = 'copyMove';
-    }
-  }
-
-  function reorder(e: DragEvent, key: string) {
-    if (!moving || !e.dataTransfer?.types.includes(reorderType)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    over = key;
-    e.dataTransfer.dropEffect = 'move';
-    if (e.type === 'drop') {
-      void shelf.move(moving, key).catch(report);
-      resetDrag();
-    }
-  }
-
-  function tileKey(e: KeyboardEvent, index: number) {
-    suppressClick = false;
-    if (!['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const next = index + (e.key === 'ArrowRight' ? 1 : -1);
-    if (!entries[next]) return;
-    if (e.altKey) void shelf.move(entries[index].key, entries[next].key).catch(report);
-    else track?.querySelectorAll<HTMLButtonElement>('.tile')[next]?.focus();
   }
 </script>
 
-<svelte:window onpointermove={pointerMove} onpointerup={pointerUp}
-  onpointercancel={(e) => { if (origin?.pointer === e.pointerId) resetDrag(); }} />
+{#snippet handle()}
+  <button type="button" class="grip" draggable={!native} aria-label={dragLabel}
+    title={`Drag ${files.length} ${files.length === 1 ? 'file' : 'files'} to another app${open ? '' : ' · Click to browse'}`}
+    disabled={!scope.length}
+    onpointerenter={() => warm()} onpointerleave={cancelWarm} onpointerdown={e => carry(e)} ondragstart={e => carry(e)}
+    onclick={e => {
+      if (suppressClick && e.detail) return;
+      if (!open) void expand();
+      else onNotify('Drag the handle to another app');
+    }}>
+    <Icon name="grip" size={16} />
+    <span class="stack-info">
+      <span class="stack-title">{picked.length ? `${picked.length} selected` : open ? `${scope.length} ${scope.length === 1 ? 'item' : 'items'}` : 'Shelf'}
+        {#if !open}<span class="count">{entries.length}</span>{/if}
+      </span>
+      <span class="size">{summary}</span>
+    </span>
+  </button>
+{/snippet}
+
+{#snippet actions(inMenu: boolean)}
+  <button type="button" title="Copy" aria-label="Copy shelf" disabled={!scope.length} onclick={copy}>
+    <Icon name="copy" size={15} /> Copy
+  </button>
+  <button type="button" title="Share" aria-label="Share shelf" disabled={!scope.length} onclick={() => {
+    menu = false;
+    sharing = shelfTargets(scope);
+  }}>
+    <Icon name="share" size={15} /> Share
+  </button>
+  <WorkspaceExport entries={scope} {onNotify} menu={inMenu} onDone={() => menu = false} />
+{/snippet}
 
 {#if entries.length}
-  <div class="shelf mt-1 mx-3 sm:mx-5" class:detached data-wzyrm-part="shelf" role="region" aria-label="Shelf">
-    {#if $shelf.collapsed && !detached}
-      <button type="button" class="pill" aria-label="Expand shelf" onclick={() => shelf.collapse(false).catch(report)}>
-        <Icon name="layers" size={14} /> Shelf <span class="count">{entries.length}</span><Icon name="chevron-up" size={14} />
-      </button>
+  <section class="shelf" class:detached class:over class:collapsed class:open style:--room={room + 'px'} data-shelf-drop data-wzyrm-part="shelf" aria-label="Shelf"
+    bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
+    {#if collapsed}
+      <div class="pill">
+        <button type="button" class="grip" draggable={!native} aria-label="Drag All" title="Drag all files to another app"
+          onpointerenter={() => warm()} onpointerleave={cancelWarm} onpointerdown={e => carry(e)} ondragstart={e => carry(e)}
+          onclick={e => { if (!suppressClick || !e.detail) void collapse(false); }}>
+          <Icon name="grip" size={16} />
+        </button>
+        <button type="button" class="unfold" aria-label="Expand shelf" title="Expand shelf" draggable={!native}
+          onpointerdown={e => carry(e)} ondragstart={e => carry(e)}
+          onclick={e => { if (!suppressClick || !e.detail) void collapse(false); }}>
+          <span class="deck">
+            {#each entries.slice(0, 3).reverse() as entry (entry.key)}
+              <span><AssetThumbnail item={entry.item} attachment={firstFile(entry)} size={25} /></span>
+            {/each}
+          </span>
+          Shelf <span class="count">{entries.length}</span>
+          <Icon name="chevron-up" size={14} />
+        </button>
+      </div>
     {:else}
-      <div class="strip">
+      <div class="dock" class:small>
+        {#if open}
+          <ShelfInspector {detached} {small} narrow={width < 560} {kinds} total={entries.length} matches={results.length}
+            picked={picked.length} onClose={() => close()} onBrowse={() => track?.focusAt(0)}
+            onSelectAll={selectAll} bind:layout bind:query bind:sort bind:kind />
+        {:else}
+          {@render handle()}
+        {/if}
+        {#if results.length}
+          <ShelfTrack bind:this={track} entries={results} layout={open ? layout : 'strip'} selected={selection} {manual} {small}
+            onSelect={select} onPreview={entry => preview = entry} onReveal={reveal} onRemove={remove}
+            onMove={async (from, to) => { try { await shelf.move(from, to); } catch (err) { report(err); } }}
+            onCarry={carry} onWarm={warm} onCancelWarm={cancelWarm} />
+        {:else}
+          <div class="empty"><span>No matching items</span><button type="button" onclick={resetFilters}>Clear filters</button></div>
+        {/if}
         <div class="toolbar">
-          <button type="button" class="grip" draggable={!native} title={native ? 'Drag all files' : 'Download all'}
-            aria-label="Drag All" onpointerenter={() => warm(files)} onpointerleave={cancelWarm}
-            onpointerdown={(e) => pointerDown(e)} ondragstart={(e) => browserDrag(e, files)}
-            onclick={(e) => {
-              if (suppressClick && e.detail) return;
-              if (needsTools) return prompt?.show();
-              if (native) onNotify('Drag the handle to export all files');
-              else void downloadAttachments(files).catch(report);
-            }}>
-            <Icon name="grip" size={16} /> <span class="count">{entries.length}</span> on shelf
-            {#if preparing}<span class="label" role="status">Preparing…</span>{/if}
-          </button>
-          <div class="spacer"></div>
-          {#if native && !detached}
-            <button title="Detach shelf" aria-label="Detach shelf" onclick={() => openShelfWindow().catch(report)}><Icon name="pip" size={15} /></button>
-          {/if}
-          <button title="Copy" aria-label="Copy shelf" onclick={copy}><Icon name="copy" size={14} /></button>
-          <button title="Share" aria-label="Share shelf" onclick={() => sharing = shelfTargets(entries)}><Icon name="share" size={14} /></button>
-          {#if !detached}<WorkspaceExport {entries} {onNotify} />{/if}
-          <button title="Save as Reference" aria-label="Save as Reference" onclick={openForm}>
-            <Icon name="bookmark" size={14} /><span class="label">Save as Reference</span>
-          </button>
-          {#if !detached}
-            <button title="Collapse shelf" aria-label="Collapse shelf" onclick={() => shelf.collapse(true).catch(report)}><Icon name="chevron-down" size={15} /></button>
-          {/if}
-          <button title="Clear shelf" aria-label="Clear shelf" onclick={() => remove()}><Icon name="x" size={15} /></button>
-        </div>
-        <div class="track" bind:this={track}>
-          {#each entries as entry, index (entry.key)}
-            {@const file = entry.attachment || entry.item.attachments?.[0]}
-            {@const title = itemTitle(entry.item, file)}
-            <div class="slot" data-key={entry.key} class:moving={moving === entry.key} class:over={over === entry.key && moving !== over}>
-              <button type="button" class="tile" aria-label={`Preview ${title}`} title={`${title} · ${channelLabel(entry.item.channel_slug)}`}
-                draggable={!native}
-                onpointerenter={() => native && warm(shelfFiles([entry]))} onpointerleave={cancelWarm}
-                onpointerdown={(e) => pointerDown(e, entry)}
-                onkeydown={(e) => tileKey(e, index)}
-                ondragstart={(e) => browserDrag(e, shelfFiles([entry]), entry)}
-                ondragend={resetDrag}
-                ondragover={(e) => reorder(e, entry.key)} ondrop={(e) => reorder(e, entry.key)}
-                onclick={(e) => { if (!suppressClick || e.detail === 0) preview = entry; }}>
-                <AssetThumbnail item={entry.item} attachment={file} size={detached ? 60 : 44} />
-                {#if detached}<span class="filename" use:preserveSuffix={title === file?.filename ? title : ''}>{title}</span>{/if}
-                {#if !entry.attachment && entry.sourceCount > 1}<span class="total">{entry.sourceCount}</span>{/if}
+          {#if open}
+            {@render handle()}
+            {#if picked.length}
+              <button type="button" class="remove" aria-label="Remove selected" title="Remove selected" onclick={() => remove([...selection])}>
+                <Icon name="minus" size={14} /><span>Remove</span>
               </button>
-              <button type="button" class="remove" title="Remove from shelf" aria-label={`Remove ${title}`} onclick={() => remove(entry.key)}>
-                <Icon name="x" size={12} />
-              </button>
-            </div>
-          {/each}
+            {/if}
+            <div class="space"></div>
+            {#if direct}{@render actions(false)}<i></i>{/if}
+          {:else}
+            <button type="button" bind:this={browse} class="browse" title="Browse shelf" aria-label="Browse shelf"
+              aria-expanded="false" onclick={() => expand()}>
+              <Icon name="grid" size={15} /><span>Browse</span>
+            </button>
+          {/if}
+          <button type="button" bind:this={send} class="primary" title="Send to a channel or thread" aria-haspopup="dialog"
+            aria-label="Send to… or Save as Reference" disabled={!scope.length} onclick={() => sending = true}>
+            Send <Icon name="arrow-right" size={14} />
+          </button>
+          <button type="button" bind:this={more} aria-label="Shelf actions" aria-expanded={menu} title="Shelf actions" onclick={() => menu = true}>
+            <Icon name="more" size={16} />
+          </button>
+          {#if !open}
+            <button type="button" title="Collapse shelf" aria-label="Collapse shelf" onclick={() => collapse(true)}>
+              <Icon name="chevron-down" size={16} />
+            </button>
+          {/if}
         </div>
       </div>
-      <MediaToolsPrompt bind:this={prompt} />
     {/if}
+    <MediaToolsPrompt bind:this={prompt} />
+    {#if over}<div class="drop-label"><Icon name="layers" size={16} />{dropTitle}</div>{/if}
+  </section>
+{:else if detached}
+  <div class="vacant" class:over data-wzyrm-part="shelf" data-shelf-drop>
+    <Icon name={dropKind === 'items' ? 'layers' : 'upload'} size={18} />
+    <span>{over ? dropTitle : 'Drop files here'}</span>
+    {#if $shelf.lastClearedShelf.length && !over}
+      <button type="button" onclick={() => shelf.restore().catch(report)}>Restore shelf</button>
+    {/if}
+  </div>
+{:else if dropKind}
+  <div class="drop-host">
+    <div class="drop-label" class:over data-shelf-drop><Icon name="layers" size={16} />{dropTitle}</div>
   </div>
 {/if}
 
-{#if preview}
-  <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment} refresh onClose={() => preview = null} />
-{/if}
-
-{#if sharing}
-  <ShareDialog targets={sharing} {status} onClose={() => sharing = null} onSent={() => onNotify('Sent to your devices')} onCopied={() => onNotify('24h link copied')} />
-{/if}
-
-{#if form}
-  <dialog use:showDialog={() => { if (!busy) form = false; }} aria-label="Save as Reference"
-    oncancel={(e) => { if (busy) e.preventDefault(); else form = false; }}>
-    <form onsubmit={submit}>
-      <header data-tauri-drag-region>Save as Reference
-        <select bind:value={destinationId} aria-label="Destination channel">
-          {#if !destination}<option disabled value={destinationId}>Choose a channel</option>{/if}
-          {#each destinations as channel (channel.id)}
-            <option value={channel.id}>{channelLabel(channel)}</option>
-          {/each}
-        </select>
-      </header>
-      <input use:autofocus aria-label="Optional note" placeholder="Optional note" bind:value={note} />
-      {#if !destination}<p>Choose a channel without automatic expiry.</p>{/if}
-      {#if error}<p role="alert">{error}</p>{/if}
-      <div class="controls">
-        <button type="button" disabled={busy} onclick={() => { form = false; }}>Cancel</button>
-        <button type="submit" class="primary" disabled={busy || !entries.length || !destination}>
-          {busy ? 'Working…' : 'Save'}
+{#if menu && more}
+  <ShelfPopover anchor={more} label="Shelf actions" onClose={() => menu = false}>
+    <div class="menu" use:rovingList={'button:enabled'}>
+      {#if !direct}
+        {@render actions(true)}
+        <hr />
+      {/if}
+      {#if native && !detached}
+        <button type="button" onclick={() => { menu = false; void openShelfWindow().catch(report); }}>
+          <Icon name="pip" size={15} /> Detach shelf
         </button>
-      </div>
-    </form>
-  </dialog>
+      {/if}
+      {#if !detached && open}
+        <button type="button" onclick={() => { menu = false; void collapse(true); }}>
+          <Icon name="chevron-down" size={15} /> Collapse shelf
+        </button>
+      {/if}
+      {#if picked.length}
+        <button type="button" onclick={() => { menu = false; clearSelection(); }}><Icon name="x" size={15} /> Deselect all</button>
+      {/if}
+      <button type="button" aria-label="Clear shelf" onclick={() => remove()}>
+        <Icon name="trash" size={15} /> Clear shelf
+      </button>
+    </div>
+  </ShelfPopover>
+{/if}
+{#if sending && send}
+  <ShelfSend anchor={send} {channels} {current} entries={scope} onPosted={posted} onClose={() => sending = false} />
+{/if}
+{#if preview}
+  <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment} refresh onClose={() => preview = undefined} />
+{/if}
+{#if sharing}
+  <ShareDialog targets={sharing} {status} onClose={() => sharing = undefined}
+    onSent={() => onNotify('Sent to your devices')} onCopied={() => onNotify('24h link copied')} />
 {/if}
 
 <style>
-  .shelf { container-type: inline-size; flex: none; user-select: none; }
-  .strip, .pill { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); box-shadow: var(--shadow-toolbar); }
-  .strip { display: flex; flex-direction: column; padding: 5px 7px 2px; }
-  .toolbar, .controls, header, button { display: flex; align-items: center; gap: 5px; }
+  .drop-host { height: 0; position: relative; z-index: 31; }
+  .vacant, .drop-label {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 7px;
+    color: var(--ink-secondary);
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-card);
+  }
+  .vacant { flex: 1; flex-direction: column; margin: 0 8px 6px; }
+  .vacant button { color: var(--accent); }
+  .drop-label {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+    pointer-events: none;
+    font-weight: 500;
+    font-size: 13px;
+    border-radius: var(--radius-overlay);
+  }
+  .drop-host .drop-label {
+    inset: auto 20px 5px;
+    height: 60px;
+    pointer-events: auto;
+    box-shadow: var(--shadow-toolbar);
+  }
+  .over:is(.vacant, .drop-label), .over .drop-label {
+    color: var(--accent);
+    border: 2px solid var(--accent);
+  }
+  .open .drop-label { inset: auto 0 0; height: min(508px, var(--room)); }
+  .detached .drop-label { inset: 2px 6px; height: auto; }
+  .collapsed .drop-label { min-width: min(310px, 100%); margin: auto; max-width: fit-content; padding: 0 12px; }
+  .shelf {
+    container-type: inline-size;
+    flex: none;
+    position: relative;
+    z-index: 31;
+    margin: 10px 20px 4px;
+    min-width: 0;
+    height: 70px;
+    color: var(--ink-primary);
+    font-size: 12px;
+    user-select: none;
+  }
+  .dock, .pill {
+    display: flex;
+    align-items: center;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-overlay);
+    box-shadow: var(--shadow-toolbar);
+  }
+  .dock { height: 100%; padding: 0 8px 0 10px; gap: 10px; }
+  .open:not(.detached) .dock {
+    position: absolute;
+    bottom: 0;
+    inset-inline: 0;
+    height: min(508px, var(--room));
+    box-shadow: var(--shadow-popover);
+    animation: open-shelf 130ms ease-out;
+  }
+  @keyframes open-shelf { from { opacity: 0; transform: translateY(6px); } }
+  .open .dock { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
+  .open .dock > :global(.viewport) { margin: 3px 6px; }
+  .open .toolbar {
+    border-top: 1px solid var(--border-hairline);
+    padding: 6px 10px;
+    min-height: 50px;
+  }
+  .shelf.detached { display: flex; flex: 1; min-height: 0; height: auto; margin: 0; }
+  .detached .dock { flex: 1; min-width: 0; border: none; box-shadow: none; height: auto; }
+  .small .toolbar { padding: 4px 8px; min-height: 38px; }
+  .small .size { display: none; }
+  .small .grip { padding: 4px 8px 4px 3px; gap: 4px; }
+  .space { flex: 1; }
+  .toolbar, button { display: flex; align-items: center; }
   .toolbar { gap: 2px; }
-  .spacer { flex: 1; }
-  button { cursor: pointer; color: var(--ink-secondary); border-radius: var(--radius-control); padding: 6px 7px; white-space: nowrap; font-size: 12px; line-height: 16px; }
-  button:hover, button:focus-visible { color: var(--ink-primary); background: var(--bg-hover); }
-  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .grip, .pill { font-weight: 500; padding: 5px 7px; color: var(--ink-primary); }
-  .pill { border-radius: 100px; padding: 5px 10px; }
-  .grip, .tile { cursor: grab; touch-action: none; }
-  .grip:active, .tile:active { cursor: grabbing; }
-  .grip .label { margin-left: 4px; color: var(--ink-muted); font-weight: 400; }
-  .count, .total { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-  .track { display: flex; align-items: center; gap: 9px; overflow-x: auto; padding: 7px 6px 6px; min-height: 0; }
-  .slot { flex: none; position: relative; }
-  .moving :global(.asset-thumbnail > img) { opacity: .64; }
-  .moving :global(.asset-thumbnail:not(:has(> img))) {
-    --thumb-ground: var(--bg-selected);
-    outline: 1px dashed var(--ink-muted);
-    outline-offset: -1px;
+  button {
+    cursor: pointer;
+    color: var(--ink-secondary);
+    border-radius: var(--radius-control);
+    padding: 7px;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    gap: 6px;
+    justify-content: center;
+    transition: background-color 90ms;
   }
-  .moving :global([data-file-type-icon]) { background: transparent; border-color: transparent; }
-  .over .tile { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .tile { padding: 0; }
-  .total, .remove { position: absolute; right: -5px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--border-strong); }
-  .total { bottom: -2px; font-size: 10px; border-radius: 4px; padding: 0 3px; }
-  .remove { top: -6px; border-radius: 50%; padding: 2px; opacity: 0; }
-  .slot:hover .remove, .slot:focus-within .remove { opacity: 1; }
-  .detached { margin: 0; display: flex; flex: 1; min-height: 0; }
-  .detached .strip { border: none; box-shadow: none; padding: 0; width: 100%; }
-  .detached .track { flex: 1; }
-  .detached .tile { flex-direction: column; gap: 4px; }
-  .detached .total { bottom: 19px; }
-  .filename { width: 80px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 15px; }
-  dialog { margin: auto; max-width: 96vw; max-height: 96vh; border: 1px solid var(--border-subtle); border-radius: var(--radius-overlay); background: var(--bg-elevated); color: var(--ink-primary); box-shadow: var(--shadow-popover); }
-  dialog::backdrop { background: var(--bg-overlay); }
-  form { display: grid; gap: 12px; width: min(350px, 94vw); padding: 16px; font-size: 13px; }
-  header { gap: 12px; font-weight: 500; }
-  select, input { flex: 1; min-width: 0; padding: 6px 8px; font-weight: 400; border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
-  p { color: var(--ink-secondary); font-size: 12px; }
-  .controls { justify-content: flex-end; }
-  .controls button { padding: 6px 12px; }
-  .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
-  .primary:hover, .primary:focus-visible { background: var(--action-primary-hover); color: var(--action-primary-ink); }
-  @container (min-width: 644px) {
-    .shelf:not(.detached) .strip { flex-direction: row; align-items: center; padding: 3px 7px; }
-    .shelf:not(.detached) .toolbar { display: contents; }
-    .shelf:not(.detached) .grip { order: -2; }
-    .shelf:not(.detached) .track { flex: 1; order: -1; margin: 0 6px; }
-    .shelf:not(.detached) .spacer { display: none; }
+  button:disabled { opacity: .6; cursor: default; }
+  button:enabled:is(:hover, :focus-visible) { color: var(--ink-primary); background: var(--bg-hover); }
+  .grip, .unfold { color: var(--ink-primary); cursor: grab; touch-action: none; }
+  .grip { padding: 6px 10px 6px 5px; gap: 5px; background: var(--bg-subtle); border-radius: var(--radius-card); }
+  .grip:active, .unfold:active { cursor: grabbing; }
+  .grip :global(svg) { color: var(--ink-secondary); }
+  .stack-info { display: grid; gap: 2px; text-align: left; }
+  .stack-title { display: flex; gap: 6px; align-items: center; font-size: 12.5px; letter-spacing: -.01em; }
+  .count, .size { font: 11px/15px var(--font-mono); font-variant-numeric: tabular-nums; }
+  .count { padding: 1px 4px; font-weight: 500; border-radius: 4px; background: var(--bg-selected); }
+  .size { color: var(--ink-secondary); }
+  i { height: 16px; width: 1px; background: var(--border-subtle); margin: 0 5px; }
+  .browse { padding-inline: 8px; }
+  .primary {
+    padding: 7px 10px;
+    margin-inline: 4px;
+    background: var(--action-primary-bg);
+    color: var(--action-primary-ink);
+    gap: 7px;
   }
-  @container (max-width: 530px) { .shelf:not(.detached) .label { display: none; } }
-  @container (max-width: 422px) { .label { display: none; } }
-  @media (max-height: 198px) { .filename { display: none; } .detached .total { bottom: -2px; } }
-  @container (max-width: 320px) { .toolbar button { padding: 5px; } }
-  @media (hover: none) { .remove { opacity: 1; } }
-  @media (max-height: 240px) { form { padding: 10px; gap: 7px; } }
+  .primary:enabled:is(:hover, :focus-visible) { background: var(--action-primary-hover); color: var(--action-primary-ink); }
+  .empty { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; color: var(--ink-secondary); }
+  .empty button { color: var(--accent); }
+  .collapsed { height: 40px; display: flex; align-items: center; }
+  .pill { border-radius: 24px; padding: 2px 4px; }
+  .pill button { border-radius: 20px; background: transparent; }
+  .pill .grip { padding: 8px 3px 8px 6px; }
+  .unfold { padding: 3px 7px 3px 4px; gap: 7px; }
+  .deck { display: flex; align-items: center; padding: 0 2px; }
+  .deck > span { border: 2px solid var(--bg-elevated); border-radius: 8px; overflow: hidden; }
+  .deck > span + span { margin-left: -17px; }
+  .deck > span:first-child:not(:last-child) { transform: rotate(-9deg); }
+  .deck > span:last-child:not(:first-child) { transform: rotate(7deg); }
+  .menu { padding: 5px; min-width: 184px; }
+  .menu :global(button) { width: 100%; display: flex; justify-content: start; gap: 9px; padding: 0 10px; font-weight: 400; font-size: 13px; height: 31px; color: var(--ink-primary); }
+  hr { border-top: 1px solid var(--border-hairline); margin: 5px 4px; }
+  @container (max-width: 719px) {
+    .browse span { display: none; }
+    .dock { gap: 6px; }
+    .toolbar { gap: 0; }
+  }
+  @container (max-width: 480px) {
+    .dock { padding-inline: 5px; gap: 4px; }
+    .toolbar button { padding-inline: 6px; }
+    .primary { margin-inline: 2px; }
+    .primary :global(svg), .remove span { display: none; }
+    .grip { padding-inline: 3px 6px; gap: 2px; }
+    .stack-title { gap: 4px; }
+    .open .toolbar { padding-inline: 5px; }
+  }
+  @container (max-width: 370px) {
+    .shelf:not(.open) .grip .stack-title { flex-direction: column; gap: 1px; font-size: 11px; }
+    .shelf:not(.open) .size { display: none; }
+    .toolbar button { padding-inline: 5px; }
+  }
+  @media (width < 640px) { .shelf { margin-inline: 12px; } }
 </style>

@@ -1095,9 +1095,9 @@ export function savePiece(channel: string | undefined, piece: Piece, options?: {
   });
 }
 
-export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[]): Promise<Item> {
+export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[], threadId?: string, captureId?: string): Promise<Item> {
   return postItem(channelId, {
-    body,
+    body, threadId, captureId,
     refItemIds: [...new Set(entries.map((target) => target.item_id))],
     metadata: { kind: 'shelf_collection', shelf_entries: entries }
   });

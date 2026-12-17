@@ -70,7 +70,7 @@
     data.dropEffect = 'copy';
     const target = e.target instanceof Element ? e.target : null;
     draggingFiles = true;
-    overSidebar = !!target?.closest('[data-wzyrm-part="rail"]');
+    overSidebar = !!target?.closest('[data-wzyrm-part="rail"], [data-shelf-drop]');
     if (!pointer) count = Array.from(data.items ?? []).filter(item => item.kind === 'file').length || data.files.length;
     pointer = { x: e.clientX, y: e.clientY };
     if (!e.altKey) {

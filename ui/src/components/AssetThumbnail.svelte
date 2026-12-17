@@ -26,7 +26,7 @@
 
 <span class="asset-thumbnail" class:photo={bitmap && edge === undefined} class:thumbnail-edge={bitmap && edge === true} class:fill style:--size={`${size}px`}>
   {#if image && image !== failed}
-    <img class:favicon use:stripFade src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" alt="" draggable="false" onerror={() => failed = image ?? ''} />
+    <img class:favicon use:stripFade src={resolveAssetUrl(image)} width={size} height={size} loading="lazy" decoding="async" alt="" draggable="false" onerror={() => failed = image ?? ''} />
   {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
     <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
   {:else}

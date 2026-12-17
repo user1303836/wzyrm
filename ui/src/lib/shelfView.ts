@@ -43,7 +43,8 @@ export function shelfDetails(entry: ShelfEntry) {
   const duration = length ? formatDuration(length) : '';
   const type = count > 1 ? `${count} files` : file ? fileExtension(file.filename) : kind === 'link' ? domain(entry) || 'Link' : 'Note';
   const detail = [type, duration, size && !entry.region && formatBytes(size), file?.source_offline && 'Offline'].filter(Boolean).join(' · ');
-  return { title: shelfTitle(entry), file, kind, count, duration, detail };
+  const caption = [count > 1 ? null : type, size && !entry.region && formatBytes(size)].filter(Boolean).join(' · ') || type;
+  return { title: shelfTitle(entry), file, kind, count, duration, detail, caption };
 }
 
 function normalize(value: string) {

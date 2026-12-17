@@ -1,17 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fetchBootstrap, postItem, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
+  import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, setAuthToken, setHubBaseUrl } from '../lib/api';
   import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
-  import {
-    checkNativeOutboundDragActive, closeShelfWindow, getHubConfig, isTauri, shelfEvents,
-    shouldIgnoreFileDrop, subscribeNativeOutboundDragEvents
-  } from '../lib/native';
+  import { isEditableTarget } from '../lib/hotkeys';
+  import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
-  import { shelfEntry, ShelfStore } from '../lib/shelf';
+  import { shelfSources, ShelfStore } from '../lib/shelf';
+  import { isUndoShortcut } from '../lib/undo';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
-  import WorkspaceExport from './WorkspaceExport.svelte';
   import Icon from './Icon.svelte';
   import ShelfBar from './ShelfBar.svelte';
 
@@ -19,16 +17,15 @@
   let channels = $state.raw<Channel[]>([]);
   let status = $state.raw<StatusResponse | null>(null);
   provideMediaTools(() => status, next => status = next);
-  let dragOver = $state(false);
+  let bar = $state<ReturnType<typeof ShelfBar>>();
   let pending = $state(0);
+  let connected = $state(false);
   let notice = $state('');
   let action = $state<{ label: string; run: () => void } | null>(null);
   let timer: ReturnType<typeof setTimeout>;
   const shelf = $derived(new ShelfStore(libraryId, shelfEvents));
-  const currentChannels = $derived(channelIndex(channels));
-  const destination = $derived(currentChannels.resolve($shelf.channelId, $shelf.channel)
+  const destination = $derived(channelIndex(channels).resolve($shelf.channelId, $shelf.channel)
     ?? (!$shelf.channelId ? permanentDestination(channels) : undefined));
-  const chooseChannel = 'Choose a channel in the main window.';
 
   function notify(message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) {
     clearTimeout(timer);
@@ -43,11 +40,54 @@
     else window.close();
   }
 
+  function keydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') return close();
+    const latest = $shelf.history.at(-1);
+    if (latest && isUndoShortcut(e, isEditableTarget(e.target))) {
+      e.preventDefault();
+      void shelf.restore(latest.id).then(() => notify('Restored to shelf')).catch(err => notify(err.message));
+    }
+  }
+
   onMount(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const subscription = subscribeNativeOutboundDragEvents();
     let disconnect: (() => void) | undefined;
+    let reload: ReturnType<typeof setTimeout>;
+    let version = 0;
+
+    function changedHub() {
+      controller.abort();
+      disconnect?.();
+      libraryId = null;
+      channels = [];
+      close();
+    }
+
+    async function updateChannels() {
+      const attempt = ++version;
+      const boot = await fetchBootstrap(signal).catch(() => null);
+      if (signal.aborted || !boot || attempt !== version) return;
+      if ((boot.server_info?.library_id || boot.status?.hub?.library_id) !== libraryId) return changedHub();
+      const index = channelIndex(boot.channels, channels);
+      channels = boot.channels;
+      status = boot.status ?? null;
+      await shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
+    }
+
+    async function refresh(id: string, deleted: boolean) {
+      if (!shelfSources($shelf).some(entry => entry.item.id === id)) return;
+      const store = shelf;
+      try {
+        const item = deleted ? undefined : await fetchItem(id, signal);
+        if (!signal.aborted) await store.reconcile(id, item);
+      } catch (err) {
+        if (err instanceof HttpError && err.status === 404) await store.reconcile(id);
+      }
+    }
+
     async function connect() {
       const cfg = await getHubConfig();
       if (signal.aborted) return;
@@ -61,96 +101,73 @@
       status = boot?.status ?? null;
       libraryId = boot?.server_info?.library_id || status?.hub?.library_id || cfg?.library_id || getStoredLibraryId();
       if (!boot) return notify('Hub unavailable. Reconnect to save files.');
-      if (libraryId) void shelf.syncChannels(channelIndex(channels)).catch(() => {});
-      disconnect = watchChannelUpdates(boot, (next) => {
-        const index = channelIndex(next, channels);
-        channels = next;
-        if (index.renamed.size && libraryId) void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
-      }, next => status = next);
+      if (libraryId) void shelf.syncChannels(channelIndex(channels)).catch(() => notify('Could not update shelf'));
+      let since = boot.latest_seq;
+      disconnect = connectEventSocket({
+        getSinceSeq: () => since,
+        onStatusChange: value => connected = value,
+        onEvent: ev => {
+          since = Math.max(since, ev.seq || 0);
+          if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
+          if (/^(channels?|thread)\./.test(ev.type)) {
+            clearTimeout(reload);
+            reload = setTimeout(updateChannels, 80);
+          }
+          if (ev.item_id && /^(item|attachment)\./.test(ev.type) && ev.type !== 'item.created') {
+            void refresh(ev.item_id, ev.type === 'item.deleted').catch(() => notify('Could not update shelf'));
+          }
+        }
+      });
     }
-    function storage(e: StorageEvent) {
-      if (e.key === 'wzyrm_library_id' && libraryId && getStoredLibraryId() !== libraryId) close();
-    }
-    window.addEventListener('storage', storage);
-    void connect();
+
+    window.addEventListener('storage', e => {
+      if (e.key === 'wzyrm_library_id' && libraryId && getStoredLibraryId() !== libraryId) changedHub();
+    }, { signal });
+    void connect().catch(err => notify(err.message));
     return () => {
       controller.abort();
       disconnect?.();
       clearTimeout(timer);
-      window.removeEventListener('storage', storage);
-      void subscription.then((remove) => remove());
+      clearTimeout(reload);
+      void subscription.then(remove => remove());
     };
   });
-
-  function drag(e: DragEvent) {
-    e.preventDefault();
-    dragOver = !shouldIgnoreFileDrop(e) && Boolean(e.dataTransfer?.types.includes('Files'));
-    if (e.dataTransfer && dragOver) e.dataTransfer.dropEffect = 'copy';
-  }
-
-  async function drop(e: DragEvent) {
-    e.preventDefault();
-    dragOver = false;
-    if (!e.dataTransfer?.files.length || shouldIgnoreFileDrop(e)) return;
-    const files = Array.from(e.dataTransfer.files).map((file) => ({ file, name: file.name, type: file.type }));
-    if (!libraryId || !channels.length) return notify('Connect to your library before dropping files.');
-    if (!destination) return notify(chooseChannel);
-    if (getStoredLibraryId() && getStoredLibraryId() !== libraryId) return close();
-    const channelId = destination.id;
-    const store = shelf;
-    if (await checkNativeOutboundDragActive()) return;
-    pending++;
-    try {
-      const saved = await postItem(channelId, { files });
-      const item = currentChannels.item(saved);
-      await store.add((item.attachments ?? []).map((att) => shelfEntry(item, att)));
-      notify(`Saved to ${channelLabel(currentChannels.resolve(item.channel_id) ?? item.channel_slug)}`);
-    } catch (err) { notify(err instanceof Error ? err.message : 'Could not save files'); }
-    finally { pending--; }
-  }
 </script>
 
-<svelte:window ondragenter={drag} ondragover={drag} ondrop={drop}
-  ondragleave={(e) => { if (!e.relatedTarget) dragOver = false; }}
-  onkeydown={(e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) close(); }} />
+<svelte:window onkeydown={keydown} />
 
-<div class="window" class:dragOver data-wzyrm-part="shelf-window">
-  <header class="detached-title" data-tauri-drag-region>
-    <Icon name="layers" size={15} />
-    <span data-tauri-drag-region>Shelf</span>
-    {#if $shelf.entries.length}<WorkspaceExport entries={$shelf.entries} onNotify={notify} />{/if}
-    <button aria-label="Close shelf window" title="Close shelf window" onclick={close}><Icon name="x" size={15} /></button>
-  </header>
-  {#if $shelf.entries.length}
-    <ShelfBar {shelf} {channels} {status} connected={!!channels.length} detached onNotify={notify} />
-  {:else}
-    <div class="empty" data-wzyrm-part="shelf">
-      <Icon name="upload" size={18} />
-      <span>Drop files here</span>
-      {#if $shelf.lastClearedShelf.length && !action}
-        <button onclick={() => shelf.restore().catch((err) => notify(err.message))}>Restore shelf</button>
-      {/if}
-    </div>
+<div class="window" data-wzyrm-part="shelf-window">
+  {#if !$shelf.entries.length}
+    <header data-tauri-drag-region>
+      <Icon name="layers" size={15} />
+      <span data-tauri-drag-region>Shelf</span>
+      <button aria-label="Close shelf window" title="Close shelf window" onclick={close}><Icon name="x" size={15} /></button>
+    </header>
   {/if}
-  <footer role="status">
-    <span>{pending ? 'Saving files…' : notice || channelLabel(destination) || chooseChannel}</span>
-    {#if action}<button onclick={() => { action?.run(); action = null; notice = ''; }}>{action.label}</button>{/if}
+  {#key libraryId}
+    <ShelfBar bind:this={bar} {shelf} {channels} {status} {connected} detached onNotify={notify} onClose={close} bind:pending />
+  {/key}
+  <footer role="status" data-tauri-drag-region>
+    <span data-tauri-drag-region>{pending ? 'Saving files…' : notice ||
+      (destination ? `Drop files to save in ${channelLabel(destination)}` : 'Choose a channel in the main window.')}</span>
+    {#if action}
+      <button onclick={() => { action?.run(); action = null; notice = ''; }}>{action.label}</button>
+    {:else if $shelf.entries.length}
+      <button aria-label="Clear shelf" onclick={() => bar?.remove()}>Clear</button>
+    {/if}
   </footer>
-  {#if dragOver}<div class="drop">{destination ? `Save in ${channelLabel(destination)}` : chooseChannel}</div>{/if}
 </div>
 <DragPreview />
 
 <style>
-  .window { height: 100dvh; display: flex; flex-direction: column; padding: 0 10px; overflow: hidden; background: var(--bg-elevated); color: var(--ink-primary); font-size: 12px; border: 1px solid var(--border-subtle); user-select: none; }
-  header, footer, .empty, button { display: flex; align-items: center; gap: 7px; }
-  header { height: 34px; flex: none; font-weight: 500; cursor: move; margin-bottom: 5px; }
-  header span { flex: 1; }
+  .window { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-elevated); color: var(--ink-primary); font-size: 12px; border: 1px solid var(--border-subtle); user-select: none; }
+  header, footer, button { display: flex; align-items: center; gap: 7px; }
+  header { height: 38px; flex: none; font-weight: 500; cursor: move; padding: 0 7px 0 12px; }
+  header span, footer span { flex: 1; }
   header :global(svg) { pointer-events: none; }
-  button { border-radius: var(--radius-control); padding: 5px; cursor: pointer; }
+  button { border-radius: var(--radius-control); padding: 4px 6px; cursor: pointer; }
   button:hover { background: var(--bg-hover); }
-  .empty { flex: 1; flex-direction: column; justify-content: center; color: var(--ink-secondary); }
-  footer { color: var(--ink-muted); min-height: 28px; flex: none; font-size: 11px; border-top: 1px solid var(--border-hairline); }
+  footer { color: var(--ink-muted); height: 28px; padding: 0 6px 0 12px; flex: none; font-size: 11px; border-top: 1px solid var(--border-hairline); cursor: move; }
   footer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  footer button, .empty button { color: var(--accent); font-size: 12px; white-space: nowrap; }
-  .drop { position: fixed; inset: 5px; display: grid; place-items: center; border-radius: var(--radius-overlay); background: var(--bg-canvas); border: 1px dashed var(--accent); pointer-events: none; font-size: 13px; }
+  footer button { color: var(--ink-secondary); font-weight: 500; white-space: nowrap; }
 </style>
