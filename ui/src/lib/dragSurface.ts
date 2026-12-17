@@ -55,9 +55,8 @@ export function trackDragSurface(
     const previous = current;
     current = target;
     const dest = target?.destination;
-    if (previous && previous.node === target?.node && dest &&
-        ('label' in dest ? 'label' in previous.destination && previous.destination.label === dest.label
-          : previous.destination.kind === 'category' && previous.destination.id === dest.id)) return;
+    // A reused row may now represent a different thread with the same title.
+    if (previous && previous.node === target?.node && JSON.stringify(previous.destination) === JSON.stringify(dest)) return;
     clearTimeout(dwell);
     if (dest?.kind === 'category') {
       dwell = setTimeout(() => { reveal(dest.id); invalidate(); }, 220);
@@ -98,10 +97,16 @@ export function trackDragSurface(
 
   measure();
   const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(invalidate) : null;
-  if (rail) observer?.observe(rail, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-drop-label', 'data-drop-category', 'data-drawer-thread'] });
+  const attributes = { attributes: true, attributeFilter: ['data-channel-drop-id', 'data-channel-drop-slug',
+    'data-thread-drop-id', 'data-drop-label', 'data-drop-category', 'data-drawer-parent', 'data-drawer-thread'] };
+  if (rail) observer?.observe(rail, { ...attributes, childList: true, subtree: true });
   const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidate) : null;
   if (rail) sizes?.observe(rail);
-  for (const target of targets) if (!target.inRail) sizes?.observe(target.node);
+  for (const target of targets) {
+    if (target.inRail) continue;
+    sizes?.observe(target.node);
+    observer?.observe(target.node, attributes);
+  }
   rail?.addEventListener('scroll', invalidate, { signal });
   window.addEventListener('resize', invalidate, { signal });
   invalidate();

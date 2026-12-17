@@ -550,6 +550,7 @@ export async function startNativeDragForAttachments(
   opts?: {
     onPreparingChange?: (preparing: boolean) => void;
     shouldCommit?: () => boolean;
+    onCommit?: () => void;
     onDeferredReady?: () => void;
   }
 ): Promise<boolean> {
@@ -567,6 +568,7 @@ export async function startNativeDragForAttachments(
       opts.onDeferredReady?.();
       return false;
     }
+    opts?.onCommit?.();
     try {
       await startNativeDrag(paths, null, dragItems);
     } catch (error) {
@@ -721,18 +723,18 @@ export function beginNativePointerDrag(
     }
     void startNativeDragForAttachments(targets, {
       onPreparingChange: setPreparing,
-      shouldCommit: () => {
-        if (signal.aborted || gesture !== pointerGesture || (workspace && !atEdge)) return false;
-        // Keep the original pointer capture and the AppKit press alive until the files are ready.
+      shouldCommit: () => !signal.aborted && gesture === pointerGesture &&
+        (!workspace || (atEdge && (committed || workspace.active))),
+      // A retry may test whether the press is still valid before the files are ready.
+      onCommit: () => {
         committed = true;
         workspace?.cancel();
-        return true;
       },
       onDeferredReady: () => {
         if (released && gesture === pointerGesture) opts?.onError?.('File staged — drag again to export.');
       }
     }).catch(err => {
-      if (gesture === pointerGesture && (!signal.aborted || released)) {
+      if (gesture === pointerGesture && (!signal.aborted || released) && (!workspace || atEdge)) {
         opts?.onError?.(err instanceof Error ? err.message : String(err || 'Native drag failed'));
       }
     }).finally(() => {

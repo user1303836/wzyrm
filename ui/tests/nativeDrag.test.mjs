@@ -642,7 +642,7 @@ function workspace(t, invoke) {
   function press() {
     native.beginNativePointerDrag(pointer('pointerdown', { clientX: 420, clientY: 290 }), () => [file], { workspace });
   }
-  return { drops, press, unregister, reads: () => reads };
+  return { drops, press, unregister, node, reads: () => reads };
 }
 
 test('internal selection hover uses cached rects, revalidates on drop and never stages a large image', async t => {
@@ -702,4 +702,52 @@ test('desktop uses a short approach to stage large images while retaining the in
   assert.deepEqual(calls, ['prepare_drag_files', 'start_native_drag']);
   pointer('pointerup', { clientX: 100, clientY: 110 });
   assert.deepEqual(drops, []);
+});
+
+test('a recycled row with the same visible title uses its latest identity on release', t => {
+  const { drops, press, node } = workspace(t, () => assert.fail('internal drag started native staging'));
+  press();
+  pointer('pointermove', { clientX: 100, clientY: 110 });
+  node.dataset.threadDropId = 'new-thread';
+  node.dataset.channelDropId = 'another-channel';
+  pointer('pointerup', { clientX: 100, clientY: 110 });
+  assert.equal(drops[0].target.threadId, 'new-thread');
+  assert.equal(drops[0].target.channelId, 'another-channel');
+});
+
+test('a cancelled workspace cannot hand off to the OS after staging finishes', async t => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const { drops, press, unregister } = workspace(t, async cmd => {
+    calls.push(cmd);
+    return pending.promise;
+  });
+  press();
+  pointer('pointermove', { clientX: 898, clientY: 200 });
+  unregister();
+  pending.resolve(['/left']);
+  await flush();
+  pointer('pointerup', { clientX: 898, clientY: 200 });
+  assert.deepEqual(calls, ['prepare_drag_files']);
+  assert.deepEqual(drops, []);
+});
+
+test('a transient export retry leaves an internal thread drop available until native commit', async t => {
+  const retry = Promise.withResolvers();
+  const calls = [];
+  const { drops, press } = workspace(t, async cmd => {
+    calls.push(cmd);
+    if (calls.length === 1) throw new Error('Download interrupted: try again');
+    return retry.promise;
+  });
+  press();
+  pointer('pointermove', { clientX: 898, clientY: 200 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files', 'prepare_drag_files']);
+  pointer('pointermove', { clientX: 120, clientY: 113 });
+  retry.resolve(['/left']);
+  await flush();
+  pointer('pointerup', { clientX: 120, clientY: 113 });
+  assert.equal(drops[0].target.threadId, 'thread');
+  assert.deepEqual(calls, ['prepare_drag_files', 'prepare_drag_files']);
 });
