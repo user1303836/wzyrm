@@ -18,11 +18,12 @@ Open `http://127.0.0.1:4173/` or `http://127.0.0.1:4173/docs/`. Pass `-- --port 
 
 Both `/` and `/docs/` query the public GitHub Releases API (`releases/latest`) client-side and update download URLs and version labels together when a newer complete release is live, falling back cleanly to the bundled release catalog in `site/public/assets/releases.js`.
 
-## Cloudflare Pages
+## Cloudflare Workers (Static Assets)
 
-Connect `user1303836/wzyrm` in Cloudflare Pages with:
+Connect `user1303836/wzyrm` in Cloudflare Workers & Pages with:
 
-- **Root directory:** `site`
+- **Project name:** `wzyrm`
 - **Build command:** `npm run build`
-- **Build output directory:** `dist`
-- **Custom domain:** `wzyrm.com`
+- **Deploy command:** `npx wrangler deploy`
+- **Path (Advanced settings):** `/site`
+- **Custom domain:** `wzyrm.com` (under Settings → Domains & Routes after first deploy)
