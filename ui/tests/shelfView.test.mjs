@@ -46,7 +46,8 @@ test('windowing covers the visible rows including partial rows and clamps after 
 
 test('hover staging never prepares a group, an offline source, generated region, display original or large file', () => {
   assert.equal(canWarmShelf([a]), true);
-  for (const files of [[], [a, b], [{ ...a, storage_backend: 's3' }], [{ ...c, source_offline: true }], [{ ...a, preview_url: '/preview' }],
+  for (const files of [[], [a, b], [{ ...a, storage_backend: 's3' }], [{ ...a, storage_mode: 'linked' }],
+    [{ ...c, source_offline: true }], [{ ...a, preview_url: '/preview' }],
     [{ ...a, width: 3000, height: 3000 }], [{ ...c, size_bytes: 1024 ** 2 + 1 }], [{ ...c, id: 'region-loop' }]]) {
     assert.equal(canWarmShelf(files), false);
   }

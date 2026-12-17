@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { fetchItem, getEffectiveHubUrl, HttpError, isLoopbackHub, postShelfReference } from '../lib/api';
   import { copyAttachments, copyTextWithFallback } from '../lib/assetActions';
   import { saveCaptures } from '../lib/capture';
   import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
   import { copyFeedback } from '../lib/copyFeedback';
+  import { cachedFileIconsOnly } from '../lib/fileIcons';
   import { rovingList } from '../lib/focus';
   import { formatBytes } from '../lib/format';
   import { isEditableTarget } from '../lib/hotkeys';
@@ -39,7 +40,7 @@
     connected?: boolean;
     detached?: boolean;
     onNotify: ExportNotice;
-    onRemoved?: (message: string, restore: () => Promise<unknown>) => void;
+    onRemoved?: (message: string, restore: () => Promise<unknown>, id: string) => void;
     onPosted?: (item: Item, libraryId: string | null) => void;
     onReveal?: (item: Item) => void;
     onClose?: () => void;
@@ -49,6 +50,7 @@
   } = $props();
 
   const native = isTauri();
+  setContext(cachedFileIconsOnly, !native);
   const tools = useMediaTools();
   let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   let root = $state<HTMLElement>();
@@ -83,6 +85,7 @@
   const dropTitle = $derived(dropKind === 'items' ? 'Add to shelf' :
     destination ? `Save in ${channelLabel(destination)} and add to shelf` : 'Choose a channel first');
   const entries = $derived($shelf.entries);
+  const latest = $derived($shelf.history.at(-1));
   const collapsed = $derived(!detached && $shelf.collapsed);
   const open = $derived(detached || (inspector && !collapsed));
   const small = $derived(detached && height < 268);
@@ -176,6 +179,11 @@
 
   $effect(() => {
     if (kind !== 'all' && !kinds.includes(kind)) kind = 'all';
+  });
+
+  $effect(() => {
+    const key = preview?.key;
+    if (key && !entries.some(entry => entry.key === key)) preview = undefined;
   });
 
   $effect(() => {
@@ -308,7 +316,7 @@
       const message = removal.cleared ? 'Shelf cleared' : removal.entries.length === 1
         ? 'Removed from shelf' : `Removed ${removal.entries.length} from shelf`;
       const restore = () => store.restore(removal.id);
-      if (onRemoved) onRemoved(message, restore);
+      if (onRemoved) onRemoved(message, restore, removal.id);
       else onNotify(message, {
         actionLabel: 'Undo', durationMs: 6500, onAction: () => { void restore().catch(report); }
       });
@@ -317,6 +325,16 @@
         rangeBase = undefined;
         selection = new Set(picked.map(row => row.key));
       }
+    } catch (err) { report(err); }
+  }
+
+  async function restoreLatest() {
+    menu = false;
+    if (!latest) return;
+    const store = shelf;
+    try {
+      await store.restore(latest.id);
+      if (store === shelf) onNotify('Restored to shelf');
     } catch (err) { report(err); }
   }
 
@@ -374,7 +392,8 @@
     const targets = entry ? shelfFiles([entry]) : files;
     if (canWarmShelf(targets)) {
       warmTimer = setTimeout(async () => {
-        if (disposed || !isLoopbackHub(getEffectiveHubUrl())) return;
+        if (disposed || !isLoopbackHub(getEffectiveHubUrl()) ||
+          (entry ? !entries.includes(entry) : targets !== files)) return;
         warming = true;
         try { await prepareDragFiles(targets, { eager: true }); }
         catch { /* An explicit drag can retry. */ }
@@ -577,6 +596,11 @@
       {#if duplicates.length}
         <button type="button" title="Keep the first copy of each identical file" onclick={() => remove(duplicates)}>
           <Icon name="layers" size={15} /> Remove {duplicates.length} duplicate {duplicates.length === 1 ? 'file' : 'files'}
+        </button>
+      {/if}
+      {#if latest}
+        <button type="button" onclick={restoreLatest}>
+          <Icon name="reply" size={15} /> {latest.cleared ? 'Restore cleared items' : 'Undo removal'}
         </button>
       {/if}
       <button type="button" aria-label="Clear shelf" onclick={() => remove()}>

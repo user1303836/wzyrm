@@ -29,7 +29,8 @@
   {#if image && image !== failed}
     <img class:favicon use:stripFade src={resolveAssetUrl(image)} width={size} height={size} loading={eager ? 'eager' : 'lazy'} decoding="async" alt="" draggable="false" onerror={() => failed = image ?? ''} />
   {:else if attachment?.kind === 'file' || attachment?.kind === 'document'}
-    <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path} {size} />
+    <FileTypeIcon filename={attachment.filename} localPath={attachment.linked_path}
+      compact={fill && size > 52} size={fill ? Math.min(52, size) : size} />
   {:else}
     <Icon
       name={item.metadata?.kind === 'tab_dump' ? 'app-window' : attachment?.kind === 'audio' ? 'music' :

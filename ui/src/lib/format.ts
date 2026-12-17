@@ -22,6 +22,11 @@ export function formatDuration(ms?: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatMediaLength(ms?: number): string {
+  if (!ms || ms <= 0) return '';
+  return ms < 1000 ? `${ms} ms` : formatDuration(ms);
+}
+
 export function formatDurationPrecise(ms: number): string {
   const clamped = Math.max(0, ms);
   const totalSec = clamped / 1000;

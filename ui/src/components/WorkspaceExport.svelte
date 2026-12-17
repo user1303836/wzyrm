@@ -18,9 +18,8 @@
   } = $props();
 
   const desktop = isTauri();
-  const cutsOnly = $derived(entries.length && entries.every(entry => entry.region));
+  const cutsOnly = $derived(!!entries.length && entries.every(entry => entry.region));
   const format = $derived(cutsOnly ? 'clips to Downloads' : desktop ? 'to a folder' : 'as a ZIP');
-
 
   async function saveZip(name: string, selection: ShelfEntry[], checkLibrary: () => void) {
     const filename = workspaceZipName(name);

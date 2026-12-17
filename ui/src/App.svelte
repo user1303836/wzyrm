@@ -725,6 +725,12 @@
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
   provideShelfMembership(() => $shelf.entries);
+  let shelfUndoIds = new Set<string>();
+  $effect(() => {
+    const active = new Set($shelf.history.map(action => action.id));
+    for (const id of shelfUndoIds) if (!active.has(id)) undo.forget('shelf:' + id);
+    shelfUndoIds = active;
+  });
   $effect(() => {
     if (!auxiliaryWindow && !isPairRoute && activeLibraryId && homeChannel) {
       void shelf.setChannel(homeChannel.slug, homeChannel.id).catch(() => {});
@@ -4720,10 +4726,18 @@
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
-    if (!modalActive && undo.current && isUndoShortcut(e, editing)) {
-      e.preventDefault();
-      void performUndo();
-      return;
+    if (!modalActive && isUndoShortcut(e, editing)) {
+      const latest = $shelf.history.at(-1);
+      if (latest && e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]')) {
+        e.preventDefault();
+        void shelf.restore(latest.id).then(() => showToast('Restored to shelf')).catch(err => showToast(err.message));
+        return;
+      }
+      if (undo.current) {
+        e.preventDefault();
+        void performUndo();
+        return;
+      }
     }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
@@ -6053,7 +6067,7 @@
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             getItems={() => [...items, ...threadReplies, ...pinnedItems]}
-            onRemoved={(message, restore) => offerUndo(message, restore, 'shelf')}
+            onRemoved={(message, restore, id) => offerUndo(message, restore, 'shelf:' + id)}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
         {/key}
         {#if (!activeTabDumpId && !activeArena) || !panels}

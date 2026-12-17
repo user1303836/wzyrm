@@ -1,8 +1,11 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { startHub } from './hub.mjs';
 import { shelfEntry } from '../../src/lib/shelf.ts';
 import { renderWav } from '../../src/lib/sampler/dsp/renderWav.ts';
@@ -82,7 +85,7 @@ async function setup(t) {
     await page.waitForFunction(() => localStorage.wzyrm_library_id);
     return page;
   }
-  return { post, upload, photos, open, context, origin: hub.baseURL };
+  return { post, upload, photos, open, context, origin: hub.baseURL, home: hub.home };
 }
 
 // Exercise migration from the persisted shelf format, using actual item and attachment IDs.
@@ -510,10 +513,12 @@ test('Shelf previews and exports the selected audio interval and drops it when t
   const row = shelfEntry(cut);
   assert.ok(row.region);
   await seed(page, [row]);
+  await dock(page).getByText('250 ms', { exact: true }).waitFor();
   await tiles(page).first().press('Space');
   const preview = page.getByRole('dialog', { name: 'Quick preview' });
   const player = preview.locator('audio');
   await player.waitFor({ state: 'attached' });
+  await preview.getByText('250 ms', { exact: true }).waitFor();
   const src = await player.getAttribute('src');
   assert.ok(src.includes(row.region.content_url), src);
   await page.keyboard.press('Escape');
@@ -656,4 +661,116 @@ test('Shelf handles remapped collect, range growth and reversal, and reorder wit
   await page.waitForFunction(key => document.querySelector('.shelf [data-key]').dataset.key === key, active);
   await button(shelf, 'Close shelf browser').click();
   await files.first().waitFor();
+});
+
+test('Shelf restores individual removals after reload and closes a preview pruned in another window', async t => {
+  const { photos, post, open } = await setup(t);
+  const note = await post('channels/general/items', { body: 'Temporary reference' });
+  const rows = [shelfEntry(note), ...await photos(3)];
+  const page = await open();
+  await seed(page, rows);
+  await tiles(page).nth(1).press('Delete');
+  await expectCount(page, 3);
+  await tiles(page).nth(1).press('Delete');
+  await expectCount(page, 2);
+  await page.reload();
+  const shelf = dock(page);
+  await button(shelf, 'Shelf actions').click();
+  await button(page, 'Undo removal').click();
+  await expectCount(page, 3);
+  await tiles(page).first().press('Control+z');
+  await expectCount(page, 4);
+  assert.deepEqual((await stored(page)).map(row => row.key), rows.map(row => row.key));
+  await tiles(page).first().press('Space');
+  const preview = page.getByRole('dialog', { name: 'Quick preview' });
+  await preview.waitFor();
+  const floating = await open(true);
+  await tiles(floating).first().press('Delete');
+  await preview.waitFor({ state: 'detached' });
+  await expectCount(page, 3);
+  await tiles(page).first().press('Control+z');
+  await expectCount(floating, 4);
+});
+
+test('Shelf in the detached window alone prunes removed threads, channels and stale undo entries', async t => {
+  const { post, open } = await setup(t);
+  const channel = await post('channels', { name: 'Proofs', slug: 'proofs' });
+  const thread = await post('channels/proofs/threads', { title: 'Contact sheets' });
+  const a = await post('channels/proofs/items', { body: 'Annotations', thread_id: thread.id });
+  const b = await post('channels/proofs/items', { body: 'Key frame' });
+  const c = await post('channels/general/items', { body: 'Kept elsewhere' });
+  const page = await open();
+  await seed(page, [a, b, c].map(item => shelfEntry(item)));
+  const floating = await open(true);
+  await tiles(floating).first().waitFor();
+  await page.close();
+  await tiles(floating).nth(1).press('Delete');
+  await expectCount(floating, 2);
+  assert.ok((await floating.request.delete('/api/v1/threads/' + thread.id)).ok());
+  await expectCount(floating, 1);
+  assert.ok((await floating.request.delete('/api/v1/channels/' + channel.id)).ok());
+  await floating.waitForFunction(() => JSON.parse(localStorage['wzyrm_shelf:' + localStorage.wzyrm_library_id]).history.length === 0);
+  assert.deepEqual((await stored(floating)).map(entry => entry.item.id), [c.id]);
+});
+
+test('Shelf recognizes a real video poster, bounded waveform, document, link and multi-file post together', async t => {
+  const fixture = await setup(t);
+  const { home, open, context, upload } = fixture;
+  const path = join(home, 'cut.mp4');
+  try {
+    execFileSync('ffprobe', ['-version'], { timeout: 3000 });
+    const image = fileURLToPath(new URL('../../../site/public/shared/samples/mj-06.jpg', import.meta.url));
+    execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-loop', '1', '-i', image,
+      '-r', '12', '-t', '2', '-vf', 'scale=480:270:force_original_aspect_ratio=increase,crop=480:270,format=yuv420p',
+      '-c:v', 'libx264', '-preset', 'ultrafast', path], { timeout: 10000 });
+  } catch (err) {
+    if (err.code === 'ENOENT') return t.skip('Requires ffmpeg and ffprobe');
+    throw err;
+  }
+  const movie = await upload([['Opening shot.mp4', new Blob([await readFile(path)], { type: 'video/mp4' })]]);
+  const { entries, sound } = await collection(fixture);
+  const document = await upload([['Timing cues.txt', new Blob(['Fade in after the downbeat'], { type: 'text/plain' })]], 'visual');
+  async function complete(item, ready) {
+    for (let i = 0; i < 40; i++) {
+      const row = await (await context.request.get('/api/v1/items/' + item.id)).json();
+      if (ready(row.attachments[0])) return shelfEntry(row);
+      await delay(100);
+    }
+    assert.fail('Media details did not arrive for ' + item.attachments[0].filename);
+  }
+  const audio = await complete(sound, file => file.waveform?.length && file.duration_ms);
+  const video = await complete(movie, file => file.thumb_url && file.duration_ms);
+  const page = await open();
+  await grid(page);
+  const rows = [entries[0], entries[1], entries[2], audio, video, shelfEntry(document), ...entries.slice(4, -1)];
+  const iconRequests = [];
+  page.on('request', request => { if (request.url().includes('/api/v1/ext-icons/')) iconRequests.push(request.url()); });
+  await seed(page, rows);
+  const shelf = dock(page);
+  await shelf.locator('.wave path').waitFor();
+  await tiles(page).nth(4).hover();
+  await shelf.getByRole('tooltip').filter({ hasText: 'Opening shot.mp4' }).waitFor();
+  if (shots) await page.screenshot({ path: join(shots, 'shelf-overhaul-hover-light.png'), animations: 'disabled' });
+  await button(shelf, 'Browse shelf').click();
+  await button(shelf, 'Files').waitFor();
+  await fit(page);
+  await capture(page, 'mixed');
+  for (const [type, title] of [['Video', 'Opening shot.mp4'], ['Audio', 'Rhodes 92bpm.wav'], ['Files', 'Timing cues.txt']]) {
+    await button(shelf, type).click();
+    assert.equal(await tiles(page).count(), 1);
+    assert.equal(await tiles(page).first().getAttribute('aria-label'), 'Preview ' + title);
+  }
+  await button(shelf, 'Video').click();
+  assert.equal(await shelf.locator('.mark').innerText(), '0:02');
+  await shelf.locator('.art img').evaluate(img => img.decode());
+  await button(shelf, 'Files').click();
+  await tiles(page).first().press('Space');
+  await page.getByRole('dialog', { name: 'Quick preview' }).locator('[data-file-type-icon="txt"]').waitFor();
+  await page.keyboard.press('Escape');
+  assert.deepEqual(iconRequests, []);
+  await button(shelf, 'All').click();
+  await button(shelf, 'Links').click();
+  assert.equal(await tiles(page).count(), 1);
+  await button(shelf, 'Close shelf browser').click();
+  await expectCount(page, 18);
 });

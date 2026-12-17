@@ -3,6 +3,7 @@ import { getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders, uploadExtIcon
 import { getFileTypeIcon, isTauri } from './native';
 
 const EXT_RE = /^[a-z0-9]{1,16}$/;
+export const cachedFileIconsOnly = Symbol('cachedFileIconsOnly');
 
 const resolvedCache = new Map<string, string | null>();
 const inflight = new Map<string, Promise<string | null>>();

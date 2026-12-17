@@ -1,5 +1,5 @@
 import { channelLabel } from './channels.ts';
-import { fileExtension, formatBytes, formatDuration } from './format.ts';
+import { fileExtension, formatBytes, formatMediaLength } from './format.ts';
 import { largeImage } from './imagePreview.ts';
 import { itemTitle } from './quickFind.ts';
 import type { ShelfEntry } from './shelf';
@@ -40,7 +40,7 @@ export function shelfDetails(entry: ShelfEntry) {
   const count = !entry.attachment && !entry.region ? entry.item.attachments?.length ?? 0 : 1;
   const size = count > 1 ? entry.item.attachments!.reduce((n, f) => n + f.size_bytes, 0) : file?.size_bytes;
   const length = entry.region ? Number(entry.item.metadata?.end_ms) - Number(entry.item.metadata?.start_ms) : file?.duration_ms;
-  const duration = length ? formatDuration(length) : '';
+  const duration = formatMediaLength(length);
   const type = count > 1 ? `${count} files` : file ? fileExtension(file.filename) : kind === 'link' ? domain(entry) || 'Link' : 'Note';
   const detail = [type, duration, size && !entry.region && formatBytes(size), file?.source_offline && 'Offline'].filter(Boolean).join(' · ');
   const caption = [count > 1 ? null : type, size && !entry.region && formatBytes(size)].filter(Boolean).join(' · ') || type;
@@ -82,10 +82,10 @@ export function shelfRange(length: number, offset: number, viewport: number, ste
 
 export function canWarmShelf(files: Attachment[]) {
   const f = files[0];
-  return files.length === 1 && !f.source_offline && f.storage_backend !== 's3' && !largeImage(f) && f.size_bytes > 0 &&
+  return files.length === 1 && !f.source_offline && f.storage_backend !== 's3' && f.storage_mode !== 'linked' &&
+    !largeImage(f) && f.size_bytes > 0 &&
     f.size_bytes <= 1024 * 1024 && !f.id.startsWith('region-') && !f.id.startsWith('note-');
 }
-
 
 export function duplicateFileKeys(entries: ShelfEntry[]) {
   const seen = new Set<string>();

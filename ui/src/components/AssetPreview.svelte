@@ -2,7 +2,7 @@
   import ImagePreview from './ImagePreview.svelte';
   import { channelLabel } from '../lib/channels';
   import { resolveAssetUrl } from '../lib/api';
-  import { formatBytes, formatDuration } from '../lib/format';
+  import { formatBytes, formatMediaLength } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
   import { matchedLink } from '../lib/quickFind';
   import { exclusiveVideo } from '../lib/mediaPlayback';
@@ -71,7 +71,7 @@
           {#if !attachment.source_offline}<Icon name="grip" size={13} />{/if}
           <span>{attachment.metadata?.friendly_type || attachment.mime_type}</span>
           {#if attachment.width && attachment.height}<span>{attachment.width} × {attachment.height}</span>{/if}
-          {#if attachment.duration_ms}<span>{formatDuration(attachment.duration_ms)}</span>{/if}
+          {#if attachment.duration_ms}<span>{formatMediaLength(attachment.duration_ms)}</span>{/if}
           {#if attachment.id !== 'region-' + item.id}<span>{formatBytes(attachment.size_bytes)}</span>{/if}
         </div>
       </div>
