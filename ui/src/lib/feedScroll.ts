@@ -8,6 +8,14 @@ export interface FeedAnchor {
   offset: number;
 }
 
+type RevealRow = (id: string, rowKey?: string) => void;
+const windows = new WeakMap<HTMLElement, RevealRow>();
+
+export function registerFeedWindow(viewport: HTMLElement, reveal: RevealRow) {
+  windows.set(viewport, reveal);
+  return () => { windows.delete(viewport); };
+}
+
 function rowKey({ dataset }: HTMLElement) {
   return dataset.sheetCell ?? dataset.fileRow ?? dataset.audioRow ?? dataset.attachmentId;
 }
@@ -31,6 +39,7 @@ export function captureFeedAnchor(viewport: HTMLElement, focused?: string | null
 }
 
 export function restoreFeedAnchor(viewport: HTMLElement, anchor: FeedAnchor, switching = false) {
+  windows.get(viewport)?.(anchor.id, anchor.rowKey);
   const selector = `[data-item-id="${CSS.escape(anchor.id)}"]`;
   const row = (anchor.rowKey && Array.from(viewport.querySelectorAll<HTMLElement>(selector)).find(el => rowKey(el) === anchor.rowKey))
     || viewport.querySelector<HTMLElement>(selector);
@@ -178,6 +187,7 @@ export function visibleAnchor(viewport: HTMLElement) {
 
 export function restoreAnchor(viewport: HTMLElement, anchor?: { id: string; offset: number }) {
   if (!anchor) return false;
+  windows.get(viewport)?.(anchor.id);
   const row = viewport.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
   if (!row) return false;
   viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;

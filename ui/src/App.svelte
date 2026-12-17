@@ -3266,7 +3266,9 @@
     const scroll = feedScroll;
     void tick().then(checkFeedPosition);
     navigation.push(before);
-    if (viewport && anchor) void tick().then(() => {
+    if (viewport && anchor) void tick().then(async () => {
+      // Grid attaches its scroll position after its first width measurement.
+      if (mode === 'grid') await tick();
       if (scroll !== feedScroll || viewport !== feedViewportEl) return;
       scroll.release();
       const row = restoreFeedAnchor(viewport, anchor, true);

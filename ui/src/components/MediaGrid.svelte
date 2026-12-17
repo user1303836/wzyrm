@@ -1,6 +1,7 @@
 <script lang="ts">
   import { thumbnailSource } from '../lib/imagePreview';
-  import { tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
+  import { registerFeedWindow } from '../lib/feedScroll';
   import {
     dayHeaderHeight, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
     type Rect, type SheetPreferences
@@ -109,6 +110,7 @@
   let width = $state(0);
   let canvasLeft = $state(0);
   let viewportHeight = $state(0);
+  let windowTop = $state(0);
   let focused = $state('');
   let collapsed = $state.raw(new Set<string>());
   let expanded = $state.raw(new Set<string>());
@@ -290,6 +292,48 @@
   });
   const gridAttachments = $derived(sheet.cells.flatMap(cell => cell.file ? [cell.file] : []));
   const focusedCell = $derived(cellFor(focused));
+  const windowed = $derived(!!scrollContainer && sheet.cells.length > 80);
+  const tabStop = $derived(focusedCell ?? sheet.cells[0]);
+
+  // Keep the full geometry for ranges, marquee and preview order. Only mount nearby cells.
+  function visibleCells(cells: typeof sheet.cells) {
+    if (!windowed) return cells;
+    const top = windowTop - 480, bottom = windowTop + viewportHeight + 480;
+    const active = tabStop;
+    return cells.filter(cell => cell === active || (cell.y < bottom && cell.y + cell.height > top)
+      || (cell.tile.position === 0 && frames.has(cell.tile.key)));
+  }
+
+  function reveal(cell: typeof focusedCell) {
+    if (!cell || !windowed) return;
+    if (cell.y + cell.height < windowTop || cell.y > windowTop + viewportHeight) {
+      flushSync(() => { windowTop = Math.max(0, cell.y - viewportHeight / 2); });
+    }
+  }
+
+  $effect(() => {
+    const viewport = scrollContainer;
+    if (!viewport) return;
+    let pending = 0;
+    let top = viewport.scrollTop;
+    windowTop = top;
+    const update = () => {
+      top = viewport.scrollTop;
+      if (lock?.scrollTop !== top) lock = undefined;
+      if (!pending) pending = requestAnimationFrame(() => {
+        pending = 0;
+        windowTop = top;
+      });
+    };
+    const unregister = registerFeedWindow(viewport, (id, key) =>
+      reveal((key && cellFor(key)) || sheet.cells.find(cell => cell.tile.item.id === id)));
+    viewport.addEventListener('scroll', update, { passive: true });
+    return () => {
+      cancelAnimationFrame(pending);
+      unregister();
+      viewport.removeEventListener('scroll', update);
+    };
+  });
   let showStackNotice = $state(false);
   $effect(() => {
     if (!showStackNotice || checking) return;
@@ -302,6 +346,7 @@
   });
 
   function cellFor(key: string) {
+    if (!key) return;
     return sheet.cells.find(cell => cell.tile.key === key) ??
       sheet.cells.find(({ tile }) => tile.position === 0 && tile.stack?.keys.includes(key));
   }
@@ -338,21 +383,22 @@
 
   function reflow(available: number, next?: SheetPreferences) {
     const viewport = scrollContainer;
-    if (viewport && lock?.scrollTop !== viewport.scrollTop) {
+    if (viewport && !lock) {
       const { scrollTop } = viewport;
       const anchor = sheetAnchor(sheet.cells, focusedCell, { x: 0, y: scrollTop, width, height: viewportHeight });
-      lock = anchor && { key: anchor.tile.key, offset: anchor.y + anchor.height / 2 - scrollTop, scrollTop };
+      lock = anchor ? { key: anchor.tile.key, offset: anchor.y + anchor.height / 2 - scrollTop, scrollTop }
+        : { key: '', offset: 0, scrollTop };
     }
     width = available;
     if (next) onPreferences(next);
     const current = lock;
-    if (!viewport || !current) return;
+    if (!viewport || !current?.key) return;
     void tick().then(() => {
       if (!canvas?.isConnected || lock !== current) return;
       const moved = cellFor(current.key);
       if (!moved) return;
       viewport.scrollTop = moved.y + moved.height / 2 - current.offset;
-      current.scrollTop = viewport.scrollTop;
+      windowTop = current.scrollTop = viewport.scrollTop;
     });
   }
 
@@ -448,6 +494,7 @@
       for (const { file } of range) if (file) files.set(file.id, file);
       onSelectFiles([...files.values()]);
     } else extension = undefined;
+    reveal(cell);
     const target = canvas.querySelector<HTMLElement>(
       `[data-sheet-cell="${CSS.escape(cell.tile.key)}"] :is(button, a)`
     );
@@ -600,7 +647,7 @@
               </button>
             </h2>
           {/if}
-          {#each group.cells as cell (cell.tile.key)}
+          {#each visibleCells(group.cells) as cell (cell.tile.key)}
             {@const tile = cell.tile}
             {@const stack = tile.stack}
             {@const frame = stack && frames.get(stack.lead)}
@@ -736,7 +783,7 @@
           aria-label={folded ? `Expand stack of ${stack.files.length} images, cover ${att.filename}` : `${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
           aria-expanded={folded ? false : undefined}
           title={folded ? `Click to expand · Space to preview · Drag ${att.filename}` : undefined}
-          tabindex={tile.key === (focusedCell ?? sheet.cells[0])?.tile.key ? 0 : -1}
+          tabindex={tile.key === tabStop?.tile.key ? 0 : -1}
           draggable={!inTauri && !att.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([att], { eager: true })}
           onpointerdown={(e) => handlePointerDown(e, att)}
@@ -802,8 +849,10 @@
         title={folded ? 'Select cover only' : 'Select (Cmd/Ctrl+Click, Shift+Click range)'}>
         {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
       </button>
-      <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
-        {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
+      {#if att.tags?.length}
+        <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
+          {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
+      {/if}
       {#if att.kind === 'video'}
         <span class="video-label font-mono-meta">
           <Icon name="play" size={10} />
