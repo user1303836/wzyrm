@@ -43,7 +43,7 @@
   }
 
   $effect(() => {
-    const dispose = watchDragReset(reset);
+    const dispose = watchDragReset(reset, new AbortController(), true);
     return () => { dispose(); reset(); };
   });
 

@@ -160,7 +160,6 @@
     const targets = entry ? shelfFiles([entry]) : files;
     if (entry) {
       origin = { key: entry.key, x: e.clientX, y: e.clientY, pointer: e.pointerId };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     }
     if (entry ? tools.missing && entry.region : needsTools) {
       if (!entry) prompt?.show();

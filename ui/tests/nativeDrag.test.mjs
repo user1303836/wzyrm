@@ -31,12 +31,39 @@ function desktop(t, invoke) {
 const files = ['left', 'right'].map(id => ({ id, filename: id + '.wav', content_url: '/' + id }));
 const flush = () => new Promise(setImmediate);
 function pointer(type, data = {}) {
+  const { trusted = false, ...fields } = data;
   const event = Object.assign(new Event(type, { cancelable: true }), {
-    clientX: 0, clientY: 0, pointerId: 1, isPrimary: true, button: 0, buttons: 1, ...data
+    clientX: 0, clientY: 0, pointerId: 1, isPrimary: true, button: 0, buttons: 1, ...fields
   });
+  if (trusted) Object.defineProperty(event, 'isTrusted', { value: true });
   window.dispatchEvent(event);
   return event;
 }
+
+test('only a captured, trusted Mac mouse drag can defer an empty buttons mask to AppKit', async t => {
+  const starts = [];
+  desktop(t, async (cmd, args) => cmd === 'prepare_drag_files' ? ['/left'] : starts.push(args.paths));
+  t.after(() => { delete navigator.platform; });
+  let captured;
+  window.setPointerCapture = id => captured = id;
+  window.hasPointerCapture = id => captured === id;
+  window.releasePointerCapture = () => captured = null;
+  window.addEventListener('pointerdown', event => native.beginNativePointerDrag(event, () => [files[0]]));
+  for (const [platform, pointerType, trusted, lost] of [
+    ['Win32', 'mouse', true], ['MacIntel', 'touch', true], ['MacIntel', 'mouse', false],
+    ['MacIntel', 'mouse', true, true], ['MacIntel', 'mouse', true]
+  ]) {
+    Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+    pointer('pointerdown', { buttons: 0, pointerType, trusted });
+    if (lost) captured = null;
+    pointer('pointermove', { buttons: 0, clientX: 18, pointerType, trusted });
+    await flush();
+    const expected = platform === 'MacIntel' && pointerType === 'mouse' && trusted && !lost;
+    assert.deepEqual(starts.splice(0), expected ? [['/left']] : []);
+    if (expected) assert.equal(captured, null);
+    pointer('pointerup');
+  }
+});
 
 test('native recognition survives a transient button sample and an unrelated pointer release', async t => {
   const calls = [];
@@ -57,6 +84,83 @@ test('native recognition survives a transient button sample and an unrelated poi
   await flush();
   assert.deepEqual(calls, ['prepare_drag_files', 'start_native_drag']);
   assert.deepEqual(errors, []);
+});
+
+test('becoming visible between the activating press and movement preserves a drag', async t => {
+  const starts = [];
+  desktop(t, async (cmd, args) => cmd === 'prepare_drag_files' ? ['/left'] : starts.push(args.paths));
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]]);
+  pointer('visibilitychange');
+  pointer('focus');
+  pointer('pointermove', { clientX: 12 });
+  await flush();
+  assert.deepEqual(starts, [['/left']]);
+  native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]]);
+  document.hidden = true;
+  pointer('visibilitychange');
+  pointer('pointermove', { clientX: 12 });
+  await flush();
+  assert.equal(starts.length, 1);
+});
+
+test('a held drag retries a broken prewarm exactly once without waiting for another move', async t => {
+  for (const eager of [true, false]) {
+    const first = Promise.withResolvers();
+    const attempts = [], starts = [], errors = [];
+    desktop(t, async (cmd, args) => {
+      if (cmd === 'start_native_drag') return starts.push(args.paths);
+      attempts.push(args.eager);
+      return attempts.length === 1 ? first.promise : ['/ready'];
+    });
+    native.clearDragCache();
+    if (eager) native.prewarmDragAttachments([files[0]], { eager: true });
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], { onError: msg => errors.push(msg) });
+    pointer('pointermove', { clientX: 9 });
+    first.reject('Download interrupted: connection reset');
+    await flush();
+    assert.deepEqual(attempts, [eager, false]);
+    assert.deepEqual(starts, [['/ready']]);
+    assert.deepEqual(errors, []);
+    pointer('pointerup');
+  }
+});
+
+test('interrupted preparation never retries after release, removal, scope change or denial', async t => {
+  let first, calls;
+  desktop(t, async cmd => {
+    calls.push(cmd);
+    return first.promise;
+  });
+  const file = { ...files[0], item_id: 'item' };
+  for (const cause of ['pointerup', 'pointercancel', 'blur', 'remove', 'scope', 'denied', 'repeated']) {
+    native.clearDragCache();
+    first = Promise.withResolvers();
+    calls = [];
+    const errors = [];
+    native.beginNativePointerDrag(pointer('pointerdown'), () => [file], { onError: msg => errors.push(msg) });
+    pointer('pointermove', { clientX: 12 });
+    if (cause === 'remove') native.reconcileDragFiles(file.item_id);
+    else if (cause === 'scope') window.library = 'new';
+    else if (cause !== 'denied' && cause !== 'repeated') pointer(cause);
+    first.reject(cause === 'denied' ? 'Could not download the file (HTTP 403 Forbidden).' : 'Download interrupted: connection reset');
+    await flush();
+    assert.deepEqual(calls, Array(cause === 'repeated' ? 2 : 1).fill('prepare_drag_files'), cause);
+    assert.equal(errors.length, ['pointercancel', 'blur'].includes(cause) ? 0 : 1, cause);
+  }
+});
+
+test('a library change before movement explains the interrupted drag and never exports old paths', async t => {
+  const calls = [], errors = [];
+  desktop(t, async cmd => { calls.push(cmd); return ['/old']; });
+  native.beginNativePointerDrag(pointer('pointerdown'), () => [files[0]], { onError: msg => errors.push(msg) });
+  window.library = 'new';
+  pointer('pointermove', { clientX: 12 });
+  await flush();
+  assert.deepEqual(calls, ['prepare_drag_files']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /library changed/i);
 });
 
 test('a lost pointerup cannot start the old file or dismiss a newer preview', async t => {

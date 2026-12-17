@@ -2762,6 +2762,87 @@ async function openDragPage(t) {
   return page;
 }
 
+test('desktop drag works on every Stream image layout without hover or a competing web drag', async t => {
+  const page = await openDragPage(t);
+  await page.evaluate(() => {
+    window.staging.resolve();
+    window.addEventListener('pointerenter', event => event.stopImmediatePropagation(), true);
+  });
+  for (const count of [1, 2, 3, 4, 6]) {
+    const names = Array.from({ length: count }, (_, index) => `group-${count}-${index}.png`);
+    const { card } = await uploadImages(page, names);
+    const images = card.locator('[data-preview-id] img');
+    assert.equal(await images.count(), count);
+    for (const img of await images.all()) {
+      await img.hover();
+      const { x, y, width, height } = await img.boundingBox();
+      await page.mouse.down();
+      const { name, draggable, css, cancelled } = await img.evaluate(el => {
+        const attempt = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+        return { name: el.alt, draggable: el.draggable, css: getComputedStyle(el).webkitUserDrag,
+          cancelled: !el.dispatchEvent(attempt) };
+      });
+      assert.deepEqual([draggable, css, cancelled], [false, 'none', true], name);
+      await page.mouse.move(x + width / 2 + 12, y + height / 2);
+      await page.waitForFunction(() => window.exports.length);
+      await page.mouse.up();
+      assert.deepEqual(await page.evaluate(() => window.exports.splice(0)), [['/' + name]]);
+      assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+    }
+  }
+});
+
+test('Escape cancels an in-flight desktop drag before dismissing Lightbox or Quick Find', async t => {
+  const page = await openDragPage(t);
+  const { card, post } = await uploadImages(page, ['esc.png']);
+  const cancel = async (target, dialog) => {
+    await target.hover();
+    const box = await target.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2);
+    const preview = page.locator('[data-drag-preview]');
+    await preview.waitFor();
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'detached' });
+    assert.ok(await dialog.isVisible());
+    await page.mouse.up();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  };
+  await card.getByAltText('esc.png').click();
+  const viewer = page.locator('[data-wzyrm-part="lightbox"]');
+  await cancel(viewer.getByRole('button', { name: 'Drag', exact: true }), viewer);
+  await page.getByRole('button', { name: 'Quick Find', exact: true }).click();
+  const results = page.locator('#qf-results');
+  await cancel(results.locator(`[data-attachment-id="${post.attachments[0].id}"]`).first(), results);
+  await page.evaluate(() => window.staging.resolve());
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+});
+
+test('desktop image drag keeps the preview button through a thumbnail swap and releases capture on handoff', async t => {
+  const page = await openDragPage(t);
+  const { card } = await uploadImages(page, ['swap.png']);
+  const button = card.locator('[data-preview-id]');
+  const img = button.locator('img');
+  await img.hover();
+  await button.evaluate(el => el.addEventListener('pointerdown', e => { window.pointer = e.pointerId; }));
+  await page.mouse.down();
+  const capture = () => button.evaluate(el => el.hasPointerCapture(window.pointer));
+  assert.ok(await capture());
+  const { x, y, width, height } = await img.boundingBox();
+  await img.evaluate(el => el.replaceWith(el.cloneNode()));
+  await page.mouse.move(x + width / 2 + 14, y + height / 2);
+  await page.locator('[data-drag-preview]').waitFor();
+  await page.evaluate(() => window.staging.resolve());
+  await page.waitForFunction(() => window.exports.length === 1);
+  assert.equal(await capture(), false);
+  assert.deepEqual(await page.evaluate(() => window.exports), [['/swap.png']]);
+  await page.mouse.up();
+  assert.equal(await page.locator('[data-wzyrm-part="lightbox"]').count(), 0);
+  await button.click();
+  await page.locator('[data-wzyrm-part="lightbox"]').waitFor();
+});
+
 test('a slow desktop image drag survives child handlers and never opens a preview on release', async t => {
   const page = await openDragPage(t);
   const { card } = await uploadImages(page, ['first.png', 'second.png']);
