@@ -48,26 +48,37 @@ try {
   await session.send('Performance.enable');
   const metrics = async () => Object.fromEntries((await session.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
   const before = await metrics();
-  const move = await page.evaluate(async () => {
+  const settle = await page.evaluate(async () => {
     const preview = document.querySelector('[data-drag-preview]');
-    const start = performance.now();
-    window.move(110, 390);
-    let frames = 0, distance;
-    do {
-      await window.frame();
-      frames++;
-      distance = Math.abs(new DOMMatrix(preview.style.transform).m41 - 124);
-    } while (distance > 1 && frames < 60);
-    const settleMs = performance.now() - start;
+    const samples = [];
+    for (let i = 0; i < 11; i++) {
+      const x = i % 2 ? 610 : 110;
+      const start = performance.now();
+      window.move(x, 390);
+      let frames = 0, distance;
+      do {
+        await window.frame();
+        frames++;
+        distance = Math.abs(new DOMMatrix(preview.style.transform).m41 - (x + 14));
+      } while (distance > 1 && frames < 60);
+      samples.push({ frames, ms: performance.now() - start });
+    }
+    return samples;
+  });
+  const settled = await metrics();
+  const sorted = settle.map(s => s.ms).sort((a,b) => a-b);
+  console.log('500px preview steps', settle.map(s => s.frames).join(', '), 'frames, median ms', sorted[5], 'max ms', sorted.at(-1),
+    'CDP layouts', settled.LayoutCount - before.LayoutCount, 'styles', settled.RecalcStyleCount - before.RecalcStyleCount);
+  const move = await page.evaluate(() => {
     window.hitCount = window.hitMs = window.reads = 0;
     const n = 5000;
     const now = performance.now();
     for (let i = 0; i < n; i++) window.move(95 + i % 20, 365 + i % 10);
-    return { frames, settleMs, dispatchMs: (performance.now() - now) / n, hitMs: window.hitMs / n,
+    return { dispatchMs: (performance.now() - now) / n, hitMs: window.hitMs / n,
       elementsFromPoint: window.hitCount, rectReads: window.reads };
   });
   const after = await metrics();
-  console.log('Preview', move, 'CDP layouts', after.LayoutCount - before.LayoutCount, 'styles', after.RecalcStyleCount - before.RecalcStyleCount);
+  console.log('Preview burst', move, 'CDP layouts', after.LayoutCount - settled.LayoutCount, 'styles', after.RecalcStyleCount - settled.RecalcStyleCount);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await page.getByRole('button', { name: 'Grid', exact: true }).click();
@@ -79,6 +90,7 @@ try {
   await page.mouse.down();
   await page.mouse.move(x + 160, y + 150);
   await page.locator('[data-sheet-marquee]').waitFor();
+  const beforeSheet = await metrics();
   const sheet = await page.evaluate(async ({ x, y }) => {
     const surface = document.querySelector('[aria-label="Contact sheet"]');
     const sample = [];
@@ -104,7 +116,12 @@ try {
     return { cells: document.querySelectorAll('[data-sheet-cell]').length,
       msPerFrame: sample.reduce((a,b) => a+b) / sample.length, p95: sample[Math.floor(.95 * sample.length)], rectReads: window.reads };
   }, { x, y });
+  const afterSheet = await metrics();
   console.log('Marquee dispatch + rAF callbacks', sheet);
+  for (const key of ['ScriptDuration', 'RecalcStyleDuration', 'LayoutDuration', 'LayoutCount']) {
+    const delta = afterSheet[key] - beforeSheet[key];
+    console.log(key, key.endsWith('Count') ? delta : (1000 * delta / 90).toFixed(4) + ' ms/sample');
+  }
   await page.mouse.up();
   if (await page.locator('[data-thread-drop-id]').count()) {
     const { hitTarget } = await import('../../src/lib/dragTargets.ts');

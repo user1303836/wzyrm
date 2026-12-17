@@ -40,7 +40,7 @@
     onPreferences,
     onFocusItem,
     onSelectFiles,
-    selectedIds: committedIds = new Set<string>(),
+    selectedIds = new Set<string>(),
     selectedPosts = [],
     selectedAttachments = [],
     scrollContainer = null,
@@ -103,9 +103,11 @@
     | { kind: 'note'; key: string; item: Item };
 
   const inTauri = isTauri();
-  let previewIds = $state.raw<Set<string>>();
-  const selectedIds = $derived(previewIds ?? committedIds);
-  const selectionMode = $derived(selectedIds.size > 0);
+  // Each tile subscribes only to its own live change. The committed selection stays untouched until release.
+  const previewSelection = $state<Record<string, boolean>>({});
+  function isSelected(id: string) {
+    return previewSelection[id] ?? selectedIds.has(id);
+  }
   let suppressClickAfterDrag = false;
   let scrubId = $state<string | null>(null);
   let scrubX = $state(0);
@@ -461,7 +463,7 @@
       const range = sheet.cells.slice(Math.min(start, next), Math.max(start, next) + 1);
       const files = new Map(base.map(att => [att.id, att]));
       for (const { file } of range) if (file) files.set(file.id, file);
-      onSelectFiles([...files.values()]);
+      onSelectFiles([...files.values()], selectedPosts);
     } else extension = undefined;
     const target = canvas.querySelector<HTMLElement>(
       `[data-sheet-cell="${CSS.escape(cell.tile.key)}"] :is(button, a)`
@@ -504,7 +506,7 @@
   let drag: {
     id: number; capture: HTMLElement; controller: AbortController;
     startX: number; startY: number; clientX: number; clientY: number;
-    original: Picked[]; picks: Picked[]; mode: ReturnType<typeof marqueeMode>; onTile: boolean;
+    original: Picked[]; picks: Picked[]; ids: Set<string>; mode: ReturnType<typeof marqueeMode>; onTile: boolean;
     bounds: Rect; top: number; bottom: number; lastTime: number; remainder: number;
   } | undefined;
   let frame = 0;
@@ -537,7 +539,7 @@
     drag = {
       id: e.pointerId, capture, controller: new AbortController(), bounds, top: 0, bottom: 0,
       startX: e.clientX - bounds.left, startY: e.clientY - bounds.top,
-      clientX: e.clientX, clientY: e.clientY, original, picks: original,
+      clientX: e.clientX, clientY: e.clientY, original, picks: original, ids: selectedIds,
       mode: marqueeMode(e), onTile: !!cell, lastTime: 0, remainder: 0
     };
     measureMarquee(scrollContainer, bounds);
@@ -568,10 +570,13 @@
     const rect = marqueeInCanvas(drag, drag.clientX, drag.clientY, drag.bounds, scrollTop);
     marquee = rect;
     const next = marqueeSelection(selectable, rect, drag.original, drag.mode);
-    if (next.length !== selectedIds.size || next.some(file => !selectedIds.has(file.id))) {
-      drag.picks = next;
-      previewIds = new Set(next.map(file => file.id));
-    }
+    const previous = drag.ids;
+    if (next.length === previous.size && next.every(file => previous.has(file.id))) return;
+    const ids = new Set(next.map(file => file.id));
+    for (const id of previous) if (!ids.has(id)) previewSelection[id] = false;
+    for (const id of ids) if (!previous.has(id)) previewSelection[id] = true;
+    drag.ids = ids;
+    drag.picks = next;
   }
 
   function moveMarquee(e: PointerEvent) {
@@ -608,7 +613,7 @@
     cancelAnimationFrame(frame);
     frame = 0;
     marquee = undefined;
-    previewIds = undefined;
+    for (const id of Object.keys(previewSelection)) delete previewSelection[id];
   }
 </script>
 
@@ -640,7 +645,7 @@
       {/if}
     </div>
   {/if}
-  <div class="surface" role="group" aria-label="Contact sheet" class:selecting={!!marquee}
+  <div class="surface" role="group" aria-label="Contact sheet" class:selecting={!!marquee} class:has-selection={selectedIds.size > 0}
     onpointerdowncapture={startMarquee}
     oncontextmenucapture={(e) => {
       if (drag && e.ctrlKey && e.button === 0) {
@@ -675,7 +680,7 @@
             {@const stack = tile.stack}
             {@const frame = stack && frames.get(stack.lead)}
             {#if stack && frame && tile.position === 0}
-              {@const allSelected = stack.files.every(file => selectedIds.has(file.id))}
+              {@const allSelected = stack.files.every(file => isSelected(file.id))}
               <div class="stack-frame" style:top={`${frame.y}px`} style:height={`${frame.height}px`}>
                 <div class="stack-header" role="group" aria-label="Expanded stack"
                   data-browse-nav onfocusin={() => focusTile(tile)}>
@@ -685,7 +690,7 @@
                   <span>{stack.files.length} {stack.exact ? 'identical' : 'similar'}</span>
                   <button type="button" aria-label={allSelected ? 'Deselect stack' : 'Select all in stack'}
                     title={allSelected ? 'Deselect stack' : 'Select all in stack'} aria-pressed={allSelected}
-                    onclick={() => onSelectFiles(selectVisible(selectedAttachments, stack.files, allSelected))}>
+                    onclick={() => onSelectFiles(selectVisible(selectedAttachments, stack.files, allSelected), selectedPosts)}>
                     <Icon name="check-circle" size={14} /><span>{allSelected ? 'Deselect' : 'Select all'}</span>
                   </button>
                   <button type="button" aria-label={`Compare cover with ${stack.compare.filename}`}
@@ -699,7 +704,7 @@
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
-              class:selected={selectedIds.has(cell.file?.id ?? tile.item.id)}
+              class:selected={isSelected(cell.file?.id ?? tile.item.id)}
               style:left={`${cell.x}px`} style:top={`${cell.y}px`}
               style:width={`${cell.width}px`} style:height={`${cell.height}px`}
               draggable={tile.kind !== 'attachment' && !inTauri && !tile.item._queued}
@@ -713,7 +718,7 @@
       {/each}
       {#if marquee}
         <div class="marquee" data-sheet-marquee style:transform={`translate3d(${marquee.x}px, ${marquee.y}px, 0)`}
-          style:width={`${marquee.width}px`} style:height={`${marquee.height}px`}></div>
+          style:--w={`${marquee.width}px`} style:--h={`${marquee.height}px`}></div>
       {/if}
     </div>
   </div>
@@ -777,7 +782,7 @@
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const thumbnail = thumbnailSource(att)}
-    {@const isSel = selectedIds.has(att.id)}
+    {@const isSel = isSelected(att.id)}
     <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
       role="group" aria-label={att.filename}>
       {#if !storageAvailable && failedMediaIds.has(att.id)}
@@ -804,7 +809,7 @@
           </div>
         </div>
       {:else}
-        <button type="button" class="target" class:thumbnail-edge={visual && !isSel && (att.kind === 'image' || !!att.thumb_url)}
+        <button type="button" class="target" class:thumbnail-edge={visual && (att.kind === 'image' || !!att.thumb_url)}
           data-attachment-id={att.id} data-file-id={att.id} data-preview-id={att.kind === 'audio' ? undefined : att.id} data-browse-target
           aria-label={folded ? `Expand stack of ${stack.files.length} images, cover ${att.filename}` : `${visual ? 'Preview' : 'Inspect'} ${att.filename}`}
           aria-expanded={folded ? false : undefined}
@@ -865,12 +870,12 @@
           {/if}
         </button>
       {/if}
-      <button type="button" class="check" class:shown={selectionMode}
+      <button type="button" class="check"
         tabindex={focused === tile.key ? 0 : -1}
         onclick={(e) => e.shiftKey ? onRangeSelectAttachment(att, gridAttachments, covers) : onToggleSelectAttachment(att)}
         aria-pressed={isSel} aria-label={`${isSel ? 'Deselect' : 'Select'} ${folded ? 'cover ' : ''}${att.filename}`}
         title={folded ? 'Select cover only' : 'Select (Cmd/Ctrl+Click, Shift+Click range)'}>
-        {#if isSel}<Icon name="check" size={12} strokeWidth={2.4} />{/if}
+        <Icon name="check" size={12} strokeWidth={2.4} />
       </button>
       <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
         {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
@@ -884,7 +889,7 @@
         {@const size = stack.files.length}
         <div class="stack-tools">
           {#if folded}
-            {@const selected = stack.files.filter(file => selectedIds.has(file.id)).length}
+            {@const selected = stack.files.filter(file => isSelected(file.id)).length}
             {@const label = `${size} ${stack.exact ? 'identical' : 'similar'}`}
             {#if selected > Number(isSel)}
               <span class="stack-selection" data-stack-selected={selected}>{selected} selected</span>
@@ -1066,15 +1071,16 @@
   }
   .stacked::after { inset: 4px 4% auto; background: var(--bg-hover); }
   .stacked .attachment { z-index: 1; }
-  .cell.selected:not(:has(.attachment))::after,
-  .cell.selected .attachment::after {
+  .cell:not(.stacked)::after, .stacked .attachment::after {
     content: '';
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    border: 2px solid var(--accent);
+    border: 2px solid transparent;
     pointer-events: none;
   }
+  .cell.selected:not(.stacked)::after, .stacked.selected .attachment::after { border-color: var(--accent); }
+  .check[aria-pressed="false"] :global(svg) { visibility: hidden; }
   .cell:has(.target:focus-visible) { outline: 2px solid var(--accent); outline-offset: 0; }
   .attachment, .target, .offline { width: 100%; height: 100%; border-radius: inherit; overflow: hidden; }
   .attachment { position: relative; background: var(--bg-subtle); container: tile / inline-size; }
@@ -1125,7 +1131,8 @@
   .visual .check { background: var(--media-control-bg); border-color: var(--media-control-border); }
   .selected .check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   .metadata, .check { opacity: 0; transition: opacity 100ms; }
-  .attachment:is(:hover, :focus-within) :is(.metadata, .check), .check.shown { opacity: 1; }
+  .attachment:is(:hover, :focus-within) :is(.metadata, .check), .surface.has-selection .check { opacity: 1; }
+  .selecting .check { opacity: 1; transition: none; }
   .metadata, .video-label {
     font-size: 10.5px;
     pointer-events: none;
@@ -1199,12 +1206,23 @@
     position: absolute;
     z-index: 2;
     pointer-events: none;
-    border: 1px solid var(--accent);
-    inset: 0 auto auto 0;
-    border-radius: 2px;
+    inset: 0 -24px -16px 0;
     background: var(--marquee-fill);
+    clip-path: inset(0 calc(100% - var(--w)) calc(100% - var(--h)) 0 round 2px);
     will-change: transform;
     contain: strict;
+  }
+  /* Clip the fill and translate the far edges without resizing layout boxes. */
+  .marquee::before, .marquee::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: solid var(--accent);
+    border-width: 1px 0 0 1px;
+  }
+  .marquee::after {
+    border-width: 0 1px 1px 0;
+    transform: translate3d(calc(var(--w) - 100%), calc(var(--h) - 100%), 0);
   }
   .selecting, .selecting .target { cursor: crosshair; }
   .selecting .attachment .metadata { opacity: 0; }
