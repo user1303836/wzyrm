@@ -1908,7 +1908,7 @@
     let threadId = target.kind === 'thread' ? target.threadId : undefined;
     function added(copies: Item[]) {
       if (!current()) return;
-      for (const copy of copies) upsertLocalItem(copy);
+      for (const copy of copies) receiveCopy(copy);
       refreshLive(null);
       if (target.kind === 'drawer') refreshLive(target.parentId);
       const ids = copies.map(copy => copy.id);
@@ -3995,6 +3995,16 @@
     }, 80);
   }
 
+  function receiveCopy(it: Item) {
+    // A new post in another thread cannot replace a row in the current channel.
+    if (activeNav.kind === 'channel' && !itemForFeed(it, activeNav) &&
+        !(activeReplyThreadId && activeReplyThreadId === it.thread_id)) {
+      invalidateFeeds(it);
+      return;
+    }
+    upsertLocalItem(it);
+  }
+
   function upsertLocalItem(it: Item) {
     it = currentChannels.item(it);
     reconcileSource(it.id, it);
@@ -4552,7 +4562,7 @@
       }
       if (ev.type === 'item.created' && !ev.replayed && ev.payload?.id === ev.item_id &&
           (ev.payload as Item).refs?.some(ref => ref.relation === 'copy')) {
-        upsertLocalItem(ev.payload);
+        receiveCopy(ev.payload);
       } else refreshLive(ev.item_id);
       if (ev.actor_id !== 'system:arena' && (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged')) {
         refreshLive(null);
@@ -6128,6 +6138,7 @@
             bind:actionsHeight
             selected={selectedFiles}
             entries={selectedEntries}
+            threadId={activeThread?.id}
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
             onAddToThread={threadTargets.length ? showThreadTargets : undefined}

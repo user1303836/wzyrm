@@ -451,6 +451,97 @@ test('Grid note and media selections keep the post body, file scope and independ
   assert.equal((await items(null)).length, 2);
 });
 
+test('desktop Stream header and post grip keep the whole post inside, or export every file at the edge', async t => {
+  const { page, source, items } = await fixture(t, { count: 3, init: desktop });
+  await page.evaluate(() => window.staging.resolve());
+  const card = page.locator('main article[data-item-id="' + source.id + '"]');
+  await card.hover();
+  const target = website(page);
+  const header = card.locator('[data-capture-meta]');
+  await hoverDrop(page, header, target);
+  const [post] = await dropCopies(page, target, 1);
+  assert.deepEqual(post.attachments.map(f => f.filename), source.attachments.map(f => f.filename));
+  assert.equal((await items(null))[0].id, source.id);
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+
+  await card.hover();
+  const grip = card.locator('[data-move-item-grip]');
+  await hoverDrop(page, grip, target);
+  await page.mouse.move(1279, 380);
+  await page.waitForFunction(() => window.exports.length === 1);
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => window.exports[0]), source.attachments.map(f => '/' + f.filename));
+  assert.equal((await items()).length, 1);
+});
+
+test('Grid selection and individual Stream files add to channels without moving the containing post', async t => {
+  const { page, source, items } = await fixture(t, { count: 5 });
+  const channelRow = channel(page, 'general');
+  await grid(page);
+  await selectRow(page);
+  const selected = page.locator(tile + ' [data-attachment-id]').first();
+  await hoverDrop(page, selected, channelRow);
+  const copies = await dropCopies(page, channelRow, 3);
+  assert.deepEqual(copies.map(it => it.attachments[0].filename), source.attachments.slice(0,3).map(f => f.filename));
+  assert.ok(copies.every(it => it.channel_slug === 'general' && !it.thread_id));
+  await undoDrop(page);
+  await button(page, 'Clear selection').click();
+  await button(page, 'Stream').click();
+  await hoverDrop(page, page.locator('main article [data-preview-id]').nth(2), channelRow);
+  const [one] = await dropCopies(page, channelRow, 1);
+  assert.deepEqual(one.attachments.map(f => f.filename), [source.attachments[2].filename]);
+  assert.equal((await items(null))[0].attachments.length, 5);
+  assert.equal((await items()).length, 0);
+});
+
+test('Shelf batch and Grid both target the open drawer, including its first reply', async t => {
+  const { page, items } = await fixture(t, {
+    count: 4, init: (_page, post) => post('channels/visual/items', { body: 'Design direction' })
+  });
+  const files = page.locator('main article [data-preview-id]');
+  for (let i = 0; i < 2; i++) await files.nth(i).click({ modifiers: ['Meta'] });
+  await button(page, 'Keep on Shelf').click();
+  const parent = page.locator('main article').filter({ hasText: 'Design direction' });
+  await parent.hover();
+  await parent.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  const target = page.locator(drawer);
+  await target.waitFor();
+  await hoverDrop(page, button(page, 'Drag All'), target);
+  const copies = await dropCopies(page, target, 2);
+  assert.ok(copies[0].thread_id && copies[0].thread_id === copies[1].thread_id);
+  await target.locator('[data-item-id="' + copies[1].id + '"]').waitFor();
+  await grid(page);
+  await hoverDrop(page, page.locator(tile + ' [data-attachment-id]').nth(2), target);
+  const [added] = await dropCopies(page, target, 1);
+  assert.equal(added.thread_id, copies[0].thread_id);
+  assert.equal((await items(added.thread_id)).length, 3);
+  await undoDrop(page);
+  assert.equal((await items(added.thread_id)).length, 2);
+  assert.equal(await page.locator(shelf + ' button.tile').count(), 2);
+});
+
+test('legacy hub offers an explicit collection preserving just the selected files', async t => {
+  const { page, source, items } = await fixture(t, { count: 6 });
+  await grid(page);
+  await selectRow(page, 3);
+  await page.route('**/items/copy', route => route.fulfill({ status: 405, body: 'Method not allowed' }));
+  const handle = page.locator(selection).getByRole('button', { name: '3 files selected', exact: true });
+  await hoverDrop(page, handle, website(page));
+  await page.mouse.up();
+  const save = button(page, 'Save collection');
+  await save.waitFor();
+  assert.equal((await items()).length, 0);
+  await save.click();
+  await page.locator(toast).filter({ hasText: 'Added 1' }).waitFor();
+  const [collection] = await items();
+  assert.equal(collection.metadata.kind, 'shelf_collection');
+  assert.deepEqual(collection.metadata.shelf_entries.map(e => e.attachment_id), source.attachments.slice(0,3).map(f => f.id));
+  await undoDrop(page);
+  assert.equal((await items()).length, 0);
+  assert.equal((await items(null))[0].attachments.length, 6);
+});
+
 const screenshots = process.env.WZYRM_DRAG_SCREENSHOTS;
 for (const theme of ['light', 'charcoal']) {
   test('visual reference board in ' + theme, { skip: !screenshots }, async t => {

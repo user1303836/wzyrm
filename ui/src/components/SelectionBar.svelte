@@ -13,6 +13,7 @@
   let {
     selected,
     entries,
+    threadId,
     actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
@@ -26,6 +27,7 @@
   }: {
     selected: Attachment[];
     entries: ShelfTarget[];
+    threadId?: string;
     actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
@@ -58,7 +60,7 @@
   function handlePointerDown(e: PointerEvent) {
     if (!inTauri) return;
     beginNativePointerDrag(e, () => selected, {
-      workspace: { kind: 'selection', entries },
+      workspace: { kind: 'selection', entries, threadId },
       onPreparingChange: (p) => (preparing = p),
       onError: (msg) => onDragError?.(msg)
     });
@@ -66,7 +68,7 @@
 
   function handleBrowserDragStart(e: DragEvent) {
     if (inTauri || selected.length === 0) return;
-    setBrowserAttachmentDragData(e, selected, { kind: 'selection', entries });
+    setBrowserAttachmentDragData(e, selected, { kind: 'selection', entries, threadId });
   }
 </script>
 

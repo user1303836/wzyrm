@@ -637,9 +637,11 @@ export function beginNativePointerDrag(
   getTargets: () => Attachment[],
   opts?: {
     workspace?: WorkspaceSource;
+    preview?: DragPreviewPayload;
     shouldStart?: (event: PointerEvent) => boolean;
     onPreparingChange?: (preparing: boolean) => void;
     onDragStart?: () => void;
+    onDragEnd?: () => void;
     onError?: (err: string) => void;
   }
 ): void {
@@ -678,6 +680,7 @@ export function beginNativePointerDrag(
       if (capture?.hasPointerCapture?.(e.pointerId)) capture.releasePointerCapture(e.pointerId);
     } catch { /* The window may already have lost the pointer. */ }
     workspace?.cancel();
+    if (workspace || fired) opts?.onDragEnd?.();
     if (fired) stopDragPreview();
   }
 
@@ -700,7 +703,7 @@ export function beginNativePointerDrag(
       dismissDragFirst(finish, signal);
       opts?.onDragStart?.();
       if (opts?.workspace) {
-        workspace = startWorkspaceDrag(opts.workspace, filePreview(targets, opts.workspace), me.clientX, me.clientY);
+        workspace = startWorkspaceDrag(opts.workspace, opts.preview ?? filePreview(targets, opts.workspace), me.clientX, me.clientY);
       }
     }
     if (workspace) {
