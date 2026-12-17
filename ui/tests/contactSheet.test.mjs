@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  dayHeaderHeight, intersects, layoutDays, marqueeRect, marqueeSelection, moveInSheet, packSheet, sheetAnchor,
+  dayHeaderHeight, intersects, layoutDays, marqueeInCanvas, marqueeMode, marqueeRect, marqueeSelection, moveInSheet, packSheet, sheetAnchor,
   sheetPreferences, sheetStorageKey, spriteCover, timelineIndex
 } from '../src/lib/contactSheet.ts';
+
+import { edgeVelocity, scrollStep } from '../src/lib/dragScroll.ts';
 
 const square = sheetPreferences(null);
 const justified = { ...square, layout: 'justified' };
@@ -148,6 +150,34 @@ test('timeline ticks follow actual group positions, including collapsed days', (
   assert.equal(timelineIndex(tops, .49), 1);
   assert.equal(timelineIndex(tops, .54), 2);
   assert.equal(timelineIndex(tops, 1.2), 3);
+});
+
+test('marquee modifiers recompute from the original selection and toggle a repeated post only once', () => {
+  const [a, b, c] = ['a', 'b', 'c'].map(id => ({ id }));
+  const cells = [a, b, a, c].map((file, x) => ({ x, y: 0, width: 1, height: 1, file }));
+  const rect = marqueeRect(0, 0, 3, 1);
+  const base = [c, a];
+  assert.deepEqual(marqueeSelection(cells, rect, base, marqueeMode({ altKey: true })), [a, b]);
+  assert.deepEqual(marqueeSelection(cells, rect, base, marqueeMode({ shiftKey: true })), [c, a, b]);
+  for (const keys of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true, ctrlKey: true }]) {
+    assert.deepEqual(marqueeSelection(cells, rect, base, marqueeMode(keys)), [c, b]);
+    assert.deepEqual(marqueeSelection(cells, marqueeRect(1, 0, 2, 1), base, marqueeMode(keys)), [c, a, b]);
+  }
+  assert.deepEqual(base, [c, a]);
+});
+
+test('scrolling a stationary pointer expands the marquee in content coordinates in both directions', () => {
+  const canvas = { x: 100, y: 80, width: 600, height: 1300 };
+  const start = { startX: 50, startY: 540 };
+  assert.deepEqual(marqueeInCanvas(start, 180, 320, canvas, 600), marqueeRect(50, 540, 80, 840));
+  assert.deepEqual(marqueeInCanvas(start, 60, 60, canvas, 0), marqueeRect(50, 540, 0, 0));
+  assert.deepEqual(marqueeInCanvas(start, 850, 800, canvas, 900), marqueeRect(50, 540, 600, 1300));
+  assert.equal(edgeVelocity(200, 50, 500), 0);
+  assert.equal(edgeVelocity(22, 50, 500), -1200);
+  assert.equal(edgeVelocity(472, 50, 500), 600);
+  assert.equal(edgeVelocity(78, 50, 500), -600);
+  for (const hz of [60, 120, 240]) near(scrollStep(1200, 100 + 1000 / hz, 100) * hz, 1200);
+  assert.equal(scrollStep(1200, 500, 100), 48);
 });
 
 test('collapsed days keep their header and count but leave keyboard and marquee scope', () => {

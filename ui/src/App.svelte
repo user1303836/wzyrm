@@ -248,6 +248,7 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
+  import { selectionEntries, selectionFiles } from './lib/dragTargets';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
@@ -553,8 +554,11 @@
 
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let selectedAttachments = $state<Attachment[]>([]);
+  let selectedPosts = $state.raw<Item[]>([]);
+  const selectedFiles = $derived(selectionFiles(selectedAttachments, selectedPosts));
+  const selectedEntries = $derived(selectionEntries(selectedAttachments, selectedPosts));
   let lastSelectedAttId = $state<string | null>(null);
-  const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
+  const selectedIds = $derived(new Set([...selectedAttachments, ...selectedPosts].map(a => a.id)));
 
   let pinnedDrawerOpen = $state(false);
   let pinnedItems = $state.raw<Item[]>([]);
@@ -1522,7 +1526,8 @@
     if (inTauri) prewarmDragAttachments(range);
   }
 
-  function selectFiles(files: Attachment[]) {
+  function selectFiles(files: Attachment[], posts: Item[] = []) {
+    selectedPosts = posts;
     selectedAttachments = files;
     lastSelectedAttId = files.at(-1)?.id ?? null;
   }
@@ -1600,9 +1605,9 @@
   }
 
   async function handleDownloadSelected() {
-    if (selectedAttachments.length === 0) return;
-    const count = selectedAttachments.length;
-    const res = await downloadAttachments(selectedAttachments);
+    if (selectedFiles.length === 0) return;
+    const count = selectedFiles.length;
+    const res = await downloadAttachments(selectedFiles);
     if (res.lastPath && inTauri) {
       const p = res.lastPath;
       showToast(`Saved ${res.count} ${res.count === 1 ? 'file' : 'files'} to Downloads`, {
@@ -1827,6 +1832,7 @@
 
   async function keepSelectionOnShelf() {
     const selection = selectedAttachments;
+    const posts = selectedPosts;
     const store = shelf;
     const sources = [...items, ...threadReplies, ...pinnedItems, activeReplyParent, inspectedItem];
     const owners = new Map(sources.filter((it): it is Item => !!it).map((it) => [it.id, it]));
@@ -1834,8 +1840,8 @@
       const missing = [...new Set(selection.map((att) => att.item_id))].filter((id) => !owners.has(id));
       for (const it of await Promise.all(missing.map((id) => fetchItem(id)))) owners.set(it.id, it);
       if (store !== shelf) return;
-      await store.add(selection.map((att) => shelfEntry(owners.get(att.item_id)!, att)));
-      if (selectedAttachments === selection) clearSelection();
+      await store.add([...selection.map(att => shelfEntry(owners.get(att.item_id)!, att)), ...posts.map(item => shelfEntry(item))]);
+      if (selectedAttachments === selection && selectedPosts === posts) clearSelection();
       showToast('Selection kept on shelf');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not keep selection');
@@ -2478,7 +2484,7 @@
     clearDragCache();
     latestSeq = 0;
     items = [];
-    selectedAttachments = [];
+    clearSelection();
     inspectedTarget = null;
     activeReplyParent = null;
     pinnedDrawerOpen = false;
@@ -3821,6 +3827,9 @@
     }
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
+    if (selectedPosts.some(post => post.id === id)) {
+      selectedPosts = selectedPosts.flatMap(post => post.id !== id ? [post] : source ? [source] : []);
+    }
     if (selectedAttachments.some(missing)) {
       selectedAttachments = selectedAttachments.filter((file) => !missing(file));
       if (!selectedAttachments.some(file => file.id === lastSelectedAttId)) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
@@ -4055,15 +4064,18 @@
   }
 
   async function tagSelectedItems(tags: string[]) {
-    const files = selectedAttachments;
-    if (!files.length) return;
+    const files = selectedAttachments, posts = selectedPosts;
+    if (!files.length && !posts.length) return;
     const revision = connectionRevision;
     try {
-      const { affected } = await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags });
+      let affected = 0;
+      if (files.length) affected += (await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
-      for (const id of new Set(files.map(file => file.item_id))) refreshLive(id);
+      if (posts.length) affected += (await batchItems({ action: 'tag', item_ids: posts.map(post => post.id), add_tags: tags })).affected;
+      if (revision !== connectionRevision) return;
+      for (const id of new Set([...files.map(file => file.item_id), ...posts.map(post => post.id)])) refreshLive(id);
       refreshLive(null);
-      showToast(`Tagged ${affected} ${affected === 1 ? 'file' : 'files'}`);
+      showToast(`Tagged ${affected} ${posts.length ? (affected === 1 ? 'item' : 'items') : (affected === 1 ? 'file' : 'files')}`);
     } catch {
       showToast('Could not tag selected files');
     }
@@ -4663,7 +4675,7 @@
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
       browseRef?.escapeLayer(),
       quietMode && toggleQuietMode,
-      selectedAttachments.length > 0 && clearSelection,
+      selectedIds.size > 0 && clearSelection,
       !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
       activeArena && (() => { if (!arenaViewRef?.clearSelection()) goBack(); }),
       !!focusedItemId && (() => focusedItemId = null)
@@ -5883,6 +5895,7 @@
                   activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                   {selectedIds}
                   {selectedAttachments}
+                  {selectedPosts}
                   scrollContainer={feedViewportEl ?? null}
                   {storageAvailable}
                   {storageVolumeLabel}
@@ -6007,13 +6020,14 @@
 
           <SelectionBar
             bind:actionsHeight
-            selected={selectedAttachments}
+            selected={selectedFiles}
+            entries={selectedEntries}
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
             onTagSelected={tagSelectedItems}
             onFloatImages={handleFloatImages}
-            onCopySelected={(e) => copyFiles(selectedAttachments, e)}
-            onShareSelected={() => shareFiles(selectedAttachments)}
+            onCopySelected={(e) => copyFiles(selectedFiles, e)}
+            onShareSelected={() => sharing = selectedEntries}
             onClear={clearSelection}
             onDragError={(msg) => showToast(msg)}
           />

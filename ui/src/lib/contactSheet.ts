@@ -294,12 +294,32 @@ export function intersects(a: Rect, b: Rect) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 }
 
-export function marqueeSelection(cells: (Rect & { file?: Attachment })[], rect: Rect, base: Attachment[]) {
-  const selected = new Map(base.map(file => [file.id, file]));
+export type MarqueeMode = 'replace' | 'add' | 'toggle';
+
+export function marqueeMode(keys: Pick<MouseEvent, 'shiftKey' | 'metaKey' | 'ctrlKey'>): MarqueeMode {
+  return keys.metaKey || keys.ctrlKey ? 'toggle' : keys.shiftKey ? 'add' : 'replace';
+}
+
+export function marqueeSelection<T extends { id: string }>(
+  cells: (Rect & { file?: T })[], rect: Rect, base: T[], mode: MarqueeMode = 'add'
+): T[] {
+  const selected = new Map(mode === 'replace' ? [] : base.map(file => [file.id, file]));
+  const toggled = mode === 'toggle' ? new Set<string>() : null;
   for (const cell of cells) {
-    if (cell.file && intersects(cell, rect)) selected.set(cell.file.id, cell.file);
+    const file = cell.file;
+    if (!file || !intersects(cell, rect) || toggled?.has(file.id)) continue;
+    toggled?.add(file.id);
+    if (!toggled || !selected.delete(file.id)) selected.set(file.id, file);
   }
   return [...selected.values()];
+}
+
+export function marqueeInCanvas(
+  start: { startX: number; startY: number }, clientX: number, clientY: number, canvas: Rect, scrollTop: number
+): Rect {
+  return marqueeRect(start.startX, start.startY,
+    Math.max(0, Math.min(canvas.width, clientX - canvas.x)),
+    Math.max(0, Math.min(canvas.height, clientY - canvas.y + scrollTop)));
 }
 
 export function timelineIndex(tops: number[], fraction: number) {

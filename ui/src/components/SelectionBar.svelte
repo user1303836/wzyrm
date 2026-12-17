@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { ShelfTarget } from '../lib/shelf';
   import type { Attachment } from '../lib/types';
   import {
     beginNativePointerDrag,
@@ -11,6 +12,7 @@
 
   let {
     selected,
+    entries,
     actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
@@ -22,6 +24,7 @@
     onDragError
   }: {
     selected: Attachment[];
+    entries: ShelfTarget[];
     actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
@@ -35,6 +38,8 @@
 
   let preparing = $state(false);
   let tagging = $state(false);
+  const count = $derived(entries.length);
+  const includesPosts = $derived(entries.some(entry => !entry.attachment_id));
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
@@ -70,37 +75,21 @@
     role="region"
     aria-label="Selected files actions"
   >
-    {#if inTauri}
-      <div
-        role="button"
-        tabindex="0"
-        onpointerdown={handlePointerDown}
-        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
-        title="Drag selected files"
-      >
-        <Icon name="grip" size={13} />
-        <span class="tabular-nums">
-          {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
-        </span>
-        {#if preparing}<span role="status">Preparing…</span>{/if}
-      </div>
-    {:else if selected.length === 1}
-      <div
-        role="button"
-        tabindex="0"
-        draggable="true"
-        ondragstart={handleBrowserDragStart}
-        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
-        title="Drag file"
-      >
-        <Icon name="grip" size={13} />
-        <span class="tabular-nums">1 file selected</span>
-      </div>
-    {:else}
-      <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">
-        <span class="tabular-nums">{selected.length} files selected</span>
-      </div>
-    {/if}
+    <div
+      role="button"
+      tabindex="0"
+      draggable={!inTauri}
+      onpointerdown={handlePointerDown}
+      ondragstart={handleBrowserDragStart}
+      class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
+      title="Drag selected files"
+    >
+      <Icon name="grip" size={13} />
+      <span class="tabular-nums">
+        {count} {includesPosts ? (count === 1 ? 'item' : 'items') : (count === 1 ? 'file' : 'files')} selected
+      </span>
+      {#if preparing}<span role="status">Preparing…</span>{/if}
+    </div>
 
     <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 

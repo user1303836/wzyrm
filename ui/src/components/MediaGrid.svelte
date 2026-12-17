@@ -1,8 +1,10 @@
 <script lang="ts">
   import { thumbnailSource } from '../lib/imagePreview';
+  import { edgeVelocity, scrollStep } from '../lib/dragScroll';
+  import { dismissDragFirst } from '../lib/layerStack';
   import { tick, untrack } from 'svelte';
   import {
-    dayHeaderHeight, marqueeRect, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
+    dayHeaderHeight, marqueeInCanvas, marqueeMode, marqueeSelection, moveInSheet, sheetAnchor, spriteCover,
     type Rect, type SheetPreferences
   } from '../lib/contactSheet';
   import {
@@ -38,7 +40,8 @@
     onPreferences,
     onFocusItem,
     onSelectFiles,
-    selectedIds = new Set<string>(),
+    selectedIds: committedIds = new Set<string>(),
+    selectedPosts = [],
     selectedAttachments = [],
     scrollContainer = null,
     storageAvailable = true,
@@ -64,6 +67,7 @@
     items: Item[];
     quietMode: boolean;
     selectedIds?: Set<string>;
+    selectedPosts?: Item[];
     selectedAttachments?: Attachment[];
     scrollContainer?: HTMLElement | null;
     storageAvailable?: boolean;
@@ -74,7 +78,7 @@
     preferences: SheetPreferences;
     onPreferences: (next: SheetPreferences) => void;
     onFocusItem: (item: Item) => void;
-    onSelectFiles: (files: Attachment[]) => void;
+    onSelectFiles: (files: Attachment[], posts?: Item[]) => void;
     onInspectAttachment: (att: Attachment, item: Item) => void;
     onOpenTabDump?: (item: Item) => void;
     onOpenArena: OpenArena;
@@ -99,6 +103,8 @@
     | { kind: 'note'; key: string; item: Item };
 
   const inTauri = isTauri();
+  let previewIds = $state.raw<Set<string>>();
+  const selectedIds = $derived(previewIds ?? committedIds);
   const selectionMode = $derived(selectedIds.size > 0);
   let suppressClickAfterDrag = false;
   let scrubId = $state<string | null>(null);
@@ -319,6 +325,10 @@
       viewportHeight = viewport.clientHeight - tools;
       const bounds = canvas.getBoundingClientRect();
       canvasLeft = bounds.left;
+      if (drag) {
+        measureMarquee(viewport, bounds);
+        scheduleMarquee();
+      }
       return bounds.width;
     };
     // Quiet Mode restores the whole viewport after this layout, before the next resize callback.
@@ -330,7 +340,12 @@
     });
     observer.observe(canvas);
     observer.observe(viewport);
-    return () => observer.disconnect();
+    viewport.addEventListener('scroll', scheduleMarquee);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', scheduleMarquee);
+      cancelMarquee();
+    };
   });
 
   // Re-picking the center on every input would follow a different photo at each column break.
@@ -462,7 +477,7 @@
   }
 
   function handlePointerDown(e: PointerEvent, att: Attachment) {
-    if (!inTauri || e.shiftKey || att.source_offline) return;
+    if (drag || !inTauri || att.source_offline) return;
     beginNativePointerDrag(e, () => dragTargetsFor(att), {
       onError: (msg) => onDragError?.(msg)
     });
@@ -480,72 +495,120 @@
     else openFile(att, item);
   }
 
+  type Picked = Attachment | Item;
+  const selectable = $derived(sheet.cells.map(({ x, y, width, height, file, tile }) => ({
+    x, y, width, height, file: tile.item._queued ? undefined : file ?? tile.item
+  })));
   let marquee = $state.raw<Rect>();
   let drag: {
-    id: number; startX: number; startY: number; clientX: number; clientY: number;
-    original: Attachment[]; additive: boolean;
+    id: number; capture: HTMLElement; controller: AbortController;
+    startX: number; startY: number; clientX: number; clientY: number;
+    original: Picked[]; picks: Picked[]; mode: ReturnType<typeof marqueeMode>; onTile: boolean;
+    bounds: Rect; top: number; bottom: number; lastTime: number; remainder: number;
   } | undefined;
   let frame = 0;
 
+  function measureMarquee(viewport: HTMLElement, bounds: DOMRect) {
+    if (!drag) return;
+    const visible = viewport.getBoundingClientRect();
+    drag.top = visible.top + toolbarHeight;
+    drag.bottom = visible.bottom;
+    drag.bounds = { x: bounds.left, y: bounds.top + viewport.scrollTop, width: bounds.width, height: bounds.height };
+  }
+
   function startMarquee(e: PointerEvent) {
+    if (!e.isPrimary || e.button !== 0 || e.pointerType === 'touch' || !(e.target instanceof Element) || !scrollContainer) return;
     if (drag) cancelMarquee();
     suppressClickAfterDrag = false;
     extension = undefined;
-    if (!e.isPrimary || e.button !== 0 || e.pointerType === 'touch' || !(e.target instanceof Element)) return;
-    const button = e.target.closest<HTMLElement>('[data-attachment-id]');
-    if (button ? !e.shiftKey : e.target.closest('[data-sheet-cell], [data-browse-nav], button, a')) return;
+    const cell = e.target.closest('[data-sheet-cell]');
+    const control = e.target.closest<HTMLElement>('button, a, input, [data-browse-nav]');
+    if (cell) {
+      if (!(e.shiftKey || e.altKey || e.metaKey || e.ctrlKey)) return;
+      if (control && cell.querySelector('.attachment') && !control.matches('[data-attachment-id]')) return;
+    } else if (control) return;
     e.preventDefault();
-    button?.focus({ preventScroll: true });
-    const rect = canvas.getBoundingClientRect();
+    // Capture on the original button so a stationary modified click still selects a range.
+    const capture = control ?? e.currentTarget as HTMLElement;
+    control?.focus({ preventScroll: true });
+    const bounds = canvas.getBoundingClientRect();
+    const original = [...selectedAttachments, ...selectedPosts];
     drag = {
-      id: e.pointerId, startX: e.clientX - rect.left, startY: e.clientY - rect.top,
-      clientX: e.clientX, clientY: e.clientY, original: selectedAttachments,
-      additive: e.shiftKey || e.metaKey || e.ctrlKey
+      id: e.pointerId, capture, controller: new AbortController(), bounds, top: 0, bottom: 0,
+      startX: e.clientX - bounds.left, startY: e.clientY - bounds.top,
+      clientX: e.clientX, clientY: e.clientY, original, picks: original,
+      mode: marqueeMode(e), onTile: !!cell, lastTime: 0, remainder: 0
     };
-    // Capture on the original button so a stationary Shift-click still selects a range.
-    (button ?? e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    measureMarquee(scrollContainer, bounds);
+    capture.setPointerCapture(e.pointerId);
+    dismissDragFirst(cancelMarquee, drag.controller.signal);
   }
 
-  function paintMarquee() {
+  function scheduleMarquee() {
+    if (drag && suppressClickAfterDrag && !frame) frame = requestAnimationFrame(paintMarquee);
+  }
+
+  function paintMarquee(now?: number) {
     frame = 0;
     if (!drag || !scrollContainer) return;
-    const bounds = scrollContainer.getBoundingClientRect();
-    const edge = drag.clientY < bounds.top + toolbarHeight + 20 ? -1 : drag.clientY > bounds.bottom - 20 ? 1 : 0;
-    if (edge) {
-      const before = scrollContainer.scrollTop;
-      scrollContainer.scrollTop += edge * 12;
-      if (scrollContainer.scrollTop !== before) frame = requestAnimationFrame(paintMarquee);
+    let scrollTop = scrollContainer.scrollTop;
+    const velocity = edgeVelocity(drag.clientY, drag.top, drag.bottom);
+    if (now && velocity) {
+      const delta = scrollStep(velocity, now, drag.lastTime) + drag.remainder;
+      const next = scrollTop + Math.trunc(delta);
+      drag.remainder = delta % 1;
+      drag.lastTime = now;
+      if (next !== scrollTop) scrollContainer.scrollTop = next;
+      scrollTop = scrollContainer.scrollTop;
+      if (scrollTop === next) scheduleMarquee();
+    } else {
+      drag.lastTime = drag.remainder = 0;
     }
-    const rect = canvas.getBoundingClientRect();
-    marquee = marqueeRect(drag.startX, drag.startY,
-      Math.max(0, Math.min(width, drag.clientX - rect.left)),
-      Math.max(0, Math.min(rect.height, drag.clientY - rect.top)));
-    const next = marqueeSelection(sheet.cells, marquee, drag.additive ? drag.original : []);
-    if (next.length !== selectedIds.size || next.some(file => !selectedIds.has(file.id))) onSelectFiles(next);
+    const rect = marqueeInCanvas(drag, drag.clientX, drag.clientY, drag.bounds, scrollTop);
+    marquee = rect;
+    const next = marqueeSelection(selectable, rect, drag.original, drag.mode);
+    if (next.length !== selectedIds.size || next.some(file => !selectedIds.has(file.id))) {
+      drag.picks = next;
+      previewIds = new Set(next.map(file => file.id));
+    }
   }
 
   function moveMarquee(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.id) return;
-    if (!marquee && Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 4) return;
+    if (!suppressClickAfterDrag && Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 4) return;
     drag.clientX = e.clientX;
     drag.clientY = e.clientY;
     suppressClickAfterDrag = true;
-    if (!frame) paintMarquee();
+    scheduleMarquee();
   }
 
-  function finishMarquee() {
+  function finishMarquee(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.id) return;
+    moveMarquee(e);
+    if (suppressClickAfterDrag) {
+      cancelAnimationFrame(frame);
+      paintMarquee();
+      const files: Attachment[] = [], posts: Item[] = [];
+      for (const pick of drag.picks) {
+        if ('item_id' in pick) files.push(pick);
+        else posts.push(pick);
+      }
+      onSelectFiles(files, posts);
+    } else if (!drag.onTile) onSelectFiles([]);
+    cancelMarquee();
+  }
+
+  function cancelMarquee(e?: PointerEvent | FocusEvent) {
+    if (!drag || (e && 'pointerId' in e && e.pointerId !== drag.id)) return;
+    const { capture, id, controller } = drag;
+    drag = undefined;
+    controller.abort();
+    if (capture.hasPointerCapture(id)) capture.releasePointerCapture(id);
     cancelAnimationFrame(frame);
     frame = 0;
-    drag = undefined;
     marquee = undefined;
+    previewIds = undefined;
   }
-
-  function cancelMarquee() {
-    if (marquee && drag) onSelectFiles(drag.original);
-    finishMarquee();
-  }
-
-  $effect(() => () => cancelAnimationFrame(frame));
 </script>
 
 <svelte:window onblur={cancelMarquee} onpointerdown={() => lock = undefined}
@@ -578,9 +641,15 @@
   {/if}
   <div class="surface" role="group" aria-label="Contact sheet" class:selecting={!!marquee}
     onpointerdowncapture={startMarquee}
+    oncontextmenucapture={(e) => {
+      if (drag && e.ctrlKey && e.button === 0) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }}
     onpointermove={moveMarquee}
     onpointerup={finishMarquee}
-    onlostpointercapture={finishMarquee}
+    onlostpointercapture={cancelMarquee}
     onpointercancel={cancelMarquee}
     onclickcapture={(e) => {
       if (suppressClickAfterDrag && e.detail) {
@@ -629,7 +698,7 @@
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
-              class:selected={cell.file && selectedIds.has(cell.file.id)}
+              class:selected={selectedIds.has(cell.file?.id ?? tile.item.id)}
               style:left={`${cell.x}px`} style:top={`${cell.y}px`}
               style:width={`${cell.width}px`} style:height={`${cell.height}px`}
               onfocusin={() => focusTile(tile)}>
@@ -639,7 +708,7 @@
         </section>
       {/each}
       {#if marquee}
-        <div class="marquee" data-sheet-marquee style:left={`${marquee.x}px`} style:top={`${marquee.y}px`}
+        <div class="marquee" data-sheet-marquee style:transform={`translate3d(${marquee.x}px, ${marquee.y}px, 0)`}
           style:width={`${marquee.width}px`} style:height={`${marquee.height}px`}></div>
       {/if}
     </div>
@@ -996,6 +1065,7 @@
   }
   .stacked::after { inset: 4px 4% auto; background: var(--bg-hover); }
   .stacked .attachment { z-index: 1; }
+  .cell.selected:not(:has(.attachment))::after,
   .cell.selected .attachment::after {
     content: '';
     position: absolute;
@@ -1129,8 +1199,11 @@
     z-index: 2;
     pointer-events: none;
     border: 1px solid var(--accent);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-fg) 88%, transparent);
-    background: var(--accent-soft);
+    inset: 0 auto auto 0;
+    border-radius: 2px;
+    background: var(--marquee-fill);
+    will-change: transform;
+    contain: strict;
   }
   .selecting, .selecting .target { cursor: crosshair; }
   .selecting .attachment .metadata { opacity: 0; }
