@@ -117,8 +117,12 @@ export function subscribeChannelMoveDrag(fn: ChannelMoveListener): () => void {
   };
 }
 
+export function isWorkspaceDragActive(): boolean {
+  return channelMoveState.active;
+}
+
 export function isInternalMoveDragActive(): boolean {
-  return channelMoveState.active || withinDragGrace(channelMoveEndedAt);
+  return isWorkspaceDragActive() || withinDragGrace(channelMoveEndedAt);
 }
 
 export function startDragPreview(payload: DragPreviewPayload, x: number, y: number): void {

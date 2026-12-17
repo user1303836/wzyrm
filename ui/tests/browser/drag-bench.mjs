@@ -26,6 +26,15 @@ try {
   await grip.hover();
   await page.evaluate(() => {
     window.hitCount = window.hitMs = window.reads = 0;
+    window.singleCount = window.singleMs = 0;
+    const element = document.elementFromPoint.bind(document);
+    document.elementFromPoint = (...args) => {
+      const start = performance.now();
+      const result = element(...args);
+      window.singleMs += performance.now() - start;
+      window.singleCount++;
+      return result;
+    };
     const elements = document.elementsFromPoint.bind(document);
     document.elementsFromPoint = (...args) => {
       const start = performance.now();
@@ -71,11 +80,12 @@ try {
     'CDP layouts', settled.LayoutCount - before.LayoutCount, 'styles', settled.RecalcStyleCount - before.RecalcStyleCount);
   const move = await page.evaluate(() => {
     window.hitCount = window.hitMs = window.reads = 0;
+    window.singleCount = window.singleMs = 0;
     const n = 5000;
     const now = performance.now();
     for (let i = 0; i < n; i++) window.move(95 + i % 20, 365 + i % 10);
     return { dispatchMs: (performance.now() - now) / n, hitMs: window.hitMs / n,
-      elementsFromPoint: window.hitCount, rectReads: window.reads };
+      elementsFromPoint: window.hitCount, elementFromPoint: window.singleCount, singleMs: window.singleMs / n, rectReads: window.reads };
   });
   const after = await metrics();
   console.log('Preview burst', move, 'CDP layouts', after.LayoutCount - settled.LayoutCount, 'styles', after.RecalcStyleCount - settled.RecalcStyleCount);

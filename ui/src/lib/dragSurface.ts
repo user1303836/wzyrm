@@ -1,5 +1,5 @@
 import { containsPoint, hitTarget, type Destination } from './dragTargets.ts';
-import { edgeVelocity, scrollStep } from './dragScroll.ts';
+import { edgeVelocity, scrollStep } from './edgeScroll.ts';
 
 type Target = {
   node: HTMLElement;
@@ -28,6 +28,11 @@ export function trackDragSurface(
   reveal: (id: string) => void
 ) {
   const rail = document.querySelector?.<HTMLElement>('[data-workspace-rail]');
+  const drawer = document.querySelector?.<HTMLElement>('[data-drawer-scroll]');
+  const feed = document.querySelector?.<HTMLElement>('[data-wzyrm-part="feed"]');
+  const viewports = [rail, drawer, feed].filter((node): node is HTMLElement => !!node);
+  let regions: { node: HTMLElement; rect: DOMRect }[] = [];
+  let scrolling: HTMLElement | undefined;
   let bounds: DOMRect | undefined;
   let targets: Target[] = [];
   let current: Target | undefined;
@@ -39,7 +44,8 @@ export function trackDragSurface(
 
   function measure() {
     dirty = false;
-    bounds = rail?.getBoundingClientRect();
+    regions = viewports.map(node => ({ node, rect: node.getBoundingClientRect() }));
+    bounds = regions.find(region => region.node === rail)?.rect;
     measuredTop = rail?.scrollTop ?? 0;
     railScroll = 0;
     targets = [];
@@ -66,8 +72,12 @@ export function trackDragSurface(
     } else hover(dest, target?.node);
   }
 
-  function velocity() {
-    return bounds && containsPoint(bounds, x, y) ? edgeVelocity(y, bounds.top, bounds.bottom, 760) : 0;
+  function updateScroll() {
+    const region = regions.find(({ rect }) => containsPoint(rect, x, y));
+    const speed = region ? edgeVelocity(y, region.rect.top, region.rect.bottom) : 0;
+    if (!speed || scrolling !== region?.node) last = remainder = 0;
+    scrolling = speed ? region?.node : undefined;
+    return speed;
   }
 
   function schedule() {
@@ -91,20 +101,20 @@ export function trackDragSurface(
       measure();
       pick();
     }
-    const speed = velocity();
-    if (rail && speed) {
+    const speed = updateScroll();
+    if (scrolling && speed) {
       const delta = scrollStep(speed, now, last) + remainder;
       remainder = delta % 1;
       last = now;
       const step = Math.trunc(delta);
-      const next = measuredTop + railScroll + step;
+      const next = (scrolling === rail ? measuredTop + railScroll : scrolling.scrollTop) + step;
       if (step) {
-        rail.scrollTop = next;
-        scrolled();
+        scrolling.scrollTop = next;
+        if (scrolling === rail) scrolled();
       }
-      if (measuredTop + railScroll === next) schedule();
+      if (scrolling.scrollTop === next) schedule();
       else last = 0;
-    } else last = remainder = 0;
+    }
   }
 
   measure();
@@ -113,7 +123,7 @@ export function trackDragSurface(
     'data-thread-drop-id', 'data-drop-label', 'data-drop-category', 'data-drawer-parent', 'data-drawer-thread'] };
   if (rail) observer?.observe(rail, { ...attributes, childList: true, subtree: true });
   const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidate) : null;
-  if (rail) sizes?.observe(rail);
+  for (const viewport of viewports) sizes?.observe(viewport);
   for (const target of targets) {
     if (target.inRail) continue;
     sizes?.observe(target.node);
@@ -129,8 +139,7 @@ export function trackDragSurface(
       y = clientY;
       if (final) measure();
       pick();
-      if (velocity()) schedule();
-      else last = remainder = 0;
+      if (updateScroll()) schedule();
     },
     destroy() {
       events.abort();

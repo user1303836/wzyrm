@@ -161,7 +161,7 @@
       </button>
     </div>
 
-    <div bind:this={viewportEl} class="flex-1 overflow-y-auto p-3">
+    <div bind:this={viewportEl} data-drawer-scroll class="flex-1 overflow-y-auto p-3">
       <div bind:this={repliesEl} class="space-y-2">
         <div class="pb-2.5 border-b border-[var(--border-hairline)]">
           <ItemCard

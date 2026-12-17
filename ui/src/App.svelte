@@ -250,7 +250,7 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
-  import { registerWorkspaceDrops, subscribeChannelMoveDrag } from './lib/dragPreview';
+  import { isWorkspaceDragActive, registerWorkspaceDrops, subscribeChannelMoveDrag } from './lib/dragPreview';
   import { dropAction, selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
@@ -5203,7 +5203,7 @@
     }
 
     const initialHash = location.hash;
-    const stopEdgeScroll = installEdgeScroll();
+    const stopEdgeScroll = installEdgeScroll(isWorkspaceDragActive);
     const stopLongPress = installLongPress();
     void loadQuickFind();
     const scrollRestoration = history.scrollRestoration;

@@ -5,7 +5,7 @@ import {
   sheetPreferences, sheetStorageKey, spriteCover, timelineIndex
 } from '../src/lib/contactSheet.ts';
 
-import { edgeVelocity, scrollStep } from '../src/lib/dragScroll.ts';
+import { marqueeVelocity, scrollStep } from '../src/lib/edgeScroll.ts';
 
 const square = sheetPreferences(null);
 const justified = { ...square, layout: 'justified' };
@@ -172,10 +172,10 @@ test('scrolling a stationary pointer expands the marquee in content coordinates 
   assert.deepEqual(marqueeInCanvas(start, 180, 320, canvas, 600), marqueeRect(50, 540, 80, 840));
   assert.deepEqual(marqueeInCanvas(start, 60, 60, canvas, 0), marqueeRect(50, 540, 0, 0));
   assert.deepEqual(marqueeInCanvas(start, 850, 800, canvas, 900), marqueeRect(50, 540, 600, 1300));
-  assert.equal(edgeVelocity(200, 50, 500), 0);
-  assert.equal(edgeVelocity(22, 50, 500), -1200);
-  assert.equal(edgeVelocity(472, 50, 500), 600);
-  assert.equal(edgeVelocity(78, 50, 500), -600);
+  assert.equal(marqueeVelocity(200, 50, 500), 0);
+  assert.equal(marqueeVelocity(22, 50, 500), -1200);
+  assert.equal(marqueeVelocity(472, 50, 500), 600);
+  assert.equal(marqueeVelocity(78, 50, 500), -600);
   for (const hz of [60, 120, 240]) near(scrollStep(1200, 100 + 1000 / hz, 100) * hz, 1200);
   assert.equal(scrollStep(1200, 500, 100), 48);
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { thumbnailSource } from '../lib/imagePreview';
-  import { edgeVelocity, scrollStep } from '../lib/dragScroll';
+  import { marqueeVelocity, scrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
   import { tick, untrack } from 'svelte';
   import {
@@ -555,7 +555,7 @@
     frame = 0;
     if (!drag || !scrollContainer) return;
     let scrollTop = scrollContainer.scrollTop;
-    const velocity = edgeVelocity(drag.clientY, drag.top, drag.bottom);
+    const velocity = marqueeVelocity(drag.clientY, drag.top, drag.bottom);
     if (now && velocity) {
       const delta = scrollStep(velocity, now, drag.lastTime) + drag.remainder;
       const next = scrollTop + Math.trunc(delta);

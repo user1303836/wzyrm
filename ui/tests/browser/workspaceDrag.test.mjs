@@ -46,7 +46,7 @@ async function fixture(t, { count = 12, photos = false, init } = {}) {
   const response = await fetch(hub.baseURL + '/api/v1/channels/visual/items', { method: 'POST', body: form });
   assert.ok(response.ok);
   const source = await response.json();
-  if (init) await init(page, post);
+  if (init) await init(page, post, source);
   await page.goto('/#channel/visual');
   await page.locator('[data-sidebar-thread]').filter({ hasText: 'Website-redesign' }).first().waitFor();
   const items = async (id = thread.id) => (await page.request.get('/api/v1/items?channel=visual' + (id ? '&thread_id=' + id : ''))).json();
@@ -415,7 +415,23 @@ test('sidebar dwell reveals a folded category only during the gesture and the ne
   assert.equal(await folded.getAttribute('aria-expanded'), 'false');
 });
 
-test('holding a desktop drag at either rail edge scrolls without another input sample', async t => {
+test('a desktop drag from a quoted image adds only the original file to the thread', async t => {
+  const { page, source, items } = await fixture(t, { count: 3, init: async (page, post, original) => {
+    await desktop(page);
+    await post('channels/visual/items', { body: 'See this reference', ref_item_ids: [original.id] });
+  } });
+  const quote = page.locator('main article').filter({ hasText: 'See this reference' });
+  const thumb = quote.getByRole('button', { name: 'Preview ' + source.attachments[0].filename, exact: true });
+  const target = website(page);
+  await hoverDrop(page, thumb, target);
+  const [copy] = await dropCopies(page, target, 1);
+  assert.deepEqual(copy.attachments.map(file => file.filename), [source.attachments[0].filename]);
+  assert.ok(copy.refs.some(ref => ref.target_item_id === source.id && ref.relation === 'copy'));
+  assert.equal((await items(null)).length, 2);
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
+});
+
+test('holding a desktop post at either rail edge scrolls without a DOM hit test or new input', async t => {
   const { page } = await fixture(t, { count: 2, init: async (page, post) => {
     await desktop(page);
     for (let i = 0; i < 22; i++) await post('channels', { name: 'Room ' + i });
@@ -424,8 +440,16 @@ test('holding a desktop drag at either rail edge scrolls without another input s
   await rail.evaluate(el => el.scrollTop = 0);
   const box = await rail.boundingBox();
   const x = box.x + 65;
-  await page.mouse.move(...await center(page.locator('main article [data-preview-id]').first()));
+  await page.locator('main article').first().hover();
+  await page.mouse.move(...await center(page.locator('main [data-move-item-grip]').first()));
   await page.mouse.down();
+  await page.evaluate(() => {
+    window.hitQueries = 0;
+    for (const key of ['elementFromPoint', 'elementsFromPoint']) {
+      const find = document[key].bind(document);
+      document[key] = (...args) => { window.hitQueries++; return find(...args); };
+    }
+  });
   await page.mouse.move(x, box.y + box.height - 2, { steps: 8 });
   await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop > 80);
   await page.evaluate(() => {
@@ -440,10 +464,49 @@ test('holding a desktop drag at either rail edge scrolls without another input s
   assert.equal(await page.evaluate(() => window.rowMeasures), 0);
   await page.mouse.move(x, box.y + 2);
   await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop === 0);
+  assert.equal(await page.evaluate(() => window.hitQueries), 0);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   assert.equal(await page.locator('[data-workspace-drop-active]').count(), 0);
   assert.equal(await page.locator(preview).count(), 0);
+});
+
+test('a held desktop drag scrolls the feed and then only the open drawer', async t => {
+  const { page, source } = await fixture(t, { count: 42, init: async (page, post, original) => {
+    await desktop(page);
+    const parent = await post('channels/visual/items', { body: 'Review references' });
+    const replies = await post('channels/visual/threads', { title: 'Review', parent_item_id: parent.id });
+    await post('channels/visual/items/copy', {
+      thread_id: replies.id,
+      entries: original.attachments.slice(0, 8).map(file => ({ item_id: original.id, attachment_id: file.id }))
+    });
+  } });
+  const parent = page.locator('main article').filter({ hasText: 'Review references' });
+  await parent.hover();
+  await parent.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+  const target = page.locator(drawer);
+  await target.locator('article').nth(8).waitFor();
+  await grid(page);
+  const replies = '[data-drawer-scroll]';
+  await page.locator(replies).evaluate(el => el.scrollTop = 0);
+  const file = page.locator(tile + ' [data-attachment-id]').first();
+  await page.mouse.move(...await center(file));
+  await page.mouse.down();
+  const seek = async sel => {
+    const box = await page.locator(sel).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 3, { steps: 4 });
+    await page.waitForFunction(key => document.querySelector(key).scrollTop > 95, sel);
+  };
+  await seek(feed);
+  await seek(replies);
+  const scroll = () => page.locator(feed).evaluate(el => el.scrollTop);
+  const stopped = await scroll();
+  await page.waitForFunction(sel => document.querySelector(sel).scrollTop > 245, replies);
+  assert.equal(await scroll(), stopped);
+  const [copy] = await dropCopies(page, target, 1);
+  assert.equal(copy.attachments[0].filename, source.attachments[0].filename);
+  assert.deepEqual(await page.evaluate(() => window.exports), []);
 });
 
 test('Grid note and media selections keep the post body, file scope and independent provenance', async t => {
