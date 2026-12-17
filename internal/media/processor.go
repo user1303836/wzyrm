@@ -24,8 +24,8 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
@@ -57,6 +57,9 @@ type Processor struct {
 	visualMu    sync.Mutex
 	visualAfter string
 	visualWork  chan struct{}
+	imageSlots  chan struct{}
+	imageJobs   singleflight.Group
+	cacheMu     sync.Mutex
 }
 
 func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, bus *events.Bus) *Processor {
@@ -70,6 +73,7 @@ func NewProcessor(cfg *config.Config, database *db.DB, store *storage.Manager, b
 		rebuild:    make(chan struct{}, 1),
 		backfill:   make(chan struct{}, 1),
 		visualWork: make(chan struct{}, 1),
+		imageSlots: make(chan struct{}, 2),
 	}
 }
 
@@ -247,7 +251,7 @@ func (p *Processor) ProcessAttachment(ctx context.Context, attID string) {
 
 	switch att.Kind {
 	case "image":
-		p.processImage(ctx, att)
+		_, _ = p.EnsureImageThumb(ctx, att)
 	case "video":
 		p.processVideo(ctx, att)
 	case "audio":
@@ -281,48 +285,78 @@ func (p *Processor) ResolveInputPath(ctx context.Context, att *model.Attachment)
 	return "", storage.ErrBlobNotFound
 }
 
-func (p *Processor) processImage(ctx context.Context, att *model.Attachment) {
+func (p *Processor) EnsureImageThumb(ctx context.Context, att *model.Attachment) (string, error) {
+	return p.imageJob(ctx, "thumb:"+att.ID, func() (string, error) {
+		defer p.store.BeginIngest()()
+		current, err := p.db.GetAttachment(ctx, att.ID)
+		if err != nil {
+			return "", err
+		}
+		if previewExists(current.ThumbPath) {
+			return current.ThumbPath, nil
+		}
+		return p.processImage(ctx, current)
+	})
+}
+
+func (p *Processor) processImage(ctx context.Context, att *model.Attachment) (string, error) {
 	if strings.Contains(att.MimeType, "svg") {
-		return
+		return "", nil
 	}
 	inputPath, err := p.ResolveInputPath(ctx, att)
 	if err != nil {
-		return
+		return "", err
 	}
 
 	f, err := os.Open(inputPath)
 	if err != nil {
-		return
+		return "", err
 	}
 	defer f.Close()
 
-	img, format, err := image.Decode(f)
+	thumbPath := filepath.Join(p.store.DerivedDir, att.ID+".jpg")
+	orientation, _ := imageProperties(f)
+	_, err = imageConfig(f)
+	var img image.Image
+	var format string
+	if err == nil {
+		img, format, err = decodeImage(ctx, f)
+	}
 	if err != nil {
 		// Fallback to ffmpeg thumbnail for HEIC/AVIF/etc.
-		if p.FFmpegPath() != "" {
+		if ctx.Err() == nil && !errors.Is(err, ErrImageTooLarge) && p.FFmpegPath() != "" {
 			p.extractVideoOrImageThumbFFmpeg(ctx, att, inputPath, true)
+			if previewExists(thumbPath) {
+				return thumbPath, nil
+			}
 		}
-		return
+		return "", err
 	}
-
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
-	thumbPath := filepath.Join(p.store.DerivedDir, att.ID+".jpg")
-
-	if err := saveResizedJPEG(img, thumbPath, 800, 82); err != nil {
-		log.Printf("media: thumb resize %s: %v", att.ID, err)
+	if orientation >= 5 {
+		w, h = h, w
+	}
+	thumbErr := saveImageThumb(img, thumbPath, orientation)
+	if thumbErr != nil {
+		log.Printf("media: thumb resize %s: %v", att.ID, thumbErr)
 		thumbPath = ""
 	}
 
 	metaMap := buildImageMetadata(FileExtension(att.Filename), att.MimeType, format, img)
-	if ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
+	ev, err := p.db.UpdateAttachmentMediaDetails(ctx, att.ID, db.MediaMetaUpdate{
 		Width:     &w,
 		Height:    &h,
 		ThumbPath: thumbPath,
 		Metadata:  metaMap,
-	}); err == nil && ev != nil {
+	})
+	if err != nil {
+		return "", err
+	}
+	if ev != nil {
 		p.bus.Publish(ev)
 	}
+	return thumbPath, thumbErr
 }
 
 func (p *Processor) processVideo(ctx context.Context, att *model.Attachment) {
@@ -939,41 +973,24 @@ func waveformFromPCM(raw []byte, bins int) []float32 {
 	return peaks
 }
 
-func saveResizedJPEG(src image.Image, dstPath string, maxDim int, quality int) error {
+func saveImageThumb(src image.Image, dstPath string, orientation int) error {
 	bounds := src.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	if w <= 0 || h <= 0 {
 		return io.ErrUnexpectedEOF
 	}
-	dst, _ := src.(*image.RGBA)
-	if w > maxDim || h > maxDim {
-		newW, newH := w, h
-		if w >= h {
-			newW = maxDim
-			newH = int(math.Max(1, math.Round(float64(h)*float64(maxDim)/float64(w))))
-		} else {
-			newH = maxDim
-			newW = int(math.Max(1, math.Round(float64(w)*float64(maxDim)/float64(h))))
-		}
-		dst = image.NewRGBA(image.Rect(0, 0, newW, newH))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
-	} else if dst == nil {
-		dst = image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.Draw(dst, dst.Bounds(), src, bounds.Min, draw.Src)
-	}
-
-	tmp := dstPath + ".tmp"
-	f, err := os.Create(tmp)
+	dst := oriented(resizeImage(src, 800), orientation)
+	f, err := os.CreateTemp(filepath.Dir(dstPath), ".thumb-*.jpg")
 	if err != nil {
 		return err
 	}
-	if err := jpeg.Encode(f, dst, &jpeg.Options{Quality: quality}); err != nil {
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := jpeg.Encode(f, dst, &jpeg.Options{Quality: 82}); err != nil {
 		f.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, dstPath)

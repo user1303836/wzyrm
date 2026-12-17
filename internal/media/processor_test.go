@@ -56,7 +56,7 @@ func TestUnscaledThumbnailPreservesJPEG(t *testing.T) {
 		if err := jpeg.Encode(&want, ref, &jpeg.Options{Quality: 82}); err != nil {
 			t.Fatal(err)
 		}
-		if err := saveResizedJPEG(src, path, bounds.Dx(), 82); err != nil {
+		if err := saveImageThumb(src, path, 1); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want.Bytes()) {

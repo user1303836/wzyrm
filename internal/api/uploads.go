@@ -255,25 +255,94 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	s.serveOriginal(w, r, att)
+}
+
+func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireScope(w, r, "attachments:read"); !ok {
+		return
+	}
+	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if att.Kind != "image" {
+		writeError(w, http.StatusNotFound, "not an image")
+		return
+	}
+	var path string
+	if s.media != nil && r.URL.Query().Get("download") != "1" {
+		path, err = s.media.DisplayPreview(r.Context(), att)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || s.attachmentOffline(w, att, err) {
+				return
+			}
+			if errors.Is(err, storage.ErrBlobNotFound) || os.IsNotExist(err) {
+				writeError(w, http.StatusNotFound, "attachment content not found")
+			} else {
+				writeError(w, http.StatusUnprocessableEntity, "could not generate preview")
+			}
+			return
+		}
+	}
+	if path == "" {
+		w.Header().Set("Content-Location", att.ContentURL)
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Location")
+		s.serveOriginal(w, r, att)
+		return
+	}
+	if att.StorageMode == "linked" {
+		defer os.Remove(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "preview unavailable")
+		return
+	}
+	defer f.Close()
+	ext := filepath.Ext(path)
+	mime := "image/jpeg"
+	if ext == ".png" {
+		mime = "image/png"
+	}
+	w.Header().Set("Content-Type", mime)
+	setAttachmentSecurityHeaders(w, mime, att.ID+ext, false)
+	if att.StorageMode == "linked" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("ETag", `"`+att.BlobHash+"-"+media.DisplayVersion+`"`)
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
+	http.ServeContent(w, r, att.ID+ext, time.Time{}, f)
+}
+
+func (s *Server) attachmentOffline(w http.ResponseWriter, att *model.Attachment, err error) bool {
+	switch {
+	case errors.Is(err, storage.ErrSourceOffline):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":       "source_offline",
+			"linked_path": att.LinkedPath,
+		})
+	case errors.Is(err, storage.ErrVolumeOffline):
+		vol := s.store.VolumeStatus(false)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":          "storage_offline",
+			"volume_label":   vol.VolumeLabel,
+			"offline_reason": vol.OfflineReason,
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *Server) serveOriginal(w http.ResponseWriter, r *http.Request, att *model.Attachment) {
 	rsc, _, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	if err != nil {
-		if errors.Is(err, storage.ErrSourceOffline) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error":       "source_offline",
-				"linked_path": att.LinkedPath,
-			})
-			return
+		if !s.attachmentOffline(w, att, err) {
+			writeError(w, http.StatusNotFound, "attachment content not found")
 		}
-		if errors.Is(err, storage.ErrVolumeOffline) {
-			vol := s.store.VolumeStatus(false)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error":          "storage_offline",
-				"volume_label":   vol.VolumeLabel,
-				"offline_reason": vol.OfflineReason,
-			})
-			return
-		}
-		writeError(w, http.StatusNotFound, "attachment content not found")
 		return
 	}
 	defer rsc.Close()
@@ -299,11 +368,20 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	att, err := s.db.GetAttachment(r.Context(), r.PathValue("id"))
-	if err != nil || att.ThumbPath == "" {
+	if err != nil {
 		writeError(w, http.StatusNotFound, "thumbnail not ready")
 		return
 	}
 	f, err := os.Open(att.ThumbPath)
+	if err != nil && s.media != nil && att.SupportsDisplayPreview() {
+		path, genErr := s.media.EnsureImageThumb(r.Context(), att)
+		if genErr != nil && s.attachmentOffline(w, att, genErr) {
+			return
+		}
+		if genErr == nil && path != "" {
+			f, err = os.Open(path)
+		}
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "thumbnail missing")
 		return
@@ -312,6 +390,9 @@ func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if st, err := f.Stat(); err == nil {
+		w.Header().Set("ETag", fmt.Sprintf(`W/"thumb-%x-%x"`, st.Size(), st.ModTime().UnixNano()))
+	}
 	http.ServeContent(w, r, att.ID+".jpg", att.CreatedAt, f)
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImagePreview from './ImagePreview.svelte';
   import { channelLabel } from '../lib/channels';
   import { resolveAssetUrl } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/format';
@@ -36,14 +37,9 @@
         <div class="stage"><Icon name="hard-drive" size={18} /> Linked source is offline</div>
       {:else if attachment.kind === 'image'}
         <div class="stage">
-          <img
-            class="picture"
-            src={resolveAssetUrl(attachment.content_url)}
-            alt={attachment.filename}
-            draggable={!native}
+          <ImagePreview file={attachment} draggable={!native}
             onpointerdown={(e) => drag(e, attachment!)}
-            ondragstart={(e) => !native && setBrowserAttachmentDragData(e, attachment!)}
-          />
+            ondragstart={(e) => !native && setBrowserAttachmentDragData(e, attachment!)} />
         </div>
       {:else if attachment.kind === 'audio'}
         <div class="stage">
@@ -155,14 +151,14 @@
     min-width: 0;
     color: var(--ink-secondary);
   }
-  .stage :is(img,video) {
+  .stage video {
     position: absolute;
     width: 100%;
     height: 100%;
     object-fit: contain;
     border-radius: var(--radius-card);
   }
-  .picture, .file-caption { cursor: grab; user-select: none; }
+  .file-caption { cursor: grab; user-select: none; }
   .file-caption strong { display: block; font-size: 13px; }
   .meta {
     display: flex;

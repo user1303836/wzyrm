@@ -1840,13 +1840,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		if metaJSON != "" && metaJSON != "{}" {
 			_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
 		}
-		a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
-		if a.ThumbPath != "" {
-			a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
-		}
-		if a.SpritePath != "" {
-			a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
-		}
+		a.SetMediaURLs()
 		a.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[a.ItemID]; ok {
 			items[idx].Attachments = append(items[idx].Attachments, a)
@@ -2498,17 +2492,11 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		ThumbPath:      att.ThumbPath,
 		SpritePath:     att.SpritePath,
 		SpriteFrames:   att.SpriteFrames,
-		ContentURL:     "/api/v1/attachments/" + attID + "/content",
 		Waveform:       att.Waveform,
 		ExtractedText:  att.ExtractedText,
 		CreatedAt:      now,
 	}
-	if resAtt.ThumbPath != "" {
-		resAtt.ThumbURL = "/api/v1/attachments/" + attID + "/thumb"
-	}
-	if resAtt.SpritePath != "" {
-		resAtt.SpriteURL = "/api/v1/attachments/" + attID + "/sprite?v=2"
-	}
+	resAtt.SetMediaURLs()
 
 	var tidPtr *string
 	if threadID.Valid {
@@ -2589,13 +2577,7 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 	if metaJSON != "" && metaJSON != "{}" {
 		_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
 	}
-	a.ContentURL = "/api/v1/attachments/" + a.ID + "/content"
-	if a.ThumbPath != "" {
-		a.ThumbURL = "/api/v1/attachments/" + a.ID + "/thumb"
-	}
-	if a.SpritePath != "" {
-		a.SpriteURL = "/api/v1/attachments/" + a.ID + "/sprite?v=2"
-	}
+	a.SetMediaURLs()
 	a.CreatedAt = parseTime(createdAt)
 	if err := hydrateAttachmentTags(ctx, d.sql, map[string]*model.Attachment{id: &a}, []string{id}); err != nil {
 		return nil, err

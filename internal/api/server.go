@@ -374,6 +374,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/attachments/{id}", s.handleDeleteAttachment)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/content", s.handleServeAttachmentContent)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/thumb", s.handleServeAttachmentThumb)
+	s.mux.HandleFunc("GET /api/v1/attachments/{id}/preview", s.handleServeAttachmentPreview)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/sprite", s.handleServeAttachmentSprite)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/slice", s.handleSliceAttachment)
 	s.mux.HandleFunc("GET /api/v1/attachments/{id}/video-slice", s.handleSliceAttachment)

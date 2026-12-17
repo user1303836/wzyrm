@@ -77,6 +77,9 @@ func (s *Server) handlePurgeTrash(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, hash := range result.Orphans {
+		if s.media != nil && s.media.RemoveDisplayPreview(hash) != nil {
+			pending = true
+		}
 		if err := s.store.Store.Delete(ctx, hash); err != nil && !os.IsNotExist(err) {
 			pending = true
 		}

@@ -149,6 +149,7 @@ type Attachment struct {
 	AudioChannels  *int      `json:"audio_channels,omitempty"`
 	ThumbPath      string    `json:"-"`
 	ThumbURL       string    `json:"thumb_url,omitempty"`
+	PreviewURL     string    `json:"preview_url,omitempty"`
 	SpritePath     string    `json:"-"`
 	SpriteURL      string    `json:"sprite_url,omitempty"`
 	SpriteFrames   *int      `json:"sprite_frames,omitempty"`

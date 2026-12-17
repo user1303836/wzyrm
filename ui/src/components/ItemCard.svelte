@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import ExpiryBadge from './ExpiryBadge.svelte';
   import { channelLabel } from '../lib/channels';
@@ -132,6 +133,7 @@
   let expandedEmbedIds = $state<Set<string>>(new Set());
   let brokenEmbedImgs = $state<Set<string>>(new Set());
   let failedMediaIds = $state<Set<string>>(new Set());
+  let failedThumbs = $state<Record<string, string>>({});
   let mediaRetryNonce = $state<Record<string, number>>({});
   let draggingMove = $state(false);
 
@@ -309,7 +311,7 @@
     const thumbs: DragPreviewThumb[] = allAttachments.slice(0, 3).map((a) => ({
       url:
         a.kind === 'image'
-          ? resolveAssetUrl(a.thumb_url || a.content_url)
+          ? resolveAssetUrl(thumbnailSource(a))
           : a.kind === 'video' && a.thumb_url
             ? resolveAssetUrl(a.thumb_url)
             : null,
@@ -802,6 +804,7 @@
     <div class={`mt-2 grid gap-1 ${imageGridClass}`}>
       {#each images as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
+        {@const thumbnail = thumbnailSource(img)}
         {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
           images.length === 1
@@ -870,18 +873,23 @@
               onclick={(e) => handleImageTileClick(e, img)}
               class="absolute inset-0 w-full h-full block text-left cursor-zoom-in"
             >
-              <img
-                src={mediaUrlFor(img.thumb_url || img.content_url, img.id)}
-                alt={img.filename}
-                loading="lazy"
-                draggable="false"
-                onerror={() => {
-                  if (!storageAvailable && !img.source_offline) {
-                    markMediaFailed(img.id);
-                  }
-                }}
-                class={images.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
-              />
+              {#if thumbnail && thumbnail !== failedThumbs[img.id]}
+                <img
+                  src={mediaUrlFor(thumbnail, img.id)}
+                  alt={img.filename}
+                  loading="lazy"
+                  draggable="false"
+                  onerror={() => {
+                    if (!storageAvailable && !img.source_offline) markMediaFailed(img.id);
+                    else failedThumbs[img.id] = thumbnail;
+                  }}
+                  class={images.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
+                />
+              {:else}
+                <span class="flex justify-center text-[var(--ink-secondary)]" aria-label={img.filename}>
+                  <Icon name="image" size={18} />
+                </span>
+              {/if}
             </button>
           {/if}
 
@@ -1263,15 +1271,10 @@
               <button
                 type="button"
                 {...attachmentDragProps(file, onDragError, selectedAttachments)}
-                onclick={() => onOpenLightbox(file, ref.target!)}
+                aria-label={`Preview ${file.filename}`} onclick={() => onOpenLightbox(file, ref.target!)}
                 class="w-12 h-12 rounded-md overflow-hidden shrink-0 bg-[var(--bg-subtle)] border border-[var(--border-hairline)] cursor-zoom-in"
               >
-                <img
-                  src={resolveAssetUrl(file.thumb_url || file.content_url)}
-                  alt={file.filename}
-                  draggable="false"
-                  class="w-full h-full object-cover"
-                />
+                <AssetThumbnail item={ref.target} attachment={file} fill size={48} />
               </button>
             {/if}
             <div class="min-w-0 flex-1">

@@ -4,7 +4,7 @@
   import { autofocus, focusPanel, rovingList } from '../lib/focus';
   import type { Attachment, Channel, Item } from '../lib/types';
   import { fileExtension, formatBytes, formatRelativeDate } from '../lib/format';
-  import { resolveAssetUrl } from '../lib/api';
+  import AssetThumbnail from './AssetThumbnail.svelte';
   import {
     attachmentDragTargets,
     beginNativePointerDrag,
@@ -243,14 +243,10 @@
                           if (e.metaKey || e.ctrlKey) onToggleSelectAttachment?.(att);
                           else onOpenLightbox(att, it);
                         }}
+                        aria-label={`Preview ${att.filename}`}
                         class="w-9 h-9 rounded-sm overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shrink-0 cursor-zoom-in"
                       >
-                        <img
-                          src={resolveAssetUrl(att.thumb_url || att.content_url)}
-                          alt={att.filename}
-                          draggable="false"
-                          class="w-full h-full object-cover"
-                        />
+                        <AssetThumbnail item={it} attachment={att} size={36} fill />
                       </button>
                     {:else}
                       <div class="w-9 h-9 rounded-sm border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--ink-secondary)] shrink-0">

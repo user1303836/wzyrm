@@ -9,6 +9,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { crc32, deflateSync } from 'node:zlib';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 let browser, closeHub, home, baseURL, generalItems;
@@ -2747,9 +2748,12 @@ async function openDragPage(t) {
     localStorage.wzyrm_hub_url = location.origin;
     window.staging = Promise.withResolvers();
     window.exports = [];
+    window.prepared = [];
     window.__TAURI__ = { core: { invoke: async (name, args) => {
       if (name === 'get_hub_config') return { url: location.origin };
+      if (name === 'copy_attachment_to_clipboard') window.copiedFiles = args.items;
       if (name === 'prepare_drag_files') {
+        window.prepared.push(...args.items);
         await window.staging.promise;
         return args.items.map(file => '/' + file.filename);
       }
@@ -4225,4 +4229,238 @@ test('Files, Audio and Quick Find wait for the hub before declaring no matches',
     }
     await target.getByText(empty).waitFor();
   }
+});
+
+function largeProofPNG() {
+  const width = 4096, height = 4096;
+  const chunk = (type, payload) => {
+    const buf = Buffer.alloc(payload.length + 12);
+    buf.writeUInt32BE(payload.length);
+    buf.write(type, 4);
+    payload.copy(buf, 8);
+    buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4);
+    return buf;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const data = Buffer.alloc((width * 3 + 1) * height);
+  let seed = 1;
+  for (let y = 0, i = 0; y < height; y++) {
+    i++;
+    for (let x = 0; x < width; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      data[i++] = (x >>> 4 & 240) | (seed >>> 29);
+      data[i++] = (y >>> 4 & 240) | (seed >>> 24 & 7);
+      data[i++] = (seed >>> 20 & 7);
+    }
+  }
+  // A one-pixel mark will not survive downscaling or a JPEG round trip.
+  data.set([211, 70, 35], (width * 3 + 1) * 1024 + 1 + 1024 * 3);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(data, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+async function largeProofPair(name = 'proof-4096.png', compare = false) {
+  const data = new FormData();
+  const proof = new Blob([largeProofPNG()], { type: 'image/png' });
+  data.append('files', proof, name);
+  if (compare) data.append('files', proof, 'compare-b.png');
+  else data.append('files', await (await fetch(baseURL + '/icon-512.png')).blob(), 'next.png');
+  const post = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: data })).json();
+  const file = post.attachments[0];
+  assert.ok(file.size_bytes > 25 * 1024 ** 2);
+  assert.ok((await fetch(baseURL + file.thumb_url, { method: 'HEAD' })).ok);
+  return post.attachments;
+}
+
+test('large Lightbox comparison after a missing thumbnail keeps Stream, Inspector and Grid off originals', { timeout: 20000 }, async t => {
+  const [file, peer] = await largeProofPair('compare-a.png', true);
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const originals = [];
+  context.on('request', r => {
+    if ([file.content_url, peer.content_url].includes(new URL(r.url()).pathname)) originals.push(r.url());
+  });
+  await context.route('**' + file.thumb_url + '*', route => route.fulfill({ status: 404 }));
+  const page = await openPage(t, context);
+  const target = '[data-preview-id="' + file.id + '"]';
+  const tile = page.locator('main ' + target);
+  await tile.locator('svg').waitFor();
+  await tile.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Tag this file', exact: true }).click();
+  const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+  await drawer.getByRole('button', { name: 'Open ' + file.filename + ' in Lightbox' }).locator('svg').waitFor();
+  await drawer.getByRole('button', { name: 'Close inspector' }).click();
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const grid = page.locator('[data-grid-date-group] ' + target);
+  await grid.getByText(file.filename, { exact: true }).waitFor();
+  await grid.click();
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  await box.getByRole('button', { name: 'Preview ' + peer.filename }).click({ modifiers: ['Shift'] });
+  const displays = box.locator('[data-image-tier="display"]:visible');
+  await displays.nth(1).waitFor();
+  assert.deepEqual(await displays.evaluateAll(imgs => imgs.map(img => img.naturalWidth)), [2400, 2400]);
+  assert.deepEqual(originals, []);
+});
+
+test('large Lightbox keeps its thumbnail across a slow failure, retries, and crops original pixels', { timeout: 30000 }, async t => {
+  const [file] = await largeProofPair();
+  const page = await openDragPage(t);
+  const tile = page.locator('main [data-preview-id="' + file.id + '"]');
+  await tile.locator('img').evaluate(img => img.decode());
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const pane = box.locator('[data-pane="A"]');
+  const thumb = pane.locator('[data-image-tier="thumb"]:visible');
+  const display = pane.locator('[data-image-tier="display"]:visible');
+  const source = pane.locator('[data-image-tier="original"]:visible');
+  const network = await page.context().newCDPSession(page);
+  await network.send('Network.enable');
+  await network.send('Network.emulateNetworkConditions', {
+    offline: false, latency: 60, downloadThroughput: 2_500_000, uploadThroughput: 2_500_000
+  });
+  const stall = Promise.withResolvers();
+  const originals = [], previews = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === file.content_url) originals.push(url);
+    if (url.pathname === file.preview_url) previews.push(url);
+  });
+  await page.route('**' + file.preview_url + '*', async route => {
+    await stall.promise;
+    await route.abort('timedout');
+  }, { times: 1 });
+  try {
+    await tile.click();
+    await thumb.waitFor();
+    assert.equal(await thumb.evaluate(img => img.naturalWidth), 800);
+    await pane.getByText('Loading preview…').waitFor();
+    assert.ok((await thumb.boundingBox()).width > 500);
+  } finally {
+    stall.resolve();
+  }
+  await pane.getByText('Couldn’t reach the hub.').waitFor();
+  assert.ok(await thumb.isVisible());
+  assert.equal(previews.length, 1);
+  await pane.getByRole('button', { name: 'Try again' }).click();
+  await display.waitFor();
+  assert.equal(await display.evaluate(img => img.naturalWidth), 2400);
+  assert.equal(await thumb.count(), 0);
+  assert.equal(previews.length, 2);
+  assert.equal(previews[1].searchParams.get('retry'), '1');
+  assert.equal(originals.length, 0);
+  assert.deepEqual(await page.evaluate(() => window.prepared), []);
+  await box.getByRole('button', { name: 'Copy', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.copiedFiles[0].content_url), file.content_url);
+  await network.send('Network.emulateNetworkConditions', {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1
+  });
+  await page.route('**' + file.content_url + '*', route =>
+    route.fulfill({ status: 503, json: { error: 'storage_offline' } }), { times: 1 });
+  await page.keyboard.press('1');
+  await pane.getByText(/is offline/).waitFor();
+  assert.ok(await display.isVisible());
+  await box.getByLabel('Zoom level').filter({ hasText: '100%' }).waitFor();
+  const resume = Promise.withResolvers();
+  await page.route('**' + file.content_url + '*', async route => {
+    await resume.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await pane.getByRole('button', { name: 'Try again' }).click();
+    await box.getByRole('button', { name: 'Crop', exact: true }).click();
+    await pane.getByText('Loading original…').waitFor();
+    assert.ok(await display.isVisible());
+    assert.equal(await pane.getByRole('button', { name: 'Crop image' }).count(), 0);
+    assert.ok(await box.getByRole('button', { name: 'Save Crop' }).isDisabled());
+  } finally {
+    resume.resolve();
+  }
+  await source.waitFor();
+  assert.equal(await source.evaluate(img => img.naturalWidth), 4096);
+  assert.equal((await source.boundingBox()).width, 4096);
+  assert.equal(originals.length, 2);
+  await box.getByRole('button', { name: 'Crop image' }).press('ArrowRight');
+  const saved = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await box.getByRole('button', { name: 'Save Crop' }).click();
+  const item = await (await saved).json();
+  assert.deepEqual(item.metadata.crop, { x: 1024, y: 1024, w: 2048, h: 2048 });
+  assert.deepEqual(await page.evaluate(async path => {
+    const image = await createImageBitmap(await (await fetch(path)).blob());
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const result = [image.width, image.height, ...ctx.getImageData(0, 0, 1, 1).data];
+    image.close();
+    return result;
+  }, item.attachments[0].content_url), [2048, 2048, 211, 70, 35, 255]);
+});
+
+test('large Lightbox aborts an in-flight original on navigation and opens the next file', { timeout: 20000 }, async t => {
+  const [file, next] = await largeProofPair();
+  const page = await openPage(t);
+  const tile = page.locator('main [data-preview-id="' + file.id + '"]');
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  await tile.click();
+  await box.locator('[data-pane="A"] [data-image-tier="display"]:visible').waitFor();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions', {
+    offline: false, latency: 100, downloadThroughput: 500_000, uploadThroughput: 500_000
+  });
+  const original = request => new URL(request.url()).pathname === file.content_url;
+  const start = page.waitForRequest(original);
+  const aborted = page.waitForEvent('requestfailed', original);
+  await box.getByRole('button', { name: 'Eyedropper' }).click();
+  await start;
+  await box.getByText('Loading original…').waitFor();
+  assert.equal(await box.locator('.loupe').count(), 0);
+  await page.keyboard.press('ArrowRight');
+  assert.match((await aborted).failure().errorText, /ABORTED/);
+  await box.getByRole('img', { name: next.filename }).waitFor();
+  assert.equal(await box.getByRole('button', { name: 'Try again' }).count(), 0);
+});
+
+test('large Lightbox, Peek, Float and Quick Find reserve the original for 1:1 when dimensions are pending', { timeout: 20000 }, async t => {
+  const [file] = await largeProofPair('pendingproof.png');
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
+  t.after(() => context.close());
+  const originals = [];
+  context.on('request', r => {
+    if (new URL(r.url()).pathname === file.content_url) originals.push(r.url());
+  });
+  await context.route(/\/api\/v1\/(bootstrap|sync|channels\/[^/]+\/items)(\?|$)/, async route => {
+    const response = await route.fetch();
+    const json = JSON.parse(await response.text(), (_, row) =>
+      row?.id === file.id ? { ...row, width: undefined, height: undefined } : row);
+    await route.fulfill({ response, json });
+  });
+  const page = await openPage(t, context);
+  const tile = page.locator('main [data-preview-id="' + file.id + '"]');
+  const box = page.locator('[data-wzyrm-part="lightbox"]');
+  const display = '[data-image-tier="display"]:visible';
+  await tile.focus();
+  await page.keyboard.down('Space');
+  await box.getByText('Peek', { exact: true }).waitFor();
+  await box.locator(display).waitFor();
+  await page.keyboard.up('Space');
+  await box.waitFor({ state: 'detached' });
+  await find(page, 'pendingproof');
+  await page.locator('[data-wzyrm-part="asset-preview"] ' + display).waitFor();
+  await page.keyboard.press('Escape');
+  const board = await context.newPage();
+  await board.goto('/?mode=float&items=' + encodeURIComponent(JSON.stringify([file])));
+  await board.locator('[data-wzyrm-part="float-board"] ' + display).waitFor({ timeout: 4000 });
+  await board.close();
+  await tile.click();
+  await box.locator(display).waitFor();
+  assert.equal(originals.length, 0);
+  await page.keyboard.press('1');
+  const source = box.locator('[data-image-tier="original"]:visible');
+  await source.waitFor();
+  assert.equal((await source.boundingBox()).width, 4096);
+  assert.equal(originals.length, 1);
 });
