@@ -107,6 +107,8 @@
     open,
     initialTab = 'general',
     updates,
+    hubNotice,
+    desktopVersion,
     updatesRequest,
     restartBlock,
     offlineCount,
@@ -162,6 +164,8 @@
     open: boolean;
     initialTab?: SettingsTab;
     updates: UpdateController;
+    hubNotice: string;
+    desktopVersion?: string;
     updatesRequest: number;
     restartBlock: string;
     offlineCount: number;
@@ -1247,10 +1251,13 @@
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <h3 id="updates-heading" class="text-[12.5px] font-medium text-[var(--ink-primary)]">Updates</h3>
               <div class="flex gap-3 flex-wrap font-mono-meta text-[11px] text-[var(--ink-secondary)]">
-                {#if inTauri && $updates.current}<span>Desktop v{$updates.current}</span>{/if}
-                {#if hubVersion && (!inTauri || hubVersion !== $updates.current)}<span>Hub v{hubVersion}</span>{/if}
+                {#if desktopVersion}<span>Desktop v{desktopVersion}</span>{/if}
+                {#if hubVersion && hubVersion !== desktopVersion}<span>Hub v{hubVersion}</span>{/if}
               </div>
             </div>
+            {#if hubNotice}
+              <p role="status" class="text-xs leading-relaxed text-[var(--ink-secondary)]">{hubNotice}</p>
+            {/if}
             <button type="button" role="switch" aria-checked={$updates.automatic}
               aria-labelledby="automatic-updates" class="w-full flex items-center justify-between gap-4 rounded-md text-left cursor-pointer"
               onclick={() => updates.setAutomatic(!$updates.automatic)}>

@@ -72,6 +72,17 @@ export function compareVersions(left: string, right: string): number | null {
   return Math.sign(a.pre.length - b.pre.length);
 }
 
+export function hubUpdateNotice(hub: string | undefined, desktop: string | undefined, local: boolean): string {
+  if (!hub || !desktop || compareVersions(hub, desktop) !== -1) return '';
+  const action = local
+    ? 'Update and restart the hub service (wzyrmd) on this computer.'
+    : 'Update and restart wzyrm on your hub computer.';
+  const detail = compareVersions(hub, '0.4.0') === -1
+    ? 'Audio and Files may load more slowly until then.'
+    : 'Some newer features may be unavailable until then.';
+  return `Your hub is running an older version. ${action} ${detail}`;
+}
+
 export function releaseNotes(notes: string | null): string {
   return (notes ?? '').split(/\n---\s*\n+### Install & Verify/)[0]
     .replace(/^#{1,6}\s+/gm, '').replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();

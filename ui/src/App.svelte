@@ -212,7 +212,8 @@
     listenQuickFindResults,
     type StashEventPayload
   } from './lib/native';
-  import { createUpdates, type UpdateProgress } from './lib/updates';
+  import { createUpdates, hubUpdateNotice, type UpdateProgress } from './lib/updates';
+  import { version as appVersion } from '../package.json';
   import { copyAttachments, copyTextWithFallback, revealAttachment } from './lib/assetActions';
   import { copyFeedback, type CopySource } from './lib/copyFeedback';
   import CopyFeedback from './components/CopyFeedback.svelte';
@@ -445,6 +446,7 @@
   let updatesRequest = $state(0);
   const updates = createUpdates(inTauri ? nativeUpdater : undefined);
   const hubVersion = $derived(statusInfo?.hub?.version || serverInfo?.version);
+  const desktopVersion = $derived(inTauri ? $updates.current || appVersion : undefined);
   const restartBlock = $derived(
     $activeRecordings ? 'Finish your voice recording before restarting.' :
     saving || flushingQueue || changingDrop || uploadProgress ? 'Wait for transfers to finish before restarting.' :
@@ -466,6 +468,10 @@
   let composeHeight = $state(0);
   let toastHeight = $state(0);
   let connectionRevision = $state(0);
+  const hubNotice = $derived.by(() => {
+    void connectionRevision;
+    return hubUpdateNotice(hubVersion, desktopVersion, isLoopbackHub(getEffectiveHubUrl()));
+  });
   let connectionAttempt = 0;
   let recentRevision = $state(0);
   let pairedDevice = $state.raw<PairedDevice | null>(null);
@@ -6180,10 +6186,12 @@
         bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
-      appVersion={inTauri ? $updates.current : undefined}
+      appVersion={desktopVersion}
+      {hubNotice}
       updateVersion={$updates.reminder}
       updating={!!$updates.progress}
       onOpenUpdates={() => openUpdates()}
+      onOpenHubNotice={() => { openSettings('general'); updatesRequest++; }}
       {wsConnected}
       {isOffline}
       {offlineDrops}
@@ -6287,6 +6295,8 @@
       open={settingsOpen}
       initialTab={settingsTab}
       {updates}
+      {hubNotice}
+      {desktopVersion}
       {updatesRequest}
       {restartBlock}
       {offlineCount}

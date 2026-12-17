@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { get } from 'svelte/store';
 import {
-  checkInterval, compareVersions, composeUpdate, createUpdates, githubUpdate, releaseNotes, releasesUrl
+  checkInterval, compareVersions, composeUpdate, createUpdates, githubUpdate, hubUpdateNotice, releaseNotes, releasesUrl
 } from '../src/lib/updates.ts';
 
 const info = { current_version: '0.3.1', platform: 'macos', arch: 'aarch64', can_install: true, reason: null };
@@ -48,6 +48,16 @@ test('invalid versions are never considered upgrades', () => {
     assert.equal(compareVersions(value, '0.3.1'), null);
     assert.equal(compareVersions('0.3.1', value), null);
   }
+});
+
+test('hub notices require a strictly older hub and distinguish the local service from another computer', () => {
+  assert.match(hubUpdateNotice('v0.2.0', '0.4.4', false), /hub computer.*Audio and Files/);
+  assert.match(hubUpdateNotice('0.4.4-rc.1', '0.4.4', true), /restart.*wzyrmd.*this computer/);
+  assert.doesNotMatch(hubUpdateNotice('0.4.2', '0.4.4', false), /Audio and Files/);
+  for (const version of [undefined, 'dev', '0.5.0', '0.4.4', '0.4.4+local', '0.10.1']) {
+    assert.equal(hubUpdateNotice(version, 'v0.4.4', true), '');
+  }
+  assert.equal(hubUpdateNotice('0.2.0', undefined, false), '');
 });
 
 test('GitHub metadata retains notes and date but cannot supply an install handle or redirect the link', () => {

@@ -321,7 +321,7 @@ A persistent, ultra-calm `26px`–`28px` footer spanning the full window width i
   2. **Storage atom:** Quiet icon + `Local · CoW · 142 MB` or `Local · 142 MB` or `S3/R2 · 142 MB` (derived from `/api/v1/status`).
   3. The **Transfers** button appears only while saves are pending. Show counts such as `2 waiting · 1 needs attention`. Open the recovery panel from this button.
 * **Right cluster:**
-  1. Show the desktop version or, in a browser, the hub version. A dismissible **Update** button beside it opens **Settings → General → Updates**. Background checks never open a dialog.
+  1. Show the desktop version or, in a browser, the hub version. A dismissible **Update** button beside it opens **Settings → General → Updates**. When the connected hub is older than the desktop app, **Older hub** opens the same section with both versions and instructions for that hub. Background checks never open a dialog.
   2. **Hotkeys trigger:** Quiet `?` icon button opening the Hotkeys reference / customization tab.
 * **Rules:** No scrolling marquees, no pulsing dots, no marketing banners, no multi-line wrapping.
 

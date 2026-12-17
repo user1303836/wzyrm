@@ -1,5 +1,7 @@
 import type { Piece } from './pieces';
 import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
+import { legacyLibrary } from './legacyLibrary.ts';
+import { compareVersions } from './updates.ts';
 import { mergeChannel, type ChannelUpdate } from './channels.ts';
 import { applyChannelMove, type ChannelMove } from './channelOrder.ts';
 import type { ShelfTarget } from './shelf';
@@ -260,10 +262,10 @@ export function getDownloadUrl(contentUrl: string): string {
 }
 
 export const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join('-');
+const hubsWithoutClientId = new Set<string>();
 
 function baseHeaders(extra: Record<string, string> = {}, overrideToken?: string | null): Record<string, string> {
   const h: Record<string, string> = {
-    'X-Wzyrm-Client': clientId,
     'X-Device-Name': detectDefaultDevice(),
     ...extra
   };
@@ -274,10 +276,12 @@ function baseHeaders(extra: Record<string, string> = {}, overrideToken?: string 
 }
 
 async function reqJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const resp = await fetch(resolveApiUrl(path), {
-    ...init,
-    headers: baseHeaders(init.headers as Record<string, string> | undefined)
-  });
+  const headers = baseHeaders(init.headers as Record<string, string> | undefined);
+  // Only writes can echo a tab ID. Pre-0.3 hubs reject this header during CORS preflight.
+  if (init.method && init.method !== 'GET' && !path.startsWith('/api/v1/audio?') && !hubsWithoutClientId.has(getEffectiveHubUrl())) {
+    headers['X-Wzyrm-Client'] = clientId;
+  }
+  const resp = await fetch(resolveApiUrl(path), { ...init, headers });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     let data: Record<string, unknown> | undefined;
@@ -351,7 +355,12 @@ export async function testHubConnection(
 }
 
 export async function fetchBootstrap(signal?: AbortSignal): Promise<BootstrapResponse> {
-  return reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal, priority: signal ? 'low' : 'auto' });
+  const url = getEffectiveHubUrl();
+  const boot = await reqJSON<BootstrapResponse>('/api/v1/bootstrap', { signal, priority: signal ? 'low' : 'auto' });
+  const version = boot.status?.hub?.version || boot.server_info?.version;
+  if (version && compareVersions(version, '0.3.0') === -1) hubsWithoutClientId.add(url);
+  else hubsWithoutClientId.delete(url);
+  return boot;
 }
 
 export function sendToClipboard(itemId: string, files?: string | string[]): Promise<{ ok: boolean }> {
@@ -657,12 +666,61 @@ export interface PageCursor {
   offset?: number;
 }
 
-export function fetchLibraryPage(query: LibraryQuery, offset: number, limit: number, signal: AbortSignal) {
+// A new scope is created on hub switches, live changes and date/type filters.
+const legacyLibraries = new WeakMap<LibraryQuery['scope'], {
+  query: LibraryQuery;
+  items: Item[];
+  page: ReturnType<typeof legacyLibrary>;
+}>();
+
+async function legacyLibraryItems({ scope, lens }: LibraryQuery, signal: AbortSignal) {
+  const search = lens === 'files' ? scope.search?.trim() || undefined : undefined;
+  // Older hubs group documents with generic files and omit media-only posts from type=file.
+  const types = lens === 'audio' ? ['audio'] : search ? [undefined] : scope.kind === 'all'
+    ? ['file', 'audio', 'media'] : [scope.kind === 'other' || scope.kind === 'document' ? 'file' : scope.kind];
+  const items = new Map<string, Item>();
+  for (const type of types) {
+    const cursors = new Set<string>();
+    const cursor: PageCursor = {};
+    while (true) {
+      signal.throwIfAborted();
+      const result = await fetchItemsPage({ type, search, date: scope, cursor, sort: 'newest', limit: 200, signal });
+      signal.throwIfAborted();
+      for (const item of result.items) items.set(item.id, item);
+      if (!result.has_older) break;
+      const last = result.items.at(-1)?.id;
+      if (!last || cursors.has(last)) throw new Error('The hub returned a repeated item cursor.');
+      cursors.add(last);
+      if (search) cursor.offset = (cursor.offset ?? 0) + result.items.length;
+      else cursor.before = last;
+    }
+  }
+  return [...items.values()];
+}
+
+export async function fetchLibraryPage(query: LibraryQuery, offset: number, limit: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const cached = legacyLibraries.get(query.scope);
+  if (cached?.query.lens === query.lens) {
+    if (cached.query !== query) {
+      cached.page = legacyLibrary(cached.items, query);
+      cached.query = query;
+    }
+    return cached.page(offset, limit);
+  }
   const params = libraryParams(query, offset, limit);
   const estimates = query.lens === 'audio' && query.estimates && Object.keys(query.estimates).length;
-  return reqJSON<LibraryPage>(`/api/v1/${query.lens}?${params}`, estimates ? {
-    signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(query.estimates)
-  } : { signal });
+  try {
+    return await reqJSON<LibraryPage>(`/api/v1/${query.lens}?${params}`, estimates ? {
+      signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(query.estimates)
+    } : { signal });
+  } catch (error) {
+    if (!(error instanceof HttpError && error.status === 404)) throw error;
+  }
+  const items = await legacyLibraryItems(query, signal);
+  const page = legacyLibrary(items, query);
+  legacyLibraries.set(query.scope, { query, items, page });
+  return page(offset, limit);
 }
 
 export async function fetchItemsPage(opts: {

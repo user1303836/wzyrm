@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -3183,6 +3185,179 @@ test('enabling media tools preserves the audio selection through dismissal and r
   assert.equal(attempts, 2);
   assert.deepEqual(await selection(), range);
   assert.equal(await drag.getAttribute('draggable'), 'true');
+});
+
+// Playwright routing disables the HTTP cache. Use a second origin so Chrome also
+// enforces v0.2's preflight policy and caches its origin-less media previews.
+async function legacyLibraryHub(t) {
+  const server = createHttpServer(async (req, res) => {
+    const url = new URL(req.url, baseURL);
+    if (url.origin !== baseURL || !url.pathname.startsWith('/api/')) return res.writeHead(404).end();
+    if (req.headers.origin === baseURL) {
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Origin', baseURL);
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Upload-Offset, X-Device-Name');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+    if (['/api/v1/audio', '/api/v1/files'].includes(url.pathname)) {
+      return res.writeHead(404, { 'Content-Type': 'application/json' }).end('{"error":"not found"}');
+    }
+    if (req.method !== 'GET') return res.writeHead(405).end();
+    if (url.pathname === '/api/v1/items') url.searchParams.delete('page');
+    const upstream = await fetch(url, { headers: req.headers.range ? { Range: req.headers.range } : {} });
+    res.statusCode = upstream.status;
+    for (const name of ['Content-Type', 'Accept-Ranges', 'Content-Range', 'Cache-Control', 'ETag', 'Last-Modified']) {
+      if (upstream.headers.has(name)) res.setHeader(name, upstream.headers.get(name));
+    }
+    if (['/api/v1/bootstrap', '/api/v1/status'].includes(url.pathname)) {
+      const data = await upstream.json();
+      (data.status ?? data).hub.version = '0.2.0';
+      if (data.server_info) data.server_info.version = '0.2.0';
+      return res.end(JSON.stringify(data));
+    }
+    if (upstream.headers.has('Content-Length')) res.setHeader('Content-Length', upstream.headers.get('Content-Length'));
+    if (upstream.body) Readable.fromWeb(upstream.body).pipe(res);
+    else res.end();
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+for (const legacy of [false, true]) {
+  test(`Audio and Files load and play on a ${legacy ? 'legacy 0.2.0' : 'current'} hub`, { timeout: 30000 }, async t => {
+    const hub = legacy ? await legacyLibraryHub(t) : baseURL;
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+    t.after(() => context.close());
+    const prefix = legacy ? 'compat-old' : 'compat-current';
+    const post = async data => {
+      const response = await fetch(baseURL + '/api/v1/channels/audio/items', { method: 'POST', body: data });
+      assert.equal(response.status, 201);
+      const item = await response.json();
+      t.after(() => fetch(baseURL + '/api/v1/items/' + item.id, { method: 'DELETE' }));
+      return item;
+    };
+    const samples = new FormData();
+    samples.append('metadata', JSON.stringify({ derived_kind: 'audio_edit' }));
+    for (const ext of ['wav', 'mp3', 'm4a', 'flac']) {
+      const name = prefix + '_128_Am.' + ext;
+      const path = join(home, name);
+      try {
+        execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', path], { timeout: 5000 });
+      } catch (err) {
+        if (err.code === 'ENOENT') return t.skip('Requires ffmpeg');
+        throw err;
+      }
+      samples.append('files', new Blob([await readFile(path)]), name);
+    }
+    const { attachments, metadata } = await post(samples);
+    assert.equal(metadata.derived_kind, 'audio_edit');
+    assert.equal(attachments.length, 4);
+    assert.ok(attachments.every(f => f.kind === 'audio'));
+    const other = new FormData();
+    other.append('files', new Blob(['notes']), prefix + '.txt');
+    const [notes] = (await post(other)).attachments;
+
+    await context.addInitScript(hub => {
+      localStorage.wzyrm_hub_url = hub;
+      localStorage.wzyrm_updates_auto = 'false';
+      window.__TAURI__ = { core: { invoke: async command => {
+        if (command === 'get_hub_config') return { url: hub, autostart_local: false };
+        if (command === 'get_quick_capture_shortcut' || command === 'get_quick_find_shortcut') return '';
+        if (command === 'get_host_settings') return { keep_running_in_background: false, launch_at_login: false };
+        if (command === 'get_updater_info') return { current_version: '0.4.4', can_install: false };
+        return null;
+      } } };
+    }, hub);
+    const indexed = new Set(), types = new Set(), decodes = new Set();
+    context.on('request', request => {
+      const url = new URL(request.url());
+      if (url.origin !== hub) return;
+      if (/^\/api\/v1\/(audio|files)$/.test(url.pathname)) indexed.add(url.pathname.split('/').pop());
+      if (url.pathname === '/api/v1/items') types.add(url.searchParams.get('type'));
+      if (url.searchParams.get('cors') === '1') decodes.add(url.pathname);
+    });
+    if (legacy) await context.routeWebSocket(/.*/, () => {});
+    const page = await openPage(t, context);
+    const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
+    const views = page.getByRole('navigation', { name: 'Views' });
+    if (legacy) {
+      await button('Older hub').click();
+      await page.getByText(/restart the hub service .*this computer/).waitFor();
+      await button('Close settings').click();
+    } else {
+      assert.equal(await button('Older hub').count(), 0);
+      await page.route('**/api/v1/audio?*', route => route.fulfill({ status: 503, json: { error: 'busy' } }), { times: 1 });
+    }
+    await button('Audio', views).click();
+    const status = page.locator('[data-library-status]');
+    if (!legacy) await button('Retry', status).click();
+    await button('Loop').click();
+    await page.getByLabel('Search audio').fill(prefix);
+    for (const file of attachments) {
+      await button('Play ' + file.filename).click();
+      await button('Pause ' + file.filename).click();
+    }
+    assert.equal(await status.getByRole('alert').count(), 0);
+    await button('Files', views).click();
+    const table = page.getByRole('grid', { name: 'Files' });
+    await page.getByLabel('Search filenames').fill(prefix);
+    for (const file of [...attachments, notes]) await table.locator(`[data-file-row="${file.id}"]`).waitFor();
+    const track = attachments.find(file => file.filename.endsWith('.wav'));
+    await button('Preview ' + track.filename, table).click();
+    const preview = table.locator(`[data-file-preview="${track.id}"]`);
+    await button('Play audio', preview).click();
+    await button('Pause audio', preview).click();
+    assert.equal(await status.getByRole('alert').count(), 0);
+    assert.deepEqual(indexed, new Set(['audio', 'files']));
+    if (legacy) {
+      assert.ok(types.has('audio') && types.has('file'));
+      for (const file of attachments) assert.ok(decodes.has(file.content_url));
+    }
+  });
+}
+
+test('audio content retries recover inline, in Sample Editor and in the audio browser', { timeout: 20000 }, async t => {
+  const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
+  const { defaultPatch } = await import('../../src/lib/sampler/types.ts');
+  const wav = renderWav({ left: new Float32Array(48000), sampleRate: 48000 }, defaultPatch(1));
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const name = 'retry-content.wav';
+  const upload = await context.request.post('/api/v1/channels/general/items', {
+    multipart: { files: { name, mimeType: 'audio/wav', buffer: Buffer.from(wav) } }
+  });
+  const { id, attachments: [file] } = await upload.json();
+  t.after(() => fetch(baseURL + '/api/v1/items/' + id, { method: 'DELETE' }));
+  let unavailable = true;
+  await context.route(file.content_url, route => unavailable
+    ? route.fulfill({ status: 503, json: { error: 'storage_offline' } })
+    : route.continue());
+  const page = await openPage(t, context);
+  const button = (root, name) => root.getByRole('button', { name, exact: true });
+  const retry = async root => {
+    await root.getByRole('alert').waitFor();
+    unavailable = false;
+    await button(root, 'Retry').click();
+    await root.getByRole('alert').waitFor({ state: 'detached' });
+  };
+  const inline = page.locator(`[data-audio-id="${file.id}"]`);
+  await button(inline, 'Play audio').click();
+  await retry(inline);
+  await button(inline, 'Pause audio').click();
+  await button(page.getByRole('navigation', { name: 'Views' }), 'Audio').click();
+  const audio = page.locator('[data-wzyrm-part="audio-browser"]');
+  unavailable = true;
+  await button(audio, 'Play ' + name).click();
+  await retry(audio);
+  await button(audio, 'Pause ' + name).click();
+  await page.reload();
+  unavailable = true;
+  await button(audio, 'Open Sample Editor for ' + name).click();
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  await retry(editor);
+  await editor.locator('canvas').waitFor();
 });
 
 test('Audio auditions siblings, keeps the dock playing and saves a reversible sample edit', { timeout: 20000 }, async t => {
