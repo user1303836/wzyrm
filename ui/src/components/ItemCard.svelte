@@ -418,6 +418,7 @@
   data-item-id={item.id}
   tabindex="-1"
   data-grouped={grouped || undefined}
+  data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {

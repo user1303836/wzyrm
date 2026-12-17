@@ -4822,3 +4822,52 @@ test('Markdown long lines scroll inside the code frame on desktop and mobile in 
     }
   }
 });
+
+test('a windowed stream holds the reading line across history, preserves drafts and can jump offscreen', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const channel = await context.request.post('/api/v1/channels', { data: { name: 'Recordings', slug: 'recordings' } });
+  assert.equal(channel.status(), 201);
+  const ids = [];
+  for (let i = 0; i < 220; i++) {
+    const body = (i === 148 ? 'oboeouttake' : 'Recording ' + i) + '\n\n' + 'A **take** with *room tone*. '.repeat(10 + i % 9);
+    const response = await context.request.post('/api/v1/channels/recordings/items', { data: { body } });
+    ids.push((await response.json()).id);
+  }
+  const page = await openPage(t, context);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  const card = i => feed.locator(`article[data-item-id="${ids[i]}"]`);
+  await page.locator('[data-channel-drop-slug="recordings"]').click();
+  await card(219).waitFor();
+  assert.ok((await scrollState(feed)).gap <= 1);
+  const held = Promise.withResolvers();
+  await page.route(url => url.searchParams.has('before_id'), route => held.resolve(route), { times: 1 });
+  await feed.evaluate(el => el.scrollTop = 95);
+  const older = await held.promise;
+  await card(121).waitFor();
+  await scrollState(feed);
+  const top = (await card(121).boundingBox()).y;
+  await older.continue();
+  await page.waitForFunction(() => document.querySelector('[data-wzyrm-part="feed"]').scrollTop > 2000);
+  await scrollState(feed);
+  assert.ok(Math.abs((await card(121).boundingBox()).y - top) <= 1);
+  assert.ok(await feed.locator('article').count() < 60);
+  await cardAction(page, card(121), 'Add tag');
+  const draft = card(121).getByPlaceholder('Add tag…');
+  await draft.fill('reed');
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight);
+  assert.ok((await scrollState(feed)).gap <= 1);
+  await card(219).click();
+  assert.equal(await draft.inputValue(), 'reed');
+  await (await find(page, 'oboeouttake')).press('Enter');
+  await card(148).waitFor();
+  await scrollState(feed);
+  const offset = await card(148).evaluate(el => {
+    const { top, bottom } = el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect();
+    const row = el.getBoundingClientRect();
+    return (row.top + row.bottom - top - bottom) / 2;
+  });
+  assert.ok(Math.abs(offset) <= 2, String(offset));
+  await page.getByRole('button', { name: 'Jump to latest' }).click();
+  assert.ok((await scrollState(feed)).gap <= 1);
+});

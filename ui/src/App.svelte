@@ -230,6 +230,7 @@
   import Icon from './components/Icon.svelte';
   import TagLabel from './components/TagLabel.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import StreamWindow from './components/StreamWindow.svelte';
   import ItemCard from './components/ItemCard.svelte';
   import { arenaCollections, hasArenaLink, type ArenaCollection } from './lib/arena';
   import type ArenaCollectionView from './components/ArenaCollectionView.svelte';
@@ -5906,8 +5907,10 @@
                   onDragError={(msg) => showToast(msg)}
                 />
             {:else}
-              <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-0.5 pb-4">
-                {#each streamItems as it, idx (it.id)}
+              <div bind:this={streamEl} class="max-w-3xl mx-auto pb-4">
+                <StreamWindow items={streamItems} viewport={feedViewportEl} {headAtTop} focused={focusedItemId}
+                  jump={highlightedItemId} reading={() => feedScroll.reading}>
+                {#snippet children(it, idx)}
                   {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
@@ -5976,7 +5979,8 @@
                     />
                   {/if}
                   {#if it.id === recallId}{@render recallHint()}{/if}
-                {/each}
+                {/snippet}
+                </StreamWindow>
               </div>
             {/if}
           </div>

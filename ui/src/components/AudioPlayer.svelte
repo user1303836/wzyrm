@@ -665,6 +665,7 @@
 
   <MediaToolsPrompt bind:this={prompt} foreground={compact} missingPreview={!attachment.source_offline && !attachment.waveform?.length} />
   <audio
+    data-keep-mounted={trimMode || !!sliceRangeMs || undefined}
     bind:this={audioEl}
     src={audioSrc}
     preload="metadata"

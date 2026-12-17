@@ -299,8 +299,8 @@
   function visibleCells(cells: typeof sheet.cells) {
     if (!windowed) return cells;
     const top = windowTop - 480, bottom = windowTop + viewportHeight + 480;
-    const active = tabStop;
-    return cells.filter(cell => cell === active || (cell.y < bottom && cell.y + cell.height > top)
+    const active = tabStop, gallery = focusedCell?.tile.item;
+    return cells.filter(cell => cell === active || cell.tile.item === gallery || (cell.y < bottom && cell.y + cell.height > top)
       || (cell.tile.position === 0 && frames.has(cell.tile.key)));
   }
 
