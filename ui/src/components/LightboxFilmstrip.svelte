@@ -1,14 +1,17 @@
 <script lang="ts">
   import type { Attachment, Item } from '../lib/types';
+  import { attachmentDragProps } from '../lib/native';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
 
   type Entry = { att: Attachment; item: Item };
-  let { items, activeId, compareId, selectedIds, onChoose, onToggle }: {
+  let { items, activeId, compareId, selectedIds, selectedAttachments, onDragError, onChoose, onToggle }: {
     items: Entry[];
     activeId: string;
     compareId?: string;
     selectedIds: Set<string>;
+    selectedAttachments: Attachment[];
+    onDragError: (message: string) => void;
     onChoose: (entry: Entry, compare: boolean) => void;
     onToggle: (att: Attachment) => void;
   } = $props();
@@ -46,6 +49,7 @@
       {@const current = file.id === (compareId ?? activeId)}
       <div class="tile" class:current class:reference={label === 'A'}>
         <button type="button" class="thumbnail" aria-current={current ? 'true' : undefined}
+          {...attachmentDragProps(file, onDragError, selectedAttachments)}
           title={compareId && file.kind === 'image' && !label ? `Use as B: ${file.filename}` : file.filename}
           aria-label={`Preview ${file.filename}`} onclick={(e) => onChoose(entry, e.shiftKey)}>
           <AssetThumbnail item={entry.item} attachment={file} size={44} fill />

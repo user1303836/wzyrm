@@ -284,6 +284,30 @@ function dragData(target) {
   });
 }
 
+for (const desktop of [true, false]) {
+  test(`a referenced image drags its original through the ${desktop ? 'desktop' : 'browser'} path`, async t => {
+    const original = image('referenced', 'abc', null, '#355466');
+    const ref = { ...post('ref', 'See this'), refs: [{ target_item_id: original.id, target: original }] };
+    const page = await workspace(t, { platform: 'MacIntel', items: [ref], desktop: desktop ? { remote: true } : undefined });
+    const thumb = page.locator('article[data-item-id="ref"] button img');
+    await thumb.waitFor();
+    assert.equal(await thumb.evaluate(el => el.draggable), false);
+    assert.equal(await thumb.evaluate(el => getComputedStyle(el).webkitUserDrag), 'none');
+    if (!desktop) {
+      assert.equal(await dragData(thumb), 'referenced');
+      return;
+    }
+    await thumb.hover();
+    const rect = await thumb.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(rect.x + rect.width + 15, rect.y);
+    await page.waitForFunction(() => window.dragged?.length);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => window.dragged), ['/referenced.png']);
+    assert.equal(await lightbox(page).count(), 0);
+  });
+}
+
 for (const desktop of [false, true]) {
   test(`a ${desktop ? 'desktop' : 'browser'} result drag retires the reuse hint`, async t => {
     const page = await workspace(t, { items: [image('photo', 'abc', null, '#355466')], desktop: desktop ? {} : undefined });

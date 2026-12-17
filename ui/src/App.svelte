@@ -6133,6 +6133,7 @@
       {#if panels}
         <panels.InspectorDrawer
           item={inspectedItem}
+          {selectedAttachments}
           initialAttachmentId={inspectedTarget?.attachmentId ?? null}
           edit={inspectedTarget?.edit}
           onAroundTime={openAroundTime}
@@ -6255,6 +6256,7 @@
       entry={lightboxEntry}
       items={lightboxList}
       {selectedIds}
+      {selectedAttachments}
       onToggle={toggleSelectAttachment}
       onNavigate={(next) => lightboxEntry = { ...next, peek: lightboxEntry?.peek }}
       initialShowText={lightboxEntry.match?.source === 'ocr'}

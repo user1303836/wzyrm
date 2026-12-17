@@ -87,14 +87,16 @@ function emitChannelMove() {
 }
 
 // WebKit can lose the final pointer or drag event when a window changes Spaces.
-export function watchDragReset(reset: () => void, controller = new AbortController()) {
+export function watchDragReset(reset: () => void, controller = new AbortController(), resetOnShow = false) {
   const { signal } = controller;
   window.addEventListener('pointerdown', e => {
     if (e.button === 0 && e.isPrimary !== false) reset();
   }, { capture: true, signal });
-  for (const event of ['blur', 'pagehide', 'visibilitychange']) {
-    window.addEventListener(event, reset, { signal });
-  }
+  window.addEventListener('blur', reset, { signal });
+  window.addEventListener('pagehide', reset, { signal });
+  window.addEventListener('visibilitychange', () => {
+    if (resetOnShow || typeof document === 'undefined' || document.hidden) reset();
+  }, { signal });
   return () => controller.abort();
 }
 

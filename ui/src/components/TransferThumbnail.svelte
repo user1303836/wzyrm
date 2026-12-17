@@ -22,7 +22,7 @@
     dragged = false;
     if (native) beginNativePointerDrag(e, () => itemDragFiles(item, file), { onDragStart: () => dragged = true, onError });
   }}
-  ondragstart={(e) => setBrowserAttachmentDragData(e, itemDragFiles(item, file))}>
+  ondragstart={(e) => !native && setBrowserAttachmentDragData(e, itemDragFiles(item, file))}>
   <AssetThumbnail {item} attachment={file} {size} />
 </button>
 

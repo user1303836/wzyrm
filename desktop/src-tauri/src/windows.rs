@@ -238,6 +238,7 @@ impl QuickWindow {
                 .center()
                 .skip_taskbar(true)
                 .visible_on_all_workspaces(self == Self::Find)
+                .accept_first_mouse(self == Self::Find)
                 .disable_drag_drop_handler()
                 .focused(false)
                 .visible(false),
@@ -485,6 +486,7 @@ pub async fn open_shelf_window(app: AppHandle) -> Result<(), String> {
             .decorations(false)
             .always_on_top(true)
             .visible_on_all_workspaces(true)
+            .accept_first_mouse(true)
             .disable_drag_drop_handler()
             .center(),
     )

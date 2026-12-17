@@ -1,7 +1,7 @@
 import type { ShelfEvents } from './shelf';
 import type { ShortcutStatus } from './firstRun';
 import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
-import { getTauriInvoke, isTauri } from './nativeWindow';
+import { getTauriInvoke, isTauri, isTauriMacOS } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
 import type { WorkspaceEntry } from './workspaceExport';
 import type { Attachment, Item, MatchContext } from './types';
@@ -17,7 +17,7 @@ import {
   withinDragGrace,
   type DragPreviewThumb
 } from './dragPreview';
-import { dismissLayer } from './layerStack';
+import { dismissDragFirst, dismissLayer } from './layerStack';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
 
@@ -513,6 +513,12 @@ function recordDrag(files: Attachment[], library = getStoredLibraryId()) {
   recordFiles('drag', files, library);
 }
 
+function interruptedDownload(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /^(Could not reach the hub:|Download interrupted:|File download timed out\.|The downloaded file is incomplete\.)/.test(message)
+    || /^Could not download the file \(HTTP (408|5\d\d)\b/.test(message);
+}
+
 export async function startNativeDragForAttachments(
   attachments: Attachment[],
   opts?: {
@@ -559,7 +565,12 @@ export async function startNativeDragForAttachments(
 
   opts?.onPreparingChange?.(true);
   try {
-    return await start(await prepareDragFiles(valid));
+    // A real press may have joined a speculative hover request just as it failed.
+    const paths = await prepareDragFiles(valid).catch(error => {
+      if (!interruptedDownload(error) || !opts?.shouldCommit?.() || scope !== currentDragScope()) throw error;
+      return prepareDragFiles(valid);
+    });
+    return await start(paths);
   } finally {
     opts?.onPreparingChange?.(false);
   }
@@ -594,7 +605,10 @@ export function beginNativePointerDrag(
   const targets = getTargets();
   if (!targets.length) return;
   const gesture = ++pointerGesture;
-  const source = e.currentTarget;
+  const source = e.currentTarget as Element | null;
+  const child = (e.target as Element | null)?.closest?.('button, [role="button"]');
+  const capture = child && source?.contains?.(child) ? child : source;
+  const macMouse = e.pointerType === 'mouse' && e.isTrusted && isTauriMacOS();
   const scope = currentDragScope();
   const events = new AbortController();
   const { signal } = events;
@@ -613,18 +627,28 @@ export function beginNativePointerDrag(
     if (signal.aborted) return;
     setPreparing(false);
     events.abort();
+    try {
+      if (capture?.hasPointerCapture?.(e.pointerId)) capture.releasePointerCapture(e.pointerId);
+    } catch { /* The window may already have lost the pointer. */ }
     if (fired) stopDragPreview();
   }
 
   const onMove = (me: PointerEvent) => {
-    // A move can sample the button mask out of step with pointerup. Wait for
-    // a positive primary sample, but don't disarm on one empty sample.
-    if (fired || me.pointerId !== e.pointerId || !(me.buttons & 1)) return;
+    if (fired || me.pointerId !== e.pointerId) return;
+    // WKWebView can deliver a captured left drag with an empty mask. AppKit
+    // rechecks the physical button before starting a session.
+    if (!(me.buttons & 1) && !(macMouse && me.buttons === 0 && me.isTrusted &&
+        me.pointerType === 'mouse' && capture?.hasPointerCapture?.(me.pointerId))) return;
     if (Math.hypot(me.clientX - e.clientX, me.clientY - e.clientY) < 6) return;
     if (opts?.shouldStart && !opts.shouldStart(me)) return;
-    if (scope !== currentDragScope()) return finish();
     fired = true;
     suppressDragClick(source);
+    if (scope !== currentDragScope()) {
+      finish();
+      opts?.onError?.('The library changed. Drag again to export.');
+      return;
+    }
+    dismissDragFirst(finish, signal);
     opts?.onDragStart?.();
     const valid = targets.filter(a => !a.source_offline);
     if (valid.length && !cachedPaths(valid)) {
@@ -657,9 +681,8 @@ export function beginNativePointerDrag(
     if (file.storage_mode === 'linked') preparedPathCache.delete(dragCacheKey(file));
   }
   prewarmDragAttachments(targets);
-  // Keep clicks on the original child (e.g. an image inside a preview button).
-  const target = e.target as Element | null;
-  try { target?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
+  // Keep a preview button clickable even if its thumbnail is replaced mid-press.
+  try { capture?.setPointerCapture?.(e.pointerId); } catch { /* A recycled row may already be detached. */ }
   watchDragReset(finish, events);
   window.addEventListener('pointermove', onMove, options);
   window.addEventListener('pointerup', event => {
@@ -675,7 +698,26 @@ export function beginNativePointerDrag(
     if (fired) dismissLayer(event, [finish]);
     else finish();
   }, options);
-  window.addEventListener('dragstart', event => event.preventDefault(), options);
+  window.addEventListener('dragstart', event => {
+    event.preventDefault();
+    event.stopPropagation();
+  }, options);
+}
+
+export function attachmentDragProps(file: Attachment, onError?: (message: string) => void, selection: Attachment[] = []) {
+  const native = isTauri();
+  const targets = () => attachmentDragTargets(file, true, selection);
+  return {
+    draggable: !native && !file.source_offline,
+    onpointerenter: () => native && prewarmDragAttachments([file], { eager: true }),
+    onpointerdown: (event: PointerEvent) => {
+      if (native && !file.source_offline) beginNativePointerDrag(event, targets, { onError });
+    },
+    ondragstart: (event: DragEvent) => {
+      if (native || file.source_offline) event.preventDefault();
+      else setBrowserAttachmentDragData(event, targets());
+    }
+  };
 }
 
 export function setBrowserAttachmentDragData(e: DragEvent, files: Attachment | Attachment[]): void {

@@ -56,11 +56,12 @@
     actualSize, doubleClickZoom, nextScale, panBy, pinchZoom, zoomAt, type Point
   } from '../lib/lightboxZoom';
   import { gridSize, pixelAt, pixelReader } from '../lib/eyedropper';
+  import { attachmentDragProps } from '../lib/native';
   import Icon from './Icon.svelte';
 
   let {
     primary, secondary, view = $bindable(), backdrop, flick, picking, cropping, adjusting,
-    selectedIds, onToggle, onError, onClose, onPick, onReadError, overlay, offline
+    selectedIds, selectedAttachments, onToggle, onError, onDragError, onClose, onPick, onReadError, overlay, offline
   }: {
     primary: PreviewMedia;
     secondary?: PreviewMedia;
@@ -71,6 +72,8 @@
     cropping: boolean;
     adjusting: boolean;
     selectedIds: Set<string>;
+    selectedAttachments: Attachment[];
+    onDragError: (message: string) => void;
     onToggle: (file: Attachment) => void;
     onError: (media: PreviewMedia) => void;
     onClose: () => void;
@@ -250,7 +253,9 @@
   {@const transform = transformFor(frameFor(media), view)}
   {#key `${media.corsMode}:${media.retry}`}
     <img crossorigin={media.corsMode} src={media.src} alt={mirror ? '' : media.file.filename}
-      draggable="false" class:mirror class:sharp={transform.scale >= 2}
+      {...mirror || view || picking || cropping || adjusting || flick
+        ? { draggable: false } : attachmentDragProps(media.file, onDragError, selectedAttachments)}
+      class:mirror class:sharp={transform.scale >= 2}
       class:hidden={mirror ? !flick : media === primary && flick}
       onload={(e) => { if (!mirror && e.currentTarget instanceof HTMLImageElement) media.image = e.currentTarget; }}
       onerror={() => { if (!mirror) onError(media); }}

@@ -10,6 +10,7 @@
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort, parseBodySegments } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
+    attachmentDragProps,
     attachmentDragTargets,
     beginNativePointerDrag,
     isTauri,
@@ -1258,14 +1259,17 @@
         {#if ref.target}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-2.5 flex items-start gap-3">
             {#if ref.target.attachments?.[0]?.kind === 'image'}
+              {@const file = ref.target.attachments[0]}
               <button
                 type="button"
-                onclick={() => onOpenLightbox(ref.target!.attachments![0], ref.target!)}
+                {...attachmentDragProps(file, onDragError, selectedAttachments)}
+                onclick={() => onOpenLightbox(file, ref.target!)}
                 class="w-12 h-12 rounded-md overflow-hidden shrink-0 bg-[var(--bg-subtle)] border border-[var(--border-hairline)] cursor-zoom-in"
               >
                 <img
-                  src={resolveAssetUrl(ref.target.attachments[0].thumb_url || ref.target.attachments[0].content_url)}
-                  alt=""
+                  src={resolveAssetUrl(file.thumb_url || file.content_url)}
+                  alt={file.filename}
+                  draggable="false"
                   class="w-full h-full object-cover"
                 />
               </button>
