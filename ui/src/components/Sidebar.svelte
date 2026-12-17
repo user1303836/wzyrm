@@ -487,7 +487,7 @@
   {:else}
     <div class="nav-row" class:active={isChannelActive(ch.slug)} class:drop={isValidDropHighlight(ch.slug)}>
       <button type="button" class="destination" data-channel-drop-slug={ch.slug}
-        data-channel-drop-id={ch.id} data-drop-label={scratch ? name : '#' + ch.slug}
+        data-channel-drop-id={ch.id} data-drop-label={channelLabel(ch)}
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
         aria-current={isChannelActive(ch.slug) ? 'page' : undefined}

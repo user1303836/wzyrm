@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ShelfTarget } from '../lib/shelf';
+  import type { WorkspaceSource } from '../lib/dragTargets';
   import type { Attachment } from '../lib/types';
   import {
     beginNativePointerDrag,
@@ -12,8 +12,7 @@
 
   let {
     selected,
-    entries,
-    threadId,
+    source,
     actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
@@ -26,8 +25,7 @@
     onDragError
   }: {
     selected: Attachment[];
-    entries: ShelfTarget[];
-    threadId?: string;
+    source: WorkspaceSource;
     actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
@@ -42,8 +40,8 @@
 
   let preparing = $state(false);
   let tagging = $state(false);
-  const count = $derived(entries.length);
-  const includesPosts = $derived(entries.some(entry => !entry.attachment_id));
+  const count = $derived(source.entries.length);
+  const includesPosts = $derived(source.entries.some(entry => !entry.attachment_id));
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
@@ -60,7 +58,7 @@
   function handlePointerDown(e: PointerEvent) {
     if (!inTauri) return;
     beginNativePointerDrag(e, () => selected, {
-      workspace: { kind: 'selection', entries, threadId },
+      workspace: source,
       onPreparingChange: (p) => (preparing = p),
       onError: (msg) => onDragError?.(msg)
     });
@@ -68,7 +66,7 @@
 
   function handleBrowserDragStart(e: DragEvent) {
     if (inTauri || selected.length === 0) return;
-    setBrowserAttachmentDragData(e, selected, { kind: 'selection', entries, threadId });
+    setBrowserAttachmentDragData(e, selected, source);
   }
 </script>
 

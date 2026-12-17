@@ -31,7 +31,7 @@ export function trackDragSurface(
   let bounds: DOMRect | undefined;
   let targets: Target[] = [];
   let current: Target | undefined;
-  let x = -1, y = -1;
+  let x = -1, y = -1, measuredTop = 0, railScroll = 0;
   let dirty = true, frame = 0, last = 0, remainder = 0;
   let dwell: ReturnType<typeof setTimeout> | undefined;
   const events = new AbortController();
@@ -40,6 +40,8 @@ export function trackDragSurface(
   function measure() {
     dirty = false;
     bounds = rail?.getBoundingClientRect();
+    measuredTop = rail?.scrollTop ?? 0;
+    railScroll = 0;
     targets = [];
     for (const node of document.querySelectorAll?.<HTMLElement>(selector) ?? []) {
       const destination = readTarget(node);
@@ -50,7 +52,7 @@ export function trackDragSurface(
   }
 
   function pick() {
-    const target = hitTarget(targets, bounds, x, y);
+    const target = hitTarget(targets, bounds, x, y, railScroll);
     if (target === current) return;
     const previous = current;
     current = target;
@@ -77,6 +79,12 @@ export function trackDragSurface(
     schedule();
   }
 
+  function scrolled() {
+    if (!rail || dirty) return;
+    railScroll = rail.scrollTop - measuredTop;
+    pick();
+  }
+
   function tick(now: number) {
     frame = 0;
     if (dirty) {
@@ -88,9 +96,13 @@ export function trackDragSurface(
       const delta = scrollStep(speed, now, last) + remainder;
       remainder = delta % 1;
       last = now;
-      const next = rail.scrollTop + Math.trunc(delta);
-      if (Math.trunc(delta)) rail.scrollTop = next;
-      if (rail.scrollTop === next) schedule();
+      const step = Math.trunc(delta);
+      const next = measuredTop + railScroll + step;
+      if (step) {
+        rail.scrollTop = next;
+        scrolled();
+      }
+      if (measuredTop + railScroll === next) schedule();
       else last = 0;
     } else last = remainder = 0;
   }
@@ -107,7 +119,7 @@ export function trackDragSurface(
     sizes?.observe(target.node);
     observer?.observe(target.node, attributes);
   }
-  rail?.addEventListener('scroll', invalidate, { signal });
+  rail?.addEventListener('scroll', scrolled, { signal });
   window.addEventListener('resize', invalidate, { signal });
   invalidate();
 

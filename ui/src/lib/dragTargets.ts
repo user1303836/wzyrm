@@ -55,11 +55,12 @@ export function containsPoint(r: Bounds, x: number, y: number) {
 }
 
 export function hitTarget<T extends { rect: Bounds; inRail: boolean }>(
-  targets: T[], rail: Bounds | undefined, x: number, y: number
+  targets: T[], rail: Bounds | undefined, x: number, y: number, railScroll = 0
 ): T | undefined {
   const inside = !!rail && containsPoint(rail, x, y);
   for (const target of targets) {
-    if ((!target.inRail || inside) && containsPoint(target.rect, x, y)) return target;
+    if (target.inRail && !inside) continue;
+    if (containsPoint(target.rect, x, target.inRail ? y + railScroll : y)) return target;
   }
 }
 

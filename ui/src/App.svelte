@@ -251,7 +251,7 @@
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
   import { registerWorkspaceDrops, subscribeChannelMoveDrag } from './lib/dragPreview';
-  import { selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
+  import { dropAction, selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
@@ -1871,11 +1871,17 @@
     }
   }
 
+  const selectionSource = $derived<WorkspaceSource>({ kind: 'selection', entries: selectedEntries, threadId: activeThread?.id });
   const threadTargets = $derived.by(() => {
     const targets: Destination[] = [];
-    if (activeReplyParent) targets.push({
-      kind: 'drawer', channelId: activeReplyParent.channel_id, parentId: activeReplyParent.id, label: 'Open thread'
-    });
+    if (!selectedEntries.length) return targets;
+    if (activeReplyParent) {
+      const drawer: Destination = {
+        kind: 'drawer', channelId: activeReplyParent.channel_id, parentId: activeReplyParent.id,
+        threadId: activeReplyThreadId ?? undefined, label: 'Open thread'
+      };
+      if (dropAction(selectionSource, drawer)) targets.push(drawer);
+    }
     for (const channel of channels) {
       for (const thread of channel.threads ?? []) {
         if (thread.archived || thread.id === activeThread?.id || thread.parent_item_id) continue;
@@ -1886,12 +1892,12 @@
   });
 
   function showThreadTargets(button: HTMLButtonElement) {
-    const entries = selectedEntries;
+    const source = selectionSource;
     openButtonMenu(button, threadTargets.map(target => ({
       kind: 'action', id: target.kind === 'thread' ? target.threadId : 'drawer', icon: 'reply',
       label: target.kind === 'thread'
         ? channelLabel(channels.find(ch => ch.id === target.channelId)) + ' / ' + target.label : target.label,
-      onSelect: () => dropInWorkspace({ kind: 'selection', entries }, target)
+      onSelect: () => dropInWorkspace(source, target)
     })));
   }
 
@@ -6137,8 +6143,7 @@
           <SelectionBar
             bind:actionsHeight
             selected={selectedFiles}
-            entries={selectedEntries}
-            threadId={activeThread?.id}
+            source={selectionSource}
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
             onAddToThread={threadTargets.length ? showThreadTargets : undefined}
@@ -6260,6 +6265,8 @@
         {device}
         onProvenance={restoreSource}
         parentItem={activeReplyParent}
+        threadId={activeReplyThreadId}
+        {selectedPosts}
         draft={replyDraft}
         onOpenArena={openArena}
         replies={threadReplies}

@@ -39,6 +39,10 @@ test('a clipped rail cannot claim hidden rows, adjacent targets never overlap an
   assert.equal(hit(200, 145), undefined);
   assert.equal(hit(820, 710), 'drawer');
   assert.equal(hitTarget(targets, undefined, 20, 115), undefined);
+  assert.equal(hitTarget(targets, rail, 20, 110, 15)?.id, 'child');
+  assert.equal(hitTarget(targets, rail, 20, 120, -10)?.id, 'parent');
+  assert.equal(hitTarget(targets, rail, 20, 99, 30), undefined);
+  assert.equal(hitTarget(targets, rail, 820, 710, 250)?.id, 'drawer');
 });
 
 test('only whole post grips move channels, thread and shelf drops always protect originals', () => {

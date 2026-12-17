@@ -427,7 +427,17 @@ test('holding a desktop drag at either rail edge scrolls without another input s
   await page.mouse.move(...await center(page.locator('main article [data-preview-id]').first()));
   await page.mouse.down();
   await page.mouse.move(x, box.y + box.height - 2, { steps: 8 });
-  await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop > 165);
+  await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop > 80);
+  await page.evaluate(() => {
+    window.rowMeasures = 0;
+    const measure = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.matches('[data-channel-drop-id]')) window.rowMeasures++;
+      return measure.call(this);
+    };
+  });
+  await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop > 290);
+  assert.equal(await page.evaluate(() => window.rowMeasures), 0);
   await page.mouse.move(x, box.y + 2);
   await page.waitForFunction(() => document.querySelector('[data-workspace-rail]').scrollTop === 0);
   await page.keyboard.press('Escape');
