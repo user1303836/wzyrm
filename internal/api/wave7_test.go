@@ -18,7 +18,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
-func makeTestPNG(t *testing.T, w, h int) []byte {
+func makeTestPNG(t testing.TB, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	palette := []color.RGBA{
@@ -38,7 +38,7 @@ func makeTestPNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-func uploadFileItem(t *testing.T, h http.Handler, channel, filename string, data []byte, body string) model.Item {
+func uploadFileItem(t testing.TB, h http.Handler, channel, filename string, data []byte, body string) model.Item {
 	t.Helper()
 	var mp bytes.Buffer
 	mw := multipart.NewWriter(&mp)
