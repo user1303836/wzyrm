@@ -885,7 +885,7 @@
           {/if}
         </div>
       {/if}
-      <div class="metadata font-mono-meta">
+      <div class="metadata font-mono-meta" class:defer={visual && focused !== tile.key}>
         {#if tile.item.channel_slug}
           <button type="button" class="channel" tabindex={focused === tile.key ? 0 : -1}
             onclick={() => onJumpChannel(tile.item.channel_slug!)}>{channelLabel(tile.item.channel_slug)}</button>
@@ -1104,6 +1104,13 @@
   .selected .check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   .metadata, .check { opacity: 0; transition: opacity 100ms; }
   .attachment:is(:hover, :focus-within) :is(.metadata, .check), .check.shown { opacity: 1; }
+  @supports (transition-behavior: allow-discrete) {
+    .visual .metadata { transition: opacity 100ms, display 100ms allow-discrete; }
+    .visual:not(:hover, :focus-within) .metadata.defer { display: none; }
+    @starting-style {
+      .attachment:is(:hover, :focus-within) .metadata { opacity: 0; }
+    }
+  }
   .metadata, .video-label {
     font-size: 10.5px;
     pointer-events: none;
