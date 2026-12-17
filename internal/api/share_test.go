@@ -105,6 +105,20 @@ func TestShareSnapshotAndLive(t *testing.T) {
 	}
 }
 
+func TestShareShowsEscapedMarkdownSource(t *testing.T) {
+	s, _ := newTestServer(t)
+	h := s.Handler()
+	body := "**Note** ||answer|| [link](javascript:alert(1))\n```html\n<script>alert(1)</script>\n```"
+	post := selectionFixture(t, h, body, "sample.txt")
+	share := createTestShare(t, h, map[string]any{"item_ids": []string{post.ID}})
+	rec := doReq(h, "GET", share.URL, nil, nil)
+	page := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(page, "**Note** ||answer|| [link](javascript:alert(1))") ||
+		!strings.Contains(page, "&lt;script&gt;alert(1)&lt;/script&gt;") || strings.Contains(page, "<script>alert(1)") {
+		t.Errorf("expected escaped note source, got %d: %s", rec.Code, page)
+	}
+}
+
 func TestShareSnapshotLinkMetadataAndDeletion(t *testing.T) {
 	s, d := newTestServer(t)
 	h := s.Handler()

@@ -13,6 +13,7 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import Icon from './Icon.svelte';
+  import RichText from './RichText.svelte';
 
   let {
     open,
@@ -25,6 +26,8 @@
     onClose,
     onRetry,
     onJumpItem,
+    onClickTag,
+    onJumpChannel,
     onItemContextMenu,
     onAttachmentContextMenu,
     onUnpin,
@@ -43,6 +46,8 @@
     onClose: () => void;
     onRetry?: () => void;
     onJumpItem: (item: Item) => void;
+    onClickTag: (tag: string) => void;
+    onJumpChannel: (slug: string) => void;
     onItemContextMenu: (e: MouseEvent, item: Item) => void;
     onAttachmentContextMenu: (e: MouseEvent, att: Attachment, item: Item) => void;
     onUnpin: (item: Item) => void;
@@ -171,14 +176,13 @@
               </div>
             </div>
 
-            {#if it.body}
-              <button
-                type="button"
-                onclick={() => onJumpItem(it)}
-                class="block w-full text-left text-[13px] leading-[1.45] text-[var(--ink-primary)] line-clamp-3 whitespace-pre-wrap break-words cursor-pointer"
-              >
-                {it.body}
-              </button>
+            {#if it.body && (it.attachments?.length || it.body.trim() !== it.links?.[0]?.url)}
+              <div role="presentation" onclick={(e) => {
+                if (e.target instanceof Element && e.target.closest('a, button, pre')) return;
+                if (window.getSelection()?.isCollapsed !== false) onJumpItem(it);
+              }}>
+                <RichText body={it.body} itemId={it.id} {onClickTag} {onJumpChannel} />
+              </div>
             {/if}
 
             {#if it.links && it.links.length > 0 && !it.attachments?.length}

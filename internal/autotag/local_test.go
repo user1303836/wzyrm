@@ -83,6 +83,17 @@ func TestLocalTaggerVocabularyStemAndWordBoundary(t *testing.T) {
 	}
 }
 
+func TestLocalTaggerIgnoresMarkdownCode(t *testing.T) {
+	got := NewPipeline(NewLocalTagger()).Suggest(t.Context(), Input{
+		Item:           &model.Item{Body: "Mixing notes `#piano`\n~~~py\n#synth\nprint('guitar')\n~~~"},
+		UserVocabulary: []string{"mixing", "piano", "synth", "guitar"},
+		MaxTags:        4, VocabularyOnly: true,
+	})
+	if len(got) != 1 || got[0].Tag != "mixing" {
+		t.Fatalf("expected only prose tags, got %+v", got)
+	}
+}
+
 func TestLocalTaggerTFIDFCentroidClustering(t *testing.T) {
 	p := NewPipeline(NewLocalTagger())
 

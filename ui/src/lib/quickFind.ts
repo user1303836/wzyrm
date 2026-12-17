@@ -1,10 +1,12 @@
 import { arenaFileTitle } from './arena.ts';
 import { pieceLabel, provenance } from './pieces.ts';
 import { normalizePageUrl, parseSearchFilters, usageLabels } from './searchFilters.ts';
+import { languageLabel } from './highlight.ts';
+import { parseMarkdown, type Inline } from './markdown.ts';
 import { detectDefaultDevice } from './format.ts';
 import { clipboardFiles, isStagedImage } from './stagedFiles.ts';
 import { matchedAttachments, taggedItem } from './tags.ts';
-import { quoteOffsets, quoteRange } from './quoteRange.ts';
+import { quoteOffsets, renderedText } from './quoteRange.ts';
 import type { AssetUsage, Attachment, Item, LinkEmbed, MatchContext, UsageAction } from './types';
 import type { SearchPage } from './api';
 
@@ -195,13 +197,32 @@ export function matchedLink(item: Item): (Partial<LinkEmbed> & Pick<LinkEmbed, '
   return item.links?.find(link => link.id === match?.link_id) ?? item.links?.[0];
 }
 
+function noteTitle(body: string) {
+  function label(nodes: Inline[]): string {
+    return nodes.map(node => {
+      if (node.kind === 'spoiler') return 'Spoiler';
+      if ('children' in node) return label(node.children);
+      return (node.kind === 'tag' || node.kind === 'channel' ? '#' : '') + node.value;
+    }).join('');
+  }
+  const first = body.trimStart().split('\n', 1)[0].trimEnd();
+  let block = parseMarkdown(first)[0];
+  while (block?.kind === 'quote') block = block.blocks[0];
+  if (block?.kind === 'fence') {
+    const language = languageLabel(block.language);
+    return language ? language + ' code' : 'Code';
+  }
+  if (!block || block.kind === 'rule') return first;
+  return label(block.kind === 'list' ? block.items[0].children : block.children).replace(/\s+/g, ' ');
+}
+
 export function itemTitle(item: Item, attachment?: Attachment): string {
   if (attachment) return arenaFileTitle(item, attachment) || attachment.filename;
   const link = matchedLink(item);
   if (item.match_context?.url && link) return link.url;
   const piece = provenance(item);
   if (piece) return pieceLabel(piece);
-  return link?.title || item.body?.trim().split('\n', 1)[0].trim().replace(/\s+/g, ' ') ||
+  return link?.title || (item.body && noteTitle(item.body)) ||
     link?.url || (item.metadata?.kind === 'tab_dump' ? 'Tab dump' : 'Untitled item');
 }
 
@@ -269,7 +290,7 @@ export function highlightPassage(root: HTMLElement, match: MatchContext, scrolle
   const parts = matchParts(match);
   parts[0] = parts[0].replace(/^…/, '');
   parts[parts.length - 1] = parts.at(-1)!.replace(/…$/, '');
-  const text = root.textContent ?? '';
+  const { text, range: makeRange } = renderedText(root);
   const excerpt = quoteOffsets(text, parts.join('')) ?? quoteOffsets(text, parts.slice(1, -1).join(''));
   const ranges: Range[] = [];
   let offset = excerpt?.start ?? 0;
@@ -277,7 +298,7 @@ export function highlightPassage(root: HTMLElement, match: MatchContext, scrolle
     const word = parts[i];
     const relative = quoteOffsets(text.slice(offset, excerpt?.end), word);
     if (!relative) continue;
-    const range = quoteRange(root, word, offset + relative.start);
+    const range = makeRange(offset + relative.start, offset + relative.end);
     if (range) ranges.push(range);
     offset += relative.end;
   }
@@ -289,6 +310,14 @@ export function highlightPassage(root: HTMLElement, match: MatchContext, scrolle
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
+  }
+  const code = range.startContainer.parentElement?.closest('pre');
+  if (code && code.scrollWidth > code.clientWidth) {
+    const bounds = range.getBoundingClientRect();
+    const viewport = code.getBoundingClientRect();
+    if (bounds.left < viewport.left || bounds.right > viewport.right) {
+      code.scrollLeft += bounds.left - viewport.left - Math.max(0, (viewport.width - bounds.width) / 2);
+    }
   }
   if (scroller) {
     const bounds = range.getBoundingClientRect();

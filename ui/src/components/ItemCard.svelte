@@ -8,7 +8,7 @@
   import AttachmentTags from './AttachmentTags.svelte';
   import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
-  import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort, parseBodySegments } from '../lib/format';
+  import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
     attachmentDragProps,
@@ -31,6 +31,8 @@
   import { collectionEntries, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
+  import RichText from './RichText.svelte';
+  import { markdownTags, parseMarkdown } from '../lib/markdown';
   import TagLabel from './TagLabel.svelte';
   import { postActionLabels } from '../lib/actionLabels';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
@@ -179,12 +181,15 @@
 
   const arena = $derived(onOpenArena ? arenaCollections(item) : []);
   const arenaFile = $derived(inlineArenaFile(item));
-  const caption = $derived(arenaCaption(item, arena));
-  const segments = $derived(parseBodySegments(caption));
+  const caption = $derived.by(() => {
+    const text = arenaCaption(item, arena);
+    return item.links?.some(link => link.url === text?.trim() && hasPreview(link)) ? '' : text;
+  });
+  const blocks = $derived(caption && source?.derived_kind !== 'article_quote' ? parseMarkdown(caption) : []);
   const visibleTags = $derived.by(() => {
     const tags = item.tags ?? [];
     if (addingTag || !tags.length || source?.derived_kind === 'article_quote') return tags;
-    const inline = new Set(segments.filter((s) => s.kind === 'tag').map((s) => s.value.toLowerCase()));
+    const inline = markdownTags(blocks);
     return tags.filter((tag) => !inline.has(tag.name.toLowerCase()));
   });
   const links = $derived(arena.length ? item.links?.filter((link) => !collectionLink(link.url, arena)) : item.links);
@@ -234,6 +239,11 @@
 
   function embedPreviewText(lk: LinkEmbed): string {
     return lk.description?.trim() || lk.article_text?.trim() || lk.article_markdown?.trim() || '';
+  }
+
+  function hasPreview(link: LinkEmbed) {
+    return link.title || embedPreviewText(link) || link.article_markdown ||
+      (!hasVisualAttachments && link.image_url && !brokenEmbedImgs.has(link.id));
   }
 
   function isSocialDomain(domain: string): boolean {
@@ -410,7 +420,10 @@
   data-grouped={grouped || undefined}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
-  onclick={() => onFocusItem?.(item)}
+  onclick={(e) => {
+    if (e.target instanceof Element && e.target.closest('[data-message-body] :is(a, button, pre)')) return;
+    if (window.getSelection()?.isCollapsed !== false) onFocusItem?.(item);
+  }}
   oncontextmenu={(e) => {
     if (!item._queued) onItemContextMenu?.(e, item, openTagEditor);
   }}
@@ -536,40 +549,7 @@
       <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title || source.source_url}</a>
     {/if}
   {:else if caption}
-    <div class="text-[13.5px] leading-[1.55] text-[var(--ink-primary)] whitespace-pre-wrap break-words">
-      {#each segments as seg}
-        {#if seg.kind === 'url'}
-          <a
-            href={seg.value}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline underline-offset-2 break-all"
-          >
-            {seg.value}
-          </a>
-        {:else if seg.kind === 'tag'}
-          <button type="button" onclick={() => onClickTag(seg.value)}
-            class="max-w-full font-mono-meta text-[12px] text-[var(--ink-secondary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] px-1 rounded-sm cursor-pointer">
-            <TagLabel name={seg.value} />
-          </button>
-        {:else if seg.kind === 'channel'}
-          <button
-            type="button"
-            title={channelLabel(seg.value)}
-            onclick={() => onJumpChannel(seg.value)}
-            class="font-mono-meta text-[12px] text-[var(--accent)] bg-[var(--accent-soft)] hover:bg-[var(--accent-soft-hover)] px-1 py-0.2 rounded-sm cursor-pointer transition"
-          >
-            #{seg.value}
-          </button>
-        {:else if seg.kind === 'code'}
-          <code class="font-mono-meta text-[12px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-primary)]">
-            {seg.value}
-          </code>
-        {:else}
-          {seg.value}
-        {/if}
-      {/each}
-    </div>
+    <RichText body={blocks} itemId={item.id} {onClickTag} {onJumpChannel} />
   {/if}
 
   {#if onOpenArena && arena.length}
@@ -590,7 +570,7 @@
         {@const expandable = embedIsExpandable(lk)}
         {@const showReader = embedShowReaderButton(lk)}
         {@const hasTextBody = fullText.length > 0}
-        {#if lk.title || previewText || showThumb || lk.article_markdown}
+        {#if hasPreview(lk)}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div
             data-link-embed={lk.id}
@@ -1289,7 +1269,7 @@
                 <time datetime={ref.target.created_at} title={formatTimeExact(ref.target.created_at)}>{formatTimeShort(ref.target.created_at)}</time>
               </div>
               {#if ref.target.body}
-                <div class="text-xs text-[var(--ink-primary)] line-clamp-2">{ref.target.body}</div>
+                <div class="text-xs max-h-8 overflow-hidden"><RichText body={ref.target.body} compact /></div>
               {/if}
               {#if ref.target.attachments && ref.target.attachments.length > 0}
                 <div class="mt-1 font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
@@ -1393,6 +1373,9 @@
     transition: opacity 90ms;
   }
   [data-grouped] .card-actions { top: -12px; }
+  @media (hover: hover) and (width >= 48rem) {
+    [data-grouped]:has(> :global([data-message-body] > .code-block:first-child)) .card-actions { top: -26px; }
+  }
   article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
     opacity: 1;
     pointer-events: auto;

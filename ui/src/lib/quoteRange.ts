@@ -16,20 +16,32 @@ export function quoteOffsets(text: string, quote: string, preferred = 0) {
   return null;
 }
 
-export function quoteRange(article: HTMLElement, quote: string, preferred?: number): Range | null {
-  const offsets = quoteOffsets(article.textContent || '', quote, preferred);
-  if (!offsets) return null;
-  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-  const range = new Range();
-  let pos = 0;
+export function renderedText(root: HTMLElement) {
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const next = pos + (node.textContent?.length ?? 0);
-    if (pos <= offsets.start && next > offsets.start) range.setStart(node, offsets.start - pos);
-    if (next >= offsets.end) {
-      range.setEnd(node, offsets.end - pos);
-      return range;
-    }
-    pos = next;
+    if (!node.parentElement?.closest('[data-search-ignore]')) nodes.push(node as Text);
   }
-  return null;
+
+  function range(start: number, end: number) {
+    const range = new Range();
+    let pos = 0;
+    for (const node of nodes) {
+      const next = pos + node.length;
+      if (pos <= start && next > start) range.setStart(node, start - pos);
+      if (next >= end) {
+        range.setEnd(node, end - pos);
+        return range;
+      }
+      pos = next;
+    }
+    return null;
+  }
+  return { text: nodes.map(node => node.data).join(''), range };
+}
+
+export function quoteRange(article: HTMLElement, quote: string, preferred?: number): Range | null {
+  const content = renderedText(article);
+  const offsets = quoteOffsets(content.text, quote, preferred);
+  return offsets && content.range(offsets.start, offsets.end);
 }

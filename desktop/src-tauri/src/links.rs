@@ -9,7 +9,10 @@ pub fn validate_http_url(raw: &str) -> Result<Url, String> {
     }
     let parsed = Url::parse(trimmed).map_err(|e| format!("invalid URL '{trimmed}': {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!("only http:// and https:// URLs are allowed (got '{}')", parsed.scheme()));
+        return Err(format!(
+            "only http:// and https:// URLs are allowed (got '{}')",
+            parsed.scheme()
+        ));
     }
     if parsed.host_str().map(str::is_empty).unwrap_or(true) {
         return Err(format!("URL is missing host: '{trimmed}'"));
@@ -58,8 +61,10 @@ pub(crate) fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
 }
 
 pub fn open_url_in_browser(raw: &str) -> Result<(), String> {
-    let url = validate_http_url(raw)?;
+    launch_url(&validate_http_url(raw)?)
+}
 
+fn launch_url(url: &Url) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
@@ -103,9 +108,40 @@ pub fn attach_external_link_handlers<'a, R: Runtime, M: Manager<R>>(
         })
 }
 
+// Only explicit link clicks can launch a mail client. Tabs and navigation stay HTTP-only.
+fn validate_external_link(raw: &str) -> Result<Url, String> {
+    if !raw
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
+    {
+        return validate_http_url(raw);
+    }
+    let url = Url::parse(raw).map_err(|e| e.to_string())?;
+    let address = url.path().to_ascii_lowercase();
+    if !url.cannot_be_a_base()
+        || address.is_empty()
+        || ["%00", "%0a", "%0d"].iter().any(|s| address.contains(s))
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\\'))
+    {
+        return Err("Invalid email link".into());
+    }
+    for (key, value) in url.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if !matches!(key.as_str(), "to" | "cc" | "bcc" | "subject" | "body")
+            || value.contains('\0')
+            || (key != "body" && value.contains(['\r', '\n']))
+        {
+            return Err("Invalid email field".into());
+        }
+    }
+    Ok(url)
+}
+
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    open_url_in_browser(&url)
+    launch_url(&validate_external_link(&url)?)
 }
 
 #[cfg(test)]
@@ -129,13 +165,43 @@ mod tests {
     }
 
     #[test]
+    fn explicit_links_admit_email_but_deny_attachments_and_header_injection() {
+        let email = "mailto:artist@example.test?subject=Feedback&body=First%0ASecond";
+        assert_eq!(validate_external_link(email).unwrap().as_str(), email);
+        assert!(validate_http_url(email).is_err());
+        assert!(validate_external_link("https://example.test/page").is_ok());
+        for invalid in [
+            "mailto:",
+            "mailto://host/path",
+            "mailto:a@b.test?attach=/local",
+            "mailto:a@b.test?subject=text%0D%0ABcc:x@y.test",
+            "mailto:a%0a@b.test",
+            "javascript:alert(1)",
+            "vbscript:bad",
+            "file:///local",
+        ] {
+            assert!(validate_external_link(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn is_internal_app_url_distinguishes_webview_origin_from_external_links() {
-        assert!(is_internal_app_url(&Url::parse("tauri://localhost/index.html").unwrap()));
-        assert!(is_internal_app_url(&Url::parse("http://tauri.localhost/").unwrap()));
-        assert!(is_internal_app_url(&Url::parse("http://127.0.0.1:5173/").unwrap()));
+        assert!(is_internal_app_url(
+            &Url::parse("tauri://localhost/index.html").unwrap()
+        ));
+        assert!(is_internal_app_url(
+            &Url::parse("http://tauri.localhost/").unwrap()
+        ));
+        assert!(is_internal_app_url(
+            &Url::parse("http://127.0.0.1:5173/").unwrap()
+        ));
         assert!(is_internal_app_url(&Url::parse("about:blank").unwrap()));
 
-        assert!(!is_internal_app_url(&Url::parse("https://github.com/wzyrm").unwrap()));
-        assert!(!is_internal_app_url(&Url::parse("http://127.0.0.1:7433/s/token").unwrap()));
+        assert!(!is_internal_app_url(
+            &Url::parse("https://github.com/wzyrm").unwrap()
+        ));
+        assert!(!is_internal_app_url(
+            &Url::parse("http://127.0.0.1:7433/s/token").unwrap()
+        ));
     }
 }

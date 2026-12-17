@@ -101,46 +101,7 @@ export function formatTTL(seconds?: number | null): string {
   return `${hrs}h`;
 }
 
-export interface TextSegment {
-  kind: 'text' | 'url' | 'tag' | 'channel' | 'code';
-  value: string;
-}
-
-const TOKEN_RE = /(`[^`]+`|https?:\/\/[^\s<>()]+|(?:^|[\s,(])#(?:[a-zA-Z][a-zA-Z0-9_-]{1,39}\b|_(?![\w-])))/g;
-
-export function parseBodySegments(body: string): TextSegment[] {
-  if (!body) return [];
-  const segs: TextSegment[] = [];
-  let last = 0;
-
-  for (const m of body.matchAll(TOKEN_RE)) {
-    const idx = m.index ?? 0;
-    const raw = m[0];
-    if (idx > last) {
-      segs.push({ kind: 'text', value: body.slice(last, idx) });
-    }
-    if (raw.startsWith('`') && raw.endsWith('`')) {
-      segs.push({ kind: 'code', value: raw.slice(1, -1) });
-    } else if (raw.startsWith('http://') || raw.startsWith('https://')) {
-      const cleaned = raw.replace(/[.,;:!?)\]'"]+$/, '');
-      const trail = raw.slice(cleaned.length);
-      segs.push({ kind: 'url', value: cleaned });
-      if (trail) segs.push({ kind: 'text', value: trail });
-    } else {
-      const hashIdx = raw.indexOf('#');
-      if (hashIdx > 0) {
-        segs.push({ kind: 'text', value: raw.slice(0, hashIdx) });
-      }
-      const value = raw.slice(hashIdx + 1);
-      segs.push({ kind: value === '_' ? 'channel' : 'tag', value });
-    }
-    last = idx + raw.length;
-  }
-  if (last < body.length) {
-    segs.push({ kind: 'text', value: body.slice(last) });
-  }
-  return segs;
-}
+export { parseInline as parseBodySegments } from './markdown.ts';
 
 export function detectDefaultDevice(): string {
   try {
