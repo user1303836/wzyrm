@@ -1,4 +1,4 @@
-import { savedRegionFile } from './pieces.ts';
+import { provenance, savedRegionFile } from './pieces.ts';
 import type { ChannelIndex } from './channels';
 import type { Attachment, Item } from './types';
 
@@ -22,6 +22,7 @@ export interface ShelfEntry {
   item: Item;
   attachment?: Attachment;
   region?: Attachment;
+  peaks?: number[];
   sourceCount: number;
 }
 
@@ -51,6 +52,23 @@ function snapshot(file: Attachment): Attachment {
   return rest;
 }
 
+function audioPeaks(file: Attachment | undefined, item?: Item) {
+  if (file?.kind !== 'audio' || !file.waveform?.length) return;
+  let samples = file.waveform;
+  if (item) {
+    const piece = provenance(item);
+    if (piece?.derived_kind !== 'audio_loop' || !file.duration_ms) return;
+    const scale = samples.length / file.duration_ms;
+    samples = samples.slice(Math.floor(piece.start_ms * scale), Math.ceil(piece.end_ms * scale));
+  }
+  const peaks = new Array<number>(Math.min(36, samples.length)).fill(0);
+  samples.forEach((sample, i) => {
+    const bin = Math.floor(i * peaks.length / samples.length);
+    peaks[bin] = Math.max(peaks[bin], Math.min(100, Math.round(Math.abs(sample) * 100)));
+  });
+  return peaks.length ? peaks : undefined;
+}
+
 export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
   if (!item.id || item._queued) throw new Error('Wait for this item to finish saving.');
   if (item.deleted_at) throw new Error('This item is no longer available.');
@@ -67,6 +85,7 @@ export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
     },
     attachment: file,
     region: region ? snapshot(region) : undefined,
+    peaks: region ? audioPeaks(region, item) : audioPeaks(attachment ?? attachments?.[0]),
     sourceCount: attachments?.length ?? 0
   };
 }
@@ -126,6 +145,9 @@ function validEntries(entries: unknown): ShelfEntry[] {
     if (!item?.id || typeof item.id !== 'string' || typeof item.body !== 'string' || item._queued || item.deleted_at) return false;
     const valid = (file: Attachment) => !!file?.id && typeof file.id === 'string' && file.item_id === item.id &&
       typeof file.filename === 'string';
+    if (item.channel_slug != null && typeof item.channel_slug !== 'string') return false;
+    if (item.tags != null && (!Array.isArray(item.tags) || !item.tags.every((tag: { name?: string }) => typeof tag?.name === 'string'))) return false;
+    if (entry.peaks != null && (!Array.isArray(entry.peaks) || entry.peaks.length > 36 || !entry.peaks.every(Number.isFinite))) return false;
     if (item.links != null && (!Array.isArray(item.links) || !item.links.every((link: unknown) => link && typeof link === 'object'))) return false;
     if (item.attachments != null && (!Array.isArray(item.attachments) || !item.attachments.every(valid))) return false;
     if (entry.region && (!valid(entry.region) || entry.region.id !== 'region-' + item.id)) return false;
@@ -200,6 +222,11 @@ function updateSources(state: ShelfState, change: (entry: ShelfEntry) => ShelfEn
 
 export function shelfSources(state: ShelfState) {
   return [...state.entries, ...state.history.flatMap(action => action.entries)];
+}
+
+export function hasShelfSource(state: ShelfState, id: string) {
+  const matches = (entry: ShelfEntry) => entry.item.id === id || (!!entry.region && entry.item.metadata?.source_item_id === id);
+  return state.entries.some(matches) || state.history.some(action => action.entries.some(matches));
 }
 
 export function addedMessage(added: number, total: number) {
@@ -286,9 +313,20 @@ export class ShelfStore {
         return previous;
       }
       if (state.history !== previous.history) state.lastClearedShelf = latestClear(state.history)?.entries ?? [];
-      const raw = encode(state);
-      try { localStorage.setItem(this.key, raw); } catch {
-        throw new Error('Could not save the shelf. Check available local storage.');
+      let raw = encode(state);
+      for (;;) {
+        try {
+          localStorage.setItem(this.key, raw);
+          break;
+        } catch (error) {
+          if (!(error instanceof DOMException) || error.name !== 'QuotaExceededError' || state.history.length <= 1) {
+            throw new Error('Could not save the shelf. Check available local storage.');
+          }
+          // Trim only older operations. Keep the current shelf and its most recent undo atomic.
+          state.history = state.history.slice(Math.ceil(state.history.length / 2));
+          state.lastClearedShelf = latestClear(state.history)?.entries ?? [];
+          raw = encode(state);
+        }
       }
       this.cached = { raw, state };
       this.publish(state);
@@ -384,6 +422,14 @@ export class ShelfStore {
     return this.update(state => {
       updateSources(state, entry => {
         const id = entry.item.id;
+        if (entry.region) {
+          const original = entry.item.metadata?.source_item_id;
+          if (typeof original === 'string' && sources.has(original)) {
+            const parent = sources.get(original);
+            if (!parent || parent.deleted_at || !parent.attachments?.some(file =>
+              file.id === entry.item.metadata?.source_attachment_id)) return;
+          }
+        }
         if (!sources.has(id)) return entry;
         const source = sources.get(id);
         if (!source || source.deleted_at || source._queued) return;

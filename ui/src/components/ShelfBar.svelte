@@ -11,12 +11,12 @@
   import { dismissLayer } from '../lib/layerStack';
   import { useMediaTools } from '../lib/mediaTools.svelte';
   import {
-    beginNativePointerDrag, isTauri, openShelfWindow, prewarmDragAttachments, setBrowserAttachmentDragData, showSavedItem
+    beginNativePointerDrag, isTauri, openShelfWindow, prepareDragFiles, setBrowserAttachmentDragData, showSavedItem
   } from '../lib/native';
   import { watchShelfCarry } from '../lib/shelfCarry';
   import { collectTargets, watchShelfDrops } from '../lib/shelfDrop';
   import { addedMessage, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
-  import { canWarmShelf, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
+  import { canWarmShelf, duplicateFileKeys, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
   import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
   import { recordTargets } from '../lib/usage';
   import type { ExportNotice } from '../lib/workspaceExport';
@@ -71,6 +71,7 @@
   let sending = $state(false);
   let sharing = $state.raw<ShelfTarget[]>();
   let preparing = $state(false);
+  let exporting = $state(false);
   let suppressClick = false;
   let dropKind = $state<'items' | 'files' | null>(null);
   let over = $state(false);
@@ -93,6 +94,7 @@
   const picked = $derived(open && selection.size ? results.filter(entry => selection.has(entry.key)) : []);
   const scope = $derived(picked.length ? picked : results);
   const files = $derived(shelfFiles(scope));
+  const duplicates = $derived(menu ? duplicateFileKeys(scope) : []);
   const size = $derived(files.reduce((sum, file) => sum + (file.size_bytes || 0), 0));
   const summary = $derived(preparing ? 'Preparing…' : scope.some(row => row.region) || !size
     ? `${scope.length} ${scope.length === 1 ? 'item' : 'items'}` : formatBytes(size));
@@ -350,14 +352,21 @@
     }
   }
 
+  let warming = false;
   let warmTimer: ReturnType<typeof setTimeout>;
   function cancelWarm() { clearTimeout(warmTimer); }
   function warm(entry?: ShelfEntry) {
     cancelWarm();
-    if (!native || !isLoopbackHub(getEffectiveHubUrl())) return;
+    if (!native || warming || !isLoopbackHub(getEffectiveHubUrl())) return;
     const targets = entry ? shelfFiles([entry]) : files;
     if (canWarmShelf(targets)) {
-      warmTimer = setTimeout(() => prewarmDragAttachments(targets, { eager: true }), 220);
+      warmTimer = setTimeout(async () => {
+        if (disposed || !isLoopbackHub(getEffectiveHubUrl())) return;
+        warming = true;
+        try { await prepareDragFiles(targets, { eager: true }); }
+        catch { /* An explicit drag can retry. */ }
+        finally { warming = false; }
+      }, 220);
     }
   }
   let endCarry: (() => void) | undefined;
@@ -441,7 +450,8 @@
   }}>
     <Icon name="share" size={15} /> Share
   </button>
-  <WorkspaceExport entries={scope} {onNotify} menu={inMenu} onDone={() => menu = false} />
+  <WorkspaceExport entries={scope} {onNotify} menu={inMenu} bind:exporting onDone={() => menu = false}
+    onRequireTools={tools.missing ? () => prompt?.show() : undefined} />
 {/snippet}
 
 {#if entries.length}
@@ -551,6 +561,11 @@
       {#if picked.length}
         <button type="button" onclick={() => { menu = false; clearSelection(); }}><Icon name="x" size={15} /> Deselect all</button>
       {/if}
+      {#if duplicates.length}
+        <button type="button" title="Keep the first copy of each identical file" onclick={() => remove(duplicates)}>
+          <Icon name="layers" size={15} /> Remove {duplicates.length} duplicate {duplicates.length === 1 ? 'file' : 'files'}
+        </button>
+      {/if}
       <button type="button" aria-label="Clear shelf" onclick={() => remove()}>
         <Icon name="trash" size={15} /> Clear shelf
       </button>
@@ -561,7 +576,7 @@
   <ShelfSend anchor={send} {channels} {current} entries={scope} onPosted={posted} onClose={() => sending = false} />
 {/if}
 {#if preview}
-  <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment} refresh onClose={() => preview = undefined} />
+  <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment ?? preview.region} refresh onClose={() => preview = undefined} />
 {/if}
 {#if sharing}
   <ShareDialog targets={sharing} {status} onClose={() => sharing = undefined}

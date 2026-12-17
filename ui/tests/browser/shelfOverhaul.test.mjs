@@ -82,7 +82,7 @@ async function setup(t) {
     await page.waitForFunction(() => localStorage.wzyrm_library_id);
     return page;
   }
-  return { post, upload, photos, open };
+  return { post, upload, photos, open, context };
 }
 
 // Exercise migration from the persisted shelf format, using actual item and attachment IDs.
@@ -473,4 +473,99 @@ test('Shelf carries references to sidebar destinations without moving or uploadi
   const original = await (await page.request.get('/api/v1/items/' + rows[0].item.id)).json();
   assert.equal(original.channel_id, rows[0].item.channel_id);
   assert.equal((await stored(page)).length, 3);
+});
+
+test('Shelf previews and exports the selected audio interval and drops it when the source disappears', async t => {
+  const { open, upload, post, context } = await setup(t);
+  const sampleRate = 48000;
+  const left = Float32Array.from({ length: sampleRate }, (_, n) => Math.sin(n * .1) * .3);
+  const wav = renderWav({ left, sampleRate }, defaultPatch(1));
+  const source = await upload([['Room tone.wav', new Blob([wav], { type: 'audio/wav' })]]);
+  const original = source.attachments[0];
+  const saved = await post('channels/general/items', {
+    ref_item_ids: [source.id], ref_relation: 'derived', metadata: {
+      derived_kind: 'audio_loop', source_item_id: source.id, source_attachment_id: original.id,
+      source_filename: original.filename, start_ms: 100, end_ms: 350
+    }
+  });
+  const cut = await (await context.request.get('/api/v1/items/' + saved.id)).json();
+  const page = await open();
+  const row = shelfEntry(cut);
+  assert.ok(row.region);
+  await seed(page, [row]);
+  await tiles(page).first().press('Space');
+  const preview = page.getByRole('dialog', { name: 'Quick preview' });
+  const player = preview.locator('audio');
+  await player.waitFor({ state: 'attached' });
+  const src = await player.getAttribute('src');
+  assert.ok(src.includes(row.region.content_url), src);
+  await page.keyboard.press('Escape');
+  await preview.waitFor({ state: 'detached' });
+  await button(dock(page), 'Shelf actions').click();
+  const event = page.waitForEvent('download');
+  await button(page, 'Export shelf').click();
+  const download = await event;
+  assert.ok(download.url().includes(row.region.content_url), download.url());
+  const samples = await readFile(await download.path());
+  assert.equal(samples.subarray(0, 4).toString(), 'RIFF');
+  assert.ok(samples.length > 1000 && samples.length < wav.byteLength / 2);
+  assert.ok((await page.request.delete('/api/v1/items/' + source.id)).ok());
+  await expectCount(page, 0);
+});
+
+test('Shelf never stages a group on hover, cancels brushed tiles and stages only the held tile on desktop', async t => {
+  const { photos, open, context } = await setup(t);
+  const rows = await photos(8);
+  await context.addInitScript(() => {
+    if (!location.origin.startsWith('http://127.0.0.1:')) return;
+    localStorage.wzyrm_hub_url = location.origin;
+    window.prepared = [];
+    window.__TAURI__ = { core: { invoke: async (name, args) => {
+      if (name === 'get_hub_config') return { url: location.origin };
+      if (name === 'prepare_drag_files') {
+        window.prepared.push({ eager: args.eager, files: args.items.map(file => file.id) });
+        return args.items.map(file => '/' + file.filename);
+      }
+      return null;
+    } } };
+  });
+  const page = await open();
+  await seed(page, rows);
+  const grip = button(dock(page), 'Drag All');
+  await grip.hover();
+  await page.waitForTimeout(320);
+  assert.deepEqual(await page.evaluate(() => window.prepared), []);
+  const first = tiles(page).first();
+  await first.hover();
+  await grip.hover();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await page.evaluate(() => window.prepared), []);
+  await first.hover();
+  await page.waitForFunction(() => window.prepared.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.prepared), [{ eager: true, files: [rows[0].attachment.id] }]);
+});
+
+test('Shelf destinations reject a stale cross-window selection and duplicate removal is undoable', async t => {
+  const { open, photos } = await setup(t);
+  const entries = await photos(11);
+  const page = await open();
+  await seed(page, entries);
+  const panel = await open(true);
+  await tiles(panel).first().waitFor();
+  await page.bringToFront();
+  await button(dock(page), 'Shelf actions').click();
+  await button(page, 'Remove 1 duplicate file').click();
+  await expectCount(page, 10);
+  assert.deepEqual((await stored(page)).map(row => row.key), entries.slice(0, 10).map(row => row.key));
+  await button(page, 'Undo').click();
+  await expectCount(page, 11);
+  await dock(page).getByRole('button', { name: /^Send to/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Reference' });
+  await dialog.waitFor();
+  await tiles(panel).first().press('Delete');
+  await dialog.getByText(/Shelf changed/).waitFor();
+  assert.ok(await button(dialog, 'Save').isDisabled());
+  assert.ok(await button(dialog, 'Send to #general').isDisabled());
+  await button(dialog, 'Close destinations').click();
+  await expectCount(page, 10);
 });

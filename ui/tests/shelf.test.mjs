@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelIndex } from '../src/lib/channels.ts';
-import { ShelfStore, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
+import { ShelfStore, hasShelfSource, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
 
 const note = { id: 'note', channel_slug: 'ideas', body: 'A note / a link?\ncontinued', updated_at: '2026-01-01' };
 const a = { id: 'a', item_id: 'one', filename: 'mix.wav', mime_type: 'audio/wav', waveform: [0, 0.4] };
@@ -264,4 +264,51 @@ test('same-library races compose, storage failures roll back, unchanged snapshot
   const recovered = await left.collapse(false);
   assert.equal(recovered.entries[0], extra);
   assert.deepEqual(recovered.history, []);
+});
+
+test('a virtual clip tracks the original file without inheriting its waveform, notes or siblings', async t => {
+  storage(t);
+  const audio = { ...a, kind: 'audio', duration_ms: 1000, waveform: [1, .8, .6, .4, .2, 0, .3, .5, .7, .9] };
+  const original = { ...item, body: 'private source', attachments: [audio, b] };
+  const cut = {
+    id: 'piece', body: '', channel_slug: 'audio',
+    metadata: { derived_kind: 'audio_loop', source_item_id: original.id, source_attachment_id: a.id,
+      source_filename: audio.filename, start_ms: 200, end_ms: 600 },
+    refs: [{ relation: 'derived', target_item_id: original.id, target: original }]
+  };
+  const store = new ShelfStore('clips');
+  const saved = shelfEntry(cut);
+  assert.deepEqual(saved.peaks, [60, 40, 20, 0]);
+  assert.ok(!JSON.stringify(saved).includes(original.body));
+  assert.ok(!JSON.stringify(saved).includes(b.filename));
+  assert.equal(saved.region.waveform, undefined);
+  const added = await store.add([saved, shelfEntry(note)]);
+  assert.ok(hasShelfSource(added, cut.id));
+  assert.ok(hasShelfSource(added, original.id));
+  await store.reconcile(original.id, original);
+  const removed = await store.remove(saved.key);
+  assert.ok(hasShelfSource(removed, original.id));
+  const pruned = await store.reconcile(original.id, { ...original, attachments: [b] });
+  assert.ok(!hasShelfSource(pruned, original.id));
+  assert.deepEqual((await store.restore(removed.removal.id)).entries, [shelfEntry(note)]);
+  await store.add([saved]);
+  assert.deepEqual((await store.reconcile(original.id)).entries, [shelfEntry(note)]);
+});
+
+test('quota pressure evicts only older undo records and keeps the latest clear reversible after reload', async t => {
+  storage(t);
+  const store = new ShelfStore('quota');
+  await store.add([shelfEntry(item, a), shelfEntry(item, b), shelfEntry(note)]);
+  await store.remove('attachment:a');
+  await store.remove('attachment:b');
+  const save = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (JSON.parse(value).history.length > 1) throw new DOMException('Full', 'QuotaExceededError');
+    save(key, value);
+  };
+  const cleared = await store.remove();
+  assert.equal(cleared.history.length, 1);
+  const restored = await new ShelfStore('quota').restore();
+  assert.deepEqual(restored.entries.map(entry => entry.key), ['item:note']);
+  assert.equal(restored.history.length, 0);
 });

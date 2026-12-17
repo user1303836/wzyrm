@@ -249,7 +249,7 @@
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
   import { provideShelfMembership } from './lib/shelfMembership.svelte';
-  import { addedMessage, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
+  import { addedMessage, hasShelfSource, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
   import RecentDevices from './components/RecentDevices.svelte';
@@ -3838,7 +3838,7 @@
     }
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
-    if ($shelf.entries.some(entry => entry.item.id === id) || $shelf.history.some(action => action.entries.some(entry => entry.item.id === id))) {
+    if (hasShelfSource($shelf, id)) {
       void shelf.reconcile(id, source).catch(() => showToast('Could not update shelf'));
     }
     const target = source && { ...source, refs: undefined };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addedMessage, shelfEntry } from '../src/lib/shelf.ts';
-import { canWarmShelf, shelfDetails, shelfKind, shelfRange, shelfView } from '../src/lib/shelfView.ts';
+import { canWarmShelf, duplicateFileKeys, waveformPath, shelfDetails, shelfKind, shelfRange, shelfView } from '../src/lib/shelfView.ts';
 
 const a = { id: 'a', filename: 'Drawing 12.jpg', kind: 'image', item_id: 'art', size_bytes: 2048, content_url: '/a' };
 const b = { ...a, id: 'b', filename: 'Drawing 2.jpg' };
@@ -46,8 +46,26 @@ test('windowing covers the visible rows including partial rows and clamps after 
 
 test('hover staging never prepares a group, an offline source, generated region, display original or large file', () => {
   assert.equal(canWarmShelf([a]), true);
-  for (const files of [[], [a, b], [{ ...c, source_offline: true }], [{ ...a, preview_url: '/preview' }],
+  for (const files of [[], [a, b], [{ ...a, storage_backend: 's3' }], [{ ...c, source_offline: true }], [{ ...a, preview_url: '/preview' }],
     [{ ...a, width: 3000, height: 3000 }], [{ ...c, size_bytes: 1024 ** 2 + 1 }], [{ ...c, id: 'region-loop' }]]) {
     assert.equal(canWarmShelf(files), false);
   }
+});
+
+test('optional deduplication keeps whole posts, regions, linked files and original selection order intact', () => {
+  const file = (id, extra = {}) => shelfEntry(post, { ...a, id, blob_hash: 'one', ...extra });
+  const entries = [shelfEntry(post), file('first'), file('second'), file('linked', { storage_mode: 'linked' }),
+    file('unknown', { blob_hash: '' }), file('third'), file('other', { blob_hash: 'two' }), rows[1]];
+  assert.deepEqual(duplicateFileKeys(entries), ['attachment:second', 'attachment:third']);
+  assert.deepEqual(duplicateFileKeys(entries.slice(1, 3).reverse()), ['attachment:first']);
+});
+
+test('audio tiles use bounded real peaks from the selected file', () => {
+  const waveform = Array.from({ length: 3600 }, (_, i) => i === 100 ? 1 : .1);
+  const entry = shelfEntry(post, { ...c, waveform });
+  assert.equal(entry.peaks.length, 36);
+  assert.equal(entry.peaks[1], 100);
+  assert.equal(entry.attachment.waveform, undefined);
+  assert.equal(waveformPath(entry.peaks).split('M').length, 37);
+  assert.equal(shelfEntry(post, a).peaks, undefined);
 });

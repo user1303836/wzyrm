@@ -5,7 +5,7 @@
   import { edgeVelocity } from '../lib/edgeScroll';
   import { filenameSuffix } from '../lib/filename';
   import { isTauri } from '../lib/native';
-  import { shelfDetails, shelfRange, type ShelfLayout } from '../lib/shelfView';
+  import { shelfDetails, shelfRange, waveformPath, type ShelfLayout } from '../lib/shelfView';
   import type { ShelfEntry } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
@@ -315,6 +315,12 @@
             <span class="art">
               {#if !strip && !list && !small && details.kind === 'note'}
                 <span class="paper" dir="auto">{entry.item.body.slice(0, 240).replace(/^[^\n]+\n+/, '')}</span>
+              {:else if entry.peaks?.length && !list}
+                <span class="wave">
+                  <svg aria-hidden="true" viewBox={`0 0 ${entry.peaks.length * 3} 36`} preserveAspectRatio="none">
+                    <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d={waveformPath(entry.peaks)} />
+                  </svg>
+                </span>
               {:else}
                 <AssetThumbnail item={entry.item} attachment={file} fill eager size={strip ? 48 : list ? 40 : small ? 72 : 148} />
               {/if}
@@ -441,6 +447,9 @@
     background: var(--shelf-well);
     color: var(--ink-secondary);
   }
+  .wave { display: grid; place-items: center; height: 100%; border-radius: inherit; color: var(--ink-secondary); background: var(--shelf-well); }
+  .wave svg { width: 85%; height: 46%; }
+  .strip .wave svg { width: 90%; height: 60%; }
   .mark, .remove, .select {
     position: absolute;
     display: flex;

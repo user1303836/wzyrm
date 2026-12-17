@@ -72,7 +72,7 @@
           <span>{attachment.metadata?.friendly_type || attachment.mime_type}</span>
           {#if attachment.width && attachment.height}<span>{attachment.width} × {attachment.height}</span>{/if}
           {#if attachment.duration_ms}<span>{formatDuration(attachment.duration_ms)}</span>{/if}
-          <span>{formatBytes(attachment.size_bytes)}</span>
+          {#if attachment.id !== 'region-' + item.id}<span>{formatBytes(attachment.size_bytes)}</span>{/if}
         </div>
       </div>
     {/key}

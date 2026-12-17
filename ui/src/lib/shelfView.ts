@@ -82,6 +82,25 @@ export function shelfRange(length: number, offset: number, viewport: number, ste
 
 export function canWarmShelf(files: Attachment[]) {
   const f = files[0];
-  return files.length === 1 && !f.source_offline && !largeImage(f) && f.size_bytes > 0 &&
+  return files.length === 1 && !f.source_offline && f.storage_backend !== 's3' && !largeImage(f) && f.size_bytes > 0 &&
     f.size_bytes <= 1024 * 1024 && !f.id.startsWith('region-') && !f.id.startsWith('note-');
+}
+
+
+export function duplicateFileKeys(entries: ShelfEntry[]) {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const { key, attachment: file } of entries) {
+    if (!file?.blob_hash || file.storage_mode === 'linked' || file.source_offline) continue;
+    if (seen.has(file.blob_hash)) duplicates.push(key);
+    else seen.add(file.blob_hash);
+  }
+  return duplicates;
+}
+
+export function waveformPath(peaks: number[]) {
+  return peaks.map((peak, i) => {
+    const height = Math.max(1, Math.round(peak * .16));
+    return `M${i * 3 + 1.5} ${18 - height}v${2 * height}`;
+  }).join('');
 }

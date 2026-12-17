@@ -6,7 +6,7 @@
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
-  import { shelfSources, ShelfStore } from '../lib/shelf';
+  import { hasShelfSource, ShelfStore } from '../lib/shelf';
   import { isUndoShortcut } from '../lib/undo';
   import type { Channel, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
@@ -78,7 +78,7 @@
     }
 
     async function refresh(id: string, deleted: boolean) {
-      if (!shelfSources($shelf).some(entry => entry.item.id === id)) return;
+      if (!hasShelfSource($shelf, id)) return;
       const store = shelf;
       try {
         const item = deleted ? undefined : await fetchItem(id, signal);
