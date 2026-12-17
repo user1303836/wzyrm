@@ -410,6 +410,20 @@ test('a long contact sheet keeps focus, ranges and the same photo across window 
   assert.ok(gap <= 1, `Uncovered grid space: ${gap}px`);
 });
 
+test('focusing one large gallery keeps the grid windowed while extending a range', async t => {
+  const album = post('album', '');
+  album.attachments = Array.from({ length: 160 }, (_, i) => ({
+    ...image('shot' + i, 'blob' + i, null, '#31675f').attachments[0], item_id: album.id
+  }));
+  const page = await grid(t, [album]);
+  await tile(page, 'shot0').focus();
+  assert.ok((await visible(page)).length < album.attachments.length / 2);
+  await page.keyboard.press('Shift+End');
+  await page.getByText('160 files selected', { exact: true }).waitFor();
+  assert.ok(await tile(page, 'shot159').evaluate(el => el === document.activeElement));
+  assert.ok((await visible(page)).length < album.attachments.length);
+});
+
 test('Grid timeline arrows can step back through dates that share the bottom scroll position', async t => {
   const items = Array.from({ length: 14 }, (_, i) => post('day-' + i, 'Field note ' + i, 28 - i));
   const page = await grid(t, items);

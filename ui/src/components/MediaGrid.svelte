@@ -293,7 +293,8 @@
   });
   const gridAttachments = $derived(sheet.cells.flatMap(cell => cell.file ? [cell.file] : []));
   const focusedCell = $derived(cellFor(focused));
-  const windowed = $derived(!!scrollContainer && sheet.cells.length > 80);
+  const windowThreshold = 80;
+  const windowed = $derived(!!scrollContainer && sheet.cells.length > windowThreshold);
   const tabStop = $derived(focusedCell ?? sheet.cells[0]);
 
   // Keep the full geometry for ranges, marquee and preview order. Only mount nearby cells.
@@ -302,7 +303,8 @@
     // Leave time to load the next rows even when a fling crosses several in a frame.
     const overscan = Math.min(preferences.size * 10, Math.max(480, (preferences.size + 12) * 3, scrollStep * 3));
     const top = windowTop - overscan, bottom = windowTop + viewportHeight + overscan;
-    const active = tabStop, gallery = focusedCell?.tile.item;
+    const active = tabStop, post = focusedCell?.tile.item;
+    const gallery = (post?.attachments?.length ?? 0) <= windowThreshold ? post : undefined;
     return cells.filter(cell => cell === active || cell.tile.item === gallery || (cell.y < bottom && cell.y + cell.height > top)
       || (cell.tile.position === 0 && frames.has(cell.tile.key)));
   }
