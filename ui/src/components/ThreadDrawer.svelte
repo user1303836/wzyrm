@@ -15,6 +15,7 @@
 
   let {
     parentItem,
+    threadId,
     draft,
     replies,
     loading = false,
@@ -23,6 +24,7 @@
     offline,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
+    selectedPosts = [],
     themeKey = 'light',
     activeDownloads = {},
     storageAvailable = true,
@@ -54,6 +56,7 @@
     onDragError
   }: {
     parentItem: Item | null;
+    threadId?: string | null;
     draft: Draft | null;
     replies: Item[];
     loading?: boolean;
@@ -62,6 +65,7 @@
     offline: boolean;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
+    selectedPosts?: Item[];
     themeKey?: string;
     activeDownloads?: Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>;
     storageAvailable?: boolean;
@@ -134,6 +138,9 @@
     use:focusPanel={'drawer'}
     use:rovingList={'article[data-item-id]'}
     data-wzyrm-part="thread-drawer"
+    data-drawer-parent={parentItem.id}
+    data-drawer-thread={threadId ?? parentItem.reply_thread_id}
+    data-channel-drop-id={parentItem.channel_id}
     class="workspace-drawer w-[380px] lg:w-[400px]"
   >
     <div class="workspace-header px-3.5" data-tauri-drag-region>
@@ -154,13 +161,14 @@
       </button>
     </div>
 
-    <div bind:this={viewportEl} class="flex-1 overflow-y-auto p-3">
+    <div bind:this={viewportEl} data-drawer-scroll class="flex-1 overflow-y-auto p-3">
       <div bind:this={repliesEl} class="space-y-2">
         <div class="pb-2.5 border-b border-[var(--border-hairline)]">
           <ItemCard
             item={parentItem}
             {selectedIds}
             {selectedAttachments}
+            {selectedPosts}
             {themeKey}
             {storageAvailable}
             {storageVolumeLabel}
@@ -223,6 +231,7 @@
               item={r}
               {selectedIds}
               {selectedAttachments}
+              {selectedPosts}
               {themeKey}
               {storageAvailable}
               {storageVolumeLabel}

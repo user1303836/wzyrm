@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { WorkspaceSource } from '../lib/dragTargets';
   import type { Attachment } from '../lib/types';
   import {
     beginNativePointerDrag,
@@ -11,22 +12,26 @@
 
   let {
     selected,
+    source,
     actionsHeight = $bindable(0),
     onDownloadAll,
     onCopySelected,
     onTagSelected,
     onKeepOnShelf,
+    onAddToThread,
     onFloatImages,
     onShareSelected,
     onClear,
     onDragError
   }: {
     selected: Attachment[];
+    source: WorkspaceSource;
     actionsHeight?: number;
     onDownloadAll: () => void;
     onCopySelected: (event: MouseEvent) => void;
     onTagSelected: (tags: string[]) => void;
     onKeepOnShelf: () => void;
+    onAddToThread?: (button: HTMLButtonElement) => void;
     onFloatImages?: (images: Attachment[]) => void;
     onShareSelected?: () => void;
     onClear: () => void;
@@ -35,6 +40,8 @@
 
   let preparing = $state(false);
   let tagging = $state(false);
+  const count = $derived(source.entries.length);
+  const includesPosts = $derived(source.entries.some(entry => !entry.attachment_id));
   const inTauri = isTauri();
   const selectedImages = $derived(selected.filter((a) => a.kind === 'image' && !a.source_offline));
 
@@ -51,6 +58,7 @@
   function handlePointerDown(e: PointerEvent) {
     if (!inTauri) return;
     beginNativePointerDrag(e, () => selected, {
+      workspace: source,
       onPreparingChange: (p) => (preparing = p),
       onError: (msg) => onDragError?.(msg)
     });
@@ -58,7 +66,7 @@
 
   function handleBrowserDragStart(e: DragEvent) {
     if (inTauri || selected.length === 0) return;
-    setBrowserAttachmentDragData(e, selected);
+    setBrowserAttachmentDragData(e, selected, source);
   }
 </script>
 
@@ -70,37 +78,21 @@
     role="region"
     aria-label="Selected files actions"
   >
-    {#if inTauri}
-      <div
-        role="button"
-        tabindex="0"
-        onpointerdown={handlePointerDown}
-        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
-        title="Drag selected files"
-      >
-        <Icon name="grip" size={13} />
-        <span class="tabular-nums">
-          {selected.length} {selected.length === 1 ? 'file' : 'files'} selected
-        </span>
-        {#if preparing}<span role="status">Preparing…</span>{/if}
-      </div>
-    {:else if selected.length === 1}
-      <div
-        role="button"
-        tabindex="0"
-        draggable="true"
-        ondragstart={handleBrowserDragStart}
-        class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
-        title="Drag file"
-      >
-        <Icon name="grip" size={13} />
-        <span class="tabular-nums">1 file selected</span>
-      </div>
-    {:else}
-      <div class="inline-flex items-center gap-1.5 px-2 py-1 font-medium whitespace-nowrap">
-        <span class="tabular-nums">{selected.length} files selected</span>
-      </div>
-    {/if}
+    <div
+      role="button"
+      tabindex="0"
+      draggable={!inTauri}
+      onpointerdown={handlePointerDown}
+      ondragstart={handleBrowserDragStart}
+      class="inline-flex items-center gap-1.5 px-2 py-1 font-medium cursor-grab active:cursor-grabbing whitespace-nowrap"
+      title="Drag selected files"
+    >
+      <Icon name="grip" size={13} />
+      <span class="tabular-nums">
+        {count} {includesPosts ? (count === 1 ? 'item' : 'items') : (count === 1 ? 'file' : 'files')} selected
+      </span>
+      {#if preparing}<span role="status">Preparing…</span>{/if}
+    </div>
 
     <span class="divider w-px h-3.5 bg-current opacity-20 shrink-0"></span>
 
@@ -110,6 +102,13 @@
     >
       <Icon name="layers" size={14} /> <span class="hidden @[680px]/feed:inline">Keep on Shelf</span>
     </button>
+    {#if onAddToThread}
+      <button type="button" onclick={(e) => onAddToThread?.(e.currentTarget)}
+        title="Add to Thread" aria-label="Add to Thread" aria-haspopup="menu"
+        class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer whitespace-nowrap">
+        <Icon name="reply" size={14} /><span class="hidden @[680px]/feed:inline">Add to Thread</span>
+      </button>
+    {/if}
     {#if inTauri && selectedImages.length > 0 && onFloatImages}
       <button
         type="button"

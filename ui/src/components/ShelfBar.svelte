@@ -21,7 +21,7 @@
   import Icon from './Icon.svelte';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
-  import { watchDragReset } from '../lib/dragPreview';
+  import { shelfDragSource, watchDragReset } from '../lib/dragPreview';
 
   let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onCleared }: {
     shelf: ShelfStore;
@@ -166,6 +166,7 @@
       return;
     }
     beginNativePointerDrag(e, () => targets, {
+      workspace: detached ? undefined : shelfDragSource(entries, entry),
       shouldStart: (event) => !entry || !insideTrack(event),
       onPreparingChange: (value) => preparing = value,
       onDragStart: () => {
@@ -207,7 +208,7 @@
     if (entry ? tools.missing && entry.region : needsTools) {
       prompt?.show();
       if (!entry) return e.preventDefault();
-    } else setBrowserAttachmentDragData(e, targets);
+    } else setBrowserAttachmentDragData(e, targets, detached ? undefined : shelfDragSource(entries, entry));
     if (targets.length === 1 && entry && !entry.region && !entry.attachment && !entry.item.attachments?.length) {
       e.dataTransfer.setData('text/plain', entry.item.body);
     }

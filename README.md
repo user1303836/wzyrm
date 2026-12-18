@@ -97,10 +97,11 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 - **Global & in-app Quick Find (`Cmd/Ctrl+Shift+K` / `Cmd/Ctrl+K`).** Natural phrases (`wav last week`, `screenshots from phone`) become editable filters with highlighted match excerpts across notes, files, articles, transcripts, and OCR text. Press `Cmd/Ctrl+Enter` to show more matches without losing your place.
 - **Clipboard & visual search.** Paste an image in Quick Find to locate exact duplicates and visually similar files, paste a URL to find previous saves (ignoring tracking params), or filter by color swatches, orientation, and **More like this**—no AI model required.
 - **Recently used & Saved around this time.** Recall the exact asset you dragged, copied, saved, or shared across devices (`used:7d`, `used:drag`), or open a cross-channel timeline around any item's capture timestamp.
-- **Purpose-built views.** Browse **Media** as a responsive Contact Sheet (Square/Justified, size slider, day groups, Shift-drag marquee, opt-in **Smart Duplicate Stacks**), **Files** with library-wide sorting and extension counts, **From devices** for saves from your other devices, **Saved views** that preserve layout + filters together, and **Quiet Mode** (`Cmd/Ctrl+Shift+.`) for distraction-free browsing.
+- **Purpose-built views.** Browse **Media** as a responsive Contact Sheet (Square/Justified, size slider, day groups, marquee from gaps or Alt/Option-drag on tiles, Shift to add, Cmd/Ctrl to toggle, opt-in **Smart Duplicate Stacks**), **Files** with library-wide sorting and extension counts, **From devices** for saves from your other devices, **Saved views** that preserve layout + filters together, and **Quiet Mode** (`Cmd/Ctrl+Shift+.`) for distraction-free browsing.
 
 ### Use
-- **Direct OS multi-file drag-out & Open With.** Select files from Stream, Grid, Files, Quick Find, or the persistent **Shelf** and drag straight into Figma, Ableton Live, REAPER, or Finder with miniaturized previews—or open a working copy in an editor. Local linked originals open in place.
+- **Gather references in a thread.** Drag the Shelf handle, a thumbnail, a Stream post grip or a Grid selection to a sidebar thread or open reply drawer. **Add to Thread** also works from the selection bar. The hub reuses the original files and records where each post came from. Undo removes the new posts. Dropping a Stream post grip on a different channel moves the post. File picks and Shelf drops add copies.
+- **Direct OS multi-file drag-out & Open With.** Select files from Stream, Grid, Files, Quick Find, or the persistent **Shelf** and drag straight into Figma, Ableton Live, REAPER, or Finder with miniaturized previews—or open a working copy in an editor. Drag to the edge of the desktop window to hand the files to another app. A Stream post grip exports the whole set. Local linked originals open in place.
 - **Audio & video tools.** Choose **Enable** in the player or **Settings → General** to export slices and clips. **Save Clip** renders a separate MP4 on the hub and posts it to your channel with a video preview. The hub fills in missing waveforms and video previews in the background.
 - **Lightbox Pro & Float.** Hold `Space` to peek, zoom 1:1, sample colors with the eyedropper loupe (`E`), A/B compare with linked zoom/pan, copy/drag full-res crops, visually trim video clips/frames, or float 1–8 references always-on-top above other apps. Large photos and artwork open with a lightweight preview. Zooming to 1:1, cropping and sampling colors load the original pixels.
 - **Audio Browser & Sample Editor.** Audition samples with arrow keys, BPM/key filters, A/B compare, loudness matching, and a persistent playback dock. Open any clip in the Sample Editor for tactile trim/fades, curved ADSR faders, 270° pitch/gain/stretch dials, real-time **Akai S950 / S1000** cyclic and **Grain (Texture)** timestretch, inline WAV naming, and 16/24-bit drag/save.
@@ -124,11 +125,15 @@ make build-android    # Native Kotlin Android APK (JDK 17 + Android SDK)
 ```bash
 ./bin/wzyrm post #audio --file ./bass_v3.wav --tag dsp "acid bassline bounce"
 ./bin/wzyrm --json search "type:image,link after:7d"
+./bin/wzyrm --json thread ls visual
+./bin/wzyrm --json ls visual --thread Website-redesign --paths
 ./bin/wzyrm ref #notes --note "Reference board" <item_id_1> <item_id_2>
 ./bin/wzyrm watch --channel inspo
 ./bin/wzyrm export ./obsidian-export
 ./bin/wzyrm mcp
 ```
+
+`wzyrm ls` accepts a thread ID or a case-insensitive standalone title. An MCP client can call `get_channel_items` with `{"channel":"visual","thread":"Website-redesign","include_paths":true}`. Each file includes its original name and `content_url` relative to the hub. With `--paths` or `include_paths`, files available on the hub computer also include `local_path`. Treat those paths as read-only.
 
 `wzyrm setup --json` prints its report and exits with an error if a requested `--enable-serve` or `--install-ytdlp` action fails.
 

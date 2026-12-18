@@ -1,5 +1,8 @@
 import type { IconName } from '../components/Icon.svelte';
-import { dismissLayer } from './layerStack.ts';
+import { shelfTargets, type ShelfEntry } from './shelf.ts';
+import { trackDragSurface } from './dragSurface.ts';
+import { dropAction, dropLabel, type Destination, type WorkspaceSource } from './dragTargets.ts';
+import { dismissDragFirst, dismissLayer } from './layerStack.ts';
 
 export interface DragPreviewThumb {
   url?: string | null;
@@ -24,21 +27,10 @@ export interface DragPreviewState extends DragPreviewPayload {
   y: number;
 }
 
-export function advanceDragPreview(
-  pose: { x: number; y: number; rotation: number },
-  target: { x: number; y: number },
-  elapsedMs: number
-) {
-  const frames = Math.max(0, elapsedMs) / (1000 / 60);
-  const travel = 1 - 0.72 ** frames;
-  const tilt = 1 - 0.74 ** frames;
-  const dx = target.x - pose.x;
-  const targetRotation = Math.max(-4, Math.min(4, dx * 0.16));
-  return {
-    x: pose.x + dx * travel,
-    y: pose.y + (target.y - pose.y) * travel,
-    rotation: pose.rotation + (targetRotation - pose.rotation) * tilt
-  };
+export function dragPreviewTransform(x: number, y: number, width: number, height: number, vw: number, vh: number) {
+  const left = x + 14 + width <= vw ? x + 14 : Math.max(4, x - width - 14);
+  const top = y + 14 + height <= vh ? y + 14 : Math.max(4, y - height - 14);
+  return 'translate3d(' + left + 'px, ' + top + 'px, 0)';
 }
 
 export interface ChannelMoveDragState {
@@ -46,6 +38,8 @@ export interface ChannelMoveDragState {
   sourceChannelSlug: string | null;
   hoveredSlug: string | null;
   hoveredValid: boolean;
+  revealed?: Set<string>;
+  acceptsShelf?: boolean;
 }
 
 type PreviewListener = (state: DragPreviewState) => void;
@@ -56,6 +50,7 @@ export function withinDragGrace(endedAt: number): boolean {
   return endedAt > 0 && elapsed >= 0 && elapsed < 750;
 }
 
+const motionListeners = new Set<(x: number, y: number) => void>();
 const previewListeners = new Set<PreviewListener>();
 const channelMoveListeners = new Set<ChannelMoveListener>();
 
@@ -100,6 +95,12 @@ export function watchDragReset(reset: () => void, controller = new AbortControll
   return () => controller.abort();
 }
 
+export function subscribeDragMotion(fn: (x: number, y: number) => void): () => void {
+  motionListeners.add(fn);
+  fn(state.x, state.y);
+  return () => { motionListeners.delete(fn); };
+}
+
 export function subscribeDragPreview(fn: PreviewListener): () => void {
   previewListeners.add(fn);
   fn(state);
@@ -116,8 +117,12 @@ export function subscribeChannelMoveDrag(fn: ChannelMoveListener): () => void {
   };
 }
 
+export function isWorkspaceDragActive(): boolean {
+  return channelMoveState.active;
+}
+
 export function isInternalMoveDragActive(): boolean {
-  return channelMoveState.active || withinDragGrace(channelMoveEndedAt);
+  return isWorkspaceDragActive() || withinDragGrace(channelMoveEndedAt);
 }
 
 export function startDragPreview(payload: DragPreviewPayload, x: number, y: number): void {
@@ -153,8 +158,9 @@ export function updateDragPreview(patch: Partial<DragPreviewPayload>): void {
 export function moveDragPreview(x: number, y: number): void {
   if (!state.active) return;
   if (state.x === x && state.y === y) return;
-  state = { ...state, x, y };
-  emitPreview();
+  state.x = x;
+  state.y = y;
+  for (const fn of motionListeners) fn(x, y);
 }
 
 export function stopDragPreview(): void {
@@ -177,17 +183,132 @@ export function setTransparentDragImage(e: DragEvent): void {
   } catch {}
 }
 
-function hitTestChannelDropSlug(x: number, y: number): string | null {
-  if (typeof document === 'undefined' || !document.elementsFromPoint) return null;
-  const els = document.elementsFromPoint(x, y);
-  for (const el of els) {
-    const target = el instanceof HTMLElement ? el.closest<HTMLElement>('[data-channel-drop-slug]') : null;
-    if (target) {
-      const slug = target.getAttribute('data-channel-drop-slug');
-      if (slug) return slug;
+export function shelfDragSource(entries: ShelfEntry[], entry?: ShelfEntry): WorkspaceSource {
+  return { kind: 'shelf', entries: shelfTargets(entry ? [entry] : entries) };
+}
+
+type DropHandler = (source: WorkspaceSource, destination: Destination) => void | Promise<void>;
+let dropHandler: DropHandler | undefined;
+export interface WorkspaceDrag {
+  readonly active: boolean;
+  move(x: number, y: number): boolean;
+  drop(x: number, y: number): boolean;
+  cancel(): void;
+}
+let activeWorkspace: WorkspaceDrag | undefined;
+
+export function registerWorkspaceDrops(handler: DropHandler) {
+  dropHandler = handler;
+  return () => {
+    if (dropHandler !== handler) return;
+    activeWorkspace?.cancel();
+    dropHandler = undefined;
+  };
+}
+
+export function startWorkspaceDrag(source: WorkspaceSource, preview: DragPreviewPayload, x: number, y: number): WorkspaceDrag {
+  activeWorkspace?.cancel();
+  const handler = dropHandler;
+  const initial = document.body.style.userSelect;
+  document.body.style.userSelect = 'none';
+  channelMoveState = {
+    active: true, sourceChannelSlug: source.channelSlug ?? null, hoveredSlug: null,
+    hoveredValid: false, acceptsShelf: source.kind !== 'shelf'
+  };
+  emitChannelMove();
+  previewEvents?.abort();
+  state = { ...preview, active: true, x, y };
+  emitPreview();
+  let destination: Destination | undefined;
+  let highlighted: HTMLElement | undefined;
+  const surface = trackDragSurface((target, node) => {
+    highlighted?.removeAttribute('data-workspace-drop-active');
+    const action = target && dropAction(source, target);
+    destination = action ? target : undefined;
+    highlighted = action ? node : undefined;
+    if (action) highlighted?.setAttribute('data-workspace-drop-active', action);
+    const slug = target?.kind === 'channel' ? target.slug : null;
+    if (slug !== channelMoveState.hoveredSlug) {
+      channelMoveState = { ...channelMoveState, hoveredSlug: slug, hoveredValid: !!slug && !!action };
+      emitChannelMove();
     }
+    updateDragPreview({
+      subtitle: target ? dropLabel(source, target) : preview.subtitle,
+      subtitleTone: target ? (action ? 'accent' : 'muted') : 'default'
+    });
+  }, id => {
+    const revealed = new Set(channelMoveState.revealed).add(id);
+    channelMoveState = { ...channelMoveState, revealed };
+    emitChannelMove();
+  });
+
+  function move(x: number, y: number) {
+    if (activeWorkspace !== session) return false;
+    moveDragPreview(x, y);
+    surface.move(x, y);
+    return !!destination;
   }
-  return null;
+
+  function cancel() {
+    if (activeWorkspace !== session) return;
+    activeWorkspace = undefined;
+    surface.destroy();
+    highlighted?.removeAttribute('data-workspace-drop-active');
+    document.body.style.userSelect = initial;
+    channelMoveState = { active: false, sourceChannelSlug: null, hoveredSlug: null, hoveredValid: false };
+    channelMoveEndedAt = Date.now();
+    emitChannelMove();
+    stopDragPreview();
+  }
+
+  function drop(x: number, y: number) {
+    if (activeWorkspace !== session) return false;
+    surface.move(x, y, true);
+    const target = destination;
+    cancel();
+    if (!target || handler !== dropHandler) return false;
+    if (target.kind === 'channel' && source.onMove && source.kind === 'posts') {
+      void source.onMove(source.entries.map(entry => entry.item_id), target.slug);
+    } else if (handler) void handler(source, target);
+    return true;
+  }
+
+  const session: WorkspaceDrag = { get active() { return activeWorkspace === session; }, move, drop, cancel };
+  activeWorkspace = session;
+  move(x, y);
+  return session;
+}
+
+export function startBrowserWorkspaceDrag(source: WorkspaceSource, preview: DragPreviewPayload, e: DragEvent) {
+  const session = startWorkspaceDrag(source, preview, e.clientX, e.clientY);
+  const events = new AbortController();
+  const options = { capture: true, signal: events.signal };
+  const finish = () => {
+    events.abort();
+    session.cancel();
+  };
+  const ownDrag = (event: DragEvent) => session.active && event.dataTransfer?.types.includes('application/x-wzyrm-attachment');
+  const over = (event: DragEvent) => {
+    if (!ownDrag(event)) return finish();
+    if (!session.move(event.clientX, event.clientY)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  };
+  watchDragReset(finish, events);
+  dismissDragFirst(finish, events.signal);
+  window.addEventListener('dragenter', over, options);
+  window.addEventListener('dragover', over, options);
+  window.addEventListener('drop', event => {
+    if (ownDrag(event) && session.drop(event.clientX, event.clientY)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    finish();
+  }, options);
+  window.addEventListener('dragend', finish, options);
+  window.addEventListener('pointermove', event => { if (!event.buttons) finish(); }, options);
+  window.addEventListener('keydown', event => dismissLayer(event, [finish]), options);
 }
 
 export function beginChannelMovePointerDrag(
@@ -195,6 +316,7 @@ export function beginChannelMovePointerDrag(
   opts: {
     itemIds: string[];
     sourceChannelSlug?: string | null;
+    threadId?: string | null;
     preview: DragPreviewPayload;
     onDropChannel: (itemIds: string[], targetSlug: string) => void | Promise<void>;
     onDragStart?: () => void;
@@ -206,56 +328,13 @@ export function beginChannelMovePointerDrag(
 
   const startX = e.clientX;
   const startY = e.clientY;
-  const sourceSlug = opts.sourceChannelSlug ?? null;
-  const defaultSubtitle = opts.preview.subtitle;
-
-  let started = false;
-  let prevUserSelect = '';
-  let currentHoveredSlug: string | null = null;
-  let currentHoveredValid = false;
-
-  const updateHitTarget = (x: number, y: number) => {
-    const slug = hitTestChannelDropSlug(x, y);
-    const sameChannel = Boolean(slug && sourceSlug && slug === sourceSlug);
-    const valid = Boolean(slug && !sameChannel);
-
-    if (slug !== currentHoveredSlug || valid !== currentHoveredValid) {
-      currentHoveredSlug = slug;
-      currentHoveredValid = valid;
-      channelMoveState = {
-        active: true,
-        sourceChannelSlug: sourceSlug,
-        hoveredSlug: slug,
-        hoveredValid: valid
-      };
-      emitChannelMove();
-
-      if (slug && valid) {
-        updateDragPreview({ subtitle: `Move to #${slug}`, subtitleTone: 'accent' });
-      } else if (slug && sameChannel) {
-        updateDragPreview({ subtitle: `Already in #${slug}`, subtitleTone: 'muted' });
-      } else {
-        updateDragPreview({ subtitle: defaultSubtitle, subtitleTone: 'default' });
-      }
-    }
-  };
-
+  let session: WorkspaceDrag | undefined;
   const events = new AbortController();
   const cleanup = () => {
     if (events.signal.aborted) return;
     events.abort();
-
-    if (started) {
-      document.body.style.userSelect = prevUserSelect;
-      channelMoveState = {
-        active: false,
-        sourceChannelSlug: null,
-        hoveredSlug: null,
-        hoveredValid: false
-      };
-      channelMoveEndedAt = Date.now();
-      emitChannelMove();
-      stopDragPreview();
+    if (session) {
+      session.cancel();
       opts.onDragEnd?.();
     }
   };
@@ -263,43 +342,30 @@ export function beginChannelMovePointerDrag(
   const onPointerMove = (me: PointerEvent) => {
     if (me.pointerId !== e.pointerId) return;
     if (!(me.buttons & 1)) return cleanup();
-    if (!started) {
+    if (!session) {
       if (Math.hypot(me.clientX - startX, me.clientY - startY) <= 4) return;
-      started = true;
-      prevUserSelect = document.body.style.userSelect;
-      document.body.style.userSelect = 'none';
-      channelMoveState = {
-        active: true,
-        sourceChannelSlug: sourceSlug,
-        hoveredSlug: null,
-        hoveredValid: false
-      };
-      emitChannelMove();
-      startDragPreview(opts.preview, me.clientX, me.clientY);
+      session = startWorkspaceDrag({
+        kind: 'posts', entries: opts.itemIds.map(item_id => ({ item_id })),
+        channelSlug: opts.sourceChannelSlug, threadId: opts.threadId, onMove: opts.onDropChannel
+      }, opts.preview, me.clientX, me.clientY);
+      dismissDragFirst(cleanup, events.signal);
       opts.onDragStart?.();
-    }
-
+    } else session.move(me.clientX, me.clientY);
     me.preventDefault();
-    moveDragPreview(me.clientX, me.clientY);
-    updateHitTarget(me.clientX, me.clientY);
   };
 
   const onPointerUp = (ue: PointerEvent) => {
     if (ue.pointerId !== e.pointerId) return;
-    if (started) {
+    if (session) {
       ue.preventDefault();
-      updateHitTarget(ue.clientX, ue.clientY);
+      session.drop(ue.clientX, ue.clientY);
     }
-    const dropSlug = started && currentHoveredValid ? currentHoveredSlug : null;
     cleanup();
-    if (dropSlug) {
-      void opts.onDropChannel(opts.itemIds, dropSlug);
-    }
   };
 
   const onKeyDown = (ke: KeyboardEvent) => {
     if (ke.key === 'Escape') {
-      if (started) dismissLayer(ke, [cleanup]);
+      if (session) dismissLayer(ke, [cleanup]);
       else cleanup();
     }
   };

@@ -862,6 +862,10 @@ func (d *DB) reindexItemTx(ctx context.Context, tx *sql.Tx, itemID string) error
 }
 
 func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) error {
+	return d.indexItemTx(ctx, tx, itemID, true)
+}
+
+func (d *DB) indexItemTx(ctx context.Context, tx *sql.Tx, itemID string, updateFileIndex bool) error {
 	var body, sourceName string
 	var deletedAt sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT body, deleted_at, CASE
@@ -901,7 +905,7 @@ func (d *DB) insertItemFTSTx(ctx context.Context, tx *sql.Tx, itemID string) err
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if hasFiles {
+	if hasFiles && updateFileIndex {
 		if err := indexFiles(ctx, tx, "a.item_id = ?", itemID); err != nil {
 			return err
 		}

@@ -302,6 +302,9 @@ for (const desktop of [true, false]) {
     const rect = await thumb.boundingBox();
     await page.mouse.down();
     await page.mouse.move(rect.x + rect.width + 15, rect.y);
+    await page.locator('[data-drag-preview]').waitFor();
+    assert.equal(await page.evaluate(() => window.dragged), undefined);
+    await page.mouse.move(1, rect.y);
     await page.waitForFunction(() => window.dragged?.length);
     await page.mouse.up();
     assert.deepEqual(await page.evaluate(() => window.dragged), ['/referenced.png']);

@@ -341,6 +341,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/items/batch", s.handleBatchItems)
 	s.mux.HandleFunc("GET /api/v1/channels/{id}/items", s.handleListChannelItems)
 	s.mux.HandleFunc("POST /api/v1/channels/{id}/items", s.handleCreateItem)
+	s.mux.HandleFunc("POST /api/v1/channels/{id}/items/copy", s.handleCopyItems)
 	s.mux.HandleFunc("POST /api/v1/channels/{id}/tab-dumps", s.handleCreateTabDump)
 	s.mux.HandleFunc("GET /api/v1/tab-dumps/{itemId}", s.handleGetTabDump)
 	s.mux.HandleFunc("POST /api/v1/tab-dumps/{itemId}/auto-extract", s.handleAutoExtractTabDump)

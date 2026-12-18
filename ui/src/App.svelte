@@ -67,6 +67,8 @@
     createChannel,
     createSavedView,
     createThread,
+    copyItems,
+    postShelfReference,
     deleteAttachment,
     deleteChannel,
     deleteItem,
@@ -248,6 +250,8 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
+  import { isWorkspaceDragActive, registerWorkspaceDrops, subscribeChannelMoveDrag } from './lib/dragPreview';
+  import { dropAction, selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
   import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
@@ -553,8 +557,11 @@
 
   let sharing = $state.raw<ShelfTarget[] | null>(null);
   let selectedAttachments = $state<Attachment[]>([]);
+  let selectedPosts = $state.raw<Item[]>([]);
+  const selectedFiles = $derived(selectionFiles(selectedAttachments, selectedPosts));
+  const selectedEntries = $derived(selectionEntries(selectedAttachments, selectedPosts));
   let lastSelectedAttId = $state<string | null>(null);
-  const selectedIds = $derived(new Set(selectedAttachments.map((a) => a.id)));
+  const selectedIds = $derived(new Set([...selectedAttachments, ...selectedPosts].map(a => a.id)));
 
   let pinnedDrawerOpen = $state(false);
   let pinnedItems = $state.raw<Item[]>([]);
@@ -722,6 +729,16 @@
   }
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
+  let showShelfTarget = $state(false);
+  $effect(() => {
+    if (auxiliaryWindow || !activeLibraryId) return;
+    const revision = connectionRevision;
+    const unregister = registerWorkspaceDrops((source, destination) => {
+      if (revision === connectionRevision && channelsAreCurrent()) return dropInWorkspace(source, destination);
+    });
+    const unsubscribe = subscribeChannelMoveDrag(state => showShelfTarget = !!state.acceptsShelf);
+    return () => { unregister(); unsubscribe(); };
+  });
   $effect(() => {
     if (!auxiliaryWindow && !isPairRoute && activeLibraryId && homeChannel) {
       void shelf.setChannel(homeChannel.slug, homeChannel.id).catch(() => {});
@@ -1522,7 +1539,8 @@
     if (inTauri) prewarmDragAttachments(range);
   }
 
-  function selectFiles(files: Attachment[]) {
+  function selectFiles(files: Attachment[], posts: Item[] = []) {
+    selectedPosts = posts;
     selectedAttachments = files;
     lastSelectedAttId = files.at(-1)?.id ?? null;
   }
@@ -1600,9 +1618,9 @@
   }
 
   async function handleDownloadSelected() {
-    if (selectedAttachments.length === 0) return;
-    const count = selectedAttachments.length;
-    const res = await downloadAttachments(selectedAttachments);
+    if (selectedFiles.length === 0) return;
+    const count = selectedFiles.length;
+    const res = await downloadAttachments(selectedFiles);
     if (res.lastPath && inTauri) {
       const p = res.lastPath;
       showToast(`Saved ${res.count} ${res.count === 1 ? 'file' : 'files'} to Downloads`, {
@@ -1826,19 +1844,115 @@
   }
 
   async function keepSelectionOnShelf() {
-    const selection = selectedAttachments;
+    await keepEntriesOnShelf(selectedEntries);
+  }
+
+  async function keepEntriesOnShelf(entries: ShelfTarget[]) {
     const store = shelf;
-    const sources = [...items, ...threadReplies, ...pinnedItems, activeReplyParent, inspectedItem];
-    const owners = new Map(sources.filter((it): it is Item => !!it).map((it) => [it.id, it]));
+    const selection = selectedEntries;
+    const sources = [...items, ...threadReplies, ...pinnedItems, ...selectedPosts, activeReplyParent, inspectedItem];
+    const owners = new Map(sources.filter((it): it is Item => !!it).map(it => [it.id, it]));
     try {
-      const missing = [...new Set(selection.map((att) => att.item_id))].filter((id) => !owners.has(id));
-      for (const it of await Promise.all(missing.map((id) => fetchItem(id)))) owners.set(it.id, it);
+      const missing = [...new Set(entries.map(entry => entry.item_id))].filter(id => !owners.has(id));
+      for (const it of await Promise.all(missing.map(id => fetchItem(id)))) owners.set(it.id, it);
       if (store !== shelf) return;
-      await store.add(selection.map((att) => shelfEntry(owners.get(att.item_id)!, att)));
-      if (selectedAttachments === selection) clearSelection();
+      await store.add(entries.map(({ item_id, attachment_id }) => {
+        const item = owners.get(item_id)!;
+        const file = item.attachments?.find(att => att.id === attachment_id);
+        if (attachment_id && !file) throw new Error('This file is no longer available.');
+        return shelfEntry(item, file);
+      }));
+      if (store !== shelf) return;
+      if (selection === selectedEntries && entries.length === selection.length &&
+          entries.every((entry, i) => entry.item_id === selection[i].item_id && entry.attachment_id === selection[i].attachment_id)) clearSelection();
       showToast('Selection kept on shelf');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not keep selection');
+    }
+  }
+
+  const selectionSource = $derived<WorkspaceSource>({ kind: 'selection', entries: selectedEntries, threadId: activeThread?.id });
+  const threadTargets = $derived.by(() => {
+    const targets: Destination[] = [];
+    if (!selectedEntries.length) return targets;
+    if (activeReplyParent) {
+      const drawer: Destination = {
+        kind: 'drawer', channelId: activeReplyParent.channel_id, parentId: activeReplyParent.id,
+        threadId: activeReplyThreadId ?? undefined, label: 'Open thread'
+      };
+      if (dropAction(selectionSource, drawer)) targets.push(drawer);
+    }
+    for (const channel of channels) {
+      for (const thread of channel.threads ?? []) {
+        if (thread.archived || thread.id === activeThread?.id || thread.parent_item_id) continue;
+        targets.push({ kind: 'thread', channelId: channel.id, threadId: thread.id, label: thread.title });
+      }
+    }
+    return targets;
+  });
+
+  function showThreadTargets(button: HTMLButtonElement) {
+    const source = selectionSource;
+    openButtonMenu(button, threadTargets.map(target => ({
+      kind: 'action', id: target.kind === 'thread' ? target.threadId : 'drawer', icon: 'reply',
+      label: target.kind === 'thread'
+        ? channelLabel(channels.find(ch => ch.id === target.channelId)) + ' / ' + target.label : target.label,
+      onSelect: () => dropInWorkspace(source, target)
+    })));
+  }
+
+  async function dropInWorkspace(source: WorkspaceSource, target: Destination) {
+    const { entries } = source;
+    if (target.kind === 'shelf') return keepEntriesOnShelf(entries);
+    if (target.kind === 'channel' && source.kind === 'posts') {
+      return moveItemIdsToChannel(entries.map(entry => entry.item_id), target.slug);
+    }
+    const revision = connectionRevision;
+    const current = () => revision === connectionRevision && channelsAreCurrent();
+    if (!current()) return;
+    const { channelId, label } = target;
+    let threadId = target.kind === 'thread' ? target.threadId : undefined;
+    function added(copies: Item[]) {
+      if (!current()) return;
+      for (const copy of copies) receiveCopy(copy);
+      refreshLive(null);
+      if (target.kind === 'drawer') refreshLive(target.parentId);
+      const ids = copies.map(copy => copy.id);
+      offerUndo('Added ' + ids.length + (ids.length === 1 ? ' item to ' : ' items to ') + label, async () => {
+        if (!current()) return;
+        await batchItems({ action: 'delete', item_ids: ids });
+        if (!current()) return;
+        for (const id of ids) handleItemRemoved(id);
+        if (target.kind === 'drawer') refreshLive(target.parentId);
+        refreshLive(null);
+      });
+    }
+    try {
+      if (target.kind === 'drawer') {
+        const parent = activeReplyParent;
+        if (!parent || parent.id !== target.parentId) return;
+        threadId = activeReplyThreadId ?? (await createThread(channelId, {
+          title: (parent.body || 'Reply thread').slice(0, 48), parent_item_id: parent.id
+        })).id;
+        if (!current()) return;
+        if (!threadId) throw new Error('Missing thread confirmation.');
+        if (activeReplyParent?.id === parent.id) activeReplyThreadId = threadId;
+      }
+      const copies = await copyItems(channelId, entries, threadId);
+      added(copies);
+    } catch (err) {
+      if (!current()) return;
+      if (err instanceof HttpError && (err.status === 405 || (err.status === 404 && !err.data)) &&
+          (target.kind !== 'drawer' || threadId)) {
+        showToast('Update your hub to add individual posts, or save one collection.', {
+          actionLabel: 'Save collection', durationMs: 8000,
+          onAction: async () => {
+            if (!current()) return;
+            try { added([await postShelfReference(channelId, '', entries, threadId)]); }
+            catch { showToast('Could not save the collection'); }
+          }
+        });
+      } else showToast(err instanceof Error ? err.message : 'Could not add items');
     }
   }
 
@@ -2478,7 +2592,7 @@
     clearDragCache();
     latestSeq = 0;
     items = [];
-    selectedAttachments = [];
+    clearSelection();
     inspectedTarget = null;
     activeReplyParent = null;
     pinnedDrawerOpen = false;
@@ -3821,6 +3935,9 @@
     }
     if (firstDrop?.id === id) firstDrop = source ?? null;
     const missing = (file: Attachment) => file.item_id === id && !source?.attachments?.some((att) => att.id === file.id);
+    if (selectedPosts.some(post => post.id === id)) {
+      selectedPosts = selectedPosts.flatMap(post => post.id !== id ? [post] : source ? [source] : []);
+    }
     if (selectedAttachments.some(missing)) {
       selectedAttachments = selectedAttachments.filter((file) => !missing(file));
       if (!selectedAttachments.some(file => file.id === lastSelectedAttId)) lastSelectedAttId = selectedAttachments.at(-1)?.id ?? null;
@@ -3838,7 +3955,7 @@
     }
     const target = source && { ...source, refs: undefined };
     function refreshRefs(rows: Item[]) {
-      const pointsHere = (row: Item) => row.refs?.some((ref) => ref.target_item_id === id);
+      const pointsHere = (row: Item) => row.refs?.some(ref => ref.relation !== 'copy' && ref.target_item_id === id);
       if (!rows.some(pointsHere)) return rows;
       return rows.map((row) => !pointsHere(row) ? row : {
         ...row, refs: row.refs?.map((ref) => ref.target_item_id === id ? { ...ref, target } : ref)
@@ -3882,6 +3999,16 @@
     savedViewRefresh = setTimeout(() => {
       if (activeNav.kind === 'view') void loadFeed(activeNav, { silent: true });
     }, 80);
+  }
+
+  function receiveCopy(it: Item) {
+    // A new post in another thread cannot replace a row in the current channel.
+    if (activeNav.kind === 'channel' && !itemForFeed(it, activeNav) &&
+        !(activeReplyThreadId && activeReplyThreadId === it.thread_id)) {
+      invalidateFeeds(it);
+      return;
+    }
+    upsertLocalItem(it);
   }
 
   function upsertLocalItem(it: Item) {
@@ -4055,15 +4182,18 @@
   }
 
   async function tagSelectedItems(tags: string[]) {
-    const files = selectedAttachments;
-    if (!files.length) return;
+    const files = selectedAttachments, posts = selectedPosts;
+    if (!files.length && !posts.length) return;
     const revision = connectionRevision;
     try {
-      const { affected } = await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags });
+      let affected = 0;
+      if (files.length) affected += (await batchItems({ action: 'tag', attachment_ids: files.map(file => file.id), add_tags: tags })).affected;
       if (revision !== connectionRevision) return;
-      for (const id of new Set(files.map(file => file.item_id))) refreshLive(id);
+      if (posts.length) affected += (await batchItems({ action: 'tag', item_ids: posts.map(post => post.id), add_tags: tags })).affected;
+      if (revision !== connectionRevision) return;
+      for (const id of new Set([...files.map(file => file.item_id), ...posts.map(post => post.id)])) refreshLive(id);
       refreshLive(null);
-      showToast(`Tagged ${affected} ${affected === 1 ? 'file' : 'files'}`);
+      showToast(`Tagged ${affected} ${posts.length ? (affected === 1 ? 'item' : 'items') : (affected === 1 ? 'file' : 'files')}`);
     } catch {
       showToast('Could not tag selected files');
     }
@@ -4436,7 +4566,10 @@
         feedScroll.release();
         arrivals = [...arrivals.slice(-199), ev.item_id];
       }
-      refreshLive(ev.item_id);
+      if (ev.type === 'item.created' && !ev.replayed && ev.payload?.id === ev.item_id &&
+          (ev.payload as Item).refs?.some(ref => ref.relation === 'copy')) {
+        receiveCopy(ev.payload);
+      } else refreshLive(ev.item_id);
       if (ev.actor_id !== 'system:arena' && (ev.type === 'item.created' || ev.type === 'item.updated' || ev.type === 'item.tagged')) {
         refreshLive(null);
       }
@@ -4663,7 +4796,7 @@
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
       browseRef?.escapeLayer(),
       quietMode && toggleQuietMode,
-      selectedAttachments.length > 0 && clearSelection,
+      selectedIds.size > 0 && clearSelection,
       !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
       activeArena && (() => { if (!arenaViewRef?.clearSelection()) goBack(); }),
       !!focusedItemId && (() => focusedItemId = null)
@@ -5070,7 +5203,7 @@
     }
 
     const initialHash = location.hash;
-    const stopEdgeScroll = installEdgeScroll();
+    const stopEdgeScroll = installEdgeScroll(isWorkspaceDragActive);
     const stopLongPress = installLongPress();
     void loadQuickFind();
     const scrollRestoration = history.scrollRestoration;
@@ -5883,6 +6016,7 @@
                   activeTag={activeNav.kind === 'tag' ? activeNav.tag : undefined}
                   {selectedIds}
                   {selectedAttachments}
+                  {selectedPosts}
                   scrollContainer={feedViewportEl ?? null}
                   {storageAvailable}
                   {storageVolumeLabel}
@@ -5944,6 +6078,7 @@
                       {auditionToggleNonce}
                       {selectedIds}
                       {selectedAttachments}
+                      {selectedPosts}
                       themeKey={resolvedTheme}
                       downloadState={activeDownloads[it.id] ?? null}
                       {storageAvailable}
@@ -6007,13 +6142,15 @@
 
           <SelectionBar
             bind:actionsHeight
-            selected={selectedAttachments}
+            selected={selectedFiles}
+            source={selectionSource}
             onDownloadAll={handleDownloadSelected}
             onKeepOnShelf={keepSelectionOnShelf}
+            onAddToThread={threadTargets.length ? showThreadTargets : undefined}
             onTagSelected={tagSelectedItems}
             onFloatImages={handleFloatImages}
-            onCopySelected={(e) => copyFiles(selectedAttachments, e)}
-            onShareSelected={() => shareFiles(selectedAttachments)}
+            onCopySelected={(e) => copyFiles(selectedFiles, e)}
+            onShareSelected={() => sharing = selectedEntries}
             onClear={clearSelection}
             onDragError={(msg) => showToast(msg)}
           />
@@ -6021,7 +6158,12 @@
 
         {/if}
 
-        <div class="compose-area flex flex-col shrink-0" bind:clientHeight={composeHeight}>
+        <div class="compose-area relative flex flex-col shrink-0" bind:clientHeight={composeHeight}>
+        {#if showShelfTarget && !$shelf.entries.length}
+          <div data-empty-shelf-drop class="absolute inset-x-5 top-1 z-40 flex h-10 items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--ink-primary)]">
+            <Icon name="layers" size={16} />Keep on Shelf
+          </div>
+        {/if}
         {#if recallId && (viewMode !== 'stream' || recentView || audioLens || !filteredItems.some(item => item.id === recallId))}
           {@render recallHint()}
         {/if}
@@ -6123,6 +6265,8 @@
         {device}
         onProvenance={restoreSource}
         parentItem={activeReplyParent}
+        threadId={activeReplyThreadId}
+        {selectedPosts}
         draft={replyDraft}
         onOpenArena={openArena}
         replies={threadReplies}

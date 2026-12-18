@@ -11,14 +11,13 @@
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
   import { getDownloadUrl, resolveAssetUrl } from '../lib/api';
   import {
-    attachmentDragProps,
-    attachmentDragTargets,
+    workspaceSelection,
     beginNativePointerDrag,
     isTauri,
     prewarmDragAttachments,
     setBrowserAttachmentDragData
   } from '../lib/native';
-  import { beginChannelMovePointerDrag, type DragPreviewThumb } from '../lib/dragPreview';
+  import { beginChannelMovePointerDrag, type DragPreviewPayload, type DragPreviewThumb } from '../lib/dragPreview';
   import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
@@ -28,7 +27,7 @@
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
-  import { collectionEntries, shelfFiles } from '../lib/shelf';
+  import { collectionEntries, itemDragFiles, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import Icon from './Icon.svelte';
   import RichText from './RichText.svelte';
@@ -52,6 +51,7 @@
     auditionToggleNonce = 0,
     selectedIds = new Set<string>(),
     selectedAttachments = [],
+    selectedPosts = [],
     themeKey = 'light',
     downloadState = null,
     storageAvailable = true,
@@ -94,6 +94,7 @@
     auditionToggleNonce?: number;
     selectedIds?: Set<string>;
     selectedAttachments?: Attachment[];
+    selectedPosts?: Item[];
     themeKey?: string;
     downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
     storageAvailable?: boolean;
@@ -125,6 +126,7 @@
   } = $props();
 
   const source = $derived(provenance(item));
+  const references = $derived(item.refs?.filter(ref => ref.relation !== 'copy' && ref.target) ?? []);
   const savedRegion = $derived(savedRegionFile(item));
   const collection = $derived(collectionEntries(item));
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
@@ -307,7 +309,7 @@
   }
 
   function handleMoveItemPointerDown(e: PointerEvent) {
-    if (item._queued || !onMoveItem) return;
+    if (item._queued || !onMoveItem || e.button !== 0 || e.pointerType === 'touch') return;
     const firstAtt = allAttachments[0];
     const firstLink = item.links?.[0];
     const title =
@@ -333,27 +335,40 @@
       thumbs.push({ url: resolveAssetUrl(firstLink.image_url), icon: 'link' });
     }
 
-    beginChannelMovePointerDrag(e, {
-      itemIds: [item.id],
-      sourceChannelSlug: item.channel_slug ?? null,
+    const post = item;
+    const move = (_ids: string[], slug: string) => onMoveItem?.(post.id, slug);
+    const drag = {
       preview: {
         kind: 'item',
         title,
-        subtitle: 'Drop on a channel',
+        subtitle: 'Drag to a thread or channel',
         thumbUrl: thumbs[0]?.url ?? null,
         thumbs,
         icon: firstLink ? 'link' : firstAtt?.kind === 'audio' ? 'music' : firstAtt?.kind === 'video' ? 'video' : firstAtt ? 'file-text' : 'grip',
         count: allAttachments.length > 1 ? allAttachments.length : 1
-      },
+      } satisfies DragPreviewPayload,
       onDragStart: () => {
         showActionIcons = true;
         draggingMove = true;
       },
       onDragEnd: () => {
         draggingMove = false;
-      },
-      onDropChannel: (_ids, targetSlug) => onMoveItem(item.id, targetSlug)
-    });
+      }
+    };
+    if (inTauri) {
+      e.stopPropagation();
+      beginNativePointerDrag(e, () => itemDragFiles(post), {
+        ...drag, onError: onDragError,
+        workspace: {
+          kind: 'posts', entries: [{ item_id: post.id }], channelSlug: post.channel_slug,
+          threadId: post.thread_id, onMove: move
+        }
+      });
+    } else {
+      beginChannelMovePointerDrag(e, {
+        ...drag, itemIds: [post.id], sourceChannelSlug: post.channel_slug, threadId: post.thread_id, onDropChannel: move
+      });
+    }
   }
 
   function closeTagEditor() {
@@ -382,15 +397,16 @@
     } catch { onDragError?.('Copy failed'); }
   }
 
-  function dragTargetsFor(att: Attachment): Attachment[] {
-    return attachmentDragTargets(att, selectedIds.has(att.id), selectedAttachments);
+  function handleAttachmentPointerDown(e: PointerEvent, pick: Attachment | Item, owner = item) {
+    if (!inTauri || owner._queued || ('source_offline' in pick && pick.source_offline)) return;
+    const { files, workspace } = workspaceSelection(pick, selectedAttachments, selectedPosts, owner.thread_id);
+    beginNativePointerDrag(e, () => files, { workspace, onError: onDragError });
   }
 
-  function handleAttachmentPointerDown(e: PointerEvent, att: Attachment) {
-    if (!inTauri || att.source_offline) return;
-    beginNativePointerDrag(e, () => dragTargetsFor(att), {
-      onError: (msg) => onDragError?.(msg)
-    });
+  function handleAttachmentDragStart(e: DragEvent, pick: Attachment | Item, owner = item) {
+    if (inTauri || owner._queued) return e.preventDefault();
+    const { files, workspace } = workspaceSelection(pick, selectedAttachments, selectedPosts, owner.thread_id);
+    setBrowserAttachmentDragData(e, files, workspace);
   }
 
   function handleImageTileClick(e: MouseEvent, img: Attachment) {
@@ -418,6 +434,10 @@
   data-item-id={item.id}
   tabindex="-1"
   data-grouped={grouped || undefined}
+  onpointerdown={(e) => {
+    if (!(e.target instanceof Element) || e.target.closest('button, a, input, [role="button"]')) return;
+    if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
+  }}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {
@@ -514,7 +534,7 @@
       </button>
       {#if onMoveItem}
         <button type="button" data-move-item-grip={item.id} onpointerdown={handleMoveItemPointerDown}
-          onclick={(e) => e.stopPropagation()} data-tip aria-label="Move item to another channel">
+          onclick={(e) => e.stopPropagation()} data-tip aria-label="Drag post to a thread, channel or Shelf">
           {#if showActionIcons || draggingMove}<Icon name="grip" size={14} />{/if}
         </button>
       {/if}
@@ -531,8 +551,8 @@
       {#if savedRegion && !savedRegion.source_offline}
         {@const file = savedRegion}
         <button type="button" draggable={!inTauri && !tools.missing}
-          onpointerdown={(e) => tools.missing ? regionPrompt?.show() : beginNativePointerDrag(e, () => [file], { onError: onDragError })}
-          ondragstart={(e) => !inTauri && !tools.missing && setBrowserAttachmentDragData(e, file)}
+          onpointerdown={(e) => tools.missing ? regionPrompt?.show() : handleAttachmentPointerDown(e, item)}
+          ondragstart={(e) => !tools.missing && handleAttachmentDragStart(e, item)}
           onclick={() => tools.missing ? regionPrompt?.show() : onDownloadAttachment?.(file)}
           title="Download"
           class="inline-flex shrink-0 items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-grab">
@@ -803,7 +823,7 @@
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, img)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(img))}
+          ondragstart={(e) => handleAttachmentDragStart(e, img)}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, img, item, openTagEditor);
           }}
@@ -1018,7 +1038,7 @@
                     e.stopPropagation();
                     handleAttachmentPointerDown(e, vid);
                   }}
-                  ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(vid))}
+                  ondragstart={(e) => handleAttachmentDragStart(e, vid)}
                   class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing shrink-0"
                   title="Drag video file to export"
                   aria-label={`Drag ${vid.filename} to export`}
@@ -1083,6 +1103,7 @@
             selected={selectedIds.has(aud.id)}
             {selectionMode}
             selectedGroup={selectedAttachments}
+            {selectedPosts}
             {themeKey}
             auditionActive={auditionActive && aIdx === 0}
             auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
@@ -1108,7 +1129,7 @@
           draggable={!inTauri && !f.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([f], { eager: true })}
           onpointerdown={(e) => handleAttachmentPointerDown(e, f)}
-          ondragstart={(e) => !inTauri && setBrowserAttachmentDragData(e, dragTargetsFor(f))}
+          ondragstart={(e) => handleAttachmentDragStart(e, f)}
           oncontextmenu={(e) => {
             if (!item._queued) onAttachmentContextMenu?.(e, f, item, openTagEditor);
           }}
@@ -1216,8 +1237,8 @@
         <button type="button" class="flex gap-2 items-center max-w-full px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-grab text-left"
           title={itemTitle(target, file)}
           draggable={!isTauri()}
-          onpointerdown={(e) => { e.stopPropagation(); beginNativePointerDrag(e, () => files, { onError: onDragError }); }}
-          ondragstart={(e) => !isTauri() && setBrowserAttachmentDragData(e, files)}
+          onpointerdown={(e) => { e.stopPropagation(); handleAttachmentPointerDown(e, entry.attachment ?? original, original); }}
+          ondragstart={(e) => handleAttachmentDragStart(e, entry.attachment ?? original, original)}
           onclick={(e) => {
             e.stopPropagation();
             if (file && (file.kind === 'image' || file.kind === 'video')) onOpenLightbox(file, original);
@@ -1241,16 +1262,19 @@
     </div>
   {:else if item.metadata?.kind === 'shelf_collection' || source?.derived_kind === 'tab_collection'}
     <div class="mt-2 text-xs text-[var(--ink-muted)]">Referenced items unavailable</div>
-  {:else if !source && item.refs && item.refs.length > 0}
+  {:else if !source && references.length}
     <div class="mt-2 space-y-1.5 border-l-2 border-[var(--border-strong)] pl-3">
-      {#each item.refs as ref (ref.target_item_id)}
+      {#each references as ref (ref.target_item_id)}
         {#if ref.target}
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-2.5 flex items-start gap-3">
             {#if ref.target.attachments?.[0]?.kind === 'image'}
               {@const file = ref.target.attachments[0]}
               <button
                 type="button"
-                {...attachmentDragProps(file, onDragError, selectedAttachments)}
+                draggable={!inTauri && !file.source_offline}
+                onpointerenter={() => inTauri && prewarmDragAttachments([file], { eager: true })}
+                onpointerdown={(e) => handleAttachmentPointerDown(e, file, ref.target!)}
+                ondragstart={(e) => handleAttachmentDragStart(e, file, ref.target!)}
                 aria-label={`Preview ${file.filename}`} onclick={() => onOpenLightbox(file, ref.target!)}
                 class="w-12 h-12 rounded-md overflow-hidden shrink-0 bg-[var(--bg-subtle)] border border-[var(--border-hairline)] cursor-zoom-in"
               >
@@ -1392,6 +1416,7 @@
   .card-actions button:hover { background: var(--bg-hover); color: var(--ink-primary); }
   .card-actions button:focus-visible { outline: 2px solid var(--accent); }
   .card-actions button[aria-pressed="true"] { color: var(--accent); }
+  [data-capture-meta] { cursor: grab; }
   .card-actions button[data-move-item-grip] { cursor: grab; touch-action: none; }
   .card-actions button[data-move-item-grip]:active { cursor: grabbing; }
   @media (hover: none), (width < 48rem) {
