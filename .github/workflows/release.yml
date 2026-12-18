@@ -298,6 +298,10 @@ jobs:
           for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!v:-}" ]; then unset "$v"; fi
           done
+          if [ "$RUNNER_OS" = "macOS" ] && [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            export APPLE_SIGNING_IDENTITY="-"
+            echo "Using ad-hoc macOS bundle signing (APPLE_SIGNING_IDENTITY=-)."
+          fi
           config=(--config src-tauri/tauri.release.conf.json)
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -319,6 +323,7 @@ jobs:
           BUNDLE_DIR="desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
           case "$RUNNER_OS" in
             macOS)
+              codesign --verify --deep --strict --verbose=2 "$BUNDLE_DIR/macos/wzyrm.app"
               cp "$BUNDLE_DIR"/dmg/*.dmg release-assets/
               if [ "$SIGNED" = true ]; then
                 name="release-assets/wzyrm_${VERSION}_${MAC_ARCH}.app.tar.gz"
