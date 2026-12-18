@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-18
+
+Focused macOS packaging & first-launch fix — eliminates the broken linker-only bundle signature (`"wzyrm" is damaged`) and adds the zero-quarantine `https://wzyrm.com/install.sh` one-line installer.
+
+### Fixed
+
+- **Valid macOS Bundle Code Signatures (`APPLE_SIGNING_IDENTITY="-"` fallback + CI verification):** Explicitly ad-hoc signs the `wzyrmd` sidecar and `wzyrm.app` bundle inside-out with `Entitlements.plist` and hardened runtime when no Developer ID certificate is configured, verified by `codesign --verify --deep --strict` in CI. Seals `Info.plist`, `_CodeSignature/CodeResources`, and microphone entitlements so browser-downloaded `.dmg` builds no longer fail bundle validation as `"damaged"` (and instead show the standard macOS **System Settings → Privacy & Security → Open Anyway** prompt).
+- **Zero-Quarantine macOS One-Line Installer (`https://wzyrm.com/install.sh`):** Downloads the latest official GitHub Release `.dmg` for Apple Silicon or Intel (including Rosetta detection), verifies its SHA-256 against `SHA256SUMS.txt`, and installs `/Applications/wzyrm.app` without browser quarantine flags. Updated the `wzyrm.com` Download dialog, `/docs/#first-launch`, and `README.md`.
+
 ## [0.4.7] - 2026-12-18
 
 **Semantic Grids** (`Stream | Grid | Semantic`) — a 100% local, zero-LLM spatial map of every channel, lens, thread, and search query, paired with refreshed Wyrm icons across desktop, web, mobile, and browser extensions.
