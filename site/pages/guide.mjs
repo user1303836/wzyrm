@@ -39,10 +39,11 @@ const quickStart = {
         ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
         <p class="note">Why macOS shows a warning on browser downloads: <a href="#first-launch">Mac first launch</a></p>
       </div>
-      <div class="platform" id="windows" data-keywords="exe pc">
+      <div class="platform" id="windows" data-keywords="exe pc smartscreen">
         <h4>Windows</h4>
         <p>Run the ${assetLink('windows', 'Windows x64 installer')} and open wzyrm from Start.
         For a managed PC, you can use the ${assetLink('msi', 'MSI package')}.</p>
+        <p class="note">Unsigned build: if Windows SmartScreen says unrecognized app, choose <strong>More info</strong> → <strong>Run anyway</strong>.</p>
       </div>
       <div class="platform" id="linux" data-keywords="deb">
         <h4>Linux</h4>
@@ -60,13 +61,14 @@ const quickStart = {
       Type <strong>side&nbsp;B</strong> and drag the screenshot into place.</p>`, 'find it later global search finding saved files'),
     topic('first-launch', 'Mac first launch', `
       <p>wzyrm is free, open-source, and not Apple-notarized. When you download a <code>.dmg</code> through Chrome or Safari,
-      macOS attaches a quarantine flag and shows <em>“wzyrm is damaged and can’t be opened”</em> on Apple Silicon.</p>
-      <p>The app isn’t damaged. The easiest way to install is the Terminal one-liner, which verifies ${assetLink('checksums', 'SHA256SUMS.txt')} automatically and avoids the quarantine prompt:</p>
+      macOS attaches a browser quarantine flag and warns that Apple could not verify wzyrm (or on older builds, that it is damaged).</p>
+      <p>The app isn’t damaged. The easiest install is the Terminal one-liner, which verifies ${assetLink('checksums', 'SHA256SUMS.txt')} automatically and avoids the quarantine prompt:</p>
       ${command('curl -fsSL https://wzyrm.com/install.sh | sh', 'macOS install command')}
-      <p>If you already dragged <strong>wzyrm</strong> from a <code>.dmg</code> into Applications, clear the browser quarantine flag once:</p>
+      <p>If you downloaded a <code>.dmg</code> directly and dragged <strong>wzyrm</strong> into Applications, you can either open
+      <strong>System Settings → Privacy &amp; Security</strong> and click <strong>Open Anyway</strong> after the first launch attempt, or clear the quarantine flag once in Terminal:</p>
       ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
       <p>You can inspect <a href="/install.sh">install.sh</a> before running it, or verify your <code>.dmg</code> against ${assetLink('checksums', 'SHA256SUMS.txt')} on the <a href="${latest}">official release</a>.
-      For manual architecture choice, check <strong>About This Mac</strong>: Apple chip → ${assetLink('silicon', 'Apple&nbsp;Silicon&nbsp;build')}, Intel processor → ${assetLink('intel', 'Intel&nbsp;build')}.</p>`, 'mac version gatekeeper damaged trash unverified developer unsigned checksums notarization cannot opened xattr quarantine')
+      For manual architecture choice, check <strong>About This Mac</strong>: Apple chip → ${assetLink('silicon', 'Apple&nbsp;Silicon&nbsp;build')}, Intel processor → ${assetLink('intel', 'Intel&nbsp;build')}.</p>`, 'mac version gatekeeper damaged trash unverified developer unsigned checksums notarization cannot opened open anyway xattr quarantine')
   ]
 };
 
