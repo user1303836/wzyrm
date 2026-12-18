@@ -23,10 +23,10 @@ function catalog(version) {
   return { tag, assets };
 }
 
-export const fallback = catalog('0.4.8');
+export const fallback = catalog('0.4.9');
 const bytes = {
-  silicon: 25625992, intel: 27431694, windows: 17817302, msi: 24064000, linux: 101460472,
-  deb: 25193496, android: 2710567, extension: 70060, checksums: 1999
+  silicon: 25738031, intel: 27456697, windows: 17845753, msi: 24072192, linux: 101513720,
+  deb: 25236136, android: 2710567, extension: 70061, checksums: 1999
 };
 for (const [id, size] of Object.entries(bytes)) fallback.assets[id].size = size;
 
