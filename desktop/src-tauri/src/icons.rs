@@ -355,8 +355,18 @@ mod tests {
             }
         }
         assert_eq!(icon.get_pixel(size / 2, size / 8).0, [255; 4]);
-        assert!(icon.pixels().any(|p| p.0 == [24, 24, 27, 255]));
-        assert!(icon.pixels().any(|p| p.0 == [43, 75, 242, 255]));
+        assert!(icon.pixels().any(|p| {
+            let [r, g, b, a] = p.0;
+            a == 255 && r < 48 && g < 48 && b < 64
+        }));
+        assert!(icon.pixels().any(|p| {
+            let [r, g, b, a] = p.0;
+            a == 255 && r < 64 && g < 128 && b > 192
+        }));
+        assert!(icon.pixels().any(|p| {
+            let [r, g, b, a] = p.0;
+            a == 255 && r > 192 && g < 96 && b < 64
+        }));
     }
 
     #[cfg(target_os = "macos")]

@@ -1,5 +1,5 @@
 const assets = self.shellAssets || [];
-const CACHE_NAME = 'wzyrm-shell-' + (assets.find((path) => path.startsWith('/assets/index-') && path.endsWith('.js')) || 'v1');
+const CACHE_NAME = 'wzyrm-shell-v2-' + (assets.find((path) => path.startsWith('/assets/index-') && path.endsWith('.js')) || 'v1');
 const SHELL_URLS = [
   '/', '/manifest.webmanifest', '/icon.svg', '/favicon.ico', '/favicon-32.png', '/apple-touch-icon.png',
   '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', ...assets

@@ -120,6 +120,27 @@ The hub detects existing tools. You can also install or update the optional medi
 | **Windows (winget)** | `winget install Gyan.FFmpeg` | `winget install yt-dlp.yt-dlp` |
 | **Linux (Debian/Ubuntu)** | `sudo apt install ffmpeg` | `pipx install yt-dlp` |
 
+### CLI and agents
+
+Run these from a source checkout after `make build`, with your hub running. For the standalone CLI, replace `./bin/wzyrm` with `wzyrm`. Use your own channel and thread names.
+
+```sh
+./bin/wzyrm post general --file ./bass_v3.wav --tag dsp "acid bassline bounce"
+./bin/wzyrm --json search "type:image,link after:7d"
+./bin/wzyrm --json thread ls visual
+./bin/wzyrm --json ls visual --thread Website-redesign --paths
+./bin/wzyrm watch --channel general
+./bin/wzyrm export ./obsidian-export
+./bin/wzyrm mcp
+```
+
+`ls` accepts a thread ID or a case-insensitive standalone title. An MCP client can call `get_channel_items` with `{"channel":"visual","thread":"Website-redesign","include_paths":true}`. Each file includes its original name and a `content_url` relative to the hub. With `--paths` or `include_paths`, files on the hub computer also include `local_path`. Treat those paths as read-only.
+
+- `setup --json` prints its report and exits with an error if a requested `--enable-serve` or `--install-ytdlp` action fails.
+- `watch` streams new events. Pass `--since 0` to replay all retained events or `--since N` to resume after sequence N.
+- `post --file` verifies chunk offsets and the final SHA-256 checksum. If the file changes during upload, save it and retry.
+- `get <item-id> --download <dir>` keeps existing files and adds a suffix to duplicate names. `export` lists unavailable attachments in the Markdown, continues, then exits with an error if any downloads failed. Use regular directories and files inside the export folder. The CLI refuses symbolic links there.
+
 ---
 
 ## 4. Finding Fast, Creative Drag-Out & Themes

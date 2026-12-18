@@ -10,7 +10,7 @@ Native Kotlin client targeting API 29–35, including Samsung Galaxy S25. Sidelo
 - **Transfer recovery.** Keep the sheet open while it copies files to private storage. **Waiting to sync** means the copy is on your phone. The app checks the original library ID when known. **Cancel** removes only the selected share. If an upload fails, tap **Retry** in its notification. If Android pauses uploads, reopen wzyrm and tap **Retry** or **Retry all**. The phone removes each copy after the hub confirms the save.
 - **Copy to computer clipboard** applies to one share, including text, links and file uploads. Pair the phone and keep the receiver connected. The service sends `metadata.send_to_clipboard: true` only when selected. In **Recent**, tap Copy, Open, Share or Download to use items from your computer.
 - **First-run Hub Setup (`SetupActivity`):** Paste your Tailscale/LAN URL + optional API token once, test live against `GET /api/v1/status`, and launch (re-accessible anytime via long-pressing the launcher icon -> **Hub Settings**, or from the offline screen). Testing or saving a different host, scheme or port clears the previous token. Enter the new hub’s token if needed.
-- **Adaptive Mana Wyrm Icon:** Crisp vector adaptive + Android 13+/One UI themed monochrome icon matching `docs/assets/logo.svg`.
+- **Adaptive icon.** The [wzyrm mark](../../docs/assets/logo.svg) appears in the launcher, setup and share sheet. Themed icons and upload notifications use its silhouette.
 
 ## Build & Sideload from macOS (2 Steps)
 
