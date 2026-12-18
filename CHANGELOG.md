@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-17
+
+Direct **Drag-to-Thread** from Shelf, Grid, and Stream, OS-style **Grid rubber-band marquee drag-select**, a completely overhauled **Shelf** dock & inspector, and major **240 Hz frame-budget virtualization & responsiveness** wins.
+
+### Added
+
+- **Drag to Threads from Shelf, Grid & Stream (`POST /api/v1/channels/{id}/items/copy`):** Drag the Shelf handle, an individual Shelf thumbnail, a Grid tile or multi-selection, or a Stream post/attachment straight onto any sidebar thread, open reply drawer, or channel. The hub creates ordered independent posts in one transaction while reusing existing content-addressed blobs on disk (zero byte duplication, zero original re-uploads, originals stay intact in their source channels, 1-click **Undo**, plus **Add to Thread** in the selection bar). Named threads are directly discoverable for external agents via `wzyrm --json thread ls <channel>`, `wzyrm --json ls <channel> --thread <name> --paths`, and MCP `get_channel_items`.
+- **OS-Style Grid Rubber-Band Marquee Drag-Select:** Drag from Grid gaps, margins, date headers, or empty space (plus `Option/Alt`-drag over tiles in Tight mode) to rubber-band select across rows with live per-frame updates, `Shift` add, `Cmd/Ctrl` toggle, `Escape` cancel, proportional edge auto-scroll, and instant drag-to-thread/shelf carrying of the full selection.
+- **Overhauled Shelf Dock, Inspector & Floating Panel:** Redesigned into a clean 70 px floating dock (`:: Shelf N · size`, edge-faded wheel-scrollable filmstrip, non-shifting hover preview cards, `Browse`, primary **`Send →`**, `···`, collapse), a draggable 3-thumbnail fanned collapsed stack, a full searchable Grid/List Shelf Inspector with media type filters (`Images · Video · Audio · Links · Notes · Files`), real audio waveform peaks, subset selection, `Send →` channel/thread picker, `Shift+S` quick-collect (`Cmd/Ctrl+Shift+S` in Quick Find), subtle on-Shelf Grid/Stream badges, drop-onto-Shelf everywhere, 50-operation multi-window Undo with cross-window lock serialization, and an elevated floating Shelf window.
+
+### Changed
+
+- **240 Hz Frame-Budget Virtualization & Responsiveness:** Windowed Stream (`StreamWindow.svelte`, 213k → ~4k DOM nodes on 1,000 posts) and Grid (`MediaGrid.svelte`, cutting Grid zoom scrub p95 by **98.7%** from `471 ms → 6.0 ms`, Stream resize by **95.8%**, Grid resize by **92.3%**, Grid selection by **74.7%** to `3.23 ms` p95, and channel/lens switches by **56%**), eliminated forced layouts in Quick Find (`12 → 0`) and during drag/marquee hit-testing (`0` DOM point queries, 1-frame drag preview settle, desktop edge-handoff preserving native OS drag-out), removed eager whole-shelf drag prewarming, and halved Go hub thumbnail/preview handler allocations.
+
 ## [0.4.5] - 2026-12-17
 
 Sidebar **Field Tiles** redesign, zero-dependency Discord-style Markdown with 23-language syntax-highlighted code blocks, and resilient Audio/Files compatibility + automatic stale local sidecar recovery.
