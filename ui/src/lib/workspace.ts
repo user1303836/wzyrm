@@ -2,6 +2,84 @@ import type { IconName } from '../components/Icon.svelte';
 import type { Item, NavTarget, TypeFilter } from './types';
 import { matchedAttachments } from './tags.ts';
 
+export type ViewMode = 'stream' | 'grid' | 'list' | 'semantic';
+
+export const viewModeStorageKey = (library: string | null) => `wzyrm_view_modes_v1:${library ?? 'local'}`;
+
+export function allowedViewModes(nav: NavTarget): ViewMode[] {
+  if (nav.kind === 'lens' && nav.lens === 'audio') return ['stream'];
+  if ((nav.kind === 'lens' && nav.lens === 'file') ||
+      (nav.kind === 'view' && nav.view.view_state?.view_mode === 'list')) {
+    return ['stream', 'grid', 'list', 'semantic'];
+  }
+  return ['stream', 'grid', 'semantic'];
+}
+
+export function navViewModeKey(nav: NavTarget): string | null {
+  if (nav.kind === 'channel') return nav.threadId ? `ch:${nav.slug}:th:${nav.threadId}` : `ch:${nav.slug}`;
+  if (nav.kind === 'lens') return nav.lens === 'audio' ? null : `lens:${nav.lens}`;
+  if (nav.kind === 'tag') return `tag:${nav.tag}`;
+  return null;
+}
+
+function parseSavedViewModes(raw: string | null): Record<string, ViewMode> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, ViewMode> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (val === 'stream' || val === 'grid' || val === 'list' || val === 'semantic') {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function readSavedViewMode(raw: string | null, nav: NavTarget): ViewMode | undefined {
+  const key = navViewModeKey(nav);
+  if (!key) return undefined;
+  const mode = parseSavedViewModes(raw)[key];
+  return mode && allowedViewModes(nav).includes(mode) ? mode : undefined;
+}
+
+export function writeSavedViewMode(raw: string | null, nav: NavTarget, mode: ViewMode): string | null {
+  const key = navViewModeKey(nav);
+  if (!key || !allowedViewModes(nav).includes(mode)) return raw;
+  const map = parseSavedViewModes(raw);
+  delete map[key];
+  map[key] = mode;
+  const keys = Object.keys(map);
+  while (keys.length > 128) {
+    delete map[keys.shift()!];
+  }
+  return JSON.stringify(map);
+}
+
+export function renameSavedViewMode(raw: string | null, oldSlug: string, newSlug: string): string | null {
+  if (!raw || oldSlug === newSlug) return raw;
+  const map = parseSavedViewModes(raw);
+  let changed = false;
+  const oldPrefix = `ch:${oldSlug}:th:`;
+  const newPrefix = `ch:${newSlug}:th:`;
+  const next: Record<string, ViewMode> = {};
+  for (const [key, val] of Object.entries(map)) {
+    if (key === `ch:${oldSlug}`) {
+      next[`ch:${newSlug}`] = val;
+      changed = true;
+    } else if (key.startsWith(oldPrefix)) {
+      next[newPrefix + key.slice(oldPrefix.length)] = val;
+      changed = true;
+    } else if (!(key in next)) {
+      next[key] = val;
+    }
+  }
+  return changed ? JSON.stringify(next) : raw;
+}
+
 export const fileLensTypes = 'file,document,image,audio,video';
 
 export const typeFilters = [

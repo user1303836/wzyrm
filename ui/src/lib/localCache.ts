@@ -23,7 +23,7 @@ function valid(snapshot: LocalSnapshot) {
   }
   return rows(categories, 128, 'name') && rows(tags, 256, 'name') && rows(savedViews, 128, 'name', 'query') &&
     rows(channels, 256, 'name', 'slug') && channels.some(c => c.id === channelId) &&
-    channels.every(c => (c.default_view === 'stream' || c.default_view === 'grid') &&
+    channels.every(c => (c.default_view === 'stream' || c.default_view === 'grid' || c.default_view === 'semantic') &&
       (c.threads == null || rows(c.threads, 40, 'title'))) &&
     rows(items, maxItems, 'body', 'created_at') && items.every(item => item.channel_id === channelId && !item._queued &&
       Number.isFinite(Date.parse(item.created_at)) && Number.isFinite(item.seq) &&

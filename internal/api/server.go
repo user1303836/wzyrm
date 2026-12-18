@@ -104,6 +104,7 @@ type Server struct {
 	visualDecode      chan struct{}
 	streamMu          sync.Mutex
 	streams           map[*eventStream]struct{}
+	semanticCache     *semanticGridCache
 }
 
 type uploadLockEntry struct {
@@ -163,7 +164,8 @@ func NewServer(
 		startedAt:  time.Now(),
 		tsCacheTTL: 3 * time.Second,
 
-		visualDecode: make(chan struct{}, 1),
+		visualDecode:  make(chan struct{}, 1),
+		semanticCache: newSemanticGridCache(semanticCacheMaxSize),
 	}
 	s.initMigrator()
 	s.registerRoutes()
@@ -413,7 +415,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /s/{token}", s.handlePublicSharePage)
 	s.mux.HandleFunc("GET /s/{token}/a/{attID}", s.handlePublicShareAttachment)
 
-	// Search & Tags
+	// Search, Semantic Grid & Tags
+	s.mux.HandleFunc("GET /api/v1/semantic-grid", s.handleSemanticGrid)
 	s.mux.HandleFunc("GET /api/v1/files", s.handleFiles)
 	s.mux.HandleFunc("GET /api/v1/audio", s.handleAudio)
 	s.mux.HandleFunc("POST /api/v1/audio", s.handleAudio)

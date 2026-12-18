@@ -1,0 +1,384 @@
+// Run with Playwright, CHROMIUM_PATH, and WZYRM_TEST_DAEMON pointing at a freshly built wzyrmd with embedded UI.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { after, before, test } from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
+import { startHub } from './hub.mjs';
+
+const { chromium, request } = createRequire(import.meta.url)('playwright');
+
+function solidPNG(r, g, b, width = 64, height = 64) {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      const idx = row + 1 + x * 3;
+      raw[idx] = r;
+      raw[idx + 1] = g;
+      raw[idx + 2] = b;
+    }
+  }
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 4, 'ascii');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw, { level: 1 })),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
+}
+
+let hub, browser, api;
+let notesItems = [];
+let visualItems = [];
+
+async function createChannel(name) {
+  const res = await api.post('/api/v1/channels', { data: { name } });
+  if (res.status() === 409) return null;
+  assert.equal(res.status(), 201);
+  return res.json();
+}
+
+async function postItem(channelSlug, body, file) {
+  const res = await api.post(
+    `/api/v1/channels/${encodeURIComponent(channelSlug)}/items`,
+    file ? { multipart: { body: body ?? '', files: file } } : { data: { body } }
+  );
+  assert.equal(res.status(), 201);
+  return res.json();
+}
+
+async function addTags(itemId, tags) {
+  const res = await api.post(`/api/v1/items/${encodeURIComponent(itemId)}/tags`, { data: { add: tags } });
+  assert.equal(res.status(), 200);
+}
+
+before(async () => {
+  hub = await startHub();
+  api = await request.newContext({ baseURL: hub.baseURL });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+
+  await createChannel('notes');
+  await createChannel('visual');
+  await createChannel('empty');
+  await createChannel('solo');
+
+  const seedNotes = [
+    { body: 'Rust ownership borrow checker ergonomics for CLI tooling and fast binary startup', tags: ['rust', 'cli'] },
+    { body: 'Cargo workspace dependency caching and incremental Rust compiler flags', tags: ['rust', 'cli'] },
+    { body: '```rust\nfn main() { println!("zero-copy parser"); }\n```', tags: ['rust', 'code'] },
+    { body: 'Terminal TUI keybinding architecture and ANSI escape sequence rendering', tags: ['rust', 'cli'] },
+    { body: 'SQLite WAL checkpoint tuning and prepared statement pooling in Go daemons', tags: ['systems', 'sqlite'] },
+    { body: 'Cross-compilation release scripts for macOS universal binaries and Linux tarballs', tags: ['cli', 'systems'] },
+    { body: 'Analog tape saturation compressor attack release curves for drum bus glue', tags: ['audio', 'dsp'] },
+    { body: 'Biquad parametric equalizer filter stability and zero-delay feedback topology', tags: ['audio', 'dsp'] },
+    { body: 'Granular synthesizer windowing envelope and pitch-shifted grain clouds', tags: ['audio', 'synth'] },
+    { body: 'Modular eurorack clock divider polyrhythm patch notes at 124 BPM', tags: ['audio', 'synth'] },
+    { body: 'Mastering loudness LUFS metering true peak limiter ceiling calibration', tags: ['audio', 'dsp'] },
+    { body: 'Field recording stereo microphone placement for rain ambience capture', tags: ['audio'] },
+    { body: 'Swiss editorial typography grid proportions baseline rhythm and optical kerning', tags: ['design', 'type'] },
+    { body: 'Archival paper theme contrast ratios WCAG AA ink hierarchy and hairlines', tags: ['design', 'ui'] },
+    { body: 'Minimalist spatial canvas zoom camera interpolation and spring damping', tags: ['design', 'ui'] },
+    { body: 'Monochrome print layout ink density hairline borders and micro-typography', tags: ['design', 'type'] },
+    { body: 'Variable font axis interpolation weight optical size and tabular numerals', tags: ['design', 'type'] },
+    { body: 'Color palette perceptual Lab distance clustering for moodboard photography', tags: ['design', 'color'] }
+  ];
+
+  for (const row of seedNotes) {
+    const it = await postItem('notes', row.body);
+    await addTags(it.id, row.tags);
+    notesItems.push(it);
+  }
+
+  const swatches = [
+    ['crimson-poster.png', 'Crimson red editorial poster study', [220, 48, 42], ['warm', 'red']],
+    ['terracotta-clay.png', 'Terracotta warm ceramic light', [214, 96, 56], ['warm', 'orange']],
+    ['amber-glow.png', 'Amber golden sunset reflection', [236, 174, 48], ['warm', 'yellow']],
+    ['cobalt-sky.png', 'Cobalt blue architectural facade', [36, 92, 214], ['cool', 'blue']],
+    ['cerulean-glass.png', 'Cerulean blue glass reflection', [44, 148, 224], ['cool', 'blue']],
+    ['emerald-moss.png', 'Emerald forest botanical texture', [38, 168, 92], ['cool', 'green']]
+  ];
+  for (const [name, body, [r, g, b], tags] of swatches) {
+    const it = await postItem('visual', body, {
+      name,
+      mimeType: 'image/png',
+      buffer: solidPNG(r, g, b)
+    });
+    await addTags(it.id, tags);
+    visualItems.push(it);
+  }
+
+  await postItem('solo', 'Single standalone architectural note for tiny-grid check');
+});
+
+after(async () => {
+  await browser?.close();
+  await api?.dispose();
+  await hub?.close();
+});
+
+async function openApp(t, { width = 1440, height = 900, theme = 'light', hash = '/#channel/notes', allow404 = false } = {}) {
+  const mobile = width < 768;
+  const page = await browser.newPage({
+    baseURL: hub.baseURL,
+    viewport: { width, height },
+    hasTouch: mobile,
+    isMobile: mobile,
+    serviceWorkers: 'block'
+  });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      const text = msg.text();
+      if (allow404 && /status of 404/.test(text)) return;
+      errors.push(`console.error: ${text}`);
+    }
+  });
+  page.setDefaultTimeout(7000);
+  // Keep browser tests 100% hermetic — stub background GitHub release checks so rate limits never emit console errors.
+  await page.route('https://api.github.com/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ tag_name: 'v0.0.0', assets: [] })
+    })
+  );
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  assert.ok((await api.put('/api/v1/prefs', { data: { theme } })).ok());
+  await page.goto(hash);
+  await page.locator('[data-wzyrm-part="feed"]').waitFor();
+  return page;
+}
+
+test('Semantic Grid view switcher, layout, topic filtering, inline search, and Detail Card work end-to-end', async (t) => {
+  const page = await openApp(t, { hash: '/#channel/notes', theme: 'light' });
+
+  // Switch to Semantic mode right beside Stream | Grid
+  const semanticBtn = page.locator('.view-switch [data-view-mode="semantic"]');
+  await semanticBtn.waitFor();
+  await semanticBtn.click();
+  assert.equal(await semanticBtn.getAttribute('aria-pressed'), 'true');
+
+  const grid = page.locator('[data-wzyrm-part="semantic-grid"]');
+  await grid.waitFor();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+
+  // Verify all 18 items placed on unique integer coordinates with zero overlaps
+  const layout = await page.locator('[data-semantic-cell]').evaluateAll((nodes) =>
+    nodes.map((el) => ({
+      id: el.getAttribute('data-semantic-cell'),
+      topic: el.getAttribute('data-topic-id'),
+      col: Number(el.getAttribute('data-col')),
+      row: Number(el.getAttribute('data-row'))
+    }))
+  );
+  assert.equal(layout.length, notesItems.length);
+  const coords = new Set(layout.map((c) => `${c.col},${c.row}`));
+  assert.equal(coords.size, layout.length, 'every cell must occupy a unique (col, row)');
+
+  // Topic chips render and clicking a topic dims non-matching cells in place
+  const topicChips = page.locator('[data-semantic-topic]:not([data-semantic-topic="all"])');
+  const topicCount = await topicChips.count();
+  assert.ok(topicCount >= 2, `expected >= 2 semantic topics, got ${topicCount}`);
+
+  const firstTopicId = await topicChips.first().getAttribute('data-semantic-topic');
+  await topicChips.first().click();
+  const dimmedCount = await page.locator('[data-semantic-cell][data-dimmed="true"]').count();
+  const activeCount = await page.locator('[data-semantic-cell][data-dimmed="false"]').count();
+  assert.ok(dimmedCount > 0 && activeCount > 0, 'topic filter should dim non-matching cells in place');
+  assert.equal(dimmedCount + activeCount, layout.length);
+
+  // Cluster action: Add cluster to Shelf & Select cluster
+  const clusterShelfBtn = page.locator('[data-semantic-cluster-shelf]');
+  await clusterShelfBtn.waitFor();
+  await clusterShelfBtn.click();
+  await page.locator('section[data-wzyrm-part="shelf"]').waitFor();
+
+  const clusterSelectBtn = page.locator('[data-semantic-cluster-select]');
+  await clusterSelectBtn.waitFor();
+  await clusterSelectBtn.click();
+  await page.locator('[data-wzyrm-part="selection-bar"], [aria-label="Selection actions"]').first().waitFor().catch(() => {});
+  await page.keyboard.press('Escape'); // clear selection if any
+
+  // Reset topic filter via All chip
+  await page.locator('[data-semantic-topic="all"]').click();
+  assert.equal(await page.locator('[data-semantic-cell][data-dimmed="true"]').count(), 0);
+
+  // Inline filter search dims non-matches and Escape clears search
+  const searchInput = page.locator('[data-semantic-search]');
+  await searchInput.fill('biquad');
+  await page.waitForFunction(() => document.querySelectorAll('[data-semantic-cell][data-dimmed="true"]').length > 0);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelectorAll('[data-semantic-cell][data-dimmed="true"]').length === 0);
+
+  // Clicking a cell opens collapsible Detail Card (not permanently open before selection)
+  const firstCell = page.locator(`[data-semantic-cell="${layout[0].id}"]`);
+  await firstCell.click();
+  const detail = page.locator('[data-semantic-detail]');
+  await detail.waitFor();
+  assert.equal(await firstCell.getAttribute('data-selected'), 'true');
+
+  // Keyboard zoom (+ / - / 0) and 2D neighbor arrow navigation
+  const zoomBefore = (await page.locator('[data-semantic-zoom-level]').innerText()).trim();
+  await page.keyboard.press('+');
+  await page.waitForFunction((prev) => {
+    const el = document.querySelector('[data-semantic-zoom-level]');
+    return el && el.textContent.trim() !== prev;
+  }, zoomBefore);
+  await page.keyboard.press('0');
+
+  const selectedBefore = await page.locator('[data-semantic-cell][data-selected="true"]').getAttribute('data-semantic-cell');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  const selectedAfter = await page.locator('[data-semantic-cell][data-selected="true"]').getAttribute('data-semantic-cell');
+  assert.notEqual(selectedAfter, selectedBefore, '2D arrow navigation should move selection');
+
+  // Related items list jumps selection to neighbor
+  const relatedBtn = detail.locator('[data-semantic-related]').first();
+  if (await relatedBtn.count()) {
+    const targetId = await relatedBtn.getAttribute('data-semantic-related');
+    await relatedBtn.click();
+    assert.equal(
+      await page.locator('[data-semantic-cell][data-selected="true"]').getAttribute('data-semantic-cell'),
+      targetId
+    );
+  }
+
+  // Inspector shortcut `i` opens Metadata Inspector drawer for selected semantic cell
+  await page.keyboard.press('i');
+  await page.locator('[data-wzyrm-part="inspector-drawer"]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-wzyrm-part="inspector-drawer"]').waitFor({ state: 'detached' });
+
+  // Right-click context menu on a cell opens wzyrm context menu
+  await firstCell.click({ button: 'right' });
+  const menu = page.locator('[data-wzyrm-context-menu]');
+  await menu.waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+
+  // Escape closes collapsible Detail Card cleanly
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'detached' });
+
+  // Re-open detail card and click Jump -> switches to Stream view on that item
+  await firstCell.click();
+  await detail.waitFor();
+  await detail.getByTitle('Jump to item in channel').click();
+  await page.waitForFunction(() =>
+    document.querySelector('.view-switch [data-view-mode="stream"]')?.getAttribute('aria-pressed') === 'true'
+  );
+  await page.locator(`main article[data-item-id="${layout[0].id}"]`).waitFor();
+
+  // Verify zero horizontal overflow on 1440x900
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert.equal(overflow, false);
+});
+
+test('Visual channel supports Meaning/Color perspective toggle and Lightbox preview', async (t) => {
+  const page = await openApp(t, { hash: '/#channel/visual', theme: 'charcoal' });
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  assert.equal(await page.locator('[data-semantic-cell]').count(), visualItems.length);
+
+  // Switch perspective to Color mode and verify API call + re-render
+  const colorBtn = page.locator('[data-semantic-mode="color"]');
+  await colorBtn.waitFor();
+  const colorResp = page.waitForResponse((r) => r.url().includes('/api/v1/semantic-grid') && r.url().includes('mode=color') && r.status() === 200);
+  await colorBtn.click();
+  await colorResp;
+  assert.equal(await colorBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-semantic-cell]').count(), visualItems.length);
+
+  // Select a visual cell and open Lightbox via Space
+  await page.locator('[data-semantic-cell]').first().click();
+  await page.locator('[data-semantic-detail]').waitFor();
+  await page.keyboard.press('Space');
+  const lightbox = page.locator('[data-wzyrm-part="lightbox"]');
+  await lightbox.waitFor();
+  await page.keyboard.press('Escape');
+  await lightbox.waitFor({ state: 'detached' });
+});
+
+test('Per-channel persistence, Saved Views view_mode=semantic, empty/solo states, mobile 390px, and 404 legacy fallback', async (t) => {
+  const page = await openApp(t, { hash: '/#channel/notes', theme: 'light' });
+
+  // Persist per-channel semantic mode across navigation and reload
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+
+  await page.locator('[data-channel-drop-slug="solo"]').click();
+  await page.waitForURL('**/#channel/solo');
+  assert.equal(await page.locator('.view-switch [data-view-mode="stream"]').getAttribute('aria-pressed'), 'true');
+
+  // Switch #solo to Semantic -> 1 cell renders cleanly with valid CSS transform
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  assert.equal(await page.locator('[data-semantic-cell]').count(), 1);
+
+  // Return to #notes -> still Semantic!
+  await page.locator('[data-channel-drop-slug="notes"]').click();
+  await page.waitForURL('**/#channel/notes');
+  assert.equal(await page.locator('.view-switch [data-view-mode="semantic"]').getAttribute('aria-pressed'), 'true');
+
+  // Reload page -> still Semantic!
+  await page.reload();
+  await page.locator('[data-wzyrm-part="semantic-grid"]').waitFor();
+  assert.equal(await page.locator('.view-switch [data-view-mode="semantic"]').getAttribute('aria-pressed'), 'true');
+
+  // Saved View with view_mode: 'semantic' opens directly in Semantic view (both sidebar click & direct deep-link)
+  const createdView = await (await api.post('/api/v1/views', {
+    data: { name: 'Audio Map', query: 'tag:audio', view_state: { view_mode: 'semantic' } }
+  })).json();
+  const viewPage = await openApp(t, { hash: `/#view/${encodeURIComponent(createdView.id)}`, theme: 'light' });
+  await viewPage.locator('[data-wzyrm-part="semantic-grid"]').waitFor();
+  await viewPage.locator('[data-semantic-cell]').first().waitFor();
+  assert.equal(await viewPage.locator('.view-switch [data-view-mode="semantic"]').getAttribute('aria-pressed'), 'true');
+  const audioMapCount = await viewPage.locator('[data-semantic-cell]').count();
+  assert.ok(audioMapCount >= 4 && audioMapCount < notesItems.length, `expected audio subset (4..17), got ${audioMapCount}`);
+
+  // Empty channel renders calm empty state without errors
+  await page.locator('[data-channel-drop-slug="empty"]').click();
+  await page.waitForURL('**/#channel/empty');
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-wzyrm-part="semantic-grid"]').waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('[data-semantic-cell]').length === 0);
+  assert.equal(await page.locator('[data-semantic-cell]').count(), 0);
+
+  // Legacy hub 404 fallback offers clean switch back to Grid with zero console errors
+  const legacyPage = await openApp(t, { hash: '/#channel/notes', theme: 'light', allow404: true });
+  await legacyPage.route('**/api/v1/semantic-grid**', (route) =>
+    route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) })
+  );
+  await legacyPage.locator('.view-switch [data-view-mode="semantic"]').click();
+  await legacyPage.locator('[data-wzyrm-part="semantic-grid"]').waitFor();
+  const switchGridBtn = legacyPage.locator('[data-wzyrm-part="semantic-grid"] button', { hasText: /Grid/i });
+  await switchGridBtn.waitFor();
+  await switchGridBtn.click();
+  assert.equal(await legacyPage.locator('.view-switch [data-view-mode="grid"]').getAttribute('aria-pressed'), 'true');
+
+  // Narrow mobile viewport (390x844) renders Semantic Grid without horizontal overflow
+  const mobilePage = await openApp(t, { width: 390, height: 844, hash: '/#channel/notes', theme: 'charcoal' });
+  await mobilePage.locator('.view-switch [data-view-mode="semantic"]').click();
+  await mobilePage.locator('[data-semantic-cell]').first().waitFor();
+  await mobilePage.locator('[data-semantic-cell]').first().click();
+  await mobilePage.locator('[data-semantic-detail]').waitFor();
+  const mobileOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert.equal(mobileOverflow, false, 'mobile 390px semantic grid should have zero horizontal overflow');
+});

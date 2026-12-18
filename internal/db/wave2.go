@@ -105,7 +105,7 @@ func saveViewState(ctx context.Context, tx *sql.Tx, id string, state *model.Save
 	if state == nil {
 		return nil
 	}
-	if !slices.Contains([]string{"", "stream", "grid", "list"}, state.ViewMode) ||
+	if !slices.Contains([]string{"", "stream", "grid", "list", "semantic"}, state.ViewMode) ||
 		!slices.Contains([]string{"", "all", "image", "video", "audio", "link", "file", "tab_dump", "note"}, state.TypeFilter) ||
 		!slices.Contains([]string{"", "newest", "oldest", "relevance"}, state.Sort) ||
 		!slices.Contains([]string{"", "compact", "standard", "large"}, state.GridDensity) ||
