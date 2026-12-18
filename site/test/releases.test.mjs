@@ -5,12 +5,12 @@ import { release } from './release.mjs';
 
 const keys = ['silicon', 'intel', 'windows', 'msi', 'linux', 'deb', 'android', 'extension', 'checksums'];
 
-test('the static v0.4.5 links match the release file names', () => {
-  assert.equal(fallback.tag, 'v0.4.5');
-  const { assets } = release('0.4.5');
+test('the static v0.4.6 links match the release file names', () => {
+  assert.equal(fallback.tag, 'v0.4.6');
+  const { assets } = release('0.4.6');
   for (const [i, id] of keys.entries()) {
     assert.equal(fallback.assets[id].url, assets[i].browser_download_url);
-    assert.ok(fallback.assets[id].size > 0);
+    assert.equal(fallback.assets[id].size, assets[i].size);
   }
 });
 
@@ -30,10 +30,10 @@ test('the resolver picks the nine public assets by name, regardless of upload or
 });
 
 test('only stable, valid versions at or above the fallback qualify', () => {
-  for (const version of ['0.4.5', '0.4.10', '0.10.1', '1.0.0']) {
+  for (const version of ['0.4.6', '0.4.10', '0.10.1', '1.0.0']) {
     assert.equal(resolveRelease(release(version)).tag, 'v' + version);
   }
-  for (const version of ['0.3.99', '0.4.4', '0.4', '0.4.6-beta.2', '0.04.6', '1.0.0/other', '1.1.9007199254740992']) {
+  for (const version of ['0.3.99', '0.4.5', '0.4', '0.4.6-beta.2', '0.04.6', '1.0.0/other', '1.1.9007199254740992']) {
     assert.equal(resolveRelease(release(version)), fallback, version);
   }
   for (const data of [null, {}, { ...release(), draft: true }, { ...release(), prerelease: true }]) {
@@ -62,8 +62,8 @@ test('partial uploads, duplicates and mismatched URLs fall back as a whole', () 
 });
 
 test('the public lookup omits credentials and tolerates offline, limited and malformed responses', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(release()));
-  assert.equal((await latestRelease()).tag, 'v0.4.6');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(release('0.4.7')));
+  assert.equal((await latestRelease()).tag, 'v0.4.7');
   const [url, options] = fetch.mock.calls[0].arguments;
   assert.equal(url, endpoint);
   assert.equal(options.credentials, 'omit');

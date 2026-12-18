@@ -1,0 +1,500 @@
+#puncture,
+#slit {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  color: var(--white);
+  text-decoration: none;
+  cursor: crosshair;
+  isolation: isolate;
+}
+#puncture {
+  width: 28px;
+  height: 26px;
+  margin: -3px -4px;
+  vertical-align: middle;
+}
+#puncture:before,
+#slit:before {
+  content: '';
+  display: block;
+  position: absolute;
+  inset: auto;
+  background: var(--signal);
+  z-index: -1;
+  width: 7px;
+  height: 12px;
+  transition:
+    width 0.14s,
+    height 0.14s,
+    clip-path 0.14s;
+}
+#slit:before,
+#puncture:is(:hover, :focus-visible):before {
+  width: 100%;
+  height: 100%;
+  background: center / cover no-repeat var(--stretch) var(--black);
+  clip-path: polygon(
+    0 54%,
+    13% 38%,
+    26% 39%,
+    37% 8%,
+    56% 25%,
+    81% 13%,
+    100% 47%,
+    77% 58%,
+    61% 92%,
+    48% 67%,
+    23% 80%
+  );
+}
+#puncture span,
+#slit span {
+  display: block;
+  padding: 1px 5px;
+  color: var(--white);
+  font: 12px/1.28 var(--mono);
+  background: var(--black);
+  white-space: pre;
+}
+#puncture span {
+  display: none;
+}
+#puncture:is(:hover, :focus-visible) {
+  width: 90px;
+}
+#puncture:is(:hover, :focus-visible) span {
+  display: block;
+}
+#slit {
+  position: absolute;
+  top: calc(var(--space) + 50px);
+  left: var(--m);
+  width: 115px;
+  height: 46px;
+  font: 12px/1.3 var(--mono);
+}
+#slit:is(:hover, :focus-visible):before {
+  width: 185%;
+  height: 220%;
+  clip-path: polygon(
+    0 61%,
+    11% 17%,
+    29% 17%,
+    38% 8%,
+    60% 19%,
+    98% 12%,
+    100% 48%,
+    94% 77%,
+    70% 77%,
+    51% 99%,
+    5% 65%
+  );
+}
+#slit:is(:hover, :focus-visible) span {
+  color: var(--signal);
+}
+#zone[open] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: #000;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+  isolation: isolate;
+}
+body.loading-music #zone #passage {
+  outline: 1px solid var(--signal);
+  outline-offset: -8px;
+}
+#zone::backdrop {
+  background: transparent;
+}
+#passage {
+  display: block;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: 0;
+  cursor: crosshair;
+  -webkit-tap-highlight-color: transparent;
+}
+#vision,
+#filmStill {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(100vw, 234.44444dvh);
+  height: auto;
+  aspect-ratio: 3376/1440;
+  transform: translate(-50%, -50%);
+  object-fit: contain;
+  pointer-events: none;
+}
+.zone-top,
+.zone-base {
+  display: flex;
+  position: absolute;
+  top: max(var(--space), env(safe-area-inset-top));
+  left: var(--m);
+  right: var(--m);
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+.zone-base {
+  top: auto;
+  bottom: max(var(--space), env(safe-area-inset-bottom));
+}
+.zone-top > *,
+.zone-base > * {
+  pointer-events: auto;
+  background: #000;
+  color: var(--white);
+  padding: 3px 6px;
+}
+#zoneName {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.16em;
+}
+#soundZone {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+#soundZone button {
+  height: 29px;
+}
+#soundZone button:has(svg) {
+  display: grid;
+  align-items: center;
+}
+#soundZone svg {
+  width: 15px;
+  height: 15px;
+}
+#zoneTrack {
+  max-width: min(36vw, 270px);
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+}
+#travel {
+  display: flex;
+  align-items: center;
+}
+#travel button {
+  width: 26px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+}
+#travel button:before {
+  content: '';
+  width: 1px;
+  height: 9px;
+  background: var(--muted);
+}
+#travel button:is([aria-current], :hover):before {
+  background: var(--signal);
+  height: 19px;
+  width: 3px;
+}
+#zone [disabled] {
+  cursor: default;
+}
+@media (max-width: 800px) {
+  #zoneTrack {
+    max-width: min(25vw, 120px);
+  }
+  #travel button {
+    width: 21px;
+  }
+  #slit {
+    top: max(58px, calc(var(--space) + 38px));
+    height: 36px;
+    width: 90px;
+  }
+  #puncture:is(:hover, :focus-visible) {
+    width: 42px;
+  }
+  #puncture:is(:hover, :focus-visible) span {
+    font-size: 9px;
+    padding: 0;
+  }
+}
+body:not(.flat-art) #lenses .relic {
+  border: 0;
+  background: none;
+  cursor: crosshair;
+}
+body:not(.flat-art) #lenses .relic :is(img, span) {
+  visibility: hidden;
+}
+#slit:not(.unmoored) {
+  transform: translate(-50%, -50%);
+  width: clamp(80px, 11vw, 220px);
+}
+#slit:not(.unmoored):before {
+  transform: scaleY(var(--tear, 1)) rotate(-6deg);
+  background-position: 50% 72%;
+}
+#slit span {
+  font-size: 10px;
+}
+#slit:is(:hover, :focus-visible) span {
+  font-size: 12px;
+}
+#filmStill.wide {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+#frameDoor {
+  color: var(--signal);
+}
+#puncture:after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+  width: calc(var(--fissure, 0) * 123px);
+  height: calc(30px * var(--fissure, 0));
+  z-index: -1;
+  opacity: var(--fissure, 0);
+  background: var(--stretch) 50% 72% / cover;
+  clip-path: polygon(0 29%, 44% 26%, 61% 12%, 56% 29%, 100% 23%, 56% 52%, 30% 48%, 5% 93%);
+}
+#puncture:is(:hover, :focus-visible):after {
+  left: 15px;
+}
+@media (max-width: 800px) {
+  #puncture:after {
+    display: none;
+  }
+}
+#filmStill {
+  background: var(--stretch) center/contain no-repeat;
+}
+#filmStill.wide {
+  object-position: center;
+}
+#bare {
+  height: 30px;
+  letter-spacing: 0.16em;
+}
+#bare[aria-pressed='true'] {
+  color: var(--signal);
+  text-decoration: line-through;
+}
+#bare:disabled {
+  color: inherit;
+}
+
+#zone .zone-paths {
+  display: flex;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  align-items: center;
+}
+#travel {
+  background: black;
+  padding: 0 2px;
+}
+#constellation {
+  display: grid;
+  grid-template-columns: repeat(3, 22px);
+  grid-template-rows: repeat(3, 22px);
+  background: none;
+}
+#constellation button {
+  grid-area: 2/2;
+  color: var(--white);
+  display: grid;
+  place-items: center;
+  background: black;
+}
+#constellation button:before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+#constellation button:first-child:before {
+  width: 10px;
+  height: 10px;
+  border: 1px solid;
+  background: transparent;
+}
+#constellation button:nth-child(2) {
+  grid-column: 1;
+}
+#constellation button:nth-child(3) {
+  grid-row: 1;
+}
+#constellation button:nth-child(4) {
+  grid-column: 3;
+}
+#constellation button:nth-child(5) {
+  grid-row: 3;
+}
+#constellation button:is(:hover, [aria-current]) {
+  color: var(--signal);
+}
+#constellation button:is(:hover, [aria-current]):before {
+  width: 9px;
+  height: 9px;
+}
+#constellation button:first-child:is(:hover, [aria-current]):before {
+  background: var(--signal);
+}
+#zone.free #passage {
+  cursor: grab;
+}
+#zone.free #passage:active {
+  cursor: grabbing;
+}
+#zone.free #passage.over-plate {
+  cursor: pointer;
+}
+#filmIndex {
+  position: absolute;
+  bottom: calc(max(var(--space), env(safe-area-inset-bottom)) + 22px);
+  max-width: min(43vw, 460px);
+  margin: auto;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  background: black;
+  padding: 5px 7px;
+  color: var(--white);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 11px/1.3 var(--mono);
+}
+#filmIndex:hover {
+  color: var(--signal);
+}
+@media (max-width: 1060px) {
+  #filmIndex {
+    bottom: calc(var(--space) + 78px);
+    max-width: 70vw;
+  }
+}
+@media (max-height: 480px) {
+  #filmIndex {
+    top: calc(var(--space) + 8px);
+    bottom: auto;
+    max-width: 43vw;
+  }
+}
+@media (max-width: 530px) {
+  #zone .zone-paths {
+    gap: 2px;
+  }
+  #constellation {
+    grid-template-columns: repeat(3, 24px);
+    grid-template-rows: repeat(3, 24px);
+  }
+  #zoneTrack {
+    max-width: max(36px, calc(100vw - 322px));
+  }
+  #soundZone {
+    gap: 4px;
+  }
+  #travel button {
+    width: 20px;
+  }
+}
+@media (max-width: 375px) {
+  #zone .zone-paths {
+    align-items: flex-end;
+    flex-direction: column-reverse;
+  }
+  #zoneTrack {
+    max-width: 32vw;
+  }
+  .zone-base {
+    align-items: flex-end;
+  }
+}
+
+#constellation [data-room='graft'] {
+  grid-area: 1/1;
+}
+#constellation [data-room='prism'] {
+  grid-area: 1/3;
+  --angle: 90deg;
+}
+#constellation [data-room='gyre'] {
+  grid-area: 3/3;
+  --angle: 180deg;
+}
+#constellation [data-room='cistern'] {
+  grid-area: 3/1;
+  --angle: 270deg;
+}
+#constellation button[data-room]:before {
+  transform: rotate(var(--angle, 0deg));
+  color: var(--corner);
+  width: 7px;
+  height: 7px;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+#constellation [data-room]:is(:hover, .peek, :focus-visible, [aria-current]):before {
+  width: 15px;
+  height: 15px;
+}
+#zone.plates [data-orbit] {
+  visibility: hidden;
+}
+#zone.deep #passage {
+  cursor: zoom-in;
+}
+#zone.macro #passage {
+  cursor: grab;
+}
+#zone:is(.deep, .macro) #passage:active {
+  cursor: grabbing;
+}
+#passage.glimpse:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--preview) center/cover;
+  transform: scale(var(--sx), var(--sy));
+  clip-path: polygon(0 0, 39% 0, 12% 4%, 18% 7%, 5% 6%, 33% 24%, 3% 9%, 5% 29%, 1% 18%, 0 50%);
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  #constellation {
+    grid-template-columns: repeat(3, 26px);
+    grid-template-rows: repeat(3, 26px);
+  }
+}
+@media (max-width: 400px) {
+  #zone .zone-base {
+    gap: 4px;
+  }
+  #travel button {
+    width: 17px;
+  }
+  #zoneTrack {
+    max-width: calc(100vw - 286px);
+  }
+}

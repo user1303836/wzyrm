@@ -1,0 +1,425 @@
+#info {
+  --head: clamp(84px, 11vh, 134px);
+  --hot: #ff6035;
+  font-family: var(--mono);
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  border: 0;
+  background: var(--black);
+  overflow: hidden;
+}
+#info::backdrop {
+  background: var(--black);
+}
+#infoHead {
+  height: var(--head);
+  padding: var(--space) var(--m) 0;
+  align-items: flex-start;
+}
+#infoHome {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.5px;
+}
+#infoHome:after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 12px;
+  margin-left: 7px;
+  vertical-align: -1px;
+  background: var(--signal);
+}
+#infoHead .signature span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  letter-spacing: -0.018em;
+  font-size: 12px;
+}
+#infoHead nav,
+#notes nav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+#reader {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.52fr) minmax(378px, 1fr);
+  gap: clamp(30px, 5.5vw, 140px);
+  padding-inline: var(--m);
+  max-width: 2080px;
+  margin: auto;
+  height: calc(100% - var(--head));
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #333 var(--black);
+  overscroll-behavior-y: contain;
+  scroll-padding-top: 10vh;
+}
+#reader:focus-visible {
+  outline: none;
+}
+#specimen {
+  position: sticky;
+  top: 0;
+  background: var(--black);
+  height: calc(100dvh - var(--head));
+  display: grid;
+  grid-template-rows: 1fr 45px;
+  padding-bottom: var(--space);
+  align-self: start;
+  z-index: 1;
+  min-width: 0;
+  user-select: none;
+}
+#plate {
+  position: relative;
+  margin: auto;
+  max-height: 100%;
+  max-width: 100%;
+  height: min(100%, 52vw, 1020px);
+  width: min(100%, 104dvh);
+  overflow: hidden;
+  isolation: isolate;
+  touch-action: pan-y;
+}
+#sample,
+#filaments,
+#parts {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#sample #animal {
+  position: absolute;
+  z-index: 0;
+}
+body.flat-art #sample {
+  background: var(--still) center center / contain no-repeat;
+}
+#filaments {
+  color: #a6a8b3;
+  fill: var(--black);
+  pointer-events: none;
+}
+#filaments path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 0.75;
+}
+#filaments circle {
+  stroke: currentColor;
+  fill: var(--black);
+  stroke-width: 1;
+}
+#filaments g.lit {
+  color: var(--hot);
+}
+#filaments g.lit path {
+  stroke-width: 1.2;
+}
+#filaments g.lit circle {
+  fill: var(--hot);
+}
+#parts {
+  pointer-events: none;
+}
+#parts button {
+  position: absolute;
+  min-width: 38px;
+  height: 40px;
+  padding: 0 4px;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  line-height: 1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #eee;
+}
+#parts button span {
+  background: #000;
+  padding: 4px 6px;
+}
+#parts button[aria-current],
+#parts button:hover,
+#parts button:focus-visible {
+  color: var(--hot);
+}
+#parts button[aria-current] span {
+  background: var(--hot);
+  color: var(--black);
+}
+#glass {
+  --radius: 94px;
+  position: absolute;
+  pointer-events: none;
+  left: calc(-1 * var(--radius));
+  top: calc(-1 * var(--radius));
+  width: calc(2 * var(--radius));
+  height: calc(2 * var(--radius));
+  border: 1px solid #b7d3ff;
+  border-radius: 50%;
+  outline: 1px dashed #8badff6b;
+  outline-offset: 4px;
+}
+#glass:before,
+#glass:after {
+  content: '';
+  position: absolute;
+  width: 13px;
+  border-top: 1px solid var(--signal);
+  left: -7px;
+  top: 50%;
+  box-shadow: calc(2 * var(--radius) - 2px) 0 var(--signal);
+}
+#glass:after {
+  transform-origin: calc(var(--radius) + 6px) 50%;
+  transform: rotate(90deg);
+}
+#specimen figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--white);
+}
+#figureLabel,
+#needle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#figureLabel .fig-index {
+  color: var(--hot);
+  font-variant-numeric: tabular-nums;
+}
+#needle button {
+  height: 42px;
+  padding: 0 5px;
+}
+#infoTrack {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 18vw;
+}
+#notes {
+  padding: clamp(24px, 5vh, 65px) 0 max(calc(13vh + 2.2em), calc(68dvh - 532px));
+  font-size: clamp(14px, 1vw, 16px);
+  letter-spacing: -0.018em;
+  line-height: 1.66;
+  color: #d4d4d4;
+  min-width: 0;
+  max-width: 56ch;
+  align-self: start;
+  counter-reset: part;
+  overflow-wrap: anywhere;
+}
+#infoTitle {
+  font-size: 1.45em;
+  line-height: 1.3;
+  font-weight: 700;
+  margin-bottom: 0.75em;
+  color: var(--white);
+}
+#notes > p {
+  color: var(--white);
+}
+#notes section {
+  position: relative;
+  margin-top: clamp(34px, 5.4vh, 68px);
+  counter-increment: part;
+}
+#notes h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 0.76em;
+  margin: 0 0 0.55em;
+  font-size: 1.14em;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--white);
+}
+#notes h3:before {
+  content: counter(part, decimal-leading-zero);
+  color: var(--muted);
+  font-size: 0.84em;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+#notes .active h3:before {
+  color: var(--hot);
+}
+#notes p + p {
+  margin-top: 0.86em;
+}
+#notes code {
+  font: inherit;
+}
+#notes :is(a, .under) {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: #808080;
+  text-underline-offset: 0.24em;
+}
+#notes :is(a, .under):is(:hover, :focus-visible) {
+  color: var(--signal);
+  text-decoration-color: currentColor;
+}
+#notes footer {
+  margin-top: 4em;
+}
+#notes footer p {
+  margin: 1em 0 1.4em;
+}
+@media (max-width: 1120px) {
+  #reader {
+    gap: 34px;
+    grid-template-columns: minmax(0, 1fr) minmax(338px, 43%);
+  }
+  #plate {
+    height: min(100%, 48vw);
+  }
+  #needle {
+    gap: 2px;
+  }
+  #infoTrack {
+    max-width: 14vw;
+  }
+}
+@media (max-width: 800px) {
+  #info {
+    --head: 70px;
+    --illustration: min(38svh, 75vw);
+  }
+  #infoHead {
+    align-items: center;
+    padding-top: 0;
+    font-size: 12px;
+    gap: 8px;
+  }
+  #infoHome {
+    font-size: 15px;
+  }
+  #infoHead nav {
+    gap: 12px;
+  }
+  #infoHead .signature span {
+    display: none;
+  }
+  #reader {
+    display: block;
+    padding-inline: 0;
+    scroll-padding-top: calc(var(--illustration) + 28px);
+    scroll-padding-bottom: 25px;
+  }
+  #specimen {
+    height: var(--illustration);
+    grid-template-rows: 1fr 37px;
+    padding: 0 var(--m);
+  }
+  #plate {
+    width: min(100%, 46svh);
+    height: 100%;
+  }
+  #parts button {
+    font-size: 11px;
+    min-width: 34px;
+    height: 34px;
+  }
+  #parts button span {
+    padding: 3px 4px;
+  }
+  #specimen figcaption {
+    font-size: 11px;
+    max-width: 540px;
+    width: 100%;
+    margin-inline: auto;
+  }
+  #figureLabel {
+    gap: 6px;
+  }
+  #infoTrack {
+    max-width: 30vw;
+  }
+  #notes {
+    margin-inline: auto;
+    padding: 30px var(--m) 10svh;
+    max-width: 61ch;
+  }
+  #notes section {
+    margin-top: 34px;
+  }
+  #notes footer {
+    margin-top: 3em;
+  }
+}
+@media (max-width: 380px) {
+  #infoHead nav {
+    gap: 8px;
+    font-size: 11px;
+  }
+  #infoTrack {
+    max-width: 22vw;
+  }
+  #needle button {
+    padding-inline: 3px;
+  }
+}
+@media (max-height: 600px) {
+  #info {
+    --head: 54px;
+  }
+  #infoHead {
+    align-items: center;
+    padding-top: 0;
+  }
+  #infoHead .signature span {
+    display: none;
+  }
+}
+@media (max-height: 510px) and (orientation: landscape) {
+  #reader {
+    display: grid;
+    grid-template-columns: 41% minmax(0, 1fr);
+    padding-inline: var(--m);
+    gap: 15px;
+    scroll-padding-top: 20px;
+  }
+  #specimen {
+    height: calc(100dvh - var(--head));
+    padding: 0 0 12px;
+    grid-template-rows: 1fr 36px;
+  }
+  #plate {
+    width: 100%;
+    height: 100%;
+  }
+  #notes {
+    padding: 10px 0 50px;
+    font-size: 12px;
+  }
+  #infoTrack {
+    display: none;
+  }
+  #parts button {
+    min-width: 32px;
+    height: 32px;
+    font-size: 10px;
+  }
+}
+body.flat-art #glass {
+  display: none;
+}

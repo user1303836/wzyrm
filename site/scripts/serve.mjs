@@ -20,6 +20,8 @@ const types = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
   '.wav': 'audio/wav'
 };
 
@@ -35,7 +37,7 @@ export function preview({ dev = false } = {}) {
     }
     if (path === '/') path = '/index.html';
     if (path === '/docs' || path === '/docs/') path = '/docs/index.html';
-    if (!/^\/(?:(?:assets|vendor|shared|shared\/samples|docs)\/)?[\w -][\w .-]*$/.test(path)) {
+    if (!/^\/(?:(?:assets|media|vendor|shared|shared\/samples|docs)\/)?[\w -][\w .-]*$/.test(path)) {
       return res.writeHead(404).end();
     }
 
@@ -45,14 +47,22 @@ export function preview({ dev = false } = {}) {
       const type = types[extname(path)];
       const stat = statSync(file, { throwIfNoEntry: false });
       if (!type || !stat?.isFile()) return res.writeHead(404).end();
-      res.writeHead(200, {
+      const range = req.method === 'GET' && /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      const start = range ? Number(range[1]) : 0;
+      const end = Math.min(range && range[2] ? Number(range[2]) : stat.size - 1, stat.size - 1);
+      if (range && start > end) return res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size }).end();
+      res.writeHead(range ? 206 : 200, {
         'Content-Type': type,
-        'Content-Length': stat.size,
+        'Content-Length': end - start + 1,
+        'Accept-Ranges': 'bytes',
+        ...(range && { 'Content-Range': `bytes ${start}-${end}/${stat.size}` }),
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff'
       });
-      if (req.method === 'HEAD') return res.end();
-      createReadStream(file).on('error', () => res.destroy()).pipe(res);
+      if (req.method === 'HEAD' || !stat.size) return res.end();
+      const stream = createReadStream(file, { start, end });
+      res.on('close', () => stream.destroy());
+      stream.on('error', () => res.destroy()).pipe(res);
     } catch (error) {
       console.error(error.message);
       res.writeHead(500).end('Build failed. Check the terminal for details.');

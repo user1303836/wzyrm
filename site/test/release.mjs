@@ -1,13 +1,13 @@
 // Public v0.4.6 test catalog, including an updater file the site must ignore.
 const files = [
-  ['wzyrm_0.4.6_aarch64.dmg', 21522876],
-  ['wzyrm_0.4.6_x64.dmg', 22828147],
-  ['wzyrm_0.4.6_x64-setup.exe', 16412807],
-  ['wzyrm_0.4.6_x64_en-US.msi', 22515712],
-  ['wzyrm_0.4.6_amd64.AppImage', 99998200],
-  ['wzyrm_0.4.6_amd64.deb', 23701652],
+  ['wzyrm_0.4.6_aarch64.dmg', 21581566],
+  ['wzyrm_0.4.6_x64.dmg', 22874223],
+  ['wzyrm_0.4.6_x64-setup.exe', 16463464],
+  ['wzyrm_0.4.6_x64_en-US.msi', 22581248],
+  ['wzyrm_0.4.6_amd64.AppImage', 100076024],
+  ['wzyrm_0.4.6_amd64.deb', 23767166],
   ['wzyrm-android-v0.4.6.apk', 2706867],
-  ['wzyrm-browser-extension-v0.4.6.zip', 52264],
+  ['wzyrm-browser-extension-v0.4.6.zip', 52263],
   ['SHA256SUMS.txt', 1999],
   ['wzyrm_0.4.6_aarch64.app.tar.gz', 22156339]
 ];

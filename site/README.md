@@ -1,6 +1,6 @@
 # wzyrm.com
 
-Static marketing site (`/`) and documentation (`/docs/`) for **wzyrm**. Zero build dependencies — runs on Node.js 20+ standard library.
+The interactive homepage (`/`) and documentation (`/docs/`) use Node.js 22.13+ with no npm dependencies. Run the build from a checkout of the repository. The homepage shares the app’s grid, voice memo, preview and icon code in `ui/src/`.
 
 ## Local preview
 
@@ -14,7 +14,11 @@ Open `http://127.0.0.1:4173/` or `http://127.0.0.1:4173/docs/`. Pass `-- --port 
 
 - `npm --prefix site run build` writes `site/dist/index.html`, `site/dist/docs/index.html`, `robots.txt`, `sitemap.xml`, and copies `site/public/`.
 - `npm --prefix site run preview` serves `site/dist/`.
-- `npm --prefix site test` runs the release catalog and device detection unit tests.
+- `npm --prefix site test` checks the homepage bundle, media, documentation links, release catalog and device detection.
+
+Edit the homepage in `site/pages/home.html` and `site/pages/home/`. Use `/#info`, `/#zone`, `/#download` or `/?channel=sound` to preview a specific view. The build gives scripts and media content-based URLs so they can be cached independently. Visitors’ changes to the demo stay in the current tab.
+
+To update the sample library, add originals to `site/pages/home/media/` or `chamber/`, reference them in the demo and run `npm --prefix site run previews` with ffmpeg and ffprobe installed. Commit the originals and generated previews together. The normal build uses the committed previews.
 
 Both `/` and `/docs/` query the public GitHub Releases API (`releases/latest`) client-side and update download URLs and version labels together when a newer complete release is live, falling back cleanly to the bundled release catalog in `site/public/assets/releases.js`.
 
