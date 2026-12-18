@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { byteRange } from './media.mjs';
 
 const dir = fileURLToPath(new URL('../dist/', import.meta.url));
 const build = () => execFileSync(process.execPath, [fileURLToPath(new URL('build.mjs', import.meta.url))]);
@@ -47,9 +48,8 @@ export function preview({ dev = false } = {}) {
       const type = types[extname(path)];
       const stat = statSync(file, { throwIfNoEntry: false });
       if (!type || !stat?.isFile()) return res.writeHead(404).end();
-      const range = req.method === 'GET' && /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
-      const start = range ? Number(range[1]) : 0;
-      const end = Math.min(range && range[2] ? Number(range[2]) : stat.size - 1, stat.size - 1);
+      const range = req.method === 'GET' ? byteRange(req.headers.range, stat.size) : null;
+      const { start, end } = range ?? { start: 0, end: stat.size - 1 };
       if (range && start > end) return res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size }).end();
       res.writeHead(range ? 206 : 200, {
         'Content-Type': type,

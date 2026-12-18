@@ -22,7 +22,9 @@ To update the sample library, add originals to `site/pages/home/media/` or `cham
 
 Both `/` and `/docs/` query the public GitHub Releases API (`releases/latest`) client-side and update download URLs and version labels together when a newer complete release is live, falling back cleanly to the bundled release catalog in `site/public/assets/releases.js`.
 
-## Cloudflare Workers (Static Assets)
+## Cloudflare Workers
+
+Only MP3 and MP4 files under `/media/` go through `scripts/media.mjs` for byte-range playback. The build writes file sizes to `dist/_headers` so the Worker can stream a slice without buffering the whole file. The homepage, docs, scripts and artwork stay on static asset hosting.
 
 Connect `user1303836/wzyrm` in Cloudflare Workers & Pages with:
 

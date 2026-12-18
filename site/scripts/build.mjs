@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { docs } from '../pages/docs.mjs';
@@ -16,6 +16,13 @@ const pages = new Map([
   ['/', home(dir)],
   ['/docs', docs()]
 ]);
+
+// The Workers asset binding omits Content-Length before the response reaches the edge.
+for (const file of readdirSync(join(dir, 'media'))) {
+  if (!/\.(mp3|mp4)$/.test(file)) continue;
+  const { size } = statSync(join(dir, 'media', file));
+  appendFileSync(join(dir, '_headers'), `\n/media/${file}\n  X-Asset-Size: ${size}\n`);
+}
 
 for (const [route, html] of pages) {
   mkdirSync(join(dir, route), { recursive: true });

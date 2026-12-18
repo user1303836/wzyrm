@@ -11,6 +11,7 @@
 *.db-wal
 
 # Frontend
+.wrangler/
 ui/node_modules/
 ui/dist/
 ui/.svelte-kit/
