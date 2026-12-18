@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-18
+
+Fixes Windows local hub auto-start failure (`error sending request for url (http://127.0.0.1:7433/api/v1/health)`), eliminates the spurious Windows Defender Firewall prompt on loopback-only startup, and polishes Connect Your Hub startup diagnostics across Windows, macOS, and Linux.
+
+### Fixed
+
+- **Windows Local Hub Auto-Start (`desktop/src-tauri/src/hub.rs`):** Fixed a Winsock loopback race where connecting to a closed `127.0.0.1:7433` port retries SYN packets for ~2.0s before `WSAECONNREFUSED`, tripping the 1.5s outer health-probe timeout (`is_connect() == false`) and aborting before ever spawning `wzyrmd.exe`. Uses a 600ms connector timeout (within a 2.5s request timeout and `no_proxy()`), extends post-spawn readiness polling to 25s for slow first-run Windows Defender scans while failing fast with exit codes + fresh `wzyrmd.log` tails on early exits, reuses an in-flight managed child on repeated clicks, adds `USERPROFILE` fallback + Windows `\\?\` prefix stripping, and replaces all raw `reqwest` errors with plain-English copy.
+- **No Spurious Windows Firewall Prompt & Faster `/api/v1/health` Startup (`internal/discovery/mdns.go`, `cmd/wzyrmd/main.go`, `internal/api/lan.go`):** Made mDNS multicast (`224.0.0.251:5353`) bind lazily only when Local Wi-Fi sharing is enabled or a LAN scan is requested (zero UDP sockets on loopback-only startup), and starts `httpSrv.Serve(ln)` before LAN/Tailscale initialization so `/api/v1/health` responds immediately.
+- **Connect Your Hub Onboarding & Local Error UX (`ui/src/lib/localHub.ts`, `OnboardingModal.svelte`, `App.svelte`, `api.ts`):** Handles Tauri string rejections, shows calm `"Starting local hub…"` progress (with a gentle cold-start reassurance after 3.5s) instead of falsely showing `"Local hub is stopped."`, guards against stale probe races and re-entry, retries brief post-start status hiccups, displays plain-English loopback errors + `"Show log in Explorer/Finder"`, and syncs automatically when WebSocket reconnects.
+
 ## [0.4.8] - 2026-12-18
 
 Focused macOS packaging & first-launch fix — eliminates the broken linker-only bundle signature (`"wzyrm" is damaged`) and adds the zero-quarantine `https://wzyrm.com/install.sh` one-line installer.
