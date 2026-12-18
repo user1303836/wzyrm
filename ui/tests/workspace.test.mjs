@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileTypeFilters, fileTypeMatches, filterQuery, matchesType, typeFilters, utilityActions } from '../src/lib/workspace.ts';
+import {
+  allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType,
+  readSavedViewMode, renameSavedViewMode, typeFilters, utilityActions, writeSavedViewMode
+} from '../src/lib/workspace.ts';
 import { savedViewState, workspaceState } from '../src/lib/navHistory.ts';
 
 test('Files offers disjoint file types and keeps the full post for scoped actions', () => {
@@ -66,4 +69,39 @@ test('the active filters generate a scoped saved search and keep the Scratchpad 
   assert.equal(filterQuery({ kind: 'lens', lens: 'media' }, 'all', 'on:2026-12-14'), 'type:media on:2026-12-14');
   assert.equal(filterQuery({ kind: 'tag', tag: 'studio' }, 'tab_dump'), 'tag:studio type:tab_dump');
   assert.equal(filterQuery({ kind: 'view', view: { query: 'in:#notes print' } }, 'link'), 'in:#notes print type:link');
+});
+
+test('semantic view mode is available beside Stream and Grid and persists per channel and in saved views', () => {
+  const ch = { kind: 'channel', slug: 'notes', threadId: null };
+  const thread = { kind: 'channel', slug: 'notes', threadId: 'th-1' };
+  const files = { kind: 'lens', lens: 'file' };
+  const audio = { kind: 'lens', lens: 'audio' };
+  const savedSemantic = { kind: 'view', view: { id: 'v1', query: 'in:#notes', view_state: { view_mode: 'semantic' } } };
+
+  assert.deepEqual(allowedViewModes(ch), ['stream', 'grid', 'semantic']);
+  assert.deepEqual(allowedViewModes(files), ['stream', 'grid', 'list', 'semantic']);
+  assert.deepEqual(allowedViewModes(audio), ['stream']);
+
+  let stored = writeSavedViewMode(null, ch, 'semantic');
+  stored = writeSavedViewMode(stored, thread, 'grid');
+  stored = writeSavedViewMode(stored, files, 'semantic');
+  assert.equal(readSavedViewMode(stored, ch), 'semantic');
+  assert.equal(readSavedViewMode(stored, thread), 'grid');
+  assert.equal(readSavedViewMode(stored, files), 'semantic');
+  assert.equal(readSavedViewMode(stored, savedSemantic), undefined);
+  assert.equal(readSavedViewMode('{bad json', ch), undefined);
+
+  // Disallowed mode ('list' on non-file channel) is ignored
+  assert.equal(writeSavedViewMode(stored, ch, 'list'), stored);
+
+  // Channel rename migrates both channel and thread entries
+  const migrated = renameSavedViewMode(stored, 'notes', 'research');
+  assert.equal(readSavedViewMode(migrated, { kind: 'channel', slug: 'research', threadId: null }), 'semantic');
+  assert.equal(readSavedViewMode(migrated, { kind: 'channel', slug: 'research', threadId: 'th-1' }), 'grid');
+  assert.equal(readSavedViewMode(migrated, ch), undefined);
+
+  // Saved Views round-trip view_mode: 'semantic'
+  const restored = workspaceState(savedSemantic);
+  assert.equal(restored.viewMode, 'semantic');
+  assert.equal(savedViewState(restored).view_mode, 'semantic');
 });

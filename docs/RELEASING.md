@@ -15,7 +15,7 @@
    ```bash
    ./scripts/bump-version.sh 0.2.0
    ```
-   This updates `internal/version/version.go`, `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/Cargo.lock`, `desktop/package.json`, `ui/package.json`, `extensions/browser/manifest.json`, `extensions/browser/popup.html`, and `mobile/android/app/build.gradle.kts`.
+   This updates `internal/version/version.go`, `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/Cargo.lock`, `desktop/package.json`, `ui/package.json`, `site/package.json`, `extensions/browser/manifest.json`, `extensions/browser/popup.html`, and `mobile/android/app/build.gradle.kts`.
 3. **Update `CHANGELOG.md`:**
    Move items from `## [Unreleased]` under `## [0.2.0] - YYYY-MM-DD`, update the comparison links at the bottom, and preview the extracted notes:
    ```bash
@@ -30,6 +30,18 @@
    ```
 5. **Verify the GitHub Actions release:**
    Watch `.github/workflows/release.yml` in the **Actions** tab (or `gh run watch`). Once all matrix jobs finish, `publish` attaches `SHA256SUMS.txt` and promotes the draft release to public.
+6. **Update the website (`site/`) release catalog and deploy:**
+   Once `vX.Y.Z` is public on GitHub Releases, fetch the exact uploaded asset sizes and update the website's static fallback catalog so offline/rate-limited visitors and initial HTML links point directly to the new release:
+   ```bash
+   gh release view vX.Y.Z --json assets --jq '.assets[] | [.name, .size] | @tsv'
+   ```
+   - Update `site/public/assets/releases.js`: bump `fallback = catalog('X.Y.Z')` and update the 9 exact byte counts in `bytes` (`silicon`, `intel`, `windows`, `msi`, `linux`, `deb`, `android`, `extension`, `checksums`).
+   - Update `site/test/release.mjs` (version and asset sizes) and `site/test/releases.test.mjs` (static fallback tag, floor checks, and mock release assertions).
+   - Confirm `site/package.json` matches `X.Y.Z` (already bumped by `./scripts/bump-version.sh`).
+   - Verify and rebuild the website, then commit and redeploy (`site/` on Cloudflare Workers):
+     ```bash
+     npm --prefix site test && npm --prefix site run build
+     ```
 
 > **Manual re-run:** You can also trigger `.github/workflows/release.yml` from **Actions -> Release -> Run workflow** with an existing tag (`vX.Y.Z`).
 

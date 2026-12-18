@@ -82,6 +82,7 @@ Read [docs/UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md) before editing anything 
 | `internal/webui/` | Embedded `ui/dist/` static bundle served by `wzyrmd` |
 | `ui/` | Shared Svelte 5 + TypeScript + Vite + Tailwind CSS v4 frontend (PWA + Tauri) |
 | `desktop/` | Tauri v2 (Rust) native desktop shell (native drag-out, local hub lifecycle, tray) |
+| `site/` | Static marketing homepage & docs (`wzyrm.com`, Cloudflare Workers static assets) |
 | `docs/` | Architecture, UI design system, onboarding, and future feature specs |
 
 ---
@@ -91,6 +92,9 @@ Read [docs/UI_DESIGN_GUIDE.md](docs/UI_DESIGN_GUIDE.md) before editing anything 
 ### Documentation & Code Hygiene
 * **Documentation hygiene:** Keep existing docs (`README.md`, `AGENTS.md`, `docs/*.md`) accurate and updated whenever features, CLI commands, or API/IPC contracts change, **but do NOT spam new markdown docs unnecessarily**. Avoid bloating agent context and the repository with redundant specs, changelogs, or summary files.
 * **Minimal code comments:** Keep code comments to what is minimally, absolutely necessary—only non-obvious invariants, edge-case traps, concurrency/lifecycle rules, or public contract caveats. Never narrate obvious code, restate symbol names, or add decorative banner comments.
+
+### Release & Website Sync (`site/`)
+* **Keep `site/` in lockstep on every release:** Whenever deploying or publishing a new `wzyrm` release (`vX.Y.Z`), update `site/package.json` via `./scripts/bump-version.sh` and—**once the GitHub Release assets are published**—update the website's bundled release fallback catalog and exact asset byte sizes in `site/public/assets/releases.js` (`fallback = catalog('X.Y.Z')` and `bytes`), sync the test fixtures/assertions in `site/test/release.mjs` and `site/test/releases.test.mjs`, verify with `npm --prefix site test && npm --prefix site run build`, and redeploy `site/`. Never leave `site/` pointing at a stale fallback version after a release.
 
 ### Go Backend (`internal/`, `cmd/`)
 * **Zero-CGO purity:** Keep `wzyrmd` and `wzyrm` pure Go (`modernc.org/sqlite`). Heavy optional tooling (ffmpeg, OCR, visual embeddings) runs out-of-process with graceful degradation.

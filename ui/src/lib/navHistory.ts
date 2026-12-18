@@ -1,7 +1,7 @@
 import { buildPresetDateFilter, type DateFilterValue } from './dateFilter.ts';
 import { sheetPreferences, sheetStorageKey, type SheetPreferences } from './contactSheet.ts';
 import { filesStorageKey, readFileSort, type FileColumn, type FileSort } from './filesView.ts';
-import { fileLensTypes } from './workspace.ts';
+import { fileLensTypes, readSavedViewMode, viewModeStorageKey, type ViewMode } from './workspace.ts';
 import type { LibraryHistory } from './library';
 import type { MediaPiece, Quote } from './pieces';
 import type { GlobalLens, GridDensity, ImageSignature, NavTarget, SavedView, SavedViewState, SearchSort, TypeFilter } from './types';
@@ -19,7 +19,7 @@ export interface QuickFindState {
 }
 
 export interface WorkspaceState {
-  viewMode: 'stream' | 'grid' | 'list';
+  viewMode: ViewMode;
   typeFilter: TypeFilter;
   dateFilter: DateFilterValue | null;
   sort: SearchSort;
@@ -61,20 +61,27 @@ export interface NavSnapshot extends WorkspaceState, TabDumpHistory {
   arenaFocusId?: string;
 }
 
-export function workspaceState(nav: NavTarget, defaultMode: WorkspaceState['viewMode'] = 'stream', library?: string | null): WorkspaceState {
+export function workspaceState(
+  nav: NavTarget,
+  defaultMode: WorkspaceState['viewMode'] = 'stream',
+  library?: string | null,
+  useSavedMode = true
+): WorkspaceState {
   const saved = nav.kind === 'view' ? nav.view.view_state : undefined;
   const date = saved?.date_filter;
   const lens = nav.kind === 'lens' ? nav.lens : null;
   const gridDensity = saved?.grid_density ?? 'standard';
-  let sheet = null, files = null;
+  let sheet = null, files = null, savedModes = null;
   if (library !== undefined) {
     try {
       sheet = localStorage.getItem(sheetStorageKey(library));
       files = localStorage.getItem(filesStorageKey(library));
+      if (useSavedMode && nav.kind !== 'view') savedModes = localStorage.getItem(viewModeStorageKey(library));
     } catch {}
   }
+  const rememberedMode = readSavedViewMode(savedModes, nav);
   return {
-    viewMode: saved?.view_mode ?? (lens === 'media' ? 'grid' : lens === 'file' ? 'list' : defaultMode),
+    viewMode: saved?.view_mode ?? rememberedMode ?? (lens === 'media' ? 'grid' : lens === 'file' ? 'list' : defaultMode),
     typeFilter: saved?.type_filter ?? 'all',
     dateFilter: date?.preset ? buildPresetDateFilter(date.preset) : date ?? null,
     sort: saved?.sort ?? 'newest',

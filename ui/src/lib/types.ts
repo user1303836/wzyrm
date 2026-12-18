@@ -29,7 +29,7 @@ export interface Channel {
   category_id?: string | null;
   position: number;
   kind: 'stream' | 'scratchpad';
-  default_view: 'stream' | 'grid';
+  default_view: 'stream' | 'grid' | 'semantic';
   default_ttl_sec?: number | null;
   item_count: number;
   pinned_count?: number;
@@ -234,7 +234,7 @@ export type SearchSort = 'newest' | 'oldest' | 'relevance';
 export type GridDensity = 'compact' | 'standard' | 'large';
 
 export interface SavedViewState {
-  view_mode?: 'stream' | 'grid' | 'list';
+  view_mode?: 'stream' | 'grid' | 'list' | 'semantic';
   type_filter?: TypeFilter;
   date_filter?: DateFilterValue | null;
   sort?: SearchSort;
@@ -953,4 +953,91 @@ export interface HandoffState {
   error?: string;
   started_at?: string;
   completed_at?: string;
+}
+
+export type SemanticGridMode = 'semantic' | 'color';
+
+export type SemanticCellKind =
+  | 'note'
+  | 'code'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'link'
+  | 'file'
+  | 'tab_dump';
+
+export interface SemanticGridCoord {
+  col: number;
+  row: number;
+}
+
+export interface SemanticGridBounds {
+  min_col: number;
+  max_col: number;
+  min_row: number;
+  max_row: number;
+}
+
+export interface SemanticGridTopic {
+  id: string;
+  label: string;
+  summary: string;
+  terms: string[];
+  color_slot: number;
+  dominant_color?: string;
+  count: number;
+  centroid: SemanticGridCoord;
+  anchor: SemanticGridCoord;
+  bounds: SemanticGridBounds;
+}
+
+export interface SemanticRelatedItem {
+  item_id: string;
+  title: string;
+  topic_id: string;
+  score: number;
+}
+
+export interface SemanticGridCell {
+  item_id: string;
+  col: number;
+  row: number;
+  topic_id: string;
+  title: string;
+  full_title: string;
+  excerpt: string;
+  kind: SemanticCellKind;
+  dominant_color?: string;
+  related: SemanticRelatedItem[];
+  item: Item;
+}
+
+export interface SemanticGridResponse {
+  version: 1;
+  seq: number;
+  mode: SemanticGridMode;
+  color_capable: boolean;
+  total_items: number;
+  item_count: number;
+  truncated: boolean;
+  cols: number;
+  rows: number;
+  topics: SemanticGridTopic[];
+  cells: SemanticGridCell[];
+  compute_ms: number;
+  cached: boolean;
+  method: string;
+}
+
+export interface SemanticGridQuery {
+  channel?: string;
+  threadId?: string | null;
+  lens?: string;
+  type?: string;
+  q?: string;
+  date?: { after?: string; before?: string } | null;
+  mode?: SemanticGridMode;
+  limit?: number;
+  topics?: number;
 }

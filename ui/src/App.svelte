@@ -47,6 +47,8 @@
     RoutingRule,
     SavedView,
     SavedViewState,
+    SemanticGridMode,
+    SemanticGridResponse,
     ServerInfo,
     StatusResponse,
     StorageMigrationState,
@@ -83,6 +85,7 @@
     type PageCursor,
     fetchItem,
     fetchPrefs,
+    fetchSemanticGrid,
     fetchStatus,
     fileLink,
     getAuthToken,
@@ -226,7 +229,10 @@
   import { installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
   import { lenses } from './lib/sidebar';
-  import { fileTypeFilters, fileTypeMatches, filterQuery, matchesType, typeFilters, utilityActions, type UtilityId } from './lib/workspace';
+  import {
+    allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, renameSavedViewMode,
+    typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
+  } from './lib/workspace';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
   import Icon from './components/Icon.svelte';
@@ -244,6 +250,7 @@
   import { hubLocation, hubPinControl, storageLocation } from './lib/hubPins';
   import { fileActionLabels, postActionLabels } from './lib/actionLabels';
   import MediaGrid from './components/MediaGrid.svelte';
+  import SemanticGrid from './components/SemanticGrid.svelte';
   import AudioBrowser from './components/AudioBrowser.svelte';
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
   import { sampleEditor } from './lib/audioEngine';
@@ -338,11 +345,7 @@
   let activeNav = $state<NavTarget>(startNav);
   const initialWorkspace = workspaceState(startNav, warm ? lastChannel!.default_view : 'stream', initialLibraryId);
   let viewMode = $state<WorkspaceState['viewMode']>(initialWorkspace.viewMode);
-  const viewModes = $derived<WorkspaceState['viewMode'][]>(
-    (activeNav.kind === 'lens' && activeNav.lens === 'file') ||
-    (activeNav.kind === 'view' && activeNav.view.view_state?.view_mode === 'list')
-      ? ['stream', 'grid', 'list'] : ['stream', 'grid']
-  );
+  const viewModes = $derived<WorkspaceState['viewMode'][]>(allowedViewModes(activeNav));
   let browseRef = $state<{
     escapeLayer: () => (() => void) | undefined;
     handleKey: (e: KeyboardEvent) => boolean;
@@ -351,6 +354,25 @@
     count: () => number;
     libraryHistory?: () => LibraryHistory;
   }>();
+  let semanticRef = $state<{
+    escapeLayer: () => (() => void) | undefined;
+    handleKey: (e: KeyboardEvent) => boolean;
+    selectItem: (itemId: string) => boolean;
+    visibleMedia: () => { att: Attachment; item: Item }[];
+    count: () => number;
+  }>();
+  let semanticMode = $state<SemanticGridMode>('semantic');
+  let semanticData = $state.raw<SemanticGridResponse | null>(null);
+  let semanticLoading = $state(false);
+  let semanticError = $state<string | null>(null);
+  let semanticUnsupported = $state(false);
+  let semanticRequest: AbortController | undefined;
+  let semanticRequestSeq = 0;
+  let semanticRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let semanticRevision = $state(0);
+  let semanticKey = '';
+  let semanticSliceKey = '';
+  let semanticLibraryId: string | null = null;
   let typeFilter = $state<TypeFilter>(initialWorkspace.typeFilter);
   let dateFilter = $state<DateFilterValue | null>(initialWorkspace.dateFilter);
   let sort = $state<WorkspaceState['sort']>(initialWorkspace.sort);
@@ -622,6 +644,7 @@
     const id = inspectedTarget.itemId;
     return (
       items.find((x) => x.id === id) ??
+      semanticData?.cells.find((c) => c.item_id === id)?.item ??
       pinnedItems.find((x) => x.id === id) ??
       threadReplies.find((x) => x.id === id) ??
       (activeReplyParent?.id === id ? activeReplyParent : null) ??
@@ -797,6 +820,7 @@
 
   const recentView = $derived(activeNav.kind === 'lens' && activeNav.lens === 'recent');
   const audioLens = $derived(activeNav.kind === 'lens' && activeNav.lens === 'audio');
+  const semanticView = $derived(!audioLens && viewMode === 'semantic');
   const libraryView = $derived(audioLens || viewMode === 'list');
   let libraryRevision = $state(0);
   let libraryRestore = $state.raw<LibraryHistory>();
@@ -816,12 +840,12 @@
 
   let audioBrowser = $state<ReturnType<typeof AudioBrowser>>();
   const headAtTop = $derived(viewMode !== 'stream' || recentView || sort !== 'newest');
-  const feedReady = $derived(libraryView ? feedCount !== null : !loadingFeed || items.length > 0);
+  const feedReady = $derived(libraryView ? feedCount !== null : semanticView ? !semanticLoading : !loadingFeed || items.length > 0);
   function atEnd(el: HTMLElement) {
     return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
   }
   $effect(() => {
-    if (!feedViewportEl || !feedReady) return;
+    if (!feedViewportEl || !feedReady || semanticView) return;
     if (viewMode !== 'stream' || recentView || audioLens) {
       const viewport = feedViewportEl, scroll = feedScroll;
       // Wait for the contact sheet's first width measurement before restoring a history offset.
@@ -844,7 +868,11 @@
   });
 
   const browseFile = $derived(browseRef?.focusedFile());
+  const semanticItems = $derived(semanticData?.cells.map((cell) => cell.item) ?? []);
   const toolbarItem = $derived(
+    (semanticView
+      ? semanticItems.find((item) => item.id === focusedItemId) ?? semanticItems[0]
+      : undefined) ??
     filteredItems.find((item) => item.id === (browseFile?.item_id ?? focusedItemId)) ??
     filteredItems.find((item) => item.id === selectedAttachments[0]?.item_id) ??
     filteredItems[0]
@@ -991,12 +1019,12 @@
 
   const previewFiles = $derived(lightboxEntry?.att.kind === 'file' || lightboxEntry?.att.kind === 'document');
   const lightboxList = $derived.by(() => {
-    if (viewMode === 'grid' && !activeArena && !previewFiles && lightboxEntry) {
-      const visible = browseRef?.visibleMedia?.();
+    if ((viewMode === 'grid' || viewMode === 'semantic') && !activeArena && !previewFiles && lightboxEntry) {
+      const visible = viewMode === 'semantic' ? semanticRef?.visibleMedia?.() : browseRef?.visibleMedia?.();
       if (visible?.some(({ att }) => att.id === lightboxEntry?.att.id)) return visible;
     }
     const list: { att: Attachment; item: Item }[] = [];
-    const src = arenaViewRef?.visibleBlocks() ?? (viewMode === 'grid' || recentView ? filteredItems : streamItems);
+    const src = arenaViewRef?.visibleBlocks() ?? (semanticView ? semanticItems : viewMode === 'grid' || recentView ? filteredItems : streamItems);
     for (const it of src) {
       for (const att of it.attachments ?? []) {
         if (previewFiles ? att.kind === 'file' || att.kind === 'document' : att.kind === 'image' || att.kind === 'video') {
@@ -1723,7 +1751,16 @@
     savingFilter = true;
     const name = viewDraft.name.trim();
     try {
-      await handlePinView(name, viewDraft.query.trim(), savedViewState(currentWorkspace));
+      const state = savedViewState(currentWorkspace);
+      try {
+        await handlePinView(name, viewDraft.query.trim(), state);
+      } catch (err) {
+        if (err instanceof HttpError && err.status === 400 && state.view_mode === 'semantic') {
+          await handlePinView(name, viewDraft.query.trim(), { ...state, view_mode: 'grid' });
+        } else {
+          throw err;
+        }
+      }
       showToast(`Saved view "${name}"`);
       viewDraft = null;
     } catch {
@@ -1852,6 +1889,18 @@
     }
   }
 
+  async function keepItemsOnShelf(clusterItems: Item[]) {
+    if (!clusterItems.length) return;
+    try {
+      const store = shelf;
+      const entries = clusterItems.map((item) => shelfEntry(item));
+      const { added } = await store.add(entries);
+      if (store === shelf) showToast(addedMessage(added, entries.length));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not add cluster to shelf');
+    }
+  }
+
   async function keepSelectionOnShelf() {
     await keepEntriesOnShelf(selectedEntries);
   }
@@ -1859,7 +1908,7 @@
   async function keepEntriesOnShelf(entries: ShelfTarget[]) {
     const store = shelf;
     const selection = selectedEntries;
-    const sources = [...items, ...threadReplies, ...pinnedItems, ...selectedPosts, activeReplyParent, inspectedItem];
+    const sources = [...items, ...semanticItems, ...threadReplies, ...pinnedItems, ...selectedPosts, activeReplyParent, inspectedItem];
     const owners = new Map(sources.filter((it): it is Item => !!it).map(it => [it.id, it]));
     try {
       const missing = [...new Set(entries.map(entry => entry.item_id))].filter(id => !owners.has(id));
@@ -2383,6 +2432,13 @@
   }
 
   function applyChannelUpdate(updated: ChannelUpdate) {
+    if (updated.old_slug && updated.old_slug !== updated.slug) {
+      try {
+        const key = viewModeStorageKey(activeLibraryId);
+        const migrated = renameSavedViewMode(localStorage.getItem(key), updated.old_slug, updated.slug);
+        if (migrated !== null) localStorage.setItem(key, migrated);
+      } catch {}
+    }
     const next = mergeChannel(channels, updated);
     if (next !== channels) {
       channelRevision++;
@@ -2993,8 +3049,119 @@
     });
   }
 
+  function semanticSliceId(nav: NavTarget, mode: SemanticGridMode): string {
+    const dateKey = resolvedDateFilter?.cacheKey ?? '';
+    const base =
+      nav.kind === 'channel'
+        ? `ch:${nav.slug}:${nav.threadId ?? ''}`
+        : nav.kind === 'lens'
+          ? `lens:${nav.lens}`
+          : nav.kind === 'tag'
+            ? `tag:${nav.tag}`
+            : `view:${nav.view.id}:${nav.view.query}`;
+    return [base, typeFilter, dateKey, mode].join('|');
+  }
+
+  function semanticScopeKey(nav: NavTarget, mode: SemanticGridMode): string {
+    return [activeLibraryId ?? '', connectionRevision, semanticSliceId(nav, mode)].join('|');
+  }
+
+  async function loadSemanticGrid(opts: { silent?: boolean } = {}) {
+    if (audioLens || viewMode !== 'semantic') return;
+    const nav = activeNav;
+    const mode = semanticMode;
+    const slice = semanticSliceId(nav, mode);
+    const key = semanticScopeKey(nav, mode);
+    const sameSlice = key === semanticKey;
+    const bootstrapResolved = semanticLibraryId === null && activeLibraryId !== null && slice === semanticSliceKey;
+    const keepVisible = sameSlice || bootstrapResolved;
+    const reqSeq = ++semanticRequestSeq;
+    semanticRequest?.abort();
+    const controller = semanticRequest = new AbortController();
+    if (!opts.silent && !bootstrapResolved || !keepVisible) {
+      semanticLoading = true;
+      semanticError = null;
+      if (!keepVisible) {
+        semanticData = null;
+        semanticUnsupported = false;
+      }
+    }
+    const date = resolvedDateFilter;
+    const isSearchNav = nav.kind === 'tag' || nav.kind === 'view';
+    const query = isSearchNav
+      ? {
+          q: filterQuery(nav, typeFilter, date?.searchExpr) || workspaceQuery(nav),
+          mode,
+          limit: 250
+        }
+      : {
+          channel: nav.kind === 'channel' ? nav.slug : undefined,
+          threadId: nav.kind === 'channel' ? nav.threadId : undefined,
+          lens: nav.kind === 'lens' ? nav.lens : undefined,
+          type: typeFilter === 'all' ? undefined : typeFilter,
+          date,
+          mode,
+          limit: 250
+        };
+    try {
+      const res = await fetchSemanticGrid(query, controller.signal);
+      if (controller.signal.aborted || reqSeq !== semanticRequestSeq) return;
+      const hydrated: SemanticGridResponse = {
+        ...res,
+        cells: (res.cells ?? []).map((cell) => ({ ...cell, item: currentChannels.item(cell.item) }))
+      };
+      semanticKey = key;
+      semanticSliceKey = slice;
+      semanticLibraryId = activeLibraryId;
+      semanticData = hydrated;
+      semanticUnsupported = false;
+      semanticError = null;
+      feedCount = hydrated.total_items;
+      archiveCount = hydrated.total_items;
+    } catch (err) {
+      if (controller.signal.aborted || reqSeq !== semanticRequestSeq) return;
+      if (err instanceof HttpError && err.status === 404) {
+        semanticKey = key;
+        semanticSliceKey = slice;
+        semanticLibraryId = activeLibraryId;
+        semanticData = null;
+        semanticUnsupported = true;
+        semanticError = null;
+      } else if (!opts.silent || !keepVisible) {
+        semanticError = err instanceof Error && err.message ? err.message : 'Unable to load semantic map';
+      }
+    } finally {
+      if (reqSeq === semanticRequestSeq) {
+        semanticLoading = false;
+      }
+    }
+  }
+
+  function scheduleSemanticRefresh() {
+    if (!semanticView) return;
+    clearTimeout(semanticRefreshTimer);
+    semanticRefreshTimer = setTimeout(() => {
+      if (semanticView) semanticRevision++;
+    }, 240);
+  }
+
+  $effect(() => {
+    if (auxiliaryWindow || isPairRoute || audioLens || viewMode !== 'semantic') {
+      semanticRequest?.abort();
+      clearTimeout(semanticRefreshTimer);
+      return;
+    }
+    const key = semanticScopeKey(activeNav, semanticMode);
+    void semanticRevision;
+    const silent = semanticKey === key && semanticData !== null;
+    untrack(() => {
+      void loadSemanticGrid({ silent });
+    });
+  });
+
   function scheduleFeedCount() {
     if (libraryView) { libraryRevision++; return; }
+    if (semanticView) { scheduleSemanticRefresh(); return; }
     clearTimeout(countTimer);
     countRequest?.abort();
     countTimer = setTimeout(async () => {
@@ -3011,7 +3178,7 @@
 
   function checkFeedPosition() {
     const viewport = feedViewportEl;
-    if (libraryView || !viewport || loadingFeed || feedError || !items.length) return;
+    if (libraryView || semanticView || !viewport || loadingFeed || feedError || !items.length) return;
     const edges = feedEdges(viewport, headAtTop);
     awayFromLatest = edges.away;
     if (pendingFeedChanges || historyRequest || historyError) return;
@@ -3105,11 +3272,11 @@
     clearTimeout(countTimer);
     countRequest?.abort();
     historyError = false;
-    if (libraryView) {
+    if (libraryView || semanticView) {
       pendingFeedChanges = null;
       loadingFeed = false;
       feedError = null;
-      libraryRevision++;
+      if (libraryView) libraryRevision++;
       return;
     }
     const request = feedSearch = new AbortController();
@@ -3361,7 +3528,7 @@
   function handleChangeDateFilter(next: DateFilterValue | null) {
     const before = captureNavigation();
     dateFilter = next;
-    loadingFeed = true;
+    if (!semanticView) loadingFeed = true;
     feedError = null;
     items = [];
     void loadFeed(activeNav);
@@ -3386,18 +3553,29 @@
     if (mode === viewMode) return;
     const before = captureNavigation();
     const viewport = feedViewportEl;
-    const anchor = viewport && captureFeedAnchor(viewport, focusedItemId);
+    const anchor = viewport && before.viewMode !== 'semantic' ? captureFeedAnchor(viewport, focusedItemId) : null;
     const refocus = viewport?.contains(document.activeElement);
-    if (focusedItemId && focusedItemId !== anchor?.id) focusedItemId = null;
+    if (focusedItemId && focusedItemId !== anchor?.id && mode !== 'semantic') focusedItemId = null;
     viewMode = mode;
+    if (activeNav.kind !== 'view') {
+      try {
+        const storageKey = viewModeStorageKey(activeLibraryId);
+        const updated = writeSavedViewMode(localStorage.getItem(storageKey), activeNav, mode);
+        if (updated !== null) localStorage.setItem(storageKey, updated);
+      } catch {}
+    }
     if (mode === 'list' || before.viewMode === 'list') {
       items = [];
       void loadFeed(activeNav);
-    } else resetFeedScroll();
+    } else if (before.viewMode === 'semantic' && mode !== 'semantic' && items.length === 0) {
+      void loadFeed(activeNav);
+    } else if (mode !== 'semantic') {
+      resetFeedScroll();
+    }
     const scroll = feedScroll;
-    void tick().then(checkFeedPosition);
+    if (mode !== 'semantic') void tick().then(checkFeedPosition);
     navigation.push(before);
-    if (viewport && anchor) void tick().then(async () => {
+    if (viewport && anchor && mode !== 'semantic') void tick().then(async () => {
       // Grid attaches its scroll position after its first width measurement.
       if (mode === 'grid') await tick();
       if (scroll !== feedScroll || viewport !== feedViewportEl) return;
@@ -3657,7 +3835,7 @@
     openingDefault = false;
     const before = restore || initial ? null : captureNavigation();
     const channel = nav.kind === 'channel' && channels.find((c) => c.slug === nav.slug);
-    const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId);
+    const workspace = restore ?? workspaceState(nav, !jump && channel ? channel.default_view : 'stream', activeLibraryId, !jump);
     if (before && !jump && !before.quickFind && !activeArena && !activeTabDumpId && !readerLink && !lightboxEntry &&
         sameWorkspace(before, { ...before, ...workspace, activeNav: nav })) return;
     overlayRequest?.abort();
@@ -3667,6 +3845,7 @@
     if ($sampleEditor) sampleEditor.set(null);
     readerLink = lightboxEntry = null;
     pickedCapture = undefined;
+    semanticMode = 'semantic';
     activeNav = nav;
     if (recentView) freshDeviceSaves = [];
     revealFeed();
@@ -3678,7 +3857,7 @@
     showNewThread = false;
     focusedItemId = restore?.focusedItemId ?? jump?.id ?? null;
     clearSelection();
-    loadingFeed = true;
+    loadingFeed = workspace.viewMode !== 'semantic';
     feedError = null;
     items = [];
 
@@ -4447,6 +4626,7 @@
 
     if (ev.type === 'views.updated') {
       invalidateFeeds();
+      scheduleSemanticRefresh();
       if (Array.isArray(ev.payload)) {
         replaceSavedViews(ev.payload as SavedView[]);
       } else {
@@ -4541,6 +4721,7 @@
       ev.type === 'thread.deleted'
     ) {
       invalidateFeeds();
+      scheduleSemanticRefresh();
       if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted') handleContainerRemoved(ev);
       await refreshBootstrap();
       return;
@@ -4564,6 +4745,7 @@
     }
     if (ev.type === 'item.deleted' && ev.item_id) {
       handleItemRemoved(ev.item_id);
+      scheduleSemanticRefresh();
       refreshLive(null);
       return;
     }
@@ -4577,6 +4759,7 @@
         ev.type === 'attachment.added' ||
         ev.type === 'link.ready')
     ) {
+      scheduleSemanticRefresh();
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
@@ -4814,7 +4997,7 @@
       !quietMode && mobileSidebarOpen && (() => mobileSidebarOpen = false),
       !quietMode && showNewThread && (() => { showNewThread = false; newThreadTitle = ''; }),
       !hiddenDrawer && (aroundAnchor || inspectedTarget || activeReplyParent || pinnedDrawerOpen) && closeDrawers,
-      browseRef?.escapeLayer(),
+      (semanticView ? semanticRef?.escapeLayer() : browseRef?.escapeLayer()),
       quietMode && toggleQuietMode,
       selectedIds.size > 0 && clearSelection,
       !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
@@ -4886,8 +5069,9 @@
       const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
       const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
       const fileId = (hover || focused)?.dataset.previewId;
-      const item = fileId ? filteredItems.find(row => row.attachments?.some(att => att.id === fileId))
-        : filteredItems.find(row => row.id === (browseFile?.item_id ?? focusedItemId));
+      const item = fileId
+        ? (semanticView ? semanticItems : filteredItems).find(row => row.attachments?.some(att => att.id === fileId))
+        : (semanticView ? semanticItems : filteredItems).find(row => row.id === (browseFile?.item_id ?? focusedItemId));
       if (selectedAttachments.length || item) {
         e.preventDefault();
         if (e.repeat) return;
@@ -4898,6 +5082,11 @@
     }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
+      e.preventDefault();
+      return;
+    }
+    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena && !activeTabDumpId &&
+        semanticView && semanticRef?.handleKey(e)) {
       e.preventDefault();
       return;
     }
@@ -5002,7 +5191,7 @@
       }
     }
 
-    if (!modalActive && !activeArena && !activeTabDumpId && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
+    if (!modalActive && !activeArena && !activeTabDumpId && !semanticView && !editing && !mobileSidebarOpen && e.key.startsWith('Arrow')) {
       stepFocusedItem(e);
       if (e.defaultPrevented) return;
     }
@@ -5694,12 +5883,16 @@
                   {formatTTL(activeChannel.default_ttl_sec)}
                 </span>
               {/if}
-              {#if !loadingFeed && !feedError && (feedCount !== null ? (feedCount > 0 || hasFilters || libraryView) : !libraryView && filteredItems.length > 0)}
+              {#if !(semanticView ? semanticLoading || semanticUnsupported : loadingFeed) && !(semanticView ? semanticError : feedError) && (semanticView ? semanticData !== null : feedCount !== null ? (feedCount > 0 || hasFilters || libraryView) : !libraryView && filteredItems.length > 0)}
                 <span data-tauri-drag-region data-feed-count class="font-mono-meta text-[11px] text-[var(--ink-muted)] hidden @[340px]/toolbar:inline shrink-0 ml-0.5"
                   title={libraryView ? 'Matching files' : hasFilters ? 'Matching posts in this archive' : 'Total posts'}>
-                  {feedCount !== null
-                    ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
-                    : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
+                  {#if semanticView && semanticData}
+                    {semanticData.truncated ? `${semanticData.item_count.toLocaleString()} of ${semanticData.total_items.toLocaleString()}` : semanticData.total_items.toLocaleString()}
+                  {:else}
+                    {feedCount !== null
+                      ? (archiveCount !== null && archiveCount !== feedCount ? `${feedCount.toLocaleString()} of ${archiveCount.toLocaleString()}` : feedCount.toLocaleString())
+                      : (browseRef?.count() ?? filteredItems.length).toLocaleString()}
+                  {/if}
                 </span>
               {/if}
             </div>
@@ -5713,11 +5906,23 @@
             {#if !audioLens}
             <div class="view-switch" role="group" aria-label="View mode">
               {#each viewModes as mode}
-                {@const label = mode === 'stream' ? 'Stream' : mode === 'grid' ? 'Grid' : 'List'}
+                {@const label = mode === 'stream' ? 'Stream' : mode === 'grid' ? 'Grid' : mode === 'semantic' ? 'Semantic' : 'List'}
                 <button type="button" class="header-button" aria-pressed={viewMode === mode} aria-label={label}
+                  data-view-mode={mode}
                   data-shortcut={formatComboDisplay(hotkeys.toggle_view)}
                   onclick={() => changeViewMode(mode)}>
-                  <Icon name={mode === 'stream' ? 'list' : mode === 'grid' ? 'grid' : 'table'} size={14} />
+                  {#if mode === 'semantic'}
+                    <svg data-icon="semantic-grid" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                      class="shrink-0" aria-hidden="true">
+                      <rect x="3" y="3" width="8" height="6" rx="1" />
+                      <rect x="14" y="3" width="7" height="10" rx="1" />
+                      <rect x="3" y="12" width="8" height="9" rx="1" />
+                      <rect x="14" y="16" width="7" height="5" rx="1" />
+                    </svg>
+                  {:else}
+                    <Icon name={mode === 'stream' ? 'list' : mode === 'grid' ? 'grid' : 'table'} size={14} />
+                  {/if}
                   <span class="hidden @[520px]/toolbar:inline">{label}</span>
                 </button>
               {/each}
@@ -5900,9 +6105,49 @@
               const id = e.target instanceof Element && e.target.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
               if (id) focusedItemId = id;
             }}
-            class={['flex-1 overflow-y-auto', !audioLens && viewMode === 'stream' && 'px-3 sm:px-6 py-4']}
+            class={[
+              'flex-1',
+              semanticView ? 'overflow-hidden flex flex-col min-h-0' : 'overflow-y-auto',
+              !audioLens && viewMode === 'stream' && 'px-3 sm:px-6 py-4'
+            ]}
             style:margin-bottom={actionsHeight ? `${actionsHeight + 20}px` : undefined}>
-            {#if loadingFeed && filteredItems.length === 0}
+            {#if semanticView}
+              <SemanticGrid
+                bind:this={semanticRef}
+                data={semanticData}
+                loading={semanticLoading}
+                error={semanticError}
+                unsupported={semanticUnsupported}
+                mode={semanticMode}
+                onModeChange={(next) => { semanticMode = next; }}
+                themeKey={resolvedTheme}
+                {quietMode}
+                activeNavKind={activeNav.kind}
+                selectedItemId={focusedItemId}
+                {selectedIds}
+                {selectedPosts}
+                {selectedAttachments}
+                {storageAvailable}
+                {storageVolumeLabel}
+                onReconnectStorage={handleReconnectStorage}
+                onRetry={() => void loadSemanticGrid()}
+                onSwitchToGrid={() => changeViewMode('grid')}
+                onFocusItem={(item) => { focusedItemId = item?.id ?? null; }}
+                onSelectFiles={selectFiles}
+                onOpenLightbox={openLightbox}
+                onOpenReader={openReader}
+                onInspectItem={(item, attachmentId) => openInspector(item, attachmentId)}
+                onJumpItem={jumpToResult}
+                onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}
+                onClickTag={(tag) => selectNav({ kind: 'tag', tag })}
+                onAddToShelf={(item, att) => void keepOnShelf(item, att)}
+                onAddItemsToShelf={(clusterItems) => void keepItemsOnShelf(clusterItems)}
+                onDownloadAttachment={handleDownloadSingleAttachment}
+                onItemContextMenu={(e, item) => openItemContextMenu(e, item)}
+                onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item)}
+                onDragError={(msg) => showToast(msg)}
+              />
+            {:else if loadingFeed && filteredItems.length === 0}
               <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
                 <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
@@ -6162,7 +6407,7 @@
             {/if}
           </div>
 
-          {#if newItemCount && (!hasNewer && !awayFromLatest && !historyError || latestAtTop)}
+          {#if !semanticView && newItemCount && (!hasNewer && !awayFromLatest && !historyError || latestAtTop)}
             <button type="button" class="new-items" data-wzyrm-part="new-items" aria-live="polite"
               style:bottom={latestAtTop ? undefined : (actionsHeight ? actionsHeight + 28 : 12) + 'px'}
               style:top={latestAtTop ? '12px' : undefined} onclick={showLatest}>
@@ -6170,7 +6415,7 @@
               <Icon name="arrow-up" size={14} class={latestAtTop ? '' : 'rotate-180'} />
             </button>
           {/if}
-          {#if !loadingFeed && !feedError && (hasNewer || awayFromLatest || historyError)}
+          {#if !semanticView && !loadingFeed && !feedError && (hasNewer || awayFromLatest || historyError)}
             <div class="absolute inset-x-0 flex justify-center gap-2 pointer-events-none" style:bottom={`${actionsHeight ? actionsHeight + 32 : 14}px`}>
               {#if historyError}
                 <button type="button" class="jump-latest" onclick={() => { historyError = false; checkFeedPosition(); }}>Retry loading history</button>
@@ -6213,7 +6458,7 @@
         {/if}
         {#key activeLibraryId}
           <ShelfBar {shelf} {channels} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
-            getItems={() => [...items, ...threadReplies, ...pinnedItems]}
+            getItems={() => [...items, ...semanticItems, ...threadReplies, ...pinnedItems]}
             onRemoved={(message, restore, id) => offerUndo(message, restore, 'shelf:' + id)}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
         {/key}

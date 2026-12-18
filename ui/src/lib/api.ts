@@ -52,6 +52,8 @@ import type {
   SavedView,
   SavedViewState,
   SearchSort,
+  SemanticGridQuery,
+  SemanticGridResponse,
   ShareLink,
   ShareStatus,
   StatusResponse,
@@ -723,6 +725,29 @@ export async function fetchLibraryPage(query: LibraryQuery, offset: number, limi
   return page(offset, limit);
 }
 
+export async function fetchSemanticGrid(
+  query: SemanticGridQuery,
+  signal?: AbortSignal
+): Promise<SemanticGridResponse> {
+  const p = new URLSearchParams();
+  if (query.q !== undefined && query.q !== '') {
+    p.set('q', query.q);
+  } else {
+    if (query.channel) p.set('channel', query.channel);
+    if (query.threadId) p.set('thread_id', query.threadId);
+    if (query.lens && query.lens !== 'everything') p.set('lens', query.lens === 'file' ? 'files' : query.lens);
+    if (query.lens === 'recent') p.set('device', detectDefaultDevice());
+    if (query.type && query.type !== 'all') p.set('type', query.type);
+    if (query.date?.after) p.set('after', query.date.after);
+    if (query.date?.before) p.set('before', query.date.before);
+  }
+  if (query.mode && query.mode !== 'semantic') p.set('mode', query.mode);
+  if (query.limit) p.set('limit', String(query.limit));
+  if (query.topics) p.set('topics', String(query.topics));
+  const qs = p.toString();
+  return reqJSON<SemanticGridResponse>(qs ? `/api/v1/semantic-grid?${qs}` : '/api/v1/semantic-grid', { signal });
+}
+
 export async function fetchItemsPage(opts: {
   channel?: string;
   threadId?: string | null;
@@ -936,7 +961,7 @@ export async function createChannel(payload: {
   icon?: string;
   category_id?: string | null;
   kind?: 'stream' | 'scratchpad';
-  default_view?: 'stream' | 'grid';
+  default_view?: 'stream' | 'grid' | 'semantic';
   default_ttl_sec?: number | null;
 }): Promise<Channel> {
   return reqJSON<Channel>('/api/v1/channels', {

@@ -73,8 +73,9 @@ replace_once(
     rf'\g<1>{new_ver}\g<3>',
 )
 
-# 3. UI package.json
+# 3. UI & website package.json
 update_json_version("ui/package.json", new_ver)
+update_json_version("site/package.json", new_ver)
 
 # 4. Browser extension MV3 manifest (numeric X.Y.Z only) + popup footer badge
 update_json_version("extensions/browser/manifest.json", mv3_ver)
@@ -122,4 +123,5 @@ with open(gradle_path, "w", encoding="utf-8") as f:
     f.write(gradle_text)
 
 print(f"Bumped wzyrm to v{new_ver} (MV3: {mv3_ver}, Android versionCode: {next_code})")
+print(f"Reminder: after v{new_ver} is published on GitHub Releases, update site/public/assets/releases.js (fallback version + asset bytes) and site/test/release*.mjs, then run `npm --prefix site test && npm --prefix site run build`.")
 PY

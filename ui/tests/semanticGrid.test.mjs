@@ -1,0 +1,390 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  cellRect,
+  clampCamera,
+  classifyRelatedItems,
+  computeAffinityArcs,
+  computeGridMetrics,
+  computeIslandLabels,
+  computeTerritoryGeometry,
+  contrastRatio,
+  filterSemanticCells,
+  findNeighborCell,
+  fitCamera,
+  fitTopicCamera,
+  focusCellCamera,
+  formatZoomMultiplier,
+  generateMiniWaveform,
+  generateTextSkeleton,
+  getTopicColorToken,
+  isEditableTarget,
+  islandLabelOpacity,
+  lodTierForZoom,
+  panCamera,
+  parseHexColor,
+  stepZoomMultiplier,
+  zoomAroundPoint,
+  zoomBounds,
+  zoomMultiplier
+} from '../src/lib/semanticGrid.ts';
+
+function makeCell(overrides) {
+  const id = overrides.item_id ?? 'item-1';
+  return {
+    item_id: id,
+    col: 0,
+    row: 0,
+    topic_id: 'topic-a',
+    title: 'Note',
+    full_title: 'Sample Note',
+    excerpt: 'Sample excerpt body',
+    kind: 'note',
+    related: [],
+    item: {
+      id,
+      seq: 1,
+      channel_id: 'ch-1',
+      channel_slug: 'general',
+      author_kind: 'user',
+      author_name: 'alex',
+      body: 'Sample excerpt body',
+      pinned: false,
+      created_at: '2026-01-01T12:00:00Z',
+      updated_at: '2026-01-01T12:00:00Z',
+      tags: [],
+      attachments: [],
+      links: []
+    },
+    ...overrides
+  };
+}
+
+function makeTopic(overrides) {
+  return {
+    id: 'topic-a',
+    label: 'Systems',
+    summary: 'Notes about systems design.',
+    terms: ['architecture', 'cache'],
+    color_slot: 0,
+    count: 2,
+    centroid: { col: 0.5, row: 0.5 },
+    anchor: { col: 0, row: 0 },
+    bounds: { min_col: 0, max_col: 1, min_row: 0, max_row: 1 },
+    ...overrides
+  };
+}
+
+test('palette tokens meet WCAG AA contrast across all 5 built-in themes and 10 slots', () => {
+  const themes = ['light', 'paper', 'mono', 'dark', 'charcoal'];
+  for (const theme of themes) {
+    for (let slot = 0; slot < 10; slot++) {
+      const tok = getTopicColorToken(slot, theme);
+      assert.ok(
+        contrastRatio(tok.surface, tok.ink) >= 7.0,
+        `${theme}[${slot}] primary ink contrast too low`
+      );
+      assert.ok(
+        contrastRatio(tok.surface, tok.inkMuted) >= 4.5,
+        `${theme}[${slot}] muted ink contrast too low`
+      );
+      assert.ok(
+        contrastRatio(tok.selectedBg, tok.selectedInk) >= 7.0,
+        `${theme}[${slot}] selected ink contrast too low`
+      );
+      assert.ok(
+        contrastRatio(tok.selectedBg, tok.selectedMuted) >= 4.5,
+        `${theme}[${slot}] selected muted ink contrast too low`
+      );
+      if (theme === 'mono') {
+        for (const hex of [tok.swatch, tok.surface, tok.contour, tok.ink]) {
+          const rgb = parseHexColor(hex);
+          assert.ok(rgb, `mono token ${hex} should be valid hex`);
+          assert.equal(rgb[0], rgb[1]);
+          assert.equal(rgb[1], rgb[2]);
+        }
+      }
+    }
+  }
+});
+
+test('color perspective mode adopts valid dominant hex while keeping WCAG contrast and safe fallbacks', () => {
+  for (const hex of ['#ffff00', '#000000', '#ffffff', '#e4572e', '#1c6ea4']) {
+    for (const theme of ['light', 'dark', 'charcoal']) {
+      const tok = getTopicColorToken(2, theme, hex, true);
+      assert.equal(tok.swatch.toLowerCase(), hex);
+      assert.ok(contrastRatio(tok.surface, tok.ink) >= 4.5, `contrast failed for ${hex} on ${theme}`);
+    }
+  }
+  const fallback = getTopicColorToken(-3, 'dark', 'not-a-color', true);
+  assert.equal(fallback.slot, 7);
+  assert.ok(parseHexColor(fallback.swatch));
+});
+
+test('camera fit handles 0, 1, 2, and zero-viewport grids without NaN or Infinity', () => {
+  const empty = computeGridMetrics(0, 0, 0);
+  const fitEmpty = fitCamera(empty, { width: 1200, height: 800 });
+  assert.deepEqual(fitEmpty, { camera: { tx: 0, ty: 0, scale: 1 }, baseScale: 1 });
+
+  const one = computeGridMetrics(1, 1, 1);
+  const fitZeroVp = fitCamera(one, { width: 0, height: 0 });
+  assert.ok(Number.isFinite(fitZeroVp.camera.tx) && Number.isFinite(fitZeroVp.camera.scale));
+
+  const fitOne = fitCamera(one, { width: 1200, height: 800 });
+  assert.ok(fitOne.baseScale > 0 && fitOne.baseScale <= 1.45);
+  assert.ok(Number.isFinite(fitOne.camera.tx) && Number.isFinite(fitOne.camera.ty));
+
+  const two = computeGridMetrics(2, 1, 2);
+  const fitTwo = fitCamera(two, { width: 1000, height: 700 });
+  assert.ok(fitTwo.baseScale > 0 && fitTwo.baseScale <= 1.45);
+});
+
+test('zoomAroundPoint preserves world coordinate under anchor and clamps to zoom bounds', () => {
+  const metrics = computeGridMetrics(8, 7, 56);
+  const viewport = { width: 1100, height: 720 };
+  const { camera, baseScale } = fitCamera(metrics, viewport);
+  const anchor = { x: 420, y: 310 };
+
+  const worldBeforeX = (anchor.x - camera.tx) / camera.scale;
+  const worldBeforeY = (anchor.y - camera.ty) / camera.scale;
+
+  const zoomed = zoomAroundPoint(camera, baseScale * 2.2, anchor.x, anchor.y, metrics, viewport, baseScale);
+  const worldAfterX = (anchor.x - zoomed.tx) / zoomed.scale;
+  const worldAfterY = (anchor.y - zoomed.ty) / zoomed.scale;
+
+  assert.ok(Math.abs(zoomed.scale - baseScale * 2.2) < 1e-6);
+  assert.ok(Math.abs(worldAfterX - worldBeforeX) < 1e-3);
+  assert.ok(Math.abs(worldAfterY - worldBeforeY) < 1e-3);
+
+  const bounds = zoomBounds(baseScale);
+  const tooHigh = zoomAroundPoint(camera, 999, anchor.x, anchor.y, metrics, viewport, baseScale);
+  assert.equal(tooHigh.scale, bounds.maxScale);
+  const tooLow = zoomAroundPoint(camera, 0.001, anchor.x, anchor.y, metrics, viewport, baseScale);
+  assert.equal(tooLow.scale, bounds.minScale);
+});
+
+test('fitTopicCamera centers topic bounds comfortably inside viewport', () => {
+  const metrics = computeGridMetrics(8, 7, 56);
+  const viewport = { width: 1000, height: 700 };
+  const { baseScale } = fitCamera(metrics, viewport);
+  const topicBounds = { min_col: 4, max_col: 6, min_row: 3, max_row: 5 };
+  const cam = fitTopicCamera(topicBounds, metrics, viewport, baseScale);
+
+  assert.ok(cam.scale >= baseScale);
+  const tl = cellRect(topicBounds.min_col, topicBounds.min_row, metrics);
+  const br = cellRect(topicBounds.max_col, topicBounds.max_row, metrics);
+  const left = tl.x * cam.scale + cam.tx;
+  const top = tl.y * cam.scale + cam.ty;
+  const right = (br.x + br.width) * cam.scale + cam.tx;
+  const bottom = (br.y + br.height) * cam.scale + cam.ty;
+
+  assert.ok(left >= 0 && top >= 0);
+  assert.ok(right <= viewport.width + 1 && bottom <= viewport.height + 1);
+});
+
+test('focusCellCamera stays steady inside safe zone and glides minimally when offscreen', () => {
+  const metrics = computeGridMetrics(8, 7, 56);
+  const viewport = { width: 900, height: 600 };
+  const { camera, baseScale } = fitCamera(metrics, viewport);
+  const zoomed = zoomAroundPoint(camera, baseScale * 2.5, 100, 100, metrics, viewport, baseScale);
+
+  // Far corner cell (7, 6) should be off-screen at top-left zoom.
+  const focused = focusCellCamera({ col: 7, row: 6 }, zoomed, metrics, viewport, false);
+  const box = cellRect(7, 6, metrics);
+  const screenRight = (box.x + box.width) * focused.scale + focused.tx;
+  const screenBottom = (box.y + box.height) * focused.scale + focused.ty;
+  assert.ok(screenRight <= viewport.width);
+  assert.ok(screenBottom <= viewport.height);
+
+  // Calling again when cell is already comfortably visible should be a no-op.
+  const steady = focusCellCamera({ col: 7, row: 6 }, focused, metrics, viewport, false);
+  assert.deepEqual(steady, focused);
+
+  // Panning extreme distances clamps cleanly without NaN.
+  const clamped = panCamera(zoomed, 99999, -99999, metrics, viewport);
+  assert.deepEqual(clamped, clampCamera(clamped, metrics, viewport));
+});
+
+test('LOD tiers, zoom stepping, formatting, and island label opacity behave cleanly', () => {
+  assert.equal(lodTierForZoom(1.0, 120, 56), 1);
+  assert.equal(lodTierForZoom(1.5, 180, 56), 2);
+  assert.equal(lodTierForZoom(2.5, 300, 56), 3);
+  // Tiny 2-item grid promotes LOD when cards are spacious.
+  assert.equal(lodTierForZoom(1.0, 220, 2), 2);
+  assert.equal(lodTierForZoom(1.0, 280, 1), 3);
+
+  assert.equal(stepZoomMultiplier(1, 1), 2);
+  assert.equal(stepZoomMultiplier(2, 1), 3);
+  assert.equal(stepZoomMultiplier(3, 1), 3);
+  assert.equal(stepZoomMultiplier(3, -1), 2);
+  assert.equal(stepZoomMultiplier(2, -1), 1);
+  assert.equal(stepZoomMultiplier(1, -1), 1);
+
+  assert.equal(formatZoomMultiplier(1.02), '1×');
+  assert.equal(formatZoomMultiplier(2.0), '2×');
+  assert.equal(formatZoomMultiplier(1.54), '1.5×');
+  assert.equal(zoomMultiplier(2, 1), 2);
+
+  assert.equal(islandLabelOpacity(1.0), 1);
+  assert.ok(islandLabelOpacity(1.28) > 0 && islandLabelOpacity(1.28) < 1);
+  assert.equal(islandLabelOpacity(1.45), 0);
+  assert.equal(islandLabelOpacity(2.0), 0);
+});
+
+test('territory contours produce inter-cluster edges only between distinct clusters and handle pinch vertices', () => {
+  const metrics = computeGridMetrics(2, 2, 4);
+  // Checkerboard pinch: topic A at (0,0) and (1,1); topic B at (1,0) and (0,1).
+  const cells = [
+    { col: 0, row: 0, topic_id: 'a' },
+    { col: 1, row: 1, topic_id: 'a' },
+    { col: 1, row: 0, topic_id: 'b' },
+    { col: 0, row: 1, topic_id: 'b' }
+  ];
+  const { contours, boundaries } = computeTerritoryGeometry(cells, metrics);
+
+  // All 4 interior edges are inter-cluster boundaries.
+  assert.equal(boundaries.length, 4);
+  // Topic A has 2 separate non-crossing loops despite touching at center pinch vertex.
+  assert.equal(contours.get('a')?.paths.length, 2);
+  assert.equal(contours.get('b')?.paths.length, 2);
+
+  // Single uniform 2x2 block has 0 inter-cluster boundaries and 1 outer contour loop.
+  const uniform = cells.map((c) => ({ ...c, topic_id: 'a' }));
+  const uniGeom = computeTerritoryGeometry(uniform, metrics);
+  assert.equal(uniGeom.boundaries.length, 0);
+  assert.equal(uniGeom.contours.get('a')?.paths.length, 1);
+});
+
+test('2D keyboard neighbor navigation walks cardinal cells, skips holes, and prioritizes active filter', () => {
+  const c00 = makeCell({ item_id: 'c00', col: 0, row: 0, topic_id: 'a' });
+  const c20 = makeCell({ item_id: 'c20', col: 2, row: 0, topic_id: 'a' }); // hole at (1,0)
+  const c01 = makeCell({ item_id: 'c01', col: 0, row: 1, topic_id: 'b' });
+  const c11 = makeCell({ item_id: 'c11', col: 1, row: 1, topic_id: 'b' });
+  const c21 = makeCell({ item_id: 'c21', col: 2, row: 1, topic_id: 'a' });
+  const all = [c00, c20, c01, c11, c21];
+
+  // Skips empty slot (1,0) cleanly to reach (2,0).
+  assert.equal(findNeighborCell(c00, 'right', all)?.item_id, 'c20');
+  assert.equal(findNeighborCell(c20, 'left', all)?.item_id, 'c00');
+  assert.equal(findNeighborCell(c00, 'down', all)?.item_id, 'c01');
+  assert.equal(findNeighborCell(c01, 'up', all)?.item_id, 'c00');
+
+  // With filter active on topic 'a', pressing down from (0,0) prefers matching cell (2,1) over dimmed (0,1).
+  const matching = new Set(['c00', 'c20', 'c21']);
+  assert.equal(findNeighborCell(c00, 'down', all, matching)?.item_id, 'c21');
+
+  // Null current picks first matching cell.
+  assert.equal(findNeighborCell(null, 'right', all, new Set(['c11']))?.item_id, 'c11');
+});
+
+test('search & topic filtering and related-item outside-filter detection work together', () => {
+  const tA = makeTopic({ id: 'a', label: 'Audio', terms: ['synth', 'drum'] });
+  const tB = makeTopic({ id: 'b', label: 'Design', terms: ['figma', 'grid'] });
+  const c1 = makeCell({
+    item_id: 'i1',
+    col: 0,
+    row: 0,
+    topic_id: 'a',
+    title: 'Kick loop',
+    full_title: 'Analog kick drum loop',
+    excerpt: '124 bpm warm sub',
+    related: [
+      { item_id: 'i2', title: 'Hihat groove', topic_id: 'a', score: 0.91 },
+      { item_id: 'i3', title: 'Typography grid', topic_id: 'b', score: 0.64 }
+    ]
+  });
+  const c2 = makeCell({
+    item_id: 'i2',
+    col: 1,
+    row: 0,
+    topic_id: 'a',
+    title: 'Hihat',
+    full_title: 'Hihat groove',
+    excerpt: 'Crisp percussion sample'
+  });
+  const c3 = makeCell({
+    item_id: 'i3',
+    col: 0,
+    row: 1,
+    topic_id: 'b',
+    title: 'Type grid',
+    full_title: 'Typography grid',
+    excerpt: 'Swiss editorial layout'
+  });
+
+  const cells = [c1, c2, c3];
+  const topics = [tA, tB];
+  const byId = new Map(cells.map((c) => [c.item_id, c]));
+  const topicById = new Map(topics.map((t) => [t.id, t]));
+
+  // Topic filter 'a' hides i3 -> related i3 must be marked outsideFilter & crossCluster.
+  const filteredTopic = filterSemanticCells(cells, topics, { topicId: 'a', query: '' });
+  assert.equal(filteredTopic.matchCount, 2);
+  assert.equal(filteredTopic.hasFilter, true);
+
+  const relTopic = classifyRelatedItems(c1, byId, topicById, filteredTopic.matchingIds, filteredTopic.hasFilter);
+  assert.equal(relTopic.length, 2);
+  assert.equal(relTopic[0].outsideFilter, false);
+  assert.equal(relTopic[0].crossCluster, false);
+  assert.equal(relTopic[1].outsideFilter, true);
+  assert.equal(relTopic[1].crossCluster, true);
+
+  // Multi-token search query matches across fields and marks unmatched related items as outsideFilter.
+  const filteredQuery = filterSemanticCells(cells, topics, { topicId: null, query: 'analog 124' });
+  assert.deepEqual([...filteredQuery.matchingIds], ['i1']);
+  assert.equal(filteredQuery.topicMatchCounts.get('a'), 1);
+  assert.equal(filteredQuery.topicMatchCounts.get('b'), 0);
+
+  const relQuery = classifyRelatedItems(c1, byId, topicById, filteredQuery.matchingIds, filteredQuery.hasFilter);
+  assert.equal(relQuery[0].outsideFilter, true);
+  assert.equal(relQuery[1].outsideFilter, true);
+
+  // Spatial affinity arcs dock cleanly on cell borders (never over body text) and reflect outsideFilter/crossCluster.
+  const metrics = computeGridMetrics(2, 2, 3);
+  const arcs = computeAffinityArcs(c1, byId, metrics, filteredTopic.matchingIds, filteredTopic.hasFilter);
+  assert.equal(arcs.length, 2);
+  assert.match(arcs[0].path, /^M .* Q .* /);
+  assert.equal(arcs[0].outsideFilter, false);
+  assert.equal(arcs[1].outsideFilter, true);
+  assert.equal(arcs[1].crossCluster, true);
+
+  const onBorder = (px, py, box) => {
+    const eps = 1e-4;
+    const onVertical = (Math.abs(px - box.x) < eps || Math.abs(px - (box.x + box.width)) < eps) &&
+      py >= box.y - eps && py <= box.y + box.height + eps;
+    const onHorizontal = (Math.abs(py - box.y) < eps || Math.abs(py - (box.y + box.height)) < eps) &&
+      px >= box.x - eps && px <= box.x + box.width + eps;
+    return onVertical || onHorizontal;
+  };
+  const srcBox = cellRect(c1.col, c1.row, metrics);
+  const dst0Box = cellRect(c2.col, c2.row, metrics);
+  const dst1Box = cellRect(c3.col, c3.row, metrics);
+  assert.equal(onBorder(arcs[0].x1, arcs[0].y1, srcBox), true, 'arc 0 start must dock on source cell border');
+  assert.equal(onBorder(arcs[0].x2, arcs[0].y2, dst0Box), true, 'arc 0 end must dock on target cell border');
+  assert.equal(onBorder(arcs[1].x1, arcs[1].y1, srcBox), true, 'arc 1 start must dock on source cell border');
+  assert.equal(onBorder(arcs[1].x2, arcs[1].y2, dst1Box), true, 'arc 1 end must dock on target cell border');
+
+  // Island labels place without overlapping and omit single-topic clutter.
+  const labels = computeIslandLabels(topics, metrics);
+  assert.equal(labels.length, 2);
+  assert.equal(computeIslandLabels([tA], metrics).length, 0);
+});
+
+test('skeleton lines, mini waveforms, and editable-target guards are deterministic and safe', () => {
+  const s1 = generateTextSkeleton('abc', 'code');
+  const s2 = generateTextSkeleton('abc', 'code');
+  assert.deepEqual(s1, s2);
+  assert.ok(s1.some((line) => line.indent > 0));
+
+  const w1 = generateMiniWaveform('track-1', undefined, 20);
+  const w2 = generateMiniWaveform('track-1', undefined, 20);
+  assert.deepEqual(w1, w2);
+  assert.equal(w1.length, 20);
+  assert.ok(w1.every((v) => v >= 0.14 && v <= 1));
+
+  assert.equal(isEditableTarget({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(isEditableTarget({ tagName: 'BUTTON', isContentEditable: false }), false);
+  assert.equal(isEditableTarget(null), false);
+});
