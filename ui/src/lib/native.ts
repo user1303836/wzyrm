@@ -26,6 +26,9 @@ import {
 } from './dragPreview';
 import { atWindowEdge, selectionEntries, selectionFiles, type WorkspaceSource } from './dragTargets';
 import { dismissDragFirst, dismissLayer } from './layerStack';
+import type { LocalHubStatus } from './localHub';
+
+export type { LocalHubStatus } from './localHub';
 
 export { isTauri, isTauriMacOS, startWindowDrag } from './nativeWindow';
 
@@ -111,17 +114,6 @@ export async function showSavedItem(item: Item) {
   window.location.assign(url);
 }
 
-export interface LocalHubStatus {
-  reachable: boolean;
-  running_managed: boolean;
-  url: string;
-  binary_path: string | null;
-  version: string | null;
-  server_role: string | null;
-  library_id: string | null;
-  warning: string | null;
-  error: string | null;
-}
 
 export interface DetectedTab {
   url: string;

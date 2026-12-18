@@ -479,9 +479,11 @@ type cachedHub struct {
 // Service runs the optional pure-Go mDNS responder & passive peer cache on 224.0.0.251:5353.
 type Service struct {
 	mu           sync.RWMutex
+	startMu      sync.Mutex
 	enabled      bool
 	announcement func() HubAnnouncement
 	peers        map[string]cachedHub
+	ctx          context.Context
 	conn         *net.UDPConn
 	mcastAddr    *net.UDPAddr
 }
@@ -503,6 +505,15 @@ func (s *Service) Enabled() bool {
 	return s.enabled
 }
 
+func (s *Service) HasListener() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.conn != nil
+}
+
 func (s *Service) SetEnabled(enabled bool) {
 	if s == nil {
 		return
@@ -515,6 +526,12 @@ func (s *Service) SetEnabled(enabled bool) {
 	annFn := s.announcement
 	s.mu.Unlock()
 
+	if enabled && conn == nil {
+		// Lazily bind multicast only when LAN discovery is actually enabled;
+		// ensureListener broadcasts the initial announcement once bound.
+		s.ensureListener()
+		return
+	}
 	if conn != nil && mcast != nil && annFn != nil {
 		if enabled && !prev {
 			_, _ = conn.WriteToUDP(EncodeResponse(annFn(), 120), mcast)
@@ -528,6 +545,40 @@ func (s *Service) Start(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	s.ctx = ctx
+	shouldListen := s.enabled
+	s.mu.Unlock()
+
+	// Do not bind a non-loopback multicast UDP socket on loopback-only desktop startup;
+	// binding 224.0.0.251:5353 eagerly triggers Windows Defender Firewall prompts.
+	if shouldListen {
+		s.ensureListener()
+	}
+}
+
+func (s *Service) ensureListener() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	if s.conn != nil || s.ctx == nil || s.ctx.Err() != nil {
+		s.mu.RUnlock()
+		return
+	}
+	s.mu.RUnlock()
+
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
+	s.mu.RLock()
+	ctx := s.ctx
+	alreadyOpen := s.conn != nil
+	s.mu.RUnlock()
+	if alreadyOpen || ctx == nil || ctx.Err() != nil {
+		return
+	}
+
 	addr, err := net.ResolveUDPAddr("udp4", MulticastAddr)
 	if err != nil {
 		return
@@ -540,6 +591,11 @@ func (s *Service) Start(ctx context.Context) {
 	_ = conn.SetReadBuffer(65536)
 
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
 	s.conn = conn
 	s.mcastAddr = addr
 	enabled := s.enabled
@@ -552,10 +608,14 @@ func (s *Service) Start(ctx context.Context) {
 
 	go func() {
 		<-ctx.Done()
-		s.mu.RLock()
+		s.mu.Lock()
 		wasEnabled := s.enabled
 		fn := s.announcement
-		s.mu.RUnlock()
+		if s.conn == conn {
+			s.conn = nil
+			s.mcastAddr = nil
+		}
+		s.mu.Unlock()
 		if wasEnabled && fn != nil {
 			_, _ = conn.WriteToUDP(EncodeResponse(fn(), 0), addr)
 		}
@@ -626,6 +686,9 @@ func (s *Service) cachePeers(hubs []DiscoveredHub) {
 
 // Scan broadcasts an mDNS PTR query for _wzyrm._tcp.local. and collects responding peers within timeout.
 func (s *Service) Scan(ctx context.Context, timeout time.Duration, selfLibraryID string) []DiscoveredHub {
+	if s != nil {
+		s.ensureListener()
+	}
 	if timeout <= 0 {
 		timeout = 1200 * time.Millisecond
 	}

@@ -173,33 +173,17 @@ func main() {
 
 	discSvc := discovery.NewService(false, apiSrv.LANAnnouncement)
 	apiSrv.SetDiscoveryService(discSvc)
-	apiSrv.StartLAN(ctx, ln.Addr())
-	discSvc.Start(ctx)
 
 	handler := apiSrv.Handler()
 	remoteMgr.SetHandler(handler)
-
-	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || database.GetPrefBool(ctx, "tailscale.embedded_enabled") {
-		if err := remoteMgr.StartTSNet(ctx); err != nil {
-			log.Printf("tsnet: startup warning (local listener unaffected): %v", err)
-		}
-	}
 
 	httpSrv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	publicHint := fmt.Sprintf("http://%s", cfg.Server.Listen)
-	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || remoteMgr.IsEmbeddedActive() {
-		publicHint += fmt.Sprintf(" + embedded tsnet (%s)", cfg.Tailscale.Hostname)
-	} else if !strings.EqualFold(cfg.Tailscale.Mode, "none") {
-		publicHint += fmt.Sprintf(" (pair with: tailscale serve --bg http://%s)", cfg.Server.Listen)
-	}
-	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), publicHint)
-	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
-		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
-
+	// Start serving loopback HTTP before optional LAN/Tailscale startup so
+	// /api/v1/health responds immediately and never blocks on external probes.
 	errCh := make(chan error, 1)
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -207,6 +191,29 @@ func main() {
 		}
 		close(errCh)
 	}()
+
+	discSvc.Start(ctx)
+	apiSrv.StartLAN(ctx, ln.Addr())
+
+	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || database.GetPrefBool(ctx, "tailscale.embedded_enabled") {
+		if err := remoteMgr.StartTSNet(ctx); err != nil {
+			log.Printf("tsnet: startup warning (local listener unaffected): %v", err)
+		}
+	}
+
+	listenAddrStr := cfg.Server.Listen
+	if strings.HasSuffix(listenAddrStr, ":0") {
+		listenAddrStr = ln.Addr().String()
+	}
+	publicHint := fmt.Sprintf("http://%s", listenAddrStr)
+	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || remoteMgr.IsEmbeddedActive() {
+		publicHint += fmt.Sprintf(" + embedded tsnet (%s)", cfg.Tailscale.Hostname)
+	} else if !strings.EqualFold(cfg.Tailscale.Mode, "none") {
+		publicHint += fmt.Sprintf(" (pair with: tailscale serve --bg http://%s)", listenAddrStr)
+	}
+	log.Printf("wzyrmd v%s listening on %s", version.Normalized(), publicHint)
+	log.Printf("data_dir=%s storage=%s views_mirror=%v ffmpeg=%v ytdlp=%v auto_x_media=%v",
+		cfg.DataDir, storeMgr.Store.BackendName(), storeMgr.EnableViewsMirror, mediaProc.HasFFmpeg(), xdlWorker.HasYtdlp(), xdlWorker.IsEnabled(ctx))
 
 	select {
 	case <-ctx.Done():

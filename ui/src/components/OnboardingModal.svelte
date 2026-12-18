@@ -21,11 +21,21 @@
   import { detectDefaultDevice } from '../lib/format';
   import {
     checkLocalHub,
+    copyNativeText,
     isTauri,
+    revealInFinder,
     setHubConfig,
     startLocalHub,
     type LocalHubStatus
   } from '../lib/native';
+  import {
+    extractErrorMessage,
+    formatLocalHubException,
+    formatLocalHubStatusError,
+    localHubLogRevealLabel,
+    localHubPresentation,
+    verifyLocalHubConnection
+  } from '../lib/localHub';
   import Icon from './Icon.svelte';
 
   let {
@@ -73,6 +83,7 @@
   type SetupMode = 'local' | 'remote';
 
   const inTauri = isTauri();
+  const revealLogLabel = localHubLogRevealLabel();
   let mode = $state<SetupMode>('local');
   let urlInput: HTMLInputElement | undefined = $state();
   let tokenInput: HTMLInputElement | undefined = $state();
@@ -81,7 +92,12 @@
   let showTokenField = $state(false);
   let bringLocalItems = $state(false);
   let busy = $state(false);
+  let startingLocal = $state(false);
+  let slowStart = $state(false);
   let errorMsg = $state<string | null>(null);
+  let errorDetail = $state<string | null>(null);
+  let errorLogPath = $state<string | null>(null);
+  let logActionFeedback = $state<string | null>(null);
   let successMsg = $state<string | null>(null);
   let localProbe = $state<LocalHubStatus | null>(null);
 
@@ -89,7 +105,32 @@
   let scanningNearby = $state(false);
   let confirmation = $state<PairingConfirmation | null>(null);
   let pairing: AbortController | null = null;
-  let closeTimer: ReturnType<typeof setTimeout>;
+  let localAbort: AbortController | null = null;
+  let probeSeq = 0;
+  let localActionSeq = 0;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let slowStartTimer: ReturnType<typeof setTimeout> | undefined;
+  let startingPollTimer: ReturnType<typeof setTimeout> | undefined;
+  let logFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearError() {
+    errorMsg = null;
+    errorDetail = null;
+    errorLogPath = null;
+    logActionFeedback = null;
+    clearTimeout(logFeedbackTimer);
+  }
+
+  function stopLocalWork() {
+    probeSeq++;
+    localActionSeq++;
+    localAbort?.abort();
+    localAbort = null;
+    clearTimeout(slowStartTimer);
+    clearTimeout(startingPollTimer);
+    startingLocal = false;
+    slowStart = false;
+  }
 
   function stopPairing() {
     pairing?.abort();
@@ -99,8 +140,10 @@
   }
 
   onDestroy(() => {
+    stopLocalWork();
     stopPairing();
     clearTimeout(closeTimer);
+    clearTimeout(logFeedbackTimer);
   });
 
   function detectClientPlatform(): string {
@@ -145,7 +188,7 @@
     const ctrl = new AbortController();
     pairing = ctrl;
     busy = true;
-    errorMsg = null;
+    clearError();
     successMsg = null;
     remoteUrl = target.hubUrl;
     remoteToken = '';
@@ -179,18 +222,68 @@
   }
 
   const isCurrentlyLocal = $derived(open && isLoopbackHub(getEffectiveHubUrl()));
+  const localAddressDisplay = $derived(
+    localProbe?.url || (isCurrentlyLocal ? getEffectiveHubUrl() : 'http://127.0.0.1:7433')
+  );
+  const localView = $derived(
+    localHubPresentation({
+      inTauri,
+      probe: localProbe,
+      wsConnected,
+      isCurrentlyLocal,
+      starting: startingLocal,
+      connecting: busy && mode === 'local',
+      slowStart
+    })
+  );
 
   const canBringLocalItems = $derived(
     isCurrentlyLocal && localItemCount >= 1 && localItemCount <= 50 && Boolean(onTransferLocalItems)
   );
 
+  async function refreshLocalProbe() {
+    if (!open || !inTauri || !isCurrentlyLocal || busy) return;
+    clearTimeout(startingPollTimer);
+    const seq = ++probeSeq;
+    const res = await checkLocalHub();
+    if (!open || seq !== probeSeq || busy || !isCurrentlyLocal) return;
+    if (res && !isLoopbackHub(res.url)) return;
+    localProbe = res;
+    if (res?.reachable && mode === 'local') clearError();
+    if (res && !res.reachable && res.running_managed) {
+      startingPollTimer = setTimeout(() => {
+        if (open && seq === probeSeq && !busy && isCurrentlyLocal) void refreshLocalProbe();
+      }, 1000);
+    }
+  }
+
+  async function handleRevealLog() {
+    if (!errorLogPath) return;
+    const path = errorLogPath;
+    try {
+      await revealInFinder(path);
+    } catch {
+      try {
+        await copyNativeText(path);
+        logActionFeedback = 'Copied log path';
+        clearTimeout(logFeedbackTimer);
+        logFeedbackTimer = setTimeout(() => { logActionFeedback = null; }, 2200);
+      } catch {
+        logActionFeedback = path;
+      }
+    }
+  }
+
   let wasOpen = false;
+  let prevLiveLocal = false;
   $effect(() => {
     if (open && !wasOpen) {
       wasOpen = true;
-      errorMsg = null;
+      prevLiveLocal = wsConnected && isCurrentlyLocal;
+      clearError();
       successMsg = null;
       bringLocalItems = false;
+      stopLocalWork();
       stopPairing();
       mode = initialMode ?? (isCurrentlyLocal ? 'local' : 'remote');
       remoteUrl = isCurrentlyLocal ? '' : getHubBaseUrl();
@@ -199,7 +292,7 @@
 
       localProbe = null;
       if (inTauri && isCurrentlyLocal) {
-        checkLocalHub().then((res) => { if (open && isCurrentlyLocal) localProbe = res; });
+        void refreshLocalProbe();
       }
       void scanNearbyHubs();
       if (initialNearbyHub) {
@@ -208,32 +301,84 @@
       }
     } else if (!open && wasOpen) {
       wasOpen = false;
+      prevLiveLocal = false;
       clearTimeout(closeTimer);
+      clearError();
+      stopLocalWork();
       stopPairing();
     }
   });
 
+  $effect(() => {
+    const liveLocal = open && wsConnected && isCurrentlyLocal;
+    if (liveLocal && !prevLiveLocal && wasOpen && mode === 'local' && !busy) {
+      clearError();
+      void refreshLocalProbe();
+    }
+    prevLiveLocal = liveLocal;
+  });
+
   async function handleUseThisComputer() {
+    if (busy) return;
+    probeSeq++;
+    clearTimeout(startingPollTimer);
+    clearTimeout(slowStartTimer);
+    localAbort?.abort();
+    const ctrl = new AbortController();
+    localAbort = ctrl;
+    const seq = ++localActionSeq;
+    const needsStart = inTauri && !localProbe?.reachable && !(isCurrentlyLocal && wsConnected);
+
     busy = true;
-    errorMsg = null;
+    startingLocal = needsStart;
+    slowStart = false;
+    clearError();
     successMsg = null;
+
+    if (needsStart) {
+      slowStartTimer = setTimeout(() => {
+        if (open && seq === localActionSeq && startingLocal) slowStart = true;
+      }, 3500);
+    }
 
     try {
       if (inTauri) {
         const probe = await startLocalHub();
-        const localUrl = probe.url;
+        if (!open || seq !== localActionSeq || ctrl.signal.aborted) return;
         localProbe = probe;
+        startingLocal = false;
+        slowStart = false;
+        clearTimeout(slowStartTimer);
+
         if (!probe.reachable) {
-          errorMsg = probe.error || 'Could not start local wzyrmd hub. Make sure wzyrmd is installed.';
+          const formatted = formatLocalHubStatusError(probe);
+          errorMsg = formatted.summary;
+          errorDetail = formatted.detail;
+          errorLogPath = formatted.logPath;
+          if (probe.running_managed && isCurrentlyLocal) {
+            const pollSeq = ++probeSeq;
+            startingPollTimer = setTimeout(() => {
+              if (open && pollSeq === probeSeq && !busy && isCurrentlyLocal) void refreshLocalProbe();
+            }, 1000);
+          }
           return;
         }
-        const localCheck = await testHubConnection(localUrl, null);
+
+        const localCheck = await verifyLocalHubConnection(probe.url, testHubConnection, {
+          signal: ctrl.signal
+        });
+        if (!open || seq !== localActionSeq || ctrl.signal.aborted) return;
         if (!localCheck.ok) {
           errorMsg = localCheck.error || 'Could not open your local library.';
+          errorDetail = null;
+          errorLogPath = probe.log_path?.trim() || null;
           return;
         }
-        await setHubConfig(localUrl, null, true, localCheck.status?.hub?.library_id ?? null, null);
-        setHubBaseUrl(localUrl);
+
+        const libraryId = localCheck.status?.hub?.library_id ?? probe.library_id ?? null;
+        await setHubConfig(probe.url, null, true, libraryId, null);
+        if (!open || seq !== localActionSeq || ctrl.signal.aborted) return;
+        setHubBaseUrl(probe.url);
       } else {
         // In browser served by wzyrmd, clear custom base URL to use same-origin
         setHubBaseUrl('');
@@ -241,12 +386,23 @@
 
       setAuthToken(null);
       await onConnected();
+      if (!open || seq !== localActionSeq || ctrl.signal.aborted) return;
       successMsg = 'Connected to your local hub.';
       closeTimer = setTimeout(onClose, 450);
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to connect to local hub';
+      if (!open || seq !== localActionSeq || ctrl.signal.aborted) return;
+      const formatted = formatLocalHubException(err, localProbe?.log_path);
+      errorMsg = formatted.summary;
+      errorDetail = formatted.detail;
+      errorLogPath = formatted.logPath;
     } finally {
-      busy = false;
+      clearTimeout(slowStartTimer);
+      if (seq === localActionSeq) {
+        localAbort = null;
+        busy = false;
+        startingLocal = false;
+        slowStart = false;
+      }
     }
   }
 
@@ -292,12 +448,12 @@
       return;
     }
     busy = true;
-    errorMsg = null;
+    clearError();
     successMsg = null;
     try {
       await connectRemote(cleaned, remoteToken.trim() || null);
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Connection failed';
+      errorMsg = extractErrorMessage(err, 'Connection failed');
     } finally {
       busy = false;
     }
@@ -347,9 +503,9 @@
             onclick={() => {
               stopPairing();
               mode = 'local';
-              errorMsg = null;
+              clearError();
             }}
-            class={`p-3 rounded-lg border text-left transition cursor-pointer ${
+            class={`p-3 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 ${
               mode === 'local'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
@@ -357,7 +513,7 @@
           >
             <div class="flex items-center justify-between mb-1.5">
               <Icon name="server" size={16} class={mode === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]'} />
-              {#if localProbe?.reachable || (wsConnected && isCurrentlyLocal)}
+              {#if localView.showGreenDot}
                 <span class="w-2 h-2 rounded-full bg-[var(--status-ok)]" title="Running"></span>
               {/if}
             </div>
@@ -369,12 +525,13 @@
 
           <button
             type="button"
+            disabled={busy}
             onclick={() => {
               if (mode === 'remote' && urlInput) autofocus(urlInput, 'select');
               mode = 'remote';
-              errorMsg = null;
+              clearError();
             }}
-            class={`p-3 rounded-lg border text-left transition cursor-pointer ${
+            class={`p-3 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 ${
               mode === 'remote'
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
@@ -394,21 +551,31 @@
           <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5 space-y-3">
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="text-[var(--ink-secondary)]">Local hub address</span>
-              <code class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{localProbe?.url || 'http://127.0.0.1:7433'}</code>
+              <code class="font-mono-meta text-[11px] text-[var(--ink-primary)]">{localAddressDisplay}</code>
             </div>
 
-            {#if inTauri && localProbe}
-              <div class="text-[11.5px] text-[var(--ink-muted)] flex items-center gap-1.5">
-                <Icon
-                  name={localProbe.reachable && !localProbe.warning ? 'check-circle' : 'alert-circle'}
-                  size={13}
-                  class={localProbe.reachable && !localProbe.warning ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-warn-ink)]'}
-                />
-                <span>
-                  {localProbe.reachable
-                    ? localProbe.warning || 'Local hub is already running and ready.'
-                    : 'Local hub is stopped.'}
-                </span>
+            {#if localView.statusText}
+              <div class="text-[11.5px] text-[var(--ink-muted)] space-y-1" aria-live="polite">
+                <div class="flex items-center gap-1.5">
+                  {#if localView.state === 'starting'}
+                    <svg class="w-3 h-3 wzyrm-spin shrink-0 text-[var(--ink-secondary)]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="1.6" />
+                      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                    </svg>
+                  {:else}
+                    <Icon
+                      name={localView.state === 'ready' ? 'check-circle' : 'alert-circle'}
+                      size={13}
+                      class={localView.state === 'ready' ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-warn-ink)]'}
+                    />
+                  {/if}
+                  <span>{localView.statusText}</span>
+                </div>
+                {#if localView.hintText}
+                  <div class="pl-[18px] text-[11px] text-[var(--ink-muted)]">
+                    {localView.hintText}
+                  </div>
+                {/if}
               </div>
             {/if}
 
@@ -418,13 +585,7 @@
               onclick={handleUseThisComputer}
               class="w-full py-2 px-3 rounded-lg bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-xs font-medium transition cursor-pointer disabled:opacity-50"
             >
-              {#if busy}
-                Connecting...
-              {:else if inTauri && localProbe && !localProbe.reachable}
-                Start &amp; Use Local Hub
-              {:else}
-                Use This Computer
-              {/if}
+              {localView.buttonLabel}
             </button>
           </div>
         {:else}
@@ -532,7 +693,7 @@
                   onpaste={pasteAddress}
                   oninput={() => {
                     if (remoteToken && remoteToken === getAuthToken()) remoteToken = '';
-                    errorMsg = null;
+                    clearError();
                   }}
                   autocomplete="off"
                   spellcheck="false"
@@ -601,8 +762,25 @@
         {/if}
 
         {#if errorMsg}
-          <div role="alert" class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)]">
-            {errorMsg}
+          <div role="alert" class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)] space-y-1.5">
+            <div>{errorMsg}</div>
+            {#if errorDetail}
+              <div class="font-mono-meta text-[11px] opacity-85 break-words">{errorDetail}</div>
+            {/if}
+            {#if inTauri && errorLogPath}
+              <div class="pt-0.5 flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onclick={() => void handleRevealLog()}
+                  class="font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                >
+                  {revealLogLabel}
+                </button>
+                {#if logActionFeedback}
+                  <span class="font-mono-meta opacity-80 truncate">{logActionFeedback}</span>
+                {/if}
+              </div>
+            {/if}
           </div>
         {/if}
 

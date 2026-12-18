@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,14 +77,36 @@ func TestDesktopStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(logs)
+	var healthURL string
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			t.Fatalf("hub did not start: %v (%v)", err, child.Wait())
 		}
-		if strings.Contains(line, "listening on") {
+		if idx := strings.Index(line, "listening on "); idx >= 0 {
+			rest := strings.TrimSpace(line[idx+len("listening on "):])
+			base := strings.Fields(rest)[0]
+			healthURL = strings.TrimRight(base, "/") + "/api/v1/health"
 			break
 		}
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(healthURL)
+	if err != nil {
+		t.Fatalf("GET %s failed immediately after startup: %v", healthURL, err)
+	}
+	var health struct {
+		OK         bool   `json:"ok"`
+		Version    string `json:"version"`
+		ServerRole string `json:"server_role"`
+	}
+	if decErr := json.NewDecoder(resp.Body).Decode(&health); decErr != nil {
+		resp.Body.Close()
+		t.Fatalf("decode health response: %v", decErr)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !health.OK || health.ServerRole != "desktop" {
+		t.Fatalf("unexpected health response: status=%d body=%+v", resp.StatusCode, health)
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
