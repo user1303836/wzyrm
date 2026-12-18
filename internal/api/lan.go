@@ -25,7 +25,9 @@ type lanListener struct {
 
 // StartLAN keeps the desktop's loopback socket intact across Wi-Fi changes.
 func (s *Server) StartLAN(ctx context.Context, primary net.Addr) {
+	s.lan.mu.Lock()
 	s.lan.primary, _ = primary.(*net.TCPAddr)
+	s.lan.mu.Unlock()
 	s.lan.enabled.Store(s.savedLANPreference(ctx))
 	s.refreshLAN()
 	go func() {

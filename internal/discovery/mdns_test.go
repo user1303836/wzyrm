@@ -127,3 +127,14 @@ func TestLANStopWithdrawsOnlyTheAdvertisedAddress(t *testing.T) {
 		t.Fatal("disabled Wi-Fi hub stayed in the nearby list")
 	}
 }
+
+func TestStartDefersMulticastBindUntilEnabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	service := NewService(false, nil)
+	service.Start(ctx)
+	if service.HasListener() {
+		t.Fatal("expected disabled mDNS service to defer multicast UDP bind on loopback-only startup")
+	}
+}

@@ -21,6 +21,18 @@ pub const DEFAULT_UI_ZOOM: f64 = 1.0;
 pub const MIN_UI_ZOOM: f64 = 0.70;
 pub const MAX_UI_ZOOM: f64 = 1.50;
 
+// Keep local TCP connect timeout strictly below HEALTH_REQUEST_TIMEOUT so a closed
+// loopback port on Windows (where Winsock retries SYN for ~2s before WSAECONNREFUSED)
+// fails inside the connector (error.is_connect() == true) rather than as an outer
+// request timeout. Also leave margin above hyper-util's 300ms Happy Eyeballs delay
+// for localhost IPv6 -> IPv4 fallback.
+const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
+const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_millis(2500);
+// Patient startup window covers first-run Windows Defender scans of an unsigned sidecar
+// while still failing fast immediately if wzyrmd exits early.
+const LOCAL_START_TIMEOUT: Duration = Duration::from_secs(25);
+const STARTUP_LOG_SNIPPET_LIMIT: usize = 8192;
+
 fn default_device_name() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
@@ -134,6 +146,7 @@ pub struct LocalHubStatus {
     pub running_managed: bool,
     pub url: String,
     pub binary_path: Option<String>,
+    pub log_path: Option<String>,
     pub version: Option<String>,
     pub server_role: Option<String>,
     pub library_id: Option<String>,
@@ -176,24 +189,31 @@ impl LocalHubStatus {
     fn from_probe(
         url: &str,
         binary: Option<&Path>,
+        log_path: Option<&Path>,
         running_managed: bool,
         result: Result<Option<HealthResponse>, String>,
     ) -> Self {
+        let loopback = is_loopback_url(url);
         let (health, error) = match result {
             Ok(Some(health)) => (health, None),
             Ok(None) => (
                 HealthResponse::default(),
-                Some("Couldn’t reach the hub.".into()),
+                Some(if loopback {
+                    "Couldn’t reach the local hub.".into()
+                } else {
+                    "Couldn’t reach the hub.".into()
+                }),
             ),
             Err(error) => (HealthResponse::default(), Some(error)),
         };
-        let warning = (is_loopback_url(url) && health.older_than(env!("CARGO_PKG_VERSION")))
+        let warning = (loopback && health.older_than(env!("CARGO_PKG_VERSION")))
             .then(|| "This computer is running an older hub. Update and restart the hub service (wzyrmd) to enable newer features.".to_owned());
         Self {
             reachable: health.ok,
             running_managed,
             url: url.to_owned(),
             binary_path: binary.map(|path| path.to_string_lossy().into_owned()),
+            log_path: log_path.map(|path| path.to_string_lossy().into_owned()),
             version: health.version,
             server_role: health.server_role,
             library_id: health.library_id,
@@ -203,11 +223,28 @@ impl LocalHubStatus {
     }
 }
 
+struct ManagedChild {
+    child: Child,
+    target: String,
+    log_path: Option<PathBuf>,
+    log_offset: u64,
+}
+
+enum ManagedPoll {
+    Running(String),
+    Exited {
+        status: std::process::ExitStatus,
+        log_path: Option<PathBuf>,
+        log_offset: u64,
+    },
+    None,
+}
+
 /// Manages an optional desktop-spawned local `wzyrmd` child process so users
 /// running in "This computer is my hub" mode get 1-click startup and clean
 /// shutdown when the desktop app exits.
 pub struct HubManager {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<ManagedChild>>,
     local_client: reqwest::Client,
     pub(crate) start_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
@@ -224,6 +261,7 @@ impl HubManager {
             child: Mutex::new(None),
             local_client: reqwest::Client::builder()
                 .no_proxy()
+                .connect_timeout(LOCAL_CONNECT_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("failed to construct local hub client"),
@@ -236,8 +274,8 @@ impl HubManager {
             Ok(g) => g,
             Err(_) => return false,
         };
-        if let Some(child) = guard.as_mut() {
-            match child.try_wait() {
+        if let Some(managed) = guard.as_mut() {
+            match managed.child.try_wait() {
                 Ok(None) | Err(_) => return true,
                 Ok(Some(_)) => {
                     *guard = None;
@@ -248,20 +286,54 @@ impl HubManager {
         false
     }
 
-    fn spawn_managed(&self, cmd: &mut Command) -> std::io::Result<()> {
+    fn poll_managed(&self) -> ManagedPoll {
+        let mut guard = match self.child.lock() {
+            Ok(g) => g,
+            Err(_) => return ManagedPoll::None,
+        };
+        let Some(managed) = guard.as_mut() else {
+            return ManagedPoll::None;
+        };
+        match managed.child.try_wait() {
+            Ok(None) | Err(_) => ManagedPoll::Running(managed.target.clone()),
+            Ok(Some(status)) => {
+                let Some(exited) = guard.take() else {
+                    return ManagedPoll::None;
+                };
+                ManagedPoll::Exited {
+                    status,
+                    log_path: exited.log_path,
+                    log_offset: exited.log_offset,
+                }
+            }
+        }
+    }
+
+    fn spawn_managed(
+        &self,
+        cmd: &mut Command,
+        target: String,
+        log_path: Option<PathBuf>,
+        log_offset: u64,
+    ) -> std::io::Result<()> {
         let mut guard = self
             .child
             .lock()
             .map_err(|_| std::io::Error::other("hub lock poisoned"))?;
-        if let Some(child) = guard.as_mut() {
-            if child.try_wait()?.is_none() {
+        if let Some(managed) = guard.as_mut() {
+            if managed.child.try_wait()?.is_none() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
                     "local hub still running",
                 ));
             }
         }
-        *guard = Some(cmd.spawn()?);
+        *guard = Some(ManagedChild {
+            child: cmd.spawn()?,
+            target,
+            log_path,
+            log_offset,
+        });
         Ok(())
     }
 
@@ -275,9 +347,10 @@ impl HubManager {
             .child
             .lock()
             .map_err(|_| std::io::Error::other("hub lock poisoned"))?;
-        let Some(child) = guard.as_mut() else {
+        let Some(managed) = guard.as_mut() else {
             return Ok(false);
         };
+        let child = &mut managed.child;
         if child.try_wait()?.is_some() {
             *guard = None;
             return Ok(false);
@@ -550,6 +623,18 @@ pub fn wzyrmd_search_candidates(
     candidates
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(raw) = path.to_str() {
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            if !stripped.starts_with(r"UNC\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 pub fn find_wzyrmd_binary() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let bin_name = "wzyrmd.exe";
@@ -560,7 +645,9 @@ pub fn find_wzyrmd_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
     let cwd = std::env::current_dir().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     let path_var = std::env::var_os("PATH");
 
     let candidates = wzyrmd_search_candidates(
@@ -575,7 +662,10 @@ pub fn find_wzyrmd_binary() -> Option<PathBuf> {
 
     for candidate in candidates {
         if is_executable_file(&candidate) {
-            return Some(std::fs::canonicalize(&candidate).unwrap_or(candidate));
+            let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            #[cfg(target_os = "windows")]
+            let resolved = strip_windows_verbatim_prefix(&resolved);
+            return Some(resolved);
         }
     }
 
@@ -611,22 +701,47 @@ pub fn enriched_unix_path(
     })
 }
 
-// Only a connection failure permits a fresh launch. A listener with invalid health stays untouched.
+fn format_probe_error(error: &reqwest::Error, loopback: bool) -> String {
+    if error.is_timeout() {
+        if loopback {
+            "The local hub accepted a connection but did not respond in time.".into()
+        } else {
+            "The hub did not respond in time.".into()
+        }
+    } else if error.is_redirect() {
+        "The hub redirected the health check unexpectedly.".into()
+    } else if error.is_builder() {
+        "The hub address is invalid.".into()
+    } else if loopback {
+        "The local hub closed the connection unexpectedly.".into()
+    } else {
+        "Couldn’t reach the hub.".into()
+    }
+}
+
+// Only a connection failure (refused or connector timeout before TCP handshake completes)
+// permits a fresh launch. A listener that accepts TCP but returns invalid health or stalls
+// stays untouched.
 async fn probe_hub_health(
     client: &reqwest::Client,
     hub_url: &str,
 ) -> Result<Option<HealthResponse>, String> {
-    let url = format!("{}/api/v1/health", normalize_hub_url(hub_url));
-    let response = match client
-        .get(url)
-        .timeout(Duration::from_millis(1500))
-        .send()
-        .await
-    {
+    probe_hub_health_with_timeout(client, hub_url, HEALTH_REQUEST_TIMEOUT).await
+}
+
+async fn probe_hub_health_with_timeout(
+    client: &reqwest::Client,
+    hub_url: &str,
+    request_timeout: Duration,
+) -> Result<Option<HealthResponse>, String> {
+    let normalized = normalize_hub_url(hub_url);
+    let loopback = is_loopback_url(&normalized);
+    let url = format!("{normalized}/api/v1/health");
+    let response = match client.get(url).timeout(request_timeout).send().await {
         Ok(response) if response.status().is_success() => response,
         Ok(_) => return Err("The hub did not return a successful health check.".into()),
         Err(error) if error.is_connect() => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(format_probe_error(&error, loopback)),
     };
     let health = response
         .json::<HealthResponse>()
@@ -703,6 +818,116 @@ pub fn set_hub_config(
     })
 }
 
+fn app_daemon_log_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join("wzyrmd.log"))
+}
+
+fn strip_go_log_timestamp(line: &str) -> String {
+    let bytes = line.as_bytes();
+    if bytes.len() > 20
+        && bytes[4] == b'/'
+        && bytes[7] == b'/'
+        && bytes[10] == b' '
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b' '
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+    {
+        line[20..].trim().to_owned()
+    } else {
+        line.trim().to_owned()
+    }
+}
+
+fn read_log_tail_since(log_path: &Path, offset: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = if offset <= len { offset } else { 0 };
+    let available = len.saturating_sub(start);
+    if available == 0 {
+        return None;
+    }
+    let read_from = if available > STARTUP_LOG_SNIPPET_LIMIT as u64 {
+        len - STARTUP_LOG_SNIPPET_LIMIT as u64
+    } else {
+        start
+    };
+    file.seek(SeekFrom::Start(read_from)).ok()?;
+    let mut buf = Vec::with_capacity((len - read_from) as usize);
+    file.take(STARTUP_LOG_SNIPPET_LIMIT as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(strip_go_log_timestamp)
+        .filter(|line| !line.is_empty())
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn format_startup_exit_error(
+    status: std::process::ExitStatus,
+    log_path: Option<&Path>,
+    log_offset: u64,
+    target: &str,
+) -> String {
+    let detail = log_path.and_then(|path| read_log_tail_since(path, log_offset));
+    if let Some(ref line) = detail {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("address already in use")
+            || lower.contains("only one usage of each socket address")
+            || lower.contains("wsaeaddrinuse")
+        {
+            let addr = extract_listen_addr(target).unwrap_or_else(|| target.to_owned());
+            return format!(
+                "Another app is already using {addr}. Stop it or choose a different local hub port."
+            );
+        }
+    }
+
+    let exit_desc = if let Some(code) = status.code() {
+        format!("exit code {code}")
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(sig) = status.signal() {
+                format!("signal {sig}")
+            } else {
+                "unexpected exit".to_owned()
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            "unexpected exit".to_owned()
+        }
+    };
+
+    if let Some(line) = detail {
+        format!(
+            "The local hub exited during startup ({exit_desc}): {}",
+            truncate_chars(&line, 180)
+        )
+    } else {
+        format!(
+            "The local hub exited during startup ({exit_desc}). Check the app logs for details."
+        )
+    }
+}
+
 /// Probe whether the configured hub is reachable, whether a desktop-managed
 /// `wzyrmd` process is currently running, and whether a local `wzyrmd` binary
 /// was found on disk.
@@ -721,6 +946,7 @@ pub async fn check_local_hub(
     Ok(LocalHubStatus::from_probe(
         &cfg.url,
         find_wzyrmd_binary().as_deref(),
+        app_daemon_log_path(&app).as_deref(),
         state.hub.is_running_managed(),
         probe,
     ))
@@ -746,16 +972,11 @@ pub async fn ensure_local_hub_running(app: &AppHandle) -> Result<LocalHubStatus,
 
 async fn start_locked(app: &AppHandle) -> Result<LocalHubStatus, String> {
     let state = app.state::<AppState>();
-    let log_path = app
-        .path()
-        .app_log_dir()
-        .ok()
-        .map(|dir| dir.join("wzyrmd.log"));
     connect_or_start(
         &state.hub,
         &load_hub_config(app),
         find_wzyrmd_binary(),
-        log_path,
+        app_daemon_log_path(app),
     )
     .await
 }
@@ -766,10 +987,28 @@ async fn connect_or_start(
     binary: Option<PathBuf>,
     log_path: Option<PathBuf>,
 ) -> Result<LocalHubStatus, String> {
+    connect_or_start_with_timeout(hub, cfg, binary, log_path, LOCAL_START_TIMEOUT).await
+}
+
+async fn connect_or_start_with_timeout(
+    hub: &HubManager,
+    cfg: &HubConfig,
+    binary: Option<PathBuf>,
+    log_path: Option<PathBuf>,
+    start_timeout: Duration,
+) -> Result<LocalHubStatus, String> {
     let target = local_hub_url(&cfg.url);
     let status = |result| {
-        LocalHubStatus::from_probe(&target, binary.as_deref(), hub.is_running_managed(), result)
+        LocalHubStatus::from_probe(
+            &target,
+            binary.as_deref(),
+            log_path.as_deref(),
+            hub.is_running_managed(),
+            result,
+        )
     };
+
+    let mut already_managed_for_target = false;
     let previous_library = match probe_hub_health(&hub.local_client, &target).await {
         Ok(Some(health)) => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -790,64 +1029,109 @@ async fn connect_or_start(
             }
             health.library_id
         }
-        Ok(None) if !hub.is_running_managed() => None,
-        other => return Ok(status(other)),
+        probe_result => match hub.poll_managed() {
+            ManagedPoll::Running(managed_target) if managed_target == target => {
+                already_managed_for_target = true;
+                None
+            }
+            ManagedPoll::Running(_) => {
+                return Ok(status(Err(
+                    "A local hub is already running on a different address.".into(),
+                )));
+            }
+            ManagedPoll::Exited { .. } | ManagedPoll::None => match probe_result {
+                Ok(None) => None,
+                other => return Ok(status(other)),
+            },
+        },
     };
-    let Some(bin_path) = binary.as_deref() else {
-        return Ok(status(Err(
-            "Could not find wzyrmd next to the app or on PATH.".into(),
-        )));
-    };
 
-    let mut cmd = Command::new(bin_path);
-    let listen = extract_listen_addr(&target).ok_or("Invalid local hub address")?;
-    cmd.arg("--listen").arg(listen);
-    cmd.env("WZYRM_DESKTOP_PIPE", "1").stdin(Stdio::piped());
+    if !already_managed_for_target {
+        let Some(bin_path) = binary.as_deref() else {
+            return Ok(status(Err(
+                "Could not find wzyrmd next to the app or on PATH.".into(),
+            )));
+        };
 
-    // macOS GUI launches inherit a stripped PATH lacking Homebrew/user bins needed by yt-dlp/ffmpeg.
-    #[cfg(target_os = "macos")]
-    {
-        let current = std::env::var_os("PATH");
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        cmd.env("PATH", enriched_unix_path(current.as_deref(), home.as_deref()));
-    }
+        let mut cmd = Command::new(bin_path);
+        let listen = extract_listen_addr(&target).ok_or("Invalid local hub address")?;
+        cmd.arg("--listen").arg(listen);
+        cmd.env("WZYRM_DESKTOP_PIPE", "1").stdin(Stdio::piped());
 
-    // Redirect daemon output to a log file so stdout/stderr pipes never block.
-    let log_stdio = log_path.and_then(|path| {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        OpenOptions::new().create(true).append(true).open(path).ok()
-    });
-    if let Some(log_file) = log_stdio {
-        if let Ok(err_file) = log_file.try_clone() {
-            cmd.stdout(Stdio::from(log_file));
-            cmd.stderr(Stdio::from(err_file));
+        // macOS GUI launches inherit a stripped PATH lacking Homebrew/user bins needed by yt-dlp/ffmpeg.
+        #[cfg(target_os = "macos")]
+        {
+            let current = std::env::var_os("PATH");
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            cmd.env("PATH", enriched_unix_path(current.as_deref(), home.as_deref()));
+        }
+
+        // Redirect daemon output to a log file so stdout/stderr pipes never block.
+        let mut log_offset = 0u64;
+        let log_stdio = log_path.as_deref().and_then(|path| {
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            let file = OpenOptions::new().create(true).append(true).open(path).ok()?;
+            log_offset = file.metadata().map(|m| m.len()).unwrap_or(0);
+            Some(file)
+        });
+        if let Some(log_file) = log_stdio {
+            if let Ok(err_file) = log_file.try_clone() {
+                cmd.stdout(Stdio::from(log_file));
+                cmd.stderr(Stdio::from(err_file));
+            } else {
+                cmd.stdout(Stdio::null());
+                cmd.stderr(Stdio::null());
+            }
         } else {
             cmd.stdout(Stdio::null());
             cmd.stderr(Stdio::null());
         }
-    } else {
-        cmd.stdout(Stdio::null());
-        cmd.stderr(Stdio::null());
-    }
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    hub.spawn_managed(&mut cmd)
-        .map_err(|e| format!("failed to spawn wzyrmd at '{}': {e}", bin_path.display()))?;
-
-    let deadline = Instant::now() + Duration::from_secs(6);
-    let mut delay = Duration::from_millis(10);
-    loop {
-        if !hub.is_running_managed() {
-            return Ok(status(Err(
-                "wzyrmd exited during startup. Check the app logs.".into(),
-            )));
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
+
+        if let Err(err) =
+            hub.spawn_managed(&mut cmd, target.clone(), log_path.clone(), log_offset)
+        {
+            return Ok(status(Err(format!(
+                "Could not start the local hub at '{}': {err}",
+                bin_path.display()
+            ))));
+        }
+    }
+
+    let deadline = Instant::now() + start_timeout;
+    let mut delay = Duration::from_millis(50);
+    // Brief initial settle avoids an immediate closed-port probe right after spawn.
+    if !already_managed_for_target {
+        tokio::time::sleep(delay.min(start_timeout)).await;
+    }
+    loop {
+        match hub.poll_managed() {
+            ManagedPoll::Running(_) => {}
+            ManagedPoll::Exited {
+                status: exit_status,
+                log_path: child_log,
+                log_offset,
+            } => {
+                return Ok(status(Err(format_startup_exit_error(
+                    exit_status,
+                    child_log.as_deref().or(log_path.as_deref()),
+                    log_offset,
+                    &target,
+                ))));
+            }
+            ManagedPoll::None => {
+                return Ok(status(Err(
+                    "The local hub exited during startup. Check the app logs for details.".into(),
+                )));
+            }
+        }
+
         let result = probe_hub_health(&hub.local_client, &target).await;
         if let Ok(Some(health)) = &result {
             if previous_library.is_some()
@@ -863,11 +1147,40 @@ async fn connect_or_start(
             }
             return Ok(status(result));
         }
-        if Instant::now() >= deadline {
-            return Ok(status(result));
+
+        // Re-check immediately in case the child exited while the health probe was in flight.
+        if let ManagedPoll::Exited {
+            status: exit_status,
+            log_path: child_log,
+            log_offset,
+        } = hub.poll_managed()
+        {
+            return Ok(status(Err(format_startup_exit_error(
+                exit_status,
+                child_log.as_deref().or(log_path.as_deref()),
+                log_offset,
+                &target,
+            ))));
         }
-        tokio::time::sleep(delay).await;
-        delay = (delay + delay / 2).min(Duration::from_millis(150));
+
+        if Instant::now() >= deadline {
+            let timeout_err = match result {
+                Ok(None) => {
+                    "The local hub is taking longer than expected to start. Try again in a moment."
+                        .into()
+                }
+                Err(err) if err.contains("did not respond in time") => {
+                    "The local hub is taking longer than expected to start. Try again in a moment."
+                        .into()
+                }
+                Err(err) => err,
+                Ok(Some(_)) => unreachable!(),
+            };
+            return Ok(status(Err(timeout_err)));
+        }
+        delay = (delay + delay / 2).min(Duration::from_millis(250));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(delay.min(remaining)).await;
     }
 }
 
@@ -960,6 +1273,9 @@ mod tests {
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped()),
+            DEFAULT_HUB_URL.into(),
+            None,
+            0,
         )
         .unwrap();
         let mut output = hub
@@ -968,11 +1284,17 @@ mod tests {
             .unwrap()
             .as_mut()
             .unwrap()
+            .child
             .stdout
             .take()
             .unwrap();
         assert_eq!(
-            hub.spawn_managed(&mut Command::new("/usr/bin/true"))
+            hub.spawn_managed(
+                &mut Command::new("/usr/bin/true"),
+                DEFAULT_HUB_URL.into(),
+                None,
+                0,
+            )
                 .unwrap_err()
                 .kind(),
             std::io::ErrorKind::AlreadyExists
@@ -1318,9 +1640,311 @@ mod tests {
             health.server_role = role.map(str::to_owned);
             assert!(!eligible(&health));
         }
-        let status = LocalHubStatus::from_probe(DEFAULT_HUB_URL, None, false, Ok(Some(health)));
+        let status =
+            LocalHubStatus::from_probe(DEFAULT_HUB_URL, None, None, false, Ok(Some(health)));
         assert!(status.reachable && !status.running_managed && status.error.is_none());
         assert!(status.warning.unwrap().contains("wzyrmd"));
+    }
+
+    #[tokio::test]
+    async fn stalled_or_reset_listener_is_not_treated_as_free_port_and_hides_raw_reqwest_errors() {
+        use tokio::net::TcpListener;
+
+        let hub = HubManager::new();
+
+        // 1. Listener accepts TCP and never replies: request timeout fires AFTER connect,
+        // so it must NOT be mistaken for a free port and must NOT leak reqwest internals.
+        let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_addr = stalled.local_addr().unwrap();
+        let stalled_task = tokio::spawn(async move {
+            let (_sock, _) = stalled.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let err = probe_hub_health_with_timeout(
+            &hub.local_client,
+            &format!("http://{stalled_addr}"),
+            Duration::from_millis(750),
+        )
+        .await
+        .unwrap_err();
+        stalled_task.abort();
+        assert!(
+            err.contains("did not respond in time"),
+            "unexpected stalled error: {err}"
+        );
+        assert!(
+            !err.contains("error sending request"),
+            "leaked raw reqwest error: {err}"
+        );
+
+        // 2. Listener accepts TCP and immediately closes without sending HTTP headers.
+        let reset = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reset_addr = reset.local_addr().unwrap();
+        let reset_task = tokio::spawn(async move {
+            let (sock, _) = reset.accept().await.unwrap();
+            drop(sock);
+        });
+        let err = probe_hub_health(&hub.local_client, &format!("http://{reset_addr}"))
+            .await
+            .unwrap_err();
+        reset_task.await.unwrap();
+        assert!(
+            err.contains("closed the connection"),
+            "unexpected reset error: {err}"
+        );
+        assert!(
+            !err.contains("error sending request"),
+            "leaked raw reqwest error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_timeout_reports_unreachable_without_leaking_reqwest_error() {
+        // Connect timeout strictly below request timeout guarantees connector timeouts
+        // (such as Windows' ~2s loopback SYN retries before WSAECONNREFUSED) classify
+        // as is_connect() -> Ok(None) rather than a raw request timeout error.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(40))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let res = probe_hub_health_with_timeout(
+            &client,
+            "http://192.0.2.1:7433",
+            Duration::from_millis(1500),
+        )
+        .await;
+        assert_eq!(res, Ok(None));
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "connect timeout should abort well before request timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_test_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_or_start_waits_for_slow_cold_start_and_reuses_managed_child() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "wzyrm-slow-start-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let script = write_test_script(
+            &dir,
+            "fake-wzyrmd",
+            "trap 'exit 0' TERM\nwhile sleep 1; do :; done",
+        );
+        let log_path = dir.join("wzyrmd.log");
+
+        // Reserve an ephemeral free port, then release it so pre-launch probe sees closed port.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let url = format!("http://{addr}");
+        let cfg = HubConfig {
+            url: url.clone(),
+            ..HubConfig::default()
+        };
+
+        let hub = HubManager::new();
+
+        // First call: very short timeout expires while child is still booting -> stays managed,
+        // reports calm startup-timeout copy (never raw reqwest text).
+        let first = connect_or_start_with_timeout(
+            &hub,
+            &cfg,
+            Some(script.clone()),
+            Some(log_path.clone()),
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap();
+        assert!(!first.reachable);
+        assert!(first.running_managed);
+        assert_eq!(first.log_path.as_deref(), log_path.to_str());
+        let first_err = first.error.as_deref().unwrap_or_default();
+        assert!(
+            first_err.contains("taking longer than expected"),
+            "unexpected timeout message: {first_err}"
+        );
+        assert!(!first_err.contains("error sending request"));
+
+        let first_pid = hub.child.lock().unwrap().as_ref().unwrap().child.id();
+
+        // Simulate delayed daemon bind (e.g. after Windows Defender scan finishes).
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let listener = TcpListener::bind(addr).await.unwrap();
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let body = r#"{"ok":true,"version":"0.4.8","server_role":"desktop","library_id":"lib_cold"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        // Second call while child is already running must wait for the existing child without
+        // spawning a duplicate process, and return reachable once health responds.
+        let second = connect_or_start_with_timeout(
+            &hub,
+            &cfg,
+            Some(script),
+            Some(log_path),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert!(second.reachable, "expected reachable: {second:?}");
+        assert!(second.running_managed);
+        assert_eq!(second.library_id.as_deref(), Some("lib_cold"));
+        assert_eq!(second.error, None);
+        assert_eq!(
+            hub.child.lock().unwrap().as_ref().unwrap().child.id(),
+            first_pid
+        );
+
+        let _ = hub.try_stop_managed();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_or_start_fails_fast_with_fresh_log_diagnostics_on_early_exit() {
+        let dir = std::env::temp_dir().join(format!(
+            "wzyrm-early-exit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("wzyrmd.log");
+        std::fs::write(&log_path, "2026/12/17 00:00:00 stale error from yesterday\n").unwrap();
+
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let cfg = HubConfig {
+            url: format!("http://{addr}"),
+            ..HubConfig::default()
+        };
+        let hub = HubManager::new();
+
+        // 1. Windows-style port conflict stderr translates to plain English.
+        let busy_script = write_test_script(
+            &dir,
+            "busy-wzyrmd",
+            "echo '2026/12/18 14:19:11 listen 127.0.0.1:7433: bind: Only one usage of each socket address' >&2\nexit 1",
+        );
+        let started = Instant::now();
+        let status = connect_or_start_with_timeout(
+            &hub,
+            &cfg,
+            Some(busy_script),
+            Some(log_path.clone()),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!status.reachable && !status.running_managed);
+        let err = status.error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("Another app is already using"),
+            "unexpected busy error: {err}"
+        );
+        assert!(!err.contains("stale error"));
+
+        // 2. Generic startup error reports exit code + stripped stderr detail.
+        let fail_script = write_test_script(
+            &dir,
+            "fail-wzyrmd",
+            "echo '2026/12/18 14:19:12 open db: disk I/O error' >&2\nexit 2",
+        );
+        let status = connect_or_start_with_timeout(
+            &hub,
+            &cfg,
+            Some(fail_script),
+            Some(log_path.clone()),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(!status.reachable && !status.running_managed);
+        let err = status.error.as_deref().unwrap_or_default();
+        assert!(err.contains("exit code 2"), "missing exit code: {err}");
+        assert!(
+            err.contains("open db: disk I/O error"),
+            "missing stderr detail: {err}"
+        );
+        assert!(!err.contains("2026/12/18"));
+
+        // 3. Silent crash does not leak previous launch logs.
+        let silent_script = write_test_script(&dir, "silent-wzyrmd", "exit 3");
+        let status = connect_or_start_with_timeout(
+            &hub,
+            &cfg,
+            Some(silent_script),
+            Some(log_path),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let err = status.error.as_deref().unwrap_or_default();
+        assert!(err.contains("exit code 3"), "missing exit code: {err}");
+        assert!(!err.contains("disk I/O error"));
+        assert!(!err.contains("stale error"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_verbatim_prefix_and_go_log_timestamps_are_cleaned() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Program Files\wzyrm\wzyrmd.exe")),
+            PathBuf::from(r"C:\Program Files\wzyrm\wzyrmd.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\wzyrmd.exe")),
+            PathBuf::from(r"\\?\UNC\server\share\wzyrmd.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new("/Applications/wzyrm.app/Contents/MacOS/wzyrmd")),
+            PathBuf::from("/Applications/wzyrm.app/Contents/MacOS/wzyrmd")
+        );
+        assert_eq!(
+            strip_go_log_timestamp("2026/12/18 14:19:11 open db: permission denied"),
+            "open db: permission denied"
+        );
+        assert_eq!(strip_go_log_timestamp("plain error"), "plain error");
     }
 
     #[cfg(unix)]

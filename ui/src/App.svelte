@@ -514,6 +514,8 @@
   let onboardingOpen = $state(false);
   let onboardingInitialMode = $state<'local' | 'remote' | null>(null);
   let autoOpenedOnboarding = $state(false);
+  let startingLocalHubOnBoot = $state(inTauri && isLoopbackHub(getEffectiveHubUrl()));
+  let slowLocalBoot = $state(false);
   let showNewThread = $state(false);
   let newThreadTitle = $state('');
 
@@ -5511,39 +5513,52 @@
     const unlistenUpdates = listenTauriEvent<void>('wzyrm://check-updates', () => openUpdates(true));
     const unlistenProgress = listenTauriEvent<UpdateProgress>('wzyrm://update-progress', updates.progress);
 
+    let slowBootTimer: ReturnType<typeof setTimeout> | undefined;
+    if (startingLocalHubOnBoot) {
+      slowBootTimer = setTimeout(() => {
+        if (startingLocalHubOnBoot) slowLocalBoot = true;
+      }, 3500);
+    }
+
     (async () => {
       let tauriAutostart = false;
-      if (inTauri) {
-        getUiZoom()
-          .then((z) => {
-            uiZoom = z;
-          })
-          .catch(() => {});
-        const cfg = await getHubConfig();
-        if (cfg?.device_name) {
-          const name = localStorage.getItem('wzyrm_device') || cfg.device_name;
-          localStorage.setItem('wzyrm_device', name);
-          device = { name };
-          if (name !== cfg.device_name) await setDevicePreferences(name).catch(() => {});
-        }
-        acceptHandoffs = cfg?.accept_clipboard_handoffs ?? acceptsHandoffs();
-        if (cfg?.url) {
-          setHubBaseUrl(cfg.url);
-          setAuthToken(cfg.token ?? null);
-          if (getEffectiveHubUrl() !== initialHub) {
-            channels = [];
-            categories = [];
-            savedViews = [];
-            tags = [];
-            items = [];
-            loadingFeed = true;
+      try {
+        if (inTauri) {
+          getUiZoom()
+            .then((z) => {
+              uiZoom = z;
+            })
+            .catch(() => {});
+          const cfg = await getHubConfig();
+          if (cfg?.device_name) {
+            const name = localStorage.getItem('wzyrm_device') || cfg.device_name;
+            localStorage.setItem('wzyrm_device', name);
+            device = { name };
+            if (name !== cfg.device_name) await setDevicePreferences(name).catch(() => {});
           }
+          acceptHandoffs = cfg?.accept_clipboard_handoffs ?? acceptsHandoffs();
+          if (cfg?.url) {
+            setHubBaseUrl(cfg.url);
+            setAuthToken(cfg.token ?? null);
+            if (getEffectiveHubUrl() !== initialHub) {
+              channels = [];
+              categories = [];
+              savedViews = [];
+              tags = [];
+              items = [];
+              loadingFeed = true;
+            }
+          }
+          if (cfg?.library_id) {
+            adoptLibraryIdentity(cfg.library_id);
+          }
+          if (getEffectiveHubUrl() === initialHub) channelHub = initialHub;
+          tauriAutostart = Boolean(cfg?.autostart_local);
         }
-        if (cfg?.library_id) {
-          adoptLibraryIdentity(cfg.library_id);
-        }
-        if (getEffectiveHubUrl() === initialHub) channelHub = initialHub;
-        tauriAutostart = Boolean(cfg?.autostart_local);
+      } finally {
+        clearTimeout(slowBootTimer);
+        startingLocalHubOnBoot = false;
+        slowLocalBoot = false;
       }
 
       const attempt = connectionAttempt;
@@ -5660,6 +5675,7 @@
         void subscription.then((remove) => remove());
       }
       clearTimeout(highlightTimer);
+      clearTimeout(slowBootTimer);
       if (toastTimer) clearTimeout(toastTimer);
       cancelPendingSaves();
       clearTimeout(trashTimer);
@@ -6148,14 +6164,25 @@
                 onDragError={(msg) => showToast(msg)}
               />
             {:else if loadingFeed && filteredItems.length === 0}
-              <div class="h-full flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed">
-                <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
-                  <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <span class="font-mono-meta text-[11.5px]">
-                  {activeNav.kind === 'channel' ? `Loading ${channelLabel(activeNav.slug)}…` : 'Loading history…'}
-                </span>
+              <div class="h-full flex flex-col items-center justify-center gap-1.5 text-xs text-[var(--ink-muted)] wzyrm-loading-delayed px-6 text-center">
+                <div class="flex items-center gap-2">
+                  <svg class="w-3 h-3 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
+                    <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span class="font-mono-meta text-[11.5px]">
+                    {startingLocalHubOnBoot
+                      ? 'Starting local hub…'
+                      : activeNav.kind === 'channel'
+                        ? `Loading ${channelLabel(activeNav.slug)}…`
+                        : 'Loading history…'}
+                  </span>
+                </div>
+                {#if startingLocalHubOnBoot && slowLocalBoot}
+                  <span class="text-[11px] text-[var(--ink-muted)]">
+                    First launch can take a few seconds while your system verifies it.
+                  </span>
+                {/if}
               </div>
             {:else if feedError && items.length === 0}
               <div class="h-full flex flex-col items-center justify-center text-center px-6">

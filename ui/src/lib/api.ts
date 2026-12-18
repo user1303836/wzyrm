@@ -327,9 +327,10 @@ export async function testHubConnection(
   hubUrl: string,
   token?: string | null,
   signal?: AbortSignal
-): Promise<{ ok: boolean; status?: StatusResponse; error?: string }> {
+): Promise<{ ok: boolean; status?: StatusResponse; error?: string; retryable?: boolean }> {
   const base = normalizeHubUrl(hubUrl);
-  if (!base) return { ok: false, error: 'Enter a hub URL' };
+  if (!base) return { ok: false, error: 'Enter a hub URL', retryable: false };
+  const loopback = isLoopbackHub(base);
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
   const timer = setTimeout(abort, 8000);
@@ -343,13 +344,33 @@ export async function testHubConnection(
       signal: ctrl.signal
     });
     if (resp.status === 401 || resp.status === 403) {
-      return { ok: false, error: 'This library needs approval. Open Add a device on the computer with your library and paste its pairing link here.' };
+      return {
+        ok: false,
+        retryable: false,
+        error: loopback
+          ? 'The local hub requires an access token. Check your local hub settings.'
+          : 'This library needs approval. Open Add a device on the computer with your library and paste its pairing link here.'
+      };
     }
-    if (!resp.ok) return { ok: false, error: 'Check the address or paste a fresh pairing link.' };
+    if (!resp.ok) {
+      return {
+        ok: false,
+        retryable: resp.status === 408 || resp.status === 429 || resp.status >= 500,
+        error: loopback
+          ? 'The local hub responded with an unexpected error. Try restarting it or check the app logs.'
+          : 'Check the address or paste a fresh pairing link.'
+      };
+    }
     const status = (await resp.json()) as StatusResponse;
     return { ok: true, status };
   } catch {
-    return { ok: false, error: 'Couldn’t reach this library. Check that the computer is awake and both devices are on the same Wi-Fi or Tailscale.' };
+    return {
+      ok: false,
+      retryable: !signal?.aborted,
+      error: loopback
+        ? 'Couldn’t reach the local hub on this computer. Check that it is running and try again.'
+        : 'Couldn’t reach this library. Check that the computer is awake and both devices are on the same Wi-Fi or Tailscale.'
+    };
   } finally {
     signal?.removeEventListener('abort', abort);
     clearTimeout(timer);
