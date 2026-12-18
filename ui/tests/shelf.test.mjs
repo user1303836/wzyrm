@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { channelIndex } from '../src/lib/channels.ts';
-import { ShelfStore, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
+import { ShelfStore, hasShelfSource, shelfEntry, shelfFiles, collectionEntries, shelfTargets, shareGrants } from '../src/lib/shelf.ts';
 
 const note = { id: 'note', channel_slug: 'ideas', body: 'A note / a link?\ncontinued', updated_at: '2026-01-01' };
 const a = { id: 'a', item_id: 'one', filename: 'mix.wav', mime_type: 'audio/wav', waveform: [0, 0.4] };
@@ -144,4 +144,219 @@ test('a reopened Shelf follows the saved channel ID even when its old slug is re
   assert.equal(deleted.resolve(missing.channelId, missing.channel), undefined);
   const empty = await new ShelfStore('fresh').syncChannels(channelIndex([]));
   assert.equal(empty.channel, '');
+});
+
+test('duplicate and invalid operations skip writes and keep the existing state and scroll order', async t => {
+  storage(t);
+  const store = new ShelfStore('same');
+  const first = shelfEntry(item, a), second = shelfEntry(item, b);
+  const initial = await store.add([first, first, second]);
+  assert.equal(initial.added, 2);
+  assert.equal((await store.move(first.key, second.key)).entries[1], first);
+  await store.collapse(true);
+  localStorage.setItem = () => assert.fail('unexpected write');
+  const repeated = await store.add([first]);
+  assert.equal(repeated.added, 0);
+  assert.equal(repeated.collapsed, true);
+  assert.equal((await store.remove('unknown')).removal, undefined);
+  await store.move('unknown', second.key);
+  await store.collapse(true);
+  await store.reconcile(item.id, item);
+  assert.throws(() => shelfEntry({ ...note, deleted_at: 'now' }), /available/);
+  assert.throws(() => shelfEntry({ ...note, _queued: true }, b), /saving/);
+});
+
+test('removing individual or disjoint entries is reversible by operation even after another window adds a file', async t => {
+  storage(t);
+  const left = new ShelfStore('shared'), right = new ShelfStore('shared');
+  const entries = [shelfEntry(item, b), shelfEntry(note), shelfEntry(item, a), shelfEntry(item)];
+  await left.add(entries);
+  const partial = await right.remove([entries[0].key, entries[2].key]);
+  assert.equal(partial.removal.cleared, false);
+  assert.deepEqual(partial.removal.positions, [0, 2]);
+  const single = await left.remove(entries[1].key);
+  const extra = shelfEntry({ ...note, id: 'extra' });
+  await right.add([extra]);
+  const keys = state => state.entries.map(entry => entry.key);
+  assert.deepEqual(keys(await left.restore(single.removal.id)), [entries[1].key, entries[3].key, extra.key]);
+  const restored = await right.restore(partial.removal.id);
+  assert.deepEqual(keys(restored), keys({ entries: [...entries, extra] }));
+  assert.deepEqual(keys(await left.restore(partial.removal.id)), keys(restored));
+  assert.deepEqual(restored.history, []);
+});
+
+test('older undo actions cannot resurrect a stale file, clear later additions or override an explicit re-add', async t => {
+  storage(t);
+  const store = new ShelfStore('conflicts');
+  const before = [shelfEntry(item, b), shelfEntry(item, a), shelfEntry(note)];
+  await store.add(before);
+  const first = await store.remove();
+  await store.add([shelfEntry({ ...note, body: 'new copy' })]);
+  await store.reconcileMany(new Map([[item.id, { ...item, attachments: [a], channel_slug: 'moved' }]]));
+  const later = await store.remove();
+  await store.reconcile(item.id);
+  const reopened = new ShelfStore('conflicts');
+  const noOp = await reopened.restore(first.removal.id);
+  assert.deepEqual(noOp.entries, []);
+  assert.equal(noOp.lastClearedShelf[0].item.body, 'new copy');
+  assert.equal((await reopened.restore(later.removal.id)).entries[0].item.body, 'new copy');
+  await reopened.add(before.slice(0, 2));
+  const removed = await reopened.remove(before[0].key);
+  await reopened.add([before[0]]);
+  await reopened.remove(before[0].key);
+  assert.equal((await reopened.restore(removed.removal.id)).entries.some(entry => entry.key === before[0].key), false);
+});
+
+test('reconnect reconciles visible and undo records in one write, preserving newer data and exact file identity', async t => {
+  storage(t);
+  const store = new ShelfStore('sync');
+  await store.add([shelfEntry({ ...item, seq: 9 }, b), shelfEntry({ ...item, seq: 9 }, a), shelfEntry(note)]);
+  const removed = await store.remove('attachment:a');
+  const set = localStorage.setItem;
+  let writes = 0;
+  localStorage.setItem = (key, value) => { writes++; set(key, value); };
+  const old = await store.reconcile(item.id, { ...item, seq: 8, attachments: [] });
+  assert.equal(old.entries[0].attachment.id, 'b');
+  assert.equal(writes, 0);
+  const fresh = await store.reconcileMany(new Map([[note.id, undefined], [item.id, {
+    ...item, seq: 10, attachments: [a], channel_slug: 'elsewhere'
+  }]]));
+  assert.equal(writes, 1);
+  assert.deepEqual(fresh.entries, []);
+  const restored = await store.restore(removed.removal.id);
+  assert.deepEqual(restored.entries.map(entry => entry.attachment.id), ['a']);
+  assert.equal(restored.entries[0].item.channel_slug, 'elsewhere');
+});
+
+test('legacy clears and valid snapshots survive an upgrade alongside malformed and queued records', async t => {
+  storage(t);
+  const valid = shelfEntry(item, b);
+  localStorage.setItem('wzyrm_shelf:upgrade', JSON.stringify({
+    entries: [null, { ...valid, key: 'item:wrong' }, { ...valid, attachment: { ...b, item_id: 'other' } },
+      { ...valid, item: { ...item, _queued: true } }, { ...valid, item: { ...item, links: 'bad' } }, valid, valid],
+    lastClearedShelf: [shelfEntry(note)], channel: 'ideas', collapsed: true
+  }));
+  const state = await new ShelfStore('upgrade').restore();
+  assert.deepEqual(state.entries.map(entry => entry.key), ['item:note', valid.key]);
+  assert.equal(state.channel, 'ideas');
+  assert.equal(state.history.length, 0);
+  assert.equal((await new ShelfStore('upgrade').restore()).entries.length, 2);
+});
+
+test('same-library races compose, storage failures roll back, unchanged snapshots serialize once', async t => {
+  storage(t);
+  const left = new ShelfStore('both'), right = new ShelfStore('both');
+  const values = [shelfEntry(note), shelfEntry(item, b)];
+  await Promise.all([left.add([values[0]]), right.add([values[1]])]);
+  const state = await left.collapse(true);
+  assert.equal(state.entries.length, 2);
+  const extra = shelfEntry(item, a);
+  let serialized = 0;
+  extra.toJSON = () => { serialized++; return { ...extra, toJSON: undefined }; };
+  await left.add([extra]);
+  await left.move(extra.key, values[0].key);
+  await left.collapse(true);
+  assert.equal(serialized, 1);
+  const set = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error('no space'); };
+  await assert.rejects(left.remove(extra.key), /Could not save/);
+  localStorage.setItem = set;
+  const recovered = await left.collapse(false);
+  assert.equal(recovered.entries[0], extra);
+  assert.deepEqual(recovered.history, []);
+});
+
+test('a virtual clip tracks the original file without inheriting its waveform, notes or siblings', async t => {
+  storage(t);
+  const audio = { ...a, kind: 'audio', duration_ms: 1000, waveform: [1, .8, .6, .4, .2, 0, .3, .5, .7, .9] };
+  const original = { ...item, body: 'private source', attachments: [audio, b] };
+  const cut = {
+    id: 'piece', body: '', channel_slug: 'audio',
+    metadata: { derived_kind: 'audio_loop', source_item_id: original.id, source_attachment_id: a.id,
+      source_filename: audio.filename, start_ms: 200, end_ms: 600 },
+    refs: [{ relation: 'derived', target_item_id: original.id, target: original }]
+  };
+  const store = new ShelfStore('clips');
+  const saved = shelfEntry(cut);
+  assert.deepEqual(saved.peaks, [60, 40, 20, 0]);
+  assert.ok(!JSON.stringify(saved).includes(original.body));
+  assert.ok(!JSON.stringify(saved).includes(b.filename));
+  assert.equal(saved.region.waveform, undefined);
+  const added = await store.add([saved, shelfEntry(note)]);
+  assert.ok(hasShelfSource(added, cut.id));
+  assert.ok(hasShelfSource(added, original.id));
+  await store.reconcile(original.id, original);
+  const removed = await store.remove(saved.key);
+  assert.ok(hasShelfSource(removed, original.id));
+  const pruned = await store.reconcile(original.id, { ...original, attachments: [b] });
+  assert.ok(!hasShelfSource(pruned, original.id));
+  assert.deepEqual((await store.restore(removed.removal.id)).entries, [shelfEntry(note)]);
+  await store.add([saved]);
+  assert.deepEqual((await store.reconcile(original.id)).entries, [shelfEntry(note)]);
+  const orphan = { ...cut, refs: [] };
+  assert.throws(() => shelfEntry(orphan), /source of this clip/);
+  await store.add([saved]);
+  assert.deepEqual((await store.reconcile(cut.id, orphan)).entries, [shelfEntry(note)]);
+  assert.deepEqual(collectionEntries({
+    metadata: { kind: 'shelf_collection', shelf_entries: [{ item_id: cut.id }] },
+    refs: [{ target_item_id: cut.id, target: orphan }]
+  }), []);
+});
+
+test('quota pressure evicts only older undo records and keeps the latest clear reversible after reload', async t => {
+  storage(t);
+  const store = new ShelfStore('quota');
+  await store.add([shelfEntry(item, a), shelfEntry(item, b), shelfEntry(note)]);
+  await store.remove('attachment:a');
+  await store.remove('attachment:b');
+  const save = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (JSON.parse(value).history.length > 1) throw new DOMException('Full', 'QuotaExceededError');
+    save(key, value);
+  };
+  const cleared = await store.remove();
+  assert.equal(cleared.history.length, 1);
+  const restored = await new ShelfStore('quota').restore();
+  assert.deepEqual(restored.entries.map(entry => entry.key), ['item:note']);
+  assert.equal(restored.history.length, 0);
+});
+
+test('live metadata bursts share one write with the next action and never overwrite a newer snapshot', async t => {
+  storage(t);
+  const store = new ShelfStore('live');
+  const rows = [shelfEntry({ ...item, seq: 1 }, a), shelfEntry(note)];
+  await store.add(rows);
+  let writes = 0;
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => { writes++; set(key, value); };
+  const errors = [];
+  const update = source => store.queueSource(source, () => errors.push('write failed'));
+  for (let seq = 2; seq <= 50; seq++) update({ ...item, seq, body: 'version ' + seq });
+  update({ ...item, seq: 10, body: 'older' });
+  update({ ...note, seq: 4, channel_slug: 'visual' });
+  assert.equal(writes, 0);
+  const removed = await store.remove(rows[0].key);
+  assert.equal(writes, 1);
+  assert.equal(removed.entries[0].item.channel_slug, 'visual');
+  assert.equal(removed.removal.entries[0].item.body, 'version 50');
+  update({ ...item, seq: 51, body: 'newer' });
+  const restored = await store.restore(removed.removal.id);
+  assert.equal(writes, 2);
+  assert.equal(restored.entries[0].item.body, 'newer');
+  update({ ...item, seq: 52 });
+  await store.reconcile(item.id);
+  assert.equal(writes, 3);
+  assert.deepEqual((await new ShelfStore('live').restore()).entries.map(entry => entry.item.id), [note.id]);
+  assert.deepEqual(errors, []);
+});
+
+test('the final subscription flushes pending Shelf metadata on teardown and cancels its timer', async t => {
+  storage(t);
+  const store = new ShelfStore('teardown');
+  const stop = store.subscribe(() => {});
+  await store.add([shelfEntry(note)]);
+  store.queueSource({ ...note, body: 'Updated', seq: 9 }, assert.fail);
+  stop();
+  const reopened = await new ShelfStore('teardown').restore();
+  assert.equal(reopened.entries[0].item.body, 'Updated');
 });

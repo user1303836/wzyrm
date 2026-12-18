@@ -1,4 +1,4 @@
-import { savedRegionFile } from './pieces.ts';
+import { provenance, savedRegionFile } from './pieces.ts';
 import type { ChannelIndex } from './channels';
 import type { Attachment, Item } from './types';
 
@@ -22,10 +22,19 @@ export interface ShelfEntry {
   item: Item;
   attachment?: Attachment;
   region?: Attachment;
+  peaks?: number[];
   sourceCount: number;
 }
 
+interface Removal {
+  id: string;
+  cleared: boolean;
+  entries: ShelfEntry[];
+  positions: number[];
+}
+
 interface ShelfState {
+  history: Removal[];
   entries: ShelfEntry[];
   lastClearedShelf: ShelfEntry[];
   collapsed: boolean;
@@ -43,12 +52,42 @@ function snapshot(file: Attachment): Attachment {
   return rest;
 }
 
+function audioPeaks(file: Attachment | undefined, item?: Item) {
+  if (file?.kind !== 'audio' || !file.waveform?.length) return;
+  let samples = file.waveform;
+  if (item) {
+    const piece = provenance(item);
+    if (piece?.derived_kind !== 'audio_loop' || !file.duration_ms) return;
+    const scale = samples.length / file.duration_ms;
+    samples = samples.slice(Math.floor(piece.start_ms * scale), Math.ceil(piece.end_ms * scale));
+  }
+  const peaks = new Array<number>(Math.min(36, samples.length)).fill(0);
+  samples.forEach((sample, i) => {
+    const bin = Math.floor(i * peaks.length / samples.length);
+    peaks[bin] = Math.max(peaks[bin], Math.min(100, Math.round(Math.abs(sample) * 100)));
+  });
+  return peaks.length ? peaks : undefined;
+}
+
 export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
   if (!item.id || item._queued) throw new Error('Wait for this item to finish saving.');
-  if (attachment && attachment.item_id !== item.id) throw new Error('This file belongs to another item.');
-  const { refs, links, attachments, ...rest } = item;
+  if (item.deleted_at) throw new Error('This item is no longer available.');
+  if (attachment && (!attachment.id || attachment.item_id !== item.id)) throw new Error('This file belongs to another item.');
+  const entry = buildEntry(item, attachment);
+  if (!entry) throw new Error('The source of this clip is no longer available.');
+  return entry;
+}
+
+function needsRegion(item: Item) {
+  const kind = item.metadata?.derived_kind;
+  return !item.attachments?.length && (kind === 'audio_loop' || kind === 'video_clip');
+}
+
+function buildEntry(item: Item, attachment?: Attachment): ShelfEntry | undefined {
+  const { refs, links, attachments, matched_attachment_ids, match_context, similarity, last_used, routing_applied, ...rest } = item;
   const file = attachment && snapshot(attachment);
   const region = !attachment && savedRegionFile(item);
+  if (!attachment && !region && needsRegion(item)) return;
   return {
     key: file ? `attachment:${file.id}` : `item:${item.id}`,
     item: {
@@ -58,6 +97,7 @@ export function shelfEntry(item: Item, attachment?: Attachment): ShelfEntry {
     },
     attachment: file,
     region: region ? snapshot(region) : undefined,
+    peaks: region ? audioPeaks(region, item) : audioPeaks(attachment ?? attachments?.[0]),
     sourceCount: attachments?.length ?? 0
   };
 }
@@ -75,20 +115,22 @@ export function collectionEntries(collection: Item): ShelfEntry[] {
   const entries: ShelfEntry[] = [];
   for (const target of targets) {
     const item = items.get(target?.item_id);
-    if (!item) continue;
+    if (!item || item.deleted_at || item._queued) continue;
     const file = item.attachments?.find((att) => att.id === target.attachment_id);
     if (target.attachment_id && !file) continue;
-    entries.push(shelfEntry(item, file));
+    const entry = buildEntry(item, file);
+    if (entry) entries.push(entry);
   }
   return unique(entries);
 }
 
 export function itemDragFiles(item: Item, attachment?: Attachment): Attachment[] {
+  if (item._queued || item.deleted_at) return [];
   if (attachment) return [attachment];
   if (item.attachments?.length) return item.attachments;
-  if (item._queued) return [];
   const region = savedRegionFile(item);
   if (region) return [region];
+  if (needsRegion(item)) return [];
   const title = item.body.trim().split('\n')[0]?.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().slice(0, 52);
   return [{
     id: `note-${item.id}`, item_id: item.id, filename: `${title || 'Note'}.txt`,
@@ -111,11 +153,125 @@ function unique(entries: ShelfEntry[]): ShelfEntry[] {
 }
 
 function validEntries(entries: unknown): ShelfEntry[] {
-  return Array.isArray(entries) ? unique(entries.filter((entry) =>
-    typeof entry?.item?.id === 'string' && typeof entry.item.body === 'string' &&
-    (entry.attachment ? entry.attachment.item_id === entry.item.id && entry.key === `attachment:${entry.attachment.id}`
-      : entry.key === `item:${entry.item.id}`)
-  )) : [];
+  if (!Array.isArray(entries)) return [];
+  return unique(entries.filter(entry => {
+    const item = entry?.item;
+    if (!item?.id || typeof item.id !== 'string' || typeof item.body !== 'string' || item._queued || item.deleted_at) return false;
+    const valid = (file: Attachment) => !!file?.id && typeof file.id === 'string' && file.item_id === item.id &&
+      typeof file.filename === 'string';
+    if (item.channel_slug != null && typeof item.channel_slug !== 'string') return false;
+    if (item.tags != null && (!Array.isArray(item.tags) || !item.tags.every((tag: { name?: string }) => typeof tag?.name === 'string'))) return false;
+    if (entry.peaks != null && (!Array.isArray(entry.peaks) || entry.peaks.length > 36 || !entry.peaks.every(Number.isFinite))) return false;
+    if (item.links != null && (!Array.isArray(item.links) || !item.links.every((link: unknown) => link && typeof link === 'object'))) return false;
+    if (item.attachments != null && (!Array.isArray(item.attachments) || !item.attachments.every(valid))) return false;
+    if (entry.region && (!valid(entry.region) || entry.region.id !== 'region-' + item.id)) return false;
+    if (!entry.region && !entry.attachment && needsRegion(item)) return false;
+    return entry.attachment ? valid(entry.attachment) && entry.key === 'attachment:' + entry.attachment.id
+      : entry.key === 'item:' + item.id;
+  }));
+}
+
+const historyLimit = 50;
+
+function decode(raw: string | null): ShelfState {
+  let data;
+  try { data = raw && JSON.parse(raw); } catch { data = null; }
+  const history: Removal[] = [];
+  if (Array.isArray(data?.history)) {
+    for (const action of data.history.slice(-historyLimit)) {
+      const entries = validEntries(action?.entries);
+      if (entries.length && typeof action.id === 'string' && Array.isArray(action.positions)) {
+        history.push({ id: action.id, cleared: !!action.cleared, entries,
+          positions: entries.map((_, i) => Number.isSafeInteger(action.positions[i]) && action.positions[i] >= 0 ? action.positions[i] : i) });
+      }
+    }
+  } else {
+    const entries = validEntries(data?.lastClearedShelf);
+    if (entries.length) history.push({ id: 'legacy', cleared: true, entries, positions: entries.map((_, i) => i) });
+  }
+  return {
+    entries: validEntries(data?.entries), history, lastClearedShelf: latestClear(history)?.entries ?? [],
+    collapsed: Boolean(data?.collapsed),
+    channel: typeof data?.channel === 'string' ? data.channel : '',
+    channelId: typeof data?.channelId === 'string' ? data.channelId : undefined
+  };
+}
+
+function latestClear(history: Removal[]) {
+  for (let i = history.length - 1; i >= 0; i--) if (history[i].cleared) return history[i];
+}
+
+// Keep a single atomic record. Immutable snapshots survive changes to order, undo and view state.
+const encoded = new WeakMap<ShelfEntry, string>();
+function encodeEntry(entry: ShelfEntry) {
+  let text = encoded.get(entry);
+  if (!text) {
+    text = JSON.stringify(entry);
+    encoded.set(entry, text);
+  }
+  return text;
+}
+
+function encode({ entries, history, collapsed, channel, channelId }: ShelfState) {
+  const withEntries = (data: object, rows: ShelfEntry[]) =>
+    JSON.stringify(data).slice(0, -1) + ',"entries":[' + rows.map(encodeEntry).join(',') + ']}';
+  const actions = history.map(({ entries, ...rest }) => withEntries(rest, entries));
+  return withEntries({ collapsed, channel, channelId }, entries).slice(0, -1) + ',"history":[' + actions.join(',') + ']}';
+}
+
+function updateSources(state: ShelfState, change: (entry: ShelfEntry) => ShelfEntry | undefined) {
+  const changed = (entries: ShelfEntry[]) => {
+    const next = entries.map(change);
+    return next.every((entry, i) => entry === entries[i]) ? entries : next.filter((e): e is ShelfEntry => !!e);
+  };
+  state.entries = changed(state.entries);
+  const history = state.history.map(action => {
+    const entries = changed(action.entries);
+    if (entries === action.entries) return action;
+    const keys = new Set(entries.map(entry => entry.key));
+    const positions = action.positions.filter((_, i) => keys.has(action.entries[i].key));
+    return { ...action, entries, positions };
+  });
+  if (history.some((action, i) => action !== state.history[i])) state.history = history.filter(action => action.entries.length);
+}
+
+function refreshSources(state: ShelfState, sources: Map<string, Item | undefined>) {
+  updateSources(state, entry => {
+    const id = entry.item.id;
+    if (entry.region) {
+      const original = entry.item.metadata?.source_item_id;
+      if (typeof original === 'string' && sources.has(original)) {
+        const parent = sources.get(original);
+        if (!parent || parent.deleted_at || !parent.attachments?.some(file =>
+          file.id === entry.item.metadata?.source_attachment_id)) return;
+      }
+    }
+    if (!sources.has(id)) return entry;
+    const source = sources.get(id);
+    if (!source || source.deleted_at || source._queued) return;
+    if (source.id !== id || entry.item.seq > source.seq) return entry;
+    const target = entry.attachment;
+    const file = target && source.attachments?.find(att => att.id === target.id);
+    if (entry.attachment && !file) return;
+    const next = buildEntry(source, file);
+    if (!next || (entry.region && !next.region && !source.attachments?.length)) return;
+    return encodeEntry(entry) === encodeEntry(next) ? entry : next;
+  });
+}
+
+export function shelfSources(state: ShelfState) {
+  return [...state.entries, ...state.history.flatMap(action => action.entries)];
+}
+
+export function hasShelfSource(state: ShelfState, id: string) {
+  const matches = (entry: ShelfEntry) => entry.item.id === id || (!!entry.region && entry.item.metadata?.source_item_id === id);
+  return state.entries.some(matches) || state.history.some(action => action.entries.some(matches));
+}
+
+export function addedMessage(added: number, total: number) {
+  if (!added) return 'Already on shelf';
+  if (added < total) return `Added ${added} · ${total - added} already on shelf`;
+  return added === 1 ? 'Added to shelf' : `Added ${added} to shelf`;
 }
 
 export class ShelfStore {
@@ -124,6 +280,11 @@ export class ShelfStore {
   private events?: ShelfEvents;
   private subscribers = new Set<(value: ShelfState) => void>();
   private unlisten?: Promise<() => void>;
+  private cached?: { raw: string | null; state: ShelfState };
+  private published?: ShelfState;
+  private live?: { sources: Map<string, Item>; flush: () => void; timer: ReturnType<typeof setTimeout> };
+  private lastSignal = 0;
+  private pendingSignal?: ReturnType<typeof setTimeout>;
 
   constructor(libraryId: string | null, events?: ShelfEvents) {
     this.libraryId = libraryId;
@@ -131,27 +292,22 @@ export class ShelfStore {
     this.events = events;
   }
 
-  private read(): ShelfState {
-    const raw = this.libraryId && localStorage.getItem(this.key);
-    let data;
-    try { data = raw && JSON.parse(raw); } catch { data = null; }
-    return {
-      entries: validEntries(data?.entries),
-      lastClearedShelf: validEntries(data?.lastClearedShelf),
-      collapsed: Boolean(data?.collapsed),
-      channel: typeof data?.channel === 'string' ? data.channel : '',
-      channelId: typeof data?.channelId === 'string' ? data.channelId : undefined
-    };
+  private read() {
+    const raw = (this.libraryId && localStorage.getItem(this.key)) ?? null;
+    if (this.cached?.raw !== raw) this.cached = { raw, state: decode(raw) };
+    return this.cached.state;
+  }
+
+  private publish(state: ShelfState) {
+    if (this.published === state) return;
+    this.published = state;
+    for (const run of this.subscribers) run(state);
   }
 
   private refresh = () => {
-    let state: ShelfState;
-    try {
-      state = this.read();
-    } catch {
-      state = { entries: [], lastClearedShelf: [], collapsed: false, channel: '' };
-    }
-    for (const run of this.subscribers) run(state);
+    let state;
+    try { state = this.read(); } catch { state = decode(null); }
+    this.publish(state);
   };
 
   private storageChanged = (event: StorageEvent) => {
@@ -159,115 +315,188 @@ export class ShelfStore {
   };
 
   subscribe(run: (value: ShelfState) => void) {
-    this.subscribers.add(run);
-    if (this.subscribers.size === 1) {
+    if (!this.subscribers.size) {
       window.addEventListener('storage', this.storageChanged);
       this.unlisten = this.events?.listen((id) => {
         if (id === this.libraryId) this.refresh();
-      });
+      }).catch(() => () => {});
     }
     this.refresh();
+    this.subscribers.add(run);
+    run(this.published!);
     return () => {
       this.subscribers.delete(run);
       if (!this.subscribers.size) {
         window.removeEventListener('storage', this.storageChanged);
         void this.unlisten?.then((remove) => remove());
+        this.live?.flush();
+        if (this.pendingSignal) this.signal();
       }
     };
   }
 
-  private async update(change: (state: ShelfState) => void): Promise<ShelfState> {
-    const id = this.libraryId;
-    if (!id) throw new Error('Connect to a library to use the shelf.');
-    const write = () => {
-      const state = this.read();
-      const previous = JSON.stringify(state);
-      change(state);
-      const next = JSON.stringify(state);
-      if (previous === next) return state;
-      try {
-        localStorage.setItem(this.key, next);
-      } catch {
-        throw new Error('Could not save the shelf. Check available local storage.');
+  private signal = () => {
+    clearTimeout(this.pendingSignal);
+    this.pendingSignal = undefined;
+    this.lastSignal = Date.now();
+    void this.events?.emit(this.libraryId!).catch(() => {});
+  };
+
+  private async update(change?: (state: ShelfState) => void): Promise<ShelfState> {
+    if (!this.libraryId) throw new Error('Connect to a library to use the shelf.');
+    const live = this.live;
+    if (live) {
+      clearTimeout(live.timer);
+      this.live = undefined;
+    }
+    const write = (previous = this.read()) => {
+      const state = { ...previous };
+      if (live) refreshSources(state, live.sources);
+      change?.(state);
+      if (state.entries === previous.entries && state.history === previous.history &&
+        state.collapsed === previous.collapsed && state.channel === previous.channel && state.channelId === previous.channelId) {
+        this.publish(previous);
+        return previous;
       }
-      for (const run of this.subscribers) run(state);
-      void this.events?.emit(id).catch(() => {});
+      if (state.history !== previous.history) state.lastClearedShelf = latestClear(state.history)?.entries ?? [];
+      let raw = encode(state);
+      for (;;) {
+        try {
+          localStorage.setItem(this.key, raw);
+          break;
+        } catch (error) {
+          if (!(error instanceof DOMException) || error.name !== 'QuotaExceededError' || state.history.length <= 1) {
+            throw new Error('Could not save the shelf. Check available local storage.');
+          }
+          // Trim only older operations. Keep the current shelf and its most recent undo atomic.
+          state.history = state.history.slice(Math.ceil(state.history.length / 2));
+          state.lastClearedShelf = latestClear(state.history)?.entries ?? [];
+          raw = encode(state);
+        }
+      }
+      this.cached = { raw, state };
+      this.publish(state);
+      if (this.events && !this.pendingSignal) {
+        if (!this.subscribers.size || Date.now() - this.lastSignal >= 80) this.signal();
+        else this.pendingSignal = setTimeout(this.signal, 80);
+      }
       return state;
     };
-    // Read inside the lock so simultaneous drops in different windows compose.
-    return navigator.locks ? navigator.locks.request(this.key, write) : write();
+    if (!navigator.locks) return write();
+    return navigator.locks.request(this.key, async () => {
+      const previous = this.read();
+      const state = write(previous);
+      // Storage propagation and lock handoff use different browser tasks. Let the write
+      // reach the other window before a queued edit there reads its local snapshot.
+      if (state !== previous) await new Promise<void>(resolve => setTimeout(resolve, 4));
+      return state;
+    });
   }
 
   setChannel(channel: string, channelId: string) {
-    return this.update((state) => {
+    return this.update(state => {
       state.channel = channel;
       state.channelId = channelId;
     });
   }
 
   syncChannels(index: ChannelIndex) {
-    return this.update((state) => {
+    return this.update(state => {
       const current = index.resolve(state.channelId, state.channel);
       if (current) {
         state.channel = current.slug;
         state.channelId = current.id;
       }
-      for (const entries of [state.entries, state.lastClearedShelf]) {
-        for (const entry of entries) entry.item = index.item(entry.item);
-      }
+      updateSources(state, entry => {
+        const item = index.item(entry.item);
+        return item === entry.item ? entry : { ...entry, item };
+      });
     });
   }
 
-  add(entries: ShelfEntry[]) {
-    return this.update((state) => {
-      state.entries = unique([...state.entries, ...entries]);
+  async add(entries: ShelfEntry[]) {
+    let added = 0;
+    const state = await this.update(state => {
+      const known = new Set(state.entries.map(entry => entry.key));
+      const incoming = unique(entries).filter(entry => !known.has(entry.key));
+      added = incoming.length;
+      if (!added) return;
+      if (state.history.length) {
+        const keys = new Set(incoming.map(entry => entry.key));
+        updateSources(state, entry => keys.has(entry.key) ? undefined : entry);
+      }
+      state.entries = [...state.entries, ...incoming];
       state.collapsed = false;
     });
+    return { ...state, added };
   }
 
   move(key: string, toKey: string) {
-    return this.update((state) => {
-      const from = state.entries.findIndex((entry) => entry.key === key);
-      const to = state.entries.findIndex((entry) => entry.key === toKey);
-      if (from >= 0 && to >= 0 && from !== to) state.entries.splice(to, 0, ...state.entries.splice(from, 1));
+    return this.update(state => {
+      const from = state.entries.findIndex(entry => entry.key === key);
+      const to = state.entries.findIndex(entry => entry.key === toKey);
+      if (from < 0 || to < 0 || from === to) return;
+      const entries = state.entries.slice();
+      entries.splice(to, 0, ...entries.splice(from, 1));
+      state.entries = entries;
     });
   }
 
   collapse(collapsed: boolean) {
-    return this.update((state) => { state.collapsed = collapsed; });
+    return this.update(state => { state.collapsed = collapsed; });
   }
 
-  remove(key?: string) {
-    return this.update((state) => {
-      const kept = key ? state.entries.filter((entry) => entry.key !== key) : [];
-      if (!kept.length && state.entries.length) {
-        state.lastClearedShelf = state.entries;
-        state.collapsed = false;
-      }
-      state.entries = kept;
+  async remove(keys?: string | string[]) {
+    const selected = keys === undefined ? null : new Set(typeof keys === 'string' ? [keys] : keys);
+    let removal: Removal | undefined;
+    const state = await this.update(state => {
+      const positions: number[] = [];
+      const entries = state.entries.filter((entry, i) => {
+        if (selected && !selected.has(entry.key)) return false;
+        positions.push(i);
+        return true;
+      });
+      if (!entries.length) return;
+      const cleared = entries.length === state.entries.length;
+      const id = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      removal = { id, entries, positions, cleared };
+      state.history = [...state.history.slice(1 - historyLimit), removal];
+      state.entries = selected ? state.entries.filter(entry => !selected.has(entry.key)) : [];
+      if (cleared) state.collapsed = false;
     });
+    return { ...state, removal };
   }
 
   reconcile(id: string, source?: Item) {
-    return this.update((state) => {
-      function refresh(entries: ShelfEntry[]) {
-        return entries.flatMap((entry) => {
-          if (entry.item.id !== id) return [entry];
-          if (!source) return [];
-          if (entry.item.seq > source.seq) return [entry];
-          const file = source.attachments?.find((att) => att.id === entry.attachment?.id);
-          return entry.attachment && !file ? [] : [shelfEntry(source, file)];
-        });
-      }
-      state.entries = refresh(state.entries);
-      state.lastClearedShelf = refresh(state.lastClearedShelf);
-    });
+    return this.reconcileMany(new Map([[id, source]]));
   }
 
-  restore(snapshot?: ShelfEntry[]) {
-    return this.update((state) => {
-      state.entries = unique([...(snapshot ?? state.lastClearedShelf), ...state.entries]);
-      state.lastClearedShelf = [];
+  // Thumbnail and metadata events often arrive in bursts for different files of the same post.
+  queueSource(source: Item, onError: () => void) {
+    if (!this.live) {
+      const flush = () => { void this.update().catch(onError); };
+      this.live = { sources: new Map(), flush, timer: setTimeout(flush, 96) };
+    }
+    const previous = this.live.sources.get(source.id);
+    if (previous && previous.seq > source.seq) return;
+    this.live.sources.set(source.id, source);
+  }
+
+  reconcileMany(sources: Map<string, Item | undefined>) {
+    return this.update(state => refreshSources(state, sources));
+  }
+
+  restore(id?: string) {
+    return this.update(state => {
+      const action = id ? state.history.find(row => row.id === id) : latestClear(state.history);
+      if (!action) return;
+      const entries = state.entries.slice();
+      const existing = new Set(entries.map(entry => entry.key));
+      action.entries.forEach((entry, index) => {
+        if (!existing.has(entry.key)) entries.splice(action.positions[index], 0, entry);
+      });
+      state.entries = entries;
+      state.history = state.history.filter(row => row !== action);
       state.collapsed = false;
     });
   }

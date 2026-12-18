@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { extractNormalizedExt, fileTypeIconVersion, getCachedFileTypeIcon, resolveFileTypeIcon } from '../lib/fileIcons';
+  import { getContext } from 'svelte';
+  import { cachedFileIconsOnly, extractNormalizedExt, fileTypeIconVersion, getCachedFileTypeIcon, resolveFileTypeIcon } from '../lib/fileIcons';
   import Icon from './Icon.svelte';
 
   let {
@@ -15,6 +16,7 @@
   } = $props();
 
   const ext = $derived(extractNormalizedExt(filename));
+  const cacheOnly = getContext<boolean>(cachedFileIconsOnly);
   let iconUrl = $state<string | null>(null);
   let loadFailed = $state(false);
 
@@ -24,8 +26,8 @@
     const p = localPath;
     loadFailed = false;
     const cached = getCachedFileTypeIcon(f, p);
-    if (cached !== undefined) {
-      iconUrl = cached;
+    if (cached !== undefined || cacheOnly) {
+      iconUrl = cached ?? null;
       return;
     }
     iconUrl = null;

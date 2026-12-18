@@ -62,7 +62,7 @@ function observeStrip(strip: HTMLElement) {
 
 export function stripFade(image: HTMLImageElement) {
   const strip = image.closest<HTMLElement>(
-    '.filmstrip, [data-wzyrm-part="shelf"] .track, [data-wzyrm-part="quick-find"] .strip, [data-staged-strip]'
+    '.filmstrip, [data-wzyrm-part="quick-find"] .strip, [data-staged-strip]'
   );
   if (!strip) return;
   const observe = strips.get(strip) ?? observeStrip(strip);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { marqueeVelocity, scrollStep as edgeScrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
@@ -247,6 +248,7 @@
   const stacking = $derived(preferences.stackDuplicates);
   const groupByDate = $derived(preferences.groupByDate);
   let signatures = $state.raw<ImageSignatures>();
+  const onShelf = useShelfMembership();
   let checking = $state(false);
   $effect(() => {
     checking = false;
@@ -776,6 +778,9 @@
               </div>
             {/if}
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
+              {@attach onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
+                visual: !!cell.file && visualTile(cell.file), video: cell.file?.kind === 'video', stacked: !!stack && !frame
+              }) : undefined}
               class:stacked={!!stack && !frame}
               data-stack-id={stack ? stack.lead : undefined}
               class:selected={isSelected(cell.file?.id ?? tile.item.id)}
@@ -1207,7 +1212,7 @@
   .visual .check { background: var(--media-control-bg); border-color: var(--media-control-border); }
   .selected .check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   .metadata, .check { opacity: 0; transition: opacity 100ms; }
-  .attachment:is(:hover, :focus-within) :is(.metadata, .check), .surface.has-selection .check, .check.shown { opacity: 1; }
+  .attachment:is(:hover, :focus-within) :is(.metadata, .check), .surface.has-selection .check { opacity: 1; }
   .selecting .check { opacity: 1; transition: none; }
   @supports (transition-behavior: allow-discrete) {
     .visual .metadata { transition: opacity 100ms, display 100ms allow-discrete; }

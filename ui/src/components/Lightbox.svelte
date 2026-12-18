@@ -15,7 +15,7 @@
   import {
     beginNativePointerDrag, forgetGeneratedFile, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData
   } from '../lib/native';
-  import { isEditableTarget, isMacPlatform } from '../lib/hotkeys';
+  import { formatComboDisplay, isEditableTarget, isMacPlatform, matchesHotkey } from '../lib/hotkeys';
   import { isUndoShortcut } from '../lib/undo';
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
@@ -32,8 +32,8 @@
   type Entry = { att: Attachment; item: Item };
   let {
     entry, items, selectedIds, selectedAttachments, channel, tauriMac, storageAvailable, storageVolumeLabel,
-    initialShowText = false, highlightQuery, initialTimestampMs,
-    onReconnectStorage, onClose, onNavigate, onToggle, onJumpChannel, onDownload, onInspect, onSaved
+    initialShowText = false, highlightQuery, initialTimestampMs, shelfCombo,
+    onReconnectStorage, onClose, onNavigate, onToggle, onShelf, onJumpChannel, onDownload, onInspect, onSaved
   }: {
     entry: Entry & { piece?: MediaPiece; peek?: boolean; compareId?: string | null };
     items: Entry[];
@@ -42,6 +42,7 @@
     initialShowText?: boolean;
     highlightQuery?: MatchContext;
     initialTimestampMs?: number;
+    shelfCombo: string;
     channel?: string;
     tauriMac: boolean;
     storageAvailable: boolean;
@@ -49,6 +50,7 @@
     onReconnectStorage: () => Promise<void> | void;
     onClose: () => void;
     onNavigate: (entry: Entry) => void;
+    onShelf: (item: Item, file: Attachment, notify: (message: string) => void) => Promise<void>;
     onToggle: (att: Attachment) => void;
     onJumpChannel: (slug: string) => void;
     onDownload: (att: Attachment) => void;
@@ -305,6 +307,12 @@
         e.stopPropagation();
         if (!e.repeat) void perform('copy');
       }
+      return;
+    }
+    if (browsing && ownsFocus() && matchesHotkey(e, shelfCombo)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) void onShelf(entry.item, att, tell);
       return;
     }
     const volume = player && e.target instanceof HTMLInputElement && e.target.type === 'range';
@@ -574,6 +582,12 @@
       </button>
     {/if}
     {#if !att.source_offline && !cropping}{@render drag(att, 'Drag')}{/if}
+    {#if browsing}
+      <button type="button" title={`Add to Shelf (${formatComboDisplay(shelfCombo)})`} aria-label="Add to Shelf"
+        aria-keyshortcuts={shelfCombo.replace('Mod+', isMacPlatform ? 'Meta+' : 'Control+')} onclick={() => onShelf(entry.item, att, tell)}>
+        <Icon name="layers" size={16} />
+      </button>
+    {/if}
     <button type="button" title="Info" aria-label="Info" onclick={() => onInspect(att, entry.item)}>
       <Icon name="info" size={16} />
     </button>

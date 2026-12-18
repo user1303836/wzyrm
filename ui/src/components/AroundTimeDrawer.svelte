@@ -8,7 +8,7 @@
   import { beginNativePointerDrag, isTauri, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
   import { itemTitle } from '../lib/quickFind';
   import { rememberOpened } from '../lib/exploreMemory';
-  import { itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
+  import { addedMessage, itemDragFiles, shelfEntry, type ShelfStore } from '../lib/shelf';
   import type { Item, ItemsAround } from '../lib/types';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import AssetQuickLook from './AssetQuickLook.svelte';
@@ -106,8 +106,8 @@
 
   async function add(item: Item) {
     try {
-      await shelf.add([shelfEntry(item)]);
-      notify('Added to shelf');
+      const { added } = await shelf.add([shelfEntry(item)]);
+      notify(addedMessage(added, 1));
     } catch (err) { notify(err instanceof Error ? err.message : String(err)); }
   }
 

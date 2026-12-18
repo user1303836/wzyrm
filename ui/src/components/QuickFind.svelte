@@ -27,7 +27,7 @@
     beginNativePointerDrag, fileManagerRevealLabel, isTauri, onFileDragStarted, openExternalUrl,
     openFloatWindow, prewarmDragAttachments, saveAttachmentToDownloads, setBrowserAttachmentDragData, shouldIgnoreFileDrop
   } from '../lib/native';
-  import { itemDragFiles, shelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
+  import { addedMessage, itemDragFiles, shelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import { savedRegionFile } from '../lib/pieces';
   import ShareDialog from './ShareDialog.svelte';
   import AroundTimeDrawer from './AroundTimeDrawer.svelte';
@@ -667,10 +667,10 @@
   }
 
   async function addToShelf(hit: Hit, file?: Attachment) {
-    await shelf.add([shelfEntry(hit.item, file)]);
+    const { added } = await shelf.add([shelfEntry(hit.item, file)]);
     rememberSearch(libraryId, rememberedQuery);
     if (!disposed) {
-      notify('Added to shelf');
+      notify(addedMessage(added, 1));
       input.focus();
     }
   }
@@ -878,6 +878,11 @@
     }
     if (panel || (pinning && !menu) || e.target instanceof HTMLVideoElement) return;
     if (command && key === 'c' && ((e.target === input && input.selectionStart !== input.selectionEnd) || window.getSelection()?.toString())) return;
+    if (command && !e.altKey && e.shiftKey && key === 's' && active && !menu) {
+      handled();
+      if (!e.repeat) void perform(() => addToShelf(active!, target));
+      return;
+    }
     if (command && key === 'j') { handled(); toggleActions(); return; }
     if (menu && active) {
       const editing = e.key === 'Backspace' || e.key === 'Delete'
@@ -1282,7 +1287,7 @@
         {/if}
       {/if}
       {#if active}
-        <button title="Add to Shelf" aria-label="Add to Shelf" onclick={() => active && perform(() => addToShelf(active!, target))}>
+        <button title="Add to Shelf (Cmd/Ctrl+Shift+S)" aria-label="Add to Shelf" aria-keyshortcuts="Control+Shift+S Meta+Shift+S" onclick={() => active && perform(() => addToShelf(active!, target))}>
           <Icon name="layers" size={14} /> <span class="hidden sm:inline">Shelf</span>
         </button>
         <button class="actions" aria-haspopup="menu" aria-expanded={menu} onclick={toggleActions}><Icon name="menu" size={14} /> Actions <kbd>{mod}J</kbd></button>

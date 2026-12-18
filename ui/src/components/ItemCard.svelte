@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import ExpiryBadge from './ExpiryBadge.svelte';
@@ -130,6 +131,7 @@
   const savedRegion = $derived(savedRegionFile(item));
   const collection = $derived(collectionEntries(item));
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
+  const onShelf = useShelfMembership();
   let showActionIcons = $state(false);
   let addingTag = $state(false);
   let tagDraft = $state('');
@@ -430,6 +432,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
+  {@attach onShelf(item.id) ? shelfBadge({ stream: true }) : undefined}
   data-wzyrm-part="card"
   data-item-id={item.id}
   tabindex="-1"

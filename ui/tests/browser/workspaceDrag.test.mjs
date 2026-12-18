@@ -266,7 +266,7 @@ test('Grid to empty Shelf, Shelf batch and single thumbnail to thread and channe
   await page.mouse.up();
   const handle = button(page, 'Drag All');
   await handle.waitFor();
-  assert.match(await handle.innerText(), /5\s+on shelf/);
+  assert.match(await handle.innerText(), /Shelf\s+5/);
   const target = website(page);
   await hoverDrop(page, handle, target);
   assert.match(await page.locator(preview).innerText(), /Add 5 items to Website-redesign/);
@@ -723,8 +723,8 @@ for (const theme of ['light', 'charcoal']) {
     await page.waitForFunction(() => document.querySelectorAll('[data-sheet-cell].selected').length === 18);
     await release(page);
     await button(page, 'Keep on Shelf').click();
-    await page.getByText('Selection kept on shelf').waitFor();
-    await page.getByText('Selection kept on shelf').waitFor({ state: 'detached' });
+    await page.getByText('Added 18 to shelf').waitFor();
+    await page.getByText('Added 18 to shelf').waitFor({ state: 'detached' });
     const target = website(page);
     await hoverDrop(page, button(page, 'Drag All'), target);
     assert.match(await page.locator(preview).innerText(), /Add 18 items to Website-redesign/);

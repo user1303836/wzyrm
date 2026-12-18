@@ -3,6 +3,7 @@
   import { showDialog } from '../lib/focus';
   import { onMount, untrack } from 'svelte';
   import { fetchItem } from '../lib/api';
+  import { savedRegionFile } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { rememberOpened } from '../lib/exploreMemory';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
@@ -24,8 +25,13 @@
   let selected = $state(untrack(() => attachment?.id || item.attachments?.[0]?.id));
   let error = $state('');
   const source = $derived(currentChannels.item(current ?? item));
-  const file = $derived(source.attachments?.find((att) => att.id === selected) ?? attachment);
-  const title = $derived(itemTitle(source, file));
+  const region = $derived(attachment?.id === 'region-' + item.id);
+  const file = $derived.by(() => {
+    if (!region) return source.attachments?.find((att) => att.id === selected) ?? attachment;
+    const clip = current ? savedRegionFile(current) : attachment;
+    if (clip) return { ...clip, duration_ms: Number(source.metadata?.end_ms) - Number(source.metadata?.start_ms) };
+  });
+  const title = $derived(itemTitle(source, region ? undefined : file));
 
   onMount(() => {
     if (file?.kind === 'video') pauseActiveMedia();
@@ -34,7 +40,7 @@
     if (refresh) {
       void fetchItem(item.id, controller.signal).then((fresh) => {
         if (controller.signal.aborted) return;
-        if (attachment && !fresh.attachments?.some((att) => att.id === attachment?.id)) {
+        if (attachment && (region ? !savedRegionFile(fresh) : !fresh.attachments?.some((att) => att.id === attachment?.id))) {
           error = 'This file is no longer available.';
         } else current = fresh;
       }).catch(() => {

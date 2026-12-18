@@ -251,9 +251,10 @@
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
   import type { MediaPiece, Piece, Quote } from './lib/pieces';
-  import { isWorkspaceDragActive, registerWorkspaceDrops, subscribeChannelMoveDrag } from './lib/dragPreview';
+  import { isWorkspaceDragActive, registerWorkspaceDrops } from './lib/dragPreview';
   import { dropAction, selectionEntries, selectionFiles, type Destination, type WorkspaceSource } from './lib/dragTargets';
-  import { shelfEntry, ShelfStore, type ShelfTarget } from './lib/shelf';
+  import { provideShelfMembership } from './lib/shelfMembership.svelte';
+  import { addedMessage, hasShelfSource, shelfEntry, shelfSources, ShelfStore, type ShelfTarget } from './lib/shelf';
   import { acceptsHandoffs, fromOtherDevice, handoffSetting, liveArrival, type DeviceIdentity } from './lib/transfers';
   import IncomingDeviceToast from './components/IncomingDeviceToast.svelte';
   import RecentDevices from './components/RecentDevices.svelte';
@@ -474,6 +475,7 @@
   let freshDeviceSaves = $state.raw<Pick<Item, 'id' | 'channel_id' | 'thread_id'>[]>([]);
   let composeHeight = $state(0);
   let toastHeight = $state(0);
+  let shelfHeight = $state(0);
   let connectionRevision = $state(0);
   const hubNotice = $derived.by(() => {
     void connectionRevision;
@@ -731,15 +733,19 @@
   }
 
   const shelf = $derived(new ShelfStore(activeLibraryId, shelfEvents));
-  let showShelfTarget = $state(false);
+  provideShelfMembership(() => $shelf.entries);
   $effect(() => {
     if (auxiliaryWindow || !activeLibraryId) return;
     const revision = connectionRevision;
-    const unregister = registerWorkspaceDrops((source, destination) => {
+    return registerWorkspaceDrops((source, destination) => {
       if (revision === connectionRevision && channelsAreCurrent()) return dropInWorkspace(source, destination);
     });
-    const unsubscribe = subscribeChannelMoveDrag(state => showShelfTarget = !!state.acceptsShelf);
-    return () => { unregister(); unsubscribe(); };
+  });
+  let shelfUndoIds = new Set<string>();
+  $effect(() => {
+    const active = new Set($shelf.history.map(action => action.id));
+    for (const id of shelfUndoIds) if (!active.has(id)) undo.forget('shelf:' + id);
+    shelfUndoIds = active;
   });
   $effect(() => {
     if (!auxiliaryWindow && !isPairRoute && activeLibraryId && homeChannel) {
@@ -1836,12 +1842,13 @@
     };
   }
 
-  async function keepOnShelf(item: Item, att?: Attachment) {
+  async function keepOnShelf(item: Item, att?: Attachment, notify: (message: string) => void = showToast) {
     try {
-      await shelf.add([shelfEntry(item, att)]);
-      showToast('Added to shelf');
+      const store = shelf;
+      const { added } = await store.add([shelfEntry(item, att)]);
+      if (store === shelf) notify(addedMessage(added, 1));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not add to shelf');
+      notify(err instanceof Error ? err.message : 'Could not add to shelf');
     }
   }
 
@@ -1858,7 +1865,7 @@
       const missing = [...new Set(entries.map(entry => entry.item_id))].filter(id => !owners.has(id));
       for (const it of await Promise.all(missing.map(id => fetchItem(id)))) owners.set(it.id, it);
       if (store !== shelf) return;
-      await store.add(entries.map(({ item_id, attachment_id }) => {
+      const { added } = await store.add(entries.map(({ item_id, attachment_id }) => {
         const item = owners.get(item_id)!;
         const file = item.attachments?.find(att => att.id === attachment_id);
         if (attachment_id && !file) throw new Error('This file is no longer available.');
@@ -1867,7 +1874,7 @@
       if (store !== shelf) return;
       if (selection === selectedEntries && entries.length === selection.length &&
           entries.every((entry, i) => entry.item_id === selection[i].item_id && entry.attachment_id === selection[i].attachment_id)) clearSelection();
-      showToast('Selection kept on shelf');
+      showToast(addedMessage(added, entries.length));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not keep selection');
     }
@@ -3961,8 +3968,10 @@
     }
     if (inspectedTarget?.itemId === id && inspectedTarget.attachmentId &&
         !source?.attachments?.some((att) => att.id === inspectedTarget?.attachmentId)) inspectedTarget = null;
-    if ([$shelf.entries, $shelf.lastClearedShelf].some((entries) => entries.some((entry) => entry.item.id === id))) {
-      void shelf.reconcile(id, source).catch(() => showToast('Could not update shelf'));
+    if (hasShelfSource($shelf, id)) {
+      const failed = () => showToast('Could not update shelf');
+      if (source) shelf.queueSource(source, failed);
+      else void shelf.reconcile(id).catch(failed);
     }
     const target = source && { ...source, refs: undefined };
     function refreshRefs(rows: Item[]) {
@@ -4112,7 +4121,7 @@
       channel ? row.channel_id === ev.channel_id : row.thread_id === ev.thread_id;
     const visible = [
       ...items, ...pinnedItems, ...threadReplies, activeReplyParent, inspectedItem, lightboxEntry?.item, firstDrop,
-      ...$shelf.entries.map(entry => entry.item), ...$shelf.lastClearedShelf.map(entry => entry.item)
+      ...shelfSources($shelf).map(entry => entry.item)
     ];
     const ids = new Set<string>();
     for (const row of visible) {
@@ -4738,7 +4747,7 @@
 
   function handleHistoryKey(e: KeyboardEvent) {
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element &&
-        e.target.closest('[data-staged-file]')) return;
+        e.target.closest('[data-staged-file], [data-wzyrm-part="shelf"]')) return;
     if (settingsOpen || onboardingOpen || addDeviceOpen || document.querySelector('dialog[open]:not([data-wzyrm-part="lightbox"])')) return;
     const direction = historyDirection(e, hotkeys);
     if (direction && navigation.go(direction)) {
@@ -4857,10 +4866,35 @@
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
 
-    if (!modalActive && undo.current && isUndoShortcut(e, editing)) {
-      e.preventDefault();
-      void performUndo();
-      return;
+    if (!modalActive && isUndoShortcut(e, editing)) {
+      const latest = $shelf.history.at(-1);
+      if (latest && e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]')) {
+        e.preventDefault();
+        void shelf.restore(latest.id).then(() => showToast('Restored to shelf')).catch(err => showToast(err.message));
+        return;
+      }
+      if (undo.current) {
+        e.preventDefault();
+        void performUndo();
+        return;
+      }
+    }
+
+    if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && !activeArena &&
+        matchesHotkey(e, hotkeys.add_to_shelf) &&
+        !(e.target instanceof Element && e.target.closest('[data-wzyrm-part="shelf"]'))) {
+      const focused = feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:focus');
+      const hover = pointToPreview && feedViewportEl?.querySelector<HTMLElement>('[data-preview-id]:hover');
+      const fileId = (hover || focused)?.dataset.previewId;
+      const item = fileId ? filteredItems.find(row => row.attachments?.some(att => att.id === fileId))
+        : filteredItems.find(row => row.id === (browseFile?.item_id ?? focusedItemId));
+      if (selectedAttachments.length || item) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (selectedAttachments.length) void keepSelectionOnShelf();
+        else if (item) void keepOnShelf(item, fileId ? item.attachments?.find(att => att.id === fileId) : browseFile);
+        return;
+      }
     }
 
     if (!editing && !modalActive && !inspectedTarget && !pinnedDrawerOpen && audioBrowser?.handleKey(e)) {
@@ -4974,7 +5008,7 @@
     }
 
     for (const def of HOTKEY_DEFS) {
-      if (def.id === 'quick_capture_channel' || def.id === 'history_back' || def.id === 'history_forward') continue;
+      if (def.id === 'quick_capture_channel' || def.id === 'add_to_shelf' || def.id === 'history_back' || def.id === 'history_forward') continue;
       const combo = hotkeys[def.id];
       if (!combo) continue;
       if (!matchesHotkey(e, combo, Boolean(def.allowInInput))) continue;
@@ -6155,6 +6189,7 @@
           {/if}
 
           <SelectionBar
+            shelfCombo={hotkeys.add_to_shelf}
             bind:actionsHeight
             selected={selectedFiles}
             source={selectionSource}
@@ -6173,17 +6208,13 @@
         {/if}
 
         <div class="compose-area relative flex flex-col shrink-0" bind:clientHeight={composeHeight}>
-        {#if showShelfTarget && !$shelf.entries.length}
-          <div data-empty-shelf-drop class="absolute inset-x-5 top-1 z-40 flex h-10 items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--ink-primary)]">
-            <Icon name="layers" size={16} />Keep on Shelf
-          </div>
-        {/if}
         {#if recallId && (viewMode !== 'stream' || recentView || audioLens || !filteredItems.some(item => item.id === recallId))}
           {@render recallHint()}
         {/if}
         {#key activeLibraryId}
-          <ShelfBar {shelf} {channels} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
-            onCleared={(restore) => offerUndo('Shelf cleared', restore, 'shelf', 'Restore')}
+          <ShelfBar {shelf} {channels} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
+            getItems={() => [...items, ...threadReplies, ...pinnedItems]}
+            onRemoved={(message, restore, id) => offerUndo(message, restore, 'shelf:' + id)}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
         {/key}
         {#if (!activeTabDumpId && !activeArena) || !panels}
@@ -6214,7 +6245,7 @@
             role="status"
             data-wzyrm-part="action-toast"
             bind:clientHeight={toastHeight}
-            style:bottom={`calc(${composeHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
+            style:bottom={`calc(${composeHeight + shelfHeight + (actionsHeight ? actionsHeight + 16 : 0) + 38}px + env(safe-area-inset-bottom))`}
             class="fixed right-4 max-w-[calc(100vw-2rem)] z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
@@ -6369,7 +6400,7 @@
     {#key connectionRevision}
       <PersistentAudioDock hidden={!!audioBrowser || quietMode} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
-        bottomSpace={composeHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
+        bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}
     <StatusStrip
       appVersion={desktopVersion}
@@ -6446,8 +6477,10 @@
   {/if}
   {#if lightboxEntry}
     <Lightbox
+      shelfCombo={hotkeys.add_to_shelf}
       bind:this={lightboxRef}
       entry={lightboxEntry}
+      onShelf={keepOnShelf}
       items={lightboxList}
       {selectedIds}
       {selectedAttachments}

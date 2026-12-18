@@ -520,7 +520,7 @@
     <div class="thread-list ml-4 pl-2 border-l border-[var(--border-hairline)] space-y-0.5"
       class:related={pointerDrag.hoveredSlug === ch.slug}>
       {#each ch.threads as th (th.id)}
-        <button type="button" data-sidebar-thread data-thread-drop-id={th.id}
+        <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
           data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
           onclick={() => { onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
@@ -1079,7 +1079,7 @@
   .thread-list.related { border-color: var(--accent); }
   .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }
   .thread-add { display: none; }
-  .nav-row.drop, [data-sidebar-thread]:global([data-workspace-drop-active]) {
+  .nav-row.drop, [data-sidebar-thread]:global([data-workspace-drop-active]), button:global([data-shelf-destination]) {
     background: var(--accent-soft);
     color: var(--ink-primary);
     outline: 1px solid var(--accent);

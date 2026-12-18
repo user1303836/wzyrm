@@ -40,6 +40,7 @@ export interface ChannelMoveDragState {
   hoveredValid: boolean;
   revealed?: Set<string>;
   acceptsShelf?: boolean;
+  hoveredShelf?: boolean;
 }
 
 type PreviewListener = (state: DragPreviewState) => void;
@@ -228,8 +229,9 @@ export function startWorkspaceDrag(source: WorkspaceSource, preview: DragPreview
     highlighted = action ? node : undefined;
     if (action) highlighted?.setAttribute('data-workspace-drop-active', action);
     const slug = target?.kind === 'channel' ? target.slug : null;
-    if (slug !== channelMoveState.hoveredSlug) {
-      channelMoveState = { ...channelMoveState, hoveredSlug: slug, hoveredValid: !!slug && !!action };
+    const hoveredShelf = target?.kind === 'shelf' && !!action;
+    if (slug !== channelMoveState.hoveredSlug || hoveredShelf !== !!channelMoveState.hoveredShelf) {
+      channelMoveState = { ...channelMoveState, hoveredSlug: slug, hoveredValid: !!slug && !!action, hoveredShelf };
       emitChannelMove();
     }
     updateDragPreview({

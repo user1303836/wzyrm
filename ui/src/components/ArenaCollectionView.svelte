@@ -9,7 +9,7 @@
   import { recordTargets } from '../lib/usage';
   import { copyFeedback, type CopySource } from '../lib/copyFeedback';
   import { beginNativePointerDrag, downloadAttachments, isTauri, openExternalUrl, prewarmDragAttachments, setBrowserAttachmentDragData } from '../lib/native';
-  import { shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
+  import { addedMessage, shelfEntry, shelfFiles, type ShelfStore } from '../lib/shelf';
   import { isEditableTarget } from '../lib/hotkeys';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import type { ExportNotice } from '../lib/workspaceExport';
@@ -229,9 +229,10 @@
   async function keep() {
     try {
       const current = selection;
-      await shelf.add(entries);
+      const total = entries.length;
+      const { added } = await shelf.add(entries);
       if (selection === current) clearSelection();
-      onToast('Added to Shelf');
+      onToast(addedMessage(added, total));
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not add to Shelf');
     }

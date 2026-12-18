@@ -17,10 +17,10 @@ function readTarget(node: HTMLElement): Target['destination'] | undefined {
     if (threadDropId) return { kind: 'thread', channelId, threadId: threadDropId, label: dropLabel || 'thread' };
     if (channelDropSlug) return { kind: 'channel', channelId, slug: channelDropSlug, label: dropLabel || '#' + channelDropSlug };
   }
-  if (node.matches('[data-wzyrm-part="shelf"], [data-empty-shelf-drop]')) return { kind: 'shelf', label: 'Shelf' };
+  if (node.matches('[data-wzyrm-part="shelf"], [data-empty-shelf-drop], [data-shelf-drop]')) return { kind: 'shelf', label: 'Shelf' };
 }
 
-const selector = '[data-channel-drop-id], [data-drop-category], [data-wzyrm-part="shelf"], [data-empty-shelf-drop]';
+const selector = '[data-channel-drop-id], [data-drop-category], [data-wzyrm-part="shelf"], [data-empty-shelf-drop], [data-shelf-drop]';
 
 // Read geometry on invalidation only. The input path never queries layout, even during a fast sweep.
 export function trackDragSurface(
@@ -127,6 +127,8 @@ export function trackDragSurface(
   const attributes = { attributes: true, attributeFilter: ['data-channel-drop-id', 'data-channel-drop-slug',
     'data-thread-drop-id', 'data-drop-label', 'data-drop-category', 'data-drawer-parent', 'data-drawer-thread'] };
   if (rail) observer?.observe(rail, { ...attributes, childList: true, subtree: true });
+  const compose = document.querySelector?.<HTMLElement>('.compose-area');
+  if (compose) observer?.observe(compose, { childList: true, subtree: true });
   const sizes = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidate) : null;
   for (const viewport of viewports) sizes?.observe(viewport);
   for (const target of targets) {

@@ -1103,9 +1103,9 @@ export function copyItems(channelId: string, entries: ShelfTarget[], threadId?: 
   });
 }
 
-export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[], threadId?: string): Promise<Item> {
+export function postShelfReference(channelId: string, body: string, entries: ShelfTarget[], threadId?: string, captureId?: string): Promise<Item> {
   return postItem(channelId, {
-    body, threadId,
+    body, threadId, captureId,
     refItemIds: [...new Set(entries.map((target) => target.item_id))],
     metadata: { kind: 'shelf_collection', shelf_entries: entries }
   });
