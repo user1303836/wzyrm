@@ -139,9 +139,11 @@
   }));
 
   const audioChannelLabel = $derived(formatAudioChannels(attachment.audio_channels));
-  let factsWidth = $state(0), elapsedWidth = $state(0), durationWidth = $state(0), hintWidth = $state(0);
+  let facts = $state<DOMRectReadOnly>(), elapsed = $state<DOMRectReadOnly>();
+  let durationBox = $state<DOMRectReadOnly>(), hint = $state<DOMRectReadOnly>();
+  const width = (rect?: DOMRectReadOnly) => Math.round(rect?.width ?? 0);
   const showHint = $derived(trimMode && !sliceRangeMs);
-  const clockWidth = $derived(elapsedWidth + durationWidth + (showHint ? hintWidth + 16 : 8));
+  const clockWidth = $derived(width(elapsed) + width(durationBox) + (showHint ? width(hint) + 16 : 8));
 
   onMount(() => {
     const onThemeChanged = () => {
@@ -416,7 +418,7 @@
         : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)]'
   }`}
 >
-  <div class="player-grid" class:selected class:narrow={box && box.width - factsWidth < 80}>
+  <div class="player-grid" class:selected class:narrow={box && box.width - width(facts) < 80}>
     <div class="controls flex items-center gap-2">
       {#if onToggleSelect}
         <button
@@ -483,7 +485,7 @@
 
     <div class="details flex min-w-0 items-center justify-between gap-2 mb-0.5">
       <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">{attachment.filename}</span>
-      <div class="facts font-mono-meta text-[10.5px]" bind:offsetWidth={factsWidth}>
+      <div class="facts font-mono-meta text-[10.5px]" bind:contentRect={facts}>
         {#if !compact && attachment.sample_rate}
           <span>{(attachment.sample_rate / 1000).toFixed(1).replace(/\.0$/, '')} kHz</span>
         {/if}
@@ -572,11 +574,11 @@
       {/if}
     </div>
     <div class="clocks font-mono-meta text-[10.5px]" class:full={box && clockWidth > box.width}>
-      <span bind:offsetWidth={elapsedWidth}>{formatDuration(currentTime * 1000)}</span>
+      <span bind:contentRect={elapsed}>{formatDuration(currentTime * 1000)}</span>
       {#if showHint}
-        <span bind:offsetWidth={hintWidth} class="text-[var(--accent)]">Select a region</span>
+        <span bind:contentRect={hint} class="text-[var(--accent)]">Select a region</span>
       {/if}
-      <span bind:offsetWidth={durationWidth}>{formatDuration(duration * 1000)}</span>
+      <span bind:contentRect={durationBox}>{formatDuration(duration * 1000)}</span>
     </div>
   </div>
 
@@ -673,6 +675,7 @@
 
   <MediaToolsPrompt bind:this={prompt} foreground={compact} missingPreview={!attachment.source_offline && !attachment.waveform?.length} />
   <audio
+    data-keep-mounted={trimMode || !!sliceRangeMs || undefined}
     bind:this={audioEl}
     src={audioSrc}
     preload="metadata"

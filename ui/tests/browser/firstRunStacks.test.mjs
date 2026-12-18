@@ -365,6 +365,68 @@ async function grid(t, items = examples(), options = {}) {
   return page;
 }
 
+test('a long contact sheet keeps focus, ranges and the same photo across window boundaries', async t => {
+  const items = Array.from({ length: 160 }, (_, i) => image('take' + i, 'blob' + i, null, '#31675f'));
+  const page = await grid(t, items);
+  const feed = page.locator('[data-wzyrm-part="feed"]');
+  const first = tile(page, 'take0'), last = tile(page, 'take159');
+  const inView = async target => target.evaluate(el => {
+    const view = el.closest('[data-wzyrm-part="feed"]').getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return rect.bottom > view.top + 42 && rect.top < view.bottom;
+  });
+  assert.ok((await visible(page)).length < items.length / 2);
+  await first.focus();
+  await page.keyboard.press('Shift+End');
+  await page.getByText('160 files selected', { exact: true }).waitFor();
+  assert.ok(await last.evaluate(el => el === document.activeElement));
+  assert.ok(await inView(last));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Home');
+  assert.ok(await inView(first));
+  await button(page, 'Justified').click();
+  await button(page, 'Comfortable').click();
+  await feed.evaluate(el => el.scrollTop = el.scrollHeight / 2);
+  const middle = tile(page, 'take80');
+  await middle.waitFor();
+  await middle.focus();
+  await button(page, 'Stream').click();
+  const card = feed.locator('article[data-item-id="post-take80"]');
+  await card.waitFor();
+  assert.ok(await inView(card));
+  await button(page, 'Grid').click();
+  await middle.waitFor();
+  assert.ok(await inView(middle));
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('End');
+  const gap = await feed.evaluate(async el => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    el.scrollTop = 0;
+    await frame();
+    await frame();
+    await frame();
+    // Inspect the first fling frame, before the next scroll event can extend the window.
+    el.scrollTop = 1024;
+    const bottoms = [...el.querySelectorAll('[data-sheet-cell]')].map(tile => tile.getBoundingClientRect().bottom);
+    return el.getBoundingClientRect().bottom - Math.max(...bottoms);
+  });
+  assert.ok(gap <= 1, `Uncovered grid space: ${gap}px`);
+});
+
+test('focusing one large gallery keeps the grid windowed while extending a range', async t => {
+  const album = post('album', '');
+  album.attachments = Array.from({ length: 160 }, (_, i) => ({
+    ...image('shot' + i, 'blob' + i, null, '#31675f').attachments[0], item_id: album.id
+  }));
+  const page = await grid(t, [album]);
+  await tile(page, 'shot0').focus();
+  assert.ok((await visible(page)).length < album.attachments.length / 2);
+  await page.keyboard.press('Shift+End');
+  await page.getByText('160 files selected', { exact: true }).waitFor();
+  assert.ok(await tile(page, 'shot159').evaluate(el => el === document.activeElement));
+  assert.ok((await visible(page)).length < album.attachments.length);
+});
+
 test('Grid timeline arrows can step back through dates that share the bottom scroll position', async t => {
   const items = Array.from({ length: 14 }, (_, i) => post('day-' + i, 'Field note ' + i, 28 - i));
   const page = await grid(t, items);

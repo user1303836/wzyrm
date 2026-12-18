@@ -216,13 +216,23 @@ function noteTitle(body: string) {
   return label(block.kind === 'list' ? block.items[0].children : block.children).replace(/\s+/g, ' ');
 }
 
+const titles = new WeakMap<Item, { body: string; title: string }>();
+
+function cachedNoteTitle(item: Item) {
+  const cached = titles.get(item);
+  if (cached?.body === item.body) return cached.title;
+  const title = noteTitle(item.body);
+  titles.set(item, { body: item.body, title });
+  return title;
+}
+
 export function itemTitle(item: Item, attachment?: Attachment): string {
   if (attachment) return arenaFileTitle(item, attachment) || attachment.filename;
   const link = matchedLink(item);
   if (item.match_context?.url && link) return link.url;
   const piece = provenance(item);
   if (piece) return pieceLabel(piece);
-  return link?.title || (item.body && noteTitle(item.body)) ||
+  return link?.title || (item.body && cachedNoteTitle(item)) ||
     link?.url || (item.metadata?.kind === 'tab_dump' ? 'Tab dump' : 'Untitled item');
 }
 

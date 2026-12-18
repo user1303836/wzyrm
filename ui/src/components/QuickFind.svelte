@@ -121,6 +121,15 @@
   let dialog: HTMLDivElement;
   let input: HTMLInputElement;
   let list: HTMLDivElement;
+  let resultBounds = $state<DOMRectReadOnly>();
+  let furthest = $state(0);
+  // Match text is 75px before padding. Leave room for the next few rows as the list scrolls.
+  const detailedRows = $derived(Math.ceil((furthest + (resultBounds?.height ?? 600)) / 75) + 3);
+
+  function scrollResults() {
+    if (!grid) furthest = Math.max(furthest, list.scrollTop);
+  }
+
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let dragging = false;
@@ -227,6 +236,7 @@
     firstSearch = false;
     overrides = {};
     menu = false;
+    furthest = 0;
     if (list) list.scrollTop = 0;
   });
 
@@ -325,8 +335,8 @@
   const channelHits = $derived(held
     ? held.channels.flatMap(channel => liveChannels.find(current => current.id === channel.id) ?? [])
     : liveChannels);
+  const cached = $derived(recentItems.filter((item) => !item._queued && (!scope || item.channel_slug === scope)));
   const liveGroups = $derived.by(() => {
-    const cached = recentItems.filter((item) => !item._queued && (!scope || item.channel_slug === scope));
     const local = recents ?? cached;
     const groups: ResultGroup[] = [];
     let offset = channelHits.length;
@@ -350,17 +360,23 @@
     } else if (term) {
       const q = term.toLowerCase();
       const tagNames = chips.filter(chip => chip.kind === 'tag').map(chip => chip.value);
-      const instant = !loading && !searchError ? [] : [...local, ...cached].flatMap((it) => {
-        if (chips.length) {
-          if (tagNames.length !== chips.length || parsed.text.trim()) return [];
-          return taggedItem(it, tagNames) ?? [];
+      const instant: Item[] = [];
+      if ((loading || searchError) && (!chips.length || (tagNames.length === chips.length && !parsed.text.trim()))) {
+        sources: for (const source of [local, cached]) {
+          for (const it of source) {
+            if (tagNames.length) {
+              const tagged = taggedItem(it, tagNames);
+              if (tagged) instant.push(tagged);
+            } else if (it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
+              it.attachments?.some(a => a.filename.toLowerCase().includes(q) || a.tags?.some(t => t.name.toLowerCase().includes(q))) ||
+              it.links?.some(l => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
+              it.tags?.some(t => t.name.toLowerCase().includes(q))) {
+              instant.push(it);
+            }
+            if (instant.length === 12) break sources;
+          }
         }
-        const matches = it.body?.toLowerCase().includes(q) || itemTitle(it).toLowerCase().includes(q) ||
-          it.attachments?.some(a => a.filename.toLowerCase().includes(q) || a.tags?.some(t => t.name.toLowerCase().includes(q))) ||
-          it.links?.some(l => l.title?.toLowerCase().includes(q) || l.domain?.includes(q)) ||
-          it.tags?.some(t => t.name.toLowerCase().includes(q));
-        return matches ? it : [];
-      }).slice(0, 12);
+      }
       const unique = new Map<string, Item>();
       for (const it of [...results, ...instant]) if (!unique.has(it.id)) unique.set(it.id, it);
       add('Matches', [...unique.values()]);
@@ -1112,8 +1128,9 @@
       </div>
     {/if}
     <div class="workspace">
-      <div id="qf-results" bind:this={list} role="listbox" tabindex="-1" aria-label="Quick Find results" class="results" aria-busy={waiting || loadingMore}
-        onpointerleave={() => { held = undefined; pointer = undefined; }} onwheel={() => held = undefined}>
+      <div id="qf-results" bind:this={list} bind:contentRect={resultBounds}
+        role="listbox" tabindex="-1" aria-label="Quick Find results" class="results" aria-busy={waiting || loadingMore}
+        onscroll={scrollResults} onpointerleave={() => { held = undefined; pointer = undefined; }} onwheel={() => held = undefined}>
         {#if channelHits.length}
           <h3>Channels</h3>
           {#each channelHits as ch, n (ch.id)}
@@ -1140,7 +1157,7 @@
               {@const use = item.last_used}
               {@const usage = use && formatUsage(use)}
               {@const i = group.start + n}
-              {@const parts = highlight ? title.split(highlight) : [title]}
+              {@const detailed = grid || group.strip || !term || visual || usageSearch || n < detailedRows || i === index}
               <button
                 id={`qf-result-${i}`} data-qf-idx={i} data-item-id={item.id} data-attachment-id={file?.id}
                 role="option" aria-selected={i === index} aria-label={usage ? title + ', ' + usage : title} tabindex="-1"
@@ -1156,34 +1173,45 @@
                 oncontextmenu={(e) => imageActions(e, hit)}
                 onclick={() => perform(() => jump(hit))}
               >
-                <span class="thumb"><AssetThumbnail {item} attachment={file} size={group.strip || grid ? 44 : 36} fill={grid || group.strip} /></span>
-                {#if !group.strip}
+                {#if !detailed}
                   <span class="result-text">
-                    <span class="result-title">{#each parts as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}</span>
-                    <span class="details">
-                      {#if usage}<span class="source usage">{usage}</span>{/if}
-                      {#if match}<span id={`qf-label-${i}`} class="source">{match.label}</span>{/if}
-                      {#if item.channel_slug && match?.source !== 'body'}<span>#{item.channel_slug}</span>{/if}
-                      {#if group.label === 'From other devices'}<span>{item.source_device}</span>{/if}
-                      {#if use}
-                        {#if use.source_device}<span>{use.source_device}</span>{/if}
-                      {:else}
-                        <span title={formatTimeExact(item.created_at)}>{formatRelativeDate(item.created_at)}</span>
-                      {/if}
-                      {#if file}<span>{formatBytes(file.size_bytes)}</span>
-                      {:else if item.metadata?.kind === 'tab_dump'}<span>Tab dump</span>
-                      {:else if domain}<span>{domain}</span>{/if}
-                    </span>
+                    <span class="result-title">{title}</span>
                     {#if match}
-                      <span id={`qf-snippet-${i}`} class="excerpt" data-source={match.source}>
-                        {#each matchParts(match) as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}
-                      </span>
+                      <span hidden id={`qf-label-${i}`}>{match.label}</span>
+                      <span hidden id={`qf-snippet-${i}`}>{match.snippet}</span>
                     {/if}
                   </span>
-                  {#if !grid && file}
-                    {@const count = item.matched_attachment_ids?.length || item.attachments?.length || 0}
-                    {#if count > 1}<span class="count">{count} files</span>{/if}
-                    <Icon name={file.source_offline ? 'wifi-off' : 'grip'} size={14} />
+                {:else}
+                  <span class="thumb"><AssetThumbnail {item} attachment={file} size={group.strip || grid ? 44 : 36} fill={grid || group.strip} /></span>
+                  {#if !group.strip}
+                    {@const parts = highlight ? title.split(highlight) : [title]}
+                    <span class="result-text">
+                      <span class="result-title">{#each parts as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}</span>
+                      <span class="details">
+                        {#if usage}<span class="source usage">{usage}</span>{/if}
+                        {#if match}<span id={`qf-label-${i}`} class="source">{match.label}</span>{/if}
+                        {#if item.channel_slug && match?.source !== 'body'}<span>#{item.channel_slug}</span>{/if}
+                        {#if group.label === 'From other devices'}<span>{item.source_device}</span>{/if}
+                        {#if use}
+                          {#if use.source_device}<span>{use.source_device}</span>{/if}
+                        {:else}
+                          <span title={formatTimeExact(item.created_at)}>{formatRelativeDate(item.created_at)}</span>
+                        {/if}
+                        {#if file}<span>{formatBytes(file.size_bytes)}</span>
+                        {:else if item.metadata?.kind === 'tab_dump'}<span>Tab dump</span>
+                        {:else if domain}<span>{domain}</span>{/if}
+                      </span>
+                      {#if match}
+                        <span id={`qf-snippet-${i}`} class="excerpt" data-source={match.source}>
+                          {#each matchParts(match) as part, p}{#if p % 2}<mark class="qf-mark">{part}</mark>{:else}{part}{/if}{/each}
+                        </span>
+                      {/if}
+                    </span>
+                    {#if !grid && file}
+                      {@const count = item.matched_attachment_ids?.length || item.attachments?.length || 0}
+                      {#if count > 1}<span class="count">{count} files</span>{/if}
+                      <Icon name={file.source_offline ? 'wifi-off' : 'grip'} size={14} />
+                    {/if}
                   {/if}
                 {/if}
               </button>

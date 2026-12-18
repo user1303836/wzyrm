@@ -3,18 +3,21 @@ const strips = new WeakMap<HTMLElement, ReturnType<typeof observeStrip>>();
 function observeStrip(strip: HTMLElement) {
   let count = 0;
   const clipped = new Set<HTMLElement>();
-  const rtl = getComputedStyle(strip).direction === 'rtl';
 
   function refresh() {
     if (!clipped.size) return;
     const bounds = strip.getBoundingClientRect();
+    const rtl = getComputedStyle(strip).direction === 'rtl';
     const scale = bounds.width / strip.offsetWidth || 1;
     const end = strip.scrollWidth - strip.clientWidth;
     const x = rtl ? end + strip.scrollLeft : strip.scrollLeft;
-    for (const image of clipped) {
+    const cuts = Array.from(clipped, image => {
       const rect = image.getBoundingClientRect();
       const left = (bounds.left - rect.left) / scale;
       const right = (rect.right - bounds.right) / scale;
+      return { image, left, right };
+    });
+    for (const { image, left, right } of cuts) {
       if (left > 0 && x >= 1) image.dataset.clipped = 'left';
       else if (right > 0 && end - x >= 1) image.dataset.clipped = 'right';
       else {

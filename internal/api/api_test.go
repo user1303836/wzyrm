@@ -21,12 +21,12 @@ import (
 	"github.com/user1303836/wzyrm/internal/unfurl"
 )
 
-func newTestServer(t *testing.T) (*Server, *db.DB) {
+func newTestServer(t testing.TB) (*Server, *db.DB) {
 	t.Helper()
 	return newTestServerAt(t, t.TempDir())
 }
 
-func newTestServerAt(t *testing.T, tmp string) (*Server, *db.DB) {
+func newTestServerAt(t testing.TB, tmp string) (*Server, *db.DB) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = tmp

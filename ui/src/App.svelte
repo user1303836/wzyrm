@@ -8,7 +8,7 @@
   import { dismissLayer } from './lib/layerStack';
   import { installTooltips } from './lib/tooltip';
   import { installEdgeScroll } from './lib/edgeScroll';
-  import { captureFeedAnchor, createFeedScroll, feedEdges, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
+  import { captureFeedAnchor, createFeedScroll, feedEdges, hasFeedWindow, mergeHistory, nearBottom, quietPosition, restoreAnchor, restoreFeedAnchor, visibleAnchor } from './lib/feedScroll';
   import { provideMediaTools } from './lib/mediaTools.svelte';
   import { clearFileTypeIconCache } from './lib/fileIcons';
   import { clearLocalCache, loadLocalCache, saveLocalCache } from './lib/localCache';
@@ -232,6 +232,7 @@
   import Icon from './components/Icon.svelte';
   import TagLabel from './components/TagLabel.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import StreamWindow from './components/StreamWindow.svelte';
   import ItemCard from './components/ItemCard.svelte';
   import { arenaCollections, hasArenaLink, type ArenaCollection } from './lib/arena';
   import type ArenaCollectionView from './components/ArenaCollectionView.svelte';
@@ -374,6 +375,7 @@
   let feedRequestSeq = 0;
   let feedSearch: AbortController | undefined;
   let historyRequest: AbortController | undefined;
+  let restoringAnchor = false;
   let historyChanges: Map<string, Item | null> | undefined;
   let countRequest: AbortController | undefined;
   let countTimer: ReturnType<typeof setTimeout>;
@@ -888,7 +890,7 @@
     untrack(() => {
       const viewport = feedViewportEl;
       const scroll = feedScroll;
-      if (historyRequest || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
+      if (historyRequest || restoringAnchor || !viewport || (streamEl ? !scroll.reading : !viewport.scrollTop)) return;
       const anchor = captureFeedAnchor(viewport);
       if (!anchor) return;
       void tick().then(() => {
@@ -3070,13 +3072,18 @@
     if (restore || sort !== 'newest') feedScroll.save(restore?.scrollTop ?? 0);
   }
 
+  function historyAnchor(viewport: HTMLElement) {
+    // A windowed stream's estimated height can change even on the first page.
+    const estimated = viewMode === 'stream' && hasFeedWindow(viewport);
+    if (hasNewer || (items.length > 100 || estimated) && awayFromLatest) return visibleAnchor(viewport);
+  }
+
   async function loadFeed(
     nav: NavTarget,
     opts?: { silent?: boolean; warm?: boolean; jump?: Item; restore?: NavSnapshot; retryDelays?: readonly number[] }
   ) {
     const history = nav.kind === 'channel' || nav.kind === 'lens';
-    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && (hasNewer || items.length > 100 && awayFromLatest)
-      && feedViewportEl ? visibleAnchor(feedViewportEl) : undefined);
+    const anchor = opts?.restore?.anchor ?? (history && opts?.silent && feedViewportEl ? historyAnchor(feedViewportEl) : undefined);
     if (opts?.silent) invalidateFeeds();
     else if (!opts?.warm) {
       liveChannelId = undefined;
@@ -3215,7 +3222,10 @@
     } finally {
       if (reqSeq === feedRequestSeq) {
         loadingFeed = false;
+        // Don't overwrite Back's saved position with the cached page's temporary offset.
+        restoringAnchor = !!anchor;
         await tick();
+        restoringAnchor = false;
         if (reqSeq !== feedRequestSeq) return;
         if (anchor && feedViewportEl) {
           feedScroll.release();
@@ -3380,7 +3390,9 @@
     const scroll = feedScroll;
     void tick().then(checkFeedPosition);
     navigation.push(before);
-    if (viewport && anchor) void tick().then(() => {
+    if (viewport && anchor) void tick().then(async () => {
+      // Grid attaches its scroll position after its first width measurement.
+      if (mode === 'grid') await tick();
       if (scroll !== feedScroll || viewport !== feedViewportEl) return;
       scroll.release();
       const row = restoreFeedAnchor(viewport, anchor, true);
@@ -3550,8 +3562,7 @@
       library: libraryView ? audioBrowser?.libraryHistory() ?? browseRef?.libraryHistory?.() : undefined,
       ...currentWorkspace, dateFilter: $state.snapshot(dateFilter),
       scrollTop: viewport ? viewport.scrollTop : navigation.current?.scrollTop ?? 0,
-      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') && (hasNewer || items.length > 100 && awayFromLatest)
-        ? visibleAnchor(viewport) : undefined,
+      anchor: viewport && (activeNav.kind === 'channel' || activeNav.kind === 'lens') ? historyAnchor(viewport) : undefined,
       following: viewport ? viewMode === 'stream' && !feedScroll.reading && atEnd(viewport) : navigation.current?.following,
       focusedItemId,
       quickFind: quickFind && (quickFindRef?.snapshot() ?? quickFind),
@@ -6038,8 +6049,10 @@
                   onDragError={(msg) => showToast(msg)}
                 />
             {:else}
-              <div bind:this={streamEl} class="max-w-3xl mx-auto space-y-0.5 pb-4">
-                {#each streamItems as it, idx (it.id)}
+              <div bind:this={streamEl} class="max-w-3xl mx-auto pb-4">
+                <StreamWindow items={streamItems} viewport={feedViewportEl} {headAtTop} focused={focusedItemId}
+                  jump={highlightedItemId} reading={() => feedScroll.reading}>
+                {#snippet children(it, idx)}
                   {#if streamDays[idx] !== streamDays[idx - 1]}
                     <div class="flex items-center gap-3 py-2.5">
                       <div class="flex-1 h-px bg-[var(--border-hairline)]"></div>
@@ -6109,7 +6122,8 @@
                     />
                   {/if}
                   {#if it.id === recallId}{@render recallHint()}{/if}
-                {/each}
+                {/snippet}
+                </StreamWindow>
               </div>
             {/if}
           </div>

@@ -438,6 +438,7 @@
     if (!(e.target instanceof Element) || e.target.closest('button, a, input, [role="button"]')) return;
     if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
   }}
+  data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {

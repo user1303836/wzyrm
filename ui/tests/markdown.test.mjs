@@ -201,6 +201,10 @@ test('one-line navigation titles read like the rendered note and keep spoilers h
   assert.equal(itemTitle({ body: '```py\ndef hello():\n    pass\n```' }), 'Python code');
   assert.equal(itemTitle({ body: '~~~\nraw\n~~~' }), 'Code');
   assert.equal(itemTitle({ body: '- [x] Check __levels__' }), 'Check levels');
+  const note = { body: '**First** version' };
+  assert.equal(itemTitle(note), 'First version');
+  note.body = '# Revision';
+  assert.equal(itemTitle(note), 'Revision');
 });
 
 test('language hints are normalized independently from the fenced source and never become markup', () => {
