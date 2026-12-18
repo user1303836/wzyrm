@@ -24,9 +24,12 @@
 
 ## Quick start
 
-1. Open wzyrm on macOS, Windows or Linux. Your library starts up in `#general`.
-2. Paste a screenshot, drop a WAV or type a note. Hit `Enter`. Each channel keeps things in the order you saved them.
-3. Press `Cmd+K` or `Ctrl+K` for **Quick Find**. Try `wav last week`. Drag the original straight from the results into Ableton Live, REAPER or Finder.
+1. Open wzyrm on macOS, Windows or Linux. You spawn in with a single channel `#general`.
+2. Start dumping stuff into `#general` or make new channels. Everything is chronological-- it's like you're using Discord except it's just you and your files.
+3. Press `Cmd+K` or `Ctrl+K` for **Quick Find**, if you're on macOS try the tab dump feature to dump all your open tabs straight to a channel, put stuff on the shelf.
+4. Setup a [tailscale tailnet](https://tailscale.com/docs/how-to/quickstart) if you don't already have one.
+5. Add your other devices
+6. [Back your stuff up](https://wzyrm.com/docs/#storage) on another drive, NAS, or gdrive, dropbox, onedrive, etc.
 
 No account, no telemetry. By default your files live in `~/.wzyrm/blobs/` and your notes and search index live in `~/.wzyrm/wzyrm.db`.
 
@@ -35,7 +38,7 @@ No account, no telemetry. By default your files live in `~/.wzyrm/blobs/` and yo
 - **Tab Dump** saves a whole browser window as one searchable post. Reopen just the tabs you’re missing. Use the [browser extension](./extensions/browser/) or do it directly from wzyrm on a Mac.
 - Open **Saved around this time** on a photo to find the track you saved five minutes later, even if it’s in another channel.
 - **Shelf** holds files from different channels. Select a bunch in Grid, add them with `Shift+S`, then drag the whole set into a thread or another desktop app.
-- **Sample Editor** lets you trim, pitch and stretch a recording. Drag the result into your project and keep the original intact.
+- Built in image/video/audio editors. Akai S950/S1000 style timestretching is implemented in the audio editor for some reason
 
 ## One library across devices
 
