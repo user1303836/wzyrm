@@ -33,9 +33,11 @@ const quickStart = {
       </div>
       <div class="platform" id="mac" data-keywords="m1 m2 m3 m4 arm64 x64">
         <h4>Mac</h4>
-        <p>Open the <code>.dmg</code> for ${assetLink('silicon', 'Apple Silicon')} (M‑series) or ${assetLink('intel', 'Intel')}.
-        Drag wzyrm to Applications.</p>
-        <p class="note">The Mac preview isn’t notarized. <a href="#first-launch">First launch</a></p>
+        <p>Recommended — open <strong>Terminal</strong> and run one line (auto-detects Apple Silicon or Intel, verifies <code>SHA256SUMS.txt</code>, and avoids macOS’s browser quarantine popup):</p>
+        ${command('curl -fsSL https://wzyrm.com/install.sh | sh', 'macOS install command')}
+        <p>Or download the <code>.dmg</code> directly for ${assetLink('silicon', 'Apple Silicon')} (M‑series) or ${assetLink('intel', 'Intel')}, drag <strong>wzyrm</strong> to Applications, then run once to clear Chrome/Safari’s download flag:</p>
+        ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
+        <p class="note">Why macOS shows a warning on browser downloads: <a href="#first-launch">Mac first launch</a></p>
       </div>
       <div class="platform" id="windows" data-keywords="exe pc">
         <h4>Windows</h4>
@@ -56,15 +58,15 @@ const quickStart = {
     topic('first-recall', 'Find it from another app', `
       <p>Switch apps. Press ${shortcut('Shift K')} for Quick Find.
       Type <strong>side&nbsp;B</strong> and drag the screenshot into place.</p>`, 'find it later global search finding saved files'),
-    topic('first-launch', 'Mac preview builds', `
-      <p>Open <strong>About This Mac</strong> from the Apple menu. If it lists an Apple chip,
-      download the ${assetLink('silicon', 'Apple&nbsp;Silicon&nbsp;build')}. For an Intel processor,
-      download the ${assetLink('intel', 'Intel&nbsp;build')}.</p>
-      <p>Apple hasn’t notarized this preview. If macOS can’t verify the developer,
-      check that your copy came from the <a href="${latest}">official release</a>.
-      Compare its SHA‑256 checksum with the entry for your file in ${assetLink('checksums', 'SHA256SUMS.txt')}.</p>
-      <p>Read <a href="https://support.apple.com/en-us/102445">Apple’s guide to opening downloaded apps</a>
-      before deciding whether to open it. Stop if macOS reports malware or a damaged app.</p>`, 'mac version gatekeeper unverified developer unsigned checksums notarization cannot opened')
+    topic('first-launch', 'Mac first launch', `
+      <p>wzyrm is free, open-source, and not Apple-notarized. When you download a <code>.dmg</code> through Chrome or Safari,
+      macOS attaches a quarantine flag and shows <em>“wzyrm is damaged and can’t be opened”</em> on Apple Silicon.</p>
+      <p>The app isn’t damaged. The easiest way to install is the Terminal one-liner, which verifies ${assetLink('checksums', 'SHA256SUMS.txt')} automatically and avoids the quarantine prompt:</p>
+      ${command('curl -fsSL https://wzyrm.com/install.sh | sh', 'macOS install command')}
+      <p>If you already dragged <strong>wzyrm</strong> from a <code>.dmg</code> into Applications, clear the browser quarantine flag once:</p>
+      ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
+      <p>You can inspect <a href="/install.sh">install.sh</a> before running it, or verify your <code>.dmg</code> against ${assetLink('checksums', 'SHA256SUMS.txt')} on the <a href="${latest}">official release</a>.
+      For manual architecture choice, check <strong>About This Mac</strong>: Apple chip → ${assetLink('silicon', 'Apple&nbsp;Silicon&nbsp;build')}, Intel processor → ${assetLink('intel', 'Intel&nbsp;build')}.</p>`, 'mac version gatekeeper damaged trash unverified developer unsigned checksums notarization cannot opened xattr quarantine')
   ]
 };
 

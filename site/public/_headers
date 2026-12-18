@@ -10,3 +10,7 @@
 
 /shared/samples/*
   Cache-Control: public, max-age=2592000
+
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300

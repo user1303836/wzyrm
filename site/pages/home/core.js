@@ -297,6 +297,38 @@ import('/assets/releases.js')
 const downloads = $('downloads')
 all('[data-download]').forEach((btn) => (btn.onclick = () => downloads.showModal()))
 $('closeDl').onclick = () => downloads.close()
+for (const btn of all('[data-copy-cmd]', downloads)) {
+  btn.onclick = () => {
+    const text = btn.dataset.copyCmd || ''
+    const finish = () => {
+      const label = btn.querySelector('.cmd-state')
+      if (label) {
+        clearTimeout(btn._t)
+        label.textContent = 'copied'
+        btn._t = setTimeout(() => (label.textContent = 'copy'), 1600)
+      } else {
+        clearTimeout(btn._t)
+        btn.classList.add('copied')
+        btn._t = setTimeout(() => btn.classList.remove('copied'), 1600)
+      }
+    }
+    const fallbackCopy = () => {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+      downloads.appendChild(ta)
+      ta.select()
+      try {
+        document.execCommand('copy')
+      } catch {}
+      ta.remove()
+      finish()
+    }
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(finish, fallbackCopy)
+    else fallbackCopy()
+  }
+}
 downloads.addEventListener('close', () => {
   if (location.hash === '#download') history.replaceState(null, '', location.pathname + location.search)
 })

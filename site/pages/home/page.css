@@ -732,13 +732,93 @@ dialog h2 {
   font-size: 14px;
 }
 #downloads {
-  width: 480px;
+  width: min(92vw, 520px);
   text-transform: lowercase;
+}
+#macInstall {
+  margin: 22px 0 6px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#macInstall .mac-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+#macInstall .mac-head a {
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#macInstall .cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.08);
+  text-align: left;
+  cursor: pointer;
+}
+#macInstall .cmd-bar:hover {
+  border-color: var(--muted);
+}
+#macInstall .cmd-bar code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 11.5px;
+  text-transform: none;
+  overflow-x: auto;
+  white-space: nowrap;
+  color: inherit;
+}
+#macInstall .cmd-state {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+#macInstall .mac-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+#macInstall .cmd-inline {
+  display: inline;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: rgba(127, 127, 127, 0.08);
+  color: inherit;
+  cursor: pointer;
+}
+#macInstall .cmd-inline.copied {
+  border-color: var(--signal, var(--muted));
+}
+#macInstall .cmd-inline code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 10.5px;
+  text-transform: none;
+  word-break: break-all;
+}
+#macInstall .mac-note a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 #platforms {
   display: flex;
   flex-direction: column;
-  margin: 30px 0 22px;
+  margin: 18px 0 22px;
   align-items: stretch;
   gap: 0;
 }

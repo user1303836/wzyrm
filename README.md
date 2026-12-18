@@ -24,6 +24,14 @@
 
 ## Quick start
 
+**macOS (recommended — skips the unsigned-app Gatekeeper warning):**
+
+```sh
+curl -fsSL https://wzyrm.com/install.sh | sh
+```
+
+*(If you downloaded the `.dmg` in a browser and macOS says `"wzyrm" is damaged`, drag it to `/Applications` and run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once.)*
+
 1. Open wzyrm on macOS, Windows or Linux. You spawn in with a single channel `#general`.
 2. Start dumping stuff into `#general` or make new channels. Everything is chronological-- it's like you're using Discord except it's just you and your files.
 3. Press `Cmd+K` or `Ctrl+K` for **Quick Find**, if you're on macOS try the tab dump feature to dump all your open tabs straight to a channel, put stuff on the shelf.
