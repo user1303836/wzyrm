@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-18
+
+**Semantic Grids** (`Stream | Grid | Semantic`) — a 100% local, zero-LLM spatial map of every channel, lens, thread, and search query, paired with refreshed Wyrm icons across desktop, web, mobile, and browser extensions.
+
+### Added
+
+- **Local Multi-Modal Semantic Grid Engine (`internal/semantic/`, `GET /api/v1/semantic-grid`):** Clusters and lays out notes, links, code snippets, images, video, audio samples, and files onto a deterministic 2D semantic territory map with zero cloud calls or embedded LLMs. Combines local TF-IDF unigrams/bigrams, tags, CIELAB dominant color palettes, perceptual hashes (dHash/pHash), and audio BPM/key/Camelot cues via sparse k-NN spectral embedding, k-means++, exact cycle-canceling Laguerre Power Diagram territory partitioning, per-island Jonker-Volgenant linear assignment, and 8-neighbor 2-opt refinement (~23 ms for 500 items cold, ~97 µs cached). Supports both **Meaning** and **Color** (`mode=color`) perspectives with bounded 64-entry auth- and mutation-scoped caching.
+- **Full-Bleed `wzyrm`-Native Semantic Canvas (`Stream | Grid | Semantic`):** Adds a third `Semantic` workspace mode alongside `Stream` and `Grid` with a compact top topic-chip strip, inline `Filter map…`, `Meaning | Color` toggle, `1× / 2× / 3× / Fit` adaptive LOD zoom, archival low-chroma territory washes with closed SVG cluster contours (legible across Light, Charcoal, Warm, Twilight, and Mono themes), border-docked curved spatial affinity arcs, collapsible Detail Card with top similar neighbors, inline audio waveform previews, native drag-out, one-click cluster-to-Shelf / Select actions, keyboard arrow navigation, per-channel + **Saved Views** (`view_mode="semantic"`) persistence, live WebSocket refresh, and graceful `404` fallback on older hubs.
+
+### Changed
+
+- **Refreshed Wyrm Brand Icons & README:** Updated desktop (macOS/Windows/Linux/tray), PWA, browser extension, Raycast, and Android icons to the unified Wyrm mark and refreshed `README.md` with updated light/dark previews.
+- **Release & Website Sync Guardrails:** Updated `scripts/bump-version.sh`, `AGENTS.md`, and `docs/RELEASING.md` so every release bumps `site/package.json` and syncs the `wzyrm.com` fallback release catalog and asset sizes immediately after GitHub Release publication.
+
 ## [0.4.6] - 2026-12-17
 
 Direct **Drag-to-Thread** from Shelf, Grid, and Stream, OS-style **Grid rubber-band marquee drag-select**, a completely overhauled **Shelf** dock & inspector, and major **240 Hz frame-budget virtualization & responsiveness** wins.
