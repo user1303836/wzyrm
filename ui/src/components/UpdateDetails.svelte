@@ -22,6 +22,7 @@
   const progress = $derived($updates.progress);
   const safeReleaseUrl = $derived(isSafeReleaseUrl(available?.release_url) ? available!.release_url : null);
   let confirming = $state<number>();
+  let notesExpanded = $state(false);
   let panel = $state<HTMLDivElement>();
   let footerEl = $state<HTMLDivElement>();
   let copyLabel = $state('Copy');
@@ -35,7 +36,7 @@
     }
     if (desktop && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      void openExternalUrl(href);
+      openExternalUrl(href).catch(() => {});
     }
   }
 
@@ -101,9 +102,10 @@
         pubDate={available.pub_date}
         releaseUrl={available.release_url}
         showReleaseLink={true}
+        bind:expanded={notesExpanded}
       />
 
-      <div bind:this={footerEl} data-update-footer class="sheet-footer">
+      <div bind:this={footerEl} data-update-footer class="sheet-footer scroll-mb-4" class:sticky-expanded={notesExpanded}>
         {#if progress}
           {@render progressBlock()}
         {:else if available.can_install && confirming === available.update_id}
@@ -239,13 +241,19 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
     background: var(--bg-canvas);
-    overflow: hidden;
+    overflow: clip;
   }
 
   .sheet-footer {
     padding: 10px 14px;
     background: var(--bg-subtle);
     border-top: 1px solid var(--border-hairline);
+  }
+
+  .sheet-footer.sticky-expanded {
+    position: sticky;
+    bottom: -16px;
+    z-index: 2;
   }
 
   .status-panel {

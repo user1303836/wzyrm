@@ -111,7 +111,13 @@ function sanitizeBlocks(blocks: Block[]): Block[] {
         blocks: item.blocks ? sanitizeBlocks(item.blocks) : undefined
       }));
       const prev = result.at(-1);
-      if (prev?.kind === 'list' && prev.start === undefined && block.start === undefined) {
+      const mergeUnordered = prev?.kind === 'list' && prev.start === undefined && block.start === undefined;
+      const mergeOrdered =
+        prev?.kind === 'list' &&
+        prev.start !== undefined &&
+        block.start !== undefined &&
+        prev.start + prev.items.length === block.start;
+      if (mergeUnordered || mergeOrdered) {
         prev.items.push(...items);
       } else {
         result.push({ kind: 'list', start: block.start, items });

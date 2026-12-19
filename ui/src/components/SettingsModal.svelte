@@ -232,11 +232,17 @@
   $effect(() => {
     if (!open || !updatesRequest) return;
     activeTab = 'general';
+    let raf = 0;
     void tick().then(() => {
       if (!updatesSection) return;
       focusNearest(updatesSection);
-      updatesSection.querySelector<HTMLElement>('[data-update-footer]')?.scrollIntoView({ block: 'nearest' });
+      const revealFooter = () => {
+        updatesSection?.querySelector<HTMLElement>('[data-update-footer]')?.scrollIntoView({ block: 'nearest' });
+      };
+      revealFooter();
+      raf = requestAnimationFrame(revealFooter);
     });
+    return () => cancelAnimationFrame(raf);
   });
   let deviceName = $state('');
   let savingHandoffs = $state(false);

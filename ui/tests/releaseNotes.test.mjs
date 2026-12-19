@@ -148,7 +148,10 @@ test('handles plain text, multi-paragraph notes, nested bullets, ordered lists, 
     '* Loose sibling bullet merges cleanly',
     '',
     '1. First step',
+    '',
     '2. Second step',
+    '',
+    '5. Non-contiguous step',
     '',
     '> Helpful upgrade note with https://wzyrm.com/install.sh',
     '',
@@ -166,11 +169,15 @@ test('handles plain text, multi-paragraph notes, nested bullets, ordered lists, 
   const nested = parsed.blocks[1].items[0].blocks;
   assert.equal(nested?.[0]?.kind, 'list');
   assert.equal(nested[0].items[0].blocks?.[0]?.kind, 'list');
+  // Contiguous loose ordered items merge while explicit jumps remain distinct.
   assert.equal(parsed.blocks[2].kind, 'list');
   assert.equal(parsed.blocks[2].start, 1);
-  assert.equal(parsed.blocks[3].kind, 'quote');
-  assert.equal(parsed.blocks[4].kind, 'fence');
-  assert.match(parsed.blocks[4].value, /<!-- preserved inside fence -->/);
+  assert.equal(parsed.blocks[2].items.length, 2);
+  assert.equal(parsed.blocks[3].kind, 'list');
+  assert.equal(parsed.blocks[3].start, 5);
+  assert.equal(parsed.blocks[4].kind, 'quote');
+  assert.equal(parsed.blocks[5].kind, 'fence');
+  assert.match(parsed.blocks[5].value, /<!-- preserved inside fence -->/);
 
   const links = collectInline(parsed.blocks).filter(n => n.kind === 'link' || n.kind === 'url');
   assert.deepEqual(

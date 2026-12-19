@@ -228,9 +228,11 @@ test('release notes render structured markdown safely, expand on overflow, and d
     '  - Nested sub-detail with *emphasis* and `wzyrm doctor`.',
     '- **XSS Safety Check:** Keeps <script>window.__xss=1</script> literal and ignores [bad](javascript:alert(1)).',
     '',
+    '---',
+    '',
     '### Fixed',
     '',
-    ...Array.from({ length: 8 }, (_, i) => `- **Fix ${i + 1}:** Improves scroll rhythm, typography contrast, and clean desktop layout spacing.`),
+    ...Array.from({ length: 18 }, (_, i) => `- **Fix ${i + 1}:** Improves scroll rhythm, typography contrast, and clean desktop layout spacing across all themes.`),
     '',
     '---',
     '',
@@ -253,16 +255,32 @@ test('release notes render structured markdown safely, expand on overflow, and d
   await page.getByText('v0.4.11', { exact: true }).waitFor();
   await page.getByText(/Dec 19, 2026|19 Dec 2026/).waitFor();
 
+  // Status live region announces both version and release date.
+  const headerStatus = await page.locator('[data-wzyrm-part="release-notes"] [role="status"]').textContent();
+  assert.match(headerStatus ?? '', /v0\.4\.11/);
+  assert.match(headerStatus ?? '', /2026/);
+
   // Structured headings, bold lead-ins, code spans, nested bullets, safe links; no raw markdown or footer.
-  const structure = await region.evaluate(el => ({
-    headings: Array.from(el.querySelectorAll('h5, h6')).map(n => n.textContent?.trim()),
-    strongs: Array.from(el.querySelectorAll('strong')).map(n => n.textContent?.trim()),
-    codes: Array.from(el.querySelectorAll('code')).map(n => n.textContent?.trim()),
-    links: Array.from(el.querySelectorAll('a')).map(a => ({ text: a.textContent?.trim(), href: a.getAttribute('href') })),
-    nestedLists: el.querySelectorAll('ul ul').length,
-    text: el.textContent ?? '',
-    xssTriggered: Boolean(window.__xss)
-  }));
+  const structure = await region.evaluate(el => {
+    const nestedLi = el.querySelector('ul ul > li');
+    const nestedInline = nestedLi?.querySelector('.rn-inline');
+    const fixedHeading = Array.from(el.querySelectorAll('h5, h6')).find(n => n.textContent?.trim() === 'Fixed');
+    return {
+      headings: Array.from(el.querySelectorAll('h5, h6')).map(n => n.textContent?.trim()),
+      strongs: Array.from(el.querySelectorAll('strong')).map(n => n.textContent?.trim()),
+      codes: Array.from(el.querySelectorAll('code')).map(n => n.textContent?.trim()),
+      links: Array.from(el.querySelectorAll('a')).map(a => ({ text: a.textContent?.trim(), href: a.getAttribute('href') })),
+      nestedLists: el.querySelectorAll('ul ul').length,
+      nestedLiHeight: nestedLi?.getBoundingClientRect().height ?? 0,
+      nestedTopOffset: nestedLi && nestedInline
+        ? Math.abs(nestedInline.getBoundingClientRect().top - nestedLi.getBoundingClientRect().top)
+        : 999,
+      fixedBorderTopWidth: fixedHeading ? getComputedStyle(fixedHeading).borderTopWidth : '',
+      tabIndex: el.getAttribute('tabindex'),
+      text: el.textContent ?? '',
+      xssTriggered: Boolean(window.__xss)
+    };
+  });
 
   assert.deepEqual(structure.headings, ['Improved', 'Fixed']);
   assert.ok(structure.strongs.some(s => s.startsWith('Universal Article Extraction')));
@@ -270,13 +288,20 @@ test('release notes render structured markdown safely, expand on overflow, and d
   assert.ok(structure.codes.includes('wzyrm doctor'));
   assert.deepEqual(structure.links, [{ text: 'docs', href: 'https://wzyrm.com/docs' }]);
   assert.equal(structure.nestedLists, 1);
+  // Nested bullet aligns on a single line with zero phantom blank line above it.
+  assert.ok(structure.nestedLiHeight > 0 && structure.nestedLiHeight < 36, `nested li too tall: ${structure.nestedLiHeight}`);
+  assert.ok(structure.nestedTopOffset < 4, `nested bullet misaligned: ${structure.nestedTopOffset}`);
+  // Horizontal rule directly above Fixed suppresses duplicate top border.
+  assert.equal(structure.fixedBorderTopWidth, '0px');
+  // Overflowing scrollable region is keyboard-focusable.
+  assert.equal(structure.tabIndex, '0');
   assert.equal(structure.xssTriggered, false);
   assert.doesNotMatch(structure.text, /###|Install & Verify/);
   assert.match(structure.text, /<script>window\.__xss=1<\/script>/);
   assert.match(structure.text, /\(internal\/unfurl\/readability\.go\):/);
   assert.match(structure.text, /see docs\./);
 
-  // Overflowing notes offer Expand/Collapse and keep Download & Install visible.
+  // Overflowing notes offer Expand/Collapse and keep Download & Install + Collapse sticky while scrolling expanded notes.
   await inView(button('Download & Install'));
   const expand = button('Expand');
   await expand.waitFor();
@@ -285,14 +310,21 @@ test('release notes render structured markdown safely, expand on overflow, and d
   const collapse = button('Collapse');
   await collapse.waitFor();
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
+  assert.equal(await region.getAttribute('tabindex'), null);
+  await page.locator('[data-wzyrm-part="modal"] .overflow-y-auto').evaluate(el => {
+    el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) * 0.55);
+  });
+  await inView(collapse);
+  await inView(button('Download & Install'));
   await collapse.click();
   await expand.waitFor();
 
-  // Short notes hug content cleanly without Expand button.
+  // Short notes hug content cleanly without Expand button or tabindex.
   await page.evaluate(() => { window.mockUpdate.notes = 'Fixes a subtle macOS focus edge case.'; });
   await button('Check for updates').click();
   await page.getByText('Fixes a subtle macOS focus edge case.').waitFor();
   assert.equal(await button('Expand').count(), 0);
+  assert.equal(await region.getAttribute('tabindex'), null);
   const shortHeight = await region.evaluate(el => el.getBoundingClientRect().height);
   assert.ok(shortHeight < 90, `expected compact height for short notes, got ${shortHeight}`);
 
@@ -301,4 +333,27 @@ test('release notes render structured markdown safely, expand on overflow, and d
   await button('Check for updates').click();
   await page.getByText('No release notes were included for this version.').waitFor();
   assert.equal(await button('Expand').count(), 0);
+});
+
+test('narrow viewports keep tall release notes readable and NAS actions unclipped', async t => {
+  const { page, reminder } = await workspace(t, 'desktop', {
+    version: '0.4.11',
+    pubDate: '2026-12-19',
+    notes,
+    viewport: { width: 460, height: 780 }
+  });
+  await reminder.click();
+  const region = page.getByRole('region', { name: 'Release notes' });
+  await region.waitFor();
+  const height = await region.evaluate(el => el.getBoundingClientRect().height);
+  assert.ok(height >= 200, `expected generous height on tall narrow viewport (460x780), got ${height}`);
+
+  const nas = await workspace(t, 'browser', {
+    version: '0.4.11',
+    pubDate: '2026-12-19',
+    notes,
+    viewport: { width: 360, height: 640 }
+  });
+  await nas.reminder.click();
+  await inView(nas.button('Copy'));
 });

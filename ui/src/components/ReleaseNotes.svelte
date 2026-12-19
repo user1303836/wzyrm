@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import type { Block, Inline } from '../lib/markdown';
   import { isTauri, openExternalUrl } from '../lib/native';
   import {
@@ -15,13 +14,15 @@
     version,
     pubDate = null,
     releaseUrl = null,
-    showReleaseLink = true
+    showReleaseLink = true,
+    expanded = $bindable(false)
   }: {
     notes: string | null | undefined;
     version: string;
     pubDate?: string | null;
     releaseUrl?: string | null;
     showReleaseLink?: boolean;
+    expanded?: boolean;
   } = $props();
 
   const parsed = $derived(parseReleaseNotes(notes, version));
@@ -30,7 +31,6 @@
   const safeReleaseUrl = $derived(showReleaseLink && isSafeReleaseUrl(releaseUrl) ? releaseUrl! : null);
 
   let scrollEl = $state<HTMLDivElement>();
-  let expanded = $state(false);
   let hasOverflow = $state(false);
   let canScrollUp = $state(false);
   let canScrollDown = $state(false);
@@ -55,7 +55,7 @@
     }
     if (isTauri() && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      void openExternalUrl(href);
+      openExternalUrl(href).catch(() => {});
     }
   }
 
@@ -63,10 +63,6 @@
     void notes;
     void version;
     expanded = false;
-    hasOverflow = false;
-    canScrollUp = false;
-    canScrollDown = false;
-    void tick().then(measureOverflow);
   });
 
   $effect(() => {
@@ -79,7 +75,7 @@
     const content = el.firstElementChild;
     if (content) ro.observe(content);
     el.addEventListener('scroll', measureOverflow, { passive: true });
-    void tick().then(measureOverflow);
+    measureOverflow();
     return () => {
       ro.disconnect();
       el.removeEventListener('scroll', measureOverflow);
@@ -96,7 +92,7 @@
         this={block.level <= 3 ? 'h5' : 'h6'}
         class="rn-heading"
         class:rn-heading-major={block.level <= 2}
-        class:rn-section-gap={depth === 0 && i > 0}
+        class:rn-section-gap={depth === 0 && i > 0 && blocks[i - 1]?.kind !== 'rule'}
       >{@render renderInline(block.children)}</svelte:element>
     {:else if block.kind === 'list'}
       {#if block.start == null}
@@ -113,7 +109,12 @@
                   {#if row.checked}<Icon name="check" size={10} strokeWidth={2.2} />{/if}
                 </span>
               {/if}
-              <div class="rn-item-body">{@render renderInline(row.children)}{#if row.blocks?.length}<div class="rn-nested">{@render renderBlocks(row.blocks, depth + 1)}</div>{/if}</div>
+              <div class="rn-item-body">
+                <div class="rn-inline">{@render renderInline(row.children)}</div>
+                {#if row.blocks?.length}
+                  <div class="rn-nested">{@render renderBlocks(row.blocks, depth + 1)}</div>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -121,7 +122,12 @@
         <ol class="rn-ol" start={block.start}>
           {#each block.items as row}
             <li>
-              <div class="rn-item-body">{@render renderInline(row.children)}{#if row.blocks?.length}<div class="rn-nested">{@render renderBlocks(row.blocks, depth + 1)}</div>{/if}</div>
+              <div class="rn-item-body">
+                <div class="rn-inline">{@render renderInline(row.children)}</div>
+                {#if row.blocks?.length}
+                  <div class="rn-nested">{@render renderBlocks(row.blocks, depth + 1)}</div>
+                {/if}
+              </div>
             </li>
           {/each}
         </ol>
@@ -143,13 +149,13 @@
 {/snippet}
 
 <div class="rn-shell" data-wzyrm-part="release-notes">
-  <header class="rn-header">
-    <div class="rn-header-copy">
+  <header class="rn-header" class:sticky-expanded={expanded}>
+    <div role="status" class="rn-header-copy">
       <h4 class="rn-title">
         <span>What’s new in</span>
         <span class="rn-version font-mono-meta">v{version}</span>
       </h4>
-      <div role="status" class="rn-meta">
+      <div class="rn-meta">
         {#if dateLabel}
           <span>Released <time datetime={pubDate ?? undefined} title={exactDate || undefined}>{dateLabel}</time></span>
         {:else}
@@ -191,12 +197,14 @@
     {#if !expanded && canScrollUp}
       <div class="rn-fade rn-fade-top" aria-hidden="true"></div>
     {/if}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       bind:this={scrollEl}
       class="rn-scroll"
       class:expanded
       role="region"
       aria-label="Release notes"
+      tabindex={hasOverflow && !expanded ? 0 : undefined}
     >
       <div class="rn-content">
         {#if parsed.isEmpty}
@@ -226,6 +234,12 @@
     padding: 11px 14px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .rn-header.sticky-expanded {
+    position: sticky;
+    top: -16px;
+    z-index: 2;
   }
 
   .rn-header-copy {
@@ -305,17 +319,30 @@
 
   .rn-scroll {
     padding: 14px 16px 16px;
-    max-height: clamp(120px, 46vh - 80px, 360px);
+    max-height: clamp(148px, 46vh - 80px, 360px);
     overflow-y: auto;
     user-select: text;
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 
-  @media (max-width: 480px), (max-height: 600px) {
+  .rn-scroll:focus-visible {
+    --focus-offset: -3px;
+  }
+
+  @media (max-width: 480px) {
+    .rn-header {
+      padding: 10px 12px;
+      gap: 6px;
+    }
     .rn-scroll {
-      padding: 12px 13px;
-      max-height: 118px;
+      padding: 12px 13px 14px;
+    }
+  }
+
+  @media (max-height: 600px) {
+    .rn-scroll {
+      max-height: clamp(104px, 34vh - 50px, 148px);
     }
   }
 
@@ -354,7 +381,13 @@
 
   .rn-content {
     min-width: 0;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+  }
+
+  .rn-content > :global(* + *),
+  .rn-quote > :global(* + *),
+  .rn-nested > :global(* + *) {
+    margin-top: 9px;
   }
 
   .rn-empty {
@@ -370,14 +403,6 @@
     line-height: 1.55;
     color: var(--ink-primary);
     white-space: pre-wrap;
-  }
-
-  .rn-paragraph + .rn-paragraph,
-  .rn-list + .rn-paragraph,
-  .rn-ol + .rn-paragraph,
-  .rn-quote + .rn-paragraph,
-  .rn-pre + .rn-paragraph {
-    margin-top: 9px;
   }
 
   .rn-lead {
@@ -406,10 +431,15 @@
     color: var(--ink-primary);
   }
 
-  .rn-section-gap {
+  .rn-heading.rn-section-gap {
     margin-top: 14px;
     padding-top: 12px;
     border-top: 1px solid var(--border-hairline);
+  }
+
+  .rn-heading + :global(*),
+  .rn-rule + :global(*) {
+    margin-top: 0;
   }
 
   .rn-list {
@@ -419,11 +449,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-  }
-
-  .rn-paragraph + .rn-list,
-  .rn-paragraph + .rn-ol {
-    margin-top: 10px;
+    white-space: normal;
   }
 
   .rn-list-nested {
@@ -483,6 +509,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    white-space: normal;
   }
 
   .rn-ol > li::marker {
@@ -495,11 +522,16 @@
     font-size: 12.5px;
     line-height: 1.58;
     color: color-mix(in srgb, var(--ink-primary) 86%, var(--ink-secondary));
+    white-space: normal;
+  }
+
+  .rn-inline {
     white-space: pre-wrap;
   }
 
   .rn-nested {
     margin-top: 6px;
+    white-space: normal;
   }
 
   .rn-content :global(strong) {
@@ -523,8 +555,10 @@
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     border-radius: 4px;
-    padding: 0.5px 4px;
-    word-break: break-word;
+    padding: 0.5px 3px;
+    overflow-wrap: break-word;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
   }
 
   .rn-link {
@@ -545,7 +579,7 @@
   }
 
   .rn-pre {
-    margin: 8px 0 0;
+    margin: 0;
     padding: 9px 11px;
     border-radius: var(--radius-control);
     background: var(--bg-subtle);
@@ -566,7 +600,7 @@
   }
 
   .rn-quote {
-    margin: 8px 0 0;
+    margin: 0;
     padding-left: 11px;
     border-left: 2px solid var(--border-strong);
     color: var(--ink-secondary);
