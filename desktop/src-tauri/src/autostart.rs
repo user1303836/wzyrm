@@ -65,7 +65,7 @@ pub fn render_linux_autostart_desktop(exe_path: &Path) -> String {
          Version=1.0\n\
          Name=wzyrm\n\
          Icon={icon}\n\
-         Comment=wzyrm personal media inbox\n\
+         Comment=wzyrm private media stash\n\
          Exec={exec}\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n"

@@ -70,7 +70,7 @@ export function layout({ title, description, content, tools }) {
     <a href="#quick-start">Back to top${icon('up', 14)}</a>
   </footer>
   <div id="status" role="status" class="status"></div>`;
-  const imageDescription = 'wzyrm — A local inbox for notes, links, tabs, and raw media.';
+  const imageDescription = 'wzyrm — A local private stash for notes, links, tabs, and raw media.';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

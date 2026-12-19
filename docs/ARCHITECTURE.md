@@ -1,7 +1,7 @@
 # `wzyrm` — Architecture & Design Specification (v1.0)
 
 > *The z is silent.*
-> A self-hosted, single-player, chronological channel inbox, media locker, and agent-native personal hub running over Tailscale / Headscale.
+> A self-hosted, single-player, chronological channel stash, media locker, and agent-native personal hub running over Tailscale / Headscale.
 
 ---
 

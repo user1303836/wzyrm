@@ -3,10 +3,9 @@
 </p>
 
 <h1 align="center">wzyrm</h1>
-<p align="center"><em>the z is silent.</em></p>
 
 <p align="center">
-  <strong>An inbox for one person. It runs on your own computer.</strong><br>
+  <strong>A private stash for one person. It runs on your own computer.</strong><br>
   For all the stuff you keep sending yourself on Discord or Slack.
 </p>
 
@@ -43,6 +42,7 @@ No account, no telemetry. By default your files live in `~/.wzyrm/blobs/` and yo
 - Open **Saved around this time** on a photo to find the track you saved five minutes later, even if it’s in another channel.
 - **Shelf** holds files from different channels. Select a bunch in Grid, add them with `Shift+S`, then drag the whole set into a thread or another desktop app.
 - Built in image/video/audio editors. Akai S950/S1000 style timestretching is implemented in the audio editor for some reason
+- the z is silent
 
 ## One library across devices
 
