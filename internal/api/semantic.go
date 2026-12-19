@@ -591,14 +591,14 @@ func (s *Server) fetchSemanticSearchItems(
 		}
 	}
 
-	// Enforce readableChannels even if q contains in:#other!
+	// Enforce readableChannels via exact non-redirected AllowedChannelSlugs (never mix
+	// authorization scopes into redirect-resolved user ChannelSlugs).
 	if rawReadable != nil {
 		if len(normalizedReadable) == 0 {
 			return nil, 0, nil
 		}
-		if len(sq.ChannelSlugs) == 0 {
-			sq.ChannelSlugs = normalizedReadable
-		} else {
+		sq.AllowedChannelSlugs = normalizedReadable
+		if len(sq.ChannelSlugs) > 0 {
 			allowed := make([]string, 0, len(sq.ChannelSlugs))
 			for _, slug := range sq.ChannelSlugs {
 				if readableSet[strings.ToLower(slug)] {

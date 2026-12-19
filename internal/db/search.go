@@ -236,6 +236,10 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	filterChannels := func(slugs []string) {
+		if len(slugs) == 0 {
+			where = append(where, "1 = 0")
+			return
+		}
 		ph := make([]string, len(slugs))
 		for i, s := range slugs {
 			ph[i] = "?"
@@ -245,6 +249,9 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 	if len(q.ChannelSlugs) > 0 {
 		filterChannels(q.ChannelSlugs)
+	}
+	if q.AllowedChannelSlugs != nil {
+		filterChannels(q.AllowedChannelSlugs)
 	}
 	if q.Usage != nil && q.Usage.ReadChannels != nil {
 		filterChannels(q.Usage.ReadChannels)
@@ -260,7 +267,7 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 		if !requireFile && !visual && len(q.Extensions) == 0 {
 			// A post with no files can still match all tags, including type:note.
 			files = "LEFT JOIN attachments a"
-		} else if !requireFile && q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 {
+		} else if !requireFile && q.SimilarTo == nil && ftsExpr == "" && len(q.Tags) == 0 && len(q.ChannelSlugs) == 0 && q.AllowedChannelSlugs == nil {
 			// Walk newest items first so the first page doesn't require sorting every image.
 			files += " INDEXED BY idx_attachments_item"
 			orderBy = "a.item_id DESC"

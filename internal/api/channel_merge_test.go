@@ -1000,14 +1000,21 @@ func TestMergeChannelsRedTeamRegressions(t *testing.T) {
 		}, nil, http.StatusOK, nil)
 
 		// Even if a token holding old scope slugs exists after merge (automation/restored token),
-		// GET /api/v1/semantic-grid must NEVER follow channel_redirects on normalizedReadable slugs.
-		staleTok := createTokenForTest(t, h, "stale-sec-a", []string{"items:read:sec-a", "channels:read:sec-a"})
-		rec := doReq(h, http.MethodGet, "/api/v1/semantic-grid", nil, map[string]string{"Authorization": "Bearer " + staleTok})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/semantic-grid returned %d: %s", rec.Code, rec.Body.String())
-		}
-		if strings.Contains(rec.Body.String(), "TOP_SECRET_BETA_DATA_999") || strings.Contains(rec.Body.String(), "PUBLIC_ALPHA_DATA") {
-			t.Fatalf("semantic-grid leaked merged channel items via stale scope slug: %s", rec.Body.String())
+		// GET /api/v1/semantic-grid (both browse AND ?q=... search!) must NEVER follow
+		// channel_redirects on authorization scope slugs (EXP-02b + EXP-16a).
+		staleTok := createTokenForTest(t, h, "stale-sec-a", []string{"items:read:sec-a", "channels:read:sec-a", "search:read"})
+		for _, endpoint := range []string{
+			"/api/v1/semantic-grid",
+			"/api/v1/semantic-grid?q=TOP_SECRET_BETA_DATA_999",
+			"/api/v1/semantic-grid?q=in:sec-a+TOP_SECRET_BETA_DATA_999",
+		} {
+			rec := doReq(h, http.MethodGet, endpoint, nil, map[string]string{"Authorization": "Bearer " + staleTok})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s returned %d: %s", endpoint, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "TOP_SECRET_BETA_DATA_999") || strings.Contains(rec.Body.String(), "PUBLIC_ALPHA_DATA") {
+				t.Fatalf("GET %s leaked merged channel items via stale scope slug: %s", endpoint, rec.Body.String())
+			}
 		}
 	})
 

@@ -232,10 +232,11 @@ type Event struct {
 }
 
 type SearchQuery struct {
-	Text         string
-	Types        []string // image, video, audio, document, file, link, note, tab_dump
-	ChannelSlugs []string
-	Tags         []string
+	Text                string
+	Types               []string // image, video, audio, document, file, link, note, tab_dump
+	ChannelSlugs        []string
+	AllowedChannelSlugs []string // exact authorization boundary; never redirect-resolved
+	Tags                []string
 	Domains      []string
 	URL          string
 	Usage        *UsageFilter
