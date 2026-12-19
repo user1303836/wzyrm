@@ -19,11 +19,16 @@ import {
   generateTextSkeleton,
   getTopicColorToken,
   isEditableTarget,
+  isGenericMediaLabel,
   islandLabelOpacity,
   lodTierForZoom,
   panCamera,
   parseHexColor,
+  reframeCameraOnResize,
+  relativeLuminance,
+  resolveTileCopy,
   stepZoomMultiplier,
+  summarizePostItems,
   zoomAroundPoint,
   zoomBounds,
   zoomMultiplier
@@ -96,8 +101,19 @@ test('palette tokens meet WCAG AA contrast across all 5 built-in themes and 10 s
         contrastRatio(tok.selectedBg, tok.selectedMuted) >= 4.5,
         `${theme}[${slot}] selected muted ink contrast too low`
       );
+      if (theme === 'dark' || theme === 'charcoal') {
+        assert.ok(
+          relativeLuminance(tok.selectedBg) < 0.14,
+          `${theme}[${slot}] selectedBg (${tok.selectedBg}) must stay dark, not blinding white`
+        );
+      } else {
+        assert.ok(
+          relativeLuminance(tok.selectedBg) > 0.65,
+          `${theme}[${slot}] selectedBg (${tok.selectedBg}) must stay calm light surface, not inverted black`
+        );
+      }
       if (theme === 'mono') {
-        for (const hex of [tok.swatch, tok.surface, tok.contour, tok.ink]) {
+        for (const hex of [tok.swatch, tok.surface, tok.contour, tok.ink, tok.selectedBg, tok.selectedInk, tok.selectedBorder]) {
           const rgb = parseHexColor(hex);
           assert.ok(rgb, `mono token ${hex} should be valid hex`);
           assert.equal(rgb[0], rgb[1]);
@@ -387,4 +403,124 @@ test('skeleton lines, mini waveforms, and editable-target guards are determinist
   assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
   assert.equal(isEditableTarget({ tagName: 'BUTTON', isContentEditable: false }), false);
   assert.equal(isEditableTarget(null), false);
+});
+
+test('reframeCameraOnResize smoothly refits at 1x and keeps zoomed selected cells unobstructed when inspector opens', () => {
+  const metrics = computeGridMetrics(6, 5, 30);
+  const fullVp = { width: 1120, height: 760 };
+  const narrowedVp = { width: 784, height: 760 }; // 336px Detail panel opened
+  const initial = fitCamera(metrics, fullVp, 22);
+
+  // At 1x Fit, opening inspector refits the entire map smoothly without clipping the right edge.
+  const refit = reframeCameraOnResize(initial.camera, fullVp, narrowedVp, metrics, initial.baseScale, {
+    userMovedCamera: false,
+    selectedCell: { col: 5, row: 2 }
+  });
+  assert.equal(refit.shouldAnimate, true);
+  const rightMost = cellRect(5, 2, metrics);
+  assert.ok((rightMost.x + rightMost.width) * refit.camera.scale + refit.camera.tx <= narrowedVp.width);
+
+  // When zoomed in and selecting a right-edge cell, opening inspector glides it inside narrowedVp cleanly.
+  const zoomed = zoomAroundPoint(initial.camera, initial.baseScale * 1.8, 950, 380, metrics, fullVp, initial.baseScale);
+  const reframed = reframeCameraOnResize(zoomed, fullVp, narrowedVp, metrics, initial.baseScale, {
+    userMovedCamera: true,
+    selectedCell: { col: 5, row: 2 }
+  });
+  assert.equal(reframed.shouldAnimate, true);
+  const selLeft = rightMost.x * reframed.camera.scale + reframed.camera.tx;
+  const selRight = (rightMost.x + rightMost.width) * reframed.camera.scale + reframed.camera.tx;
+  assert.ok(selLeft >= 0 && selRight <= narrowedVp.width + 1);
+});
+
+test('summarizePostItems classifies multi-image, multi-audio, mixed, multi-link, and single posts cleanly', () => {
+  const mkAtt = (id, kind) => ({ id, kind, filename: `${id}.${kind}` });
+
+  const fourImages = summarizePostItems({
+    attachments: [mkAtt('1', 'image'), mkAtt('2', 'image'), mkAtt('3', 'image'), mkAtt('4', 'image')],
+    links: []
+  });
+  assert.equal(fourImages.isMulti, true);
+  assert.equal(fourImages.count, 4);
+  assert.equal(fourImages.icon, 'image');
+  assert.equal(fourImages.label, '4 images');
+
+  const threeAudio = summarizePostItems({
+    attachments: [mkAtt('1', 'audio'), mkAtt('2', 'audio'), mkAtt('3', 'audio')],
+    links: []
+  });
+  assert.equal(threeAudio.isMulti, true);
+  assert.equal(threeAudio.count, 3);
+  assert.equal(threeAudio.icon, 'waveform');
+  assert.equal(threeAudio.label, '3 audio files');
+
+  const mixed = summarizePostItems({
+    attachments: [mkAtt('1', 'image'), mkAtt('2', 'document')],
+    links: []
+  });
+  assert.equal(mixed.isMulti, true);
+  assert.equal(mixed.count, 2);
+  assert.equal(mixed.icon, 'layers');
+  assert.equal(mixed.detailLabel, '1 image, 1 file');
+
+  const multiLinks = summarizePostItems({
+    attachments: [],
+    links: [{ url: 'https://a.example' }, { url: 'https://b.example' }]
+  });
+  assert.equal(multiLinks.isMulti, true);
+  assert.equal(multiLinks.count, 2);
+  assert.equal(multiLinks.icon, 'link');
+
+  const single = summarizePostItems({
+    attachments: [mkAtt('1', 'image')],
+    links: []
+  });
+  assert.equal(single.isMulti, false);
+  assert.equal(single.count, 1);
+});
+
+test('tile copy hygiene strips generic image.png labels and suppresses duplicate titles/excerpts', () => {
+  assert.equal(isGenericMediaLabel('image.png'), true);
+  assert.equal(isGenericMediaLabel('Screenshot 2026-04-12 at 10.22.14.png'), true);
+  assert.equal(isGenericMediaLabel('crimson-poster.png'), false);
+
+  const genericImg = makeCell({
+    kind: 'image',
+    title: 'image.png',
+    full_title: 'image.png',
+    excerpt: 'image.png',
+    item: {
+      ...makeCell({}).item,
+      body: '',
+      tags: [],
+      attachments: [{ id: 'a1', kind: 'image', filename: 'image.png' }]
+    }
+  });
+  const copyLod2 = resolveTileCopy(genericImg, 2);
+  assert.equal(copyLod2.genericMedia, true);
+  assert.equal(copyLod2.title, '');
+  assert.equal(copyLod2.showMediaCaption, false);
+
+  const dupNote = makeCell({
+    kind: 'note',
+    title: 'Muh_keys',
+    full_title: 'Muh_keys',
+    excerpt: 'Muh_keys',
+    item: { ...makeCell({}).item, body: 'Muh_keys' }
+  });
+  assert.equal(resolveTileCopy(dupNote, 2).excerpt, '');
+
+  const genericLink = makeCell({
+    kind: 'link',
+    title: 'Link',
+    full_title: 'Link',
+    excerpt: '',
+    item: {
+      ...makeCell({}).item,
+      body: '',
+      links: [{ domain: 'www.deepseek.com', url: 'https://www.deepseek.com/en/harness/' }]
+    }
+  });
+  const linkCopy = resolveTileCopy(genericLink, 2);
+  assert.equal(linkCopy.title, 'deepseek.com');
+  assert.equal(linkCopy.excerpt, '/en/harness');
 });

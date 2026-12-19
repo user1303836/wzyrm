@@ -1,5 +1,6 @@
 import type { BuiltinThemeId } from './theme';
 import type {
+  Item,
   SemanticCellKind,
   SemanticGridBounds,
   SemanticGridCell,
@@ -126,6 +127,26 @@ export interface SkeletonLine {
   accent: boolean;
 }
 
+export type MultiItemIcon = 'image' | 'video' | 'waveform' | 'file' | 'link' | 'layers';
+
+export interface PostItemSummary {
+  isMulti: boolean;
+  count: number;
+  attachmentCount: number;
+  linkCount: number;
+  icon: MultiItemIcon;
+  label: string;
+  detailLabel: string;
+}
+
+export interface TileCopy {
+  title: string;
+  excerpt: string;
+  domain: string;
+  showMediaCaption: boolean;
+  genericMedia: boolean;
+}
+
 // 10 harmonious architectural hues (restrained mineral tones, zero neon slop).
 // Used to derive theme-aware low-chroma archival tints + crisp swatch/contour accents.
 const ARCHIVAL_HUES_LIGHT: readonly string[] = [
@@ -205,10 +226,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#ffffff',
     ink: '#18181b',
     inkMuted: '#52525b',
-    selectedBg: '#18181b',
-    selectedInk: '#ffffff',
-    selectedMuted: '#d4d4dc',
-    selectedSkeleton: '#6c6c78',
+    selectedBg: '#eef0f6',
+    selectedInk: '#18181b',
+    selectedMuted: '#474752',
+    selectedSkeleton: '#b7bac6',
     washAmount: 0.065,
     hoverAmount: 0.11,
     borderAmount: 0.18,
@@ -221,10 +242,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#fffcf0',
     ink: '#100f0f',
     inkMuted: '#4e4d49',
-    selectedBg: '#1c1b1a',
-    selectedInk: '#fffcf0',
-    selectedMuted: '#d6d2c3',
-    selectedSkeleton: '#78746a',
+    selectedBg: '#ebe6d8',
+    selectedInk: '#100f0f',
+    selectedMuted: '#45433e',
+    selectedSkeleton: '#b8b2a2',
     washAmount: 0.075,
     hoverAmount: 0.125,
     borderAmount: 0.2,
@@ -237,10 +258,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#ffffff',
     ink: '#111111',
     inkMuted: '#4a4a4a',
-    selectedBg: '#111111',
-    selectedInk: '#ffffff',
-    selectedMuted: '#d4d4d4',
-    selectedSkeleton: '#6a6a6a',
+    selectedBg: '#eaeaea',
+    selectedInk: '#111111',
+    selectedMuted: '#454545',
+    selectedSkeleton: '#b2b2b2',
     washAmount: 0.05,
     hoverAmount: 0.1,
     borderAmount: 0.18,
@@ -253,10 +274,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#16181d',
     ink: '#eceef2',
     inkMuted: '#a5abb9',
-    selectedBg: '#eceef2',
-    selectedInk: '#121317',
-    selectedMuted: '#3e434f',
-    selectedSkeleton: '#949aa8',
+    selectedBg: '#252935',
+    selectedInk: '#f4f6fa',
+    selectedMuted: '#bac0ce',
+    selectedSkeleton: '#616878',
     washAmount: 0.12,
     hoverAmount: 0.18,
     borderAmount: 0.24,
@@ -269,10 +290,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#191816',
     ink: '#eceae2',
     inkMuted: '#b4b1a7',
-    selectedBg: '#eceae2',
-    selectedInk: '#141312',
-    selectedMuted: '#4b4943',
-    selectedSkeleton: '#9b988e',
+    selectedBg: '#292723',
+    selectedInk: '#f5f3ec',
+    selectedMuted: '#c2bfb5',
+    selectedSkeleton: '#6c6960',
     washAmount: 0.125,
     hoverAmount: 0.185,
     borderAmount: 0.25,
@@ -406,8 +427,21 @@ export function getTopicColorToken(
 
   const skeleton = mixHex(surface, ink, base.dark ? 0.2 : 0.16);
   const skeletonAccent = mixHex(surface, hue, base.dark ? 0.55 : 0.45);
+
+  // Calm elevated selection surface anchored to theme tokens (never blinding inverted white/black).
+  const selTintAmt = base.dark ? 0.14 : 0.11;
+  const selectedBg = mixHex(base.selectedBg, hue, selTintAmt);
+  const selectedInk = contrastRatio(selectedBg, base.selectedInk) >= 7
+    ? base.selectedInk
+    : (contrastRatio(selectedBg, '#111111') >= contrastRatio(selectedBg, '#f5f5f7') ? '#111111' : '#f5f5f7');
+  const selectedMuted = contrastRatio(selectedBg, base.selectedMuted) >= 4.5
+    ? base.selectedMuted
+    : mixHex(selectedInk, selectedBg, 0.26);
+  const selectedSkeleton = mixHex(selectedBg, selectedInk, base.dark ? 0.26 : 0.22);
   const selectedBorder = hue;
-  const affinityStroke = hue;
+  const affinityStroke = contrastRatio(base.canvas, hue) >= 2.6
+    ? hue
+    : mixHex(hue, base.ink, 0.35);
 
   return {
     slot: safeSlot,
@@ -422,10 +456,10 @@ export function getTopicColorToken(
     inkMuted,
     skeleton,
     skeletonAccent,
-    selectedBg: base.selectedBg,
-    selectedInk: base.selectedInk,
-    selectedMuted: base.selectedMuted,
-    selectedSkeleton: base.selectedSkeleton,
+    selectedBg,
+    selectedInk,
+    selectedMuted,
+    selectedSkeleton,
     selectedBorder,
     affinityStroke
   };
@@ -731,6 +765,60 @@ export function focusCellCamera(
   return panCamera(camera, dx, dy, metrics, viewport);
 }
 
+export function reframeCameraOnResize(
+  camera: CameraState,
+  prevViewport: ViewportSize,
+  nextViewport: ViewportSize,
+  metrics: GridMetrics,
+  prevBaseScale: number,
+  opts: {
+    userMovedCamera: boolean;
+    selectedCell?: SemanticGridCoord | null;
+    activeTopicBounds?: SemanticGridBounds | null;
+  }
+): { camera: CameraState; baseScale: number; shouldAnimate: boolean } {
+  const fitted = fitCamera(metrics, nextViewport, 22);
+  const hadSize = prevViewport.width > 0 && prevViewport.height > 0;
+  if (!hadSize || metrics.worldWidth <= 0) {
+    return { camera: fitted.camera, baseScale: fitted.baseScale, shouldAnimate: false };
+  }
+
+  const prevMult = zoomMultiplier(camera.scale, prevBaseScale);
+  const nearFit = Math.abs(prevMult - 1) < 0.08;
+
+  if ((!opts.userMovedCamera || nearFit) && !opts.activeTopicBounds) {
+    return { camera: fitted.camera, baseScale: fitted.baseScale, shouldAnimate: true };
+  }
+
+  if (opts.activeTopicBounds && !opts.selectedCell) {
+    const topicCam = fitTopicCamera(opts.activeTopicBounds, metrics, nextViewport, fitted.baseScale, 42);
+    return { camera: topicCam, baseScale: fitted.baseScale, shouldAnimate: true };
+  }
+
+  // Keep world scale steady (clamped to new bounds) and anchor the visual center so opening/closing
+  // the detail inspector shifts the canvas cleanly without unexpected zoom jumps or right-edge clipping.
+  const nextBounds = zoomBounds(fitted.baseScale);
+  const oldScale = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : fitted.baseScale;
+  const nextScale = Math.max(nextBounds.minScale, Math.min(nextBounds.maxScale, oldScale));
+  const worldCenterX = (prevViewport.width / 2 - finiteOr(camera.tx, 0)) / oldScale;
+  const worldCenterY = (prevViewport.height / 2 - finiteOr(camera.ty, 0)) / oldScale;
+  let nextCam = clampCamera(
+    {
+      tx: nextViewport.width / 2 - worldCenterX * nextScale,
+      ty: nextViewport.height / 2 - worldCenterY * nextScale,
+      scale: nextScale
+    },
+    metrics,
+    nextViewport
+  );
+
+  if (opts.selectedCell) {
+    nextCam = focusCellCamera(opts.selectedCell, nextCam, metrics, nextViewport, false);
+  }
+
+  return { camera: nextCam, baseScale: fitted.baseScale, shouldAnimate: true };
+}
+
 // ---------- Territory Contours & Inter-Cluster Boundaries ----------
 
 interface DirectedEdge {
@@ -998,9 +1086,22 @@ export function computeAffinityArcs(
     const dist = Math.hypot(dx, dy);
     if (dist < 1) continue;
 
-    // Subtle balanced perpendicular bend that keeps arcs graceful & inside the canvas.
-    const bendSign = i % 2 === 0 ? 1 : -1;
-    const bend = Math.min(48, Math.max(14, dist * 0.16)) * bendSign;
+    // Balanced perpendicular bend: tight for adjacent neighbors, outer-gutter bias for same-column arcs.
+    const sameCol = Math.abs(dx) < 1;
+    const sameRow = Math.abs(dy) < 1;
+    const adjacent = dist <= Math.max(metrics.stepX, metrics.stepY) * 1.2;
+    let bendSign = i % 2 === 0 ? 1 : -1;
+    if (sameCol) {
+      // Gently bend toward the outer edge nearest this column so vertical arcs stay out of interior card titles.
+      bendSign = srcBox.cx < metrics.worldWidth / 2 ? -1 : 1;
+      if (i % 2 === 1 && dist > metrics.stepY * 1.5) bendSign *= 1.18;
+    } else if (sameRow) {
+      bendSign = srcBox.cy < metrics.worldHeight / 2 ? -1 : 1;
+    }
+    const rawBend = adjacent
+      ? Math.min(18, Math.max(8, dist * 0.11))
+      : Math.min(42, Math.max(14, dist * 0.14));
+    const bend = rawBend * bendSign;
     const mx = (srcBox.cx + dstBox.cx) / 2;
     const my = (srcBox.cy + dstBox.cy) / 2;
     const nx = -dy / dist;
@@ -1256,6 +1357,178 @@ export function generateMiniWaveform(seed: string, peaks?: number[], bars = 24):
     out.push(Math.max(0.16, Math.min(1, 0.18 + env * wave * 0.82)));
   }
   return out;
+}
+
+// ---------- Multi-Item Post Detection & Tile Copy Hygiene ----------
+
+const GENERIC_MEDIA_RE = /^(image|img|photo|picture|pic|screenshot|screen[\s_-]?shot|pasted[\s_-]?image|clipboard|capture|untitled|attachment|media|video|clip|recording|dsc|pxl|heic|frame)([\s_-]?\d[\d\s_.-]*)?(\.[a-z0-9]{2,5})?$/i;
+
+export function isGenericMediaLabel(raw?: string | null): boolean {
+  const clean = (raw ?? '').trim();
+  if (!clean) return true;
+  if (GENERIC_MEDIA_RE.test(clean)) return true;
+  // Also catch macOS "Screenshot 2026-04-12 at 10.22.14.png" style auto-names.
+  if (/^screen[\s_-]?shot\s+\d{4}[-._]\d{2}[-._]\d{2}/i.test(clean)) return true;
+  return false;
+}
+
+export function summarizePostItems(item: Pick<Item, 'attachments' | 'links'> | null | undefined): PostItemSummary {
+  const attachments = item?.attachments ?? [];
+  const links = item?.links ?? [];
+  const attCount = attachments.length;
+  const linkCount = links.length;
+
+  if (attCount > 1) {
+    let images = 0;
+    let videos = 0;
+    let audio = 0;
+    let files = 0;
+    for (const att of attachments) {
+      if (att.kind === 'image') images++;
+      else if (att.kind === 'video') videos++;
+      else if (att.kind === 'audio') audio++;
+      else files++;
+    }
+    if (images === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'image',
+        label: `${attCount} images`,
+        detailLabel: ''
+      };
+    }
+    if (videos === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'video',
+        label: `${attCount} videos`,
+        detailLabel: ''
+      };
+    }
+    if (audio === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'waveform',
+        label: `${attCount} audio files`,
+        detailLabel: ''
+      };
+    }
+    if (files === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'file',
+        label: `${attCount} files`,
+        detailLabel: ''
+      };
+    }
+    const parts: string[] = [];
+    if (images) parts.push(`${images} ${images === 1 ? 'image' : 'images'}`);
+    if (videos) parts.push(`${videos} ${videos === 1 ? 'video' : 'videos'}`);
+    if (audio) parts.push(`${audio} audio`);
+    if (files) parts.push(`${files} ${files === 1 ? 'file' : 'files'}`);
+    return {
+      isMulti: true,
+      count: attCount,
+      attachmentCount: attCount,
+      linkCount,
+      icon: 'layers',
+      label: `${attCount} attachments`,
+      detailLabel: parts.join(', ')
+    };
+  }
+
+  if (attCount === 0 && linkCount > 1) {
+    return {
+      isMulti: true,
+      count: linkCount,
+      attachmentCount: 0,
+      linkCount,
+      icon: 'link',
+      label: `${linkCount} links`,
+      detailLabel: ''
+    };
+  }
+
+  const singleKind = attachments[0]?.kind;
+  const icon: MultiItemIcon =
+    singleKind === 'image' ? 'image' :
+    singleKind === 'video' ? 'video' :
+    singleKind === 'audio' ? 'waveform' :
+    singleKind === 'file' || singleKind === 'document' ? 'file' :
+    linkCount > 0 ? 'link' : 'layers';
+
+  return {
+    isMulti: false,
+    count: Math.max(1, attCount || linkCount),
+    attachmentCount: attCount,
+    linkCount,
+    icon,
+    label: attCount === 1 ? '1 attachment' : linkCount === 1 ? '1 link' : '1 item',
+    detailLabel: ''
+  };
+}
+
+function cleanDomain(raw?: string | null): string {
+  return (raw ?? '').trim().replace(/^www\./i, '');
+}
+
+export function resolveTileCopy(cell: SemanticGridCell, lod: LodTier): TileCopy {
+  const primaryAtt = cell.item.attachments?.[0];
+  const primaryLink = cell.item.links?.[0];
+  const domain = cleanDomain(primaryLink?.domain || primaryLink?.site_name);
+  const rawTitle = (lod >= 2 ? (cell.full_title || cell.title) : (cell.title || cell.full_title)).trim();
+  let title = rawTitle;
+
+  const isVisual = cell.kind === 'image' || cell.kind === 'video';
+  const hasMeaningfulText = Boolean(
+    cell.item.body?.trim() ||
+    primaryLink?.title?.trim() ||
+    (primaryAtt?.filename && !isGenericMediaLabel(primaryAtt.filename))
+  );
+  const genericMedia = isVisual && !hasMeaningfulText && isGenericMediaLabel(rawTitle);
+
+  if (genericMedia) {
+    const firstTag = cell.item.tags?.[0]?.name;
+    title = firstTag ? firstTag : '';
+  } else if (cell.kind === 'link' && domain) {
+    if (!title || title.toLowerCase() === 'link') {
+      title = primaryLink?.title?.trim() || domain;
+    }
+  }
+
+  let excerpt = (cell.excerpt || primaryLink?.description || cell.item.body?.trim() || '').trim();
+  // Avoid repeating identical text in both title and excerpt (e.g. "Muh_keys" / "Muh_keys" or "code.storage" / "code.storage").
+  if (excerpt && title && excerpt.toLowerCase() === title.toLowerCase()) {
+    excerpt = '';
+  }
+  if (cell.kind === 'link' && primaryLink?.url && !excerpt && domain && title.toLowerCase() === domain.toLowerCase()) {
+    try {
+      const u = new URL(primaryLink.url);
+      const path = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/$/, '') : '';
+      if (path) excerpt = path;
+    } catch {}
+  }
+
+  const showMediaCaption = !genericMedia || Boolean(title) || lod === 3;
+  return {
+    title,
+    excerpt,
+    domain,
+    showMediaCaption,
+    genericMedia
+  };
 }
 
 // ---------- Keyboard / DOM Target Guard ----------

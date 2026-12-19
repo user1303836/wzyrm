@@ -266,10 +266,13 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   await page.keyboard.press('Escape');
   await page.locator('[data-wzyrm-part="inspector-drawer"]').waitFor({ state: 'detached' });
 
-  // Right-click context menu on a cell opens wzyrm context menu
+  // Right-click context menu on a cell opens wzyrm context menu with Jump to post first & no Saved around this time
   await firstCell.click({ button: 'right' });
   const menu = page.locator('[data-wzyrm-context-menu]');
   await menu.waitFor();
+  const menuLabels = await menu.locator('[role="menuitem"], [role="menuitemradio"]').allInnerTexts();
+  assert.match(menuLabels[0], /Jump to post/i);
+  assert.equal(menuLabels.some((t) => /Saved around this time/i.test(t)), false);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
 
@@ -277,14 +280,45 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   await page.keyboard.press('Escape');
   await detail.waitFor({ state: 'detached' });
 
-  // Re-open detail card and click Jump -> switches to Stream view on that item
+  // Re-open detail card and click prominent Jump to post -> switches to Stream view on that item
   await firstCell.click();
   await detail.waitFor();
-  await detail.getByTitle('Jump to item in channel').click();
+  await detail.locator('[data-semantic-jump]').click();
   await page.waitForFunction(() =>
     document.querySelector('.view-switch [data-view-mode="stream"]')?.getAttribute('aria-pressed') === 'true'
   );
   await page.locator(`main article[data-item-id="${layout[0].id}"]`).waitFor();
+
+  // Clicking a cell while zoomed in (2x) opens Detail Card and keeps the selected cell unobstructed inside viewport
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  await page.keyboard.press('+');
+  const zoomedCellId = await page.evaluate(() => {
+    const vp = document.querySelector('.sg-viewport')?.getBoundingClientRect();
+    if (!vp) return null;
+    const vis = [...document.querySelectorAll('[data-semantic-cell]')]
+      .map((el) => ({ id: el.getAttribute('data-semantic-cell'), r: el.getBoundingClientRect() }))
+      .filter((c) => c.r.left >= vp.left + 8 && c.r.right <= vp.right - 8 && c.r.top >= vp.top + 8 && c.r.bottom <= vp.bottom - 8);
+    vis.sort((a, b) => b.r.right - a.r.right);
+    return vis[0]?.id ?? null;
+  });
+  assert.ok(zoomedCellId, 'should find a visible cell near right edge at 2x zoom');
+  await page.locator(`[data-semantic-cell="${zoomedCellId}"]`).click();
+  await detail.waitFor();
+  await page.waitForTimeout(220);
+  const framing = await page.evaluate((id) => {
+    const vp = document.querySelector('.sg-viewport')?.getBoundingClientRect();
+    const cell = document.querySelector(`[data-semantic-cell="${id}"]`)?.getBoundingClientRect();
+    return { vpRight: vp?.right ?? 0, cellRight: cell?.right ?? 0, vpLeft: vp?.left ?? 0, cellLeft: cell?.left ?? 0 };
+  }, zoomedCellId);
+  assert.ok(framing.cellRight <= framing.vpRight + 2, `zoomed cell clipped on right: ${JSON.stringify(framing)}`);
+
+  // Keyboard J jumps directly to the selected post in Stream view
+  await page.keyboard.press('j');
+  await page.waitForFunction(() =>
+    document.querySelector('.view-switch [data-view-mode="stream"]')?.getAttribute('aria-pressed') === 'true'
+  );
+  await page.locator(`main article[data-item-id="${zoomedCellId}"]`).waitFor();
 
   // Verify zero horizontal overflow on 1440x900
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);

@@ -18,6 +18,7 @@
     islandLabelOpacity,
     lodTierForZoom,
     panCamera,
+    reframeCameraOnResize,
     stepZoomMultiplier,
     zoomAroundPoint,
     zoomBounds,
@@ -121,6 +122,8 @@
   let activeTopicId = $state<string | null>(null);
   let hoveredTopicId = $state<string | null>(null);
   let hoveredCellId = $state<string | null>(null);
+  let settledHoverId = $state<string | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let hoveredRelatedId = $state<string | null>(null);
   let selectedId = $state<string | null>(null);
   let query = $state('');
@@ -168,7 +171,7 @@
   );
 
   const affinitySource = $derived(
-    selectedCell ?? (hoveredCellId ? cellById.get(hoveredCellId) ?? null : null)
+    selectedCell ?? (settledHoverId ? cellById.get(settledHoverId) ?? null : null)
   );
   const affinityArcs = $derived(
     computeAffinityArcs(affinitySource, cellById, metrics, filterState.matchingIds, filterState.hasFilter)
@@ -185,12 +188,31 @@
     data ? `${data.seq}:${data.mode}:${data.cols}x${data.rows}:${cells.length}:${topics.length}` : 'empty'
   );
 
+  function handleCellHover(cell: SemanticGridCell | null) {
+    const nextId = cell?.item_id ?? null;
+    hoveredCellId = nextId;
+    clearTimeout(hoverTimer);
+    if (!nextId) {
+      settledHoverId = null;
+      return;
+    }
+    if (selectedId) {
+      settledHoverId = null;
+      return;
+    }
+    hoverTimer = setTimeout(() => {
+      if (hoveredCellId === nextId && !selectedId) {
+        settledHoverId = nextId;
+      }
+    }, 160);
+  }
+
   function triggerCameraAnimation() {
     animatingCamera = true;
     clearTimeout(animateTimer);
     animateTimer = setTimeout(() => {
       animatingCamera = false;
-    }, 240);
+    }, 155);
   }
 
   function stopCameraAnimation() {
@@ -233,6 +255,8 @@
         onFocusItem?.(null);
       }
       hoveredCellId = null;
+      settledHoverId = null;
+      clearTimeout(hoverTimer);
       hoveredTopicId = null;
       hoveredRelatedId = null;
       if (viewport.width > 0 && viewport.height > 0 && metrics.worldWidth > 0) {
@@ -260,29 +284,26 @@
       const nextH = Math.round(h);
       if (nextW <= 0 || nextH <= 0) return;
       if (nextW === viewport.width && nextH === viewport.height) return;
-      const hadSize = viewport.width > 0 && viewport.height > 0;
+      const prevViewport = viewport;
       viewport = { width: nextW, height: nextH };
       untrack(() => {
         if (metrics.worldWidth <= 0) return;
-        const fitted = fitCamera(metrics, viewport, 22);
-        const prevBase = baseScale;
-        baseScale = fitted.baseScale;
-        if (!hadSize || !userMovedCamera) {
-          if (hadSize) triggerCameraAnimation();
-          camera = fitted.camera;
-        } else {
-          // Preserve relative zoom ratio and keep selected cell comfortably in view.
-          const relMult = zoomMultiplier(camera.scale, prevBase);
-          const nextScale = Math.max(
-            zoomBounds(fitted.baseScale).minScale,
-            Math.min(zoomBounds(fitted.baseScale).maxScale, fitted.baseScale * relMult)
-          );
-          let nextCam = clampCamera({ ...camera, scale: nextScale }, metrics, viewport);
-          if (selectedCell) {
-            nextCam = focusCellCamera(selectedCell, nextCam, metrics, viewport, false);
+        const reframed = reframeCameraOnResize(
+          camera,
+          prevViewport,
+          viewport,
+          metrics,
+          baseScale,
+          {
+            userMovedCamera,
+            selectedCell,
+            activeTopicBounds: activeTopic?.bounds ?? null
           }
-          camera = nextCam;
-        }
+        );
+        baseScale = reframed.baseScale;
+        if (reframed.shouldAnimate) triggerCameraAnimation();
+        else stopCameraAnimation();
+        camera = reframed.camera;
       });
     };
 
@@ -296,6 +317,7 @@
     return () => {
       observer.disconnect();
       clearTimeout(animateTimer);
+      clearTimeout(hoverTimer);
     };
   });
 
@@ -373,7 +395,7 @@
     if (!isMiddle && (e.button !== 0 || e.isPrimary === false)) return;
 
     const target = e.target as Element | null;
-    if (target?.closest('[data-semantic-drag-handle]')) return;
+    if (target?.closest('[data-semantic-drag-handle], [data-semantic-quick-action]')) return;
     const onCell = !!target?.closest('[data-semantic-cell]');
     // At 1x Fit, left-dragging a cell belongs to wzyrm workspace/OS drag-out.
     if (onCell && !isMiddle && directDragEnabled) return;
@@ -386,9 +408,6 @@
       lastY: e.clientY,
       moved: false
     };
-    try {
-      viewportEl.setPointerCapture(e.pointerId);
-    } catch {}
   }
 
   function onStagePointerMove(e: PointerEvent) {
@@ -418,7 +437,12 @@
     if (!panState || e.pointerId !== panState.pointerId) return;
     const totalMove = Math.hypot(e.clientX - panState.startX, e.clientY - panState.startY);
     if (!panState.moved && totalMove < 5) return;
-    panState.moved = true;
+    if (!panState.moved) {
+      panState.moved = true;
+      try {
+        viewportEl?.setPointerCapture(e.pointerId);
+      } catch {}
+    }
     isPanning = true;
     stopCameraAnimation();
     const dx = e.clientX - panState.lastX;
@@ -465,6 +489,8 @@
       if (activeTopicId && activeTopicId !== cell.topic_id) activeTopicId = null;
       if (query.trim()) query = '';
     }
+    clearTimeout(hoverTimer);
+    settledHoverId = null;
     selectedId = cell.item_id;
     onFocusItem?.(cell.item);
     if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || currentZoomMult > 1.05)) {
@@ -657,7 +683,17 @@
       return true;
     }
 
-    if ((e.key === ' ' || e.key === 'Enter') && selectedCell) {
+    if ((e.key === 'Enter' || e.key === 'j' || e.key === 'J') && selectedCell) {
+      const target = e.target as Element | null;
+      if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
+        return false;
+      }
+      e.preventDefault();
+      onJumpItem(selectedCell.item);
+      return true;
+    }
+
+    if (e.key === ' ' && selectedCell) {
       const target = e.target as Element | null;
       if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
         return false;
@@ -826,6 +862,7 @@
         onpointermove={onStagePointerMove}
         onpointerup={endStagePointer}
         onpointercancel={endStagePointer}
+        onpointerleave={() => { if (panState && !panState.moved) panState = null; }}
         onkeydown={(e) => { handleKey(e); }}
         onclick={(e) => {
           if (suppressClick) return;
@@ -922,7 +959,8 @@
                 {selectedPosts}
                 onSelect={handleCellClick}
                 onActivate={activateCell}
-                onHover={(c) => { hoveredCellId = c?.item_id ?? null; }}
+                onJump={(c) => onJumpItem(c.item)}
+                onHover={handleCellHover}
                 {onItemContextMenu}
                 {onDragError}
               />
@@ -947,33 +985,48 @@
                   preferDominant
                 )}
                 {@const emphasized = hoveredRelatedId === arc.targetId}
+                {@const mutedByHover = hoveredRelatedId !== null && !emphasized}
+                {@const baseOpacity = emphasized ? 0.96 : mutedByHover ? 0.16 : arc.outsideFilter ? 0.45 : 0.44 + arc.score * 0.44}
+                <path
+                  d={arc.path}
+                  fill="none"
+                  stroke="var(--bg-canvas)"
+                  stroke-width={emphasized ? 4.4 : 3.2}
+                  stroke-opacity={mutedByHover ? 0.14 : 0.72}
+                  stroke-linecap="round"
+                  vector-effect="non-scaling-stroke"
+                />
                 <path
                   d={arc.path}
                   fill="none"
                   stroke={tok.affinityStroke}
-                  stroke-width={emphasized ? 2.2 : 1.35}
-                  stroke-opacity={emphasized ? 0.95 : arc.outsideFilter ? 0.42 : 0.34 + arc.score * 0.46}
-                  stroke-dasharray={arc.outsideFilter ? '4 4' : arc.crossCluster ? 'none' : 'none'}
+                  stroke-width={emphasized ? 2.2 : 1.5}
+                  stroke-opacity={baseOpacity}
+                  stroke-dasharray={arc.outsideFilter ? '4 4' : 'none'}
                   stroke-linecap="round"
                   vector-effect="non-scaling-stroke"
                 />
                 <circle
                   cx={arc.x2}
                   cy={arc.y2}
-                  r={emphasized ? 4.5 : 3.2}
+                  r={emphasized ? 4.4 : 3.2}
                   fill={tok.swatch}
-                  fill-opacity={emphasized ? 1 : 0.86}
+                  fill-opacity={mutedByHover ? 0.25 : emphasized ? 1 : 0.9}
                   stroke="var(--bg-canvas)"
-                  stroke-width="1.2"
+                  stroke-width="1.4"
                   vector-effect="non-scaling-stroke"
                 />
               {/each}
             </svg>
           {/if}
 
-          <!-- Layer 4: Quiet Floating 1x Island Labels (only in 1x overview with no topic filter active) -->
-          {#if activeTopicId === null && lod === 1 && labelOpacity > 0.02 && islandLabels.length > 0}
-            <div class="sg-labels-layer" style:opacity={labelOpacity} aria-hidden="true">
+          <!-- Layer 4: Quiet Floating 1x Island Labels (only in 1x overview with no topic filter or active selection) -->
+          {#if activeTopicId === null && !selectedCell && lod === 1 && labelOpacity > 0.02 && islandLabels.length > 0}
+            <div
+              class="sg-labels-layer"
+              style:opacity={labelOpacity}
+              aria-hidden="true"
+            >
               {#each islandLabels as lbl (lbl.topicId)}
                 {@const token = getTopicColorToken(lbl.colorSlot, themeKey, lbl.dominantColor, preferDominant)}
                 <div
@@ -1108,7 +1161,8 @@
               <div><dt>Arrows</dt><dd>Walk 2D neighbors</dd></div>
               <div><dt>+ / - / 0</dt><dd>Zoom &amp; fit map</dd></div>
               <div><dt>/</dt><dd>Filter map</dd></div>
-              <div><dt>Space</dt><dd>Open Lightbox or Inspector</dd></div>
+              <div><dt>Enter / J</dt><dd>Jump to post</dd></div>
+              <div><dt>Space</dt><dd>Preview item</dd></div>
               <div><dt>Shift+S</dt><dd>Keep on Shelf</dd></div>
               <div><dt>Esc</dt><dd>Close detail or clear filter</dd></div>
             </dl>
@@ -1178,6 +1232,11 @@
     touch-action: none;
     user-select: none;
   }
+  .sg-viewport:focus,
+  .sg-viewport:focus-visible {
+    outline: none !important;
+    outline-offset: 0 !important;
+  }
   .sg-viewport.can-pan {
     cursor: grab;
   }
@@ -1193,7 +1252,7 @@
     will-change: transform;
   }
   .sg-world.animating {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 145ms cubic-bezier(0.2, 0.9, 0.25, 1);
   }
 
   .sg-svg-layer {
@@ -1207,7 +1266,7 @@
     z-index: 1;
   }
   .sg-territory-path {
-    transition: fill-opacity 150ms ease, stroke-opacity 150ms ease, stroke-width 150ms ease;
+    transition: fill-opacity 130ms ease, stroke-opacity 130ms ease, stroke-width 130ms ease;
   }
 
   .sg-cells-layer {
