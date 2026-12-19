@@ -5,6 +5,7 @@
   import { formatBytes, formatMediaLength } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
   import { matchedLink } from '../lib/quickFind';
+  import { articleContent, articleExcerpt, articleSource } from '../lib/article';
   import { exclusiveVideo } from '../lib/mediaPlayback';
   import type { Attachment, Item } from '../lib/types';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -23,7 +24,7 @@
   } = $props();
 
   const link = $derived(matchedLink(item));
-  const article = $derived(link?.article_text || link?.article_markdown);
+  const article = $derived(link && articleSource(link) ? articleContent(link) : null);
   const native = isTauri();
 
   function drag(e: PointerEvent, att: Attachment) {
@@ -104,10 +105,12 @@
         <Icon name="external-link" size={13} /> {link.domain}
       </a>
       <strong>{link.title || link.url}</strong>
-      {#if link.description}<p>{link.description}</p>{/if}
       {#if article}
+        {#if article.summary}<p>{article.summary}</p>{/if}
         <div class="meta"><Icon name="book-open" size={13} /> Archived reader</div>
-        <p>{article.slice(0, 600)}{article.length > 600 ? '…' : ''}</p>
+        <RichText body={articleExcerpt(article.blocks)} itemId={item.id} article="preview" />
+      {:else if link.description}
+        <p>{link.description}</p>
       {/if}
     </div>
   {/if}

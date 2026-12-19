@@ -6,8 +6,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -18,10 +22,12 @@ const (
 
 var (
 	noisePattern    = regexp.MustCompile(`(?i)(^|[\s_-])(nav|navbar|sidebar|footer|header|cookie|consent|banner|modal|popup|comment|comments|share|social|promo|newsletter|subscribe|breadcrumb|breadcrumbs|menu|related|recommend|advert|ad-slot|sponsor|signup|login|paywall)([\s_-]|$)`)
+	metadataPattern = regexp.MustCompile(`(?i)(^|[\s_-])(byline|author|read(?:ing)?-?time|published-date|(?:post|article|entry)[_-]?(?:meta(?:data|inline)?|byline|footer|actions)|comments-section|button-wrapper|noprint)([\s_-]|$)`)
 	positivePattern = regexp.MustCompile(`(?i)(article|content|main|post|entry|story|prose|markdown|body-text|rich-text)`)
 	langClassRe     = regexp.MustCompile(`(?i)(?:lang|language)-([a-z0-9_+-]+)`)
-	multiSpaceRe    = regexp.MustCompile(`[ \t\r\f]+`)
-	multiBlankRe    = regexp.MustCompile(`\n{3,}`)
+	languageRe      = regexp.MustCompile(`(?i)^[a-z0-9_+#.-]{1,32}$`)
+	backticksRe     = regexp.MustCompile("`+")
+	nonTitleRe      = regexp.MustCompile("^(```|!\\[|>|- |[0-9]+\\. |---$)")
 )
 
 func ExtractArticle(r io.Reader, base *url.URL) (markdown string, plainText string) {
@@ -29,141 +35,156 @@ func ExtractArticle(r io.Reader, base *url.URL) (markdown string, plainText stri
 	if err != nil {
 		return "", ""
 	}
-	return extractArticleFromNode(doc, base)
+	return extractArticleFromNode(doc, base, parseHTMLMetaNode(doc, base).Title)
 }
 
-func extractArticleFromNode(doc *html.Node, base *url.URL) (string, string) {
+func extractArticleFromNode(doc *html.Node, base *url.URL, title string) (string, string) {
 	root := selectContentRoot(doc)
 	if root == nil {
 		return "", ""
 	}
 
-	var md strings.Builder
-	var plain strings.Builder
-	renderBlock(root, base, &md, &plain, 0)
-
-	markdown := cleanMarkdown(md.String())
-	plainText := cleanPlainText(plain.String())
+	w := articleWriter{base: base}
+	w.render(root)
+	markdown, plainText := w.md.String(), w.plain.String()
 	if len(plainText) < minArticleChars {
 		return "", ""
 	}
-	if len(markdown) > maxArticleMarkdown {
-		markdown = markdown[:maxArticleMarkdown]
+	if key := titleKey(title); key != "" {
+		line, rest, _ := strings.Cut(strings.TrimLeft(plainText[w.coverText:], "\n"), "\n")
+		first, body, _ := strings.Cut(strings.TrimLeft(markdown[w.coverMD:], "\n"), "\n")
+		if !nonTitleRe.MatchString(first) && titleKey(line) == key {
+			markdown = strings.Trim(markdown[:w.coverMD]+"\n\n"+strings.TrimLeft(body, "\n"), "\n")
+			plainText = strings.Trim(plainText[:w.coverText]+"\n\n"+strings.TrimLeft(rest, "\n"), "\n")
+		}
 	}
-	if len(plainText) > maxArticlePlainText {
-		plainText = plainText[:maxArticlePlainText]
-	}
-	return markdown, plainText
+	return limitText(markdown, maxArticleMarkdown), limitText(plainText, maxArticlePlainText)
 }
 
-func selectContentRoot(doc *html.Node) *html.Node {
-	var body, bestSemantic, bestScored *html.Node
-	bestSemanticScore := 0.0
-	bestScore := 0.0
-
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode {
-			tag := strings.ToLower(n.Data)
-			if isSkippedElement(n) {
-				return
-			}
-			if tag == "body" {
-				body = n
-			}
-			if tag == "article" || tag == "main" || strings.EqualFold(getAttr(n, "role"), "main") {
-				sc := scoreNode(n)
-				if sc > bestSemanticScore {
-					bestSemanticScore = sc
-					bestSemantic = n
-				}
-			}
-			if tag == "div" || tag == "section" || tag == "article" || tag == "main" {
-				sc := scoreNode(n)
-				if sc > bestScore {
-					bestScore = sc
-					bestScored = n
-				}
-			}
+func titleKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) {
+			return unicode.ToLower(r)
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	walk(doc)
-
-	if bestSemantic != nil && bestSemanticScore >= float64(minArticleChars) {
-		return bestSemantic
-	}
-	if bestScored != nil && bestScore >= float64(minArticleChars) {
-		return bestScored
-	}
-	return body
+		return -1
+	}, norm.NFKC.String(s))
 }
 
-func scoreNode(root *html.Node) float64 {
-	var totalText, linkText, pText, pCount, commas int
-	var walk func(*html.Node, bool, bool)
-	walk = func(n *html.Node, inLink, inParagraph bool) {
-		if n.Type == html.ElementNode {
-			if isSkippedElement(n) {
-				return
+func limitText(s string, size int) string {
+	// Some older pages mix Windows-1252 punctuation into otherwise UTF-8 prose.
+	if !utf8.ValidString(s) {
+		var text strings.Builder
+		for len(s) > 0 && text.Len() < size {
+			r, n := utf8.DecodeRuneInString(s)
+			if r == utf8.RuneError && n == 1 {
+				r = charmap.Windows1252.DecodeByte(s[0])
 			}
-			tag := strings.ToLower(n.Data)
-			if tag == "a" {
-				inLink = true
-			}
-			if tag == "p" || tag == "pre" || tag == "blockquote" || tag == "li" {
-				inParagraph = true
-				if tag == "p" {
-					pCount++
-				}
-			}
-		} else if n.Type == html.TextNode {
-			t := strings.TrimSpace(n.Data)
-			if t != "" {
-				l := len(t)
-				totalText += l
-				if inLink {
-					linkText += l
-				}
-				if inParagraph {
-					pText += l
-					commas += strings.Count(t, ",") + strings.Count(t, ".")
-				}
-			}
+			text.WriteRune(r)
+			s = s[n:]
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c, inLink, inParagraph)
-		}
+		s = text.String()
 	}
-	walk(root, false, false)
+	if len(s) <= size {
+		return s
+	}
+	for size > 0 && !utf8.RuneStart(s[size]) {
+		size--
+	}
+	return s[:size]
+}
 
-	if totalText == 0 {
+type articleStats struct {
+	text, links, prose, paragraphs, punctuation int
+}
+
+func (s articleStats) score(root *html.Node) float64 {
+	if s.text == 0 {
 		return 0
 	}
-	linkDensity := float64(linkText) / float64(totalText)
+	linkDensity := float64(s.links) / float64(s.text)
 	if linkDensity > 0.55 {
 		return 0
 	}
-	baseScore := float64(pText)
-	if baseScore < float64(totalText)*0.25 {
-		baseScore = float64(totalText) * 0.5
+	base := float64(s.prose)
+	if base < float64(s.text)*0.25 {
+		base = float64(s.text) * 0.5
 	}
-	score := (baseScore + float64(pCount*25) + float64(commas*8)) * (1.0 - linkDensity)
-	idClass := getAttr(root, "id") + " " + getAttr(root, "class")
-	if positivePattern.MatchString(idClass) {
+	score := (base + float64(s.paragraphs*25+s.punctuation*8)) * (1 - linkDensity)
+	if positivePattern.MatchString(getAttr(root, "id") + " " + getAttr(root, "class")) {
+		score *= 1.25
+	}
+	if root.Data == "article" {
 		score *= 1.25
 	}
 	return score
 }
 
-func isSkippedElement(n *html.Node) bool {
-	if n.Type != html.ElementNode {
-		return false
+func selectContentRoot(doc *html.Node) *html.Node {
+	var body, bestSemantic, bestScored *html.Node
+	var bestSemanticScore, bestScore float64
+
+	// Score deeply wrapped articles in one pass through the visible text.
+	var walk func(*html.Node, bool, bool) articleStats
+	walk = func(n *html.Node, inLink, inParagraph bool) articleStats {
+		var stats articleStats
+		if n.Type == html.TextNode {
+			text := strings.TrimSpace(n.Data)
+			stats.text = len(text)
+			if inLink {
+				stats.links = stats.text
+			}
+			if inParagraph {
+				stats.prose = stats.text
+				stats.punctuation = strings.Count(text, ",") + strings.Count(text, ".")
+			}
+			return stats
+		}
+		if isSkippedElement(n) {
+			return stats
+		}
+		switch n.Data {
+		case "body":
+			body = n
+		case "a":
+			inLink = true
+		case "p", "pre", "blockquote", "li":
+			inParagraph = true
+			if n.Data == "p" {
+				stats.paragraphs++
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			child := walk(c, inLink, inParagraph)
+			stats.text += child.text
+			stats.links += child.links
+			stats.prose += child.prose
+			stats.paragraphs += child.paragraphs
+			stats.punctuation += child.punctuation
+		}
+		semantic := n.Data == "article" || n.Data == "main" || strings.EqualFold(getAttr(n, "role"), "main")
+		if semantic || n.Data == "div" || n.Data == "section" {
+			score := stats.score(n)
+			if semantic && score > bestSemanticScore {
+				bestSemanticScore, bestSemantic = score, n
+			}
+			if score > bestScore {
+				bestScore, bestScored = score, n
+			}
+		}
+		return stats
 	}
-	tag := strings.ToLower(n.Data)
-	switch tag {
+	walk(doc, false, false)
+	if bestSemanticScore >= minArticleChars {
+		return bestSemantic
+	}
+	if bestScore >= minArticleChars {
+		return bestScored
+	}
+	return body
+}
+
+func isHiddenElement(n *html.Node) bool {
+	switch n.Data {
 	case "script", "style", "noscript", "template", "iframe", "svg", "canvas",
 		"nav", "header", "footer", "aside", "form", "button", "input", "select", "textarea", "dialog", "menu":
 		return true
@@ -176,9 +197,29 @@ func isSkippedElement(n *html.Node) bool {
 	case "navigation", "banner", "contentinfo", "complementary", "search", "dialog", "alertdialog", "menubar", "toolbar":
 		return true
 	}
+	return false
+}
+
+func isSkippedElement(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	if isHiddenElement(n) {
+		return true
+	}
+	tag := n.Data
 	if tag != "body" && tag != "html" && tag != "main" && tag != "article" {
 		idClass := getAttr(n, "id") + " " + getAttr(n, "class")
-		if idClass != " " && noisePattern.MatchString(idClass) && !positivePattern.MatchString(idClass) {
+		if tag == "div" || tag == "p" || tag == "section" || tag == "span" || tag == "time" {
+			switch getAttr(n, "itemprop") {
+			case "author", "datePublished", "dateModified":
+				return true
+			}
+			if metadataPattern.MatchString(idClass) {
+				return true
+			}
+		}
+		if idClass != " " && !isHeading(tag) && noisePattern.MatchString(idClass) && !positivePattern.MatchString(idClass) {
 			return true
 		}
 	}
@@ -194,231 +235,282 @@ func hasAttr(n *html.Node, key string) bool {
 	return false
 }
 
-func renderBlock(n *html.Node, base *url.URL, md, plain *strings.Builder, listDepth int) {
-	if n.Type == html.ElementNode && isSkippedElement(n) {
-		return
+func isHeading(tag string) bool {
+	return len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6'
+}
+
+// Delay whitespace until the next visible run. This keeps source indentation
+// out of prose without normalizing the contents of code blocks.
+type articleWriter struct {
+	base               *url.URL
+	md, plain          strings.Builder
+	sep                string
+	leading            bool
+	heading            bool
+	listItem           bool
+	coverMD, coverText int
+}
+
+func (w *articleWriter) write(md, plain string) {
+	if md != "" {
+		if w.md.Len() > 0 {
+			w.md.WriteString(w.sep)
+		}
+		w.md.WriteString(md)
 	}
+	if plain != "" {
+		if w.plain.Len() > 0 {
+			w.plain.WriteString(strings.TrimPrefix(w.sep, "  "))
+		}
+		w.plain.WriteString(plain)
+	}
+	w.sep = ""
+}
+
+func (w *articleWriter) space() {
+	if w.sep == "" {
+		w.sep = " "
+		if w.md.Len() == 0 {
+			w.leading = true
+		}
+	}
+}
+
+func (w *articleWriter) block(md, plain string) {
+	w.sep = "\n\n"
+	w.write(md, plain)
+	w.sep = "\n\n"
+}
+
+func (w *articleWriter) children(n *html.Node) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		w.render(c)
+	}
+}
+
+func (w *articleWriter) render(n *html.Node) {
 	if n.Type == html.TextNode {
-		t := normalizeInlineSpace(n.Data)
-		if t != "" {
-			md.WriteString(t)
-			plain.WriteString(t)
+		first, _ := utf8.DecodeRuneInString(n.Data)
+		last, _ := utf8.DecodeLastRuneInString(n.Data)
+		if unicode.IsSpace(first) {
+			w.space()
+		}
+		if s := strings.Join(strings.Fields(n.Data), " "); s != "" {
+			w.write(s, s)
+		}
+		if unicode.IsSpace(last) {
+			w.space()
 		}
 		return
 	}
-	if n.Type != html.ElementNode {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderBlock(c, base, md, plain, listDepth)
-		}
+	if n.Type != html.ElementNode || isSkippedElement(n) {
 		return
 	}
 
-	tag := strings.ToLower(n.Data)
-	switch tag {
-	case "h1", "h2", "h3", "h4", "h5", "h6":
-		level := int(tag[1] - '0')
-		var imd, ip strings.Builder
-		renderChildrenInline(n, base, &imd, &ip)
-		txt := strings.TrimSpace(imd.String())
-		ptxt := strings.TrimSpace(ip.String())
-		if txt != "" {
-			ensureBlankLine(md)
-			md.WriteString(strings.Repeat("#", level) + " " + txt + "\n\n")
-			plain.WriteString(ptxt + "\n")
+	switch n.Data {
+	case "h1", "h2", "h3", "h4", "h5", "h6", "figcaption":
+		inner := articleWriter{base: w.base, heading: isHeading(n.Data)}
+		inner.children(n)
+		md, plain := inner.md.String(), inner.plain.String()
+		if md == "" {
+			return
 		}
-	case "p":
-		var imd, ip strings.Builder
-		renderChildrenInline(n, base, &imd, &ip)
-		txt := strings.TrimSpace(imd.String())
-		ptxt := strings.TrimSpace(ip.String())
-		if txt != "" {
-			ensureBlankLine(md)
-			md.WriteString(txt + "\n\n")
-			plain.WriteString(ptxt + "\n")
+		if inner.heading {
+			md = strings.Join(strings.Fields(md), " ")
+			plain = strings.Join(strings.Fields(plain), " ")
+			w.block(strings.Repeat("#", int(n.Data[1]-'0'))+" "+md, plain)
+		} else {
+			w.block("*"+md+"*", plain)
 		}
-	case "pre":
-		codeText, lang := extractCodeBlock(n)
-		codeText = strings.Trim(codeText, "\n")
-		if strings.TrimSpace(codeText) != "" {
-			ensureBlankLine(md)
-			md.WriteString("```" + lang + "\n" + codeText + "\n```\n\n")
-			plain.WriteString(codeText + "\n")
+	case "figure":
+		cover := w.md.Len() == 0
+		w.sep = "\n\n"
+		w.children(n)
+		w.sep = "\n\n"
+		if cover {
+			w.coverMD, w.coverText = w.md.Len(), w.plain.Len()
 		}
-	case "blockquote":
-		var bmd, bp strings.Builder
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderBlock(c, base, &bmd, &bp, listDepth)
-		}
-		inner := strings.TrimSpace(cleanMarkdown(bmd.String()))
-		if inner != "" {
-			ensureBlankLine(md)
-			for _, line := range strings.Split(inner, "\n") {
-				if strings.TrimSpace(line) == "" {
-					md.WriteString(">\n")
-				} else {
-					md.WriteString("> " + line + "\n")
-				}
-			}
-			md.WriteString("\n")
-			plain.WriteString(strings.TrimSpace(bp.String()) + "\n")
-		}
-	case "ul", "ol":
-		if listDepth == 0 {
-			ensureBlankLine(md)
-		}
-		idx := 1
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type != html.ElementNode || !strings.EqualFold(c.Data, "li") || isSkippedElement(c) {
-				continue
-			}
-			indent := strings.Repeat("  ", listDepth)
-			bullet := "- "
-			if tag == "ol" {
-				bullet = strconv.Itoa(idx) + ". "
-				idx++
-			}
-			var itemMD, itemP strings.Builder
-			var nested []*html.Node
-			for lc := c.FirstChild; lc != nil; lc = lc.NextSibling {
-				if lc.Type == html.ElementNode && (strings.EqualFold(lc.Data, "ul") || strings.EqualFold(lc.Data, "ol")) {
-					nested = append(nested, lc)
-					continue
-				}
-				renderInline(lc, base, &itemMD, &itemP)
-			}
-			line := strings.TrimSpace(itemMD.String())
-			if line != "" {
-				md.WriteString(indent + bullet + line + "\n")
-				plain.WriteString(strings.TrimSpace(itemP.String()) + "\n")
-			}
-			for _, nl := range nested {
-				renderBlock(nl, base, md, plain, listDepth+1)
-			}
-		}
-		if listDepth == 0 {
-			md.WriteString("\n")
+	case "p", "div", "section", "article", "main", "address", "dl", "dt", "dd", "tr", "table":
+		w.sep = "\n\n"
+		w.children(n)
+		w.sep = "\n\n"
+	case "th", "td":
+		w.space()
+		w.children(n)
+		w.space()
+	case "br":
+		if strings.HasSuffix(w.sep, "\n") {
+			w.sep = "\n\n"
+		} else {
+			w.sep = "  \n"
 		}
 	case "hr":
-		ensureBlankLine(md)
-		md.WriteString("---\n\n")
-	case "img":
-		if imgMD := formatMarkdownImage(n, base); imgMD != "" {
-			ensureBlankLine(md)
-			md.WriteString(imgMD + "\n\n")
+		if w.md.Len() > 0 {
+			w.block("---", "")
 		}
-	case "br":
-		md.WriteString("\n")
-		plain.WriteString(" ")
-	case "a", "strong", "b", "em", "i", "code", "span", "mark", "small", "sub", "sup", "time":
-		renderInline(n, base, md, plain)
-	default:
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderBlock(c, base, md, plain, listDepth)
+	case "pre":
+		code, lang := extractCodeBlock(n)
+		code = strings.TrimSuffix(code, "\n")
+		if strings.TrimSpace(code) != "" {
+			fence := codeMarker(code, 3)
+			w.block(fence+lang+"\n"+code+"\n"+fence, code)
 		}
-	}
-}
-
-func renderChildrenInline(n *html.Node, base *url.URL, md, plain *strings.Builder) {
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		renderInline(c, base, md, plain)
-	}
-}
-
-func renderInline(n *html.Node, base *url.URL, md, plain *strings.Builder) {
-	if n.Type == html.ElementNode && isSkippedElement(n) {
-		return
-	}
-	if n.Type == html.TextNode {
-		t := normalizeInlineSpace(n.Data)
-		if t != "" {
-			md.WriteString(t)
-			plain.WriteString(t)
-		}
-		return
-	}
-	if n.Type != html.ElementNode {
-		return
-	}
-
-	tag := strings.ToLower(n.Data)
-	switch tag {
-	case "br":
-		md.WriteString("  \n")
-		plain.WriteString(" ")
 	case "code":
-		raw := strings.TrimSpace(collectRawText(n))
+		raw := strings.Join(strings.Fields(collectRawText(n)), " ")
 		if raw != "" {
-			md.WriteString("`" + strings.ReplaceAll(raw, "`", "'") + "`")
-			plain.WriteString(raw)
+			marker := codeMarker(raw, 1)
+			padding := ""
+			if strings.HasPrefix(raw, "`") || strings.HasSuffix(raw, "`") {
+				padding = " "
+			}
+			w.write(marker+padding+raw+padding+marker, raw)
+		}
+	case "blockquote":
+		inner := articleWriter{base: w.base}
+		inner.children(n)
+		if inner.md.Len() > 0 {
+			lines := strings.Split(inner.md.String(), "\n")
+			for i, line := range lines {
+				if line == "" {
+					lines[i] = ">"
+				} else {
+					lines[i] = "> " + line
+				}
+			}
+			w.block(strings.Join(lines, "\n"), inner.plain.String())
+		}
+	case "ul", "ol":
+		w.list(n)
+	case "img":
+		if image := formatMarkdownImage(n, w.base); image != "" {
+			w.write(image, "")
+		}
+	case "strong", "b", "em", "i", "a":
+		w.inline(n)
+	default:
+		w.children(n)
+	}
+}
+
+func (w *articleWriter) inline(n *html.Node) {
+	inner := articleWriter{base: w.base, heading: w.heading}
+	inner.children(n)
+	if inner.leading {
+		w.space()
+	}
+	label, plain := inner.md.String(), inner.plain.String()
+	if label == "" {
+		return
+	}
+	switch n.Data {
+	case "a":
+		href := strings.TrimSpace(getAttr(n, "href"))
+		if w.heading && (plain == "#" || plain == "¶") {
+			return
+		}
+		if href != "" && !(w.heading && strings.HasPrefix(href, "#")) && !strings.HasPrefix(label, "![") {
+			if target := resolveURL(w.base, href); target != "" {
+				label = "[" + label + "](" + target + ")"
+			}
 		}
 	case "strong", "b":
-		var imd, ip strings.Builder
-		renderChildrenInline(n, base, &imd, &ip)
-		txt := strings.TrimSpace(imd.String())
-		if txt != "" {
-			md.WriteString("**" + txt + "**")
-			plain.WriteString(ip.String())
-		}
+		label = "**" + label + "**"
 	case "em", "i":
-		var imd, ip strings.Builder
-		renderChildrenInline(n, base, &imd, &ip)
-		txt := strings.TrimSpace(imd.String())
-		if txt != "" {
-			md.WriteString("*" + txt + "*")
-			plain.WriteString(ip.String())
-		}
-	case "a":
-		var imd, ip strings.Builder
-		renderChildrenInline(n, base, &imd, &ip)
-		label := strings.TrimSpace(imd.String())
-		href := resolveURL(base, strings.TrimSpace(getAttr(n, "href")))
-		if label != "" && href != "" {
-			md.WriteString("[" + label + "](" + href + ")")
-			plain.WriteString(ip.String())
-		} else if label != "" {
-			md.WriteString(label)
-			plain.WriteString(ip.String())
-		}
-	case "img":
-		if imgMD := formatMarkdownImage(n, base); imgMD != "" {
-			md.WriteString(imgMD)
-		}
-	case "p", "div":
-		renderChildrenInline(n, base, md, plain)
-		md.WriteString(" ")
-		plain.WriteString(" ")
-	default:
-		renderChildrenInline(n, base, md, plain)
+		label = "*" + label + "*"
 	}
+	w.write(label, plain)
+	if inner.sep != "" {
+		w.sep = inner.sep
+	}
+}
+
+func (w *articleWriter) list(n *html.Node) {
+	idx, err := strconv.Atoi(getAttr(n, "start"))
+	if err != nil {
+		idx = 1
+	}
+	w.sep = "\n\n"
+	if w.listItem {
+		w.sep = "\n"
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode || c.Data != "li" || isSkippedElement(c) {
+			continue
+		}
+		item := articleWriter{base: w.base, listItem: true}
+		item.children(c)
+		if item.md.Len() == 0 {
+			continue
+		}
+		marker := "- "
+		if n.Data == "ol" {
+			if value, err := strconv.Atoi(getAttr(c, "value")); err == nil {
+				idx = value
+			}
+			marker = strconv.Itoa(idx) + ". "
+			idx++
+		}
+		indent := "\n" + strings.Repeat(" ", len(marker))
+		w.write(marker+strings.ReplaceAll(item.md.String(), "\n", indent),
+			marker+strings.ReplaceAll(item.plain.String(), "\n", indent))
+		w.sep = "\n"
+	}
+	w.sep = "\n\n"
+}
+
+func codeMarker(s string, size int) string {
+	for _, ticks := range backticksRe.FindAllString(s, -1) {
+		size = max(size, len(ticks)+1)
+	}
+	return strings.Repeat("`", size)
 }
 
 func extractCodeBlock(pre *html.Node) (string, string) {
-	lang := ""
-	if m := langClassRe.FindStringSubmatch(getAttr(pre, "class")); len(m) == 2 {
-		lang = strings.ToLower(m[1])
-	}
+	code := pre
 	for c := pre.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.ElementNode && strings.EqualFold(c.Data, "code") {
-			if lang == "" {
-				if m := langClassRe.FindStringSubmatch(getAttr(c, "class")); len(m) == 2 {
-					lang = strings.ToLower(m[1])
-				}
-			}
-			return collectRawText(c), lang
+		if c.Type == html.ElementNode && c.Data == "code" {
+			code = c
+			break
 		}
 	}
-	return collectRawText(pre), lang
+	text := collectRawText(code)
+	for n, depth := code, 0; n != nil && depth < 4; n, depth = n.Parent, depth+1 {
+		if m := langClassRe.FindStringSubmatch(getAttr(n, "class")); m != nil {
+			return text, strings.ToLower(m[1])
+		}
+		for _, attr := range []string{"data-language", "data-lang", "data-agent-language"} {
+			if lang := getAttr(n, attr); languageRe.MatchString(lang) {
+				return text, strings.ToLower(lang)
+			}
+		}
+	}
+	return text, ""
 }
 
 func collectRawText(n *html.Node) string {
 	var b strings.Builder
+	isLine := func(el *html.Node) bool {
+		return el != nil && el.Type == html.ElementNode && (el.Data == "div" ||
+			el.Data == "span" && (hasAttr(el, "data-line") || getAttr(el, "class") == "line"))
+	}
 	var walk func(*html.Node)
 	walk = func(cur *html.Node) {
 		if cur.Type == html.TextNode {
 			b.WriteString(cur.Data)
+		} else if cur.Type == html.ElementNode {
+			if isHiddenElement(cur) {
+				return
+			}
+			if cur.Data == "br" {
+				b.WriteByte('\n')
+			}
 		}
 		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			start := b.Len()
 			walk(c)
+			if isLine(c) && isLine(c.NextSibling) && !strings.HasSuffix(b.String()[start:], "\n") {
+				b.WriteByte('\n')
+			}
 		}
 	}
 	walk(n)
@@ -428,6 +520,9 @@ func collectRawText(n *html.Node) string {
 func formatMarkdownImage(img *html.Node, base *url.URL) string {
 	src := strings.TrimSpace(getAttr(img, "src"))
 	if src == "" || strings.HasPrefix(strings.ToLower(src), "data:") {
+		src = strings.TrimSpace(getAttr(img, "data-src"))
+	}
+	if src == "" || hasAttr(img, "usemap") {
 		return ""
 	}
 	if w, err := strconv.Atoi(getAttr(img, "width")); err == nil && w > 0 && w <= 32 {
@@ -440,47 +535,7 @@ func formatMarkdownImage(img *html.Node, base *url.URL) string {
 	if resolved == "" {
 		return ""
 	}
-	alt := strings.ReplaceAll(strings.TrimSpace(getAttr(img, "alt")), "]", "")
+	alt := strings.Join(strings.Fields(getAttr(img, "alt")), " ")
+	alt = strings.NewReplacer("[", "", "]", "").Replace(alt)
 	return "![" + alt + "](" + resolved + ")"
-}
-
-func normalizeInlineSpace(s string) string {
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = multiSpaceRe.ReplaceAllString(s, " ")
-	return s
-}
-
-func ensureBlankLine(b *strings.Builder) {
-	s := b.String()
-	if s == "" || strings.HasSuffix(s, "\n\n") {
-		return
-	}
-	if strings.HasSuffix(s, "\n") {
-		b.WriteByte('\n')
-		return
-	}
-	b.WriteString("\n\n")
-}
-
-func cleanMarkdown(s string) string {
-	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], " \t")
-	}
-	joined := strings.Join(lines, "\n")
-	joined = multiBlankRe.ReplaceAllString(joined, "\n\n")
-	return strings.TrimSpace(joined)
-}
-
-func cleanPlainText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		t := strings.TrimSpace(multiSpaceRe.ReplaceAllString(line, " "))
-		if t != "" {
-			out = append(out, t)
-		}
-	}
-	return strings.Join(out, "\n")
 }

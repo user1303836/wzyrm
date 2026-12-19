@@ -1,5 +1,6 @@
 <script lang="ts">
   import { preserveSuffix } from './lib/filename';
+  import { articleSource, copyableText } from './lib/article';
   import PairingCode from './components/PairingCode.svelte';
   import { pairingArrival } from './lib/pairing';
   import { onMount, tick, untrack } from 'svelte';
@@ -2212,12 +2213,7 @@
     const collection = arenaCollections(item)[0];
     const firstLink = item.links?.[0] ?? null;
     const firstAtt = item.attachments?.length === 1 ? item.attachments[0] : null;
-    const copyableText =
-      item.body?.trim() ||
-      firstLink?.article_text?.trim() ||
-      firstLink?.article_markdown?.trim() ||
-      firstLink?.description?.trim() ||
-      '';
+    const text = copyableText(item.body, firstLink ?? undefined);
     const entries: ContextMenuEntry[] = [];
 
     const visual = matchedAttachments(item).find((file) => file.kind === 'image' || file.kind === 'video');
@@ -2267,7 +2263,7 @@
           icon: 'link',
           onSelect: (e) => copyValue(e, linkUrl, item)
         });
-        if (firstLink.article_markdown) {
+        if (articleSource(firstLink)) {
           entries.push({
             kind: 'action',
             id: 'open-reader',
@@ -2279,13 +2275,13 @@
           });
         }
       }
-      if (copyableText) {
+      if (text) {
         entries.push({
           kind: 'action',
           id: 'copy-text',
           label: 'Copy Text',
           icon: 'copy',
-          onSelect: (e) => copyValue(e, copyableText, item)
+          onSelect: (e) => copyValue(e, text, item)
         });
       }
       if (firstAtt && !firstAtt.source_offline) entries.push(copyFileAction(item, firstAtt));
@@ -5193,7 +5189,7 @@
           files.find(a => a.kind !== 'audio' && selectedIds.has(a.id)) ??
           files.find(a => a.kind === 'image' || a.kind === 'video') ??
           files.find(a => a.kind === 'file' || a.kind === 'document');
-        const readable = focused.links?.find((l) => Boolean(l.article_markdown));
+        const readable = focused.links?.find(articleSource);
 
         if (isAudioAuditionContext && audio) {
           e.preventDefault();
@@ -6458,6 +6454,7 @@
                       onInspectAttachment={(att, target) => openInspector(target, att.id)}
                       onOpenLightbox={openLightbox}
                       onOpenReader={openReader}
+                      onExpandEmbed={feedScroll.release}
                       onOpenThread={openReplyThread}
                       onOpenArena={openArena}
                       onJumpChannel={(slug) => selectNav({ kind: 'channel', slug })}

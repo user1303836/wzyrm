@@ -797,6 +797,63 @@ test('Markdown renders inert HTML, permits only safe link schemes and keeps a pe
   assert.equal(await page.locator('[data-item-id="pending"] [data-message-body] a').innerText(), pending);
 });
 
+test('expanded link and Reader share the saved article structure, width and copy actions', async t => {
+  const url = 'https://journal.example/takes';
+  const title = 'Notes from a room';
+  const code = 'function listen() {\n  return take;\n}';
+  const body = [
+    'The first **recording** starts with a few seconds of silence.', 'Move the [microphone](' + url + '#mic).',
+    '## Second take', '- Try again\n- Listen back', '> Make a note.', '```js\n' + code + '\n```',
+    '![The studio](https://journal.example/room.jpg)', '[unsafe](javascript:alert(1))',
+    ...Array(12).fill('Move back a few feet and record another take.')
+  ].join('\n\n');
+  const link = {
+    id: 'saved', item_id: 'clip', domain: 'journal.example', url, title, image_url: '/fixture/cover',
+    article_text: 'Old flattened copy', article_markdown: '# NOTES from a room!\n\n' + body
+  };
+  const page = await workspace(t, { items: [{ ...post('clip', url), links: [link] }] });
+  const card = page.locator('[data-link-embed="saved"]');
+  await card.waitFor();
+  const collapsed = await card.boundingBox();
+  assert.equal(await card.locator('[data-article-body]').count(), 0);
+  await button(card, 'Expand').press('Enter');
+  const article = card.locator('[data-article-body="inline"]');
+  await article.locator('pre').waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const expanded = await card.boundingBox();
+  assert.ok(expanded.y > 0 && expanded.height > 790);
+  assert.ok((await article.boundingBox()).width >= expanded.width - 56);
+  assert.equal(await card.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  async function checkContent(root) {
+    assert.equal(await root.getByText(title, { exact: true }).count(), 1);
+    const content = root.locator('[data-article-body]');
+    assert.equal(await content.locator('h1, img, script, a[href^="javascript:"]').count(), 0);
+    assert.equal(await content.locator('p > strong').innerText(), 'recording');
+    assert.equal(await content.locator('h2').innerText(), 'Second take');
+    assert.equal(await content.locator('li').count(), 2);
+    assert.equal(await content.locator('blockquote').innerText(), 'Make a note.');
+    assert.equal(await content.locator('pre code').textContent(), code);
+    assert.equal(await content.getByRole('link', { name: 'microphone' }).getAttribute('href'), url + '#mic');
+    assert.ok(await content.locator('p + p').first().evaluate(p => parseFloat(getComputedStyle(p).marginTop) > 10));
+  }
+  await checkContent(card);
+  await button(article, 'Copy code').click();
+  assert.equal(await page.evaluate(() => window.copied), code);
+  await button(card, 'Copy text').click();
+  assert.match(await page.evaluate(() => window.copied), /^The first recording starts .*\n\nMove the microphone\.\n\nSecond take/);
+  await button(card, 'Reader').click();
+  const reader = page.locator('[data-wzyrm-part="reader"]');
+  await reader.waitFor();
+  await checkContent(reader);
+  await button(reader, 'Copy Markdown').click();
+  assert.equal(await page.evaluate(() => window.copied), body);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({ state: 'detached' });
+  await button(card, 'Collapse').click();
+  assert.equal(await card.locator('[data-article-body]').count(), 0);
+  assert.equal((await card.boundingBox()).height, collapsed.height);
+});
+
 test('Markdown leaves grouped code selectable and Copy accessible next to the post toolbar', async t => {
   const code = 'let sampleName = "Keys";';
   const items = [post('code', '```ts\n' + code + '\n```'), post('note', 'Two ||separate|| **bold** ||bits||')];

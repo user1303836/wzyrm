@@ -90,7 +90,7 @@ Use three backticks or tildes on their own lines around code. Add a language suc
 - **Are.na channels** appear as a single collection. Choose **Open**, filter by type or search inside the collection, and press **Space** to preview a block. Drag one or more files out, add them to the Shelf, or choose **Move to…** to take them out of the collection. Quick Find also finds individual blocks by title, text, source URL, and filename.
 - The hub saves up to 200 blocks per channel. Nested channels stay links. **Retry** fills in missing downloads and preserves blocks you already moved out. If Are.na lists more blocks than it returns, the card shows how many were available.
 - Public and closed Are.na channels work without a token or `yt-dlp`. For private content, set `WZYRM_ARENA_TOKEN` on the hub or put `arena_token` under `[media]` in its `config.toml`. Restart the hub and retry the post. The environment variable takes precedence.
-- **Readable article archiving:** Regular web links automatically extract clean Markdown article text into your hub. Click **Read** on any archived link card for a calm reading view (`Copy Markdown` included), and search inside saved articles offline via `Cmd/Ctrl+K`.
+- **Reading saved articles.** When a page makes its text available, your hub saves a searchable copy. Choose **Expand** to read it in the stream or **Read** to open Reader. **Copy text** keeps paragraphs and lists. Reader also offers **Copy Markdown** when available. Use `Cmd/Ctrl+K` to find a passage offline.
 
 ---
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
+  import { articlePreview, articleSource } from '../lib/article';
   import { onMount, tick } from 'svelte';
   import type { Attachment, Channel, Item, LinkEmbed } from '../lib/types';
   import { arenaFilters, arenaURL, blockMatches, blockTitle, blockURL, type ArenaCollection, type ArenaFilter } from '../lib/arena';
@@ -166,7 +167,7 @@
     const file = item.attachments?.[0];
     const link = item.links?.[0];
     if (file?.kind === 'image' || file?.kind === 'video') onOpenLightbox(file, item);
-    else if (link?.article_markdown) onOpenReader(link);
+    else if (link && articleSource(link)) onOpenReader(link);
     else if (file || !blockURL(item)) onInspect(item, file?.id);
     else void openExternalUrl(blockURL(item));
   }
@@ -183,7 +184,7 @@
     } else if (key === 'i') {
       onInspect(current, current.attachments?.[0]?.id);
     } else if (key === ' ' && (!(e.target instanceof Element) || !e.target.closest('button, a, select') || e.target.closest('[data-block-id]'))) {
-      if (current.attachments?.length || current.links?.[0]?.article_markdown) open(current);
+      if (current.attachments?.length || articleSource(current.links?.[0])) open(current);
       else onInspect(current);
     } else if (['arrowleft','arrowright','arrowup','arrowdown'].includes(key)) {
       const columns = mode === 'grid' ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1;
@@ -333,7 +334,7 @@
         {@const url = blockURL(block)}
         {@const selectedBlock = selection.has(block.id)}
         {@const visual = att?.kind === 'image' || att?.kind === 'video'}
-        {@const description = link?.article_text || link?.description}
+        {@const description = articlePreview(link)}
         <article class:selected={selectedBlock} class:selecting={!!selection.size} data-block-id={block.id}
           oncontextmenu={(e) => att ? onAttachmentContextMenu(e, att, block, () => onInspect(block, att.id))
             : onItemContextMenu(e, block, () => onInspect(block))}>
@@ -355,7 +356,7 @@
             <span class="art">
               {#if mode === 'grid' && !att}
                 <span class="excerpt">
-                  <Icon name={link?.article_markdown ? 'book-open' : block.metadata?.arena_block_type === 'Channel' ? 'arena' : 'link'} />
+                  <Icon name={articleSource(link) ? 'book-open' : block.metadata?.arena_block_type === 'Channel' ? 'arena' : 'link'} />
                   <span>{description || title}</span>
                 </span>
               {:else}

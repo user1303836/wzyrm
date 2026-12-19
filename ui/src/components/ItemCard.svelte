@@ -2,6 +2,8 @@
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
+  import { tick } from 'svelte';
+  import { articleContent, articlePreview, articleSource, isSocialDomain } from '../lib/article';
   import ExpiryBadge from './ExpiryBadge.svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -64,6 +66,7 @@
     onInspectAttachment,
     onOpenLightbox,
     onOpenReader,
+    onExpandEmbed,
     onOpenArena,
     onOpenThread,
     onJumpChannel,
@@ -107,6 +110,7 @@
     onInspectAttachment?: (att: Attachment, item: Item) => void;
     onOpenLightbox: (att: Attachment, item: Item) => void;
     onOpenReader?: (link: LinkEmbed) => void;
+    onExpandEmbed?: () => void;
     onOpenArena?: OpenArena;
     onOpenThread: (item: Item) => void;
     onJumpChannel: (slug: string) => void;
@@ -238,74 +242,24 @@
     return 'grid-cols-3 max-w-[560px]';
   });
 
-  function embedFullText(lk: LinkEmbed): string {
-    return lk.article_text?.trim() || lk.article_markdown?.trim() || lk.description?.trim() || '';
-  }
-
-  function embedPreviewText(lk: LinkEmbed): string {
-    return lk.description?.trim() || lk.article_text?.trim() || lk.article_markdown?.trim() || '';
-  }
-
   function hasPreview(link: LinkEmbed) {
-    return link.title || embedPreviewText(link) || link.article_markdown ||
+    return link.title || link.description?.trim() || articleSource(link) ||
       (!hasVisualAttachments && link.image_url && !brokenEmbedImgs.has(link.id));
   }
 
-  function isSocialDomain(domain: string): boolean {
-    const d = (domain || '').toLowerCase().replace(/^www\./, '');
-    return (
-      d === 'x.com' ||
-      d === 'twitter.com' ||
-      d === 'fxtwitter.com' ||
-      d === 'vxtwitter.com' ||
-      d === 'bsky.app' ||
-      d === 'instagram.com' ||
-      d === 'tiktok.com' ||
-      d === 'threads.net' ||
-      d === 'youtube.com' ||
-      d === 'youtu.be' ||
-      d === 'soundcloud.com'
-    );
-  }
-
-  function embedIsExpandable(lk: LinkEmbed): boolean {
-    const full = embedFullText(lk);
-    if (!full) return false;
-    const desc = lk.description?.trim() || '';
-    if (full.length > desc.length + 12) return true;
-    if (full.length > 150) return true;
-    if (full.includes('\n')) return true;
-    return false;
-  }
-
-  function embedShowReaderButton(lk: LinkEmbed): boolean {
-    if (!lk.article_markdown?.trim() || !onOpenReader) return false;
-    if (isArenaBlock(lk.url) || !isSocialDomain(lk.domain)) return true;
-    return lk.article_markdown.trim().length > 900;
-  }
-
-  function toggleEmbedExpanded(lk: LinkEmbed) {
-    if (!embedFullText(lk)) return;
+  async function toggleEmbed(e: MouseEvent, id: string) {
+    const card = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-link-embed]');
     const next = new Set(expandedEmbedIds);
-    if (next.has(lk.id)) next.delete(lk.id);
-    else next.add(lk.id);
+    if (!next.delete(id)) {
+      onExpandEmbed?.();
+      next.add(id);
+    }
     expandedEmbedIds = next;
+    await tick();
+    card?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   }
 
-  function handleEmbedCardClick(e: MouseEvent, lk: LinkEmbed) {
-    if (!embedFullText(lk)) return;
-    const target = e.target;
-    if (target instanceof Element && target.closest('a, button')) return;
-    const sel = window.getSelection?.()?.toString();
-    if (sel && sel.trim().length > 0) return;
-    e.stopPropagation();
-    toggleEmbedExpanded(lk);
-  }
-
-  async function copyEmbedText(e: MouseEvent, lk: LinkEmbed) {
-    e.stopPropagation();
-    const text = embedFullText(lk);
-    if (!text) return;
+  async function copyEmbedText(e: MouseEvent, text: string) {
     const done = copyFeedback(e);
     if (!await copyTextWithFallback(text, item.id)) return onDragError?.('Copy failed');
     done();
@@ -446,7 +400,7 @@
   onpointerenter={() => (showActionIcons = true)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {
-    if (e.target instanceof Element && e.target.closest('[data-message-body] :is(a, button, pre)')) return;
+    if (e.target instanceof Element && e.target.closest(':is([data-message-body], [data-link-embed]) :is(a, button, pre)')) return;
     if (window.getSelection()?.isCollapsed !== false) onFocusItem?.(item);
   }}
   oncontextmenu={(e) => {
@@ -588,181 +542,121 @@
   {#if source?.derived_kind !== 'article_quote' && links && links.length > 0}
     <div class="mt-2 space-y-2">
       {#each links as lk (lk.id)}
-        {@const fullText = embedFullText(lk)}
-        {@const previewText = embedPreviewText(lk)}
-        {@const showThumb = !hasVisualAttachments && Boolean(lk.image_url) && !brokenEmbedImgs.has(lk.id)}
-        {@const expanded = expandedEmbedIds.has(lk.id)}
-        {@const expandable = embedIsExpandable(lk)}
-        {@const showReader = embedShowReaderButton(lk)}
-        {@const hasTextBody = fullText.length > 0}
         {#if hasPreview(lk)}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          {@const sourceText = articleSource(lk)}
+          {@const preview = articlePreview(lk)}
+          {@const full = sourceText || preview}
+          {@const showThumb = !hasVisualAttachments && lk.image_url && !brokenEmbedImgs.has(lk.id)}
+          {@const expanded = !!full && expandedEmbedIds.has(lk.id)}
+          {@const content = expanded ? articleContent(lk) : null}
+          {@const social = isSocialDomain(lk.domain)}
+          {@const showReader = sourceText && onOpenReader && (isArenaBlock(lk.url) || !social || sourceText.length > 900)}
+          {@const expandable = full.length > (lk.description?.trim().length ?? 0) + 12 || full.length > 150 || full.includes('\n')}
           <div
             data-link-embed={lk.id}
-            data-embed-expanded={expanded ? 'true' : 'false'}
-            role={hasTextBody ? 'button' : undefined}
-            tabindex={hasTextBody ? 0 : undefined}
-            onclick={(e) => handleEmbedCardClick(e, lk)}
-            onkeydown={(e) => {
-              if (!hasTextBody) return;
-              if (e.target !== e.currentTarget) return;
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                toggleEmbedExpanded(lk);
-              }
-            }}
-            class={arenaFile ? 'max-w-[580px]' : `flex flex-col sm:flex-row rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 hover:border-[var(--border-strong)] transition ${
-              hasVisualAttachments ? 'max-w-[580px]' : 'max-w-[620px]'
-            } ${hasTextBody ? 'cursor-pointer' : ''}`}
+            data-embed-expanded={expanded}
+            class={arenaFile ? 'max-w-[580px]' : `link-card ${expanded ? 'expanded' : hasVisualAttachments ? 'max-w-[580px]' : 'max-w-[620px]'}`}
           >
-            <div class={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${arenaFile ? '' : 'px-3 py-2.5'}`}>
-              {#if arenaFile}
-                <div class="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
-                  <a class="inline-flex items-center gap-1.5 min-w-0 hover:underline" href={lk.url}
-                    title={lk.title || lk.url} target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
-                    <Icon name="arena" size={16} />
-                    <span class="truncate font-medium text-[var(--ink-primary)]">{blockTitle(item)}</span>
-                  </a>
-                  {#if lk.canonical_url && lk.domain !== 'are.na'}
-                    <a class="inline-flex items-center gap-1 min-w-0 hover:underline" href={lk.canonical_url}
-                      target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
-                      <span class="truncate">{lk.domain}</span><Icon name="external-link" size={12} />
+            <div class={`flex ${expanded ? 'items-center' : 'flex-col sm:flex-row'}`}>
+              <div class={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${arenaFile ? '' : expanded ? 'embed-header' : 'px-3 py-2.5'}`}>
+                {#if arenaFile}
+                  <div class="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+                    <a class="inline-flex items-center gap-1.5 min-w-0 hover:underline" href={lk.url}
+                      title={lk.title || lk.url} target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
+                      <Icon name="arena" size={16} />
+                      <span class="truncate font-medium text-[var(--ink-primary)]">{blockTitle(item)}</span>
                     </a>
-                  {/if}
-                </div>
-              {:else}
-                <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-                  <span class="flex items-center gap-1.5 min-w-0">
-                    {#if lk.favicon_url}
-                      <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="favicon w-3.5 h-3.5 shrink-0" />
-                    {:else}
-                      <Icon name="globe" size={12} />
-                    {/if}
-                    <span class="truncate">{lk.site_name || lk.domain}</span>
-                  </span>
-                  <a
-                    href={lk.canonical_url || lk.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onclick={(e) => e.stopPropagation()}
-                    class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
-                    title={`Open ${lk.domain}`}
-                    aria-label={`Open ${lk.domain} in browser`}
-                  >
-                    <Icon name="external-link" size={11} />
-                  </a>
-                </div>
-
-                {#if lk.title}
-                  <div class="text-[13px] font-medium text-[var(--ink-primary)] leading-snug line-clamp-2">
-                    {#if !hasTextBody}
-                      <a
-                        href={lk.canonical_url || lk.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="hover:underline underline-offset-2"
-                      >
-                        {lk.title}
+                    {#if lk.canonical_url && lk.domain !== 'are.na'}
+                      <a class="inline-flex items-center gap-1 min-w-0 hover:underline" href={lk.canonical_url}
+                        target="_blank" rel="noopener noreferrer" onclick={(e) => e.stopPropagation()}>
+                        <span class="truncate">{lk.domain}</span><Icon name="external-link" size={12} />
                       </a>
-                    {:else}
-                      {lk.title}
                     {/if}
                   </div>
-                {/if}
-              {/if}
-              {#if expanded && fullText}
-                <div class="mt-0.5 text-[12.5px] leading-[1.6] text-[var(--ink-primary)] whitespace-pre-wrap break-words select-text">
-                  {fullText}
-                </div>
-                <div class="pt-1.5 flex items-center flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onclick={(e) => copyEmbedText(e, lk)}
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
-                  >
-                    <Icon name="copy" size={11} />
-                    <span>Copy text</span>
-                  </button>
-                  {#if showReader && onOpenReader}
-                    <button
-                      type="button"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        onOpenReader(lk);
-                      }}
-                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
+                {:else}
+                  <div class="flex items-center justify-between gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
+                    <span class="flex items-center gap-1.5 min-w-0">
+                      {#if lk.favicon_url}
+                        <img src={resolveAssetUrl(lk.favicon_url)} alt="" class="favicon w-3.5 h-3.5 shrink-0" />
+                      {:else}
+                        <Icon name="globe" size={12} />
+                      {/if}
+                      <span class="truncate">{lk.site_name || lk.domain}</span>
+                    </span>
+                    <a
+                      href={lk.canonical_url || lk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onclick={(e) => e.stopPropagation()}
+                      class="p-0.5 rounded-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition shrink-0"
+                      title={`Open ${lk.domain}`}
+                      aria-label={`Open ${lk.domain} in browser`}
                     >
-                      <Icon name="book-open" size={11} />
-                      <span>Reader</span>
+                      <Icon name="external-link" size={11} />
+                    </a>
+                  </div>
+                {/if}
+                {#snippet label()}
+                  {#if !arenaFile && lk.title}
+                    <span class={expanded ? 'embed-title' : 'line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)] leading-snug'}>{lk.title}</span>
+                  {/if}
+                  {#if !expanded && preview}
+                    <span class="text-[12px] leading-[1.5] text-[var(--ink-secondary)] line-clamp-3">{preview}</span>
+                  {/if}
+                {/snippet}
+                {#if full}
+                  {#if (!arenaFile && lk.title) || (!expanded && preview)}
+                    <button type="button" class="flex flex-col gap-1 text-left cursor-pointer [overflow-wrap:anywhere]"
+                      aria-expanded={expanded} onclick={(e) => toggleEmbed(e, lk.id)}>
+                      {@render label()}
                     </button>
                   {/if}
-                  <button
-                    type="button"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      toggleEmbedExpanded(lk);
-                    }}
-                    class="ml-auto inline-flex items-center gap-0.5 text-[11px] font-mono-meta text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
-                  >
-                    <span>Collapse</span>
-                    <Icon name="chevron-up" size={11} />
-                  </button>
-                </div>
-              {:else}
-                {#if previewText}
-                  <div class="text-[12px] leading-[1.5] text-[var(--ink-secondary)] line-clamp-3 break-words">
-                    {previewText}
-                  </div>
+                  {#if expanded || expandable || showReader}
+                    <div class="embed-actions">
+                      {#if expanded || expandable}
+                        <button type="button" aria-expanded={expanded} onclick={(e) => toggleEmbed(e, lk.id)}>
+                          {expanded ? 'Collapse' : social ? 'Show full post' : 'Expand'}
+                          <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={13} />
+                        </button>
+                      {/if}
+                      {#if showReader && onOpenReader}
+                        <button type="button" class:read={!expanded} onclick={() => onOpenReader(lk)}>
+                          <Icon name="book-open" size={13} />{expanded ? 'Reader' : 'Read'}
+                        </button>
+                      {/if}
+                      {#if content?.text}
+                        <button type="button" onclick={(e) => copyEmbedText(e, content.text)}>
+                          <Icon name="copy" size={13} />Copy text
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
+                {:else if !arenaFile && lk.title}
+                  <a href={lk.canonical_url || lk.url} target="_blank" rel="noopener noreferrer"
+                    class="hover:underline underline-offset-2 [overflow-wrap:anywhere]">{@render label()}</a>
                 {/if}
-                {#if expandable || showReader}
-                  <div class="pt-1 flex items-center gap-2">
-                    {#if expandable}
-                      <span class="inline-flex items-center gap-0.5 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-                        <span>{isSocialDomain(lk.domain) ? 'Show full post' : 'Expand'}</span>
-                        <Icon name="chevron-down" size={11} />
-                      </span>
-                    {/if}
-                    {#if showReader && onOpenReader}
-                      <button
-                        type="button"
-                        onclick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenReader(lk);
-                        }}
-                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] transition cursor-pointer"
-                      >
-                        <Icon name="book-open" size={11} />
-                        <span>Read</span>
-                      </button>
-                    {/if}
-                  </div>
-                {/if}
+              </div>
+              {#if showThumb && lk.image_url}
+                <a
+                  href={lk.canonical_url || lk.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class={expanded ? 'embed-thumbnail' : 'sm:w-[196px] shrink-0 bg-[var(--bg-subtle)] overflow-hidden block border-t sm:border-t-0 sm:border-l border-[var(--border-hairline)] aspect-[16/10] sm:h-[132px]'}
+                >
+                  <img
+                    src={resolveAssetUrl(lk.image_url)}
+                    alt={lk.title || lk.domain}
+                    loading="lazy"
+                    onerror={() => { brokenEmbedImgs = new Set([...brokenEmbedImgs, lk.id]); }}
+                    class="w-full h-full object-cover object-center block"
+                  />
+                </a>
               {/if}
             </div>
-
-            {#if showThumb && lk.image_url}
-              <a
-                href={lk.canonical_url || lk.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onclick={(e) => e.stopPropagation()}
-                class={`sm:w-[196px] shrink-0 bg-[var(--bg-subtle)] overflow-hidden block border-t sm:border-t-0 sm:border-l border-[var(--border-hairline)] ${
-                  expanded
-                    ? 'aspect-[16/10] sm:aspect-auto sm:h-[112px] sm:self-start sm:border-b'
-                    : 'aspect-[16/10] sm:h-[132px]'
-                }`}
-              >
-                <img
-                  src={resolveAssetUrl(lk.image_url)}
-                  alt={lk.title || lk.domain}
-                  loading="lazy"
-                  onerror={() => {
-                    brokenEmbedImgs = new Set([...brokenEmbedImgs, lk.id]);
-                  }}
-                  class="w-full h-full object-cover object-center block"
-                />
-              </a>
+            {#if content}
+              <div class:embed-body={!arenaFile} class:mt-2={!!arenaFile}>
+                <RichText body={content.blocks} itemId={item.id} article="inline" />
+              </div>
             {/if}
           </div>
         {/if}
@@ -1385,6 +1279,61 @@
 </article>
 
 <style>
+  .link-card {
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background: color-mix(in srgb, var(--bg-subtle) 55%, transparent);
+    transition: border-color 100ms;
+  }
+  .link-card:not(.expanded):hover { border-color: var(--border-strong); }
+  .link-card.expanded {
+    --embed-inset: clamp(14px, 3vw, 22px);
+    container-type: inline-size;
+    scroll-margin-block: 12px;
+  }
+  .embed-header { padding: 12px var(--embed-inset); }
+  .embed-title {
+    color: var(--ink-primary);
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -.02em;
+    text-wrap: balance;
+  }
+  .embed-thumbnail {
+    flex: none;
+    width: min(24%, 112px);
+    aspect-ratio: 16/10;
+    overflow: hidden;
+    border-radius: var(--radius-control);
+    margin-right: var(--embed-inset);
+  }
+  @container (max-width: 390px) {
+    .embed-thumbnail { display: none; }
+  }
+  .embed-actions, .embed-actions button { display: flex; align-items: center; }
+  .embed-actions { gap: 4px 12px; flex-wrap: wrap; padding-top: 4px; }
+  .embed-actions button {
+    gap: 4px;
+    height: 21px;
+    color: var(--ink-secondary);
+    font: 500 11.5px/1.3 var(--font-sans);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .embed-actions .read {
+    padding: 0 7px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-subtle);
+  }
+  .embed-actions button:hover { color: var(--ink-primary); }
+  .embed-actions .read:hover { border-color: var(--border-strong); }
+  .embed-body {
+    background: var(--bg-canvas);
+    border-top: 1px solid var(--border-hairline);
+    padding: 18px var(--embed-inset) 22px;
+  }
   .photo { border-radius: var(--radius-card); }
   .photo > [data-preview-id] { border-radius: inherit; }
   .photo.selected::after {
