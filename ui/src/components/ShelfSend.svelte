@@ -2,17 +2,18 @@
   import { onDestroy, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { HttpError, postShelfReference } from '../lib/api';
-  import { channelLabel, isPermanentChannel, permanentDestination } from '../lib/channels';
+  import { channelIndex, channelLabel, isPermanentChannel, permanentDestination } from '../lib/channels';
   import { formatTTL } from '../lib/format';
   import { autofocus, rovingList } from '../lib/focus';
   import { shelfTargets, type ShelfEntry } from '../lib/shelf';
-  import type { Channel, Item, Thread } from '../lib/types';
+  import type { Channel, ChannelRedirects, Item, Thread } from '../lib/types';
   import Icon from './Icon.svelte';
   import ShelfPopover from './ShelfPopover.svelte';
 
-  let { anchor, channels, current, entries, onPosted, onClose }: {
+  let { anchor, channels, channelRedirects, current, entries, onPosted, onClose }: {
     anchor: HTMLElement;
     channels: Channel[];
+    channelRedirects?: ChannelRedirects;
     current?: Channel;
     entries: ShelfEntry[];
     onPosted: (item: Item) => void;
@@ -23,6 +24,18 @@
   const permanent = $derived(channels.filter(isPermanentChannel));
   let destination = $state(untrack(() => current && isPermanentChannel(current) ? current.id : permanentDestination(channels)?.id ?? ''));
   const chosen = $derived(permanent.find(ch => ch.id === destination));
+
+  $effect(() => {
+    if (!destination || permanent.some(ch => ch.id === destination)) return;
+    const remapped = channelIndex(channels, [], channelRedirects).resolve(destination);
+    if (remapped && isPermanentChannel(remapped)) {
+      destination = remapped.id;
+      error = '';
+    } else if (current && isPermanentChannel(current)) {
+      destination = current.id;
+      error = '';
+    }
+  });
   const keys = untrack(() => entries.map(entry => entry.key));
   const changed = $derived(keys.length !== entries.length || entries.some((entry, i) => entry.key !== keys[i]));
   let query = $state('');

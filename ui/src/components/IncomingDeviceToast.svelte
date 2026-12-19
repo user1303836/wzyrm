@@ -93,6 +93,13 @@
     if (!queue.length) dismiss();
   }
 
+  export function remapChannels(index: ChannelIndex) {
+    queue = queue.map((entry) => {
+      const item = index.item(entry.item);
+      return item === entry.item ? entry : { ...entry, item };
+    });
+  }
+
   export function reconcile(id: string, source?: Item) {
     const entry = queue.find((entry) => entry.item.id === id);
     if (!entry) return;

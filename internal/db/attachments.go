@@ -63,6 +63,10 @@ func (d *DB) DeleteAttachment(ctx context.Context, id, actorID string, scopes ..
 	if err != nil {
 		return nil, view, err
 	}
+	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
+	if err != nil {
+		return nil, view, err
+	}
 	if err := checkItemWrite(scopes, item.ChannelSlug); err != nil {
 		return nil, view, err
 	}
@@ -130,6 +134,10 @@ func (d *DB) BatchModifyAttachmentTags(ctx context.Context, ids, addTags, remove
 	}
 	defer tx.Rollback()
 
+	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
+	if err != nil {
+		return nil, nil, err
+	}
 	in, args, err := itemIDFilter(ids)
 	if err != nil {
 		return nil, nil, err

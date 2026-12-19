@@ -94,3 +94,39 @@ export function isUnusedStarter(channel: Channel, general?: Channel) {
     ['audio', 'dev-inspo', 'misc'].includes(channel.slug) && !channel.item_count &&
     !channel.threads?.length && !channel.category_id;
 }
+
+export function remapSidebarFavorites(raw: string | null, remapId: (id: string) => string): string | null {
+  if (!raw) return null;
+  let saved: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    saved = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(saved.favorites) || !saved.favorites.length) return null;
+  let changed = false;
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of saved.favorites) {
+    if (typeof entry !== 'string') continue;
+    let mapped = entry;
+    if (entry.startsWith('channel:')) {
+      const oldId = entry.slice('channel:'.length);
+      const nextId = remapId(oldId);
+      if (nextId !== oldId) {
+        mapped = `channel:${nextId}`;
+        changed = true;
+      }
+    }
+    if (seen.has(mapped)) {
+      changed = true;
+      continue;
+    }
+    seen.add(mapped);
+    next.push(mapped);
+  }
+  if (!changed) return null;
+  return JSON.stringify({ ...saved, favorites: next });
+}

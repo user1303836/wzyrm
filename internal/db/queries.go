@@ -198,13 +198,10 @@ type sqlQueryer interface {
 }
 
 // ResolveChannel looks up routing and scope identifiers without computing feed counts.
+// Follows persistent merge redirects when the requested channel was merged into another.
 func (d *DB) ResolveChannel(ctx context.Context, idOrSlug string) (id, slug string, err error) {
-	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
-	err = d.sql.QueryRowContext(ctx, "SELECT id, slug FROM channels WHERE id = ? OR slug = ?", idOrSlug, idOrSlug).Scan(&id, &slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = ErrNotFound
-	}
-	return
+	id, slug, _, err = resolveChannelQ(ctx, d.sql, idOrSlug)
+	return id, slug, err
 }
 
 // ResolveDefaultChannel uses the same permanent destinations and order as the composer.
@@ -226,37 +223,11 @@ func (d *DB) GetChannel(ctx context.Context, idOrSlug string) (*model.Channel, e
 }
 
 func (d *DB) getChannelQ(ctx context.Context, q sqlQueryer, idOrSlug string) (*model.Channel, error) {
-	idOrSlug = strings.TrimPrefix(strings.TrimSpace(idOrSlug), "#")
-	var ch model.Channel
-	var catID sql.NullString
-	var ttl sql.NullInt64
-	var settingsJSON, createdAt string
-	err := q.QueryRowContext(ctx, `
-		SELECT c.id, c.slug, c.name, c.icon, c.category_id, c.position, c.kind, c.default_view,
-		       c.default_ttl_sec, c.settings_json, c.created_at,
-		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL) AS item_count,
-		       (SELECT COUNT(*) FROM items i WHERE i.channel_id = c.id AND i.deleted_at IS NULL AND i.pinned = 1) AS pinned_count
-		FROM channels c
-		WHERE c.id = ? OR c.slug = ?
-	`, idOrSlug, idOrSlug).Scan(&ch.ID, &ch.Slug, &ch.Name, &ch.Icon, &catID, &ch.Position, &ch.Kind,
-		&ch.DefaultView, &ttl, &settingsJSON, &createdAt, &ch.ItemCount, &ch.PinnedCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	id, _, _, err := resolveChannelQ(ctx, q, idOrSlug)
 	if err != nil {
 		return nil, err
 	}
-	if catID.Valid {
-		v := catID.String
-		ch.CategoryID = &v
-	}
-	if ttl.Valid {
-		v := ttl.Int64
-		ch.DefaultTTLSec = &v
-	}
-	_ = json.Unmarshal([]byte(settingsJSON), &ch.Settings)
-	ch.CreatedAt = parseTime(createdAt)
-	return &ch, nil
+	return d.getChannelExactQ(ctx, q, id)
 }
 
 type CreateChannelInput struct {
@@ -331,6 +302,10 @@ func (d *DB) CreateChannel(ctx context.Context, in CreateChannelInput, actorID s
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, nil, ErrConflict
 		}
+		return nil, nil, err
+	}
+	// Clear any old slug redirect now that a brand-new channel explicitly claims this slug (UUID tombstones persist).
+	if err := clearSlugRedirectTx(ctx, tx, ch.Slug); err != nil {
 		return nil, nil, err
 	}
 
@@ -477,7 +452,7 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 	}
 	defer tx.Rollback()
 
-	ch, err := d.getChannelQ(ctx, tx, idOrSlug)
+	ch, err := d.getChannelExactQ(ctx, tx, idOrSlug)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -541,12 +516,15 @@ func (d *DB) UpdateChannel(ctx context.Context, idOrSlug string, in UpdateChanne
 		return nil, nil, err
 	}
 
-	updated, err := d.getChannelQ(ctx, tx, ch.ID)
+	updated, err := d.getChannelExactQ(ctx, tx, ch.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	if updated.Slug != ch.Slug {
 		updated.OldSlug = ch.Slug
+		if err := clearSlugRedirectTx(ctx, tx, updated.Slug); err != nil {
+			return nil, nil, err
+		}
 		if err := renameChannelReferences(ctx, tx, ch.Slug, updated.Slug); err != nil {
 			return nil, nil, err
 		}
@@ -615,7 +593,7 @@ func (d *DB) DeleteChannel(ctx context.Context, idOrSlug string, actorID string)
 	}
 	defer tx.Rollback()
 
-	ch, err := d.getChannelQ(ctx, tx, idOrSlug)
+	ch, err := d.getChannelExactQ(ctx, tx, idOrSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -729,6 +707,21 @@ func (d *DB) CreateThread(ctx context.Context, channelID string, parentItemID *s
 		return nil, nil, err
 	}
 	defer tx.Rollback()
+
+	resolvedID, resolvedSlug, _, _, err := resolveChannelByIDQ(ctx, tx, channelID)
+	if err != nil {
+		return nil, nil, err
+	}
+	channelID = resolvedID
+	if tokID := tokenIDFromContext(ctx); tokID != "" {
+		scopes, err := tokenScopesForTx(ctx, tx, tokID, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkItemWrite(scopes, resolvedSlug); err != nil {
+			return nil, nil, err
+		}
+	}
 
 	// If parentItemID is provided and a reply thread already exists for it, return existing
 	if parentItemID != nil && *parentItemID != "" {
@@ -865,6 +858,7 @@ func encodeCues(cues []model.TranscriptCue) string {
 
 type CreateItemInput struct {
 	CaptureID    string
+	TokenID      string
 	Scopes       []string
 	ChannelID    string
 	ThreadID     *string
@@ -924,14 +918,49 @@ func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(digest, saved) {
-		return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
-	}
 	it, err := d.getItemQ(ctx, q, previous)
+	if err != nil {
+		if !bytes.Equal(digest, saved) {
+			return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+		}
+		return nil, err
+	}
+	if !bytes.Equal(digest, saved) {
+		// A retry can arrive after the item's channel merged (using either the old or new channel ID),
+		// but only when the incoming target channel resolves to the saved item's current channel.
+		matched := false
+		if resolvedInID, _, _, _, rErr := resolveChannelByIDQ(ctx, q, in.ChannelID); rErr == nil && resolvedInID == it.ChannelID {
+			checkWithChannel := func(chID string) bool {
+				alt := in
+				alt.ChannelID = chID
+				altDigest, dErr := alt.captureDigest()
+				return dErr == nil && bytes.Equal(altDigest, saved)
+			}
+			if checkWithChannel(it.ChannelID) {
+				matched = true
+			} else {
+				rows, qErr := q.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, it.ChannelID)
+				if qErr == nil {
+					for rows.Next() {
+						var srcID string
+						if rows.Scan(&srcID) == nil && checkWithChannel(srcID) {
+							matched = true
+							break
+						}
+					}
+					rows.Close()
+				}
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("%w: capture already saved with different content", ErrConflict)
+		}
+	}
+	scopes, err := tokenScopesForTx(ctx, q, in.TokenID, in.Scopes)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkItemWrite(in.Scopes, it.ChannelSlug); err != nil {
+	if err := checkItemWrite(scopes, it.ChannelSlug); err != nil {
 		return nil, err
 	}
 	return it, nil
@@ -964,15 +993,15 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 			return nil, nil, err
 		}
 	}
-	var chSlug string
-	var defaultTTL sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT slug, default_ttl_sec FROM channels WHERE id = ?`, targetChannelID).Scan(&chSlug, &defaultTTL)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
-	}
+	targetChannelID, chSlug, defaultTTL, _, err := resolveChannelByIDQ(ctx, tx, targetChannelID)
 	if err != nil {
 		return nil, nil, err
 	}
+	scopes, err := tokenScopesForTx(ctx, tx, in.TokenID, in.Scopes)
+	if err != nil {
+		return nil, nil, err
+	}
+	in.Scopes = scopes
 
 	if in.ThreadID != nil {
 		if err := validateItemThread(ctx, tx, targetChannelID, *in.ThreadID, ""); err != nil {
@@ -983,7 +1012,7 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	if in.ArchivedLink != nil || (in.RefRelation == "derived" && in.Metadata["derived_kind"] == "article_quote") {
 		extractedURLs = nil
 	}
-	if err := checkItemWrite(in.Scopes, chSlug); err != nil {
+	if err := checkItemWrite(scopes, chSlug); err != nil {
 		return nil, nil, err
 	}
 	digest := in.preparedDigest
@@ -1004,15 +1033,17 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 	originalSlug, originalTTL := chSlug, defaultTTL
 	routedSlug, ruleTags, ruleName := d.evaluateRoutingRulesTx(ctx, tx, chSlug, in, extractedURLs)
 	if routedSlug != "" && !strings.EqualFold(routedSlug, chSlug) && (in.ThreadID == nil || *in.ThreadID == "") {
-		var newID, newSlug string
-		var newTTL sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT id, slug, default_ttl_sec FROM channels WHERE slug = ?`, routedSlug).Scan(&newID, &newSlug, &newTTL); err == nil {
-			if err := checkItemWrite(in.Scopes, newSlug); err != nil {
-				return nil, nil, err
+		if rID, _, _, rErr := resolveChannelQ(ctx, tx, routedSlug); rErr == nil {
+			var newID, newSlug string
+			var newTTL sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT id, slug, default_ttl_sec FROM channels WHERE id = ?`, rID).Scan(&newID, &newSlug, &newTTL); err == nil && newID != targetChannelID {
+				if err := checkItemWrite(scopes, newSlug); err != nil {
+					return nil, nil, err
+				}
+				targetChannelID = newID
+				chSlug = newSlug
+				defaultTTL = newTTL
 			}
-			targetChannelID = newID
-			chSlug = newSlug
-			defaultTTL = newTTL
 		}
 	}
 
@@ -2039,6 +2070,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 }
 
 type UpdateItemInput struct {
+	TokenID        string
 	Scopes         []string
 	ClearExpiry    bool
 	ExpiresAt      *time.Time
@@ -2106,7 +2138,12 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 		return nil, nil, err
 	}
 
-	if err := checkItemWrite(in.Scopes, curSlug); err != nil {
+	scopes, err := tokenScopesForTx(ctx, tx, in.TokenID, in.Scopes)
+	if err != nil {
+		return nil, nil, err
+	}
+	in.Scopes = scopes
+	if err := checkItemWrite(scopes, curSlug); err != nil {
 		return nil, nil, err
 	}
 	if in.ExpiresAt != nil && (in.ClearExpiry || (in.Pinned != nil && *in.Pinned) || (curPinned != 0 && in.Pinned == nil)) {
@@ -2143,7 +2180,15 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 		}
 	}
 	sourceChannel := curChannelID
-	moving := in.ChannelID != nil && *in.ChannelID != "" && *in.ChannelID != curChannelID
+	var destChannelID string
+	if in.ChannelID != nil && *in.ChannelID != "" {
+		resolvedID, _, _, _, rErr := resolveChannelByIDQ(ctx, tx, *in.ChannelID)
+		if rErr != nil {
+			return nil, nil, rErr
+		}
+		destChannelID = resolvedID
+	}
+	moving := destChannelID != "" && destChannelID != curChannelID
 	if in.ClearExpiry {
 		sets = append(sets, "expires_at = NULL")
 	} else if in.ExpiresAt != nil {
@@ -2151,7 +2196,7 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 		args = append(args, formatTimePtr(in.ExpiresAt))
 	}
 	if moving {
-		if err := checkChannelWriteTx(ctx, tx, in.Scopes, *in.ChannelID); err != nil {
+		if err := checkChannelWriteTx(ctx, tx, scopes, destChannelID); err != nil {
 			return nil, nil, err
 		}
 		if (in.Pinned == nil || !*in.Pinned) && !in.ClearExpiry && in.ExpiresAt == nil {
@@ -2160,9 +2205,9 @@ func (d *DB) updateItemTx(ctx context.Context, tx *sql.Tx, id string, in UpdateI
 				EXISTS (SELECT 1 FROM channels WHERE id = items.channel_id AND (kind = 'scratchpad' OR default_ttl_sec > 0))
 				AND NOT EXISTS (SELECT 1 FROM channels WHERE id = ? AND default_ttl_sec > 0)
 				THEN NULL ELSE expires_at END`)
-			args = append(args, *in.ChannelID)
+			args = append(args, destChannelID)
 		}
-		curChannelID = *in.ChannelID
+		curChannelID = destChannelID
 		sets = append(sets, "channel_id = ?")
 		args = append(args, curChannelID)
 	}

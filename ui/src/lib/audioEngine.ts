@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import { resolveApiUrl, sameOriginAuthHeaders } from './api';
 import { withCorsParam } from './assetUrl';
+import type { ChannelIndex } from './channels';
 import type { Attachment, Item } from './types';
 import type { SampleSource, SamplerPatch } from './sampler/types';
 import { loudnessGain, measureLevels, type Analysis, type Levels, type MusicInfo, type NamedRegion } from './audioMetadata';
@@ -304,4 +305,30 @@ function mount() {
   };
 }
 
-export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount };
+let latestChannels: ChannelIndex | undefined;
+
+function resolveItem(item: Item): Item {
+  return latestChannels ? latestChannels.item(item) : item;
+}
+
+function syncChannels(index: ChannelIndex) {
+  latestChannels = index;
+  const remap = (target?: AudioTarget) => {
+    if (!target) return target;
+    const item = index.item(target.item);
+    return item === target.item ? target : { ...target, item };
+  };
+  const current = remap(preview.current);
+  const a = remap(preview.a);
+  const b = remap(preview.b);
+  if (current !== preview.current || a !== preview.a || b !== preview.b) {
+    update({ current, a, b });
+  }
+  sampleEditor.update((editor) => {
+    if (!editor?.item) return editor;
+    const item = index.item(editor.item);
+    return item === editor.item ? editor : { ...editor, item };
+  });
+}
+
+export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount, syncChannels, resolveItem };

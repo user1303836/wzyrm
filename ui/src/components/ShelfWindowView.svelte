@@ -1,20 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, fetchItem, HttpError, setAuthToken, setHubBaseUrl } from '../lib/api';
-  import { channelLabel, channelIndex, permanentDestination } from '../lib/channels';
+  import { applyChannelMerge, channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
   import { isEditableTarget } from '../lib/hotkeys';
   import { closeShelfWindow, getHubConfig, isTauri, shelfEvents, subscribeNativeOutboundDragEvents } from '../lib/native';
   import { getStoredLibraryId } from '../lib/offline';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
   import { hasShelfSource, shelfSources, ShelfStore } from '../lib/shelf';
   import { isUndoShortcut } from '../lib/undo';
-  import type { Channel, StatusResponse } from '../lib/types';
+  import type { Channel, ChannelMergedEvent, ChannelRedirects, StatusResponse } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
   import Icon from './Icon.svelte';
   import ShelfBar from './ShelfBar.svelte';
 
   let libraryId = $state<string | null>(null);
   let channels = $state.raw<Channel[]>([]);
+  let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let status = $state.raw<StatusResponse | null>(null);
   provideMediaTools(() => status, next => status = next);
   let bar = $state<ReturnType<typeof ShelfBar>>();
@@ -25,7 +26,7 @@
   let action = $state<{ label: string; run: () => void } | null>(null);
   let timer: ReturnType<typeof setTimeout>;
   const shelf = $derived(new ShelfStore(libraryId, shelfEvents));
-  const destination = $derived(channelIndex(channels).resolve($shelf.channelId, $shelf.channel)
+  const destination = $derived(channelIndex(channels, [], channelRedirects).resolve($shelf.channelId, $shelf.channel)
     ?? (!$shelf.channelId ? permanentDestination(channels) : undefined));
 
   function notify(message: string, opts?: { actionLabel?: string; onAction?: () => void; durationMs?: number }) {
@@ -69,6 +70,7 @@
       clearTimeout(reload);
       libraryId = null;
       channels = [];
+      channelRedirects = undefined;
       invalidated = true;
     }
 
@@ -77,7 +79,9 @@
       const boot = await fetchBootstrap(signal).catch(() => null);
       if (signal.aborted || !boot || attempt !== version) return;
       if ((boot.server_info?.library_id || boot.status?.hub?.library_id) !== libraryId) return changedHub();
-      const index = channelIndex(boot.channels, channels);
+      const nextRedirects = boot.channel_redirects ?? channelRedirects;
+      const index = channelIndex(boot.channels, channels, nextRedirects);
+      channelRedirects = nextRedirects;
       channels = boot.channels;
       status = boot.status ?? null;
       await shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
@@ -106,10 +110,11 @@
       const boot = await fetchBootstrap(signal).catch(() => null);
       if (signal.aborted) return;
       channels = boot?.channels ?? [];
+      channelRedirects = boot?.channel_redirects;
       status = boot?.status ?? null;
       libraryId = boot?.server_info?.library_id || status?.hub?.library_id || cfg?.library_id || getStoredLibraryId();
       if (!boot) return notify('Hub unavailable. Reconnect to save files.');
-      if (libraryId) void shelf.syncChannels(channelIndex(channels)).catch(() => notify('Could not update shelf'));
+      if (libraryId) void shelf.syncChannels(channelIndex(channels, [], channelRedirects)).catch(() => notify('Could not update shelf'));
       let since = boot.latest_seq;
       disconnect = connectEventSocket({
         getSinceSeq: () => since,
@@ -118,7 +123,15 @@
           if (signal.aborted) return;
           since = Math.max(since, ev.seq || 0);
           if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
-          if ((ev.type === 'channel.deleted' && ev.channel_id) || (ev.type === 'thread.deleted' && ev.thread_id)) {
+          if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
+            const merged = ev.payload as ChannelMergedEvent;
+            const nextRedirects = mergeChannelRedirects(channelRedirects, merged);
+            const nextChannels = applyChannelMerge(channels, merged);
+            const index = channelIndex(nextChannels, channels, nextRedirects);
+            channelRedirects = nextRedirects;
+            channels = nextChannels;
+            void shelf.syncChannels(index).catch(() => notify('Could not update shelf'));
+          } else if ((ev.type === 'channel.deleted' && ev.channel_id) || (ev.type === 'thread.deleted' && ev.thread_id)) {
             const removed = shelfSources($shelf).filter(({ item }) => ev.type === 'channel.deleted'
               ? item.channel_id === ev.channel_id : item.thread_id === ev.thread_id);
             if (removed.length) void shelf.reconcileMany(new Map(removed.map(({ item }) => [item.id, undefined])))
@@ -160,7 +173,7 @@
     </header>
   {/if}
   {#key libraryId}
-    <ShelfBar bind:this={bar} {shelf} {channels} {status} {connected} detached onNotify={notify} onClose={close} bind:pending />
+    <ShelfBar bind:this={bar} {shelf} {channels} {channelRedirects} {status} {connected} detached onNotify={notify} onClose={close} bind:pending />
   {/key}
   <footer role="status" data-tauri-drag-region>
     <span data-tauri-drag-region>{pending ? 'Saving files…' : notice ||

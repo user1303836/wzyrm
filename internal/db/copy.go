@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -22,6 +21,7 @@ type CopyItemsInput struct {
 	Entries      []CopyEntry
 	ActorID      string
 	SourceDevice string
+	TokenID      string
 	Scopes       []string
 	LinkPreview  func(path, oldID, newID string) string
 }
@@ -50,16 +50,16 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 	}
 	defer tx.Rollback()
 
-	var slug string
-	var ttl sql.NullInt64
-	err = tx.QueryRowContext(ctx, "SELECT slug, default_ttl_sec FROM channels WHERE id=?", in.ChannelID).Scan(&slug, &ttl)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
-	}
+	targetChannelID, slug, ttl, _, err := resolveChannelByIDQ(ctx, tx, in.ChannelID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkItemWrite(in.Scopes, slug); err != nil {
+	in.ChannelID = targetChannelID
+	scopes, err := tokenScopesForTx(ctx, tx, in.TokenID, in.Scopes)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkItemWrite(scopes, slug); err != nil {
 		return nil, nil, err
 	}
 	now := time.Now().UTC()

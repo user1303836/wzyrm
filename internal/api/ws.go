@@ -65,18 +65,28 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Optional channel filter (accepts IDs or slugs)
+	// Optional channel filter (accepts IDs or slugs; includes full merge redirect lineage
+	// so since_seq replay across chained merges never drops pre-merge or intermediate events).
 	var filterIDs []string
 	if rawChs := strings.TrimSpace(r.URL.Query().Get("channels")); rawChs != "" {
+		seen := make(map[string]bool)
+		addFilterID := func(id string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				filterIDs = append(filterIDs, id)
+			}
+		}
 		for _, tok := range strings.Split(rawChs, ",") {
 			tok = strings.TrimSpace(tok)
 			if tok == "" {
 				continue
 			}
-			if id, _, err := s.db.ResolveChannel(ctx, tok); err == nil {
-				filterIDs = append(filterIDs, id)
+			if ids, err := s.db.ChannelLineageIDs(ctx, tok); err == nil {
+				for _, id := range ids {
+					addFilterID(id)
+				}
 			} else {
-				filterIDs = append(filterIDs, tok)
+				addFilterID(tok)
 			}
 		}
 	}
@@ -119,19 +129,75 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			delete(s.streams, stream)
 			s.streamMu.Unlock()
 		}()
-		// Revocation may have finished between HTTP authentication and registration.
-		if _, _, ok := s.authenticate(r); !ok {
+		// Revocation or scope downgrade may have finished between HTTP auth and registration.
+		if freshAuth, _, ok := s.authenticate(r); !ok || !db.TokenHasScope(freshAuth.Scopes, "channels:read") {
 			return
 		}
 	}
 
-	send := func(ev model.Event) error {
-		if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
-			return nil
+	hasFilterID := func(id string) bool {
+		for _, existing := range filterIDs {
+			if existing == id {
+				return true
+			}
 		}
+		return false
+	}
+
+	expandMergedChannel := func(ev model.Event) bool {
+		if ev.Type != "channel.merged" || len(filterIDs) == 0 {
+			return false
+		}
+		var targetID string
+		var sourceIDs []string
+		switch p := ev.Payload.(type) {
+		case model.ChannelMergedPayload:
+			targetID = p.TargetChannel.ID
+			sourceIDs = p.SourceIDs
+		case *model.ChannelMergedPayload:
+			if p != nil {
+				targetID = p.TargetChannel.ID
+				sourceIDs = p.SourceIDs
+			}
+		case map[string]any:
+			if tc, ok := p["target_channel"].(map[string]any); ok {
+				targetID, _ = tc["id"].(string)
+			}
+			if raw, ok := p["source_ids"].([]any); ok {
+				for _, item := range raw {
+					if id, ok := item.(string); ok {
+						sourceIDs = append(sourceIDs, id)
+					}
+				}
+			}
+		}
+		if targetID == "" {
+			return false
+		}
+		for _, sid := range sourceIDs {
+			if hasFilterID(sid) || s.bus.HasChannel(sub, sid) {
+				expanded := false
+				if !s.bus.HasChannel(sub, targetID) {
+					s.bus.AddChannel(sub, targetID)
+				}
+				if !hasFilterID(targetID) {
+					filterIDs = append(filterIDs, targetID)
+					expanded = true
+				}
+				return expanded
+			}
+		}
+		return false
+	}
+
+	send := func(ev model.Event) (bool, error) {
+		if ev.Type == "backup.updated" && !db.TokenHasScope(auth.Scopes, "*") {
+			return false, nil
+		}
+		expanded := expandMergedChannel(ev)
 		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return wsjson.Write(wctx, conn, ev)
+		return expanded, wsjson.Write(wctx, conn, ev)
 	}
 	replay := func(through int64) error {
 		const page = 500
@@ -140,12 +206,21 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
+			restarted := false
 			for _, ev := range missed {
 				ev.Replayed = true
-				if err := send(ev); err != nil {
+				expanded, err := send(ev)
+				if err != nil {
 					return err
 				}
 				cursor = ev.Seq
+				if expanded {
+					restarted = true
+					break
+				}
+			}
+			if restarted {
+				continue
 			}
 			if len(missed) < page {
 				break
@@ -231,7 +306,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 				}
 				cursor = ev.Seq
 			}
-			if send(ev) != nil {
+			if _, err := send(ev); err != nil {
 				return
 			}
 		}

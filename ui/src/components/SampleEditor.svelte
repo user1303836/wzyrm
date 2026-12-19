@@ -2,7 +2,7 @@
   import { recordFiles } from '../lib/usage';
   import { onMount, untrack } from 'svelte';
   import { fetchItem, savePiece, updateItem } from '../lib/api';
-  import { audioEngine, loadSample, type EditorTarget } from '../lib/audioEngine';
+  import { audioEngine, loadSample, sampleEditor, type EditorTarget } from '../lib/audioEngine';
   import { musicInfo, namedRegions, regionPatch, type NamedRegion } from '../lib/audioMetadata';
   import { channelLabel } from '../lib/channels';
   import type { SavedLink } from '../lib/saveFeedback';
@@ -38,6 +38,13 @@
   let prompt = $state<ReturnType<typeof MediaToolsPrompt>>();
   const algorithms = timeStretchAlgorithms();
   let item = $state.raw(untrack(() => target.item));
+  $effect(() => {
+    const next = target.item;
+    if (!next || !item || next.id !== item.id) return;
+    if (next.channel_id !== item.channel_id || next.channel_slug !== item.channel_slug) {
+      item = { ...item, channel_id: next.channel_id, channel_slug: next.channel_slug };
+    }
+  });
   let session = $state.raw<ReturnType<typeof editorSession>>();
   let waveform = $state<ReturnType<typeof SampleWaveform>>();
   let pyramid = $state.raw<Pyramid>();
@@ -116,7 +123,12 @@
   onMount(() => {
     audioEngine.pause();
     window.dispatchEvent(new CustomEvent('wzyrm-audio-play'));
-    if (!item) fetchItem(file.item_id, controller.signal).then(result => item = result).catch(() => {
+    if (!item) fetchItem(file.item_id, controller.signal).then(result => {
+      if (disposed) return;
+      const resolved = audioEngine.resolveItem(result);
+      item = resolved;
+      sampleEditor.update(cur => cur && cur.file.id === file.id && !cur.item ? { ...cur, item: resolved } : cur);
+    }).catch(() => {
       if (!disposed) fail('The source post is unavailable. You can still export the WAV.');
     });
     loadSource();

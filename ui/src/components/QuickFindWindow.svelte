@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
-  import { displayChannels, mergeChannel } from '../lib/channels';
+  import { applyChannelMerge, channelIndex, clearSlugRedirect, displayChannels, mergeChannel, mergeChannelRedirects } from '../lib/channels';
   import { clearFileTypeIconCache } from '../lib/fileIcons';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
@@ -9,13 +9,14 @@
   import { getStoredLibraryId, setStoredLibraryId } from '../lib/offline';
   import { notifyUsageChanged, syncUsage } from '../lib/usage';
   import { applyTheme, loadSavedTheme } from '../lib/theme';
-  import type { Channel, StatusResponse, Tag } from '../lib/types';
+  import type { Channel, ChannelMergedEvent, ChannelRedirects, StatusResponse, Tag } from '../lib/types';
   import DragPreview from './DragPreview.svelte';
   import QuickFind from './QuickFind.svelte';
 
   let visible = $state(false);
   let recentRevision = $state(0);
   let channels = $state.raw<Channel[]>([]);
+  let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let tags = $state.raw<Tag[]>([]);
   let libraryId = $state<string | null>(null);
   let deviceName = $state<string>();
@@ -51,6 +52,7 @@
       libraryId = library;
       deviceName = undefined;
       channels = [];
+      channelRedirects = undefined;
       tags = [];
       status = null;
       visible = true;
@@ -66,7 +68,27 @@
           seq = Math.max(seq, ev.seq || 0);
           if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
           if (ev.type === 'usage.updated') notifyUsageChanged();
-          if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
+          if (ev.type === 'channel.created' && ev.payload?.slug) {
+            channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
+          }
+          if (ev.type === 'channel.updated' && ev.payload?.id) {
+            channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
+            const prev = channels;
+            channels = mergeChannel(channels, ev.payload);
+            if (libraryId && channels !== prev) {
+              void shelf.syncChannels(channelIndex(channels, prev, channelRedirects)).catch(() => {});
+            }
+          }
+          if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
+            const merged = ev.payload as ChannelMergedEvent;
+            const prev = channels;
+            channelRedirects = mergeChannelRedirects(channelRedirects, merged);
+            channels = applyChannelMerge(channels, merged);
+            if (libraryId) {
+              void shelf.syncChannels(channelIndex(channels, prev, channelRedirects)).catch(() => {});
+            }
+            recentRevision++;
+          }
           if (ev.type === 'channel.deleted') channels = channels.filter(ch => ch.id !== ev.channel_id);
           if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted' ||
             (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.')))) recentRevision++;
@@ -79,6 +101,10 @@
         }
       });
       channels = boot.channels;
+      channelRedirects = boot.channel_redirects;
+      if (libraryId) {
+        void shelf.syncChannels(channelIndex(boot.channels, [], boot.channel_redirects)).catch(() => {});
+      }
       tags = boot.tags;
       status = boot.status ?? null;
       deviceName = boot.device_name;

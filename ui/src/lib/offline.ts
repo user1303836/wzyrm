@@ -183,35 +183,87 @@ export async function saveCachedFeed(
 }
 
 export async function renameCachedChannels(libraryId: string, index: ChannelIndex): Promise<void> {
+  return remapCachedChannels(libraryId, index);
+}
+
+export async function remapCachedChannels(
+  libraryId: string,
+  index: ChannelIndex,
+  invalidSlugs?: Iterable<string>
+): Promise<void> {
+  const dropSlugs = new Set<string>();
+  for (const slug of invalidSlugs ?? []) {
+    if (slug) dropSlugs.add(slug.toLowerCase());
+  }
+  let memoryChanged = false;
+  for (const [id, drop] of sessionDrops) {
+    if (drop.libraryId === libraryId) {
+      const next = index.drop(drop);
+      if (next !== drop) {
+        sessionDrops.set(id, next);
+        memoryChanged = true;
+      }
+    }
+  }
   try {
     const db = await openIDB();
     // Read and update in one transaction so a second window can't resurrect a sent drop.
-    const tx = db.transaction([STORE_FEEDS, STORE_OUTBOX], 'readwrite');
-    tx.onabort = () => reportCacheWriteWarning(tx.error);
-    const feeds = tx.objectStore(STORE_FEEDS);
-    for (const [oldSlug, slug] of index.renamed) {
-      const from = scopedFeedKey(`ch:${oldSlug}:`, libraryId);
-      const to = scopedFeedKey(`ch:${slug}:`, libraryId);
-      const request = feeds.openCursor(IDBKeyRange.bound(from, from + '\uffff'));
-      request.onsuccess = () => {
-        const cursor = request.result;
+    const updatedOutbox: QueuedDrop[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_FEEDS, STORE_OUTBOX], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      const feeds = tx.objectStore(STORE_FEEDS);
+      const libPrefix = scopedFeedKey('', libraryId);
+      const feedReq = feeds.openCursor(
+        libPrefix ? IDBKeyRange.bound(libPrefix, libPrefix + '\uffff') : undefined
+      );
+      feedReq.onsuccess = () => {
+        const cursor = feedReq.result;
         if (!cursor) return;
-        feeds.put((cursor.value as Item[]).map(index.item), to + String(cursor.key).slice(from.length));
-        cursor.delete();
+        const fullKey = String(cursor.key);
+        const relKey = libPrefix && fullKey.startsWith(libPrefix) ? fullKey.slice(libPrefix.length) : fullKey;
+        const rows = cursor.value as Item[];
+        const chMatch = relKey.match(/^ch:([^:]+):(.*)$/);
+        if (chMatch) {
+          const [, slug, rest] = chMatch;
+          if (dropSlugs.has(slug.toLowerCase())) {
+            cursor.delete();
+          } else {
+            const nextSlug = index.renamed.get(slug) ?? index.renamed.get(slug.toLowerCase());
+            if (nextSlug && nextSlug !== slug) {
+              if (dropSlugs.has(nextSlug.toLowerCase())) {
+                cursor.delete();
+              } else {
+                feeds.put(rows.map(index.item), scopedFeedKey(`ch:${nextSlug}:${rest}`, libraryId));
+                cursor.delete();
+              }
+            }
+          }
+        } else if (Array.isArray(rows)) {
+          const nextRows = rows.map(index.item);
+          if (nextRows.some((row, i) => row !== rows[i])) cursor.update(nextRows);
+        }
         cursor.continue();
       };
-    }
-    const outbox = tx.objectStore(STORE_OUTBOX).openCursor();
-    outbox.onsuccess = () => {
-      const cursor = outbox.result;
-      if (!cursor) return;
-      const drop = cursor.value as QueuedDrop;
-      if (drop.libraryId === libraryId) {
-        const next = index.drop(drop);
-        if (drop !== next) cursor.update(next);
-      }
-      cursor.continue();
-    };
+
+      const outboxReq = tx.objectStore(STORE_OUTBOX).openCursor();
+      outboxReq.onsuccess = () => {
+        const cursor = outboxReq.result;
+        if (!cursor) return;
+        const drop = cursor.value as QueuedDrop;
+        if (!drop.libraryId || drop.libraryId === libraryId) {
+          const next = index.drop(drop);
+          if (drop !== next) {
+            cursor.update(next);
+            updatedOutbox.push(next);
+          }
+        }
+        cursor.continue();
+      };
+    });
+    for (const drop of updatedOutbox) persisted.set(drop.id, drop);
+    if (updatedOutbox.length || memoryChanged) signalChange();
   } catch (err) {
     reportCacheWriteWarning(err);
   }
@@ -231,7 +283,10 @@ function signalChange() {
 
 // Commit the entire split before transmitting its first file.
 export async function stageOfflineDrops(
-  drops: QueuedDrop[], mode: 'stage' | 'restore' | 'edit' = 'stage', replaced: string[] = []
+  drops: QueuedDrop[],
+  mode: 'stage' | 'restore' | 'edit' = 'stage',
+  replaced: string[] = [],
+  allowedEditChannelIds?: Iterable<string>
 ): Promise<QueuedDrop[]> {
   const copies: QueuedDrop[] = drops.map(({ memoryOnly, uploading, ...drop }) => ({
     ...drop,
@@ -250,11 +305,18 @@ export async function stageOfflineDrops(
       }
       // A delayed draft write must not recreate a discarded or resubmitted transfer.
       const [edit] = copies;
+      const allowedChannels = new Set<string>([edit.channelId, ...(allowedEditChannelIds ?? [])]);
       const request = store.get(edit.id);
       request.onsuccess = () => {
         const current = request.result as QueuedDrop | undefined;
-        if (current?.state === 'editing' && current.channelId === edit.channelId) store.put(edit);
-        else stale = true;
+        if (current?.state === 'editing' && allowedChannels.has(current.channelId)) {
+          for (const id of replaced) {
+            if (id !== edit.id) store.delete(id);
+          }
+          store.put(edit);
+        } else {
+          stale = true;
+        }
       };
     });
     if (stale) return [];

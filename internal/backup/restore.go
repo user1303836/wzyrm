@@ -395,24 +395,28 @@ func (m *Manager) Recover(ctx context.Context, req RestoreRequest) (result Resto
 	if err != nil {
 		return result, err
 	}
-	defer m.store.BeginIngest()()
+	finishIngest := m.store.BeginIngest()
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
+			finishIngest()
 			return result, err
 		}
 		m.advance("restoring", int64(i), int64(len(files)))
 		path := filepath.Join(dir, f.Hash)
 		if err := m.store.RestoreOriginal(ctx, path, f.Hash, f.SizeBytes); err != nil {
+			finishIngest()
 			return result, errSource
 		}
 	}
 	safetyName, err := availableName(m.cfg.DataDir, "wzyrm.db.pre-restore-"+time.Now().UTC().Format("20060102-150405"), "")
 	if err != nil {
+		finishIngest()
 		return result, errSpace
 	}
 	m.advance("reopening", 0, 0)
 	policy := db.RecoveryPolicy{Legacy: !res.Encrypted, SourceLibraryID: res.LibraryID, Backend: m.store.Store.BackendName(), ConfirmReplace: req.ConfirmReplace, Target: res.Target}
 	id, err := m.db.RecoverLibrary(ctx, filepath.Join(dir, "snapshot.db"), filepath.Join(m.cfg.DataDir, safetyName), policy)
+	finishIngest()
 	if err != nil {
 		if errors.Is(err, db.ErrLibraryChanged) || errors.Is(err, db.ErrConfirmRestore) {
 			return result, err
@@ -421,10 +425,21 @@ func (m *Manager) Recover(ctx context.Context, req RestoreRequest) (result Resto
 	}
 	m.forgetSecret(c.KeyID)
 	m.oauth.forget(req.ConnectionID)
-	if atts, err := m.db.ListAllAttachmentsForViews(ctx); err == nil {
-		for _, a := range atts {
-			_ = m.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+	if m.store.EnableViewsMirror {
+		finishRemoval := m.store.BeginRemoval()
+		if chs, err := m.db.ListChannels(ctx); err == nil {
+			liveSlugs := make([]string, len(chs))
+			for i, ch := range chs {
+				liveSlugs[i] = ch.Slug
+			}
+			m.store.PruneOrphanViewDirs(liveSlugs)
 		}
+		if atts, err := m.db.ListAllAttachmentsForViews(ctx); err == nil {
+			for _, a := range atts {
+				_ = m.store.EnsureViewSymlink(a.ChannelSlug, a.StorageMode, a.BlobHash, a.LinkedPath, a.Filename, a.CreatedAt)
+			}
+		}
+		finishRemoval()
 	}
 	return RestoreResult{OK: true, LibraryID: id, RestoredBlobs: int64(len(files)), Snapshot: chosen.Filename, VerificationLevel: "restore_tested", SafetyCopy: safetyName}, nil
 }

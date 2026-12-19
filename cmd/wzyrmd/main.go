@@ -116,6 +116,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("init storage: %v", err)
 	}
+	if chs, err := database.ListChannels(ctx); err == nil {
+		liveSlugs := make([]string, len(chs))
+		for i, ch := range chs {
+			liveSlugs[i] = ch.Slug
+		}
+		storeMgr.ReconcileMergeViews(liveSlugs)
+	} else {
+		storeMgr.CleanupStaleMergeViews()
+	}
 
 	bus := events.NewBus()
 	mediaProc := media.NewProcessor(cfg, database, storeMgr, bus)

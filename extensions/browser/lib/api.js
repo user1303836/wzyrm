@@ -236,6 +236,19 @@ export function isPermanentChannel(ch) {
   return !!ch?.slug && ch.slug !== '_' && ch.kind !== 'scratchpad' && !ch.default_ttl_sec;
 }
 
+export async function fetchChannel(config, idOrSlug, timeoutMs = 5000) {
+  if (!idOrSlug) return null;
+  const base = normalizeHubUrl(config.hubUrl);
+  return fetchJson(
+    `${base}/api/v1/channels/${encodeURIComponent(idOrSlug)}`,
+    {
+      method: 'GET',
+      headers: buildHeaders(config.apiToken)
+    },
+    timeoutMs
+  );
+}
+
 export async function fetchChannels(config, timeoutMs = 5000) {
   const base = normalizeHubUrl(config.hubUrl);
   const channels = await fetchJson(

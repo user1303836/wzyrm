@@ -472,12 +472,97 @@ export interface UserPrefs {
   [key: string]: unknown;
 }
 
+export interface ChannelRedirects {
+  by_id: Record<string, string>;
+  by_slug: Record<string, string>;
+}
+
+export interface MergeChannelSourceSummary {
+  id: string;
+  slug: string;
+  name: string;
+  icon: string;
+  top_level_items: number;
+  reply_items: number;
+  threads: number;
+  archived_threads: number;
+  pinned_items: number;
+  deleted_items: number;
+  deleted_attachments: number;
+  attachments: number;
+  default_ttl_sec?: number | null;
+}
+
+export interface MergeCounts {
+  top_level_items: number;
+  reply_items: number;
+  total_live_items: number;
+  threads: number;
+  archived_threads: number;
+  pinned_items: number;
+  deleted_items: number;
+  deleted_attachments: number;
+  attachments: number;
+  incoming_refs?: number;
+  outgoing_refs?: number;
+  internal_refs?: number;
+  saved_views_updated?: number;
+  routing_rules_updated?: number;
+  offline_pins_migrated?: number;
+  ephemeral_items_made_permanent?: number;
+}
+
+export interface MergeChannelsRequest {
+  source_channel_ids: string[];
+  name: string;
+  slug?: string;
+  icon?: string;
+  category_id?: string | null;
+  dry_run?: boolean;
+}
+
+export interface MergeChannelsPreviewResponse {
+  sources: MergeChannelSourceSummary[];
+  counts: MergeCounts;
+  target_name: string;
+  target_slug: string;
+  reusing_channel_id?: string | null;
+  target_default_ttl_sec?: number | null;
+  has_ephemeral_sources: boolean;
+  name_valid: boolean;
+  name_error?: string;
+  conflict_channel_id?: string;
+  conflict_channel_slug?: string;
+}
+
+export interface MergedChannelRef {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface ChannelMergedEvent {
+  target_channel: Channel;
+  merged_channels: MergedChannelRef[];
+  source_ids: string[];
+  source_slugs: string[];
+  removed_channel_ids: string[];
+  removed_channel_slugs: string[];
+  reused_target_id: boolean;
+  counts: MergeCounts;
+}
+
+export interface MergeChannelsResponse extends ChannelMergedEvent {
+  seq: number;
+}
+
 export interface BootstrapResponse {
   device_id?: string;
   device_name?: string;
   latest_seq: number;
   categories: Category[];
   channels: Channel[];
+  channel_redirects?: ChannelRedirects;
   tags: Tag[];
   saved_views?: SavedView[];
   views?: SavedView[];

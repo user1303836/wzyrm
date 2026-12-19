@@ -49,6 +49,52 @@ func (b *Bus) Subscribe(channelIDs []string, buf int) *Subscriber {
 	return sub
 }
 
+func (b *Bus) AddChannel(sub *Subscriber, channelID string) {
+	if sub == nil || channelID == "" {
+		return
+	}
+	b.mu.Lock()
+	if _, ok := b.subs[sub.ID]; ok && len(sub.Channels) > 0 {
+		sub.Channels[channelID] = struct{}{}
+	}
+	b.mu.Unlock()
+}
+
+// ExpandChannelFilter atomically adds targetID to every active channel-filtered
+// subscriber watching any sourceID so post-merge events are never dropped in the
+// window before the WS goroutine processes channel.merged.
+func (b *Bus) ExpandChannelFilter(sourceIDs []string, targetID string) {
+	if targetID == "" || len(sourceIDs) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, sub := range b.subs {
+		if len(sub.Channels) == 0 {
+			continue
+		}
+		for _, sid := range sourceIDs {
+			if _, ok := sub.Channels[sid]; ok {
+				sub.Channels[targetID] = struct{}{}
+				break
+			}
+		}
+	}
+}
+
+func (b *Bus) HasChannel(sub *Subscriber, channelID string) bool {
+	if sub == nil || channelID == "" {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(sub.Channels) == 0 {
+		return false
+	}
+	_, ok := sub.Channels[channelID]
+	return ok
+}
+
 func (b *Bus) Unsubscribe(sub *Subscriber) {
 	if sub == nil {
 		return

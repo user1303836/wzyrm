@@ -24,6 +24,8 @@ type CreateTabDumpInput struct {
 	ChannelID    string
 	Title        string
 	ActorID      string
+	TokenID      string
+	Scopes       []string
 	SourceDevice string
 	Browser      string
 	Tabs         []TabDumpTabInput
@@ -230,10 +232,18 @@ func (d *DB) CreateTabDump(ctx context.Context, in CreateTabDumpInput) (*TabDump
 	}
 	defer tx.Rollback()
 
-	var chID, chSlug string
-	err = tx.QueryRowContext(ctx, `SELECT id, slug FROM channels WHERE id = ? OR slug = ?`, in.ChannelID, in.ChannelID).Scan(&chID, &chSlug)
+	chID, chSlug, _, err := resolveChannelQ(ctx, tx, in.ChannelID)
 	if err != nil {
-		return nil, ErrNotFound
+		return nil, err
+	}
+	if in.Scopes != nil {
+		scopes, err := tokenScopesForTx(ctx, tx, in.TokenID, in.Scopes)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkItemWrite(scopes, chSlug); err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now().UTC()

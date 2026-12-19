@@ -19,11 +19,16 @@ func checkItemWrite(scopes []string, slug string) error {
 }
 
 func checkChannelWriteTx(ctx context.Context, tx *sql.Tx, scopes []string, channelID string) error {
+	var err error
+	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
+	if err != nil {
+		return err
+	}
 	if scopes == nil || TokenHasScope(scopes, "items:write:*") {
 		return nil
 	}
 	var slug string
-	err := tx.QueryRowContext(ctx, "SELECT slug FROM channels WHERE id=?", channelID).Scan(&slug)
+	err = tx.QueryRowContext(ctx, "SELECT slug FROM channels WHERE id=?", channelID).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -134,6 +139,10 @@ func (d *DB) Restore(ctx context.Context, kind, id, actorID string, scopes ...st
 	if err != nil {
 		return nil, nil, err
 	}
+	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := checkItemWrite(scopes, slug); err != nil {
 		return nil, nil, err
 	}
@@ -182,6 +191,10 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 	}
 	defer tx.Rollback()
 
+	scopes, err = tokenScopesForTx(ctx, tx, "", scopes)
+	if err != nil {
+		return result, err
+	}
 	q := "SELECT t.kind, t.id, c.slug FROM (" + trashTargets + ") t JOIN channels c ON c.id=t.channel_id"
 	var args []any
 	if kind != "" || id != "" {

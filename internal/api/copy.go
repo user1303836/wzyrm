@@ -59,7 +59,7 @@ func (s *Server) handleCopyItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items, events, err := s.db.CopyItems(r.Context(), db.CopyItemsInput{
 		ChannelID: channelID, ThreadID: request.ThreadID, Entries: request.Entries, ActorID: auth.ActorID,
-		SourceDevice: auth.sourceName(r.Header.Get("X-Device-Name")), Scopes: auth.Scopes, LinkPreview: linkPreview,
+		SourceDevice: auth.sourceName(r.Header.Get("X-Device-Name")), TokenID: auth.TokenID, Scopes: auth.Scopes, LinkPreview: linkPreview,
 	})
 	if err != nil {
 		for _, path := range linked {

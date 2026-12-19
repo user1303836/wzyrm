@@ -24,7 +24,7 @@
   import { firstRun, firstRunKey, globalFindKeys, welcomeTitle } from './lib/firstRun';
   import { filesStorageKey, type FileSort } from './lib/filesView';
   import type { LibraryHistory, LibraryPage, LibraryScope } from './lib/library';
-  import { rememberOpened } from './lib/exploreMemory';
+  import { rememberOpened, remapRecentSearches } from './lib/exploreMemory';
   import { matchedAttachments, taggedItem } from './lib/tags';
   import type {
     Attachment,
@@ -32,6 +32,8 @@
     BootstrapResponse,
     Category,
     Channel,
+    ChannelMergedEvent,
+    ChannelRedirects,
     GlobalLens,
     HandoffState,
     Item,
@@ -141,6 +143,7 @@
     loadCachedFeed,
     queuedDropToOptimisticItem,
     removeOfflineDrop,
+    remapCachedChannels,
     renameCachedChannels,
     saveCachedBootstrap,
     saveCachedFeed,
@@ -159,12 +162,15 @@
     updateDownloads,
     type DownloadState
   } from './lib/downloads';
-  import { channelIndex, channelLabel, defaultNavigation, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
+  import {
+    applyChannelMerge, channelIndex, channelLabel, clearSlugRedirect, defaultNavigation, displayChannels,
+    mergeChannel, mergeChannelRedirects, permanentDestination, type ChannelUpdate
+  } from './lib/channels';
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
   import { failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
   import { itemInViewport, savedMessage, saveFeedback, type SavedLink } from './lib/saveFeedback';
   import { createDrafts, pendingDefaultDraft, TransferDrafts, type Draft } from './lib/drafts';
-  import { rememberChannel } from './lib/destinations';
+  import { rememberChannel, remapRecentChannels } from './lib/destinations';
   import { clipboardFiles, type CapturePost } from './lib/stagedFiles';
   import { localYMDFromISO, resolveDateFilterParams, type DateFilterValue } from './lib/dateFilter';
   import {
@@ -235,12 +241,12 @@
   import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
   import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
-  import { lenses } from './lib/sidebar';
+  import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
   import {
-    allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, renameSavedViewMode,
-    typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
+    allowedViewModes, fileTypeFilters, fileTypeMatches, filterQuery, matchesType, remapSavedViewModes,
+    renameSavedViewMode, typeFilters, utilityActions, viewModeStorageKey, writeSavedViewMode, type UtilityId
   } from './lib/workspace';
   import RightUtilityRail from './components/RightUtilityRail.svelte';
 
@@ -262,7 +268,7 @@
   import SemanticGrid from './components/SemanticGrid.svelte';
   import AudioBrowser from './components/AudioBrowser.svelte';
   import PersistentAudioDock from './components/PersistentAudioDock.svelte';
-  import { sampleEditor } from './lib/audioEngine';
+  import { audioEngine, sampleEditor } from './lib/audioEngine';
   import FilesListView from './components/FilesListView.svelte';
   import Composer, { activeRecordings } from './components/Composer.svelte';
   import PointerDropPalette from './components/PointerDropPalette.svelte';
@@ -280,6 +286,7 @@
   import AroundTimeDrawer from './components/AroundTimeDrawer.svelte';
   import ThreadDrawer from './components/ThreadDrawer.svelte';
   import PinnedDrawer from './components/PinnedDrawer.svelte';
+  import MergeChannelsModal from './components/MergeChannelsModal.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import BackupReminder from './components/BackupReminder.svelte';
   import type { SettingsTab } from './components/SettingsModal.svelte';
@@ -323,10 +330,15 @@
 
   let categories = $state<Category[]>(cached?.categories ?? []);
   let channels = $state<Channel[]>(cached?.channels ?? []);
+  let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let channelHub = inTauri ? undefined : initialHub;
-  const currentChannels = $derived(channelIndex(channels));
+  const currentChannels = $derived(channelIndex(channels, [], channelRedirects));
   let channelRevision = 0;
   let channelOrderSeq = 0;
+  let lastMergedSeq = 0;
+  let sidebarRef = $state<ReturnType<typeof Sidebar>>();
+  let mergeModalRef = $state<ReturnType<typeof MergeChannelsModal>>();
+  let pendingMergeChannels = $state<Channel[] | null>(null);
   let pendingMoves = $state.raw<ChannelMove[]>([]);
   const sidebarChannels = $derived(pendingMoves.reduce(applyChannelMove, channels));
   let tags = $state<Tag[]>(cached?.tags ?? []);
@@ -2416,8 +2428,43 @@
     return entries;
   }
 
-  function replaceChannels(next: Channel[]) {
-    const index = channelIndex(next, channels);
+  function rewriteRuleChannels(rule: RoutingRule, renamed: Map<string, string>): RoutingRule {
+    let next = rule;
+    if (rule.action_channel_slug) {
+      const mapped = renamed.get(rule.action_channel_slug) ?? renamed.get(rule.action_channel_slug.toLowerCase());
+      if (mapped && mapped !== rule.action_channel_slug) next = { ...next, action_channel_slug: mapped };
+    }
+    if (rule.match_channel) {
+      let changed = false;
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const raw of rule.match_channel.split(',')) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const prefix = trimmed.startsWith('#') ? '#' : '';
+        const slug = prefix ? trimmed.slice(1) : trimmed;
+        const mapped = renamed.get(slug) ?? renamed.get(slug.toLowerCase());
+        const resolved = mapped ?? slug;
+        if (mapped && mapped !== slug) changed = true;
+        const key = resolved.toLowerCase();
+        if (seen.has(key)) {
+          changed = true;
+          continue;
+        }
+        seen.add(key);
+        out.push(prefix + resolved);
+      }
+      if (changed) next = { ...next, match_channel: out.join(',') };
+    }
+    return next;
+  }
+
+  function replaceChannels(
+    next: Channel[],
+    opts?: { invalidSlugs?: Iterable<string>; syncCaches?: boolean }
+  ) {
+    const index = channelIndex(next, channels, channelRedirects);
+    const prevNav = activeNav;
     const nav = index.nav(activeNav);
     const missing = nav.kind === 'channel' && !next.some(c => c.slug === nav.slug);
     if (channels.length && currentChannels.resolve(capture.channelId) && !index.resolve(capture.channelId)) {
@@ -2441,35 +2488,236 @@
       navigation.rewrite(state => state.activeNav.kind === 'channel' && state.activeNav.slug === nav.slug
         ? { ...state, activeNav } : state);
     }
-    if (!index.renamed.size) return;
-    replaceSavedViews(savedViews.map((view) => ({ ...view, query: index.query(view.query) })));
-    const renameSearch = (state?: QuickFindState) => state && {
-      ...state, query: index.query(state.query), scope: index.renamed.get(state.scope ?? '') ?? state.scope
-    };
-    quickFind = renameSearch(quickFind && (quickFindRef?.snapshot() ?? quickFind));
-    navigation.rewrite((state) => ({
-      ...state, activeNav: index.nav(state.activeNav), quickFind: renameSearch(state.quickFind)
-    }));
-    if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
+    const dropSlugSet = new Set<string>();
+    for (const s of opts?.invalidSlugs ?? []) if (s) dropSlugSet.add(s.toLowerCase());
+    if (!index.hasRemaps && !dropSlugSet.size) return;
 
-    items = items.map(index.item);
-    pinnedItems = pinnedItems.map(index.item);
-    threadReplies = threadReplies.map(index.item);
-    if (activeReplyParent) activeReplyParent = index.item(activeReplyParent);
-    if (inspectedTarget?.fallbackItem) inspectedTarget.fallbackItem = index.item(inspectedTarget.fallbackItem);
-    if (lightboxEntry) lightboxEntry.item = index.item(lightboxEntry.item);
-    if (aroundAnchor) aroundAnchor = index.item(aroundAnchor);
-    if (firstDrop) firstDrop = index.item(firstDrop);
-    offlineDrops = offlineDrops.map(index.drop);
-    if (activeLibraryId) {
-      void shelf.syncChannels(index).catch(() => showToast('Could not update shelf'));
-      void renameCachedChannels(activeLibraryId, index);
+    const mappedViews = savedViews.map((view) => {
+      const q = index.query(view.query);
+      return q === view.query ? view : { ...view, query: q };
+    });
+    if (mappedViews.some((v, i) => v !== savedViews[i])) replaceSavedViews(mappedViews);
+
+    const mappedRules = routingRules.map((rule) => rewriteRuleChannels(rule, index.renamed));
+    if (mappedRules.some((r, i) => r !== routingRules[i])) routingRules = mappedRules;
+
+    const remapScope = (scope: string | null) =>
+      scope ? index.renamed.get(scope) ?? index.renamed.get(scope.toLowerCase()) ?? scope : scope;
+    const renameSearch = (state?: QuickFindState) => {
+      if (!state) return state;
+      const nextQuery = index.query(state.query);
+      const nextScope = remapScope(state.scope);
+      return nextQuery === state.query && nextScope === state.scope
+        ? state
+        : { ...state, query: nextQuery, scope: nextScope };
+    };
+    if (quickFind) {
+      const currentQf = quickFindRef?.snapshot() ?? quickFind;
+      const nextQf = renameSearch(currentQf);
+      if (nextQf !== currentQf) quickFind = nextQf;
     }
-    const cached = [...recentFeeds];
+    navigation.rewrite((state) => {
+      const nextNav = index.nav(state.activeNav);
+      const nextQf = renameSearch(state.quickFind);
+      const destId = state.tabDumpView?.destinationId;
+      const nextDestId = destId ? index.resolveId(destId) : destId;
+      if (nextNav === state.activeNav && nextQf === state.quickFind && nextDestId === destId) return state;
+      return {
+        ...state,
+        activeNav: nextNav,
+        quickFind: nextQf,
+        ...(state.tabDumpView && nextDestId !== destId
+          ? { tabDumpView: { ...state.tabDumpView, destinationId: nextDestId! } }
+          : {})
+      };
+    });
+    if (pendingDeleteChannel) pendingDeleteChannel = next.find((ch) => ch.id === pendingDeleteChannel?.id) ?? null;
+    if (pendingMoves.length) {
+      const liveIds = new Set(next.map((c) => c.id));
+      const kept = pendingMoves.filter((m) => liveIds.has(m.channel_id) && (!m.before_id || liveIds.has(m.before_id)));
+      if (kept.length !== pendingMoves.length) pendingMoves = kept;
+    }
+
+    const remapList = (rows: Item[]) => {
+      const mapped = rows.map(index.item);
+      return mapped.some((row, i) => row !== rows[i]) ? mapped : rows;
+    };
+    items = remapList(items);
+    pinnedItems = remapList(pinnedItems);
+    threadReplies = remapList(threadReplies);
+    selectedPosts = remapList(selectedPosts);
+    if (activeReplyParent) activeReplyParent = index.item(activeReplyParent);
+    if (inspectedTarget?.fallbackItem) {
+      const mapped = index.item(inspectedTarget.fallbackItem);
+      if (mapped !== inspectedTarget.fallbackItem) inspectedTarget = { ...inspectedTarget, fallbackItem: mapped };
+    }
+    if (lightboxEntry) {
+      const mapped = index.item(lightboxEntry.item);
+      if (mapped !== lightboxEntry.item) lightboxEntry = { ...lightboxEntry, item: mapped };
+    }
+    if (aroundAnchor) aroundAnchor = index.item(aroundAnchor);
+    if (activeArena) {
+      const mappedParent = index.item(activeArena.parent);
+      if (mappedParent !== activeArena.parent) activeArena = { ...activeArena, parent: mappedParent };
+    }
+    if (firstDrop) firstDrop = index.item(firstDrop);
+    if (trashEntries?.length) {
+      const mappedTrash = trashEntries.map((entry) => {
+        const target = index.resolve(entry.channel_id, entry.channel_slug);
+        if (!target || (target.id === entry.channel_id && target.slug === entry.channel_slug)) return entry;
+        return { ...entry, channel_id: target.id, channel_slug: target.slug };
+      });
+      if (mappedTrash.some((e, i) => e !== trashEntries![i])) trashEntries = mappedTrash;
+    }
+    if (freshDeviceSaves.length) {
+      const mappedFresh = freshDeviceSaves.map((save) => {
+        const nextId = index.resolveId(save.channel_id);
+        return nextId === save.channel_id ? save : { ...save, channel_id: nextId };
+      });
+      if (mappedFresh.some((s, i) => s !== freshDeviceSaves[i])) freshDeviceSaves = mappedFresh;
+    }
+    if (agentStatus) {
+      const nextId = index.resolveId(agentStatus.channel_id);
+      if (nextId !== agentStatus.channel_id) agentStatus = { ...agentStatus, channel_id: nextId };
+    }
+    if (tabDumpModalChannelId) {
+      const nextId = index.resolveId(tabDumpModalChannelId);
+      if (nextId !== tabDumpModalChannelId) tabDumpModalChannelId = nextId;
+    }
+    if (semanticData) {
+      let changed = false;
+      const cells = semanticData.cells.map((cell) => {
+        const mapped = index.item(cell.item);
+        if (mapped === cell.item) return cell;
+        changed = true;
+        return { ...cell, item: mapped };
+      });
+      if (changed) semanticData = { ...semanticData, cells };
+    }
+    incoming?.remapChannels(index);
+    audioEngine.syncChannels(index);
+
+    const mappedDrops = offlineDrops.map(index.drop);
+    if (mappedDrops.some((d, i) => d !== offlineDrops[i])) {
+      offlineDrops = mappedDrops;
+      syncOptimisticQueuedItems(mappedDrops);
+    }
+
+    if (activeLibraryId) {
+      const movedDrafts = draftFor.mergeChannels(activeLibraryId, index);
+      for (const { from, to } of movedDrafts) {
+        if (from) transferDrafts.remapDraft(from, to);
+      }
+      if (pickedCapture?.channelId && index.remappedIds.has(pickedCapture.channelId)) {
+        const nextId = index.resolveId(pickedCapture.channelId);
+        const nextDraft = pickedCapture.threadId ? pickedCapture.draft : draftFor(activeLibraryId, `channel:${nextId}`);
+        pickedCapture = { ...pickedCapture, channelId: nextId, draft: nextDraft };
+      }
+
+      try {
+        const favKey = sidebarStorageKey(activeLibraryId);
+        const migratedFavs = remapSidebarFavorites(localStorage.getItem(favKey), index.resolveId);
+        if (migratedFavs !== null) {
+          localStorage.setItem(favKey, migratedFavs);
+          sidebarRef?.reloadPrefs();
+        }
+      } catch {}
+      remapRecentChannels(activeLibraryId, index.resolveId);
+      try {
+        const modeKey = viewModeStorageKey(activeLibraryId);
+        const migratedModes = remapSavedViewModes(localStorage.getItem(modeKey), index.renamed);
+        if (migratedModes !== null) localStorage.setItem(modeKey, migratedModes);
+      } catch {}
+      remapRecentSearches(activeLibraryId, index.query);
+
+      if (opts?.syncCaches || dropSlugSet.size || index.renamed.size) {
+        void shelf.syncChannels(index).catch(() => showToast('Could not update shelf'));
+        void remapCachedChannels(activeLibraryId, index, dropSlugSet.size ? dropSlugSet : undefined);
+      }
+      if (dropSlugSet.size || (liveChannelId && index.remappedIds.has(liveChannelId))) {
+        clearLocalCache(getEffectiveHubUrl(), activeLibraryId);
+      }
+    }
+
+    const feedSlugDropped = (key: string) => {
+      if (!dropSlugSet.size) return false;
+      const m = key.match(/^ch:([^:]+):/);
+      return Boolean(m && dropSlugSet.has(m[1].toLowerCase()));
+    };
+    const cachedFeeds = [...recentFeeds];
     recentFeeds.clear();
-    for (const [key, rows] of cached) rememberFeed(index.feedKey(key), rows?.map(index.item) ?? null);
-    if (savedAfterReconnect) savedAfterReconnect = new Set([...savedAfterReconnect].map(index.feedKey));
-    if (pendingFeedChanges) void loadFeed(activeNav, { silent: true });
+    for (const [key, rows] of cachedFeeds) {
+      if (feedSlugDropped(key)) continue;
+      rememberFeed(index.feedKey(key), rows?.map(index.item) ?? null);
+    }
+    if (savedAfterReconnect) {
+      savedAfterReconnect = new Set(
+        [...savedAfterReconnect].filter((k) => !feedSlugDropped(k)).map(index.feedKey)
+      );
+    }
+    const navSlugChanged = prevNav.kind === 'channel' && activeNav.kind === 'channel' && prevNav.slug !== activeNav.slug;
+    if (pendingFeedChanges || navSlugChanged) void loadFeed(activeNav, { silent: !navSlugChanged });
+  }
+
+  async function applyChannelMerged(
+    merged: ChannelMergedEvent,
+    opts?: { seq?: number; fromLocalAction?: boolean; navigate?: boolean }
+  ) {
+    if (!merged?.target_channel?.id) return;
+    const seq = opts?.seq ?? 0;
+    const hasRemovedLocally = (merged.removed_channel_ids ?? []).some((id) =>
+      channels.some((ch) => ch.id === id)
+    );
+    if (seq && seq <= lastMergedSeq && !opts?.fromLocalAction && !hasRemovedLocally) {
+      return;
+    }
+    if (seq) lastMergedSeq = Math.max(lastMergedSeq, seq);
+
+    const target = merged.target_channel;
+    const sourceSlugs = new Set<string>();
+    for (const s of merged.source_slugs ?? []) if (s) sourceSlugs.add(s.toLowerCase());
+    for (const s of merged.removed_channel_slugs ?? []) if (s) sourceSlugs.add(s.toLowerCase());
+    for (const src of merged.merged_channels ?? []) if (src.slug) sourceSlugs.add(src.slug.toLowerCase());
+    const invalidSlugs = new Set<string>([...sourceSlugs, target.slug.toLowerCase()]);
+
+    const wasOnAffectedChannel =
+      activeNav.kind === 'channel' &&
+      (sourceSlugs.has(activeNav.slug.toLowerCase()) || activeNav.slug.toLowerCase() === target.slug.toLowerCase());
+    const wasOnAffectedView =
+      activeNav.kind === 'view' &&
+      channelIndex(applyChannelMerge(channels, merged), channels, mergeChannelRedirects(channelRedirects, merged))
+        .query(activeNav.view.query) !== activeNav.view.query;
+
+    channelRedirects = mergeChannelRedirects(channelRedirects, merged);
+    const nextChannels = applyChannelMerge(channels, merged);
+    channelRevision++;
+    replaceChannels(nextChannels, { invalidSlugs, syncCaches: true });
+    sidebarRef?.clearChannelSelection();
+    closeContextMenu();
+    invalidateFeeds();
+    scheduleSemanticRefresh();
+    recentRevision++;
+    scheduleTrashRefresh();
+    void refreshOfflinePins();
+    if (activeTabDumpId) scheduleTabDumpRefresh();
+
+    if (opts?.navigate) {
+      const targetNav: NavTarget =
+        activeNav.kind === 'channel' && activeNav.slug === target.slug
+          ? activeNav
+          : { kind: 'channel', slug: target.slug };
+      if (activeNav.kind !== 'channel' || activeNav.slug !== target.slug) {
+        await selectAndFocusComposer(targetNav);
+      } else {
+        await loadFeed(activeNav);
+      }
+    } else if (wasOnAffectedChannel || wasOnAffectedView) {
+      await loadFeed(activeNav, { silent: false });
+    }
+    if (pinnedDrawerOpen && (wasOnAffectedChannel || opts?.navigate)) {
+      void loadPinnedForActiveChannel({ silent: true });
+    }
+    void refreshBootstrap();
   }
 
   function applyReorder(ev: WSEvent) {
@@ -2560,6 +2808,9 @@
         latestSeq = 0;
         pickedCapture = undefined;
         channels = [];
+        channelRedirects = undefined;
+        pendingMergeChannels = null;
+        lastMergedSeq = 0;
         activeArena = null;
         cancelLiveRefresh();
         feedRequestSeq++;
@@ -2921,7 +3172,8 @@
       connRev = connectionRevision;
       channelHub = hub;
       if (initial || !trashRequest) scheduleTrashRefresh();
-      replaceChannels(boot.channels);
+      if (boot.channel_redirects) channelRedirects = boot.channel_redirects;
+      replaceChannels(boot.channels, { syncCaches: initial });
       if (initial && activeLibraryId) void shelf.syncChannels(currentChannels).catch(() => {});
       if (viewRevision === viewsAtStart) replaceSavedViews(boot.saved_views ?? boot.views ?? []);
       routingRules = dedupeById(boot.routing_rules ?? boot.rules ?? routingRules);
@@ -4410,6 +4662,7 @@
     });
     const removedActive = removedNav(activeNav);
     if (channel) {
+      closeContextMenu();
       channelRevision++;
       replaceChannels(remaining);
     }
@@ -4759,9 +5012,37 @@
       return;
     }
 
+    if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
+      const merged = ev.payload as ChannelMergedEvent;
+      const mergedSources = new Set(merged.source_ids ?? merged.merged_channels?.map((m) => m.id) ?? []);
+      const matchesSubmittingModal = Boolean(
+        pendingMergeChannels?.length &&
+        pendingMergeChannels.every((ch) => mergedSources.has(ch.id)) &&
+        ev.client_id === clientId &&
+        (mergeModalRef?.isSubmitting() || !ev.replayed)
+      );
+      if (matchesSubmittingModal) {
+        pendingMergeChannels = null;
+      }
+      await applyChannelMerged(merged, {
+        seq: ev.seq,
+        fromLocalAction: matchesSubmittingModal,
+        navigate: matchesSubmittingModal
+      });
+      if (matchesSubmittingModal) {
+        const count = merged.merged_channels?.length ?? merged.source_ids?.length ?? 2;
+        showToast(`Merged ${count} channels into ${channelLabel(merged.target_channel)}`);
+      } else if (!ev.replayed && ev.client_id !== clientId && !toast?.actionLabel) {
+        const count = merged.merged_channels?.length ?? merged.source_ids?.length ?? 2;
+        showToast(`Merged ${count} channels into ${channelLabel(merged.target_channel)}`);
+      }
+      return;
+    }
+
     if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) {
+      channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
       applyChannelUpdate(ev.payload);
-      if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId &&
+      if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId && !toast?.actionLabel &&
           channels.some((c) => c.id === ev.payload.id && c.slug === ev.payload.slug)) {
         showToast(`Renamed to ${channelLabel(ev.payload)}`);
       }
@@ -4808,6 +5089,9 @@
       ev.type === 'thread.created' ||
       ev.type === 'thread.deleted'
     ) {
+      if (ev.type === 'channel.created' && ev.payload?.slug) {
+        channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
+      }
       invalidateFeeds();
       scheduleSemanticRefresh();
       if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted') handleContainerRemoved(ev);
@@ -5076,6 +5360,7 @@
 
   function dismissWorkspace(e: KeyboardEvent) {
     return dismissLayer(e, [
+      pendingMergeChannels && (() => { mergeModalRef?.handleEscape(); }),
       pendingDeleteChannel && (() => { if (!deletingChannel) pendingDeleteChannel = null; }),
       tabDumpModalOpen && (() => tabDumpModalOpen = false),
       addDeviceOpen && (() => addDeviceOpen = false),
@@ -5088,6 +5373,7 @@
       (semanticView ? semanticRef?.escapeLayer() : browseRef?.escapeLayer()),
       quietMode && toggleQuietMode,
       selectedIds.size > 0 && clearSelection,
+      sidebarRef?.hasChannelSelection() && (() => { sidebarRef?.clearChannelSelection(); }),
       !!activeTabDumpId && (() => { if (!tabDumpViewRef?.clearSelection()) goBack(); }),
       activeArena && (() => { if (!arenaViewRef?.clearSelection()) goBack(); }),
       !!focusedItemId && (() => focusedItemId = null)
@@ -5133,6 +5419,7 @@
       addDeviceOpen ||
       onboardingOpen ||
       tabDumpModalOpen ||
+      Boolean(pendingMergeChannels) ||
       Boolean(pendingDeleteChannel) ||
       Boolean(lightboxEntry) ||
       Boolean(readerLink);
@@ -5211,6 +5498,7 @@
       !addDeviceOpen &&
       !onboardingOpen &&
       !tabDumpModalOpen &&
+      !pendingMergeChannels &&
       !pendingDeleteChannel &&
       (!activeArena || lightboxEntry || readerLink) &&
       !activeTabDumpId
@@ -5426,6 +5714,7 @@
       settingsOpen ||
       onboardingOpen ||
       addDeviceOpen ||
+      pendingMergeChannels ||
       pendingDeleteChannel ||
       tabDumpModalOpen ||
       activeArena !== null ||
@@ -5832,9 +6121,11 @@
     {/if}
     <div class="flex-1 min-h-0 flex overflow-hidden">
       <Sidebar
+        bind:this={sidebarRef}
         {categories}
         channels={sidebarChannels}
         onReorder={handleReorder}
+        onMergeChannels={(targets) => { pendingMergeChannels = targets; }}
         {draggingFiles}
         {tags}
         libraryId={activeLibraryId}
@@ -5930,6 +6221,7 @@
             itemId={activeTabDumpId}
             initial={tabDumpInitial}
             {channels}
+            {channelRedirects}
             {tauriMac}
             refreshNonce={tabDumpRefreshNonce}
             onBack={goBack}
@@ -6572,7 +6864,7 @@
           {@render recallHint()}
         {/if}
         {#key activeLibraryId}
-          <ShelfBar {shelf} {channels} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
+          <ShelfBar {shelf} {channels} {channelRedirects} bind:extraHeight={shelfHeight} onReveal={jumpToItem} status={statusInfo} connected={wsConnected && activeLibraryId === serverInfo?.library_id} onNotify={showToast}
             getItems={() => [...items, ...semanticItems, ...threadReplies, ...pinnedItems]}
             onRemoved={(message, restore, id) => offerUndo(message, restore, 'shelf:' + id)}
             onPosted={(it, library) => { if (activeLibraryId === library) acceptSaved(it); }} />
@@ -6985,6 +7277,7 @@
     <panels.TabDumpModal
       open={tabDumpModalOpen}
       {channels}
+      {channelRedirects}
       defaultChannelId={tabDumpModalChannelId || homeChannelId}
       onClose={() => {
         tabDumpModalOpen = false;
@@ -6995,6 +7288,21 @@
         refreshBootstrap();
       }}
       onToast={(msg) => showToast(msg)}
+    />
+  {/if}
+
+  {#if pendingMergeChannels}
+    <MergeChannelsModal
+      bind:this={mergeModalRef}
+      sourceChannels={pendingMergeChannels}
+      allChannels={channels}
+      onClose={() => { pendingMergeChannels = null; }}
+      onMerged={async (result) => {
+        pendingMergeChannels = null;
+        await applyChannelMerged(result, { seq: result.seq, fromLocalAction: true, navigate: true });
+        const count = result.merged_channels?.length ?? result.source_ids?.length ?? 2;
+        showToast(`Merged ${count} channels into ${channelLabel(result.target_channel)}`);
+      }}
     />
   {/if}
 

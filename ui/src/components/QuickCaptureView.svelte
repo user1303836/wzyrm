@@ -4,9 +4,9 @@
   import { onDestroy, onMount } from 'svelte';
   import { loadSavedTheme, paintTheme } from '../lib/theme';
   import { autofocus, overlayDrag } from '../lib/focus';
-  import type { Channel, Item } from '../lib/types';
+  import type { Channel, ChannelMergedEvent, ChannelRedirects, Item } from '../lib/types';
   import { fetchBootstrap, getEffectiveHubUrl, setAuthToken, setHubBaseUrl, watchChannelUpdates } from '../lib/api';
-  import { channelLabel, permanentDestination } from '../lib/channels';
+  import { channelIndex, channelLabel, mergeChannelRedirects, permanentDestination } from '../lib/channels';
   import { saveCaptures } from '../lib/capture';
   import { getStoredLibraryId, listOfflineDrops, outboxSignal, protectOutbox } from '../lib/offline';
   import { fileExtension, formatBytes } from '../lib/format';
@@ -25,6 +25,7 @@
   import Icon from './Icon.svelte';
 
   let channels = $state.raw<Channel[]>([]);
+  let channelRedirects = $state.raw<ChannelRedirects | undefined>(undefined);
   let channelHub: string | undefined;
   let libraryId = getStoredLibraryId();
   let held = $state.raw<{ id: string; body: string; files: File[]; channel: string; library: string }>();
@@ -53,9 +54,23 @@
   const inTauri = isTauri();
   const channelHotkey = $derived(hotkeys.quick_capture_channel || 'Mod+J');
 
-  function replaceChannels(next: Channel[]) {
+  function replaceChannels(next: Channel[], merged?: ChannelMergedEvent) {
+    if (merged) channelRedirects = mergeChannelRedirects(channelRedirects, merged);
+    const index = channelIndex(next, channels, channelRedirects);
     channels = next;
+    if (held) {
+      const remappedHeld = index.resolve(held.channel);
+      if (remappedHeld && remappedHeld.id !== held.channel) held = { ...held, channel: remappedHeld.id };
+    }
     if (selected) return;
+    if (selectedId) {
+      const remapped = index.resolve(selectedId);
+      if (remapped) {
+        selectedId = remapped.id;
+        errorMsg = null;
+        return;
+      }
+    }
     if (selectedId && (body || stagedFiles.length || sending)) {
       errorMsg = 'Choose an available channel';
       return;
@@ -398,6 +413,7 @@
       disconnect?.();
       channelHub = hub;
       libraryId = boot.server_info?.library_id || boot.status?.hub?.library_id || null;
+      channelRedirects = boot.channel_redirects;
       replaceChannels(boot.channels);
       disconnect = watchChannelUpdates(boot, replaceChannels);
       if (boot.prefs?.hotkeys && typeof boot.prefs.hotkeys === 'object') {

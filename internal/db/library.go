@@ -96,8 +96,12 @@ func (d *DB) scopeFiles(ctx context.Context, tx *sql.Tx, s *fileSelection, raw s
 	if q.Usage != nil {
 		q.Usage.PerAsset = true
 		q.Usage.ReadChannels = channels
+		if len(q.ChannelSlugs) > 0 {
+			q.ChannelSlugs = resolveChannelSlugsQ(ctx, tx, q.ChannelSlugs)
+		}
 	} else {
 		if len(q.ChannelSlugs) > 0 {
+			q.ChannelSlugs = resolveChannelSlugsQ(ctx, tx, q.ChannelSlugs)
 			in, args, err := itemIDFilter(q.ChannelSlugs)
 			if err != nil {
 				return err
@@ -336,6 +340,11 @@ func (d *DB) ListFiles(ctx context.Context, q FileQuery) (FilePage, error) {
 		return page, err
 	}
 	defer tx.Rollback()
+	if q.Channel != "" {
+		if id, _, redirected, err := resolveChannelQ(ctx, tx, q.Channel); err == nil && redirected {
+			q.Channel = id
+		}
+	}
 	s, err := d.selectFiles(ctx, tx, q)
 	if err != nil {
 		return page, err

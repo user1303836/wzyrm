@@ -73,6 +73,8 @@ func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
 		ChannelID:    channelID,
 		Title:        req.Title,
 		ActorID:      auth.ActorID,
+		TokenID:      auth.TokenID,
+		Scopes:       auth.Scopes,
 		SourceDevice: sourceDevice,
 		Browser:      req.Browser,
 		Tabs:         req.Tabs,
@@ -292,6 +294,7 @@ func (s *Server) handleAutoExtractTabDump(w http.ResponseWriter, r *http.Request
 	for _, pl := range plans {
 		targetID := pl.targetCh.ID
 		_, events, err := s.db.UpdateItem(r.Context(), pl.tab.ID, db.UpdateItemInput{
+			TokenID:     auth.TokenID,
 			Scopes:      auth.Scopes,
 			ChannelID:   &targetID,
 			ClearThread: true,
@@ -431,6 +434,7 @@ func (s *Server) handleBatchItems(w http.ResponseWriter, r *http.Request) {
 		case "move":
 			targetID := targetCh.ID
 			_, events, err := s.db.UpdateItem(r.Context(), it.ID, db.UpdateItemInput{
+				TokenID:     auth.TokenID,
 				Scopes:      auth.Scopes,
 				ChannelID:   &targetID,
 				ClearThread: req.ClearThread,

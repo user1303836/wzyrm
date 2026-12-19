@@ -31,6 +31,27 @@ export function rememberChannel(library: string | null, id: string) {
   try { localStorage.setItem(recentKey(library), JSON.stringify([...ids].slice(0, 8))); } catch {}
 }
 
+export function remapRecentChannels(library: string | null, remapId: (id: string) => string) {
+  if (!library) return;
+  const existing = recentChannels(library);
+  if (!existing.length) return;
+  let changed = false;
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const id of existing) {
+    const mapped = remapId(id);
+    if (mapped !== id) changed = true;
+    if (seen.has(mapped)) {
+      changed = true;
+      continue;
+    }
+    seen.add(mapped);
+    next.push(mapped);
+  }
+  if (!changed) return;
+  try { localStorage.setItem(recentKey(library), JSON.stringify(next.slice(0, 8))); } catch {}
+}
+
 export function paletteChannels(channels: Channel[], library: string | null) {
   let favorites: string[] = [];
   try {

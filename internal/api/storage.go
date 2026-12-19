@@ -137,6 +137,25 @@ func (s *Server) rebuildAllViewSymlinks(ctx context.Context) {
 	s.refreshViewSymlinks(atts)
 }
 
+func (s *Server) replaceAllViewSymlinks(ctx context.Context) {
+	if !s.store.EnableViewsMirror {
+		return
+	}
+	defer s.store.BeginRemoval()()
+	if chs, err := s.db.ListChannels(ctx); err == nil {
+		liveSlugs := make([]string, len(chs))
+		for i, ch := range chs {
+			liveSlugs[i] = ch.Slug
+		}
+		s.store.PruneOrphanViewDirs(liveSlugs)
+	}
+	atts, err := s.db.ListAllAttachmentsForViews(ctx)
+	if err != nil {
+		return
+	}
+	s.refreshViewSymlinks(atts)
+}
+
 func (s *Server) refreshViewSymlinks(atts []db.ViewAttachmentInfo) {
 	for _, a := range atts {
 		at := a.CreatedAt

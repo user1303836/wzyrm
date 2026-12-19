@@ -222,6 +222,19 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 
 	// Normalize readable channel scopes and build canonical authScopeKey.
 	readableSet, authScopeKey, normalizedReadable := normalizeReadableChannels(channels)
+	refreshReadable := func() bool {
+		a := authFromCtx(r.Context())
+		if !a.reloadTokenScopes(r.Context()) {
+			return false
+		}
+		freshCh, ok := readableChannelsFromScopes(a.Scopes)
+		if !ok {
+			return false
+		}
+		channels = freshCh
+		readableSet, authScopeKey, normalizedReadable = normalizeReadableChannels(channels)
+		return true
+	}
 
 	ctx := r.Context()
 	channelParam := strings.TrimSpace(p.Get("channel"))
@@ -236,8 +249,10 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if channels != nil && !readableSet[strings.ToLower(chSlug)] {
-			writeError(w, http.StatusForbidden, "missing required scope: items:read:"+chSlug)
-			return
+			if !(refreshReadable() && (channels == nil || readableSet[strings.ToLower(chSlug)])) {
+				writeError(w, http.StatusForbidden, "missing required scope: items:read:"+chSlug)
+				return
+			}
 		}
 		resolvedChannelID = chID
 		resolvedChannelSlug = chSlug
@@ -256,8 +271,10 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if channels != nil && !readableSet[strings.ToLower(thSlug)] {
-			writeError(w, http.StatusForbidden, "missing required scope: items:read:"+thSlug)
-			return
+			if !(refreshReadable() && (channels == nil || readableSet[strings.ToLower(thSlug)])) {
+				writeError(w, http.StatusForbidden, "missing required scope: items:read:"+thSlug)
+				return
+			}
 		}
 		if resolvedChannelID != "" && th.ChannelID != resolvedChannelID {
 			threadChannelMismatch = true
@@ -434,8 +451,8 @@ func (s *Server) fetchSemanticListItems(
 		merged := make([]model.Item, 0, limit)
 		total := 0
 		for _, slug := range normalizedReadable {
-			cid, _, err := s.db.ResolveChannel(ctx, slug)
-			if err != nil {
+			cid, resolvedSlug, err := s.db.ResolveChannelExact(ctx, slug)
+			if err != nil || !strings.EqualFold(resolvedSlug, slug) {
 				continue
 			}
 			f := baseFilter
@@ -543,6 +560,24 @@ func (s *Server) fetchSemanticSearchItems(
 		sq.Usage.ReadChannels = normalizedReadable
 	}
 
+	// Resolve any redirected channel slugs in the query BEFORE intersecting with readableChannels
+	// so scoped tokens cannot bypass channel permissions via an old merged slug.
+	if len(sq.ChannelSlugs) > 0 {
+		resolvedSlugs := make([]string, 0, len(sq.ChannelSlugs))
+		seenSlug := make(map[string]bool, len(sq.ChannelSlugs))
+		for _, rawSlug := range sq.ChannelSlugs {
+			canon := strings.ToLower(rawSlug)
+			if _, slug, err := s.db.ResolveChannel(ctx, rawSlug); err == nil && slug != "" {
+				canon = strings.ToLower(slug)
+			}
+			if !seenSlug[canon] {
+				seenSlug[canon] = true
+				resolvedSlugs = append(resolvedSlugs, canon)
+			}
+		}
+		sq.ChannelSlugs = resolvedSlugs
+	}
+
 	// Intersect explicit channel param with query channels.
 	if resolvedChannelSlug != "" {
 		lowCh := strings.ToLower(resolvedChannelSlug)
@@ -556,14 +591,14 @@ func (s *Server) fetchSemanticSearchItems(
 		}
 	}
 
-	// Enforce readableChannels even if q contains in:#other!
+	// Enforce readableChannels via exact non-redirected AllowedChannelSlugs (never mix
+	// authorization scopes into redirect-resolved user ChannelSlugs).
 	if rawReadable != nil {
 		if len(normalizedReadable) == 0 {
 			return nil, 0, nil
 		}
-		if len(sq.ChannelSlugs) == 0 {
-			sq.ChannelSlugs = normalizedReadable
-		} else {
+		sq.AllowedChannelSlugs = normalizedReadable
+		if len(sq.ChannelSlugs) > 0 {
 			allowed := make([]string, 0, len(sq.ChannelSlugs))
 			for _, slug := range sq.ChannelSlugs {
 				if readableSet[strings.ToLower(slug)] {

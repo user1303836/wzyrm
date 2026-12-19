@@ -46,6 +46,28 @@ export function clearRecentSearches(library: string | null) {
   if (library) write(searchKey(library), []);
 }
 
+export function remapRecentSearches(library: string | null, rewriteQuery: (query: string) => string) {
+  if (!library) return;
+  const existing = read(searchKey(library));
+  if (!existing.length) return;
+  let changed = false;
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of existing) {
+    if (typeof entry !== 'string' || !entry.trim()) continue;
+    const mapped = rewriteQuery(entry.trim());
+    if (mapped !== entry) changed = true;
+    const key = mapped.toLowerCase();
+    if (seen.has(key)) {
+      changed = true;
+      continue;
+    }
+    seen.add(key);
+    next.push(mapped);
+  }
+  if (changed) write(searchKey(library), next.slice(0, 10));
+}
+
 function targets(entries: unknown[]): UsedTarget[] {
   const result = new Map<string, UsedTarget>();
   for (const entry of entries) {
