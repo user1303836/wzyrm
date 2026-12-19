@@ -233,7 +233,9 @@
     if (!open || !updatesRequest) return;
     activeTab = 'general';
     void tick().then(() => {
-      if (updatesSection) focusNearest(updatesSection);
+      if (!updatesSection) return;
+      focusNearest(updatesSection);
+      updatesSection.querySelector<HTMLElement>('[data-update-footer]')?.scrollIntoView({ block: 'nearest' });
     });
   });
   let deviceName = $state('');

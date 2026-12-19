@@ -14,11 +14,14 @@ let browser;
 before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH }); });
 after(async () => { await browser?.close(); });
 
-async function workspace(t, mode) {
+async function workspace(t, mode, options = {}) {
   const desktop = mode !== 'browser';
+  const releaseNotesBody = options.notes !== undefined ? options.notes : notes;
+  const releaseVersion = options.version ?? '0.3.2';
+  const pubDate = options.pubDate ?? null;
   const context = await browser.newContext({
     serviceWorkers: 'block',
-    viewport: desktop ? { width: 960, height: 640 } : { width: 320, height: 568 }
+    viewport: options.viewport ?? (desktop ? { width: 960, height: 640 } : { width: 320, height: 568 })
   });
   const page = await context.newPage();
   const errors = [];
@@ -30,7 +33,7 @@ async function workspace(t, mode) {
   });
 
   const save = Promise.withResolvers();
-  const github = { checks: 0, status: 200, version: '0.3.2' };
+  const github = { checks: 0, status: 200, version: releaseVersion, body: releaseNotesBody, pubDate };
   const hub = { version: desktop ? '0.3.0' : '0.3.1', server_role: 'nas', library_id: 'fixture' };
   const status = { hub, storage: { backend: 'local', available: true }, tailscale: { mode: 'none' } };
   const bootstrap = {
@@ -45,7 +48,7 @@ async function workspace(t, mode) {
       github.checks++;
       return route.fulfill({
         status: github.status, headers: { 'Access-Control-Allow-Origin': '*' },
-        json: { tag_name: 'v' + github.version, body: notes }
+        json: { tag_name: 'v' + github.version, published_at: github.pubDate, body: github.body }
       });
     }
     if (url.origin !== origin) {
@@ -62,7 +65,7 @@ async function workspace(t, mode) {
       : path.endsWith('/devices') ? { devices: [] } : [];
     return route.fulfill({ json });
   });
-  await page.addInitScript(({ mode, notes }) => {
+  await page.addInitScript(({ mode, notes, version, pubDate }) => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied = text } });
     if (mode === 'browser') return;
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
@@ -73,6 +76,7 @@ async function workspace(t, mode) {
     window.send = (name, payload) => listeners.get('wzyrm://' + name)({ payload });
     window.installs = [];
     window.checks = 0;
+    window.mockUpdate = { version, notes, pub_date: pubDate };
     const can_install = mode === 'desktop';
     window.__TAURI__ = {
       event: { listen: async (name, callback) => {
@@ -91,8 +95,12 @@ async function workspace(t, mode) {
             current_version: '0.3.1', can_install, reason: can_install ? null : 'Use your package manager.'
           };
           case 'check_for_update': return {
-            current_version: '0.3.1', status: 'available', version: '0.3.2', notes, can_install,
-            release_url: 'https://github.com/user1303836/wzyrm/releases/tag/v0.3.2',
+            current_version: '0.3.1', status: 'available',
+            version: window.mockUpdate.version,
+            pub_date: window.mockUpdate.pub_date,
+            notes: window.mockUpdate.notes,
+            can_install,
+            release_url: 'https://github.com/user1303836/wzyrm/releases/tag/v' + window.mockUpdate.version,
             update_id: can_install ? ++window.checks : null
           };
           case 'install_update':
@@ -102,9 +110,9 @@ async function workspace(t, mode) {
         }
       } }
     };
-  }, { mode, notes });
+  }, { mode, notes: releaseNotesBody, version: releaseVersion, pubDate });
   const button = name => page.getByRole('button', { name, exact: true });
-  const reminder = button('Update · v0.3.2');
+  const reminder = button('Update · v' + releaseVersion);
   await page.goto(origin);
   await reminder.waitFor();
   assert.equal(await page.getByRole('dialog', { name: 'Settings' }).count(), 0);
@@ -206,4 +214,91 @@ test('a Debian desktop offers the release page without an installer or remote NA
   assert.equal(await link.getAttribute('href'), 'https://github.com/user1303836/wzyrm/releases/tag/v0.3.2');
   assert.equal(await button('Download & Install').count(), 0);
   assert.equal(await page.getByText(/docker compose/).count(), 0);
+});
+
+test('release notes render structured markdown safely, expand on overflow, and degrade cleanly for short or empty notes', async t => {
+  const richNotes = [
+    '# v0.4.11',
+    '',
+    'Universal article extraction overhaul and calmer update formatting.',
+    '',
+    '### Improved',
+    '',
+    '- **Universal Article Extraction (`internal/unfurl/readability.go`):** Preserves paragraph breaks and see [docs](https://wzyrm.com/docs).',
+    '  - Nested sub-detail with *emphasis* and `wzyrm doctor`.',
+    '- **XSS Safety Check:** Keeps <script>window.__xss=1</script> literal and ignores [bad](javascript:alert(1)).',
+    '',
+    '### Fixed',
+    '',
+    ...Array.from({ length: 8 }, (_, i) => `- **Fix ${i + 1}:** Improves scroll rhythm, typography contrast, and clean desktop layout spacing.`),
+    '',
+    '---',
+    '',
+    '### Install & Verify',
+    '- **macOS** — Open the `.dmg`.'
+  ].join('\n');
+
+  const { page, button, reminder } = await workspace(t, 'desktop', {
+    version: '0.4.11',
+    pubDate: '2026-12-19',
+    notes: richNotes,
+    viewport: { width: 1100, height: 760 }
+  });
+
+  await reminder.click();
+  const region = page.getByRole('region', { name: 'Release notes' });
+  await region.waitFor();
+
+  await page.getByText('What’s new in').waitFor();
+  await page.getByText('v0.4.11', { exact: true }).waitFor();
+  await page.getByText(/Dec 19, 2026|19 Dec 2026/).waitFor();
+
+  // Structured headings, bold lead-ins, code spans, nested bullets, safe links; no raw markdown or footer.
+  const structure = await region.evaluate(el => ({
+    headings: Array.from(el.querySelectorAll('h5, h6')).map(n => n.textContent?.trim()),
+    strongs: Array.from(el.querySelectorAll('strong')).map(n => n.textContent?.trim()),
+    codes: Array.from(el.querySelectorAll('code')).map(n => n.textContent?.trim()),
+    links: Array.from(el.querySelectorAll('a')).map(a => ({ text: a.textContent?.trim(), href: a.getAttribute('href') })),
+    nestedLists: el.querySelectorAll('ul ul').length,
+    text: el.textContent ?? '',
+    xssTriggered: Boolean(window.__xss)
+  }));
+
+  assert.deepEqual(structure.headings, ['Improved', 'Fixed']);
+  assert.ok(structure.strongs.some(s => s.startsWith('Universal Article Extraction')));
+  assert.ok(structure.codes.includes('internal/unfurl/readability.go'));
+  assert.ok(structure.codes.includes('wzyrm doctor'));
+  assert.deepEqual(structure.links, [{ text: 'docs', href: 'https://wzyrm.com/docs' }]);
+  assert.equal(structure.nestedLists, 1);
+  assert.equal(structure.xssTriggered, false);
+  assert.doesNotMatch(structure.text, /###|Install & Verify/);
+  assert.match(structure.text, /<script>window\.__xss=1<\/script>/);
+  assert.match(structure.text, /\(internal\/unfurl\/readability\.go\):/);
+  assert.match(structure.text, /see docs\./);
+
+  // Overflowing notes offer Expand/Collapse and keep Download & Install visible.
+  await inView(button('Download & Install'));
+  const expand = button('Expand');
+  await expand.waitFor();
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false');
+  await expand.click();
+  const collapse = button('Collapse');
+  await collapse.waitFor();
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
+  await collapse.click();
+  await expand.waitFor();
+
+  // Short notes hug content cleanly without Expand button.
+  await page.evaluate(() => { window.mockUpdate.notes = 'Fixes a subtle macOS focus edge case.'; });
+  await button('Check for updates').click();
+  await page.getByText('Fixes a subtle macOS focus edge case.').waitFor();
+  assert.equal(await button('Expand').count(), 0);
+  const shortHeight = await region.evaluate(el => el.getBoundingClientRect().height);
+  assert.ok(shortHeight < 90, `expected compact height for short notes, got ${shortHeight}`);
+
+  // Missing notes show a calm fallback message.
+  await page.evaluate(() => { window.mockUpdate.notes = null; });
+  await button('Check for updates').click();
+  await page.getByText('No release notes were included for this version.').waitFor();
+  assert.equal(await button('Expand').count(), 0);
 });

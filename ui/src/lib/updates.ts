@@ -1,4 +1,13 @@
 import { writable } from 'svelte/store';
+import { stripInstallFooter } from './releaseNotes.ts';
+
+export {
+  formatReleaseDate,
+  formatReleaseDateExact,
+  isSafeReleaseUrl,
+  parseReleaseNotes,
+  type ParsedReleaseNotes
+} from './releaseNotes.ts';
 
 export const checkInterval = 12 * 60 * 60 * 1000;
 export const releasesUrl = 'https://github.com/user1303836/wzyrm/releases';
@@ -84,7 +93,7 @@ export function hubUpdateNotice(hub: string | undefined, desktop: string | undef
 }
 
 export function releaseNotes(notes: string | null): string {
-  return (notes ?? '').split(/\n---\s*\n+### Install & Verify/)[0]
+  return stripInstallFooter(notes ?? '')
     .replace(/^#{1,6}\s+/gm, '').replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
 }
 
