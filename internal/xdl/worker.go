@@ -1824,6 +1824,7 @@ func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp
 	return att, nil
 }
 
+// Caller must hold w.store.BeginIngest() (re-locking RLock here would deadlock with BeginRemoval).
 func (w *Worker) ensureAttachmentView(ctx context.Context, channelID string, att *model.Attachment) {
 	if _, slug, err := w.db.ResolveChannel(ctx, channelID); err == nil {
 		w.store.EnsureViewSymlink(slug, att.StorageMode, att.BlobHash, att.LinkedPath, att.Filename, att.CreatedAt)

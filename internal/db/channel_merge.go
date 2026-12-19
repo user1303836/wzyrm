@@ -1309,19 +1309,26 @@ func rewriteTokenScopesForMerge(scopes []string, sourceSlugs []string, targetSlu
 		sourceSet[strings.ToLower(s)] = true
 	}
 
-	grantTarget := make(map[string]bool, len(prefixes))
-	hasWildcardPrefix := make(map[string]bool, len(prefixes))
-	for _, prefix := range prefixes {
+	hasWildcardFor := func(prefix string) bool {
 		base := strings.TrimSuffix(prefix, ":")
-		hasWildcard := false
 		for _, sc := range scopes {
 			if sc == "*" || sc == prefix+"*" || sc == base {
-				hasWildcard = true
-				break
+				return true
 			}
 		}
-		if hasWildcard {
-			hasWildcardPrefix[prefix] = true
+		return false
+	}
+
+	hasWildcardItemsRead := hasWildcardFor("items:read:")
+	hasWildcardPrefix := map[string]bool{
+		"items:write:":   hasWildcardFor("items:write:"),
+		"items:read:":    hasWildcardItemsRead,
+		"channels:read:": hasWildcardItemsRead,
+	}
+
+	grantTarget := make(map[string]bool, len(prefixes))
+	for _, prefix := range prefixes {
+		if hasWildcardPrefix[prefix] {
 			continue
 		}
 		hasAll := len(sourceSlugs) > 0
@@ -1333,6 +1340,17 @@ func rewriteTokenScopesForMerge(scopes []string, sourceSlugs []string, targetSlu
 		}
 		if hasAll {
 			grantTarget[prefix] = true
+		}
+	}
+
+	hadNarrowItemsRead := false
+	hadNarrowChannelsRead := false
+	for _, sc := range scopes {
+		if slug, ok := strings.CutPrefix(sc, "items:read:"); ok && slug != "" && slug != "*" {
+			hadNarrowItemsRead = true
+		}
+		if slug, ok := strings.CutPrefix(sc, "channels:read:"); ok && slug != "" && slug != "*" {
+			hadNarrowChannelsRead = true
 		}
 	}
 
@@ -1361,6 +1379,35 @@ func rewriteTokenScopesForMerge(scopes []string, sourceSlugs []string, targetSlu
 		if !emitted[sc] {
 			emitted[sc] = true
 			out = append(out, sc)
+		}
+	}
+
+	// Prevent privilege escalation: readableChannels() and usageChannels() treat bare
+	// "channels:read" / "channels:read:*" as an unrestricted wildcard when no narrower
+	// per-channel read grants remain. If stripping merged sources leaves zero narrow
+	// read scopes on a restricted reader token, strip bare channels:read too.
+	if !hasWildcardItemsRead {
+		hasRemainingItemsRead := false
+		hasRemainingChannelsRead := false
+		for _, sc := range out {
+			if slug, ok := strings.CutPrefix(sc, "items:read:"); ok && slug != "" && slug != "*" {
+				hasRemainingItemsRead = true
+			}
+			if slug, ok := strings.CutPrefix(sc, "channels:read:"); ok && slug != "" && slug != "*" {
+				hasRemainingChannelsRead = true
+			}
+		}
+		if (hadNarrowItemsRead && !hasRemainingItemsRead) ||
+			(hadNarrowChannelsRead && !hasRemainingChannelsRead && !hasRemainingItemsRead) {
+			filtered := make([]string, 0, len(out))
+			for _, sc := range out {
+				if sc == "channels:read" || sc == "channels:read:*" {
+					downgraded = true
+					continue
+				}
+				filtered = append(filtered, sc)
+			}
+			out = filtered
 		}
 	}
 

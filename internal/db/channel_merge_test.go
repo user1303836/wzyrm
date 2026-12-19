@@ -875,6 +875,80 @@ func TestMergeChannelsCaptureReceiptIdempotency(t *testing.T) {
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict on mismatched retry body, got %v", err)
 	}
+
+	// Reusing the same capture_id + body in an UNRELATED channel MUST return ErrConflict,
+	// never silently swallow the write as a 200 match against the merged channel.
+	chExt, _, _ := d.CreateChannel(ctx, CreateChannelInput{Name: "external"}, "me")
+	if _, _, err := d.CreateItem(ctx, CreateItemInput{
+		ChannelID: chExt.ID,
+		ActorID:   "device:phone",
+		CaptureID: "cap-merge-1",
+		Body:      "important thought",
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict when reusing capture_id in unrelated channel, got %v", err)
+	}
+}
+
+func TestMergeChannelsTokenNoPrivilegeEscalation(t *testing.T) {
+	cases := []struct {
+		name           string
+		scopes         []string
+		want           []string
+		wantDowngraded bool
+	}{
+		{
+			name:           "bare channels:read stripped when last narrow items:read is stripped",
+			scopes:         []string{"channels:read", "items:read:tok-a", "items:write:tok-a"},
+			want:           []string{},
+			wantDowngraded: true,
+		},
+		{
+			name:           "bare channels:read:* stripped when last narrow items:read is stripped",
+			scopes:         []string{"channels:read:*", "items:read:tok-a"},
+			want:           []string{},
+			wantDowngraded: true,
+		},
+		{
+			name:           "bare channels:read stripped even if channels:read:other remains (protects usageChannels)",
+			scopes:         []string{"channels:read", "items:read:tok-a", "channels:read:other"},
+			want:           []string{"channels:read:other"},
+			wantDowngraded: true,
+		},
+		{
+			name:           "bare channels:read kept when another narrow items:read remains",
+			scopes:         []string{"channels:read", "items:read:tok-a", "items:read:other"},
+			want:           []string{"channels:read", "items:read:other"},
+			wantDowngraded: true,
+		},
+		{
+			name:           "bare channels:read stripped when last narrow channels:read is stripped",
+			scopes:         []string{"channels:read", "channels:read:tok-a"},
+			want:           []string{},
+			wantDowngraded: true,
+		},
+		{
+			name:           "narrow channels:read on both sources rewrites cleanly to target",
+			scopes:         []string{"channels:read", "channels:read:tok-a", "channels:read:tok-b"},
+			want:           []string{"channels:read", "channels:read:tok-merged"},
+			wantDowngraded: false,
+		},
+		{
+			name:           "pure global channels:read without narrow grants stays untouched",
+			scopes:         []string{"channels:read"},
+			want:           []string{"channels:read"},
+			wantDowngraded: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, downgraded := rewriteTokenScopesForMerge(tc.scopes, []string{"tok-a", "tok-b"}, "tok-merged")
+			if !slices.Equal(got, tc.want) || downgraded != tc.wantDowngraded {
+				t.Fatalf("rewriteTokenScopesForMerge(%v) = (%v, downgraded=%v), want (%v, downgraded=%v)",
+					tc.scopes, got, downgraded, tc.want, tc.wantDowngraded)
+			}
+		})
+	}
 }
 
 func TestMergeChannelsBackupRestorePreservesRedirects(t *testing.T) {

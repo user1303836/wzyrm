@@ -456,9 +456,9 @@ func TestMergeChannelsMidFlightUploadAndScopedTokens(t *testing.T) {
 	other := createChannelForMergeTest(t, h, "Other")
 	_, _, _ = d.CreateItem(ctx, db.CreateItemInput{ChannelID: mergeRes.TargetChannel.ID, Body: "secret beta phrase"})
 	otherTok := createTokenForTest(t, h, "other-only", []string{"channels:read:" + other.Slug, "items:read:" + other.Slug, "search:read"})
-	semRec := doReq(h, http.MethodGet, "/api/v1/search/semantic-grid?q=in:"+beta.Slug, nil, map[string]string{"Authorization": "Bearer " + otherTok})
-	if semRec.Code == http.StatusOK && strings.Contains(semRec.Body.String(), "secret beta phrase") {
-		t.Fatalf("semantic search leaked merged channel item via old slug: %s", semRec.Body.String())
+	semRec := doReq(h, http.MethodGet, "/api/v1/semantic-grid?q=in:"+beta.Slug, nil, map[string]string{"Authorization": "Bearer " + otherTok})
+	if semRec.Code != http.StatusOK || strings.Contains(semRec.Body.String(), "secret beta phrase") {
+		t.Fatalf("semantic search leaked merged channel item via old slug: %d %s", semRec.Code, semRec.Body.String())
 	}
 }
 
@@ -882,4 +882,86 @@ func TestMergeChannelsShelfExportTrashUndoAndWatcher(t *testing.T) {
 	if !foundWatched {
 		t.Fatalf("watcher file targeting merged slug %q did not land in #combined", alpha.Slug)
 	}
+}
+
+func TestMergeChannelsScopedReaderCannotEscalateAndCaptureIDUnrelatedConflicts(t *testing.T) {
+	s, d := newTestServer(t)
+	h := s.Handler()
+	ctx := t.Context()
+
+	tokA := createChannelForMergeTest(t, h, "TokA")
+	tokB := createChannelForMergeTest(t, h, "TokB")
+	ext := createChannelForMergeTest(t, h, "External")
+
+	// Seed files, links, audio, and usage across tokA, tokB, and External.
+	itemA := uploadFileItem(t, h, tokA.Slug, "a.wav", []byte("RIFF-a"), "https://example.test/tok-a")
+	itemB := uploadFileItem(t, h, tokB.Slug, "b.wav", []byte("RIFF-b"), "https://example.test/tok-b")
+	_ = uploadFileItem(t, h, ext.Slug, "ext.wav", []byte("RIFF-ext"), "https://example.test/ext")
+	_ = d.RecordUsage(ctx, itemB.ID, model.AssetUsage{AttachmentID: itemB.Attachments[0].ID, Action: "copy", SourceDevice: "mac"})
+
+	// Capture-ID post in tokA before merge.
+	var capItem model.Item
+	postJSONMergeTest(t, h, "/api/v1/channels/"+tokA.ID+"/items", map[string]any{
+		"capture_id": "cap-unique-1",
+		"body":       "capture payload",
+	}, nil, http.StatusCreated, &capItem)
+
+	// Classic clipper-style scoped reader token: bare channels:read + narrow items:read:toka + items:write:toka.
+	scopedTok := createTokenForTest(t, h, "scoped-reader", []string{
+		"channels:read",
+		"items:read:" + tokA.Slug,
+		"items:write:" + tokA.Slug,
+		"search:read",
+	})
+	hdr := map[string]string{"Authorization": "Bearer " + scopedTok}
+
+	// Sanity check: BEFORE merge, scopedTok can read tokA via /files and /usage, but NOT tokB.
+	if rec := doReq(h, http.MethodGet, "/api/v1/files", nil, hdr); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "b.wav") {
+		t.Fatalf("pre-merge /files unexpected: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Merge tokA + tokB -> TokMerged.
+	var mergeRes model.MergeChannelsResult
+	postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+		"source_channel_ids": []string{tokA.ID, tokB.ID},
+		"name":               "TokMerged",
+	}, nil, http.StatusOK, &mergeRes)
+
+	// Downgraded token MUST get 403 across every endpoint (never escalated to global channels:read wildcard!).
+	for _, endpoint := range []string{
+		"/api/v1/semantic-grid?q=tok",
+		"/api/v1/semantic-grid?channel=" + mergeRes.TargetChannel.Slug,
+		"/api/v1/files",
+		"/api/v1/audio",
+		"/api/v1/links/lookup?url=https://example.test/tok-b",
+		"/api/v1/usage",
+		"/api/v1/channels/" + mergeRes.TargetChannel.Slug + "/items",
+		"/api/v1/channels/" + ext.Slug + "/items",
+	} {
+		rec := doReq(h, http.MethodGet, endpoint, nil, hdr)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("downgraded scoped reader GET %s returned %d, want 403: %s", endpoint, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Capture-ID idempotency across HTTP:
+	// - retry to old tokA ID -> 200 OK (same item)
+	// - retry to new TokMerged ID -> 200 OK (same item)
+	// - reuse same capture_id + body in UNRELATED External channel -> 409 Conflict!
+	var retryOld, retryNew model.Item
+	postJSONMergeTest(t, h, "/api/v1/channels/"+tokA.ID+"/items", map[string]any{
+		"capture_id": "cap-unique-1",
+		"body":       "capture payload",
+	}, nil, http.StatusOK, &retryOld)
+	postJSONMergeTest(t, h, "/api/v1/channels/"+mergeRes.TargetChannel.ID+"/items", map[string]any{
+		"capture_id": "cap-unique-1",
+		"body":       "capture payload",
+	}, nil, http.StatusOK, &retryNew)
+	if retryOld.ID != capItem.ID || retryNew.ID != capItem.ID || itemA.ID == "" {
+		t.Fatalf("capture retry returned wrong item: old=%s new=%s want=%s", retryOld.ID, retryNew.ID, capItem.ID)
+	}
+	postJSONMergeTest(t, h, "/api/v1/channels/"+ext.ID+"/items", map[string]any{
+		"capture_id": "cap-unique-1",
+		"body":       "capture payload",
+	}, nil, http.StatusConflict, nil)
 }

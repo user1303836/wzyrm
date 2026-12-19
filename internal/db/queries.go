@@ -926,27 +926,30 @@ func (d *DB) lookupCapture(ctx context.Context, q sqlQueryer, in CreateItemInput
 		return nil, err
 	}
 	if !bytes.Equal(digest, saved) {
-		// A retry can arrive after the item's channel merged (either using the old or new channel ID).
+		// A retry can arrive after the item's channel merged (using either the old or new channel ID),
+		// but only when the incoming target channel resolves to the saved item's current channel.
 		matched := false
-		checkWithChannel := func(chID string) bool {
-			alt := in
-			alt.ChannelID = chID
-			altDigest, dErr := alt.captureDigest()
-			return dErr == nil && bytes.Equal(altDigest, saved)
-		}
-		if checkWithChannel(it.ChannelID) {
-			matched = true
-		} else {
-			rows, rErr := q.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, it.ChannelID)
-			if rErr == nil {
-				for rows.Next() {
-					var srcID string
-					if rows.Scan(&srcID) == nil && checkWithChannel(srcID) {
-						matched = true
-						break
+		if resolvedInID, _, _, _, rErr := resolveChannelByIDQ(ctx, q, in.ChannelID); rErr == nil && resolvedInID == it.ChannelID {
+			checkWithChannel := func(chID string) bool {
+				alt := in
+				alt.ChannelID = chID
+				altDigest, dErr := alt.captureDigest()
+				return dErr == nil && bytes.Equal(altDigest, saved)
+			}
+			if checkWithChannel(it.ChannelID) {
+				matched = true
+			} else {
+				rows, qErr := q.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, it.ChannelID)
+				if qErr == nil {
+					for rows.Next() {
+						var srcID string
+						if rows.Scan(&srcID) == nil && checkWithChannel(srcID) {
+							matched = true
+							break
+						}
 					}
+					rows.Close()
 				}
-				rows.Close()
 			}
 		}
 		if !matched {
