@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-19
+
+Universal article extraction & inline/Reader formatting overhaul (including retroactive recovery for already-saved plain-text embeds) plus automated CI macOS Gatekeeper package verification.
+
+### Improved
+
+- **Universal Article Extraction (`internal/unfurl/readability.go`, `unfurl.go`):** Preserves blank-line `\n\n` paragraph breaks in both `article_markdown` and `article_text`, deduplicates repeated leading titles/headings (including after cover images), fixes line-wrapped syntax highlighters (Astro/Expressive Code) and language labels (Next.js), handles legacy Windows-1252 punctuation inside UTF-8 essays, and speeds up nested-section scoring ~5×.
+- **Editorial Inline Embeds, Reader & Retroactive Legacy Recovery (`ui/src/lib/article.ts`, `ItemCard.svelte`, `ReaderModal.svelte`, `RichText.svelte`, `TabDumpView.svelte`):** Unifies expanded inline link cards, `ReaderModal`, and `TabDumpView` onto one shared structured Markdown formatter. Expanded link cards flow across the full card width below a compact header (`Collapse · Reader · Copy text`) with crisp headings, paragraph rhythm, bold, links, lists, blockquotes, and syntax-highlighted code blocks, retroactively recover paragraph/heading rhythm on already-saved flat plain-text embeds, and preserve exact line breaks and quoted blockquotes on social posts.
+- **Automated macOS Release Gatekeeper Checks (`scripts/verify-macos-release.sh`, `.github/workflows/release.yml`):** Verifies every built macOS `.dmg` and `.app.tar.gz` archive before publication (bundle ID, version, CPU arch for both desktop & `wzyrmd`, strict `codesign`, and `gktool scan` on a quarantined copy).
+
 ## [0.4.10] - 2026-12-18
 
 Silent automatic media-tool provisioning (`yt-dlp`, `ffmpeg`, and managed **Deno `v2.9.9`**) plus Windows 10/11 YouTube download resilience and invisible-plumbing UX.

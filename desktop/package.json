@@ -1,6 +1,6 @@
 {
   "name": "wzyrm-desktop",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "private": true,
   "description": "Native Tauri v2 desktop app for wzyrm",
   "scripts": {
