@@ -29,6 +29,7 @@ type PlatformSpec struct {
 	NeedsYtdlp  bool
 	HasFallback bool
 	AudioOnly   bool
+	extract     extractor
 }
 
 var SupportedPlatforms = []PlatformSpec{
@@ -44,6 +45,14 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "bluesky", Label: "Bluesky", NeedsYtdlp: false, HasFallback: true},
 	{ID: "vimeo", Label: "Vimeo", NeedsYtdlp: true, HasFallback: false},
 	{ID: "twitch", Label: "Twitch Clips", NeedsYtdlp: true, HasFallback: false},
+	{ID: "kick", Label: "Kick", extract: (*Worker).kick, HasFallback: true},
+	{ID: "arxiv", Label: "arXiv", extract: (*Worker).arxiv},
+	{ID: "discord", Label: "Discord", extract: discord},
+	{ID: "imgur", Label: "Imgur", extract: (*Worker).imgur},
+	{ID: "internet_archive", Label: "Internet Archive", extract: (*Worker).internetArchive, HasFallback: true},
+	{ID: "streamable", Label: "Streamable", extract: (*Worker).streamable, HasFallback: true},
+	{ID: "freesound", Label: "Freesound", extract: (*Worker).freesound},
+	{ID: "apple_podcasts", Label: "Apple Podcasts", extract: (*Worker).applePodcasts},
 }
 
 var platformByID = func() map[string]PlatformSpec {
@@ -312,7 +321,7 @@ func ParseMediaURL(raw string) (MediaLink, bool) {
 		}
 	}
 
-	return MediaLink{}, false
+	return parseSourceURL(raw, u)
 }
 
 func splitPathSegs(p string) []string {

@@ -55,6 +55,8 @@ ffprobe_path = ""
 ytdlp_path = ""
 # Optional read token for private Are.na channels. WZYRM_ARENA_TOKEN takes precedence.
 # arena_token = ""
+# Optional Freesound API key. WZYRM_FREESOUND_TOKEN takes precedence.
+# freesound_token = ""
 # Generate image thumbnails, video poster frames, hover sprites, and audio waveform peaks asynchronously
 enable_processing = true
 # Enable OpenGraph link unfurling + readable article archiving
@@ -80,6 +82,14 @@ max_download_mb = 500
 # bluesky = true
 # vimeo = true
 # twitch = true
+# kick = true
+# arxiv = true
+# discord = true
+# imgur = true
+# internet_archive = true
+# streamable = true
+# freesound = true
+# apple_podcasts = true
 
 [ttl]
 # How often to sweep expired unpinned items (e.g. scratchpad #_ channel)

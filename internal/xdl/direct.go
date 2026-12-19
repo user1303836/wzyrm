@@ -123,9 +123,12 @@ func (w *Worker) probeFile(ctx context.Context, raw string) bool {
 }
 
 type remoteFile struct {
-	URL      string
-	Filename string
-	Want     string
+	URL          string
+	Filename     string
+	Want         string
+	Shared       bool
+	Alternatives []string
+	Metadata     map[string]any
 }
 
 func (w *Worker) downloadFile(ctx context.Context, item *model.Item, f remoteFile, hashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
@@ -145,7 +148,7 @@ func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile,
 		return nil, errDownloadLimit
 	}
 	ct := responseType(resp)
-	if ct == "text/html" || ct == "application/xhtml+xml" || ct == "application/json" {
+	if ct == "text/html" || ct == "application/xhtml+xml" || ct == "application/json" && !f.Shared {
 		return nil, errInvalidFile
 	}
 	_, disposition, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
@@ -173,23 +176,53 @@ func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile,
 	}
 	suffix := strings.ToLower(path.Ext(name))
 	detected := sniffFile(header, ct, suffix)
-	if detected == "" || !compatibleType(ct, detected) {
-		return nil, errInvalidFile
+	var kind, mt string
+	if detected == "" && f.Shared && fileTypes[suffix] == "" {
+		mt = sharedFileType(suffix, ct, header)
+		if mt == "" {
+			return nil, errInvalidFile
+		}
+		kind, mt = storage.ClassifyAttachment(name, mt)
+	} else {
+		if detected == "" || !compatibleType(ct, detected) || fileTypes[suffix] != "" && fileTypes[suffix] != fileTypes[detected] {
+			return nil, errInvalidFile
+		}
+		if fileTypes[suffix] == "" {
+			name = shortFilename(name, 240-len(detected)) + detected
+		}
+		kind, mt = storage.ClassifyAttachment(name, fileTypes[detected])
 	}
-	if fileTypes[suffix] != "" && fileTypes[suffix] != fileTypes[detected] {
-		return nil, errInvalidFile
-	}
-	if fileTypes[suffix] == "" {
-		name = shortFilename(name, 240-len(detected)) + detected
-	}
-	kind, mt := storage.ClassifyAttachment(name, fileTypes[detected])
 	if f.Want != "" && f.Want != kind && f.Want != mt {
 		return nil, errInvalidFile
 	}
 	// Keep the sniffed bytes and the rest of the stream in one size budget.
 	stream := *resp
 	stream.Body = io.NopCloser(reader)
-	return w.attachMediaResponse(ctx, item, &stream, db.CreateAttachmentInput{Filename: name, Kind: kind, MimeType: mt}, hashes, maxBytes)
+	return w.attachMediaResponse(ctx, item, &stream, db.CreateAttachmentInput{Filename: name, Kind: kind, MimeType: mt, Metadata: f.Metadata}, hashes, maxBytes)
+}
+
+// Only dedicated sharing services may supply archives and text files.
+func sharedFileType(ext, ct string, b []byte) string {
+	if bytes.HasPrefix(b, []byte("PK\x03\x04")) {
+		switch ext {
+		case ".zip":
+			return "application/zip"
+		case ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp":
+			return mime.TypeByExtension(ext)
+		}
+	}
+	if len(b) == 0 || bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))), []byte("<")) || !strings.HasPrefix(http.DetectContentType(b), "text/plain") {
+		return ""
+	}
+	switch ext {
+	case ".txt", ".md", ".csv", ".tsv", ".log":
+		return "text/plain"
+	case ".json":
+		if ct == "application/json" {
+			return ct
+		}
+	}
+	return ""
 }
 
 func cleanFilename(raw string) string {

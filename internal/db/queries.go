@@ -853,6 +853,18 @@ type CreateAttachmentInput struct {
 	Waveform       []float32
 	ExtractedText  string
 	TranscriptCues []model.TranscriptCue
+	Metadata       map[string]any
+}
+
+func (att CreateAttachmentInput) metadataJSON() string {
+	if len(att.Metadata) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(att.Metadata)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 func encodeCues(cues []model.TranscriptCue) string {
@@ -1104,12 +1116,12 @@ func (d *DB) CreateItem(ctx context.Context, in CreateItemInput) (*model.Item, *
 			INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 			                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 			                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-			                         waveform_json, extracted_text, transcript_cues_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                         waveform_json, extracted_text, transcript_cues_json, metadata_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 			att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
 			att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
-			wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), now.Format(time.RFC3339Nano))
+			wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), att.metadataJSON(), now.Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2459,12 +2471,12 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		INSERT INTO attachments (id, item_id, kind, storage_mode, storage_backend, blob_hash, linked_path,
 		                         filename, mime_type, size_bytes, width, height, duration_ms, sample_rate,
 		                         bit_depth, audio_channels, thumb_path, sprite_path, sprite_frames,
-		                         waveform_json, extracted_text, transcript_cues_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		                         waveform_json, extracted_text, transcript_cues_json, metadata_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, attID, itemID, att.Kind, mode, backend, att.BlobHash, att.LinkedPath,
 		att.Filename, mimeType, att.SizeBytes, att.Width, att.Height, att.DurationMs, att.SampleRate,
 		att.BitDepth, att.AudioChannels, att.ThumbPath, att.SpritePath, att.SpriteFrames,
-		wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), now.Format(time.RFC3339Nano))
+		wfJSON, att.ExtractedText, encodeCues(att.TranscriptCues), att.metadataJSON(), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2501,6 +2513,7 @@ func (d *DB) AddAttachmentToItem(ctx context.Context, itemID string, att CreateA
 		SpriteFrames:   att.SpriteFrames,
 		Waveform:       att.Waveform,
 		ExtractedText:  att.ExtractedText,
+		Metadata:       att.Metadata,
 		CreatedAt:      now,
 	}
 	resAtt.SetMediaURLs()
@@ -2699,7 +2712,7 @@ func (d *DB) UpdateAttachmentMediaDetails(ctx context.Context, attID string, u M
 		    waveform_json = CASE WHEN ? != '' THEN ? ELSE waveform_json END,
 		    metadata_json = CASE
 		        WHEN ? = '' THEN metadata_json
-		        WHEN kind = 'image' AND json_valid(metadata_json) THEN json_patch(metadata_json, ?)
+		        WHEN json_valid(metadata_json) AND (kind = 'image' OR json_type(metadata_json,'$.source_platform') IS NOT NULL) THEN json_patch(metadata_json, ?)
 		        ELSE ? END
 		WHERE id = ?
 	`, u.Kind, u.MimeType, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels,
@@ -2767,7 +2780,7 @@ func (d *DB) SaveAttachmentMetadata(ctx context.Context, attID string, u MediaMe
 		    sample_rate = COALESCE(?, sample_rate),
 		    bit_depth = COALESCE(?, bit_depth),
 		    audio_channels = COALESCE(?, audio_channels),
-		    metadata_json = CASE WHEN kind = 'image' AND json_valid(metadata_json)
+		    metadata_json = CASE WHEN json_valid(metadata_json) AND (kind = 'image' OR json_type(metadata_json,'$.source_platform') IS NOT NULL)
 		        THEN json_patch(metadata_json, ?) ELSE ? END
 		WHERE id = ? AND deleted_at IS NULL
 	`, u.Width, u.Height, u.DurationMs, u.SampleRate, u.BitDepth, u.AudioChannels, metaJSON, metaJSON, attID)

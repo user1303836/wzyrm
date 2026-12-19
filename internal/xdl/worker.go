@@ -163,6 +163,8 @@ type Worker struct {
 	arenaSpace       arenaSpace
 	arenaAPI         arenaRateLimit
 	arenaCDN         arenaRateLimit
+	arxivMu          sync.Mutex
+	lastArxivQuery   time.Time
 	processing       sync.Map
 	maxDownloadBytes int64
 	ytdlpTimeout     time.Duration
@@ -466,7 +468,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	}
 
 	var ytdlpBin string
-	if link.Platform != "arena" && link.Platform != "direct" {
+	if link.Platform != "arena" && link.Platform != "direct" && (spec.extract == nil || spec.HasFallback) {
 		ytdlpBin = w.resolveYtdlpPath()
 	}
 
@@ -531,6 +533,9 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 }
 
 func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {
+	if spec := platformByID[link.Platform]; spec.extract != nil {
+		return w.archiveSource(ctx, spec, ytdlpBin, item, link, existingHashes, maxBytes)
+	}
 	prefix, user := link.Platform, link.User
 	var files []fxMediaItem
 	var lookupErr error
@@ -1188,23 +1193,64 @@ func (w *Worker) runManagedYtdlpUpdate(ctx context.Context) (tools.ToolStatus, e
 	return tm.InstallOrUpdate(ctx)
 }
 
+func oversizedOutput(dir string, limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	files, _ := os.ReadDir(dir)
+	for _, entry := range files {
+		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".info.json") {
+			continue
+		}
+		if st, err := entry.Info(); err == nil && st.Size() > limit {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Worker) runYtdlpCommand(ctx context.Context, ytdlpPath string, args []string, outDir string, maxBytes int64) error {
 	if w.execCmd != nil {
 		return w.execCmd(ctx, ytdlpPath, args, outDir, maxBytes)
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	cmd.WaitDelay = 2 * time.Second
 	if env := w.ytdlpSubprocessEnv(); env != nil {
 		cmd.Env = env
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// HLS fragment downloads can have no declared size and ignore --max-filesize.
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	var runErr error
+wait:
+	for {
+		select {
+		case runErr = <-done:
+			break wait
+		case <-ticker.C:
+			if oversizedOutput(outDir, maxBytes) {
+				cancel(errDownloadLimit)
+				<-done
+				return errDownloadLimit
+			}
+		}
+	}
+	if runErr != nil {
 		msg := extractYtdlpErrorLine(stderr.String())
 		if msg != "" {
 			return fmt.Errorf("%s", msg)
 		}
-		return err
+		return runErr
 	}
 	combined := strings.ToLower(stdout.String() + "\n" + stderr.String())
 	if strings.Contains(combined, "larger than max-filesize") && !hasDownloadedMediaFile(outDir) {
