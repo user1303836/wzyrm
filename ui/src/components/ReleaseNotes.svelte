@@ -384,12 +384,6 @@
     overflow-wrap: break-word;
   }
 
-  .rn-content > :global(* + *),
-  .rn-quote > :global(* + *),
-  .rn-nested > :global(* + *) {
-    margin-top: 9px;
-  }
-
   .rn-empty {
     margin: 0;
     font-size: 12.5px;
@@ -429,17 +423,6 @@
     font-size: 13px;
     letter-spacing: -0.015em;
     color: var(--ink-primary);
-  }
-
-  .rn-heading.rn-section-gap {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-hairline);
-  }
-
-  .rn-heading + :global(*),
-  .rn-rule + :global(*) {
-    margin-top: 0;
   }
 
   .rn-list {
@@ -611,9 +594,27 @@
     font-size: 12.5px;
   }
 
+  /* Keep sibling spacing after block margin resets so equal-specificity resets cannot cancel it. */
+  .rn-content > :global(* + *),
+  .rn-quote > :global(* + *),
+  .rn-nested > :global(* + *) {
+    margin-top: 9px;
+  }
+
+  .rn-heading.rn-section-gap {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-hairline);
+  }
+
   .rn-rule {
     border: 0;
     border-top: 1px solid var(--border-hairline);
     margin: 12px 0;
+  }
+
+  .rn-heading + :global(*),
+  .rn-rule + :global(*) {
+    margin-top: 0;
   }
 </style>

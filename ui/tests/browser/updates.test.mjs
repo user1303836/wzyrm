@@ -222,6 +222,12 @@ test('release notes render structured markdown safely, expand on overflow, and d
     '',
     'Universal article extraction overhaul and calmer update formatting.',
     '',
+    'Second intro paragraph verifying vertical paragraph rhythm.',
+    '',
+    '> Upgrade note before the bullet list.',
+    '',
+    '- Standalone bullet right after a blockquote.',
+    '',
     '### Improved',
     '',
     '- **Universal Article Extraction (`internal/unfurl/readability.go`):** Preserves paragraph breaks and see [docs](https://wzyrm.com/docs).',
@@ -265,6 +271,9 @@ test('release notes render structured markdown safely, expand on overflow, and d
     const nestedLi = el.querySelector('ul ul > li');
     const nestedInline = nestedLi?.querySelector('.rn-inline');
     const fixedHeading = Array.from(el.querySelectorAll('h5, h6')).find(n => n.textContent?.trim() === 'Fixed');
+    const topParagraphs = Array.from(el.querySelectorAll('.rn-content > p'));
+    const quote = el.querySelector('.rn-content > blockquote');
+    const listAfterQuote = quote?.nextElementSibling;
     return {
       headings: Array.from(el.querySelectorAll('h5, h6')).map(n => n.textContent?.trim()),
       strongs: Array.from(el.querySelectorAll('strong')).map(n => n.textContent?.trim()),
@@ -275,6 +284,12 @@ test('release notes render structured markdown safely, expand on overflow, and d
       nestedTopOffset: nestedLi && nestedInline
         ? Math.abs(nestedInline.getBoundingClientRect().top - nestedLi.getBoundingClientRect().top)
         : 999,
+      paragraphGap: topParagraphs.length >= 2
+        ? topParagraphs[1].getBoundingClientRect().top - topParagraphs[0].getBoundingClientRect().bottom
+        : -1,
+      quoteToListGap: quote && listAfterQuote
+        ? listAfterQuote.getBoundingClientRect().top - quote.getBoundingClientRect().bottom
+        : -1,
       fixedBorderTopWidth: fixedHeading ? getComputedStyle(fixedHeading).borderTopWidth : '',
       tabIndex: el.getAttribute('tabindex'),
       text: el.textContent ?? '',
@@ -291,6 +306,9 @@ test('release notes render structured markdown safely, expand on overflow, and d
   // Nested bullet aligns on a single line with zero phantom blank line above it.
   assert.ok(structure.nestedLiHeight > 0 && structure.nestedLiHeight < 36, `nested li too tall: ${structure.nestedLiHeight}`);
   assert.ok(structure.nestedTopOffset < 4, `nested bullet misaligned: ${structure.nestedTopOffset}`);
+  // Consecutive sibling blocks (p + p, blockquote + ul) keep clean vertical rhythm.
+  assert.ok(structure.paragraphGap >= 8, `p + p gap collapsed: ${structure.paragraphGap}`);
+  assert.ok(structure.quoteToListGap >= 8, `blockquote + ul gap collapsed: ${structure.quoteToListGap}`);
   // Horizontal rule directly above Fixed suppresses duplicate top border.
   assert.equal(structure.fixedBorderTopWidth, '0px');
   // Overflowing scrollable region is keyboard-focusable.
