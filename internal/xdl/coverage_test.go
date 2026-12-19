@@ -275,3 +275,21 @@ func TestVideoShortLinksStayOnPlatform(t *testing.T) {
 		t.Errorf("yt-dlp ran %d times", calls)
 	}
 }
+
+func TestBilibiliUsesDownloadedTitleInsteadOfChallenge(t *testing.T) {
+	w, database, _, _ := newTestWorkerEnv(t)
+	raw := "https://www.bilibili.com/video/BV13x41117TL"
+	item := arenaPost(t, w, raw)
+	if _, err := database.UpdateLinkEmbed(t.Context(), item.Links[0].ID, raw, "bilibili.com", "验证码_哔哩哔哩", "", "", "", "ready"); err != nil {
+		t.Fatal(err)
+	}
+	w.ytdlpPath = "/test/yt-dlp"
+	w.runYtdlp = func(_ context.Context, _, _, dir string) error {
+		if err := os.WriteFile(filepath.Join(dir, "clip.info.json"), []byte(`{"title":"Animation study","description":"By Lin"}`), 0600); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, "clip.mp4"), []byte(sampleMP4), 0600)
+	}
+	item = arenaProcess(t, w, item)
+	assertPost(t, item, "Animation study", "By Lin")
+}

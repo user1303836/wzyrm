@@ -390,16 +390,16 @@ type WorkspaceBootstrap struct {
 }
 
 type ServerInfo struct {
-	Version            string `json:"version"`
-	LibraryID          string `json:"library_id"`
-	StorageBackend     string `json:"storage_backend"`
-	TailscaleMode      string `json:"tailscale_mode"`
-	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
-	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
-	AutoDownloadMedia  bool   `json:"auto_download_media"`
-	AutoDownloadDirectFiles bool `json:"auto_download_direct_files"`
-	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
-	ActorID            string `json:"actor_id,omitempty"`
+	Version                 string `json:"version"`
+	LibraryID               string `json:"library_id"`
+	StorageBackend          string `json:"storage_backend"`
+	TailscaleMode           string `json:"tailscale_mode"`
+	FFmpegEnabled           bool   `json:"ffmpeg_enabled"`
+	YtdlpEnabled            bool   `json:"ytdlp_enabled"`
+	AutoDownloadMedia       bool   `json:"auto_download_media"`
+	AutoDownloadDirectFiles bool   `json:"auto_download_direct_files"`
+	AutoDownloadXMedia      bool   `json:"auto_download_x_media"`
+	ActorID                 string `json:"actor_id,omitempty"`
 }
 
 type OfflinePin struct {
@@ -483,41 +483,41 @@ type HubNetworkStatus struct {
 
 type HubStatus struct {
 	HubNetworkStatus
-	Version               string          `json:"version"`
-	HostName              string          `json:"host_name"`
-	LibraryID             string          `json:"library_id"`
-	RelocatedTo           string          `json:"relocated_to,omitempty"`
-	DataDir            string          `json:"data_dir"`
-	UptimeSec          int64           `json:"uptime_sec"`
-	FFmpegEnabled      bool            `json:"ffmpeg_enabled"`
-	FFmpegManaged      bool            `json:"ffmpeg_managed"`
-	FFmpegInstalling   bool            `json:"ffmpeg_installing"`
-	FFmpegPath         string          `json:"ffmpeg_path"`
-	FFprobePath        string          `json:"ffprobe_path"`
-	YtdlpEnabled       bool            `json:"ytdlp_enabled"`
-	YtdlpManaged       bool            `json:"ytdlp_managed"`
-	YtdlpVersion          string          `json:"ytdlp_version"`
-	YtdlpInstalling       bool            `json:"ytdlp_installing"`
-	YtdlpPath             string          `json:"ytdlp_path"`
-	JSRuntimeEnabled      bool            `json:"js_runtime_enabled"`
-	JSRuntimeName         string          `json:"js_runtime_name,omitempty"`
-	JSRuntimeManaged      bool            `json:"js_runtime_managed"`
-	JSRuntimePath         string          `json:"js_runtime_path,omitempty"`
-	MediaToolsReady       bool            `json:"media_tools_ready"`
-	MediaToolsInstalling  bool            `json:"media_tools_installing"`
-	AutoDownloadMedia     bool            `json:"auto_download_media"`
-	AutoDownloadDirectFiles bool `json:"auto_download_direct_files"`
-	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
-	MediaPlatforms        map[string]bool `json:"media_platforms"`
-	SupportedPlatforms    []PlatformInfo  `json:"supported_platforms"`
-	MaxDownloadMB         int64           `json:"max_download_mb"`
-	AutoTagEnabled        bool            `json:"auto_tag_enabled"`
-	AutoTagMax            int             `json:"auto_tag_max"`
-	AutoTagVocabularyOnly bool            `json:"auto_tag_vocabulary_only"`
-	AutoTagProvider       string          `json:"auto_tag_provider"`
-	ItemCount             int64           `json:"item_count"`
-	ChannelCount       int64           `json:"channel_count"`
-	PinnedCount        int64           `json:"pinned_count"`
+	Version                 string          `json:"version"`
+	HostName                string          `json:"host_name"`
+	LibraryID               string          `json:"library_id"`
+	RelocatedTo             string          `json:"relocated_to,omitempty"`
+	DataDir                 string          `json:"data_dir"`
+	UptimeSec               int64           `json:"uptime_sec"`
+	FFmpegEnabled           bool            `json:"ffmpeg_enabled"`
+	FFmpegManaged           bool            `json:"ffmpeg_managed"`
+	FFmpegInstalling        bool            `json:"ffmpeg_installing"`
+	FFmpegPath              string          `json:"ffmpeg_path"`
+	FFprobePath             string          `json:"ffprobe_path"`
+	YtdlpEnabled            bool            `json:"ytdlp_enabled"`
+	YtdlpManaged            bool            `json:"ytdlp_managed"`
+	YtdlpVersion            string          `json:"ytdlp_version"`
+	YtdlpInstalling         bool            `json:"ytdlp_installing"`
+	YtdlpPath               string          `json:"ytdlp_path"`
+	JSRuntimeEnabled        bool            `json:"js_runtime_enabled"`
+	JSRuntimeName           string          `json:"js_runtime_name,omitempty"`
+	JSRuntimeManaged        bool            `json:"js_runtime_managed"`
+	JSRuntimePath           string          `json:"js_runtime_path,omitempty"`
+	MediaToolsReady         bool            `json:"media_tools_ready"`
+	MediaToolsInstalling    bool            `json:"media_tools_installing"`
+	AutoDownloadMedia       bool            `json:"auto_download_media"`
+	AutoDownloadDirectFiles bool            `json:"auto_download_direct_files"`
+	AutoDownloadXMedia      bool            `json:"auto_download_x_media"`
+	MediaPlatforms          map[string]bool `json:"media_platforms"`
+	SupportedPlatforms      []PlatformInfo  `json:"supported_platforms"`
+	MaxDownloadMB           int64           `json:"max_download_mb"`
+	AutoTagEnabled          bool            `json:"auto_tag_enabled"`
+	AutoTagMax              int             `json:"auto_tag_max"`
+	AutoTagVocabularyOnly   bool            `json:"auto_tag_vocabulary_only"`
+	AutoTagProvider         string          `json:"auto_tag_provider"`
+	ItemCount               int64           `json:"item_count"`
+	ChannelCount            int64           `json:"channel_count"`
+	PinnedCount             int64           `json:"pinned_count"`
 }
 
 type SystemStatus struct {

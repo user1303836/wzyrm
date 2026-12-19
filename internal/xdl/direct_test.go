@@ -157,6 +157,59 @@ func TestDirectProbeAndFilename(t *testing.T) {
 	}
 }
 
+func TestDirectProbeProgress(t *testing.T) {
+	w := fixtureWorker(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/news":
+			if r.Method == "HEAD" {
+				rw.WriteHeader(405)
+				return
+			}
+			serveBytes(rw, "text/html", "<html>Story</html>")
+		case "/text":
+			serveBytes(rw, "text/plain", "A regular page")
+		case "/feed", "/large":
+			if r.Method != "HEAD" {
+				t.Error("unnecessary GET", r.URL)
+			}
+			if r.URL.Path == "/feed" {
+				serveBytes(rw, "application/rss+xml", "<rss/>")
+				return
+			}
+			rw.Header().Set("Content-Type", "application/pdf")
+			rw.Header().Set("Content-Length", "1025")
+		case "/ok":
+			serveBytes(rw, "application/octet-stream", samplePDF)
+		default:
+			t.Error(r.URL)
+		}
+	})
+	w.maxDownloadBytes = 1024
+	for _, tc := range []struct{ path, status string }{
+		{"/news", ""}, {"/text", ""}, {"/feed", ""}, {"/large", "failed"}, {"/ok", "ok"},
+	} {
+		sub := w.bus.Subscribe(nil, 16)
+		p := capturePost(t, w, "https://example.org"+tc.path)
+		w.bus.Unsubscribe(sub)
+		var progress []string
+		for ev := range sub.C {
+			if ev.Type == "xdl.started" {
+				progress = append(progress, "started")
+			} else if ev.Type == "xdl.finished" {
+				progress = append(progress, ev.Payload.(map[string]any)["status"].(string))
+			}
+		}
+		if tc.status == "" && len(progress) != 0 || tc.status != "" && strings.Join(progress, " ") != "started "+tc.status {
+			t.Errorf("%s progress %v", tc.path, progress)
+		}
+		if tc.status == "ok" {
+			assertFiles(t, p, "ok.pdf")
+		} else {
+			assertFiles(t, p)
+		}
+	}
+}
+
 func TestDirectRejections(t *testing.T) {
 	for _, c := range []struct{ name, ct, data string }{
 		{"masquerade.pdf", "application/pdf", "<!DOCTYPE html>Login"},

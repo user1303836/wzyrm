@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { continuesCapture } from '../src/lib/feed.ts';
+import { continuesCapture, streamGroups } from '../src/lib/feed.ts';
 import { formatTimeExact } from '../src/lib/format.ts';
 import { fromOtherDevice } from '../src/lib/transfers.ts';
 
@@ -52,4 +52,14 @@ test('local labels stay quiet and the exact timestamp includes date and seconds'
   assert.equal(formatTimeExact(at(14, 8)), new Date(at(14, 8)).toLocaleString([], {
     dateStyle: 'long', timeStyle: 'medium'
   }));
+});
+
+test('mixed galleries keep their original order while uploads retain the existing media layout', () => {
+  const files = ['image', 'image', 'video', 'image', 'document', 'audio'].map((kind, i) =>
+    ({ id: i + 1, kind, metadata: { source_position: i + 1, source_link_id: 'gallery' } }));
+  const display = rows => streamGroups(rows).map(group => group.files.map(f => f.id));
+  assert.deepEqual(display(files), [[1, 2], [3], [4], [5], [6]]);
+  assert.deepEqual(display(files.filter(f => f.id % 2)), [[1], [3], [5]]);
+  assert.deepEqual(display(files.map(({ id, kind }) => ({ id, kind }))), [[1, 2, 4], [3], [6], [5]]);
+  assert.deepEqual(display([]), []);
 });

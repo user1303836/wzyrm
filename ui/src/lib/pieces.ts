@@ -116,7 +116,7 @@ export function regionAttachment(file: Attachment, region: Region): Attachment {
     start_ms: region.start_ms, end_ms: region.end_ms
   };
   return {
-    ...file, filename: pieceFilename(file, piece), mime_type: video ? 'video/mp4' : file.mime_type,
+    ...file, preview_url: undefined, filename: pieceFilename(file, piece), mime_type: video ? 'video/mp4' : file.mime_type,
     content_url: '/api/v1/attachments/' + encodeURIComponent(file.id) +
       (video ? '/video-slice' : '/slice') + '?start_ms=' + region.start_ms + '&end_ms=' + region.end_ms
   };

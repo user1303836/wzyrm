@@ -100,6 +100,14 @@ max_download_mb = 500
 # wikimedia = true
 # substack = true
 # bandlab = true
+# bilibili = true
+# medal = true
+# facebook = true
+# mastodon = true
+# gdrive = true
+# dropbox = true
+# openreview = true
+# huggingface_papers = true
 
 [ttl]
 # How often to sweep expired unpinned items (e.g. scratchpad #_ channel)

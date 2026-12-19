@@ -108,26 +108,44 @@ func responseType(resp *http.Response) string {
 	return mt
 }
 
-func (w *Worker) probeFile(ctx context.Context, raw string) bool {
-	ctx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
-	defer cancel()
-	resp, err := w.request(ctx, http.MethodHead, raw, nil)
+// Arbitrary links are only download candidates. Don't show progress or
+// failures for a regular page, even if its server rejects HEAD requests.
+func (w *Worker) probeFile(ctx context.Context, item *model.Item, raw string, hashes map[string]bool, maxBytes int64, start func()) error {
+	headCtx, cancel := context.WithTimeout(ctx, defaultHTTPAPITimeout)
+	head, err := w.request(headCtx, http.MethodHead, raw, nil)
+	cancel()
 	if err != nil {
-		return false
+		return errInvalidFile
+	}
+	head.Body.Close()
+	// Signed GETs and servers without HEAD support still get a bounded sniff.
+	switch head.StatusCode {
+	case 400, 403, 405, 501:
+	case 200:
+		ct := responseType(head)
+		possible := false
+		for ext := range fileTypes {
+			if compatibleType(ct, ext) {
+				possible = true
+				break
+			}
+		}
+		if !possible {
+			return errInvalidFile
+		}
+		if head.ContentLength > maxBytes {
+			return errDownloadLimit
+		}
+	default:
+		return errInvalidFile
+	}
+	resp, err := w.request(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return errInvalidFile
 	}
 	defer resp.Body.Close()
-	// Signed GETs and servers without HEAD support still get a bounded sniff.
-	switch resp.StatusCode {
-	case 400, 403, 405, 501:
-		return true
-	case 200:
-		switch responseType(resp) {
-		case "text/html", "application/xhtml+xml", "application/json", "text/css", "application/javascript":
-			return false
-		}
-		return true
-	}
-	return false
+	_, err = w.attachFile(ctx, item, remoteFile{URL: raw}, resp, hashes, maxBytes, start)
+	return err
 }
 
 type fileHTTPError struct{ status int }
@@ -161,10 +179,10 @@ func (w *Worker) downloadFile(ctx context.Context, item *model.Item, f remoteFil
 		}
 	}
 	defer resp.Body.Close()
-	return w.attachFile(ctx, item, f, resp, hashes, maxBytes)
+	return w.attachFile(ctx, item, f, resp, hashes, maxBytes, nil)
 }
 
-func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile, resp *http.Response, hashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
+func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile, resp *http.Response, hashes map[string]bool, maxBytes int64, start func()) (*model.Attachment, error) {
 	if resp.StatusCode == 429 {
 		return nil, errSourceLimited
 	}
@@ -230,6 +248,9 @@ func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile,
 	}
 	if f.Want != "" && f.Want != kind && f.Want != mt {
 		return nil, errInvalidFile
+	}
+	if start != nil {
+		start()
 	}
 	// Keep the sniffed bytes and the rest of the stream in one size budget.
 	stream := *resp

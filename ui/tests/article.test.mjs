@@ -169,3 +169,25 @@ test('descriptions stay plain, missing fields are safe and previews stop at the 
   assert.ok(excerpt.at(-1).children[0].value.endsWith('…'));
   assert.ok(excerpt.length < blocks.length);
 });
+
+test('research cards and Reader separate author lists from abstracts, reviews and links', () => {
+  for (const [domain, detail, section] of [
+    ['arxiv.org', 'arXiv 1706.03762v7 · cs.CL, cs.LG', ''],
+    ['openreview.net', 'ICLR 2025 · Poster', 'Public reviews'],
+    ['huggingface.co', 'arXiv 2310.06825 · 63 upvotes', 'Related links']
+  ]) {
+    const authors = 'Li, Moore, Das, Fernández';
+    const byline = authors + ' · ' + detail;
+    const article_text = byline + '\n\nThis is the abstract.' + (section ? '\n\n'+ section + '\n\nMore details' : '');
+    const link = { title: 'Paper', domain, article_text, article_markdown: article_text, description: byline.slice(0, 19) + '…' };
+    const { paper, text, blocks, markdown } = articleContent(link);
+    assert.equal(paper.authors, authors);
+    assert.equal(paper.detail, detail);
+    assert.equal(paper.abstract, 'This is the abstract.');
+    assert.equal(text.split(authors).length, 2);
+    assert.equal(blocks[1].kind, 'heading');
+    assert.ok(markdown.includes('## Abstract'));
+    if (section) assert.ok(markdown.includes('## ' + section));
+    assert.equal(articleContent({ ...link, domain: 'example.org' }).paper, undefined);
+  }
+});

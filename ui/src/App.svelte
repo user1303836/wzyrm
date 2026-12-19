@@ -282,6 +282,7 @@
   import PinnedDrawer from './components/PinnedDrawer.svelte';
   import Lightbox from './components/Lightbox.svelte';
   import BackupReminder from './components/BackupReminder.svelte';
+  import { setMediaPlatforms } from './lib/mediaPlatforms';
   import type { SettingsTab } from './components/SettingsModal.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
   import SelectionBar from './components/SelectionBar.svelte';
@@ -344,7 +345,9 @@
   let themeMode = $state<ThemeMode>(initialTheme);
   let resolvedTheme = $state<BuiltinThemeId>(auxiliaryWindow ? paintTheme(initialTheme) : applyTheme(initialTheme));
   let hotkeys = $state<HotkeyMap>(loadSavedHotkeys());
+  let mediaPrefsReady = $state(false);
   let autoDownloadMedia = $state<boolean>(true);
+  let autoDownloadDirectFiles = $state(true);
   let mediaPlatforms = $state<Record<string, boolean>>({});
   let autoTagEnabled = $state<boolean>(true);
   let autoTagMax = $state<number>(2);
@@ -1398,7 +1401,7 @@
     if (themeMode === mode) resolvedTheme = applyTheme(mode, { customAppearance: meta?.appearance, customCss });
   }
 
-  function applyPrefsObject(prefs?: UserPrefs | null) {
+  function applyPrefsObject(prefs?: UserPrefs | null, mediaAtStart = mediaRevision) {
     if (!prefs || typeof prefs !== 'object') return;
     if (isValidThemeMode(prefs.theme)) {
       themeMode = prefs.theme;
@@ -1412,13 +1415,15 @@
       hotkeys = mergeHotkeys(prefs.hotkeys);
       saveHotkeysLocal(hotkeys);
     }
-    if (typeof prefs.auto_download_media === 'boolean') {
-      autoDownloadMedia = prefs.auto_download_media;
-    } else if (typeof prefs.auto_download_x_media === 'boolean') {
-      autoDownloadMedia = prefs.auto_download_x_media;
-    }
-    if (prefs.media_platforms && typeof prefs.media_platforms === 'object') {
-      mediaPlatforms = { ...prefs.media_platforms };
+    if (!pendingMediaWrites && mediaAtStart === mediaRevision) {
+      if (typeof prefs.auto_download_media === 'boolean') autoDownloadMedia = prefs.auto_download_media;
+      if (typeof prefs.auto_download_direct_files === 'boolean') autoDownloadDirectFiles = prefs.auto_download_direct_files;
+      if (prefs.media_platforms && typeof prefs.media_platforms === 'object') {
+        mediaPlatforms = { ...mediaPlatforms, ...prefs.media_platforms };
+      }
+      if (typeof prefs.auto_download_x_media === 'boolean' && prefs.media_platforms?.x === undefined) {
+        mediaPlatforms.x = prefs.auto_download_x_media;
+      }
     }
     if (typeof prefs.auto_tag_enabled === 'boolean') {
       autoTagEnabled = prefs.auto_tag_enabled;
@@ -1484,16 +1489,55 @@
     } catch {}
   }
 
-  function handleToggleAutoDownloadMedia(enabled: boolean) {
-    autoDownloadMedia = enabled;
-    persistPrefs({ auto_download_media: enabled, auto_download_x_media: enabled });
-    showToast(enabled ? 'Auto-download media enabled' : 'Auto-download media disabled');
+  let mediaRevision = 0;
+  let pendingMediaWrites = 0;
+  let mediaWrites = Promise.resolve();
+
+  function applyMediaStatus(mediaAtStart: number, status?: StatusResponse | null, server?: ServerInfo) {
+    if (pendingMediaWrites || mediaAtStart !== mediaRevision) return;
+    autoDownloadMedia = status?.media?.enabled ?? status?.hub?.auto_download_media ??
+      status?.hub?.auto_download_x_media ?? server?.auto_download_media ?? server?.auto_download_x_media ?? true;
+    autoDownloadDirectFiles = status?.hub?.auto_download_direct_files ?? server?.auto_download_direct_files ?? true;
+    mediaPlatforms = { ...(status?.media?.platforms ?? status?.hub?.media_platforms) };
+    mediaPrefsReady = true;
   }
 
-  function handleToggleMediaPlatform(platform: string, enabled: boolean) {
-    const next = { ...mediaPlatforms, [platform]: enabled };
+  function saveMediaPrefs(patch: UserPrefs) {
+    const revision = connectionRevision;
+    mediaRevision++;
+    pendingMediaWrites++;
+    // Write complete platform maps in click order, even during rapid group edits.
+    mediaWrites = mediaWrites.then(async () => {
+      try {
+        if (revision === connectionRevision) await updatePrefs(patch);
+      } catch {
+        if (revision === connectionRevision) {
+          showToast('Could not save download settings');
+          void mediaWrites.then(() => {
+            if (revision === connectionRevision) void refreshStatus(true);
+          });
+        }
+      } finally {
+        pendingMediaWrites--;
+        mediaRevision++;
+      }
+    });
+  }
+
+  function handleToggleAutoDownloadMedia(enabled: boolean) {
+    autoDownloadMedia = enabled;
+    saveMediaPrefs({ auto_download_media: enabled });
+  }
+
+  function handleToggleDirectFiles(enabled: boolean) {
+    autoDownloadDirectFiles = enabled;
+    saveMediaPrefs({ auto_download_direct_files: enabled });
+  }
+
+  function handleToggleMediaPlatforms(ids: string[], enabled: boolean) {
+    const next = setMediaPlatforms(mediaPlatforms, ids, enabled);
     mediaPlatforms = next;
-    persistPrefs({ media_platforms: next });
+    saveMediaPrefs({ media_platforms: next });
   }
 
   function handleChangeAutoTagPrefs(patch: {
@@ -2799,6 +2843,7 @@
   }
 
   async function refreshStatus(forceRefresh = false) {
+    const mediaAtStart = mediaRevision;
     const revision = connectionRevision;
     const hub = getEffectiveHubUrl();
     try {
@@ -2811,15 +2856,7 @@
       }
       statusInfo = status;
       adoptLibraryIdentity(library);
-      const effEnabled =
-        statusInfo.media?.enabled ??
-        statusInfo.hub?.auto_download_media ??
-        statusInfo.hub?.auto_download_x_media;
-      if (typeof effEnabled === 'boolean') autoDownloadMedia = effEnabled;
-      const effPlatforms = statusInfo.media?.platforms ?? statusInfo.hub?.media_platforms;
-      if (effPlatforms && typeof effPlatforms === 'object') {
-        mediaPlatforms = { ...effPlatforms };
-      }
+      applyMediaStatus(mediaAtStart, statusInfo);
       if (typeof statusInfo.hub?.auto_tag_enabled === 'boolean') {
         autoTagEnabled = statusInfo.hub.auto_tag_enabled;
       }
@@ -2859,6 +2896,7 @@
   ): Promise<BootstrapResponse | null> {
     const hub = getEffectiveHubUrl();
     const chRev = channelRevision;
+    const mediaAtStart = mediaRevision;
     let connRev = connectionRevision;
     const current = () => !signal?.aborted && hub === getEffectiveHubUrl() &&
       chRev === channelRevision && connRev === connectionRevision;
@@ -2896,17 +2934,7 @@
       pluginActions = boot.plugin_actions ?? [];
       if (boot.status) statusInfo = boot.status;
 
-      const effEnabled =
-        boot.status?.media?.enabled ??
-        boot.status?.hub?.auto_download_media ??
-        boot.status?.hub?.auto_download_x_media ??
-        boot.server_info?.auto_download_media ??
-        boot.server_info?.auto_download_x_media;
-      if (typeof effEnabled === 'boolean') autoDownloadMedia = effEnabled;
-      const effPlatforms = boot.status?.media?.platforms ?? boot.status?.hub?.media_platforms;
-      if (effPlatforms && typeof effPlatforms === 'object') {
-        mediaPlatforms = { ...effPlatforms };
-      }
+      applyMediaStatus(mediaAtStart, boot.status, boot.server_info);
       if (typeof boot.status?.hub?.auto_tag_enabled === 'boolean') {
         autoTagEnabled = boot.status.hub.auto_tag_enabled;
       }
@@ -2917,7 +2945,7 @@
         autoTagVocabularyOnly = boot.status.hub.auto_tag_vocabulary_only;
       }
 
-      if (boot.prefs) applyPrefsObject(boot.prefs);
+      if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
       void saveCachedBootstrap(boot, library ?? activeLibraryId, hub);
@@ -5334,6 +5362,7 @@
     mediaTools.reset();
     mediaToolsError = null;
     statusInfo = null;
+    mediaPrefsReady = false;
     resetRecovery();
     disconnectWS?.();
     disconnectWS = null;
@@ -6840,7 +6869,8 @@
       {offlineCount}
       {themeMode}
       {customThemes}
-      {autoDownloadMedia}
+      autoDownloadMedia={mediaPrefsReady ? autoDownloadMedia : undefined}
+      {autoDownloadDirectFiles}
       {mediaPlatforms}
       {autoTagEnabled}
       {autoTagMax}
@@ -6875,7 +6905,8 @@
       onRefreshThemes={refreshCustomThemesList}
       onReloadActiveCustomTheme={() => syncCustomThemeIfActive(themeMode, true)}
       onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
-      onToggleMediaPlatform={handleToggleMediaPlatform}
+      onToggleDirectFiles={handleToggleDirectFiles}
+      onToggleMediaPlatforms={handleToggleMediaPlatforms}
       onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
       onInstallMediaTools={(opts) => handleInstallMediaTools(opts)}
       onReconnectStorage={handleReconnectStorage}

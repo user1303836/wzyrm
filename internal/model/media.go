@@ -26,8 +26,11 @@ func (a *Attachment) SetMediaURLs() {
 	if a.SupportsDisplayPreview() && LargeImage(a.SizeBytes, width, height) {
 		a.PreviewURL = base + "/preview"
 	}
-	if a.ThumbPath != "" || a.PreviewURL != "" {
+	if a.ThumbPath != "" || a.Kind == "image" && a.PreviewURL != "" {
 		a.ThumbURL = base + "/thumb"
+	}
+	if a.Kind == "audio" && (a.MimeType == "audio/aiff" || a.MimeType == "audio/x-aiff") {
+		a.PreviewURL = base + "/preview"
 	}
 	if a.SpritePath != "" {
 		a.SpriteURL = base + "/sprite?v=2"

@@ -130,7 +130,13 @@
     metaData ?? effectiveAtt?.metadata ?? {}
   );
 
-  const firstLink = $derived(item?.links?.[0] ?? null);
+  const firstLink = $derived(item?.links?.find(link => link.id === effectiveMeta.source_link_id) ?? item?.links?.[0] ?? null);
+  const credits = $derived([
+    ['Title', effectiveMeta.source_title],
+    ['Creator', effectiveMeta.source_creator],
+    ['Details', effectiveMeta.source_detail],
+    ['License', effectiveMeta.source_license]
+  ].filter(([, value]) => !!value));
   const isTabDump = $derived(item?.metadata?.kind === 'tab_dump');
   const attExt = $derived(
     effectiveAtt
@@ -315,7 +321,7 @@
   const bitDepthVal = $derived(effectiveMeta.bit_depth || effectiveAtt?.bit_depth || 0);
   const channelsVal = $derived(effectiveMeta.channels || effectiveAtt?.audio_channels || 0);
   const hasSourceSection = $derived(
-    Boolean(firstLink || item?.source_device || (item && item.author_kind !== 'user'))
+    Boolean(credits.length || firstLink || item?.source_device || (item && item.author_kind !== 'user'))
   );
   const hubPin = $derived(effectiveAtt && item ? getHubPin(item, effectiveAtt) : null);
   const tauriActive = $derived(isTauri());
@@ -735,7 +741,14 @@
         <div class="pt-3 border-t border-[var(--border-hairline)] space-y-1.5">
           <div class="text-[11px] font-medium text-[var(--ink-muted)]">Source</div>
           <div class="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] text-[11.5px]">
-            {#if firstLink?.title || firstLink?.site_name}
+            {#if credits.length}
+              {#each credits as [label, value]}
+                <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
+                  <span class="text-[var(--ink-muted)] shrink-0">{label}</span>
+                  <span class="min-w-0 text-right text-[var(--ink-primary)] [overflow-wrap:anywhere]">{value}</span>
+                </div>
+              {/each}
+            {:else if firstLink?.title || firstLink?.site_name}
               <div class="px-2.5 py-1.5 flex items-baseline justify-between gap-3">
                 <span class="text-[var(--ink-muted)] shrink-0">Author / Site</span>
                 <span class="text-[var(--ink-primary)] text-right truncate">

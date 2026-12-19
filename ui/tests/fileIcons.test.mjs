@@ -12,7 +12,7 @@ const hooks = registerHooks({
     return next(id, context);
   }
 });
-const { clearFileTypeIconCache, getCachedFileTypeIcon, resolveFileTypeIcon } = await import('../src/lib/fileIcons.ts');
+const { fileTypeSymbol, clearFileTypeIconCache, getCachedFileTypeIcon, resolveFileTypeIcon } = await import('../src/lib/fileIcons.ts');
 hooks.deregister();
 
 const bytes = readFileSync(new URL('../public/favicon-32.png', import.meta.url));
@@ -110,4 +110,16 @@ test('late shared icons from a previous hub cannot overwrite the new result', as
   assert.equal(await first, null);
   assert.equal(getCachedFileTypeIcon('song.als'), null);
   assert.deepEqual(state.calls.map(c => c[0]), ['GET', 'GET']);
+});
+
+test('creative files have deterministic monochrome symbols, including on a fresh browser', () => {
+  for (const [icon, extensions] of [
+    ['midi', ['mid', 'midi']], ['font', ['ttf', 'otf', 'woff', 'woff2']],
+    ['layers', ['psd']], ['image', ['avif', 'svg']], ['waveform', ['aif', 'aiff', 'flac', 'wav']],
+    ['book-open', ['epub']], ['file-text', ['pdf']]
+  ]) {
+    for (const ext of extensions) assert.equal(fileTypeSymbol('Draft.02.' + ext.toUpperCase()), icon);
+  }
+  assert.equal(fileTypeSymbol('track.als'), null);
+  assert.equal(fileTypeSymbol('x.constructor'), null);
 });

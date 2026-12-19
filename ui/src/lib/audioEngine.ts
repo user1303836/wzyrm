@@ -49,7 +49,7 @@ type Pending = { result: Promise<Track>; controller: AbortController; users: num
 const pending = new Map<string, Pending>();
 
 async function decode(file: Attachment, signal: AbortSignal): Promise<Track> {
-  const content = resolveApiUrl(file.content_url);
+  const content = resolveApiUrl(file.preview_url || file.content_url);
   // Old hubs cached inline audio without Vary: Origin. Web Audio needs a CORS-readable response.
   const url = new URL(content, location.href).origin === location.origin ? content : withCorsParam(content);
   const response = await fetch(url, { signal, headers: sameOriginAuthHeaders(url) });

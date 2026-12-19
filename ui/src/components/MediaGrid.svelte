@@ -909,7 +909,7 @@
           {#if visual}
             {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
               <img src={mediaUrlFor(thumbnail, att.id)}
-                alt={att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
+                alt={att.metadata?.alt_text || att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
                 onerror={() => {
                   if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
                   else unavailableThumbnails[att.id] = thumbnail;

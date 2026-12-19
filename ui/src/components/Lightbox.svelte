@@ -20,6 +20,8 @@
   import { maxScale, transformFor, type View } from '../lib/lightboxZoom';
   import { pauseActiveMedia } from '../lib/mediaPlayback';
   import CropOverlay from './CropOverlay.svelte';
+  import { isPDF } from '../lib/filesView';
+  import DocumentPreview from './DocumentPreview.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
@@ -491,6 +493,8 @@
     </LightboxCompare>
   {:else if primary.failed || att.source_offline}
     {@render offline(primary)}
+  {:else if isPDF(att)}
+    <DocumentPreview attachment={att} type="pdf" large />
   {:else}
     <div class="document">
       <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={76} />

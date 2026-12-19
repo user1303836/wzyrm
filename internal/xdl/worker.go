@@ -378,11 +378,7 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if link.Platform == "direct" {
-			if link.Kind == "probe" && !w.probeFile(ctx, link.CanonicalURL) {
-				continue
-			}
-		} else if !settings.Platforms[link.Platform] {
+		if link.Platform != "direct" && !settings.Platforms[link.Platform] {
 			continue
 		}
 		w.processMediaLink(ctx, item, link, existingHashes, maxBytes)
@@ -502,11 +498,24 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	before := len(existingHashes)
 	// A status-shaped URL on an unknown host is only a candidate until
 	// the instance confirms the public post and its author.
-	if link.Platform != "mastodon" {
+	probe := link.Platform == "direct" && link.Kind == "probe"
+	if !probe && link.Platform != "mastodon" {
 		emitStarted("downloading")
 	}
 	var err error
-	if spec.extract != nil {
+	if probe {
+		started := false
+		err = w.probeFile(ctx, item, link.CanonicalURL, existingHashes, maxBytes, func() {
+			started = true
+			emitStarted("downloading")
+		})
+		if !started {
+			if !errors.Is(err, errDownloadLimit) {
+				return
+			}
+			emitStarted("downloading")
+		}
+	} else if spec.extract != nil {
 		post, lookupErr := spec.extract(w, ctx, link, maxBytes)
 		if link.Platform == "mastodon" {
 			if lookupErr != nil {

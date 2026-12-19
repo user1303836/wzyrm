@@ -71,6 +71,7 @@
     type HostSettings
   } from '../lib/native';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
+  import MediaSources from './MediaSources.svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import GlobalShortcutEditor from './GlobalShortcutEditor.svelte';
   import StoragePanel from './StoragePanel.svelte';
@@ -89,21 +90,6 @@
     | 'hotkeys'
     | 'tokens';
 
-  const MEDIA_PLATFORM_DEFS: { id: string; label: string; hint?: string }[] = [
-    { id: 'x', label: 'X / Twitter' },
-    { id: 'youtube', label: 'YouTube', hint: 'captions' },
-    { id: 'instagram', label: 'Instagram' },
-    { id: 'tiktok', label: 'TikTok' },
-    { id: 'soundcloud', label: 'SoundCloud' },
-    { id: 'bandcamp', label: 'Bandcamp' },
-    { id: 'pinterest', label: 'Pinterest' },
-    { id: 'arena', label: 'Are.na' },
-    { id: 'reddit', label: 'Reddit' },
-    { id: 'bluesky', label: 'Bluesky' },
-    { id: 'vimeo', label: 'Vimeo' },
-    { id: 'twitch', label: 'Twitch' }
-  ];
-
   let {
     open,
     initialTab = 'general',
@@ -116,6 +102,7 @@
     themeMode,
     customThemes = [],
     autoDownloadMedia,
+    autoDownloadDirectFiles,
     mediaPlatforms = {},
     autoTagEnabled = true,
     autoTagMax = 2,
@@ -147,7 +134,8 @@
     onRefreshThemes,
     onReloadActiveCustomTheme,
     onToggleAutoDownloadMedia,
-    onToggleMediaPlatform,
+    onToggleDirectFiles,
+    onToggleMediaPlatforms,
     onChangeAutoTagPrefs,
     onInstallMediaTools,
     onReconnectStorage,
@@ -172,7 +160,8 @@
     offlineCount: number;
     themeMode: ThemeMode;
     customThemes?: CustomThemeMeta[];
-    autoDownloadMedia: boolean;
+    autoDownloadMedia?: boolean;
+    autoDownloadDirectFiles: boolean;
     mediaPlatforms?: Record<string, boolean>;
     autoTagEnabled?: boolean;
     autoTagMax?: number;
@@ -204,7 +193,8 @@
     onRefreshThemes: () => Promise<void>;
     onReloadActiveCustomTheme: () => Promise<void>;
     onToggleAutoDownloadMedia: (enabled: boolean) => void;
-    onToggleMediaPlatform: (platform: string, enabled: boolean) => void;
+    onToggleDirectFiles: (enabled: boolean) => void;
+    onToggleMediaPlatforms: (ids: string[], enabled: boolean) => void;
     onChangeAutoTagPrefs?: (patch: {
       auto_tag_enabled?: boolean;
       auto_tag_max?: number;
@@ -343,13 +333,6 @@
     }
     return null;
   });
-
-  function isPlatformEnabled(id: string): boolean {
-    if (typeof mediaPlatforms[id] === 'boolean') return mediaPlatforms[id];
-    const fromStatus = status?.media?.platforms?.[id] ?? status?.hub?.media_platforms?.[id];
-    if (typeof fromStatus === 'boolean') return fromStatus;
-    return true;
-  }
 
   onMount(() => {
     if (!inTauri) return;
@@ -1041,7 +1024,7 @@
                       class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]"
                       title={mediaSummary.detailsTooltip || undefined}
                     >
-                      Ready · max {maxDownloadMb} MB
+                      Ready
                     </span>
                     {#if mediaSummary.canUpdate && onInstallMediaTools}
                       <button
@@ -1080,51 +1063,47 @@
                   <div class="text-[11px] text-[var(--status-danger-ink)]">{mediaToolsError}</div>
                 {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
-                  Includes YouTube captions and up to 200 blocks per Are.na collection.
+                  Save attachments from pasted links, up to {maxDownloadMb} MB per file.
                 </p>
               </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoDownloadMedia}
-                aria-label="Auto-download Media Links"
-                onclick={() => onToggleAutoDownloadMedia(!autoDownloadMedia)}
-                class="switch-track shrink-0 mt-0.5 cursor-pointer"
-              >
-                <span></span>
-              </button>
+              {#if autoDownloadMedia === undefined}
+                <span role="status" class="text-xs text-[var(--ink-secondary)] shrink-0">Waiting for hub</span>
+              {:else}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoDownloadMedia}
+                  aria-label="Auto-download Media Links"
+                  onclick={() => onToggleAutoDownloadMedia(!autoDownloadMedia)}
+                  class="switch-track shrink-0 mt-0.5 cursor-pointer"
+                >
+                  <span></span>
+                </button>
+              {/if}
             </div>
 
             {#if autoDownloadMedia}
-              <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                {#each MEDIA_PLATFORM_DEFS as plat (plat.id)}
-                  {@const enabled = isPlatformEnabled(plat.id)}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={enabled}
-                    onclick={() => onToggleMediaPlatform(plat.id, !enabled)}
-                    class={`px-2.5 py-1.5 rounded-md border text-left flex items-center justify-between gap-1.5 transition cursor-pointer ${
-                      enabled
-                        ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
-                        : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    <span class="truncate text-[11.5px]">
-                      {plat.label}
-                      {#if plat.hint}
-                        <span class="text-[10px] text-[var(--ink-muted)]"> ({plat.hint})</span>
-                      {/if}
-                    </span>
-                    <span
-                      class={`w-2 h-2 rounded-full shrink-0 ${
-                        enabled ? 'bg-[var(--status-ok)]' : 'bg-[var(--border-strong)]'
-                      }`}
-                    ></span>
+              {#if !status?.hub || status.hub.auto_download_direct_files !== undefined}
+                <div class="flex items-center justify-between gap-4">
+                  <div>
+                    <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Direct file links</div>
+                    <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+                      Images, audio, video, PDF, EPUB, MIDI, PSD and fonts from public sites.
+                    </p>
+                  </div>
+                  <button type="button" role="switch" aria-checked={autoDownloadDirectFiles}
+                    aria-label="Direct file links" onclick={() => onToggleDirectFiles(!autoDownloadDirectFiles)}
+                    class="switch-track shrink-0 cursor-pointer">
+                    <span></span>
                   </button>
-                {/each}
-              </div>
+                </div>
+              {/if}
+              <MediaSources
+                supported={status?.hub?.supported_platforms ?? status?.media?.supported_platforms}
+                platforms={mediaPlatforms}
+                onChange={onToggleMediaPlatforms}
+              />
             {/if}
           </div>
 

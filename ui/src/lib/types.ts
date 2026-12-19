@@ -38,6 +38,14 @@ export interface Channel {
 }
 
 export interface AttachmentMetadata {
+  source_platform?: string;
+  source_link_id?: string;
+  source_position?: number;
+  source_title?: string;
+  source_creator?: string;
+  source_detail?: string;
+  source_license?: string;
+  alt_text?: string;
   dhash?: string;
   bpm?: number;
   key?: string;
@@ -305,6 +313,7 @@ export interface ServerInfo {
   ytdlp_enabled?: boolean;
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
+  auto_download_direct_files?: boolean;
   actor_id?: string;
 }
 
@@ -387,6 +396,7 @@ export interface HubRuntimeStatus {
   media_tools_installing?: boolean;
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
+  auto_download_direct_files?: boolean;
   media_platforms?: Record<string, boolean>;
   supported_platforms?: SupportedPlatformStatus[];
   max_download_mb?: number;
@@ -452,6 +462,7 @@ export interface UserPrefs {
   sidebar_collapsed?: boolean;
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
+  auto_download_direct_files?: boolean;
   media_platforms?: Record<string, boolean>;
   auto_tag_enabled?: boolean;
   auto_tag_max?: number;
