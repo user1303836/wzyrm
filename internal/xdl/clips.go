@@ -3,15 +3,8 @@ package xdl
 import (
 	"context"
 	"errors"
-	"net/url"
-	"path"
 	"strings"
 )
-
-func discord(_ *Worker, _ context.Context, l MediaLink, _ int64) (sourcePost, error) {
-	u, _ := url.Parse(l.CanonicalURL)
-	return sourcePost{Files: []remoteFile{{URL: l.CanonicalURL, Filename: path.Base(u.Path), Shared: true}}}, nil
-}
 
 func (w *Worker) kick(ctx context.Context, l MediaLink, _ int64) (sourcePost, error) {
 	if l.Kind == "vod" {

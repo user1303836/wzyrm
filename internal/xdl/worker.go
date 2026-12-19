@@ -408,6 +408,9 @@ func (w *Worker) needsToolsUpfront(link MediaLink, spec PlatformSpec, ytdlpBin s
 	if ytdlpBin == "" && ((spec.NeedsYtdlp && !spec.HasFallback) || link.Platform == "instagram") {
 		return true
 	}
+	if link.Platform == "bilibili" && w.media != nil && !w.media.HasFFmpeg() {
+		return true
+	}
 	if link.Platform == "youtube" {
 		if w.media != nil && !w.media.HasFFmpeg() {
 			return true
@@ -496,9 +499,28 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		return
 	}
 
-	emitStarted("downloading")
 	before := len(existingHashes)
-	err := w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	// A status-shaped URL on an unknown host is only a candidate until
+	// the instance confirms the public post and its author.
+	if link.Platform != "mastodon" {
+		emitStarted("downloading")
+	}
+	var err error
+	if spec.extract != nil {
+		post, lookupErr := spec.extract(w, ctx, link, maxBytes)
+		if link.Platform == "mastodon" {
+			if lookupErr != nil {
+				return
+			}
+			emitStarted("downloading")
+		}
+		err = w.archiveSource(ctx, item, link, post, lookupErr, existingHashes, maxBytes)
+		if err != nil && spec.HasFallback && canRetrySource(err) && ctx.Err() == nil && len(existingHashes) == before {
+			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		}
+	} else {
+		err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	}
 	needsLazyYouTubeJS := link.Platform == "youtube" && !ensured && !w.hasManagedDeno() && isYouTubeJSRuntimeOrChallengeError(err)
 	if ensureFn != nil && ctx.Err() == nil && (errors.Is(err, errYtdlpRequired) || needsLazyYouTubeJS) {
 		wasYtdlpMissing := errors.Is(err, errYtdlpRequired)
@@ -533,8 +555,22 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 }
 
 func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {
-	if spec := platformByID[link.Platform]; spec.extract != nil {
-		return w.archiveSource(ctx, spec, ytdlpBin, item, link, existingHashes, maxBytes)
+	if link.Kind == "short" && (link.Platform == "bilibili" || link.Platform == "facebook") {
+		resolved, err := w.resolveShortVideo(ctx, link)
+		if err != nil {
+			return err
+		}
+		link.CanonicalURL = resolved
+	}
+	if platformByID[link.Platform].extract != nil {
+		if ytdlpBin == "" {
+			return errYtdlpRequired
+		}
+		count, err := w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		if count == 0 && err == nil {
+			return errors.New("no public media was available within the download limit")
+		}
+		return err
 	}
 	prefix, user := link.Platform, link.User
 	var files []fxMediaItem

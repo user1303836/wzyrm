@@ -47,7 +47,7 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "twitch", Label: "Twitch Clips", NeedsYtdlp: true, HasFallback: false},
 	{ID: "kick", Label: "Kick", extract: (*Worker).kick, HasFallback: true},
 	{ID: "arxiv", Label: "arXiv", extract: (*Worker).arxiv},
-	{ID: "discord", Label: "Discord", extract: discord},
+	{ID: "discord", Label: "Discord", extract: sharedFile},
 	{ID: "imgur", Label: "Imgur", extract: (*Worker).imgur},
 	{ID: "internet_archive", Label: "Internet Archive", extract: (*Worker).internetArchive, HasFallback: true},
 	{ID: "streamable", Label: "Streamable", extract: (*Worker).streamable, HasFallback: true},
@@ -61,6 +61,14 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "wikimedia", Label: "Wikimedia Commons", extract: (*Worker).wikimedia},
 	{ID: "substack", Label: "Substack", extract: (*Worker).substack, HasFallback: true},
 	{ID: "bandlab", Label: "BandLab", extract: (*Worker).bandlab, HasFallback: true, AudioOnly: true},
+	{ID: "bilibili", Label: "Bilibili", NeedsYtdlp: true},
+	{ID: "medal", Label: "Medal.tv", extract: (*Worker).medal, HasFallback: true},
+	{ID: "facebook", Label: "Facebook", NeedsYtdlp: true},
+	{ID: "mastodon", Label: "Mastodon", extract: (*Worker).mastodon},
+	{ID: "gdrive", Label: "Google Drive", extract: sharedFile},
+	{ID: "dropbox", Label: "Dropbox", extract: sharedFile},
+	{ID: "openreview", Label: "OpenReview", extract: (*Worker).openReview},
+	{ID: "huggingface_papers", Label: "Hugging Face Papers", extract: (*Worker).huggingFacePaper},
 }
 
 var platformByID = func() map[string]PlatformSpec {

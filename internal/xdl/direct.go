@@ -139,6 +139,7 @@ type remoteFile struct {
 	Filename     string
 	Want         string
 	Shared       bool
+	DriveID      string
 	Alternatives []string
 	Metadata     map[string]any
 }
@@ -147,6 +148,17 @@ func (w *Worker) downloadFile(ctx context.Context, item *model.Item, f remoteFil
 	resp, err := w.request(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return nil, err
+	}
+	if f.DriveID != "" && resp.StatusCode == http.StatusOK && responseType(resp) == "text/html" {
+		confirm, err := driveConfirmation(resp, f.DriveID)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		resp, err = w.request(ctx, http.MethodGet, confirm, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 	return w.attachFile(ctx, item, f, resp, hashes, maxBytes)
@@ -289,7 +301,7 @@ var fileTypes = map[string]string{
 
 func compatibleType(ct, ext string) bool {
 	switch ct {
-	case "", "application/octet-stream", "binary/octet-stream", "application/force-download", "application/download", "text/plain":
+	case "", "application/octet-stream", "application/binary", "binary/octet-stream", "application/force-download", "application/download", "text/plain":
 		return true
 	case "image/jpg", "image/pjpeg":
 		return ext == ".jpg"

@@ -143,7 +143,7 @@ func parseSourceURL(raw string, u *url.URL) (MediaLink, bool) {
 			return l, true
 		}
 	}
-	return MediaLink{}, false
+	return otherSourceURL(raw, u, host, s, q)
 }
 
 func creativeLink(raw, host string, s []string, q url.Values) (MediaLink, bool) {
@@ -245,4 +245,109 @@ func creativeLink(raw, host string, s []string, q url.Values) (MediaLink, bool) 
 		}
 	}
 	return MediaLink{}, false
+}
+
+var (
+	biliID       = regexp.MustCompile(`^(?:BV[0-9a-zA-Z]{10}|av[0-9]+)$`)
+	mastodonUser = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}(?:@[a-zA-Z0-9.-]+)?$`)
+)
+
+func otherSourceURL(raw string, u *url.URL, host string, s []string, q url.Values) (MediaLink, bool) {
+	n := len(s)
+	switch host {
+	case "bilibili.com", "m.bilibili.com":
+		if n == 2 && s[0] == "video" && biliID.MatchString(s[1]) {
+			canon := "https://www.bilibili.com/video/" + s[1]
+			if part := q.Get("p"); digitsOnlyRe.MatchString(part) && part != "1" && part != "0" {
+				canon += "?p=" + part
+			}
+			l := mediaLink("bilibili", "video", s[1], raw, canon)
+			l.Key = canon
+			return l, true
+		}
+		if n == 3 && s[0] == "bangumi" && s[1] == "play" && strings.HasPrefix(s[2], "ep") && digitsOnlyRe.MatchString(s[2][2:]) {
+			return mediaLink("bilibili", "episode", s[2], raw, "https://www.bilibili.com/bangumi/play/"+s[2]), true
+		}
+	case "b23.tv", "fb.watch":
+		if n == 1 && sourceID.MatchString(s[0]) {
+			platform := "bilibili"
+			if host == "fb.watch" {
+				platform = "facebook"
+			}
+			return mediaLink(platform, "short", s[0], raw, "https://"+host+"/"+s[0]), true
+		}
+	case "medal.tv":
+		if (n == 2 || n == 4 && s[0] == "games" && sourceID.MatchString(s[1])) && (s[n-2] == "clips" || s[n-2] == "clip") && sourceID.MatchString(s[n-1]) {
+			s[n-2] = "clips"
+			return mediaLink("medal", "clip", s[n-1], raw, "https://medal.tv/"+strings.Join(s, "/")), true
+		}
+	case "facebook.com", "m.facebook.com", "web.facebook.com":
+		var id string
+		switch {
+		case n == 1 && (s[0] == "watch" || s[0] == "video.php"):
+			id = q.Get("v")
+		case n == 2 && (s[0] == "reel" || s[0] == "reels") && digitsOnlyRe.MatchString(s[1]):
+			return mediaLink("facebook", "reel", s[1], raw, "https://www.facebook.com/reel/"+s[1]), true
+		case n >= 3 && s[1] == "videos":
+			id = s[n-1]
+		case n == 3 && s[0] == "share" && (s[1] == "v" || s[1] == "r") && sourceID.MatchString(s[2]):
+			return mediaLink("facebook", "short", s[2], raw, "https://www.facebook.com/share/"+s[1]+"/"+s[2]+"/"), true
+		}
+		if digitsOnlyRe.MatchString(id) {
+			return mediaLink("facebook", "video", id, raw, "https://www.facebook.com/watch?v="+id), true
+		}
+	case "drive.google.com", "docs.google.com", "drive.usercontent.google.com":
+		id := ""
+		if (n == 3 || n == 4 && (s[3] == "view" || s[3] == "edit" || s[3] == "preview")) && s[0] == "file" && s[1] == "d" {
+			id = s[2]
+		} else if n == 1 && (s[0] == "open" || s[0] == "uc" || s[0] == "download") {
+			id = q.Get("id")
+		}
+		if sourceID.MatchString(id) {
+			canon := "https://drive.google.com/file/d/" + id + "/view"
+			if key := q.Get("resourcekey"); sourceID.MatchString(key) {
+				canon += "?resourcekey=" + key
+			}
+			return mediaLink("gdrive", "file", id, raw, canon), true
+		}
+	case "dropbox.com", "dl.dropboxusercontent.com":
+		if (n == 3 && s[0] == "s" || n == 4 && s[0] == "scl" && s[1] == "fi") && sourceID.MatchString(s[n-2]) {
+			params := url.Values{"dl": {"1"}}
+			for _, k := range []string{"rlkey", "st"} {
+				if v := q.Get(k); v != "" {
+					params.Set(k, v)
+				}
+			}
+			canon := &url.URL{Scheme: "https", Host: "www.dropbox.com", Path: "/" + strings.Join(s, "/"), RawQuery: params.Encode()}
+			return mediaLink("dropbox", "file", s[n-2], raw, canon.String()), true
+		}
+	case "openreview.net":
+		if id := q.Get("id"); n == 1 && (s[0] == "forum" || s[0] == "pdf") && sourceID.MatchString(id) {
+			return mediaLink("openreview", "paper", id, raw, "https://openreview.net/forum?id="+id), true
+		}
+	case "huggingface.co", "hf.co":
+		if n == 2 && s[0] == "papers" && arxivID.MatchString(s[1]) {
+			return mediaLink("huggingface_papers", "paper", s[1], raw, "https://huggingface.co/papers/"+s[1]), true
+		}
+	default:
+		return mastodonURL(raw, strings.ToLower(u.Hostname()), s)
+	}
+	return MediaLink{}, false
+}
+
+func mastodonURL(raw, host string, s []string) (MediaLink, bool) {
+	var user, id string
+	switch {
+	case len(s) == 2 && strings.HasPrefix(s[0], "@"):
+		user, id = s[0][1:], s[1]
+	case len(s) == 4 && s[0] == "users" && s[2] == "statuses":
+		user, id = s[1], s[3]
+	}
+	if !strings.Contains(host, ".") || !mastodonUser.MatchString(user) || !digitsOnlyRe.MatchString(id) || len(id) > 32 {
+		return MediaLink{}, false
+	}
+	l := mediaLink("mastodon", "status", id, raw, "https://"+host+"/@"+user+"/"+id)
+	l.User = user
+	l.Key += ":" + host
+	return l, true
 }

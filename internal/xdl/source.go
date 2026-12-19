@@ -31,8 +31,7 @@ func (p *sourcePost) add(raw string) {
 	}
 }
 
-func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin string, item *model.Item, link MediaLink, hashes map[string]bool, maxBytes int64) error {
-	p, err := spec.extract(w, ctx, link, maxBytes)
+func (w *Worker) archiveSource(ctx context.Context, item *model.Item, link MediaLink, p sourcePost, err error, hashes map[string]bool, maxBytes int64) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -122,26 +121,14 @@ func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin strin
 	if err == nil && p.Incomplete != "" {
 		return errors.New(p.Incomplete)
 	}
-	if err == nil || !spec.HasFallback || !canRetrySource(err) || ctx.Err() != nil {
-		return err
-	}
-	if bin == "" {
-		return errYtdlpRequired
-	}
-	count, ytErr := w.downloadWithYtdlp(ctx, bin, item, link, hashes, maxBytes)
-	if ytErr != nil {
-		return ytErr
-	}
-	if count == 0 {
-		return err
-	}
-	return nil
+	return err
 }
 
 func canRetrySource(err error) bool {
-	return !errors.Is(err, errDownloadLimit) && !errors.Is(err, errBlockedURL) && !errors.Is(err, errSourceLimited)
+	return !errors.Is(err, errDownloadLimit) && !errors.Is(err, errBlockedURL) && !errors.Is(err, errSourceLimited) && !errors.Is(err, errPrivateSource)
 }
 
+var errPrivateSource = errors.New("this post requires access from the publisher")
 var errSourceLimited = errors.New("source is rate limiting downloads. Please try again later")
 
 func (w *Worker) fetch(ctx context.Context, raw string, headers http.Header, read func(io.Reader) error) error {

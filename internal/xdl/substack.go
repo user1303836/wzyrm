@@ -3,7 +3,6 @@ package xdl
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"strings"
 
@@ -31,7 +30,7 @@ func (w *Worker) substack(ctx context.Context, l MediaLink, _ int64) (sourcePost
 		p.Creator = join(", ", p.Creator, author.Name)
 	}
 	if data.Audience != "" && data.Audience != "everyone" && data.Audience != "public" {
-		return p, errors.New("Substack requires access to this post")
+		return p, errPrivateSource
 	}
 	p.Markdown, p.Text = unfurl.ExtractArticle(strings.NewReader("<article>"+data.Body+"</article>"), u)
 	p.Text = first(p.Text, plainText(data.Body), plainText(data.Description))
