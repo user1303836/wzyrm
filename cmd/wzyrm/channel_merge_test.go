@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +54,36 @@ func TestChannelMergeCLI(t *testing.T) {
 	}
 	if payloads[1]["slug"] != "combined" || payloads[1]["icon"] != "layers" {
 		t.Fatalf("unexpected execute payload: %+v", payloads[1])
+	}
+}
+
+func TestChannelExportFollowsMergeRedirectCLI(t *testing.T) {
+	client := NewClient("https://fixture.test", "", "test")
+	client.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/v1/channels":
+			return cliResponse(200, `[{"id":"c-merged","slug":"cli-merged","name":"CLI Merged"}]`)
+		case "/api/v1/channels/cli-a":
+			return cliResponse(200, `{"id":"c-merged","slug":"cli-merged","name":"CLI Merged"}`)
+		case "/api/v1/channels/cli-merged/items":
+			return cliResponse(200, `[{"id":"it1","channel_id":"c-merged","channel_slug":"cli-merged","body":"merged export body","created_at":"2026-06-15T12:00:00Z"}]`)
+		case "/api/v1/channels/missing":
+			return cliResponse(404, `{"error":"not found"}`)
+		}
+		t.Fatalf("unexpected export request %s %s", req.Method, req.URL.Path)
+		return nil, nil
+	})
+
+	outDir := t.TempDir()
+	if err := cmdExport(t.Context(), client, []string{outDir, "--channel", "cli-a"}); err != nil {
+		t.Fatalf("cmdExport redirected slug failed: %v", err)
+	}
+	md, err := os.ReadFile(filepath.Join(outDir, "cli-merged", "cli-merged.md"))
+	if err != nil || !strings.Contains(string(md), "merged export body") {
+		t.Fatalf("exported markdown missing merged item: %q, %v", string(md), err)
+	}
+
+	if err := cmdExport(t.Context(), client, []string{t.TempDir(), "--channel", "missing"}); err == nil {
+		t.Fatal("expected error exporting nonexistent channel")
 	}
 }

@@ -206,7 +206,7 @@ func (s *Server) handleHandoffCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Ensure receiving hub is unambiguously active (not retired).
 	_ = s.db.SetRelocatedTo(r.Context(), "")
-	s.rebuildAllViewSymlinks(r.Context())
+	s.replaceAllViewSymlinks(r.Context())
 
 	itemCount, _, _, _ := s.db.HubCounts(r.Context())
 	blobCount, _, _ := s.db.StorageUsage(r.Context())

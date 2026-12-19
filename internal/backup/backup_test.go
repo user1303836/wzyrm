@@ -542,3 +542,112 @@ func TestIncrementalBackupSnapshotRetentionAndRestoreToFreshHub(t *testing.T) {
 		t.Fatalf("live DB damaged by failed restore: library_id=%q", stillID)
 	}
 }
+
+func TestRestorePreMergeBackupPrunesOrphanMergedViewsAndAllowsRemerge(t *testing.T) {
+	m, dest, _ := backupFixture(t)
+	ctx := t.Context()
+	key := activeKey(t, m)
+
+	chA, _, err := m.db.CreateChannel(ctx, db.CreateChannelInput{Name: "bk-a"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chB, _, err := m.db.CreateChannel(ctx, db.CreateChannelInput{Name: "bk-b"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hA, szA, _ := m.store.Store.Put(ctx, strings.NewReader("bk-a-bytes"))
+	hB, szB, _ := m.store.Store.Put(ctx, strings.NewReader("bk-b-bytes"))
+	itA, _, err := m.db.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: chA.ID,
+		Attachments: []db.CreateAttachmentInput{
+			{Kind: "file", Filename: "a.txt", BlobHash: hA, SizeBytes: szA, StorageMode: "managed"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	itB, _, err := m.db.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: chB.ID,
+		Attachments: []db.CreateAttachmentInput{
+			{Kind: "file", Filename: "b.txt", BlobHash: hB, SizeBytes: szB, StorageMode: "managed"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = m.store.EnsureViewSymlink("bk-a", "managed", hA, "", "a.txt", itA.CreatedAt)
+	_ = m.store.EnsureViewSymlink("bk-b", "managed", hB, "", "b.txt", itB.CreatedAt)
+
+	// Take pre-merge encrypted backup S1.
+	if _, _, err := m.Run(ctx); err != nil {
+		t.Fatalf("backup Run: %v", err)
+	}
+	insp := m.InspectSource(ctx, Source{Path: dest, RecoveryKey: key})
+	if !insp.Found || len(insp.Snapshots) == 0 {
+		t.Fatalf("inspect pre-merge backup failed: %+v", insp)
+	}
+
+	mergeViews := func(sourceSlugs []string, targetSlug string, files db.MergeViewFiles) (func() error, func() error, error) {
+		atts, err := files()
+		if err != nil {
+			return nil, nil, err
+		}
+		vf := make([]storage.MergeViewFile, len(atts))
+		for i, a := range atts {
+			vf[i] = storage.MergeViewFile{
+				ID: a.ID, OldChannelSlug: a.OldChannelSlug, StorageMode: a.StorageMode,
+				BlobHash: a.BlobHash, LinkedPath: a.LinkedPath, Filename: a.Filename,
+				CreatedAt: a.CreatedAt, AttachedAt: a.AttachedAt,
+			}
+		}
+		return m.store.MergeChannelViews(sourceSlugs, targetSlug, vf)
+	}
+
+	// Merge bk-a + bk-b -> bk-merged (populates live symlinks in views/bk-merged/).
+	if _, _, _, err := m.db.MergeChannels(ctx, db.MergeChannelsInput{
+		SourceChannelIDs: []string{chA.ID, chB.ID},
+		Name:             "bk-merged",
+		MergeViews:       mergeViews,
+	}, "me"); err != nil {
+		t.Fatalf("initial merge: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.store.ViewsDir, "bk-merged")); err != nil {
+		t.Fatalf("expected views/bk-merged after merge: %v", err)
+	}
+
+	// Place a regular user file in an unrelated views/ directory; restore must NEVER touch it.
+	userDir := filepath.Join(m.store.ViewsDir, "user-keep")
+	_ = os.MkdirAll(userDir, 0o755)
+	_ = os.WriteFile(filepath.Join(userDir, "keep.txt"), []byte("keep-me"), 0o600)
+
+	// Restore pre-merge backup S1 onto the same hub.
+	if _, err := m.Recover(ctx, RestoreRequest{
+		Source:         Source{Path: ResolveBackupRoot(dest), RecoveryKey: key},
+		Snapshot:       insp.Snapshots[0].Filename,
+		LibraryID:      insp.LibraryID,
+		ConfirmReplace: true,
+	}); err != nil {
+		t.Fatalf("Recover pre-merge backup: %v", err)
+	}
+
+	// Orphan symlink-only views/bk-merged must be pruned, restored views rebuilt, and user-keep preserved.
+	if _, err := os.Lstat(filepath.Join(m.store.ViewsDir, "bk-merged")); !os.IsNotExist(err) {
+		t.Fatalf("orphan views/bk-merged survived pre-merge restore: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(userDir, "keep.txt")); err != nil || string(got) != "keep-me" {
+		t.Fatalf("user-keep damaged during restore: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(m.store.ViewSymlinkPath("bk-a", hA, "", "a.txt", itA.CreatedAt)); err != nil || string(got) != "bk-a-bytes" {
+		t.Fatalf("restored bk-a symlink missing: %q, %v", got, err)
+	}
+
+	// Re-merging bk-a + bk-b -> bk-merged MUST now succeed cleanly (no permanent ErrExist / 409!).
+	if _, _, _, err := m.db.MergeChannels(ctx, db.MergeChannelsInput{
+		SourceChannelIDs: []string{chA.ID, chB.ID},
+		Name:             "bk-merged",
+		MergeViews:       mergeViews,
+	}, "me"); err != nil {
+		t.Fatalf("re-merge after restoring pre-merge backup failed: %v", err)
+	}
+}

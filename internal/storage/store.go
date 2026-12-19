@@ -918,6 +918,41 @@ func parseMergeOldName(name string) (nonce, slug string, ok bool) {
 	return nonce, slug, true
 }
 
+// PruneOrphanViewDirs removes leftover merge scratch directories and any symlink-only
+// views/<slug> directory absent from liveChannelSlugs (e.g. after restoring an older
+// backup or importing a handoff) without ever touching user-placed regular files.
+func (m *Manager) PruneOrphanViewDirs(liveChannelSlugs []string) {
+	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(m.ViewsDir)
+	if err != nil {
+		return
+	}
+	liveSet := make(map[string]bool, len(liveChannelSlugs))
+	for _, slug := range liveChannelSlugs {
+		liveSet[strings.ToLower(sanitizeChannelDir(slug))] = true
+	}
+	for _, e := range entries {
+		name := e.Name()
+		full := filepath.Join(m.ViewsDir, name)
+		switch {
+		case strings.HasPrefix(name, ".merge-stage-"):
+			_ = os.RemoveAll(full)
+		case strings.HasPrefix(name, ".merge-txn-") && strings.HasSuffix(name, ".json"):
+			_ = os.Remove(full)
+		case strings.HasPrefix(name, ".merge-old-"):
+			_ = sweepMergeBackupDir(full, "")
+		case strings.HasPrefix(name, "."):
+			continue
+		default:
+			if !liveSet[strings.ToLower(name)] {
+				_ = removeSymlinkOnlyDir(full)
+			}
+		}
+	}
+}
+
 // CheckMergeTargetViewAvailable verifies without mutating disk that views/<targetSlug>
 // is either absent, one of the merged sources, or disposable (empty/.DS_Store/broken symlinks).
 func (m *Manager) CheckMergeTargetViewAvailable(sourceSlugs []string, targetSlug string) error {

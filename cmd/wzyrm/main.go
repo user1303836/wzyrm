@@ -745,7 +745,11 @@ func cmdExport(ctx context.Context, c *Client, args []string) error {
 		selected = append(selected, ch)
 	}
 	if wantSlug != "" && len(selected) == 0 {
-		return fmt.Errorf("channel %q not found", wantSlug)
+		var resolved model.Channel
+		if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels/"+url.PathEscape(wantSlug), nil, &resolved); err != nil || resolved.ID == "" {
+			return fmt.Errorf("channel %q not found", wantSlug)
+		}
+		selected = append(selected, resolved)
 	}
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
