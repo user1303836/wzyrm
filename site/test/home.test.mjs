@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Script } from 'node:vm';
 import { docs } from '../pages/docs.mjs';
-import { fallback } from '../public/assets/releases.js';
+import { chapters } from '../pages/guide.mjs';
+import { origin, siteHeader } from '../pages/layout.mjs';
+import { fallback, repository } from '../public/assets/releases.js';
 import { home } from '../scripts/home.mjs';
 
 test('the site builds a complete homepage from the tracked sources', t => {
@@ -18,7 +20,13 @@ test('the site builds a complete homepage from the tracked sources', t => {
     html.match(/<script type="application\/json" id="payload">(.+)<\/script>/)[1]
   );
   assert.deepEqual(release, fallback);
-  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
+  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|siteHeader|infoHead|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
+  assert.ok(html.includes(siteHeader('home')));
+  assert.ok(html.includes(siteHeader('info')));
+  assert.doesNotMatch(html, /<a\b(?=[^>]*href="\/docs\/)[^>]*target="_blank"/);
+  const tabData = readFileSync(new URL('../pages/home/tab-data.js', import.meta.url), 'utf8');
+  const tabCount = new Script(tabData + '\nTABS_24.length').runInNewContext();
+  assert.match(html, new RegExp('id="demoTabs"[^>]*aria-controls="panel"[^>]*>' + tabCount + ' tabs, one post'));
   for (const [, id] of html.matchAll(/href="\/docs\/#([\w-]+)"/g)) {
     assert.ok(guide.includes(`id="${id}"`), 'Missing docs destination ' + id);
   }
@@ -48,4 +56,37 @@ test('the site builds a complete homepage from the tracked sources', t => {
   const grace = files['Grace Under Maximal Pressure.mp3'];
   assert.equal(grace.credit, 'Audio by binty');
   assert.equal(grace.artistPage, undefined);
+});
+
+test('home, info and docs keep the same navigation with one current page', () => {
+  for (const page of ['home', 'info', 'docs']) {
+    const nav = siteHeader(page).match(/<nav\b[^>]*>(.*?)<\/nav>/s)[1];
+    const links = [...nav.matchAll(/<a\b([^>]+)>(\w+)/g)];
+    assert.deepEqual(links.map(([, , name]) => name), ['home', 'info', 'docs', 'github']);
+    const base = new URL(page === 'docs' ? '/docs/' : '/', origin);
+    const destinations = { home: '/', info: '/#info', docs: '/docs/', github: repository };
+    for (const [, attributes, name] of links) {
+      assert.equal(attributes.includes('aria-current="page"'), name === page);
+      assert.equal(attributes.includes('target="_blank"'), name === 'github');
+      const href = attributes.match(/href="([^"]+)"/)[1];
+      const url = new URL(href, base);
+      if (name === page && name !== 'info') url.hash = '';
+      assert.equal(url.href, new URL(destinations[name], origin).href);
+    }
+  }
+});
+
+test('docs preserve the guide and all chapter and topic anchors', () => {
+  const guide = docs();
+  assert.ok(guide.includes(siteHeader('docs')));
+  const article = guide.match(/<article>(.*?)<\/article>/s)[1];
+  for (const { id, lead, topics } of chapters) {
+    assert.ok(guide.includes('href="#' + id + '"'));
+    assert.ok(article.includes('id="' + id + '"'));
+    assert.ok(article.includes(lead));
+    for (const topic of topics) {
+      assert.ok(article.includes('id="' + topic.id + '"'));
+      assert.ok(article.includes(topic.body.trim()), topic.id);
+    }
+  }
 });

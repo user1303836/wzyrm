@@ -1,12 +1,5 @@
 <dialog id="info" aria-labelledby="infoTitle">
-  <header id="infoHead">
-    <div class="signature"><button id="infoHome" aria-label="Back to wzyrm">wzyrm</button><span>the z is silent.</span></div>
-    <nav aria-label="Product links">
-      <button class="bracket" data-download>Download</button>
-      <a class="bracket" href="/docs/" target="_blank" rel="noreferrer">Docs</a>
-      <button class="bracket" id="infoClose" autofocus>Close</button>
-    </nav>
-  </header>
+  <!--infoHead-->
   <section id="reader" aria-label="About wzyrm" tabindex="0">
     <figure id="specimen">
       <div id="plate">
@@ -33,43 +26,43 @@
         <p>Chronology is a powerful way of indexing information, which is why “I think I took that screenshot right around the time I moved” is usually enough to find it in your Photos app.</p>
         <p>In <a target="_blank" rel="noreferrer" href="https://is.biu.ac.il/sites/is/files/thesis/Gutman%20Diana_eng.pdf#page=3">a study of 35 parents</a> looking for old family photos, most of the searches on a phone involved scrolling through the timeline. People generally didn’t remember the exact date so they'd just ballpark that shit and scroll back and forth from there.</p>
         <p><a target="_blank" rel="noreferrer" href="https://pubmed.ncbi.nlm.nih.gov/9849113/">Research into autobiographical memory</a> suggests that we tend to reconstruct when something happened using its relationship to other events that occurred at a similar time. Everyone has their own way of trying to make this work, either via sending yourself messages in slack/discord, or trying to maintain a notion workspace/obsidian vault. wzyrm is the logical successor to this particular habit of stashing and recalling content, with zero-ceremony chronological channels.</p>
-        <p>wzyrm is designed for minimal friction between stashing thoughts and media and recalling them as quickly as possible. That means there’s no mandatory tagging of data and no mandatory fields to fill out—just <a target="_blank" rel="noreferrer" href="/docs/#channels">channels</a> that you can essentially think of as append-only logs of stuff you found cool.</p>
+        <p>wzyrm is designed for minimal friction between stashing thoughts and media and recalling them as quickly as possible. That means there’s no mandatory tagging of data and no mandatory fields to fill out—just <a href="/docs/#channels">channels</a> that you can essentially think of as append-only logs of stuff you found cool.</p>
         <p>We natively support agents to help you tag, group, and describe your content, but there’s no requirement to use agents if you don’t want to. (To that extent, this is very much inspired by Obsidian.)</p>
       </section>
 
       <section data-part="flight">
         <h3>Tab Dump</h3>
-        <p>Tab Dump allows you to dump <button class="under" id="research">all of your open tabs</button> into a single channel with a single click. The <a target="_blank" rel="noreferrer" href="/docs/#extension">browser extension</a> makes this easy to do straight from your browser (and if you’re on a Mac, you can run a tab dump straight from wzyrm without the browser extension).</p>
-        <p>The tabs from your dump can be sent to separate channels whenever you want. This relieves you of the mental overhead of having a cluttered browser with hundreds of tabs open by essentially snapshotting all of those tabs and placing them into wzyrm to be triaged either now or later. (If you pick <a target="_blank" rel="noreferrer" href="/docs/#tabs">Dump &amp; Close Tabs</a>, you get some RAM back too.)</p>
+        <p>Tab Dump allows you to dump <button class="under" id="research">all of your open tabs</button> into a single channel with a single click. The <a href="/docs/#extension">browser extension</a> makes this easy to do straight from your browser (and if you’re on a Mac, you can run a tab dump straight from wzyrm without the browser extension).</p>
+        <p>The tabs from your dump can be sent to separate channels whenever you want. This relieves you of the mental overhead of having a cluttered browser with hundreds of tabs open by essentially snapshotting all of those tabs and placing them into wzyrm to be triaged either now or later. (If you pick <a href="/docs/#tabs">Dump &amp; Close Tabs</a>, you get some RAM back too.)</p>
       </section>
 
       <section data-part="armour">
         <h3>Quick Find</h3>
-        <p>Sometimes all you remember is "<code>wav last week</code>". <a target="_blank" rel="noreferrer" href="/docs/#quick-find">Quick Find</a> understands that. It can also find a phrase in a note, an archived article, a filename or a saved tab.</p>
+        <p>Sometimes all you remember is "<code>wav last week</code>". <a href="/docs/#quick-find">Quick Find</a> understands that. It can also find a phrase in a note, an archived article, a filename or a saved tab.</p>
         <p>Say you have absolutely no idea what a track was called, but you remember sending yourself a photo of a MIDI thru box 5 minutes later. That’s what <button class="under" id="nearby">Saved around this time</button> is for. It works even if you sent them to completely different channels.</p>
         <p>Search runs locally with SQLite FTS5. Optional OCR makes the words in screenshots searchable too.</p>
       </section>
 
       <section data-part="rudder">
         <h3>Originals</h3>
-        <p>If you send yourself a 24-bit WAV, presumably you want that exact same 24-bit WAV back. wzyrm keeps the original file untouched on disk. On desktop you can drag it <a target="_blank" rel="noreferrer" href="/docs/#drag-out">straight out of Quick Find</a> into Ableton Live or REAPER. Same deal with dragging a full-resolution image into Figma.</p>
-        <p>If the 15 files you want are scattered across 5 different channels, you can throw them on the <a target="_blank" rel="noreferrer" href="/docs/#shelf">Shelf</a> as you find them and drag them all out in one go.</p>
+        <p>If you send yourself a 24-bit WAV, presumably you want that exact same 24-bit WAV back. wzyrm keeps the original file untouched on disk. On desktop you can drag it <a href="/docs/#drag-out">straight out of Quick Find</a> into Ableton Live or REAPER. Same deal with dragging a full-resolution image into Figma.</p>
+        <p>If the 15 files you want are scattered across 5 different channels, you can throw them on the <a href="/docs/#shelf">Shelf</a> as you find them and drag them all out in one go.</p>
       </section>
 
       <section data-part="wire">
         <h3>Devices</h3>
-        <p>You can <a target="_blank" rel="noreferrer" href="/docs/#pair">connect all of your devices</a> and they’ll share the same library from your hub device. Connect via <a target="_blank" rel="noreferrer" href="/docs/#tailscale">Tailscale</a> for an encrypted connection away from home, or use local Wi-Fi when you’re at home. (We suggest you set up a Tailscale tailnet, though.)</p>
+        <p>You can <a href="/docs/#pair">connect all of your devices</a> and they’ll share the same library from your hub device. Connect via <a href="/docs/#tailscale">Tailscale</a> for an encrypted connection away from home, or use local Wi-Fi when you’re at home. (We suggest you set up a Tailscale tailnet, though.)</p>
       </section>
 
       <section data-part="core">
         <h3>Storage</h3>
-        <p>By default, the whole library lives in <a target="_blank" rel="noreferrer" href="/docs/#files"><code>~/.wzyrm/</code></a>.</p>
-        <p>You can optionally create <a target="_blank" rel="noreferrer" href="/docs/#backups">encrypted backups</a> to an NAS, external drive, Google Drive, Dropbox, or OneDrive. <a target="_blank" rel="noreferrer" href="/docs/#s3">S3 and R2</a> can store originals as well.</p>
+        <p>By default, the whole library lives in <a href="/docs/#files"><code>~/.wzyrm/</code></a>.</p>
+        <p>You can optionally create <a href="/docs/#backups">encrypted backups</a> to an NAS, external drive, Google Drive, Dropbox, or OneDrive. <a href="/docs/#s3">S3 and R2</a> can store originals as well.</p>
       </section>
 
       <section data-part="horns">
         <h3>Agents</h3>
-        <p>You can connect an agent to wzyrm via the <a target="_blank" rel="noreferrer" href="/docs/#mcp">built-in MCP server</a>, whether the model it’s using is running locally or hosted by a remote provider.</p>
+        <p>You can connect an agent to wzyrm via the <a href="/docs/#mcp">built-in MCP server</a>, whether the model it’s using is running locally or hosted by a remote provider.</p>
         <p>Say you’ve spent the last 6 months sending yourself stuff about building a sampler. You can ask your agent to go through all of it, put together a parts list and post it in <code>#sampler</code> with links back to the posts it pulled each part from.</p>
       </section>
 

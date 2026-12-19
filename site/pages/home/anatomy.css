@@ -1,6 +1,4 @@
 #info {
-  --head: clamp(84px, 11vh, 134px);
-  --hot: #ff6035;
   font-family: var(--mono);
   margin: 0;
   padding: 0;
@@ -16,35 +14,6 @@
 #info::backdrop {
   background: var(--black);
 }
-#infoHead {
-  height: var(--head);
-  padding: var(--space) var(--m) 0;
-  align-items: flex-start;
-}
-#infoHome {
-  display: block;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.5px;
-}
-#infoHome:after {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 12px;
-  margin-left: 7px;
-  vertical-align: -1px;
-  background: var(--signal);
-}
-#infoHead .signature span {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-  letter-spacing: -0.018em;
-  font-size: 12px;
-}
-#infoHead nav,
 #notes nav {
   display: flex;
   align-items: center;
@@ -301,23 +270,7 @@ body.flat-art #sample {
 }
 @media (max-width: 800px) {
   #info {
-    --head: 70px;
     --illustration: min(38svh, 75vw);
-  }
-  #infoHead {
-    align-items: center;
-    padding-top: 0;
-    font-size: 12px;
-    gap: 8px;
-  }
-  #infoHome {
-    font-size: 15px;
-  }
-  #infoHead nav {
-    gap: 12px;
-  }
-  #infoHead .signature span {
-    display: none;
   }
   #reader {
     display: block;
@@ -367,27 +320,11 @@ body.flat-art #sample {
   }
 }
 @media (max-width: 380px) {
-  #infoHead nav {
-    gap: 8px;
-    font-size: 11px;
-  }
   #infoTrack {
     max-width: 22vw;
   }
   #needle button {
     padding-inline: 3px;
-  }
-}
-@media (max-height: 600px) {
-  #info {
-    --head: 54px;
-  }
-  #infoHead {
-    align-items: center;
-    padding-top: 0;
-  }
-  #infoHead .signature span {
-    display: none;
   }
 }
 @media (max-height: 510px) and (orientation: landscape) {

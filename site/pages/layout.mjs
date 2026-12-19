@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { icon, symbols } from './icons.mjs';
 import { fallback, repository } from '../public/assets/releases.js';
 
 export const origin = 'https://wzyrm.com';
 export const discord = 'https://discord.gg/DuWtv3BrwX';
-const theme = readFileSync(new URL('theme.js', import.meta.url), 'utf8');
-const night = readFileSync(new URL('night.css', import.meta.url), 'utf8');
 
 export function escapeHTML(value) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -36,65 +33,55 @@ export function community(arrows = true) {
     <a class="discord" href="${discord}">Discord${glyph}</a>`;
 }
 
-function header(docs, brand) {
-  return `<header class="masthead">
-    <div class="wrap">
-      ${docs ? iconButton('Open contents', 'menu', 'data-drawer aria-haspopup="dialog" aria-controls="contents"') : ''}
-      ${brand}
-      ${docs ? '<span class="docs-label">Docs</span>' : '<span class="aside">the z is silent</span>'}
-      <nav aria-label="Main">
-        ${docs ? '<a href="../#download">Download</a>' : '<a href="./docs">Docs</a>'}
-        ${community()}
-        ${docs ? iconButton('Search docs', 'search', 'data-search aria-haspopup="dialog" aria-controls="search"') : ''}
-        <button type="button" class="icon-button theme" aria-label="Switch theme">
-          ${icon('moon', 18)}${icon('sun', 18)}
-        </button>
-      </nav>
+export function siteHeader(page) {
+  const home = page === 'home';
+  const info = page === 'info';
+  const id = home ? 'siteHeader' : info ? 'infoHead' : 'docsHead';
+  const word = home ? 'h1' : 'div';
+  const current = name => page === name ? ' aria-current="page"' : '';
+  const start = home ? '#top' : '/';
+  return `<header class="site-head" id="${id}">
+    <div class="signature">
+      <${word} class="wordmark"><a href="${start}"${info ? ' id="infoHome"' : ''} aria-label="wzyrm home">wzyrm</a>${home
+        ? '<a id="puncture" href="#zone" data-zone aria-label="z o n e" aria-haspopup="dialog"><span aria-hidden="true">z o n e</span></a>'
+        : ''}</${word}>
+      ${home ? '<button class="secret" data-z aria-keyshortcuts="Z">the <kbd>z</kbd> is silent.</button>' : '<span class="secret">the z is silent.</span>'}
     </div>
+    <nav aria-label="wzyrm">
+      <a class="bracket" href="${start}"${info ? ' id="infoClose"' : ''}${current('home')}>home</a>
+      <a class="bracket" href="${page === 'docs' ? '/#info' : '#info'}"${home ? ' id="information" aria-haspopup="dialog"' : ''}${current('info')}>info</a>
+      <a class="bracket" href="${page === 'docs' ? '#quick-start' : '/docs/'}"${current('docs')}>docs</a>
+      <a class="bracket outbound" href="${repository}" target="_blank" rel="noreferrer" aria-label="GitHub (opens in a new tab)">github<svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></a>
+    </nav>
   </header>`;
 }
 
-function footer(docs, brand) {
-  return `<footer class="wrap footer">
-    <div>${brand}<span class="aside">the z is silent</span></div>
-    <nav aria-label="Footer">
-      <a href="${docs ? '../' : './docs'}">${docs ? 'Home' : 'Docs'}</a>
-      ${community(false)}
-      <a href="${docs ? '#quick-start' : '#download'}">${docs ? 'Back to top' : 'Download'}${icon('up', 14)}</a>
-    </nav>
-  </footer>`;
-}
-
-export function layout({ page, title, description, content, styles = [], modules = [], preload = [] }) {
-  const docs = page === 'docs';
-  const root = docs ? '../' : './';
-  const canonical = origin + (docs ? '/docs/' : '/');
-  const preloadModule = name => `<link rel="modulepreload" href="${root}assets/${name}.js">`;
-  const early = [
-    ...['shared', 'releases', 'device'].map(preloadModule),
-    ...preload.map(url => `<link rel="preload" as="image" type="image/webp" href="${url}" fetchpriority="high">`),
-    ...modules.map(preloadModule)
-  ];
-  const brand = `<a class="brand" href="${root}" aria-label="wzyrm home">
-    <img src="${root}favicon.svg" width="38" height="38" alt="">wzyrm
-  </a>`;
-  const body = `<a class="skip" href="#${docs ? 'quick-start' : 'headline'}">Skip to content</a>
-  ${header(docs, brand)}
+export function layout({ title, description, content, tools }) {
+  const canonical = origin + '/docs/';
+  const body = `<a class="skip" href="#quick-start">Skip to content</a>
+  <div class="masthead">
+    ${siteHeader('docs')}
+    ${tools}
+  </div>
   ${content}
-  ${footer(docs, brand)}
+  <footer class="footer">
+    <a href="../#download" class="bracket">Download</a>
+    ${community(false)}
+    <a href="#quick-start">Back to top${icon('up', 14)}</a>
+  </footer>
   <div id="status" role="status" class="status"></div>`;
   const imageDescription = 'wzyrm — A local inbox for notes, links, tabs, and raw media.';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
   <title>${title}</title>
   <meta name="description" content="${description}">
   <link rel="canonical" href="${canonical}">
-  <link rel="icon" type="image/svg+xml" href="${root}favicon.svg">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <meta property="og:site_name" content="wzyrm">
   <meta property="og:title" content="${title}">
   <meta property="og:type" content="website">
@@ -108,14 +95,12 @@ export function layout({ page, title, description, content, styles = [], modules
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="${origin}/og.png">
   <meta name="twitter:image:alt" content="${imageDescription}">
-  <style id="night" media="(prefers-color-scheme: dark)">@media screen {${night.trim()}}</style>
-  <script>${theme.trim()}</script>
-  ${['base', page, ...styles].map(name => `<link rel="stylesheet" href="${root}assets/${name}.css">`).join('\n  ')}
-  <script type="module" blocking="render" src="${root}assets/${docs ? 'docs' : 'downloads'}.js"></script>
-  ${early.join('\n  ')}
-  ${docs ? '' : `<script type="module" src="${root}assets/home.js"></script>`}
+  <link rel="stylesheet" href="/assets/base.css">
+  <link rel="stylesheet" href="/assets/docs.css">
+  <script type="module" src="/assets/docs.js"></script>
+  ${['shared', 'releases', 'device', 'doc-search'].map(name => `<link rel="modulepreload" href="/assets/${name}.js">`).join('\n  ')}
 </head>
-<body class="${page}">
+<body class="docs">
   ${symbols(body)}
   ${body}
 </body>

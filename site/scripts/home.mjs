@@ -5,6 +5,7 @@ import { basename, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { icons } from '../public/vendor/lucide.mjs'
 import { fallback } from '../public/assets/releases.js'
+import { siteHeader } from '../pages/layout.mjs'
 
 const base = fileURLToPath(new URL('../pages/home/', import.meta.url))
 const read = (name) => readFileSync(join(base, name), 'utf8')
@@ -109,12 +110,15 @@ export function home(dir) {
     html = html.replaceAll(mark, () => content)
   }
   inject('anatomy', read('anatomy.html'))
+  inject('siteHeader', siteHeader('home'))
+  inject('infoHead', siteHeader('info'))
   inject('zone', read('zone.html'))
   const styles = ['page', 'anatomy', 'zone', 'window', 'replica', 'tabs', 'workspace', 'library'].map(
     (name) => read(name + '.css'),
   )
-  const still = (name) => 'url(' + asset('.webp', readFileSync(join(base, name + '.webp'))) + ')'
-  styles.push(':root{--still:' + still('crest') + ';--unwound:' + still('molt') + '}')
+  const molt = asset('.webp', readFileSync(join(base, 'molt.webp')))
+  styles.push(':root{--still:url(/assets/crest.webp);--unwound:url(' + molt + ')}')
+  styles.unshift(read('../../public/assets/base.css'))
   inject('styles', styles.join('\n'))
   const symbolNames = new Set(
     'Image Video Music FileText Mic Upload ChevronDown ChevronUp Repeat Archive ArrowUpRight Plus Tag MonitorSmartphone CheckSquare List Filter Ellipsis FolderOpen Calendar CalendarDays CopyPlus CircleCheck ArrowDown ArrowLeft ArrowRight ArrowUp Trash2 ListFilter ChevronsUpDown Square Library AudioLines Star ChevronLeft ChevronRight Check Clock Copy Download ExternalLink File Files Hash Images Info Laptop Layers Link Link2 Moon Pause Pin PinOff Play RotateCcw Search StickyNote Sun Trash2 X'.split(

@@ -162,6 +162,7 @@ function mountNotes() {
     $('sample').append($('animal'))
     panel.append($('musicPick'), $('soundNote'))
     sculpture.plate(state)
+    if (history.state?.readerTop != null) reader.scrollTop = history.state.readerTop
     measure()
     sync()
     for (const el of [reader, plate, $('notes')]) observer.observe(el)
@@ -178,15 +179,29 @@ function mountNotes() {
       else history.replaceState(null, '', location.href.split('#')[0])
     }
   }
-  $('research').onclick = () => {
+  function showPreview(action) {
     panel.close()
-    stage.openTabs()
+    // Let Back restore the page position before scrolling the demo into view.
+    if (location.hash === '#info' && history.state?.fromCover) {
+      window.addEventListener('hashchange', action, { once: true, signal: events.signal })
+    } else action()
   }
-  $('nearby').onclick = () => {
-    panel.close()
-    stage.openNearby()
-  }
-  $('infoClose').onclick = $('infoHome').onclick = () => panel.close()
+  $('research').onclick = () => showPreview(stage.openTabs)
+  $('nearby').onclick = () => showPreview(stage.openNearby)
+  on(panel, 'click', (e) => {
+    const link = e.target.closest('a[href]')
+    if (!link || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    if (link.getAttribute('href').startsWith('/docs/')) {
+      history.replaceState({ ...history.state, readerTop: reader.scrollTop }, '')
+    } else if (link === $('infoClose') || link === $('infoHome')) {
+      e.preventDefault()
+      panel.close()
+    } else if (link.getAttribute('aria-current') === 'page') {
+      e.preventDefault()
+      reader.scrollTop = 0
+      reader.focus({ preventScroll: true })
+    }
+  })
   $('information').onclick = (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     e.preventDefault()

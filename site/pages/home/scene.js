@@ -456,6 +456,18 @@ stage = (() => {
   on(grip, 'dblclick', reset)
   on(bg, 'dblclick', reset)
   for (const t of targets) on(t, 'click', unzip)
+  for (const link of all('#siteHeader a[href="#top"]')) {
+    on(link, 'click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      if (opened) unzip()
+      reset()
+    })
+  }
+  function demoTabs() {
+    replica.tabs()
+    $('panel').scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  on($('demoTabs'), 'click', demoTabs)
   on($('flip'), 'click', flip)
   on($('reset'), 'click', reset)
   const lever = $('molt')
@@ -507,8 +519,12 @@ stage = (() => {
       return opened
     },
     showCover,
-    openTabs: () => reveal(replica.tabs),
-    openNearby: () => reveal(replica.nearby),
+    openTabs: () => reveal(demoTabs),
+    openNearby: () =>
+      reveal(() => {
+        replica.nearby()
+        $('workspaceDrawer').scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }),
     showFile: (file) => reveal(() => replica.showFile(file)),
     dispose() {
       cancelAnimationFrame(heldTimer)

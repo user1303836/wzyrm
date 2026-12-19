@@ -39,6 +39,7 @@ let readingLine;
 let width;
 const index = document.getElementById('index');
 const masthead = document.querySelector('.masthead');
+const reading = document.getElementById('reading');
 function measure() {
   document.documentElement.style.setProperty('--bar-height', masthead.offsetHeight + 'px');
   headingOffset = parseFloat(getComputedStyle(sections[0].topics[0].heading).scrollMarginTop);
@@ -78,6 +79,7 @@ function trackPosition(resized = false) {
     chapter.link.setAttribute('aria-current', 'location');
     within.querySelector('div').replaceChildren(...topics.map(item => item.link));
     within.hidden = false;
+    reading.textContent = chapter.link.textContent;
     activeChapter = chapter;
   }
   if (activeTopic !== topic) {
@@ -106,7 +108,7 @@ function jump(id) {
 drawer.addEventListener('click', () => {
   contents.querySelector('.drawer-body').append(toc);
   openDialog(contents, drawer);
-  contents.querySelector('.drawer-body').scrollTop = 0;
+  activeChapter.link.scrollIntoView({ block: 'nearest' });
 });
 
 function returnContents() {
@@ -135,7 +137,7 @@ window.addEventListener('resize', () => {
 });
 window.addEventListener('hashchange', () => {
   const panel = currentPanel();
-  if (panel?.hidden) jump(panel.id);
+  if (panel) jump(panel.id);
   trackPosition();
 });
 
