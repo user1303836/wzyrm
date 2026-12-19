@@ -138,17 +138,18 @@ export default function QuickCaptureCommand() {
     setIsSubmitting(true);
     const toast = await showToast({ style: Toast.Style.Animated, title: `Saving to #${targetSlug}…` });
     try {
-      await postItem(targetSlug, {
+      const saved = await postItem(targetSlug, {
         body: combined,
         tags: parsedTags,
         pinned: values.pinned,
         source_device: "raycast",
       });
+      const savedSlug = saved?.channel_slug || targetSlug;
       setHubError(null);
       toast.style = Toast.Style.Success;
-      toast.title = `Saved to #${targetSlug}`;
+      toast.title = `Saved to #${savedSlug}`;
       if (openAfter) {
-        await open(getWzyrmChannelUrl(targetSlug));
+        await open(getWzyrmChannelUrl(savedSlug));
       }
       await popToRoot();
     } catch (err) {

@@ -7,6 +7,7 @@ import {
   fetchImageBlob,
   defaultTabDumpTitle,
   detectBrowserName,
+  fetchChannel,
   fetchChannels,
   fetchDumpTabs,
   lookupLink,
@@ -238,6 +239,52 @@ function clipSaved() {
   void refreshSavedPage();
 }
 
+async function resolveSavedChannel(config, channels, generation) {
+  const { lastChannel, lastChannelId } = state.config;
+  const hasSaved = lastChannelId
+    ? channels.some(ch => ch.id === lastChannelId)
+    : (!lastChannel || lastChannel === DEFAULT_CHANNEL || channels.some(ch => ch.slug === lastChannel));
+  if (hasSaved) return;
+  const resolved = await fetchChannel(config, lastChannelId || lastChannel).catch(() => null);
+  if (generation !== channelGeneration || !currentConnection(config) || !resolved?.id) return;
+  const live = channels.find(ch => ch.id === resolved.id);
+  if (live && isPermanentChannel(live)) {
+    state.config = await saveConfig({ lastChannel: live.slug, lastChannelId: live.id });
+  }
+}
+
+async function syncRedirectedChannel(config, destination, savedItem, fallbackSlug) {
+  const actualSlug = savedItem?.channel_slug || fallbackSlug;
+  const requestedSlug = destination?.slug || fallbackSlug;
+  const redirected = Boolean(
+    savedItem && (
+      (savedItem.channel_slug && requestedSlug && savedItem.channel_slug !== requestedSlug) ||
+      (savedItem.channel_id && destination?.id && savedItem.channel_id !== destination.id)
+    )
+  );
+  if (!redirected || !currentConnection(config)) return actualSlug;
+  const generation = ++channelGeneration;
+  try {
+    const channels = await fetchChannels(config);
+    if (generation !== channelGeneration || !currentConnection(config)) return actualSlug;
+    state.channels = channels;
+    const live = channels.find(ch =>
+      (savedItem.channel_id && ch.id === savedItem.channel_id) ||
+      (savedItem.channel_slug && ch.slug === savedItem.channel_slug)
+    );
+    if (live && isPermanentChannel(live)) {
+      state.config = await saveConfig({ lastChannel: live.slug, lastChannelId: live.id });
+      if (generation !== channelGeneration || !currentConnection(config)) return actualSlug;
+    }
+    populateChannels(channels);
+    if (live && !isPermanentChannel(live)) {
+      els.channelSelect.value = live.slug;
+      updateChannelCtas();
+    }
+  } catch {}
+  return actualSlug;
+}
+
 async function sendFromPopup(destination, { body, files = [] }) {
   const config = state.config;
   const channel = destination?.slug || null;
@@ -246,9 +293,9 @@ async function sendFromPopup(destination, { body, files = [] }) {
   const pending = !files.length && clips.find(c => !c.files.length && c.body === body &&
     (channelId && c.channelId ? c.channelId === channelId : c.channel === channel));
   try {
-    if (pending) await retryClip(config, pending);
-    else await saveClip(config, channel, { channelId, body, files });
+    const item = pending ? await retryClip(config, pending) : await saveClip(config, channel, { channelId, body, files });
     clipSaved();
+    return item;
   } finally {
     await refreshRetries();
   }
@@ -288,11 +335,14 @@ async function refreshConnection() {
   updateConnectionHeader('warn', 'Connecting...');
   setStatus('Connecting to hub...');
   try {
-    const channels = await fetchChannels(state.config);
-    if (generation !== channelGeneration) return;
+    const config = state.config;
+    const channels = await fetchChannels(config);
+    if (generation !== channelGeneration || !currentConnection(config)) return;
     state.connected = true;
     if (!state.config.configured) void refreshSavedPage();
     state.channels = channels;
+    await resolveSavedChannel(config, channels, generation);
+    if (generation !== channelGeneration || !currentConnection(config)) return;
     populateChannels(channels);
     updateConnectionHeader('ok');
     setStatus('Connected');
@@ -356,11 +406,14 @@ function markHubReachable() {
   state.connected = true;
   updateConnectionHeader('ok');
   if (wasOffline && state.channels.length === 0 && !els.channelSelect.disabled) {
+    const config = state.config;
     const generation = ++channelGeneration;
-    void fetchChannels(state.config)
-      .then((channels) => {
-        if (generation !== channelGeneration) return;
+    void fetchChannels(config)
+      .then(async (channels) => {
+        if (generation !== channelGeneration || !currentConnection(config)) return;
         state.channels = channels;
+        await resolveSavedChannel(config, channels, generation);
+        if (generation !== channelGeneration || !currentConnection(config)) return;
         populateChannels(channels);
       })
       .catch(() => {});
@@ -394,11 +447,15 @@ async function handleSavePage() {
   els.btnSavePage.disabled = true;
   setStatus(`Saving to ${channelLabel(ch)}...`);
   try {
-    await sendFromPopup(selectedChannel(), { body });
+    const destination = selectedChannel();
+    const saved = await sendFromPopup(destination, { body });
     if (!currentConnection(config)) return;
     markHubReachable();
+    const savedSlug = await syncRedirectedChannel(config, destination, saved, ch);
+    if (!currentConnection(config)) return;
+    const savedLabel = saved?.channel_slug ? `#${saved.channel_slug}` : channelLabel(savedSlug);
     if (els.pageNote.value === note) els.pageNote.value = '';
-    setStatus(`Saved page to ${channelLabel(ch)}`, 'ok');
+    setStatus(`Saved page to ${savedLabel}`, 'ok');
   } catch (err) {
     if (!currentConnection(config)) return;
     syncHubError(err);
@@ -677,18 +734,21 @@ async function handleUploadHarvest() {
 
     if (!currentConnection(config)) return;
     setStatus(`Uploading ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}...`);
-    await sendFromPopup(destination, { body, files });
+    const saved = await sendFromPopup(destination, { body, files });
     if (!currentConnection(config)) return;
     markHubReachable();
+    const savedSlug = await syncRedirectedChannel(config, destination, saved, ch);
+    if (!currentConnection(config)) return;
+    const savedLabel = saved?.channel_slug ? `#${saved.channel_slug}` : channelLabel(savedSlug);
     if (!failedUrls.length && els.harvestNote.value.trim() === note) els.harvestNote.value = '';
     for (const { url } of selected) if (!failedUrls.includes(url)) state.selectedUrls.delete(url);
     syncTileSelection();
     syncHarvestChrome();
 
     if (failedUrls.length > 0) {
-      setStatus(`Saved ${files.length} to ${channelLabel(ch)} (${failedUrls.length} blocked)`, 'ok');
+      setStatus(`Saved ${files.length} to ${savedLabel} (${failedUrls.length} blocked)`, 'ok');
     } else {
-      setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to ${channelLabel(ch)}`, 'ok');
+      setStatus(`Saved ${files.length} image${files.length === 1 ? '' : 's'} to ${savedLabel}`, 'ok');
     }
   } catch (err) {
     if (currentConnection(config)) {
@@ -1013,6 +1073,8 @@ async function handleDumpTabs({ closeAfter }) {
     markHubReachable();
     const savedCount = Number(res?.tab_count) || payloadTabs.length;
     clipSaved();
+    const savedSlug = await syncRedirectedChannel(config, target, res?.item, ch);
+    if (!currentConnection(config)) return;
     if (res?.item?.id) {
       await ext.storage.local.set({ lastDump: { hub: config.hubUrl, id: res.item.id } }).catch(() => {});
       if (!currentConnection(config)) return;
@@ -1040,11 +1102,11 @@ async function handleDumpTabs({ closeAfter }) {
       if (!currentConnection(config)) return;
       if (els.tabsTitle.value === draft) els.tabsTitle.value = '';
       const winSuffix = closeWindowCount > 1 ? ` across ${closeWindowCount} windows` : '';
-      setStatus(`Dumped ${savedCount} tabs & closed ${closedCount}${winSuffix} to #${ch}`, 'ok');
+      setStatus(`Dumped ${savedCount} tabs & closed ${closedCount}${winSuffix} to #${savedSlug}`, 'ok');
       await loadWindowTabs();
     } else {
       if (els.tabsTitle.value === draft) els.tabsTitle.value = '';
-      setStatus(`Dumped ${savedCount} ${savedCount === 1 ? 'tab' : 'tabs'} to #${ch}`, 'ok');
+      setStatus(`Dumped ${savedCount} ${savedCount === 1 ? 'tab' : 'tabs'} to #${savedSlug}`, 'ok');
     }
   } catch (err) {
     if (!currentConnection(config)) return;

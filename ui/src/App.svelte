@@ -241,7 +241,7 @@
   import { notifyUsageChanged, recordTargets, recordUsage, syncUsage } from './lib/usage';
   import { parseSearchFilters } from './lib/searchFilters';
   import { includeJumpTarget } from './lib/aroundTime';
-  import { installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
+  import { closeContextMenu, installLongPress, moreLikeThisAction, openButtonMenu, openContextMenu, subscribeContextMenu, type ContextMenuAction, type ContextMenuEntry } from './lib/contextMenu';
   import { continuesCapture } from './lib/feed';
   import { lenses, remapSidebarFavorites, sidebarStorageKey } from './lib/sidebar';
   import {
@@ -2656,6 +2656,7 @@
     channelRevision++;
     replaceChannels(nextChannels, { invalidSlugs, syncCaches: true });
     sidebarRef?.clearChannelSelection();
+    closeContextMenu();
     invalidateFeeds();
     scheduleSemanticRefresh();
     recentRevision++;
@@ -4620,6 +4621,7 @@
     });
     const removedActive = removedNav(activeNav);
     if (channel) {
+      closeContextMenu();
       channelRevision++;
       replaceChannels(remaining);
     }

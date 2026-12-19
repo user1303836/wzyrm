@@ -398,4 +398,20 @@ test('red-team regressions: HTTP abort after server merge, live SampleEditor rem
   await page.waitForURL(`**/#channel/${cafe.slug}`);
   await page.locator('main article').filter({ hasText: 'Espresso note' }).waitFor();
   await page.locator('main article').filter({ hasText: 'Matcha note' }).waitFor();
+
+  // 5. R5-UI-CONTEXTMENU: Open right-click ContextMenu on a source channel closes on remote merge.
+  const ctxA = await createChan('Ctx Menu A');
+  const ctxB = await createChan('Ctx Menu B');
+  await rail.locator(`[data-channel-drop-slug="${ctxA.slug}"]`).waitFor();
+  await rail.locator(`[data-channel-drop-slug="${ctxA.slug}"]`).click({ button: 'right' });
+  const ctxMenu = page.locator('[role="menu"]');
+  await ctxMenu.waitFor();
+  await ctxMenu.getByRole('menuitem', { name: /Rename Channel/i }).waitFor();
+
+  const mergeCtxRes = await api.post('/api/v1/channels/merge', {
+    data: { source_channel_ids: [ctxA.id, ctxB.id], name: 'Ctx Menu Merged' }
+  });
+  assert.equal(mergeCtxRes.status(), 200);
+  await ctxMenu.waitFor({ state: 'detached' });
+  await rail.locator('[data-channel-drop-slug="ctx-menu-merged"]').waitFor();
 });

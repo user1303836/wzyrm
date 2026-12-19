@@ -159,3 +159,98 @@ test('popup retry uses the selected channel ID after the old name is reassigned'
   await setImmediate();
   assert.deepEqual(requests, Array(2).fill('https://popup.test/api/v1/channels/original/items'));
 });
+
+test('merged lastChannelId resolves via channel redirect lookup and persists target', async t => {
+  const inputs = new Map();
+  const local = { hubUrl: 'https://popup.test', lastChannel: 'old-a', lastChannelId: 'id-old-a' };
+  const element = id => {
+    if (!inputs.has(id)) inputs.set(id, {
+      value: id === 'channel-select' ? '_' : '',
+      addEventListener(event, listener) { this[event] = listener; },
+      appendChild() {}, focus() {}, setAttribute() {}
+    });
+    return inputs.get(id);
+  };
+  globalThis.document = { getElementById: element, querySelectorAll: () => [], createElement: () => ({}) };
+  globalThis.chrome = {
+    storage: { local: { get: async () => local, set: async patch => Object.assign(local, patch) } },
+    tabs: { query: async () => [{ id: 1, url: 'https://page.test/', title: 'Note', incognito: true }] },
+    runtime: { sendMessage: async () => {} }
+  };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.chrome;
+  });
+  const lookups = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/api/v1/channels')) {
+      return Response.json([
+        { id: 'id-first', slug: 'general', name: 'General' },
+        { id: 'id-merged', slug: 'merged-c', name: 'Merged C' }
+      ]);
+    }
+    if (url.endsWith('/api/v1/channels/id-old-a')) {
+      lookups.push(url);
+      return Response.json({ id: 'id-merged', slug: 'merged-c', name: 'Merged C' });
+    }
+    return Response.json({ error: 'unexpected' }, { status: 404 });
+  });
+  await import('../popup.js?' + encodeURIComponent(t.name));
+  await setImmediate();
+  assert.deepEqual(lookups, ['https://popup.test/api/v1/channels/id-old-a']);
+  assert.equal(element('channel-select').value, 'merged-c');
+  assert.equal(element('btn-save-page').textContent, 'Save to #merged-c');
+  assert.equal(local.lastChannel, 'merged-c');
+  assert.equal(local.lastChannelId, 'id-merged');
+});
+
+test('popup page save and tab dump show redirected merged slug and refresh stale dropdown', async t => {
+  let liveChannels = [
+    { id: 'id-other', slug: 'other', name: 'Other' },
+    { id: 'id-old-a', slug: 'old-a', name: 'Old A' }
+  ];
+  const { element, local } = await openPopup(t, () => liveChannels, 'old-a');
+  assert.equal(element('channel-select').value, 'old-a');
+  await element('channel-select').change();
+
+  // Simulate desktop merge while popup stays open on #old-a.
+  liveChannels = [
+    { id: 'id-other', slug: 'other', name: 'Other' },
+    { id: 'id-merged-c', slug: 'merged-c', name: 'Merged C' }
+  ];
+  globalThis.fetch.mock.mockImplementation(async url => {
+    if (url.endsWith('/api/v1/channels')) return Response.json(liveChannels);
+    if (url.endsWith('/api/v1/channels/id-old-a/items')) {
+      return Response.json({ id: 'item-1', channel_id: 'id-merged-c', channel_slug: 'merged-c' });
+    }
+    if (url.endsWith('/api/v1/channels/id-merged-c/tab-dumps')) {
+      return Response.json({ item: { id: 'dump-1', channel_id: 'id-final-d', channel_slug: 'final-d' }, tab_count: 1 });
+    }
+    return Response.json({ error: 'unexpected' }, { status: 404 });
+  });
+
+  element('btn-save-page').click();
+  await setImmediate();
+  assert.equal(element('status-msg').textContent, 'Saved page to #merged-c');
+  assert.equal(element('channel-select').value, 'merged-c');
+  assert.equal(local.lastChannel, 'merged-c');
+  assert.equal(local.lastChannelId, 'id-merged-c');
+
+  // Now merge #merged-c -> #final-d while popup is open on #merged-c and dump tabs.
+  liveChannels = [
+    { id: 'id-other', slug: 'other', name: 'Other' },
+    { id: 'id-final-d', slug: 'final-d', name: 'Final D' }
+  ];
+  document.createElement = document.createDocumentFragment = () => ({
+    dataset: {}, addEventListener() {}, appendChild() {}
+  });
+  chrome.tabs.query = async () => [{ id: 1, windowId: 7, url: 'https://page.test/', title: 'Note' }];
+  element('btn-refresh-tabs').click();
+  await setImmediate();
+  element('btn-dump-keep').click();
+  await setImmediate();
+  assert.equal(element('status-msg').textContent, 'Dumped 1 tab to #final-d');
+  assert.equal(element('channel-select').value, 'final-d');
+  assert.equal(local.lastChannel, 'final-d');
+  assert.equal(local.lastChannelId, 'id-final-d');
+});
