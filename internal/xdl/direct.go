@@ -50,7 +50,7 @@ func publicRedirect(req *http.Request, via []*http.Request) error {
 		return errors.New("too many redirects")
 	}
 	req.Header.Del("Referer")
-	if len(via) > 0 && via[0].Header.Get("Authorization") != "" {
+	if len(via) > 0 && (via[0].Header.Get("Authorization") != "" || via[0].Method == http.MethodPost) {
 		return http.ErrUseLastResponse
 	}
 	return checkPublicURL(req.URL)
@@ -59,7 +59,15 @@ func publicRedirect(req *http.Request, via []*http.Request) error {
 // safeDialContext checks every DNS answer and dials the checked IP directly.
 func (w *Worker) request(ctx context.Context, method, raw string, headers http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, raw, nil)
-	if err != nil || checkPublicURL(req.URL) != nil {
+	if err != nil {
+		return nil, errBlockedURL
+	}
+	return w.doPublic(req, headers)
+}
+
+func (w *Worker) doPublic(req *http.Request, headers http.Header) (*http.Response, error) {
+	ctx := req.Context()
+	if checkPublicURL(req.URL) != nil {
 		return nil, errBlockedURL
 	}
 	req.Header.Set("User-Agent", userAgent)
@@ -122,6 +130,10 @@ func (w *Worker) probeFile(ctx context.Context, raw string) bool {
 	return false
 }
 
+type fileHTTPError struct{ status int }
+
+func (e *fileHTTPError) Error() string { return fmt.Sprintf("file returned HTTP %d", e.status) }
+
 type remoteFile struct {
 	URL          string
 	Filename     string
@@ -141,8 +153,11 @@ func (w *Worker) downloadFile(ctx context.Context, item *model.Item, f remoteFil
 }
 
 func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile, resp *http.Response, hashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
+	if resp.StatusCode == 429 {
+		return nil, errSourceLimited
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("file returned HTTP %d", resp.StatusCode)
+		return nil, &fileHTTPError{resp.StatusCode}
 	}
 	if resp.ContentLength > maxBytes {
 		return nil, errDownloadLimit
@@ -177,6 +192,15 @@ func (w *Worker) attachFile(ctx context.Context, item *model.Item, f remoteFile,
 	suffix := strings.ToLower(path.Ext(name))
 	detected := sniffFile(header, ct, suffix)
 	var kind, mt string
+	// Some image CDNs transcode JPEG paths to WebP or AVIF. Require a
+	// positive MIME and signature match before correcting those extensions.
+	if f.Metadata != nil && strings.HasPrefix(fileTypes[suffix], "image/") && strings.HasPrefix(ct, "image/") && ct == fileTypes[detected] && ct != fileTypes[suffix] {
+		name = strings.TrimSuffix(name, path.Ext(name)) + detected
+		suffix = detected
+	}
+	if detected == ".ogv" && suffix == ".ogg" {
+		suffix = detected
+	}
 	if detected == "" && f.Shared && fileTypes[suffix] == "" {
 		mt = sharedFileType(suffix, ct, header)
 		if mt == "" {
@@ -257,7 +281,7 @@ func shortFilename(name string, limit int) string {
 
 var fileTypes = map[string]string{
 	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml", ".avif": "image/avif",
-	".wav": "audio/wav", ".wave": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aif": "audio/aiff", ".aiff": "audio/aiff", ".m4a": "audio/mp4",
+	".wav": "audio/wav", ".wave": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogv": "video/ogg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aif": "audio/aiff", ".aiff": "audio/aiff", ".m4a": "audio/mp4",
 	".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
 	".pdf": "application/pdf", ".epub": "application/epub+zip", ".mid": "audio/midi", ".midi": "audio/midi", ".psd": "image/vnd.adobe.photoshop",
 	".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
@@ -277,7 +301,9 @@ func compatibleType(ct, ext string) bool {
 		return ext == ".flac"
 	case "audio/mp3", "audio/x-mp3":
 		return ext == ".mp3"
-	case "application/ogg", "audio/opus":
+	case "application/ogg":
+		return ext == ".ogg" || ext == ".opus" || ext == ".ogv"
+	case "audio/opus":
 		return ext == ".ogg" || ext == ".opus"
 	case "audio/x-aiff":
 		return ext == ".aiff"
@@ -319,9 +345,10 @@ func sniffFile(b []byte, ct, suffix string) string {
 		if bytes.Contains(b, []byte("OpusHead")) {
 			return ".opus"
 		}
-		if !bytes.Contains(b, []byte("theora")) {
-			return ".ogg"
+		if bytes.Contains(b, []byte("theora")) {
+			return ".ogv"
 		}
+		return ".ogg"
 	case len(b) >= 10 && starts("ID3") && b[3] >= 2 && b[3] <= 4, len(b) >= 4 && b[0] == 0xff && b[1]&0xe6 == 0xe2 && b[2]&0xf0 != 0xf0 && b[2]&12 != 12:
 		return ".mp3"
 	case len(b) >= 12 && string(b[4:8]) == "ftyp":

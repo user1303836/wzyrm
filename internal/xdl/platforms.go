@@ -53,6 +53,14 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "streamable", Label: "Streamable", extract: (*Worker).streamable, HasFallback: true},
 	{ID: "freesound", Label: "Freesound", extract: (*Worker).freesound},
 	{ID: "apple_podcasts", Label: "Apple Podcasts", extract: (*Worker).applePodcasts},
+	{ID: "cosmos", Label: "Cosmos", extract: (*Worker).cosmos},
+	{ID: "behance", Label: "Behance", extract: (*Worker).behance},
+	{ID: "artstation", Label: "ArtStation", extract: (*Worker).artstation},
+	{ID: "flickr", Label: "Flickr", extract: (*Worker).flickr},
+	{ID: "tumblr", Label: "Tumblr", extract: (*Worker).tumblr},
+	{ID: "wikimedia", Label: "Wikimedia Commons", extract: (*Worker).wikimedia},
+	{ID: "substack", Label: "Substack", extract: (*Worker).substack, HasFallback: true},
+	{ID: "bandlab", Label: "BandLab", extract: (*Worker).bandlab, HasFallback: true, AudioOnly: true},
 }
 
 var platformByID = func() map[string]PlatformSpec {

@@ -57,6 +57,8 @@ ytdlp_path = ""
 # arena_token = ""
 # Optional Freesound API key. WZYRM_FREESOUND_TOKEN takes precedence.
 # freesound_token = ""
+# Optional for longer Flickr albums. WZYRM_FLICKR_API_KEY takes precedence.
+# flickr_api_key = ""
 # Generate image thumbnails, video poster frames, hover sprites, and audio waveform peaks asynchronously
 enable_processing = true
 # Enable OpenGraph link unfurling + readable article archiving
@@ -90,6 +92,14 @@ max_download_mb = 500
 # streamable = true
 # freesound = true
 # apple_podcasts = true
+# cosmos = true
+# behance = true
+# artstation = true
+# flickr = true
+# tumblr = true
+# wikimedia = true
+# substack = true
+# bandlab = true
 
 [ttl]
 # How often to sweep expired unpinned items (e.g. scratchpad #_ channel)

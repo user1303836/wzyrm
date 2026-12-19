@@ -1866,6 +1866,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	// itemIDFilter has already copied the bindings, so the ID buffer can be reused.
 	fileIDs := slices.Grow(ids[:0], fileCount)
 	for i := range items {
+		orderSourceFiles(items[i].Attachments)
 		for j := range items[i].Attachments {
 			file := &items[i].Attachments[j]
 			files[file.ID] = file
@@ -2603,6 +2604,29 @@ func (d *DB) GetAttachment(ctx context.Context, id string) (*model.Attachment, e
 		return nil, err
 	}
 	return &a, nil
+}
+
+// Files filled in by a retry may have been created after later album
+// entries. Keep uploads and files from other links in their existing slots.
+func orderSourceFiles(files []model.Attachment) {
+	if len(files) < 2 {
+		return
+	}
+	groups := make(map[string][]int)
+	for i, f := range files {
+		if id, _ := f.Metadata["source_link_id"].(string); id != "" {
+			groups[id] = append(groups[id], i)
+		}
+	}
+	for _, indexes := range groups {
+		position := func(i int) float64 { p, _ := files[indexes[i]].Metadata["source_position"].(float64); return p }
+		for i := 1; i < len(indexes); i++ {
+			for j := i; j > 0 && position(j) < position(j-1); j-- {
+				a, b := indexes[j], indexes[j-1]
+				files[a], files[b] = files[b], files[a]
+			}
+		}
+	}
 }
 
 func hydrateAttachmentTags(ctx context.Context, q sqlQueryer, files map[string]*model.Attachment, ids []string) error {

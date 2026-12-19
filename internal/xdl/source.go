@@ -2,6 +2,7 @@ package xdl
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ type extractor func(*Worker, context.Context, MediaLink, int64) (sourcePost, err
 type sourcePost struct {
 	Title, Creator, License, Detail string
 	Text, Markdown                  string
+	Incomplete                      string
 	Files                           []remoteFile
 }
 
@@ -43,7 +45,7 @@ func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin strin
 	}
 	if linkID != "" && (p.Title != "" || p.Text != "") {
 		u, _ := url.Parse(link.CanonicalURL)
-		byline := join(" · ", p.Creator, p.Detail, p.License)
+		byline := join(" · ", p.Creator, p.Detail, p.License, p.Incomplete)
 		embed := model.LinkEmbed{
 			ID: linkID, CanonicalURL: link.CanonicalURL, Domain: strings.TrimPrefix(u.Hostname(), "www."),
 			Title: buildConcisePreview(p.Title, 512), Description: buildConcisePreview(first(byline, p.Text), 420),
@@ -63,11 +65,21 @@ func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin strin
 	}
 	if err == nil {
 		seen := map[string]bool{}
+		for _, file := range item.Attachments {
+			if id, _ := file.Metadata["source_link_id"].(string); id != "" && id == linkID {
+				if key, _ := file.Metadata["source_asset"].(string); key != "" {
+					seen[key] = true
+				}
+			}
+		}
+		var missing int
 		for i, file := range p.Files {
-			if seen[file.URL] {
+			// A retry after a partial album must skip files already archived.
+			key := fmt.Sprintf("%x", sha256.Sum256([]byte(file.URL)))
+			if seen[key] {
 				continue
 			}
-			seen[file.URL] = true
+			seen[key] = true
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -75,6 +87,7 @@ func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin strin
 				file.Metadata = map[string]any{}
 			}
 			file.Metadata["source_platform"] = link.Platform
+			file.Metadata["source_asset"] = key
 			file.Metadata["source_position"] = i + 1
 			for key, v := range map[string]string{"source_link_id": linkID, "source_title": p.Title, "source_creator": p.Creator, "source_license": p.License, "source_detail": p.Detail} {
 				if v != "" && file.Metadata[key] == nil {
@@ -90,12 +103,24 @@ func (w *Worker) archiveSource(ctx context.Context, spec PlatformSpec, bin strin
 				_, err = w.downloadFile(ctx, item, file, hashes, maxBytes)
 			}
 			if err != nil {
+				var remote *fileHTTPError
+				if len(p.Files) > 1 && (errors.Is(err, errInvalidFile) || errors.Is(err, errDownloadLimit) || errors.As(err, &remote)) {
+					missing++
+					err = nil
+					continue
+				}
 				if i > 0 || len(p.Files) > 1 {
 					return fmt.Errorf("file %d of %d: %w", i+1, len(p.Files), err)
 				}
 				break
 			}
 		}
+		if missing > 0 && err == nil {
+			return fmt.Errorf("%d of %d files were unavailable or exceeded the limit", missing, len(p.Files))
+		}
+	}
+	if err == nil && p.Incomplete != "" {
+		return errors.New(p.Incomplete)
 	}
 	if err == nil || !spec.HasFallback || !canRetrySource(err) || ctx.Err() != nil {
 		return err

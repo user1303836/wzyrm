@@ -682,7 +682,8 @@ func ClassifyAttachment(filename, mimeType string) (kind string, normalizedMime 
 	case ".aif", ".aiff":
 		mt = "audio/aiff"
 	case ".ogg", ".opus":
-		mt = "audio/ogg"
+		if mt!="video/ogg" {mt="audio/ogg"}
+	case ".ogv":mt="video/ogg"
 	case ".m4a":
 		mt = "audio/mp4"
 	case ".mp3":
