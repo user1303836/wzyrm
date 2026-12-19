@@ -1,22 +1,65 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
+  import { resolveAssetUrl } from '../lib/api';
+  import { isMeaningfulFigureCaption, linkMediaMap } from '../lib/article';
   import { channelLabel } from '../lib/channels';
   import { parseMarkdown, type Block, type Inline } from '../lib/markdown';
+  import type { LinkMedia } from '../lib/types';
   import CodeBlock from './CodeBlock.svelte';
+  import FigureZoomModal from './FigureZoomModal.svelte';
   import Icon from './Icon.svelte';
   import TagLabel from './TagLabel.svelte';
 
-  let { body, itemId, compact = false, article, onClickTag, onJumpChannel }: {
+  let { body, itemId, compact = false, article, media, onClickTag, onJumpChannel }: {
     body: string | Block[];
     itemId?: string;
     compact?: boolean;
     article?: 'inline' | 'reader' | 'preview';
+    media?: LinkMedia[];
     onClickTag?: (name: string) => void;
     onJumpChannel?: (slug: string) => void;
   } = $props();
 
   const blocks = $derived(typeof body === 'string' ? parseMarkdown(compact ? body.slice(0, 800) : body) : body);
   const revealed = new SvelteSet<Inline>();
+  const failedMedia = new SvelteSet<string>();
+  const canRenderFigures = $derived(!compact && (article === 'reader' || article === 'inline'));
+  const mediaByUrl = $derived(canRenderFigures && media?.length ? linkMediaMap(media) : null);
+
+  let zoomed = $state<{ media: LinkMedia; alt: string; sourceUrl: string } | null>(null);
+
+  type ImageInline = Extract<Inline, { kind: 'image' }>;
+
+  function cachedFigure(node: ImageInline): LinkMedia | undefined {
+    if (!mediaByUrl) return undefined;
+    const key = node.src ?? node.href;
+    const hit = mediaByUrl.get(key) ?? mediaByUrl.get(node.href);
+    if (!hit || failedMedia.has(hit.blob_url)) return undefined;
+    return hit;
+  }
+
+  function standaloneFigure(block: Block): { node: ImageInline; media: LinkMedia } | undefined {
+    if (!mediaByUrl || block.kind !== 'paragraph') return undefined;
+    let found: ImageInline | undefined;
+    for (const child of block.children) {
+      if (child.kind === 'image') {
+        if (found) return undefined;
+        found = child;
+      } else if (child.kind === 'text' && !child.value.trim()) {
+        continue;
+      } else {
+        return undefined;
+      }
+    }
+    if (!found) return undefined;
+    const hit = cachedFigure(found);
+    return hit ? { node: found, media: hit } : undefined;
+  }
+
+  function isItalicCaptionBlock(block?: Block): boolean {
+    if (!block || block.kind !== 'paragraph' || block.children.length !== 1) return false;
+    return block.children[0].kind === 'em';
+  }
 </script>
 
 {#snippet inline(nodes: Inline[], interactive: boolean)}
@@ -39,9 +82,33 @@
         #{node.value}
       {/if}
     {:else if node.kind === 'image'}
-      <a class="figure" href={node.href} target="_blank" rel="noopener noreferrer">
-        <Icon name="image" size={14} />{node.value || 'View image'}
-      </a>
+      {@const cached = cachedFigure(node)}
+      {#if cached}
+        {@const needsMat = Boolean(cached.transparent || cached.mime_type === 'image/svg+xml')}
+        <button
+          type="button"
+          class="inline-figure-frame"
+          class:has-mat={needsMat}
+          data-article-figure-inline
+          aria-label={isMeaningfulFigureCaption(node.value) ? `Inspect ${node.value}` : 'Inspect image'}
+          onclick={() => { zoomed = { media: cached, alt: node.value, sourceUrl: node.href }; }}
+        >
+          <img
+            src={resolveAssetUrl(cached.blob_url)}
+            alt={node.value || ''}
+            width={cached.width || undefined}
+            height={cached.height || undefined}
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+            onerror={() => failedMedia.add(cached.blob_url)}
+          />
+        </button>
+      {:else}
+        <a class="figure" href={node.href} target="_blank" rel="noopener noreferrer">
+          <Icon name="image" size={14} />{node.value || 'View image'}
+        </a>
+      {/if}
     {:else if node.kind === 'link' || node.kind === 'url'}
       {@const href = node.kind === 'link' ? node.href : node.value}
       {#if interactive}
@@ -74,8 +141,36 @@
 {/snippet}
 
 {#snippet content(parts: Block[])}
-  {#each parts as block}
-    {#if block.kind === 'fence'}
+  {#each parts as block, idx}
+    {@const fig = standaloneFigure(block)}
+    {#if fig}
+      {@const needsMat = Boolean(fig.media.transparent || fig.media.mime_type === 'image/svg+xml')}
+      {@const showCaption = isMeaningfulFigureCaption(fig.node.value) && !isItalicCaptionBlock(parts[idx + 1])}
+      <figure class="article-figure" data-article-figure>
+        <button
+          type="button"
+          class="article-figure-frame"
+          class:has-mat={needsMat}
+          class:is-svg={fig.media.mime_type === 'image/svg+xml'}
+          aria-label={isMeaningfulFigureCaption(fig.node.value) ? `Inspect ${fig.node.value}` : 'Inspect figure'}
+          onclick={() => { zoomed = { media: fig.media, alt: fig.node.value, sourceUrl: fig.node.href }; }}
+        >
+          <img
+            src={resolveAssetUrl(fig.media.blob_url)}
+            alt={fig.node.value || ''}
+            width={fig.media.width || undefined}
+            height={fig.media.height || undefined}
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+            onerror={() => failedMedia.add(fig.media.blob_url)}
+          />
+        </button>
+        {#if showCaption}
+          <figcaption class="article-figcaption">{fig.node.value.trim()}</figcaption>
+        {/if}
+      </figure>
+    {:else if block.kind === 'fence'}
       {#key block.value}
         <CodeBlock code={block.value} language={block.language} {itemId} compact={compact || article === 'preview'} />
       {/key}
@@ -106,6 +201,15 @@
 {/snippet}
 
 <div data-message-body={!article || undefined} data-article-body={article} class="message-body" class:compact>{@render content(blocks)}</div>
+
+{#if zoomed}
+  <FigureZoomModal
+    media={zoomed.media}
+    alt={zoomed.alt}
+    sourceUrl={zoomed.sourceUrl}
+    onClose={() => { zoomed = null; }}
+  />
+{/if}
 
 <style>
   .message-body {
@@ -204,9 +308,67 @@
     font-size: .9em;
   }
   .figure :global(svg) { flex: none; align-self: center; }
-  [data-article-body] p:has(> .figure:only-child) + p:has(> em:only-child) {
-    margin-top: .3em;
-    color: var(--ink-secondary);
-    font-size: .92em;
+  .article-figure {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 100%;
+  }
+  .article-figure-frame, .inline-figure-frame {
+    display: inline-flex;
+    max-width: 100%;
+    padding: 0;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+    background: transparent;
+    cursor: zoom-in;
+    transition: border-color 120ms ease;
+  }
+  .inline-figure-frame {
+    margin: 6px 0;
+    vertical-align: middle;
+  }
+  .article-figure-frame:hover, .inline-figure-frame:hover {
+    border-color: var(--border-strong);
+  }
+  .article-figure-frame:focus-visible, .inline-figure-frame:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .article-figure-frame.has-mat, .inline-figure-frame.has-mat {
+    background: var(--figure-mat);
+    padding: 10px;
+  }
+  .article-figure-frame img, .inline-figure-frame img {
+    display: block;
+    max-width: 100%;
+    width: auto;
+    height: auto;
+    max-height: 460px;
+    object-fit: contain;
+  }
+  [data-article-body="reader"] .article-figure-frame img,
+  [data-article-body="reader"] .inline-figure-frame img {
+    max-height: min(68vh, 620px);
+  }
+  .article-figure-frame.is-svg img {
+    min-width: min(260px, 100%);
+  }
+  .article-figcaption {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ink-muted);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  [data-article-body] p:has(> .figure:only-child) + p:has(> em:only-child),
+  [data-article-body] .article-figure + p:has(> em:only-child) {
+    margin-top: .35em;
+    color: var(--ink-muted);
+    font-size: 12.5px;
+    line-height: 1.45;
   }
 </style>

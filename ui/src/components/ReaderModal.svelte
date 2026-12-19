@@ -3,6 +3,7 @@
   import SaveNotice from './SaveNotice.svelte';
   import RichText from './RichText.svelte';
   import { articleContent } from '../lib/article';
+  import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import type { Item, LinkEmbed, MatchContext } from '../lib/types';
   import { highlightPassage } from '../lib/quickFind';
@@ -15,7 +16,7 @@
   import Icon from './Icon.svelte';
 
   let {
-    link, libraryId, quote, highlightQuery, channel, onSaved, onClose
+    link, libraryId, quote, highlightQuery, channel, onSaved, onItemUpdated, onClose
   }: {
     link: LinkEmbed | null;
     libraryId: string | null;
@@ -23,8 +24,12 @@
     highlightQuery?: MatchContext;
     channel?: string;
     onSaved: (item: Item) => SavedLink;
+    onItemUpdated?: (item: Item) => void;
     onClose: () => void;
   } = $props();
+
+  const activeLink = $derived(link ? resolvedLinkEmbed(link) : null);
+  const activeLinkId = $derived(activeLink?.id ?? null);
 
   let article = $state<HTMLElement>();
   let selection = $state<{ text: string; offset: number; x: number; y: number } | null>(null);
@@ -59,10 +64,16 @@
   }
 
   $effect(() => {
-    if (!article || !link) return;
+    if (activeLink) {
+      ensureLinkMediaCached(activeLink, (item) => onItemUpdated?.(item));
+    }
+  });
+
+  $effect(() => {
+    if (!article || !activeLinkId) return;
     const scroller = article.parentElement!;
     const library = libraryId;
-    const id = link.id;
+    const id = activeLinkId;
     scroller.scrollTop = readingPosition(library, id, { highlightQuery, quote });
     document.addEventListener('selectionchange', trackSelection);
     window.addEventListener('resize', trackSelection);
@@ -137,7 +148,7 @@
     }
   }
 
-  const content = $derived(link ? articleContent(link) : null);
+  const content = $derived(activeLink ? articleContent(activeLink) : null);
 
   async function copyText(event: MouseEvent, text?: string) {
     if (!text) return;
@@ -212,7 +223,7 @@
               {#if content.summary}<p>{content.summary}</p>{/if}
             </header>
           {/if}
-          <RichText body={content.blocks} itemId={link.item_id} article="reader" />
+          <RichText body={content.blocks} itemId={link.item_id} article="reader" media={activeLink?.media} />
         </article>
       </div>
     </div>

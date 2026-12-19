@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/net/html"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/events"
@@ -26,8 +27,9 @@ type Worker struct {
 	bus       *events.Bus
 	client    *http.Client
 	fxAPIBase string
-	enabled   bool
-	notify    chan struct{}
+	enabled      bool
+	notify       chan struct{}
+	hydrateGroup singleflight.Group
 }
 
 func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *events.Bus) *Worker {
@@ -49,6 +51,9 @@ func NewWorker(enabled bool, database *db.DB, store *storage.Manager, bus *event
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 6 {
 					return errors.New("too many redirects")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return errors.New("unsupported redirect scheme")
 				}
 				return nil
 			},
@@ -185,6 +190,10 @@ func (w *Worker) processLink(ctx context.Context, l model.LinkEmbed) {
 	if meta.FaviconURL != "" {
 		l.FaviconHash = w.cacheRemoteImage(ctx, meta.FaviconURL, 512*1024)
 	}
+	if l.ArticleMarkdown != "" {
+		l.Media = w.cacheArticleImages(ctx, l.ArticleMarkdown)
+	}
+	l.MediaHydrated = true
 
 	ev, err := w.db.FinishUnfurl(ctx, l)
 	if err == nil && ev != nil {
@@ -375,6 +384,10 @@ var (
 		_, n, _ := net.ParseCIDR("0.0.0.0/8")
 		return n
 	}()
+	nat64Net = func() *net.IPNet {
+		_, n, _ := net.ParseCIDR("64:ff9b::/96")
+		return n
+	}()
 )
 
 func isBlockedIP(ip net.IP) bool {
@@ -394,6 +407,9 @@ func isBlockedIP(ip net.IP) bool {
 		return true
 	}
 	if thisNet != nil && thisNet.Contains(ip) {
+		return true
+	}
+	if nat64Net != nil && nat64Net.Contains(ip) {
 		return true
 	}
 	return false

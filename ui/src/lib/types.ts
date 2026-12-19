@@ -87,6 +87,16 @@ export interface Attachment {
   created_at: string;
 }
 
+export interface LinkMedia {
+  url: string;
+  blob_url: string;
+  mime_type?: string;
+  width?: number;
+  height?: number;
+  size_bytes?: number;
+  transparent?: boolean;
+}
+
 export interface LinkEmbed {
   id: string;
   item_id: string;
@@ -100,6 +110,8 @@ export interface LinkEmbed {
   favicon_url?: string;
   article_markdown?: string;
   article_text?: string;
+  media?: LinkMedia[];
+  media_hydrated?: boolean;
   status: 'pending' | 'ready' | 'failed';
   created_at: string;
 }

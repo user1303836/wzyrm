@@ -93,7 +93,7 @@ function buildEntry(item: Item, attachment?: Attachment): ShelfEntry | undefined
     item: {
       ...rest,
       attachments: file ? undefined : attachments?.map(snapshot),
-      links: links?.map(({ article_markdown, article_text, ...link }) => link)
+      links: links?.map(({ article_markdown, article_text, media, ...link }) => link)
     },
     attachment: file,
     region: region ? snapshot(region) : undefined,

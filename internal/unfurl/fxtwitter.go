@@ -322,12 +322,22 @@ func (w *Worker) processXStatusLink(ctx context.Context, l model.LinkEmbed, user
 	if ext.AvatarURL != "" {
 		favHash = w.cacheRemoteImage(ctx, ext.AvatarURL, 512*1024)
 	}
+	media := w.cacheArticleImages(ctx, ext.ArticleMarkdown)
 
-	ev, err := w.db.UpdateLinkEmbedWithArticle(
-		ctx, l.ID, canonicalURL, "x.com",
-		ext.Title, ext.Description, imgHash, favHash,
-		ext.ArticleMarkdown, ext.ArticleText, "ready",
-	)
+	ev, err := w.db.MergeLinkEmbed(ctx, model.LinkEmbed{
+		ID:              l.ID,
+		CanonicalURL:    canonicalURL,
+		Domain:          "x.com",
+		Title:           ext.Title,
+		Description:     ext.Description,
+		ImageBlobHash:   imgHash,
+		FaviconHash:     favHash,
+		ArticleMarkdown: ext.ArticleMarkdown,
+		ArticleText:     ext.ArticleText,
+		Media:           media,
+		MediaHydrated:   true,
+		Status:          "ready",
+	})
 	if err != nil {
 		return false
 	}

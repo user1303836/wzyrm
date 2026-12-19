@@ -1,0 +1,220 @@
+package api
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/user1303836/wzyrm/internal/backup"
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/events"
+	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/plugins"
+	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/unfurl"
+)
+
+func newTestServerWithUnfurl(t *testing.T, client *http.Client) (*Server, *db.DB) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	cfg.Media.EnableUnfurl = true
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	storeMgr, err := storage.NewManager(cfg)
+	if err != nil {
+		t.Fatalf("storage.NewManager: %v", err)
+	}
+	bus := events.NewBus()
+	unfurlW := unfurl.NewWorker(true, database, storeMgr, bus)
+	if client != nil {
+		unfurlW.SetHTTPClient(client)
+	}
+	srv := NewServer(cfg, database, storeMgr, bus, nil, unfurlW, plugins.NewManager(cfg.PluginsDir(), bus), nil)
+	return srv, database
+}
+
+func makeTestPNGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 30, G: 120, B: 220, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestAVIFBytes() []byte {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.BigEndian, uint32(24))
+	b.WriteString("ftypavif")
+	_ = binary.Write(&b, binary.BigEndian, uint32(0))
+	b.WriteString("mif1avif")
+	return b.Bytes()
+}
+
+func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
+	ctx := t.Context()
+	pngBytes := makeTestPNGBytes(t, 96, 64)
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><script>alert(1)</script><rect width="200" height="100" fill="#111"/></svg>`)
+	avifBytes := makeTestAVIFBytes()
+
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fig1.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/diag.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(svgBytes)
+		case "/pic.avif":
+			w.Header().Set("Content-Type", "image/avif")
+			_, _ = w.Write(avifBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer remote.Close()
+
+	srcSrv, srcDB := newTestServerWithUnfurl(t, remote.Client())
+	ch, _ := srcDB.GetChannel(ctx, "general")
+	item, _, err := srcDB.CreateItem(ctx, db.CreateItemInput{
+		ChannelID: ch.ID,
+		Body:      "https://example.org/essay",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "Essay intro.\n\n![Figure 1](" + remote.URL + "/fig1.png)\n\n![Vector](" + remote.URL + "/diag.svg)\n\n![AVIF](" + remote.URL + "/pic.avif)"
+	if _, err := srcDB.UpdateLinkEmbedWithArticle(ctx, item.Links[0].ID, "https://example.org/essay", "example.org", "Essay", "Summary", "", "", md, "Essay intro.", "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only token must be rejected on cache-media endpoint.
+	roTok, _, err := srcDB.CreateAPIToken(ctx, "ro", []string{"channels:read", "items:read:*", "attachments:read"}, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roRec := doReq(srcSrv.Handler(), http.MethodPost, "/api/v1/links/"+item.Links[0].ID+"/cache-media", nil, map[string]string{
+		"Authorization": "Bearer " + roTok,
+	})
+	if roRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only token, got %d: %s", roRec.Code, roRec.Body.String())
+	}
+
+	// 2. Owner request hydrates all 3 images cleanly.
+	rec := doReq(srcSrv.Handler(), http.MethodPost, "/api/v1/links/"+item.Links[0].ID+"/cache-media", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cache-media returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Link model.LinkEmbed `json:"link"`
+		Item model.Item      `json:"item"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Link.MediaHydrated || len(resp.Link.Media) != 3 {
+		t.Fatalf("expected 3 hydrated media entries, got %+v", resp.Link)
+	}
+
+	mediaByMime := make(map[string]model.LinkMedia)
+	for _, m := range resp.Link.Media {
+		mediaByMime[m.MimeType] = m
+	}
+
+	// 3. Verify served Content-Type and strict SVG sandbox/nosniff/attachment headers.
+	svgRec := doReq(srcSrv.Handler(), http.MethodGet, mediaByMime["image/svg+xml"].BlobURL, nil, nil)
+	if svgRec.Code != http.StatusOK {
+		t.Fatalf("SVG blob GET returned %d", svgRec.Code)
+	}
+	if ct := svgRec.Header().Get("Content-Type"); ct != "image/svg+xml" {
+		t.Fatalf("SVG Content-Type = %q, want image/svg+xml", ct)
+	}
+	if csp := svgRec.Header().Get("Content-Security-Policy"); csp != "sandbox" {
+		t.Fatalf("SVG CSP = %q, want sandbox", csp)
+	}
+	if nosniff := svgRec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("SVG nosniff = %q", nosniff)
+	}
+	if disp := svgRec.Header().Get("Content-Disposition"); disp != "attachment" {
+		t.Fatalf("SVG Content-Disposition = %q, want attachment", disp)
+	}
+	if !strings.Contains(svgRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("SVG Cache-Control missing immutable: %q", svgRec.Header().Get("Cache-Control"))
+	}
+
+	avifRec := doReq(srcSrv.Handler(), http.MethodGet, mediaByMime["image/avif"].BlobURL, nil, nil)
+	if avifRec.Code != http.StatusOK || avifRec.Header().Get("Content-Type") != "image/avif" {
+		t.Fatalf("AVIF blob GET = %d ct=%q", avifRec.Code, avifRec.Header().Get("Content-Type"))
+	}
+
+	// 4. Verify Hub Handoff transfers all cached inline article image blobs to Hub B!
+	dstSrv, _ := newTestServerWithUnfurl(t, nil)
+	dstTS := httptest.NewServer(dstSrv.Handler())
+	defer dstTS.Close()
+
+	srcSrv.runLibraryHandoff(dstTS.URL, "", false)
+	if srcSrv.handoffState.Phase != "completed" {
+		t.Fatalf("handoff failed: %+v", srcSrv.handoffState)
+	}
+	for mime, m := range mediaByMime {
+		gotDst := doReq(dstSrv.Handler(), http.MethodGet, m.BlobURL, nil, nil)
+		if gotDst.Code != http.StatusOK {
+			t.Fatalf("handoff destination missing %s blob %s: HTTP %d", mime, m.BlobURL, gotDst.Code)
+		}
+	}
+
+	// 5. Verify Backup + Restore preserves inline article image blobs and DB rows!
+	bDir := t.TempDir()
+	bMgr := backup.NewManager(srcSrv.cfg, srcDB, srcSrv.store)
+	key := bMgr.IssueKey()
+	if _, err := bMgr.Configure(ctx, backup.Setup{
+		BackupConfig: backup.BackupConfig{Provider: "folder", Destination: bDir},
+		RecoveryKey:  key,
+		KeySaved:     true,
+	}); err != nil {
+		t.Fatalf("backup Configure: %v", err)
+	}
+	_, mf, err := bMgr.Run(ctx)
+	if err != nil {
+		t.Fatalf("backup Run: %v", err)
+	}
+
+	restoredSrv, restoredDB := newTestServerWithUnfurl(t, nil)
+	rMgr := backup.NewManager(restoredSrv.cfg, restoredDB, restoredSrv.store)
+	if _, err := rMgr.Recover(ctx, backup.RestoreRequest{
+		Source:         backup.Source{Provider: "folder", Path: bDir, RecoveryKey: key},
+		LibraryID:      mf.LibraryID,
+		Snapshot:       mf.LatestSnapshot,
+		ConfirmReplace: true,
+	}); err != nil {
+		t.Fatalf("backup Recover: %v", err)
+	}
+	restoredItem, err := restoredDB.GetItem(ctx, item.ID)
+	if err != nil || len(restoredItem.Links) != 1 || len(restoredItem.Links[0].Media) != 3 {
+		t.Fatalf("restored item missing article media: %+v err=%v", restoredItem, err)
+	}
+	for mime, m := range mediaByMime {
+		gotRest := doReq(restoredSrv.Handler(), http.MethodGet, m.BlobURL, nil, nil)
+		if gotRest.Code != http.StatusOK {
+			t.Fatalf("restored hub missing %s blob %s: HTTP %d", mime, m.BlobURL, gotRest.Code)
+		}
+	}
+}

@@ -75,7 +75,7 @@ export function saveLocalCache(hub: string, library: string | null, data: LocalS
       const item = {
         ...row, refs: undefined, match_context: undefined,
         attachments: row.attachments?.map(a => ({ ...a, waveform: undefined, extracted_text: undefined, metadata: undefined })),
-        links: row.links?.map(l => ({ ...l, article_text: undefined, article_markdown: undefined }))
+        links: row.links?.map(l => ({ ...l, article_text: undefined, article_markdown: undefined, media: undefined }))
       };
       const length = JSON.stringify(item).length + 1;
       if (length > remaining) continue;

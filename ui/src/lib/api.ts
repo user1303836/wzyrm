@@ -38,6 +38,7 @@ import type {
   Item,
   ItemsAround,
   ItemsPage,
+  LinkEmbed,
   TrashEntry,
   TrashKind,
   NearbyDiscoveryResponse,
@@ -1552,6 +1553,13 @@ export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels
       onChange(channels);
     }
   });
+}
+
+export async function cacheLinkMedia(linkId: string): Promise<{ link: LinkEmbed; item: Item }> {
+  return reqJSON<{ link: LinkEmbed; item: Item }>(
+    `/api/v1/links/${encodeURIComponent(linkId)}/cache-media`,
+    { method: 'POST' }
+  );
 }
 
 export function connectEventSocket(opts: {

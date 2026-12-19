@@ -4,6 +4,7 @@
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick } from 'svelte';
   import { articleContent, articlePreview, articleSource, isSocialDomain } from '../lib/article';
+  import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import ExpiryBadge from './ExpiryBadge.svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
@@ -250,9 +251,12 @@
   async function toggleEmbed(e: MouseEvent, id: string) {
     const card = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-link-embed]');
     const next = new Set(expandedEmbedIds);
-    if (!next.delete(id)) {
+    const opening = !next.delete(id);
+    if (opening) {
       onExpandEmbed?.();
       next.add(id);
+      const target = links?.find((entry) => entry.id === id);
+      if (target) ensureLinkMediaCached(resolvedLinkEmbed(target));
     }
     expandedEmbedIds = next;
     await tick();
@@ -541,7 +545,8 @@
 
   {#if source?.derived_kind !== 'article_quote' && links && links.length > 0}
     <div class="mt-2 space-y-2">
-      {#each links as lk (lk.id)}
+      {#each links as rawLink (rawLink.id)}
+        {@const lk = resolvedLinkEmbed(rawLink)}
         {#if hasPreview(lk)}
           {@const sourceText = articleSource(lk)}
           {@const preview = articlePreview(lk)}
@@ -655,7 +660,7 @@
             </div>
             {#if content}
               <div class:embed-body={!arenaFile} class:mt-2={!!arenaFile}>
-                <RichText body={content.blocks} itemId={item.id} article="inline" />
+                <RichText body={content.blocks} itemId={item.id} article="inline" media={lk.media} />
               </div>
             {/if}
           </div>

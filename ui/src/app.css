@@ -29,6 +29,7 @@
   --media-control-border: #ffffff;
   --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 10%, transparent);
   --favicon-mat: var(--bg-canvas);
+  --figure-mat: var(--bg-subtle);
   --sample-track: color-mix(in srgb, var(--ink-muted) 82%, var(--bg-canvas));
   --sample-edge: color-mix(in srgb, var(--ink-primary) 22%, transparent);
   --crop-line: #ffffff;
@@ -312,6 +313,7 @@
 :where(:root.dark, :root[data-theme="dark"], :root[data-theme="charcoal"]) {
   --thumbnail-edge: color-mix(in srgb, var(--ink-primary) 14%, transparent);
   --favicon-mat: color-mix(in srgb, var(--ink-primary) 86%, var(--bg-canvas));
+  --figure-mat: color-mix(in srgb, var(--ink-primary) 92%, var(--bg-canvas));
 }
 
 * {

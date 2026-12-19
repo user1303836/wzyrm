@@ -1,6 +1,7 @@
 <script lang="ts">
   import { thumbnailSource } from '../lib/imagePreview';
   import { articleContent, articlePreview, articleSource } from '../lib/article';
+  import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import RichText from './RichText.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import { tick } from 'svelte';
@@ -183,7 +184,12 @@
     const card = (event.currentTarget as HTMLElement).closest('[data-tab-grid-card]');
     const next = new Set(expandedGridIds);
     if (next.has(id)) next.delete(id);
-    else next.add(id);
+    else {
+      next.add(id);
+      const tab = tabs.find((entry) => entry.id === id);
+      const lk = tab?.links?.[0];
+      if (lk) ensureLinkMediaCached(resolvedLinkEmbed(lk));
+    }
     expandedGridIds = next;
     await tick();
     card?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
@@ -1116,7 +1122,8 @@
                             {isExpanded ? 'Collapse' : snippet}
                           </button>
                           {#if isExpanded}
-                            <RichText body={articleContent(lk).blocks} itemId={tab.id} article="inline" />
+                            {@const activeLk = resolvedLinkEmbed(lk)}
+                            <RichText body={articleContent(activeLk).blocks} itemId={tab.id} article="inline" media={activeLk.media} />
                           {/if}
                         {:else}
                           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">

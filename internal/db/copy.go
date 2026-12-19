@@ -162,11 +162,18 @@ func (d *DB) copyContentsTx(ctx context.Context, tx *sql.Tx, batch, stamp string
 		if err := rows.Scan(&id, &old); err != nil {
 			return err
 		}
+		newLinkID := d.NewID()
 		_, err := tx.ExecContext(ctx, `INSERT INTO link_embeds
-			(id,item_id,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,status,created_at)
-			SELECT ?,?,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,status,?
-			FROM link_embeds WHERE id=?`, d.NewID(), id, stamp, old)
+			(id,item_id,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,media_hydrated,status,created_at)
+			SELECT ?,?,url,canonical_url,domain,title,description,image_blob_hash,favicon_hash,article_markdown,article_text,media_hydrated,status,?
+			FROM link_embeds WHERE id=?`, newLinkID, id, stamp, old)
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO link_embed_media
+			(link_id,url,blob_hash,mime_type,width,height,size_bytes,transparent,created_at)
+			SELECT ?,url,blob_hash,mime_type,width,height,size_bytes,transparent,?
+			FROM link_embed_media WHERE link_id=?`, newLinkID, stamp, old); err != nil {
 			return err
 		}
 	}

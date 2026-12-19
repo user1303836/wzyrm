@@ -1,5 +1,5 @@
 import { parseInline, parseMarkdown, type Block, type Inline } from './markdown.ts';
-import type { LinkEmbed } from './types';
+import type { LinkEmbed, LinkMedia } from './types';
 
 type Archive = Partial<LinkEmbed>;
 
@@ -167,4 +167,68 @@ export function copyableText(body: string, link?: Archive) {
   const note = body?.trim();
   if (!link || (note && note !== link.url && note !== link.canonical_url)) return note;
   return articleContent(link).text || note;
+}
+
+const genericFigureAlt = /^(?:image|img|photo|picture|diagram|figure|graphic|illustration|chart|screenshot|untitled|cover|banner|thumbnail|icon|logo|placeholder|\d+)$/i;
+const bareImageFilename = /^[\w.-]+\.(?:png|jpe?g|webp|gif|avif|svg)$/i;
+
+export function isMeaningfulFigureCaption(alt?: string): boolean {
+  const value = alt?.trim() ?? '';
+  if (!value) return false;
+  if (genericFigureAlt.test(value)) return false;
+  if (/^https?:\/\//i.test(value)) return false;
+  if (bareImageFilename.test(value)) return false;
+  return true;
+}
+
+export function articleImageUrls(blocks: Block[]): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  function visitInline(nodes: Inline[]) {
+    for (const node of nodes) {
+      if (node.kind === 'image') {
+        const target = node.src ?? node.href;
+        if (target && !seen.has(target)) {
+          seen.add(target);
+          urls.push(target);
+        }
+      } else if ('children' in node) {
+        visitInline(node.children);
+      }
+    }
+  }
+  function visitBlocks(list: Block[]) {
+    for (const block of list) {
+      if (block.kind === 'quote') visitBlocks(block.blocks);
+      else if (block.kind === 'list') {
+        for (const item of block.items) {
+          visitInline(item.children);
+          if (item.blocks) visitBlocks(item.blocks);
+        }
+      } else if ('children' in block) {
+        visitInline(block.children);
+      }
+    }
+  }
+  visitBlocks(blocks);
+  return urls;
+}
+
+export function linkMediaMap(media?: LinkMedia[]): Map<string, LinkMedia> {
+  const map = new Map<string, LinkMedia>();
+  if (!media) return map;
+  for (const entry of media) {
+    if (entry.url && entry.blob_url) map.set(entry.url, entry);
+  }
+  return map;
+}
+
+export function articleNeedsMediaHydration(link?: Archive): boolean {
+  if (!link?.id || link.media_hydrated || link.status !== 'ready' || !link.article_markdown?.includes('![')) {
+    return false;
+  }
+  const urls = articleImageUrls(articleContent(link).blocks);
+  if (!urls.length) return false;
+  const cached = linkMediaMap(link.media);
+  return urls.some((u) => !cached.has(u));
 }

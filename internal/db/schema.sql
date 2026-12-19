@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS link_embeds (
     favicon_hash TEXT NOT NULL DEFAULT '',
     article_markdown TEXT NOT NULL DEFAULT '',
     article_text TEXT NOT NULL DEFAULT '',
+    media_hydrated INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL
 );
@@ -174,6 +175,20 @@ CREATE TABLE IF NOT EXISTS link_embeds (
 CREATE INDEX IF NOT EXISTS idx_links_item ON link_embeds(item_id);
 CREATE INDEX IF NOT EXISTS idx_links_domain ON link_embeds(domain);
 CREATE INDEX IF NOT EXISTS idx_links_status ON link_embeds(status);
+
+CREATE TABLE IF NOT EXISTS link_embed_media (
+    link_id TEXT NOT NULL REFERENCES link_embeds(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    blob_hash TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT '',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    transparent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (link_id, url)
+);
+CREATE INDEX IF NOT EXISTS idx_link_embed_media_blob ON link_embed_media(blob_hash);
 
 CREATE TABLE IF NOT EXISTS item_urls (
     page TEXT NOT NULL,

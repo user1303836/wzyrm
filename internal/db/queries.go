@@ -1865,7 +1865,7 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 	}
 
 	lrows, err := q.QueryContext(ctx, `
-		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, status, created_at
+		SELECT id, item_id, url, canonical_url, domain, title, description, image_blob_hash, favicon_hash, article_markdown, article_text, media_hydrated, status, created_at
 		FROM link_embeds
 		WHERE item_id IN `+inClause+`
 		ORDER BY created_at ASC
@@ -1874,13 +1874,16 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		return err
 	}
 	var l model.LinkEmbed
+	var linkCount int
 	for lrows.Next() {
 		l = model.LinkEmbed{}
+		var hydrated int
 		if err := lrows.Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
-			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &l.Status, &createdAt); err != nil {
+			&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &hydrated, &l.Status, &createdAt); err != nil {
 			lrows.Close()
 			return err
 		}
+		l.MediaHydrated = hydrated != 0
 		if l.ImageBlobHash != "" {
 			l.ImageURL = "/api/v1/blobs/" + l.ImageBlobHash
 		}
@@ -1890,10 +1893,26 @@ func (d *DB) hydrateItemsQ(ctx context.Context, q sqlQueryer, items []model.Item
 		l.CreatedAt = parseTime(createdAt)
 		if idx, ok := idxByID[l.ItemID]; ok {
 			items[idx].Links = append(items[idx].Links, l)
+			linkCount++
 		}
 	}
+	lrows.Close()
 	if err := lrows.Err(); err != nil {
 		return err
+	}
+	if linkCount > 0 {
+		linksByID := make(map[string]*model.LinkEmbed, linkCount)
+		linkIDs := make([]string, 0, linkCount)
+		for i := range items {
+			for j := range items[i].Links {
+				lk := &items[i].Links[j]
+				linksByID[lk.ID] = lk
+				linkIDs = append(linkIDs, lk.ID)
+			}
+		}
+		if err := hydrateLinkMedia(ctx, q, linksByID, linkIDs); err != nil {
+			return err
+		}
 	}
 
 	// 3. Tags
@@ -2975,8 +2994,12 @@ func (d *DB) UpdateLinkEmbed(ctx context.Context, id, canonicalURL, domain, titl
 }
 
 func (d *DB) UpdateLinkEmbedWithArticle(ctx context.Context, id, canonicalURL, domain, title, desc, imgHash, favHash, articleMarkdown, articleText, status string) (*model.Event, error) {
-	return d.updateLink(ctx, model.LinkEmbed{ID: id, CanonicalURL: canonicalURL, Domain: domain, Title: title,
-		Description: desc, ImageBlobHash: imgHash, FaviconHash: favHash, ArticleMarkdown: articleMarkdown, ArticleText: articleText, Status: status}, mergeLink)
+	return d.MergeLinkEmbed(ctx, model.LinkEmbed{ID: id, CanonicalURL: canonicalURL, Domain: domain, Title: title,
+		Description: desc, ImageBlobHash: imgHash, FaviconHash: favHash, ArticleMarkdown: articleMarkdown, ArticleText: articleText, Status: status})
+}
+
+func (d *DB) MergeLinkEmbed(ctx context.Context, link model.LinkEmbed) (*model.Event, error) {
+	return d.updateLink(ctx, link, mergeLink)
 }
 
 type linkUpdateMode int
@@ -3025,13 +3048,17 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 		return nil, nil
 	}
 	actorID := "system:unfurl"
+	hydratedInt := 0
+	if l.MediaHydrated {
+		hydratedInt = 1
+	}
 	if mode == replaceLink {
 		actorID = "system:xdl"
 		_, err = tx.ExecContext(ctx, `
 			UPDATE link_embeds SET canonical_url = ?, domain = ?, title = ?, description = ?,
-				image_blob_hash = ?, favicon_hash = ?, article_markdown = ?, article_text = ?, status = ?
+				image_blob_hash = ?, favicon_hash = ?, article_markdown = ?, article_text = ?, media_hydrated = ?, status = ?
 			WHERE id = ?
-		`, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ImageBlobHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleText, l.Status, l.ID)
+		`, l.CanonicalURL, l.Domain, l.Title, l.Description, l.ImageBlobHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleText, hydratedInt, l.Status, l.ID)
 	} else {
 		_, err = tx.ExecContext(ctx, `
 		UPDATE link_embeds
@@ -3043,13 +3070,24 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 		    favicon_hash = CASE WHEN ? != '' THEN ? ELSE favicon_hash END,
 		    article_markdown = CASE WHEN ? != '' THEN ? ELSE article_markdown END,
 		    article_text = CASE WHEN ? != '' THEN ? ELSE article_text END,
+		    media_hydrated = CASE WHEN ? != 0 THEN 1 ELSE media_hydrated END,
 		    status = ?
 		WHERE id = ?
 	`, l.CanonicalURL, l.CanonicalURL, l.Domain, l.Title, l.Title, l.Description, l.Description, l.ImageBlobHash, l.ImageBlobHash,
-			l.FaviconHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleMarkdown, l.ArticleText, l.ArticleText, l.Status, l.ID)
+			l.FaviconHash, l.FaviconHash, l.ArticleMarkdown, l.ArticleMarkdown, l.ArticleText, l.ArticleText, hydratedInt, l.Status, l.ID)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if mode == replaceLink {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM link_embed_media WHERE link_id = ?`, l.ID); err != nil {
+			return nil, err
+		}
+	}
+	if len(l.Media) > 0 {
+		if err := upsertLinkMediaTx(ctx, tx, l.ID, l.Media, time.Now().UTC()); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := d.reindexItemTx(ctx, tx, itemID); err != nil {
@@ -3085,6 +3123,172 @@ func (d *DB) updateLink(ctx context.Context, l model.LinkEmbed, mode linkUpdateM
 		return nil, err
 	}
 	return ev, nil
+}
+
+func hydrateLinkMedia(ctx context.Context, q sqlQueryer, linksByID map[string]*model.LinkEmbed, linkIDs []string) error {
+	if len(linkIDs) == 0 {
+		return nil
+	}
+	inClause, args, err := itemIDFilter(linkIDs)
+	if err != nil {
+		return err
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT link_id, url, blob_hash, mime_type, width, height, size_bytes, transparent
+		FROM link_embed_media
+		WHERE link_id IN `+inClause+`
+		ORDER BY created_at ASC, url ASC
+	`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var linkID string
+		var m model.LinkMedia
+		var transparent int
+		if err := rows.Scan(&linkID, &m.URL, &m.BlobHash, &m.MimeType, &m.Width, &m.Height, &m.SizeBytes, &transparent); err != nil {
+			return err
+		}
+		if m.BlobHash == "" {
+			continue
+		}
+		m.BlobURL = "/api/v1/blobs/" + m.BlobHash
+		m.Transparent = transparent != 0
+		if lk, ok := linksByID[linkID]; ok {
+			lk.Media = append(lk.Media, m)
+		}
+	}
+	return rows.Err()
+}
+
+func upsertLinkMediaTx(ctx context.Context, tx *sql.Tx, linkID string, media []model.LinkMedia, now time.Time) error {
+	stamp := formatSortableTime(now)
+	for _, m := range media {
+		if m.URL == "" || m.BlobHash == "" {
+			continue
+		}
+		tr := 0
+		if m.Transparent {
+			tr = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO link_embed_media (link_id, url, blob_hash, mime_type, width, height, size_bytes, transparent, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(link_id, url) DO UPDATE SET
+				blob_hash = excluded.blob_hash,
+				mime_type = excluded.mime_type,
+				width = excluded.width,
+				height = excluded.height,
+				size_bytes = excluded.size_bytes,
+				transparent = excluded.transparent
+		`, linkID, m.URL, m.BlobHash, m.MimeType, m.Width, m.Height, m.SizeBytes, tr, stamp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) GetLinkEmbed(ctx context.Context, id string) (*model.LinkEmbed, error) {
+	return d.getLinkEmbedQ(ctx, d.sql, id)
+}
+
+func (d *DB) getLinkEmbedQ(ctx context.Context, q sqlQueryer, id string) (*model.LinkEmbed, error) {
+	var l model.LinkEmbed
+	var hydrated int
+	var createdAt string
+	err := q.QueryRowContext(ctx, `
+		SELECT l.id, l.item_id, l.url, l.canonical_url, l.domain, l.title, l.description,
+			l.image_blob_hash, l.favicon_hash, l.article_markdown, l.article_text, l.media_hydrated, l.status, l.created_at
+		FROM link_embeds l
+		JOIN items i ON i.id = l.item_id
+		WHERE l.id = ? AND i.deleted_at IS NULL
+	`, id).Scan(&l.ID, &l.ItemID, &l.URL, &l.CanonicalURL, &l.Domain,
+		&l.Title, &l.Description, &l.ImageBlobHash, &l.FaviconHash, &l.ArticleMarkdown, &l.ArticleText, &hydrated, &l.Status, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	l.MediaHydrated = hydrated != 0
+	if l.ImageBlobHash != "" {
+		l.ImageURL = "/api/v1/blobs/" + l.ImageBlobHash
+	}
+	if l.FaviconHash != "" {
+		l.FaviconURL = "/api/v1/blobs/" + l.FaviconHash
+	}
+	l.CreatedAt = parseTime(createdAt)
+	if err := hydrateLinkMedia(ctx, q, map[string]*model.LinkEmbed{l.ID: &l}, []string{l.ID}); err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+func (d *DB) SaveLinkEmbedMedia(ctx context.Context, linkID string, media []model.LinkMedia) (*model.LinkEmbed, *model.Event, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var itemID, chID, status string
+	var threadID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT l.item_id, i.channel_id, i.thread_id, l.status
+		FROM link_embeds l JOIN items i ON i.id = l.item_id
+		WHERE l.id = ? AND i.deleted_at IS NULL
+	`, linkID).Scan(&itemID, &chID, &threadID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	now := time.Now().UTC()
+	if err := upsertLinkMediaTx(ctx, tx, linkID, media, now); err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE link_embeds SET media_hydrated = 1 WHERE id = ?`, linkID); err != nil {
+		return nil, nil, err
+	}
+
+	seq, err := d.nextSeqTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _ = tx.ExecContext(ctx, `UPDATE items SET seq = ?, updated_at = ? WHERE id = ?`, seq, now.Format(time.RFC3339Nano), itemID)
+
+	var tidPtr *string
+	if threadID.Valid {
+		v := threadID.String
+		tidPtr = &v
+	}
+	ev := &model.Event{
+		Seq:       seq,
+		Type:      "link.ready",
+		ChannelID: chID,
+		ThreadID:  tidPtr,
+		ItemID:    itemID,
+		ActorID:   "system:unfurl",
+		Timestamp: now,
+		Payload:   map[string]string{"link_id": linkID, "item_id": itemID, "status": status},
+	}
+	if err := d.appendEventTx(ctx, tx, ev); err != nil {
+		return nil, nil, err
+	}
+	updated, err := d.getLinkEmbedQ(ctx, tx, linkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return updated, ev, nil
 }
 
 // --- Tags ---
