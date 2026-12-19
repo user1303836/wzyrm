@@ -889,7 +889,7 @@ svg[data-icon="play"] { margin-left: 0; }
   color: var(--ink-primary);
 }
 
-:is([data-message-body], [data-wzyrm-part="reader"]) :not(pre) > code {
+:is([data-message-body], [data-article-body]) :not(pre) > code {
   padding: 0 .33em;
   border: none;
   border-radius: 4px;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { copyFeedback } from '../lib/copyFeedback';
+  import { articleSource, copyableText } from '../lib/article';
   import { autofocus, focusPanel, gridNeighbor, overlayDrag } from '../lib/focus';
   import { dismissLayer } from '../lib/layerStack';
   import { onMount, tick, untrack } from 'svelte';
@@ -684,7 +685,7 @@
     const file = exportFile;
     const link = matchedLink(item);
     const url = link?.canonical_url || link?.url;
-    const text = item.body?.trim() || link?.article_text || link?.description;
+    const text = articleSource(link) || link?.description || item.body?.trim();
     if (file && !file.source_offline) {
       options.push({
         label: file.kind === 'image' ? 'Copy Image' : native ? 'Copy File' : 'Copy File Link',
@@ -692,7 +693,9 @@
       });
     }
     if (!file && url) options.push({ label: 'Copy Link', icon: 'link', run: (e) => copied(e, hit, url) });
-    if (!file && text && text !== url) options.push({ label: 'Copy Text', icon: 'file-text', run: (e) => copied(e, hit, text) });
+    if (!file && text && text !== url) options.push({
+      label: 'Copy Text', icon: 'file-text', run: (e) => copied(e, hit, copyableText(item.body, link))
+    });
     if (options.length) options[0].shortcut = `${mod}C`;
     if (file && !file.source_offline) {
       options.push({ label: 'Save to Downloads', icon: 'download', shortcut: `${mod}D`, run: () => save(file) });

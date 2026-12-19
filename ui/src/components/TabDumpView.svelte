@@ -1,5 +1,7 @@
 <script lang="ts">
   import { thumbnailSource } from '../lib/imagePreview';
+  import { articleContent, articlePreview, articleSource } from '../lib/article';
+  import RichText from './RichText.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import { tick } from 'svelte';
   import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
@@ -177,28 +179,21 @@
     return it.metadata?.tab_kind === 'app';
   }
 
-  function tabSnippet(it: Item): string {
-    const lk = it.links?.[0];
-    return lk?.description?.trim() || lk?.article_text?.trim() || lk?.article_markdown?.trim() || '';
-  }
-
-  function tabFullText(it: Item): string {
-    const lk = it.links?.[0];
-    return lk?.article_text?.trim() || lk?.article_markdown?.trim() || lk?.description?.trim() || '';
-  }
-
-  function toggleGridExpanded(id: string) {
+  async function toggleGridExpanded(event: MouseEvent, id: string) {
+    const card = (event.currentTarget as HTMLElement).closest('[data-tab-grid-card]');
     const next = new Set(expandedGridIds);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     expandedGridIds = next;
+    await tick();
+    card?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   }
 
   function tabTypeBucket(it: Item): 'Articles' | 'Media' | 'Links' | 'App Tabs' {
     if (isAppTab(it)) return 'App Tabs';
     const dom = tabDomain(it);
     if ((it.attachments?.length ?? 0) > 0 || MEDIA_HOSTS.has(dom)) return 'Media';
-    if (it.links?.some((l) => Boolean(l.article_markdown))) return 'Articles';
+    if (it.links?.some(articleSource)) return 'Articles';
     return 'Links';
   }
 
@@ -977,14 +972,14 @@
                   {@const lk = tab.links?.[0]}
                   {@const visualAtt = tab.attachments?.find((a) => a.kind === 'image' || a.kind === 'video') ?? null}
                   {@const hasOgThumb = !visualAtt && !appTab && Boolean(lk?.image_url) && !brokenPreviews.has(tab.id)}
-                  {@const snippet = tabSnippet(tab)}
-                  {@const fullSaved = tabFullText(tab)}
+                  {@const snippet = articlePreview(lk)}
                   {@const isExpanded = expandedGridIds.has(tab.id)}
                   {@const pinnedTab = tab.metadata?.pinned === true}
                   {@const tabGroupName = typeof tab.metadata?.tab_group === 'string' ? tab.metadata.tab_group : ''}
                   <article
                     oncontextmenu={(e) => onItemContextMenu(e, tab, () => openTags(tab))}
                     data-tab-grid-card={tab.id}
+                    class:col-span-full={isExpanded}
                     class={`group relative rounded-lg border overflow-hidden flex flex-col transition ${
                       isSel
                         ? 'border-[var(--accent)] ring-1 ring-[var(--accent)] bg-[var(--accent-soft)]/30'
@@ -994,7 +989,7 @@
                     }`}
                   >
                     {#if visualAtt}
-                      <div class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] shrink-0">
+                      <div class:max-h-48={isExpanded} class="relative aspect-[16/9] bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border-hairline)] shrink-0">
                         <button
                           type="button"
                           oncontextmenu={(e) => onAttachmentContextMenu(e, visualAtt, tab, () => openTags(tab))}
@@ -1011,7 +1006,7 @@
                           {/if}
                         </button>
                       </div>
-                    {:else if hasOgThumb && lk?.image_url}
+                    {:else if !isExpanded && hasOgThumb && lk?.image_url}
                       <a
                         href={url}
                         target="_blank"
@@ -1031,7 +1026,7 @@
                       </a>
                     {/if}
 
-                    <div class="p-3 flex-1 flex flex-col gap-2 min-w-0">
+                    <div class={`flex-1 flex flex-col gap-2 min-w-0 ${isExpanded ? 'mx-auto w-full max-w-[744px] p-5' : 'p-3'}`}>
                       <div class="flex items-center justify-between gap-2 min-w-0">
                         <div class="flex items-center gap-1.5 min-w-0">
                           <button
@@ -1106,49 +1101,23 @@
                         </div>
                       </div>
 
-                      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                      <div
-                        onclick={(e) => {
-                          if ((e.target as Element | null)?.closest('a, button')) return;
-                          if (lk?.article_markdown) {
-                            onOpenReader(lk);
-                          } else if (fullSaved) {
-                            toggleGridExpanded(tab.id);
-                          }
-                        }}
-                        class={`min-w-0 space-y-1 flex-1 ${
-                          lk?.article_markdown || fullSaved ? 'cursor-pointer' : ''
-                        }`}
-                      >
-                        <div
-                          class={`text-[13px] leading-snug line-clamp-2 ${
-                            appTab
-                              ? 'text-[var(--ink-secondary)] font-normal'
-                              : 'text-[var(--ink-primary)] font-medium'
-                          }`}
-                        >
-                          {#if !lk?.article_markdown && !fullSaved}
-                            <a
-                              href={url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              class="hover:underline underline-offset-2"
-                            >
-                              {title}
-                            </a>
+                      <div class="min-w-0 space-y-1 flex-1">
+                        <div class={`text-[13px] leading-snug line-clamp-2 ${appTab
+                          ? 'text-[var(--ink-secondary)] font-normal' : 'text-[var(--ink-primary)] font-medium'}`}>
+                          {#if lk && articleSource(lk)}
+                            <button type="button" class="cursor-pointer text-left" onclick={() => onOpenReader(lk)}>{title}</button>
                           {:else}
-                            {title}
+                            <a href={url} target="_blank" rel="noopener noreferrer" class="hover:underline underline-offset-2">{title}</a>
                           {/if}
                         </div>
-
-                        {#if !appTab && snippet}
-                          <div
-                            class={`text-[11.5px] leading-[1.5] text-[var(--ink-secondary)] break-words ${
-                              isExpanded ? 'whitespace-pre-wrap' : 'line-clamp-3'
-                            }`}
-                          >
-                            {isExpanded ? fullSaved : snippet}
-                          </div>
+                        {#if !appTab && lk && snippet}
+                          <button type="button" aria-expanded={isExpanded} onclick={(event) => toggleGridExpanded(event, tab.id)}
+                            class="line-clamp-3 cursor-pointer text-left text-[11.5px] leading-[1.5] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+                            {isExpanded ? 'Collapse' : snippet}
+                          </button>
+                          {#if isExpanded}
+                            <RichText body={articleContent(lk).blocks} itemId={tab.id} article="inline" />
+                          {/if}
                         {:else}
                           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
                             {tabPathDisplay(tab)}
@@ -1192,7 +1161,7 @@
 
                       <div class="pt-2 mt-auto border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
                         <div class="flex items-center gap-1">
-                          {#if lk?.article_markdown}
+                          {#if lk && articleSource(lk)}
                             <button
                               type="button"
                               onclick={() => onOpenReader(lk)}
@@ -1377,7 +1346,7 @@
                   </div>
 
                   <div class="flex items-center gap-1 shrink-0 pt-0.5">
-                    {#if lk?.article_markdown}
+                    {#if lk && articleSource(lk)}
                       <button
                         type="button"
                         onclick={() => onOpenReader(lk)}

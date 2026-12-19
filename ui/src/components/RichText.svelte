@@ -6,10 +6,11 @@
   import Icon from './Icon.svelte';
   import TagLabel from './TagLabel.svelte';
 
-  let { body, itemId, compact = false, onClickTag, onJumpChannel }: {
+  let { body, itemId, compact = false, article, onClickTag, onJumpChannel }: {
     body: string | Block[];
     itemId?: string;
     compact?: boolean;
+    article?: 'inline' | 'reader' | 'preview';
     onClickTag?: (name: string) => void;
     onJumpChannel?: (slug: string) => void;
   } = $props();
@@ -37,6 +38,10 @@
       {:else}
         #{node.value}
       {/if}
+    {:else if node.kind === 'image'}
+      <a class="figure" href={node.href} target="_blank" rel="noopener noreferrer">
+        <Icon name="image" size={14} />{node.value || 'View image'}
+      </a>
     {:else if node.kind === 'link' || node.kind === 'url'}
       {@const href = node.kind === 'link' ? node.href : node.value}
       {#if interactive}
@@ -72,7 +77,7 @@
   {#each parts as block}
     {#if block.kind === 'fence'}
       {#key block.value}
-        <CodeBlock code={block.value} language={block.language} {itemId} {compact} />
+        <CodeBlock code={block.value} language={block.language} {itemId} compact={compact || article === 'preview'} />
       {/key}
     {:else if block.kind === 'heading'}
       <svelte:element this={'h' + block.level} class="heading">{@render inline(block.children, !compact)}</svelte:element>
@@ -88,6 +93,7 @@
               </span>
             {/if}
             {@render inline(row.children, !compact)}
+            {#if row.blocks}{@render content(row.blocks)}{/if}
           </li>
         {/each}
       </svelte:element>
@@ -99,7 +105,7 @@
   {/each}
 {/snippet}
 
-<div data-message-body class="message-body" class:compact>{@render content(blocks)}</div>
+<div data-message-body={!article || undefined} data-article-body={article} class="message-body" class:compact>{@render content(blocks)}</div>
 
 <style>
   .message-body {
@@ -175,4 +181,32 @@
   .compact { overflow: hidden; font-size: inherit; line-height: inherit; user-select: inherit; }
   .compact .heading { font-size: 1.1em; }
   .compact > :global(* + *) { margin-top: 3px; }
+
+  [data-article-body] { font-size: 14.5px; line-height: 1.65; }
+  [data-article-body="reader"] { font-size: 16px; line-height: 1.7; }
+  [data-article-body="preview"] { font-size: 13px; line-height: 1.55; }
+  [data-article-body] > :global(* + *), [data-article-body] blockquote > :global(* + *) { margin-top: 1em; }
+  [data-article-body] > .heading:not(:first-child) { margin-top: 1.6em; }
+  [data-article-body] .heading { text-wrap: balance; }
+  [data-article-body] .heading + :global(*) { margin-top: .5em; }
+  [data-article-body] h1 { font-size: 1.36em; }
+  [data-article-body] h2 { font-size: 1.22em; }
+  [data-article-body] h3 { font-size: 1.1em; }
+  [data-article-body] :is(h4, h5, h6) { font-size: 1em; }
+  [data-article-body] li + li, [data-article-body] li > :is(ul, ol) { margin-top: .35em; }
+  [data-article-body] blockquote { padding-left: 1em; }
+  [data-article-body] a { text-underline-offset: .18em; text-decoration: underline; }
+  .figure {
+    display: inline-flex;
+    max-width: 100%;
+    gap: 6px;
+    align-items: baseline;
+    font-size: .9em;
+  }
+  .figure :global(svg) { flex: none; align-self: center; }
+  [data-article-body] p:has(> .figure:only-child) + p:has(> em:only-child) {
+    margin-top: .3em;
+    color: var(--ink-secondary);
+    font-size: .92em;
+  }
 </style>

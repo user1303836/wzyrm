@@ -208,7 +208,7 @@ func extractContentForURL(doc *html.Node, reqURL, finalURL *url.URL, meta *pageM
 		}
 		return "", ""
 	}
-	return extractArticleFromNode(doc, finalURL)
+	return extractArticleFromNode(doc, finalURL, meta.Title)
 }
 
 func (w *Worker) cacheRemoteImage(ctx context.Context, rawURL string, maxBytes int64) string {
@@ -309,12 +309,8 @@ func parseHTMLMetaNode(doc *html.Node, base *url.URL) pageMeta {
 	if m.FaviconURL == "" && base != nil {
 		m.FaviconURL = resolveURL(base, "/favicon.ico")
 	}
-	if len(m.Title) > 300 {
-		m.Title = m.Title[:300]
-	}
-	if len(m.Description) > 600 {
-		m.Description = m.Description[:600]
-	}
+	m.Title = limitText(m.Title, 300)
+	m.Description = limitText(m.Description, 600)
 	return m
 }
 

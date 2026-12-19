@@ -180,6 +180,7 @@
             {onOpenArena}
             {onOpenLightbox}
             {onOpenReader}
+            onExpandEmbed={replyScroll.release}
             {onProvenance}
             onOpenThread={focus}
             {onJumpChannel}
@@ -243,6 +244,7 @@
               {onOpenArena}
               {onOpenLightbox}
               {onOpenReader}
+              onExpandEmbed={replyScroll.release}
               {onProvenance}
               onOpenThread={focus}
               {onJumpChannel}
