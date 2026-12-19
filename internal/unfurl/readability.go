@@ -520,15 +520,30 @@ func collectRawText(n *html.Node) string {
 func formatMarkdownImage(img *html.Node, base *url.URL) string {
 	src := strings.TrimSpace(getAttr(img, "src"))
 	if src == "" || strings.HasPrefix(strings.ToLower(src), "data:") {
-		src = strings.TrimSpace(getAttr(img, "data-src"))
+		for _, attr := range []string{"data-src", "data-lazy-src", "data-original"} {
+			if cand := strings.TrimSpace(getAttr(img, attr)); cand != "" && !strings.HasPrefix(strings.ToLower(cand), "data:") {
+				src = cand
+				break
+			}
+		}
 	}
-	if src == "" || hasAttr(img, "usemap") {
+	if hasAttr(img, "usemap") {
 		return ""
 	}
 	if w, err := strconv.Atoi(getAttr(img, "width")); err == nil && w > 0 && w <= 32 {
 		return ""
 	}
 	if h, err := strconv.Atoi(getAttr(img, "height")); err == nil && h > 0 && h <= 32 {
+		return ""
+	}
+	if best := pickSrcsetURL(getAttr(img, "srcset"), base); best != "" {
+		src = best
+	} else if src == "" || strings.HasPrefix(strings.ToLower(src), "data:") {
+		if best := pickSrcsetURL(getAttr(img, "data-srcset"), base); best != "" {
+			src = best
+		}
+	}
+	if src == "" {
 		return ""
 	}
 	resolved := resolveURL(base, src)
@@ -538,4 +553,86 @@ func formatMarkdownImage(img *html.Node, base *url.URL) string {
 	alt := strings.Join(strings.Fields(getAttr(img, "alt")), " ")
 	alt = strings.NewReplacer("[", "", "]", "").Replace(alt)
 	return "![" + alt + "](" + resolved + ")"
+}
+
+// pickSrcsetURL selects a Retina-sharp width candidate (targeting ~1400-1600w,
+// capped at 2000w) from an HTML srcset attribute without breaking URLs containing commas.
+func pickSrcsetURL(srcset string, base *url.URL) string {
+	srcset = strings.TrimSpace(srcset)
+	if srcset == "" {
+		return ""
+	}
+	type candidate struct {
+		url   string
+		width int
+	}
+	var cands []candidate
+	s := srcset
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t\r\n,")
+		if s == "" {
+			break
+		}
+		// URL extends until whitespace or comma-with-empty-descriptor.
+		urlEnd := strings.IndexAny(s, " \t\r\n")
+		var rawURL, desc string
+		if urlEnd < 0 {
+			rawURL = strings.TrimRight(s, ",")
+			s = ""
+		} else {
+			rawURL = s[:urlEnd]
+			if strings.HasSuffix(rawURL, ",") {
+				rawURL = strings.TrimRight(rawURL, ",")
+				s = s[urlEnd:]
+			} else {
+				rest := strings.TrimLeft(s[urlEnd:], " \t\r\n")
+				comma := strings.IndexByte(rest, ',')
+				if comma < 0 {
+					desc = strings.TrimSpace(rest)
+					s = ""
+				} else {
+					desc = strings.TrimSpace(rest[:comma])
+					s = rest[comma+1:]
+				}
+			}
+		}
+		resolved := resolveURL(base, rawURL)
+		if resolved == "" {
+			continue
+		}
+		if strings.HasSuffix(desc, "w") {
+			if w, err := strconv.Atoi(strings.TrimSuffix(desc, "w")); err == nil && w > 32 {
+				cands = append(cands, candidate{url: resolved, width: w})
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return ""
+	}
+	var bestGe1200, bestLe2000 candidate
+	for _, c := range cands {
+		if c.width >= 1200 && c.width <= 2000 {
+			// Prefer the candidate closest to 1600w inside [1200, 2000].
+			if bestGe1200.url == "" || absInt(c.width-1600) < absInt(bestGe1200.width-1600) {
+				bestGe1200 = c
+			}
+		}
+		if c.width <= 2000 && c.width > bestLe2000.width {
+			bestLe2000 = c
+		}
+	}
+	if bestGe1200.url != "" {
+		return bestGe1200.url
+	}
+	if bestLe2000.url != "" {
+		return bestLe2000.url
+	}
+	return ""
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }

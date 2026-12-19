@@ -101,9 +101,17 @@ func backupContents(ctx context.Context, conn *sql.DB) (BackupContents, error) {
 	if c.Managed, err = listManagedBlobs(ctx, conn); err != nil {
 		return c, err
 	}
-	images, err := conn.QueryContext(ctx, `SELECT image_blob_hash FROM link_embeds WHERE image_blob_hash != ''
-		UNION SELECT favicon_hash FROM link_embeds WHERE favicon_hash != ''
-		EXCEPT SELECT blob_hash FROM attachments WHERE storage_mode != 'linked'`)
+	var hasEmbedMedia bool
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='link_embed_media')`).Scan(&hasEmbedMedia); err != nil {
+		return c, err
+	}
+	linkImageQuery := `SELECT image_blob_hash FROM link_embeds WHERE image_blob_hash != ''
+		UNION SELECT favicon_hash FROM link_embeds WHERE favicon_hash != ''`
+	if hasEmbedMedia {
+		linkImageQuery += ` UNION SELECT blob_hash FROM link_embed_media WHERE blob_hash != ''`
+	}
+	linkImageQuery += ` EXCEPT SELECT blob_hash FROM attachments WHERE storage_mode != 'linked'`
+	images, err := conn.QueryContext(ctx, linkImageQuery)
 	if err != nil {
 		return c, err
 	}
@@ -172,6 +180,15 @@ func PrepareBackup(ctx context.Context, path string, linked map[string]ManagedBl
 		if _, err := tx.ExecContext(ctx, `UPDATE link_embeds SET image_blob_hash='' WHERE image_blob_hash IN (SELECT value FROM json_each(?));
 			UPDATE link_embeds SET favicon_hash='' WHERE favicon_hash IN (SELECT value FROM json_each(?))`, string(missing), string(missing)); err != nil {
 			return err
+		}
+		var hasEmbedMedia bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='link_embed_media')`).Scan(&hasEmbedMedia); err != nil {
+			return err
+		}
+		if hasEmbedMedia {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM link_embed_media WHERE blob_hash IN (SELECT value FROM json_each(?))`, string(missing)); err != nil {
+				return err
+			}
 		}
 	}
 	for id, blob := range linked {
@@ -245,7 +262,8 @@ func finishRecovery(ctx context.Context, tx *sql.Tx, policy RecoveryPolicy) erro
 		return err
 	}
 	if policy.Legacy {
-		if _, err := tx.ExecContext(ctx, `UPDATE main.link_embeds SET image_blob_hash='', favicon_hash=''`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE main.link_embeds SET image_blob_hash='', favicon_hash='', media_hydrated=0;
+			DELETE FROM main.link_embed_media`); err != nil {
 			return err
 		}
 	}

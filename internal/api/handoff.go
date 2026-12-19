@@ -329,20 +329,11 @@ func (s *Server) handleHandoffInspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Inventory managed blobs and ask target which ones already exist in place!
-	managed, err := s.db.ListManagedBlobs(r.Context())
+	// 2. Inventory managed blobs and cached embed media, then ask target which ones already exist.
+	hashes, sizeByHash, err := s.collectHandoffBlobs(r.Context())
 	if err != nil {
 		mapDBError(w, err)
 		return
-	}
-	sizeByHash := make(map[string]int64, len(managed))
-	hashes := make([]string, 0, len(managed))
-	for _, b := range managed {
-		h := strings.ToLower(strings.TrimSpace(b.Hash))
-		if isValidSHA256Hex(h) {
-			hashes = append(hashes, h)
-			sizeByHash[h] = b.SizeBytes
-		}
 	}
 	libID, _ := s.db.LibraryID(r.Context())
 	check, err := s.callTargetCheckBlobs(r.Context(), targetURL, strings.TrimSpace(req.Token), libID, hashes)
@@ -499,19 +490,10 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 	ctx := context.Background()
 	libID, _ := s.db.LibraryID(ctx)
 
-	managed, err := s.db.ListManagedBlobs(ctx)
+	hashes, sizeByHash, err := s.collectHandoffBlobs(ctx)
 	if err != nil {
 		s.failHandoff(err)
 		return
-	}
-	sizeByHash := make(map[string]int64, len(managed))
-	hashes := make([]string, 0, len(managed))
-	for _, b := range managed {
-		h := strings.ToLower(strings.TrimSpace(b.Hash))
-		if isValidSHA256Hex(h) {
-			hashes = append(hashes, h)
-			sizeByHash[h] = b.SizeBytes
-		}
 	}
 
 	check, err := s.callTargetCheckBlobs(ctx, targetURL, token, libID, hashes)
@@ -698,6 +680,38 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 	finalState := s.handoffState
 	s.handoffMu.Unlock()
 	s.emitHandoffProgress(finalState, true)
+}
+
+func (s *Server) collectHandoffBlobs(ctx context.Context) ([]string, map[string]int64, error) {
+	contents, err := s.db.BackupContents(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	sizeByHash := make(map[string]int64, len(contents.Managed)+len(contents.LinkImages))
+	hashes := make([]string, 0, len(contents.Managed)+len(contents.LinkImages))
+	for _, b := range contents.Managed {
+		h := strings.ToLower(strings.TrimSpace(b.Hash))
+		if isValidSHA256Hex(h) {
+			if _, dup := sizeByHash[h]; !dup {
+				hashes = append(hashes, h)
+				sizeByHash[h] = b.SizeBytes
+			}
+		}
+	}
+	for _, raw := range contents.LinkImages {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if !isValidSHA256Hex(h) {
+			continue
+		}
+		if _, dup := sizeByHash[h]; dup {
+			continue
+		}
+		if sz, err := s.store.StatOriginal(ctx, h); err == nil && sz >= 0 {
+			hashes = append(hashes, h)
+			sizeByHash[h] = sz
+		}
+	}
+	return hashes, sizeByHash, nil
 }
 
 func hashFileAndSize(path string) (string, int64, error) {

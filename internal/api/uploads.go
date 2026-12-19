@@ -20,6 +20,7 @@ import (
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
+	"github.com/user1303836/wzyrm/internal/unfurl"
 )
 
 func isActiveContentType(mimeType, filename string) bool {
@@ -790,11 +791,11 @@ func (s *Server) handleServeBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rsc.Close()
 
-	// Sniff first 512 bytes for accurate Content-Type on cached OG images/favicons
-	var buf [512]byte
-	n, _ := rsc.Read(buf[:])
+	// Sniff initial header bytes for accurate Content-Type (including SVG/AVIF/WebP/ICO) on cached embed images.
+	var buf [4096]byte
+	n, _ := io.ReadFull(rsc, buf[:])
 	_, _ = rsc.Seek(0, io.SeekStart)
-	sniffed := http.DetectContentType(buf[:n])
+	sniffed := unfurl.DetectBlobContentType(buf[:n])
 	w.Header().Set("Content-Type", sniffed)
 	setAttachmentSecurityHeaders(w, sniffed, "", false)
 	w.Header().Set("ETag", `"`+hash+`"`)

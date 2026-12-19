@@ -6,7 +6,7 @@ const formats: Record<string, Format> = { '*': 'em', '_': 'em', '**': 'strong', 
 export type Inline =
   | { kind: Format; children: Inline[] }
   | { kind: 'text' | 'code' | 'url' | 'tag' | 'channel'; value: string }
-  | { kind: 'image'; href: string; value: string }
+  | { kind: 'image'; href: string; src?: string; value: string }
   | { kind: 'link'; href: string; children: Inline[] };
 
 type ListItem = { checked?: boolean; children: Inline[]; blocks?: Block[] };
@@ -205,7 +205,12 @@ export function parseInline(source: string, interactive = true, mode: 'message' 
           image.lastIndex = 0;
           const thumb = article && ch === '[' && image.exec(match[1]);
           nodes.push(ch === '!' || (thumb && thumb[0] === match[1])
-            ? { kind: 'image', href: match[2], value: thumb ? thumb[1] : match[1] }
+            ? {
+                kind: 'image',
+                href: match[2],
+                ...(thumb && safeExternalLink(thumb[2]) ? { src: thumb[2] } : {}),
+                value: thumb ? thumb[1] : match[1]
+              }
             : { kind: 'link', href: match[2], children: parseInline(match[1], false, mode) });
           start = i + match[0].length;
         }

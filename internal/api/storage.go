@@ -67,13 +67,24 @@ func (s *Server) initMigrator() {
 }
 
 func (s *Server) listManagedBlobEntries(ctx context.Context) ([]storage.BlobEntry, error) {
-	raw, err := s.db.ListManagedBlobs(ctx)
+	contents, err := s.db.BackupContents(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]storage.BlobEntry, len(raw))
-	for i, b := range raw {
-		out[i] = storage.BlobEntry{Hash: b.Hash, SizeBytes: b.SizeBytes}
+	seen := make(map[string]bool, len(contents.Managed)+len(contents.LinkImages))
+	out := make([]storage.BlobEntry, 0, len(contents.Managed)+len(contents.LinkImages))
+	for _, b := range contents.Managed {
+		seen[b.Hash] = true
+		out = append(out, storage.BlobEntry{Hash: b.Hash, SizeBytes: b.SizeBytes})
+	}
+	for _, h := range contents.LinkImages {
+		if seen[h] {
+			continue
+		}
+		if sz, err := s.store.StatOriginal(ctx, h); err == nil && sz >= 0 {
+			seen[h] = true
+			out = append(out, storage.BlobEntry{Hash: h, SizeBytes: sz})
+		}
 	}
 	return out, nil
 }

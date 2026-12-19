@@ -202,6 +202,7 @@ func (d *DB) migrate(ctx context.Context) error {
 	for _, spec := range [][2]string{
 		{"article_markdown", `ALTER TABLE link_embeds ADD COLUMN article_markdown TEXT NOT NULL DEFAULT ''`},
 		{"article_text", `ALTER TABLE link_embeds ADD COLUMN article_text TEXT NOT NULL DEFAULT ''`},
+		{"media_hydrated", `ALTER TABLE link_embeds ADD COLUMN media_hydrated INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := d.ensureColumn(ctx, "link_embeds", linkCols, spec[0], spec[1]); err != nil {
 			return err
@@ -228,6 +229,19 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS pairing_sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, verify_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', device_name TEXT NOT NULL DEFAULT '', device_kind TEXT NOT NULL DEFAULT '', device_platform TEXT NOT NULL DEFAULT '', issued_device_id TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash)`,
 		`CREATE TABLE IF NOT EXISTS offline_pins (target_kind TEXT NOT NULL, target_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (target_kind, target_id))`,
+		`CREATE TABLE IF NOT EXISTS link_embed_media (
+			link_id TEXT NOT NULL REFERENCES link_embeds(id) ON DELETE CASCADE,
+			url TEXT NOT NULL,
+			blob_hash TEXT NOT NULL,
+			mime_type TEXT NOT NULL DEFAULT '',
+			width INTEGER NOT NULL DEFAULT 0,
+			height INTEGER NOT NULL DEFAULT 0,
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			transparent INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (link_id, url)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_link_embed_media_blob ON link_embed_media(blob_hash)`,
 	}
 	for _, ddl := range extraDDL {
 		if _, err := d.sql.ExecContext(ctx, ddl); err != nil {
@@ -451,6 +465,7 @@ var restoreTables = []string{
 	"attachments",
 	"asset_usage",
 	"link_embeds",
+	"link_embed_media",
 	"tags",
 	"item_tags",
 	"attachment_tags",

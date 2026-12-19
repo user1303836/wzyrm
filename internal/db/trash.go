@@ -41,6 +41,9 @@ func (d *DB) BlobVisible(ctx context.Context, hash string) (bool, error) {
 		UNION ALL
 		SELECT 1 FROM link_embeds l JOIN items i ON i.id=l.item_id
 		WHERE (l.image_blob_hash=?1 OR l.favicon_hash=?1) AND i.deleted_at IS NULL
+		UNION ALL
+		SELECT 1 FROM link_embed_media m JOIN link_embeds l ON l.id=m.link_id JOIN items i ON i.id=l.item_id
+		WHERE m.blob_hash=?1 AND i.deleted_at IS NULL
 	)`, hash).Scan(&visible)
 	return visible, err
 }
@@ -223,7 +226,8 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 		SELECT id, CASE WHEN storage_mode!='linked' THEN blob_hash ELSE '' END FROM attachments
 		WHERE item_id IN `+firstIDs+` OR id IN `+secondIDs+`
 		UNION ALL SELECT '', image_blob_hash FROM link_embeds WHERE item_id IN `+firstIDs+`
-		UNION ALL SELECT '', favicon_hash FROM link_embeds WHERE item_id IN `+firstIDs, string(posts), string(attachments))
+		UNION ALL SELECT '', favicon_hash FROM link_embeds WHERE item_id IN `+firstIDs+`
+		UNION ALL SELECT '', m.blob_hash FROM link_embed_media m JOIN link_embeds l ON l.id=m.link_id WHERE l.item_id IN `+firstIDs, string(posts), string(attachments))
 	if err != nil {
 		return result, err
 	}
@@ -250,6 +254,8 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 		"UPDATE threads SET parent_item_id=NULL WHERE parent_item_id IN " + firstIDs,
 		"DELETE FROM watched_files WHERE item_id IN " + firstIDs,
 		"DELETE FROM events WHERE item_id IN " + firstIDs + " AND type!='item.deleted'",
+		"DELETE FROM link_embed_media WHERE link_id IN (SELECT id FROM link_embeds WHERE item_id IN " + firstIDs + ")",
+		"DELETE FROM link_embeds WHERE item_id IN " + firstIDs,
 		"DELETE FROM items WHERE id IN " + firstIDs,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, string(posts)); err != nil {
@@ -264,6 +270,7 @@ func (d *DB) PurgeTrash(ctx context.Context, kind, id string, scopes ...string) 
 		SELECT DISTINCT h.value FROM json_each(?) h
 		WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE blob_hash=h.value)
 		AND NOT EXISTS (SELECT 1 FROM link_embeds WHERE image_blob_hash=h.value OR favicon_hash=h.value)
+		AND NOT EXISTS (SELECT 1 FROM link_embed_media WHERE blob_hash=h.value)
 		AND NOT EXISTS (SELECT 1 FROM upload_sessions WHERE sha256=h.value AND status='complete' AND attached=0)`, string(data))
 	if err != nil {
 		return result, err

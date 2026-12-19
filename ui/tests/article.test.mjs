@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  articleContent, articleExcerpt, articlePreview, articleSource, copyableText, isSocialDomain
+  articleContent, articleExcerpt, articleImageUrls, articleNeedsMediaHydration,
+  articlePreview, articleSource, copyableText, isMeaningfulFigureCaption, isSocialDomain, linkMediaMap
 } from '../src/lib/article.ts';
 import { parseMarkdown } from '../src/lib/markdown.ts';
 
@@ -168,4 +169,27 @@ test('descriptions stay plain, missing fields are safe and previews stop at the 
   assert.equal(excerpt[0].children[1].kind, 'strong');
   assert.ok(excerpt.at(-1).children[0].value.endsWith('…'));
   assert.ok(excerpt.length < blocks.length);
+});
+
+test('inline article figure helpers filter generic captions, preserve linked image src, and detect unhydrated articles', () => {
+  assert.equal(isMeaningfulFigureCaption('Figure 1 (01-liquid-ui)'), true);
+  assert.equal(isMeaningfulFigureCaption('Architecture overview'), true);
+  for (const blank of ['', '   ', 'image', 'Image', 'photo', 'diagram', '123', 'https://cdn.example/a.png', 'diagram_01.png']) {
+    assert.equal(isMeaningfulFigureCaption(blank), false, `expected ${JSON.stringify(blank)} to be skipped`);
+  }
+
+  const md = 'Intro.\n\n![Figure 1](https://cdn.example/one.png)\n\n[![Cover](https://cdn.example/cover.png)](https://example.org/full)';
+  const { blocks } = articleContent({ article_markdown: md });
+  assert.equal(blocks[2].children[0].kind, 'image');
+  assert.equal(blocks[2].children[0].src, 'https://cdn.example/cover.png');
+  assert.equal(blocks[2].children[0].href, 'https://example.org/full');
+  assert.deepEqual(articleImageUrls(blocks), ['https://cdn.example/one.png', 'https://cdn.example/cover.png']);
+
+  const map = linkMediaMap([{ url: 'https://cdn.example/one.png', blob_url: '/api/v1/blobs/aaa' }]);
+  assert.equal(map.get('https://cdn.example/one.png')?.blob_url, '/api/v1/blobs/aaa');
+
+  assert.equal(articleNeedsMediaHydration({ id: 'l1', status: 'ready', article_markdown: md, media_hydrated: false }), true);
+  assert.equal(articleNeedsMediaHydration({ id: 'l1', status: 'ready', article_markdown: md, media_hydrated: true }), false);
+  assert.equal(articleNeedsMediaHydration({ id: 'l1', status: 'pending', article_markdown: md, media_hydrated: false }), false);
+  assert.equal(articleNeedsMediaHydration({ id: 'l1', status: 'ready', article_markdown: 'Just text.', media_hydrated: false }), false);
 });

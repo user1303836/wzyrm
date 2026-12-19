@@ -162,22 +162,35 @@ type Attachment struct {
 	CreatedAt      time.Time      `json:"created_at"`
 }
 
+type LinkMedia struct {
+	URL         string `json:"url"`
+	BlobHash    string `json:"-"`
+	BlobURL     string `json:"blob_url"`
+	MimeType    string `json:"mime_type,omitempty"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	Transparent bool   `json:"transparent,omitempty"`
+}
+
 type LinkEmbed struct {
-	ID              string    `json:"id"`
-	ItemID          string    `json:"item_id"`
-	URL             string    `json:"url"`
-	CanonicalURL    string    `json:"canonical_url,omitempty"`
-	Domain          string    `json:"domain"`
-	Title           string    `json:"title,omitempty"`
-	Description     string    `json:"description,omitempty"`
-	ImageBlobHash   string    `json:"-"`
-	ImageURL        string    `json:"image_url,omitempty"`
-	FaviconHash     string    `json:"-"`
-	FaviconURL      string    `json:"favicon_url,omitempty"`
-	ArticleMarkdown string    `json:"article_markdown,omitempty"`
-	ArticleText     string    `json:"article_text,omitempty"`
-	Status          string    `json:"status"` // "pending" | "ready" | "failed"
-	CreatedAt       time.Time `json:"created_at"`
+	ID              string      `json:"id"`
+	ItemID          string      `json:"item_id"`
+	URL             string      `json:"url"`
+	CanonicalURL    string      `json:"canonical_url,omitempty"`
+	Domain          string      `json:"domain"`
+	Title           string      `json:"title,omitempty"`
+	Description     string      `json:"description,omitempty"`
+	ImageBlobHash   string      `json:"-"`
+	ImageURL        string      `json:"image_url,omitempty"`
+	FaviconHash     string      `json:"-"`
+	FaviconURL      string      `json:"favicon_url,omitempty"`
+	ArticleMarkdown string      `json:"article_markdown,omitempty"`
+	ArticleText     string      `json:"article_text,omitempty"`
+	Media           []LinkMedia `json:"media,omitempty"`
+	MediaHydrated   bool        `json:"media_hydrated,omitempty"`
+	Status          string      `json:"status"` // "pending" | "ready" | "failed"
+	CreatedAt       time.Time   `json:"created_at"`
 }
 
 type Tag struct {

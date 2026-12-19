@@ -42,3 +42,37 @@ func (s *Server) handleLookupLink(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"saved": len(matches) > 0, "matches": matches})
 }
+
+func (s *Server) handleCacheLinkMedia(w http.ResponseWriter, r *http.Request) {
+	linkID := strings.TrimSpace(r.PathValue("id"))
+	if linkID == "" {
+		writeError(w, http.StatusBadRequest, "link id required")
+		return
+	}
+	link, err := s.db.GetLinkEmbed(r.Context(), linkID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	item, err := s.db.GetItem(r.Context(), link.ItemID)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
+	if _, ok := requireScope(w, r, "items:write:"+item.ChannelSlug); !ok {
+		return
+	}
+	if !link.MediaHydrated && s.unfurl != nil && s.unfurl.Enabled() {
+		updated, err := s.unfurl.HydrateLinkMedia(r.Context(), link.ID)
+		if err != nil {
+			mapDBError(w, err)
+			return
+		}
+		link = updated
+		if refreshed, err := s.db.GetItem(r.Context(), link.ItemID); err == nil && refreshed != nil {
+			item = refreshed
+		}
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"link": link, "item": item})
+}

@@ -4324,6 +4324,10 @@
     if (inspectedTarget && inspectedTarget.itemId === it.id) {
       inspectedTarget = { ...inspectedTarget, fallbackItem: it };
     }
+    if (readerLink && readerLink.item_id === it.id) {
+      const freshLink = it.links?.find((entry) => entry.id === readerLink?.id);
+      if (freshLink) readerLink = freshLink;
+    }
   }
 
   function handleItemRemoved(itemId: string) {
@@ -6864,7 +6868,7 @@
 
   {#if panels}
     <panels.ReaderModal libraryId={activeLibraryId} link={readerLink} quote={readerQuote} highlightQuery={readerMatch} channel={activeArena?.parent.channel_id || homeChannelId}
-      onSaved={savedInPreview} onClose={goBack} />
+      onSaved={savedInPreview} onItemUpdated={upsertLocalItem} onClose={goBack} />
 
     <panels.SettingsModal
       open={settingsOpen}
