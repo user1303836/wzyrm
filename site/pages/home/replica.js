@@ -1626,7 +1626,10 @@ The blast and fire hit the LyondellBasell petrochemical plant in Channelview, Te
       selection.actions.shelf()
     },
     pinned,
-    tabdump: dump.open,
+    tabdump() {
+      dump.open()
+      dialog.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    },
     inspectTabs: (o) => dump.inspect(o),
     listen: (o, f) => {
       select(o, f, true)

@@ -24,9 +24,8 @@ test('the site builds a complete homepage from the tracked sources', t => {
   assert.ok(html.includes(siteHeader('home')));
   assert.ok(html.includes(siteHeader('info')));
   assert.doesNotMatch(html, /<a\b(?=[^>]*href="\/docs\/)[^>]*target="_blank"/);
-  const tabData = readFileSync(new URL('../pages/home/tab-data.js', import.meta.url), 'utf8');
-  const tabCount = new Script(tabData + '\nTABS_24.length').runInNewContext();
-  assert.match(html, new RegExp('id="demoTabs"[^>]*aria-controls="panel"[^>]*>' + tabCount + ' tabs, one post'));
+  assert.doesNotMatch(html, /class="callout"/);
+  assert.match(html, /<button[^>]*data-act="tabdump"[^>]*aria-haspopup="dialog"/);
   for (const [, id] of html.matchAll(/href="\/docs\/#([\w-]+)"/g)) {
     assert.ok(guide.includes(`id="${id}"`), 'Missing docs destination ' + id);
   }

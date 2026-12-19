@@ -123,59 +123,6 @@ main {
   align-self: center;
   max-height: 52vw;
 }
-.callout {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  height: 44px;
-  gap: 20px;
-  color: var(--copy);
-  font: 13px/1.4 var(--mono);
-  white-space: nowrap;
-  letter-spacing: -.015em;
-}
-.callout::before {
-  content: '';
-  width: 40px;
-  height: 25px;
-  border-left: 1px solid var(--muted);
-  border-top: 1px solid var(--muted);
-  transform: translateY(50%) skewX(-42deg);
-}
-.callout::after {
-  content: '';
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  left: -14px;
-  border-radius: 50%;
-  background: var(--signal);
-}
-#demoTitle {
-  bottom: calc(100% + 3px);
-  left: 48px;
-  pointer-events: none;
-}
-#demoTitle::after { top: 44px; }
-#demoTabs {
-  top: calc(100% + 3px);
-  left: 100px;
-  text-decoration: underline;
-  text-decoration-color: #808080;
-  text-underline-offset: 4px;
-}
-#demoTabs::before { transform: translateY(-50%) skewX(42deg) scaleY(-1); }
-#demoTabs::after { bottom: 44px; }
-#demoTabs:is(:hover, :focus-visible) { color: var(--signal); }
-#demoTabs:is(:hover, :focus-visible)::before { border-color: var(--signal); }
-#front:has(#demoTabs:is(:hover, :focus-visible)) :is(.sb-foot, .app-status) [data-act="tabdump"] {
-  color: var(--sel);
-  background: var(--mark);
-}
-#front:has(#overlay:not([hidden]), .quiet, #tabWorkspace:not([hidden])) #demoTabs,
-.splitting .callout {
-  visibility: hidden;
-}
 #mount {
   position: absolute;
   inset: 0;
@@ -849,8 +796,8 @@ dialog h2 {
     display: flex;
     min-height: 0;
     flex-direction: column;
-    gap: 66px;
-    padding: 4px var(--m) 53px;
+    gap: 28px;
+    padding: 4px var(--m) 8px;
   }
   #copy {
     width: 100%;
@@ -869,9 +816,6 @@ dialog h2 {
     width: 100%;
     max-width: 700px;
   }
-  .callout { font-size: 12px; }
-  #demoTabs { left: min(155px, 34%); }
-  #demoTabs::before { width: 30px; }
   #siteFooter {
     flex-direction: column-reverse;
     gap: 14px;
@@ -1217,7 +1161,7 @@ body.flat-art.inside #orbits {
     gap: 5px;
   }
   main {
-    gap: 58px;
+    gap: 18px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

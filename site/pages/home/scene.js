@@ -463,11 +463,6 @@ stage = (() => {
       reset()
     })
   }
-  function demoTabs() {
-    replica.tabs()
-    $('panel').scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }
-  on($('demoTabs'), 'click', demoTabs)
   on($('flip'), 'click', flip)
   on($('reset'), 'click', reset)
   const lever = $('molt')
@@ -519,7 +514,7 @@ stage = (() => {
       return opened
     },
     showCover,
-    openTabs: () => reveal(demoTabs),
+    openTabs: () => reveal(replica.tabs),
     openNearby: () =>
       reveal(() => {
         replica.nearby()
