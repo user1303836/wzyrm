@@ -377,16 +377,93 @@ type CustomTheme struct {
 }
 
 type WorkspaceBootstrap struct {
-	LatestSeq    int64          `json:"latest_seq"`
-	Categories   []Category     `json:"categories"`
-	Channels     []Channel      `json:"channels"`
-	Tags         []Tag          `json:"tags"`
-	Views        []SavedView    `json:"views"`
-	Rules        []RoutingRule  `json:"rules"`
-	CustomThemes []CustomTheme  `json:"custom_themes"`
-	Prefs        map[string]any `json:"prefs"`
-	Status       *SystemStatus  `json:"status,omitempty"`
-	ServerInfo   ServerInfo     `json:"server_info"`
+	LatestSeq        int64             `json:"latest_seq"`
+	Categories       []Category        `json:"categories"`
+	Channels         []Channel         `json:"channels"`
+	ChannelRedirects *ChannelRedirects `json:"channel_redirects,omitempty"`
+	Tags             []Tag             `json:"tags"`
+	Views            []SavedView       `json:"views"`
+	Rules            []RoutingRule     `json:"rules"`
+	CustomThemes     []CustomTheme     `json:"custom_themes"`
+	Prefs            map[string]any    `json:"prefs"`
+	Status           *SystemStatus     `json:"status,omitempty"`
+	ServerInfo       ServerInfo        `json:"server_info"`
+}
+
+type ChannelRedirects struct {
+	ByID   map[string]string `json:"by_id"`
+	BySlug map[string]string `json:"by_slug"`
+}
+
+type MergedChannelRef struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+type MergeSourceSummary struct {
+	ID                 string `json:"id"`
+	Slug               string `json:"slug"`
+	Name               string `json:"name"`
+	Icon               string `json:"icon"`
+	TopLevelItems      int    `json:"top_level_items"`
+	ReplyItems         int    `json:"reply_items"`
+	Threads            int    `json:"threads"`
+	ArchivedThreads    int    `json:"archived_threads"`
+	PinnedItems        int    `json:"pinned_items"`
+	DeletedItems       int    `json:"deleted_items"`
+	DeletedAttachments int    `json:"deleted_attachments"`
+	Attachments        int    `json:"attachments"`
+	DefaultTTLSec      *int64 `json:"default_ttl_sec,omitempty"`
+}
+
+type MergeCounts struct {
+	TopLevelItems               int `json:"top_level_items"`
+	ReplyItems                  int `json:"reply_items"`
+	TotalLiveItems              int `json:"total_live_items"`
+	Threads                     int `json:"threads"`
+	ArchivedThreads             int `json:"archived_threads"`
+	PinnedItems                 int `json:"pinned_items"`
+	DeletedItems                int `json:"deleted_items"`
+	DeletedAttachments          int `json:"deleted_attachments"`
+	Attachments                 int `json:"attachments"`
+	IncomingRefs                int `json:"incoming_refs"`
+	OutgoingRefs                int `json:"outgoing_refs"`
+	InternalRefs                int `json:"internal_refs"`
+	SavedViewsUpdated           int `json:"saved_views_updated"`
+	RoutingRulesUpdated         int `json:"routing_rules_updated"`
+	OfflinePinsMigrated         int `json:"offline_pins_migrated"`
+	EphemeralItemsMadePermanent int `json:"ephemeral_items_made_permanent"`
+}
+
+type MergeChannelsPreview struct {
+	Sources             []MergeSourceSummary `json:"sources"`
+	Counts              MergeCounts          `json:"counts"`
+	TargetName          string               `json:"target_name"`
+	TargetSlug          string               `json:"target_slug"`
+	ReusingChannelID    *string              `json:"reusing_channel_id,omitempty"`
+	TargetDefaultTTLSec *int64               `json:"target_default_ttl_sec,omitempty"`
+	HasEphemeralSources bool                 `json:"has_ephemeral_sources"`
+	NameValid           bool                 `json:"name_valid"`
+	NameError           string               `json:"name_error,omitempty"`
+	ConflictChannelID   string               `json:"conflict_channel_id,omitempty"`
+	ConflictChannelSlug string               `json:"conflict_channel_slug,omitempty"`
+}
+
+type ChannelMergedPayload struct {
+	TargetChannel       Channel            `json:"target_channel"`
+	MergedChannels      []MergedChannelRef `json:"merged_channels"`
+	SourceIDs           []string           `json:"source_ids"`
+	SourceSlugs         []string           `json:"source_slugs"`
+	RemovedChannelIDs   []string           `json:"removed_channel_ids"`
+	RemovedChannelSlugs []string           `json:"removed_channel_slugs"`
+	ReusedTargetID      bool               `json:"reused_target_id"`
+	Counts              MergeCounts        `json:"counts"`
+}
+
+type MergeChannelsResult struct {
+	ChannelMergedPayload
+	Seq int64 `json:"seq"`
 }
 
 type ServerInfo struct {

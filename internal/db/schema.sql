@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS channels (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS channel_redirects (
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('id', 'slug')),
+    source_key TEXT NOT NULL,
+    target_channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_kind, source_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_redirects_target ON channel_redirects(target_channel_id);
+
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,

@@ -268,6 +268,11 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	redirects, err := s.db.ListChannelRedirects(ctx)
+	if err != nil {
+		mapDBError(w, err)
+		return
+	}
 	tags, err := s.db.ListTags(ctx)
 	if err != nil {
 		mapDBError(w, err)
@@ -295,12 +300,13 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	status := s.buildSystemStatus(ctx, false)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device_id":      auth.DeviceID,
-		"device_name":    auth.DeviceName,
-		"latest_seq":     latestSeq,
-		"categories":     categories,
-		"channels":       channels,
-		"tags":           tags,
+		"device_id":         auth.DeviceID,
+		"device_name":       auth.DeviceName,
+		"latest_seq":        latestSeq,
+		"categories":        categories,
+		"channels":          channels,
+		"channel_redirects": redirects,
+		"tags":              tags,
 		"views":          views,
 		"rules":          rules,
 		"custom_themes":  customThemes,
@@ -891,6 +897,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 
 	var in db.CreateItemInput
 	in.ChannelID = channelID
+	in.TokenID = auth.TokenID
 	in.Scopes = auth.Scopes
 	in.CaptureID = req.CaptureID
 	in.ActorID = auth.ActorID
@@ -1169,6 +1176,7 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 		ChannelID:      targetChannelID,
 		ThreadID:       req.ThreadID,
 		ClearThread:    req.ClearThread,
+		TokenID:        auth.TokenID,
 		Scopes:         auth.Scopes,
 		ClearExpiry:    req.ClearExpiry,
 		ExpiresAt:      req.ExpiresAt,
@@ -1636,6 +1644,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	in := db.CreateItemInput{
 		ChannelID:    channelID,
 		ActorID:      auth.ActorID,
+		TokenID:      auth.TokenID,
 		Scopes:       auth.Scopes,
 		SourceDevice: auth.sourceName("mobile-share"),
 		Body:         strings.Join(parts, "\n"),

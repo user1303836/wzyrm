@@ -71,7 +71,7 @@ func (s *Server) handleSaveVideoClip(w http.ResponseWriter, r *http.Request) {
 	sourceID := r.PathValue("id")
 	in := db.CreateItemInput{
 		ChannelID: channelID, ThreadID: req.ThreadID, Tags: req.Tags, CaptureID: req.CaptureID,
-		ActorID: auth.ActorID, Scopes: auth.Scopes,
+		ActorID: auth.ActorID, TokenID: auth.TokenID, Scopes: auth.Scopes,
 		SourceDevice: auth.sourceName(cmp.Or(req.SourceDevice, req.Device, r.Header.Get("X-Device-Name"))),
 		RefRelation:  "derived",
 		Metadata: map[string]any{
@@ -187,6 +187,7 @@ func (s *Server) commitVideoClip(w http.ResponseWriter, r *http.Request, auth Au
 			return nil, 0
 		}
 		s.bus.Publish(ev)
+		in.ChannelID = thread.ChannelID
 		in.ThreadID = &thread.ID
 	}
 	in.Attachments = []db.CreateAttachmentInput{{

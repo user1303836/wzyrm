@@ -152,7 +152,7 @@ Commands:
   get <item-id> [--download dir]      Fetch an item (and optionally download attachments)
   tag <item-id> +tag1 -tag2           Add or remove tags on an item
   ref <#channel> <id1> <id2>...       Create a live cross-channel reference collection
-  channel <ls|create|rm>              Manage channels
+  channel <ls|create|merge|rm>        Manage channels
   thread <ls|create>                  Manage standalone and reply threads
   watch [--channel slug] [--since N]  Stream real-time NDJSON events over WebSocket
   token <ls|create|revoke>            Manage scoped API tokens (for agents/Hermes/plugins)
@@ -501,7 +501,7 @@ func cmdRef(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 
 func cmdChannel(ctx context.Context, c *Client, args []string, jsonOut bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: wzyrm channel <ls|create|rm>")
+		return fmt.Errorf("usage: wzyrm channel <ls|create|merge|rm>")
 	}
 	switch args[0] {
 	case "ls":
@@ -531,6 +531,64 @@ func cmdChannel(ctx context.Context, c *Client, args []string, jsonOut bool) err
 			return printJSON(ch)
 		}
 		fmt.Printf("created #%s (id=%s)\n", ch.Slug, ch.ID)
+		return nil
+	case "merge":
+		fs := flag.NewFlagSet("channel merge", flag.ContinueOnError)
+		into := fs.String("into", "", "Target merged channel name (required unless --dry-run)")
+		slug := fs.String("slug", "", "Optional explicit target channel slug")
+		icon := fs.String("icon", "", "Optional target channel icon")
+		dryRun := fs.Bool("dry-run", false, "Preview counts and validation without modifying channels")
+		jsonFlag := fs.Bool("json", jsonOut, "JSON output")
+		if err := parseFlagsInterleaved(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: wzyrm channel merge <src1> <src2> [...] --into <name> [--dry-run] [--json]")
+		}
+		sources := make([]string, 0, fs.NArg())
+		for _, arg := range fs.Args() {
+			sources = append(sources, strings.TrimPrefix(strings.TrimSpace(arg), "#"))
+		}
+		payload := map[string]any{
+			"source_channel_ids": sources,
+			"name":               strings.TrimSpace(*into),
+			"dry_run":            *dryRun,
+		}
+		if *slug != "" {
+			payload["slug"] = *slug
+		}
+		if *icon != "" {
+			payload["icon"] = *icon
+		}
+		if *dryRun {
+			var preview model.MergeChannelsPreview
+			if err := c.doJSON(ctx, http.MethodPost, "/api/v1/channels/merge/preview", payload, &preview); err != nil {
+				return err
+			}
+			if *jsonFlag {
+				return printJSON(preview)
+			}
+			fmt.Printf("preview: %d channels -> #%s (%d items, %d threads, %d pinned, %d deleted)\n",
+				len(preview.Sources), preview.TargetSlug, preview.Counts.TotalLiveItems,
+				preview.Counts.Threads+preview.Counts.ArchivedThreads, preview.Counts.PinnedItems, preview.Counts.DeletedItems)
+			if preview.NameError != "" {
+				fmt.Printf("validation error: %s\n", preview.NameError)
+			}
+			return nil
+		}
+		if strings.TrimSpace(*into) == "" && strings.TrimSpace(*slug) == "" {
+			return fmt.Errorf("--into <name> is required")
+		}
+		var res model.MergeChannelsResult
+		if err := c.doJSON(ctx, http.MethodPost, "/api/v1/channels/merge", payload, &res); err != nil {
+			return err
+		}
+		if *jsonFlag {
+			return printJSON(res)
+		}
+		fmt.Printf("merged %d channels -> #%s (id=%s, %d items, %d threads)\n",
+			len(res.SourceIDs), res.TargetChannel.Slug, res.TargetChannel.ID,
+			res.Counts.TotalLiveItems, res.Counts.Threads+res.Counts.ArchivedThreads)
 		return nil
 	case "rm":
 		if len(args) < 2 {

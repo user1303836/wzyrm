@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -555,6 +557,324 @@ func (m *Manager) RenameChannelViews(oldSlug, newSlug string) (func() error, err
 		return nil, err
 	}
 	return func() error { return os.Rename(to, from) }, nil
+}
+
+type MergeViewFile struct {
+	ID             string
+	OldChannelSlug string
+	StorageMode    string
+	BlobHash       string
+	LinkedPath     string
+	Filename       string
+	CreatedAt      time.Time
+	AttachedAt     time.Time
+}
+
+func isDisposableViewsDir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == ".DS_Store" {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		st, err := os.Lstat(full)
+		if err != nil {
+			return false
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			// A broken symlink left behind from a prior deletion is disposable; a live symlink is not.
+			if _, statErr := os.Stat(full); statErr == nil {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func randomHex8() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// MergeChannelViews stages all live merged symlinks at the exact same directory depth
+// as views/<slug>/ (preserving relative symlink targets including offline external drives),
+// swaps obsolete source directories aside, and returns rollback + post-commit cleanup hooks.
+// The caller holds the exclusive ingest lock until commit or undo.
+func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, files []MergeViewFile) (undo func() error, cleanup func() error, err error) {
+	if !m.EnableViewsMirror {
+		return nil, nil, nil
+	}
+	if !channelDirRe.MatchString(targetSlug) {
+		return nil, nil, errors.New("invalid target channel directory")
+	}
+	for _, s := range sourceSlugs {
+		if !channelDirRe.MatchString(s) {
+			return nil, nil, errors.New("invalid source channel directory")
+		}
+	}
+	if err := os.MkdirAll(m.ViewsDir, 0o755); err != nil {
+		return nil, nil, err
+	}
+
+	reusingTarget := slices.Contains(sourceSlugs, targetSlug)
+	dstDir := filepath.Join(m.ViewsDir, targetSlug)
+	disposableDst := false
+	if !reusingTarget {
+		if st, statErr := os.Lstat(dstDir); statErr == nil {
+			if !st.IsDir() || !isDisposableViewsDir(dstDir) {
+				return nil, nil, os.ErrExist
+			}
+			disposableDst = true
+		} else if !os.IsNotExist(statErr) {
+			return nil, nil, statErr
+		}
+	}
+
+	stageDir, err := os.MkdirTemp(m.ViewsDir, ".merge-stage-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanupStage := func() { _ = os.RemoveAll(stageDir) }
+
+	stageCount := 0
+	for _, f := range files {
+		ts := f.CreatedAt
+		if !f.AttachedAt.Equal(ts) && f.OldChannelSlug != "" {
+			oldAttached := m.ViewSymlinkPath(f.OldChannelSlug, f.BlobHash, f.LinkedPath, f.Filename, f.AttachedAt)
+			if _, lErr := os.Readlink(oldAttached); lErr == nil {
+				ts = f.AttachedAt
+			}
+		}
+
+		var relTarget string
+		if f.StorageMode == "linked" {
+			if f.LinkedPath != "" {
+				if rel, rErr := filepath.Rel(dstDir, f.LinkedPath); rErr == nil {
+					relTarget = rel
+				} else {
+					relTarget = f.LinkedPath
+				}
+			}
+		} else if lp, ok := m.OriginalLocalPath(f.BlobHash); ok {
+			if rel, rErr := filepath.Rel(dstDir, lp); rErr == nil {
+				relTarget = rel
+			} else {
+				relTarget = lp
+			}
+		} else if f.OldChannelSlug != "" {
+			// Preserve relative symlinks for offline external volumes whose original path is temporarily unmounted.
+			for _, candTS := range []time.Time{ts, f.CreatedAt, f.AttachedAt} {
+				oldPath := m.ViewSymlinkPath(f.OldChannelSlug, f.BlobHash, f.LinkedPath, f.Filename, candTS)
+				if existing, rErr := os.Readlink(oldPath); rErr == nil && existing != "" {
+					relTarget = existing
+					ts = candTS
+					break
+				}
+			}
+		}
+		if relTarget == "" {
+			continue
+		}
+
+		baseName := filepath.Base(m.ViewSymlinkPath(targetSlug, f.BlobHash, f.LinkedPath, f.Filename, ts))
+		if err := stageViewSymlink(stageDir, baseName, f.ID, relTarget); err != nil {
+			cleanupStage()
+			return nil, nil, err
+		}
+		stageCount++
+	}
+
+	type movedDir struct {
+		orig   string
+		backup string
+	}
+	var moved []movedDir
+	restoreAll := func() error {
+		var restoreErr error
+		for i := len(moved) - 1; i >= 0; i-- {
+			if rErr := os.Rename(moved[i].backup, moved[i].orig); rErr != nil {
+				restoreErr = errors.Join(restoreErr, rErr)
+			}
+		}
+		return restoreErr
+	}
+
+	slugsToBackup := make([]string, 0, len(sourceSlugs)+1)
+	slugsToBackup = append(slugsToBackup, sourceSlugs...)
+	if disposableDst {
+		slugsToBackup = append(slugsToBackup, targetSlug)
+	}
+
+	nonce := randomHex8()
+	for _, slug := range slugsToBackup {
+		srcPath := filepath.Join(m.ViewsDir, slug)
+		st, statErr := os.Lstat(srcPath)
+		if os.IsNotExist(statErr) {
+			continue
+		}
+		if statErr != nil {
+			_ = restoreAll()
+			cleanupStage()
+			return nil, nil, statErr
+		}
+		if !st.IsDir() {
+			_ = restoreAll()
+			cleanupStage()
+			return nil, nil, fmt.Errorf("channel view %q is not a directory", slug)
+		}
+		backupPath := filepath.Join(m.ViewsDir, ".merge-old-"+nonce+"-"+slug)
+		if err := os.Rename(srcPath, backupPath); err != nil {
+			_ = restoreAll()
+			cleanupStage()
+			return nil, nil, err
+		}
+		moved = append(moved, movedDir{orig: srcPath, backup: backupPath})
+	}
+
+	createdTarget := false
+	if stageCount > 0 {
+		if err := os.Rename(stageDir, dstDir); err != nil {
+			_ = restoreAll()
+			cleanupStage()
+			return nil, nil, err
+		}
+		createdTarget = true
+	} else {
+		cleanupStage()
+	}
+
+	undo = func() error {
+		var uErr error
+		if createdTarget {
+			if rErr := os.RemoveAll(dstDir); rErr != nil {
+				uErr = errors.Join(uErr, rErr)
+			}
+		}
+		return errors.Join(uErr, restoreAll())
+	}
+
+	cleanup = func() error {
+		var cErr error
+		for _, b := range moved {
+			entries, rErr := os.ReadDir(b.backup)
+			if rErr != nil {
+				if !os.IsNotExist(rErr) {
+					cErr = errors.Join(cErr, rErr)
+				}
+				continue
+			}
+			for _, e := range entries {
+				full := filepath.Join(b.backup, e.Name())
+				st, sErr := os.Lstat(full)
+				if sErr != nil {
+					continue
+				}
+				if st.Mode()&os.ModeSymlink != 0 || e.Name() == ".DS_Store" {
+					_ = os.Remove(full)
+					continue
+				}
+				// Never destroy an unexpected user-placed non-symlink file; preserve it in target dir.
+				if mkErr := os.MkdirAll(dstDir, 0o755); mkErr == nil {
+					dest := uniqueDestPath(dstDir, e.Name())
+					_ = os.Rename(full, dest)
+				}
+			}
+			if rErr := os.Remove(b.backup); rErr != nil && !os.IsNotExist(rErr) {
+				cErr = errors.Join(cErr, rErr)
+			}
+		}
+		return cErr
+	}
+
+	return undo, cleanup, nil
+}
+
+func stageViewSymlink(stageDir, baseName, attID, relTarget string) error {
+	ext := filepath.Ext(baseName)
+	stem := strings.TrimSuffix(baseName, ext)
+	idSuffix := sanitizeName(attID)
+	if len(idSuffix) > 8 {
+		idSuffix = idSuffix[len(idSuffix)-8:]
+	}
+
+	candidate := baseName
+	for attempt := 0; attempt < 64; attempt++ {
+		dst := filepath.Join(stageDir, candidate)
+		if prev, err := os.Readlink(dst); err == nil {
+			if prev == relTarget {
+				return nil
+			}
+		} else if _, statErr := os.Lstat(dst); os.IsNotExist(statErr) {
+			return os.Symlink(relTarget, dst)
+		}
+		if attempt == 0 && idSuffix != "" {
+			candidate = fmt.Sprintf("%s_%s%s", stem, idSuffix, ext)
+		} else {
+			candidate = fmt.Sprintf("%s_%d%s", stem, attempt+2, ext)
+		}
+	}
+	return fmt.Errorf("could not stage symlink for %s", baseName)
+}
+
+func uniqueDestPath(dir, name string) string {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	cand := filepath.Join(dir, name)
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(cand); os.IsNotExist(err) {
+			return cand
+		}
+		cand = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+	}
+}
+
+// CleanupStaleMergeViews sweeps leftover .merge-stage-* and symlink-only .merge-old-*
+// directories after an unclean shutdown without ever deleting user-placed regular files.
+func (m *Manager) CleanupStaleMergeViews() {
+	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(m.ViewsDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		full := filepath.Join(m.ViewsDir, name)
+		switch {
+		case strings.HasPrefix(name, ".merge-stage-"):
+			_ = os.RemoveAll(full)
+		case strings.HasPrefix(name, ".merge-old-"):
+			sub, err := os.ReadDir(full)
+			if err != nil {
+				continue
+			}
+			hasReal := false
+			for _, se := range sub {
+				sp := filepath.Join(full, se.Name())
+				st, sErr := os.Lstat(sp)
+				if sErr != nil {
+					hasReal = true
+					continue
+				}
+				if st.Mode()&os.ModeSymlink != 0 || se.Name() == ".DS_Store" {
+					_ = os.Remove(sp)
+				} else {
+					hasReal = true
+				}
+			}
+			if !hasReal {
+				_ = os.Remove(full)
+			}
+		}
+	}
 }
 
 // ViewSymlinkPath returns the deterministic path under views/<channel-slug>/ for an attachment.

@@ -543,6 +543,24 @@ func (s *Server) fetchSemanticSearchItems(
 		sq.Usage.ReadChannels = normalizedReadable
 	}
 
+	// Resolve any redirected channel slugs in the query BEFORE intersecting with readableChannels
+	// so scoped tokens cannot bypass channel permissions via an old merged slug.
+	if len(sq.ChannelSlugs) > 0 {
+		resolvedSlugs := make([]string, 0, len(sq.ChannelSlugs))
+		seenSlug := make(map[string]bool, len(sq.ChannelSlugs))
+		for _, rawSlug := range sq.ChannelSlugs {
+			canon := strings.ToLower(rawSlug)
+			if _, slug, err := s.db.ResolveChannel(ctx, rawSlug); err == nil && slug != "" {
+				canon = strings.ToLower(slug)
+			}
+			if !seenSlug[canon] {
+				seenSlug[canon] = true
+				resolvedSlugs = append(resolvedSlugs, canon)
+			}
+		}
+		sq.ChannelSlugs = resolvedSlugs
+	}
+
 	// Intersect explicit channel param with query channels.
 	if resolvedChannelSlug != "" {
 		lowCh := strings.ToLower(resolvedChannelSlug)

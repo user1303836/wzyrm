@@ -228,6 +228,8 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS pairing_sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, verify_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', device_name TEXT NOT NULL DEFAULT '', device_kind TEXT NOT NULL DEFAULT '', device_platform TEXT NOT NULL DEFAULT '', issued_device_id TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash)`,
 		`CREATE TABLE IF NOT EXISTS offline_pins (target_kind TEXT NOT NULL, target_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (target_kind, target_id))`,
+		`CREATE TABLE IF NOT EXISTS channel_redirects (source_kind TEXT NOT NULL CHECK (source_kind IN ('id', 'slug')), source_key TEXT NOT NULL, target_channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, created_at TEXT NOT NULL, PRIMARY KEY (source_kind, source_key))`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_redirects_target ON channel_redirects(target_channel_id)`,
 	}
 	for _, ddl := range extraDDL {
 		if _, err := d.sql.ExecContext(ctx, ddl); err != nil {
@@ -445,6 +447,7 @@ var restoreTables = []string{
 	"meta",
 	"categories",
 	"channels",
+	"channel_redirects",
 	"threads",
 	"items",
 	"capture_receipts",
@@ -723,7 +726,12 @@ func (d *DB) NewID() string {
 	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), d.entropy).String()
 }
 
-func (d *DB) nextSeqTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+type sqlExecer interface {
+	sqlQueryer
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (d *DB) nextSeqTx(ctx context.Context, tx sqlExecer) (int64, error) {
 	var cur int64
 	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&cur); err != nil {
 		return 0, err
@@ -766,7 +774,7 @@ func (d *DB) AppendEvent(ctx context.Context, evType, actorID string, payload an
 	return ev, nil
 }
 
-func (d *DB) appendEventTx(ctx context.Context, tx *sql.Tx, ev *model.Event) error {
+func (d *DB) appendEventTx(ctx context.Context, tx sqlExecer, ev *model.Event) error {
 	if ev.Seq == 0 {
 		seq, err := d.nextSeqTx(ctx, tx)
 		if err != nil {

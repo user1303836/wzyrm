@@ -116,6 +116,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init storage: %v", err)
 	}
+	storeMgr.CleanupStaleMergeViews()
 
 	bus := events.NewBus()
 	mediaProc := media.NewProcessor(cfg, database, storeMgr, bus)

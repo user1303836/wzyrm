@@ -388,17 +388,40 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	return searchSQL{from: from, order: orderBy, args: args, files: fileSearch, visual: visual, plainText: plainText, ranked: ranked}
 }
 
+func resolveChannelSlugsQ(ctx context.Context, q sqlQueryer, slugs []string) []string {
+	if len(slugs) == 0 {
+		return slugs
+	}
+	out := make([]string, 0, len(slugs))
+	seen := make(map[string]bool, len(slugs))
+	for _, s := range slugs {
+		resolved := s
+		if _, canonical, redirected, err := resolveChannelQ(ctx, q, s); err == nil && redirected {
+			resolved = canonical
+		}
+		low := strings.ToLower(resolved)
+		if !seen[low] {
+			seen[low] = true
+			out = append(out, resolved)
+		}
+	}
+	return out
+}
+
 func (d *DB) search(ctx context.Context, q model.SearchQuery, total *int) ([]model.Item, error) {
 	limit := q.Limit
 	if limit <= 0 || (limit > 200 && (q.Usage == nil || !q.Usage.PerAsset || limit > UsageLimit)) {
 		limit = 60
 	}
-	plan := buildSearchSQL(q, false)
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if len(q.ChannelSlugs) > 0 {
+		q.ChannelSlugs = resolveChannelSlugsQ(ctx, tx, q.ChannelSlugs)
+	}
+	plan := buildSearchSQL(q, false)
 	if plan.files {
 		items, err := d.searchFiles(ctx, tx, q, plan, limit, total)
 		if q.Usage == nil && !plan.visual && len(q.Extensions) == 0 && len(q.Types) == 0 {

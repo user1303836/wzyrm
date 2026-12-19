@@ -87,8 +87,12 @@ func (s *Server) handleListUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		q.Usage.Action = action
 	}
-	if slug := strings.TrimPrefix(strings.ToLower(params.Get("channel")), "#"); slug != "" {
-		q.ChannelSlugs = []string{slug}
+	if rawCh := strings.TrimPrefix(strings.TrimSpace(params.Get("channel")), "#"); rawCh != "" {
+		if _, canonical, err := s.db.ResolveChannel(r.Context(), rawCh); err == nil && canonical != "" {
+			q.ChannelSlugs = []string{strings.ToLower(canonical)}
+		} else {
+			q.ChannelSlugs = []string{strings.ToLower(rawCh)}
+		}
 	}
 	items, err := s.db.ListUsage(r.Context(), q)
 	if err != nil {
