@@ -71,26 +71,34 @@ export function validateMergeName(
   const sourceIds = new Set(sources.map((ch) => ch.id));
   const lowerSlug = slug.toLowerCase();
   const lowerName = displayName.toLowerCase();
-  const match = (ch: Channel) =>
-    (lowerSlug && ch.slug.toLowerCase() === lowerSlug) ||
-    (nonLatinFallback && normalizeChannelDisplayName(ch.name).toLowerCase() === lowerName);
+  const matchesSlug = (ch: Channel, candidate: string) => Boolean(candidate) && ch.slug.toLowerCase() === candidate;
+  const matchesName = (ch: Channel) => normalizeChannelDisplayName(ch.name).toLowerCase() === lowerName;
 
-  const conflictChannel = allChannels.find((ch) => !sourceIds.has(ch.id) && match(ch));
+  let reusingChannel = sources.find((ch) => matchesSlug(ch, lowerSlug));
+  if (!reusingChannel) {
+    const nameMatches = sources.filter(matchesName);
+    if (nameMatches.length === 1) reusingChannel = nameMatches[0];
+  }
+
+  const effectiveSlug = reusingChannel?.slug ?? slug;
+  const effectiveLowerSlug = effectiveSlug.toLowerCase();
+  const conflictChannel = allChannels.find(
+    (ch) => !sourceIds.has(ch.id) && (matchesSlug(ch, effectiveLowerSlug) || matchesName(ch))
+  );
   if (conflictChannel) {
     return {
       valid: false,
       displayName,
       slug: conflictChannel.slug,
-      nonLatinFallback,
+      nonLatinFallback: false,
       conflictChannel,
       error: `Channel #${conflictChannel.slug} already exists. Include it in the merge or choose a different name.`
     };
   }
-  const reusingChannel = sources.find(match);
   return {
     valid: true,
     displayName,
-    slug: reusingChannel?.slug ?? slug,
+    slug: effectiveSlug,
     nonLatinFallback: !reusingChannel && nonLatinFallback,
     reusingChannel
   };

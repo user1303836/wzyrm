@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { mergeChannels, previewMergeChannels } from '../lib/api';
   import { channelLabel } from '../lib/channels';
   import { normalizeChannelDisplayName, validateMergeName } from '../lib/channelMerge';
@@ -36,6 +36,15 @@
   let previewError = $state<string | null>(null);
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+  });
+
+  export function isSubmitting(): boolean {
+    return submitting;
+  }
 
   const liveById = $derived(new Map(allChannels.map((ch) => [ch.id, ch])));
   const missingSourceChannels = $derived(
@@ -49,7 +58,7 @@
       .map((id) => liveById.get(id) ?? initialSnapshots.get(id))
       .filter((ch): ch is Channel => !!ch)
   );
-  const sourcesStale = $derived(missingSourceChannels.length > 0 || liveSources.length < 2);
+  const sourcesStale = $derived(!submitting && (missingSourceChannels.length > 0 || liveSources.length < 2));
 
   const validation = $derived(validateMergeName(nameInput, liveSources, allChannels));
   const normalizedName = $derived(normalizeChannelDisplayName(nameInput));
@@ -58,7 +67,7 @@
   $effect(() => {
     const ids = initialSourceIds;
     const targetName = normalizedName;
-    if (sourcesStale) {
+    if (submitting || sourcesStale) {
       loadingPreview = false;
       return;
     }
@@ -107,8 +116,10 @@
     return null;
   });
   const reusingChannel = $derived.by(() => {
-    if (serverPreviewMatches && preview?.reusing_channel_id) {
-      return liveSources.find((ch) => ch.id === preview!.reusing_channel_id);
+    if (serverPreviewMatches && preview) {
+      return preview.reusing_channel_id
+        ? liveSources.find((ch) => ch.id === preview!.reusing_channel_id)
+        : undefined;
     }
     return validation.reusingChannel;
   });
@@ -211,11 +222,13 @@
         source_channel_ids: initialSourceIds,
         name: normalizedName
       });
-      await onMerged(result);
+      if (!disposed) await onMerged(result);
     } catch (err) {
-      submitError = err instanceof Error ? err.message : 'Could not merge channels. Try again.';
+      if (!disposed) {
+        submitError = err instanceof Error ? err.message : 'Could not merge channels. Try again.';
+      }
     } finally {
-      submitting = false;
+      if (!disposed) submitting = false;
     }
   }
 </script>

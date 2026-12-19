@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { renderWav } from '../../src/lib/sampler/dsp/renderWav.ts';
+import { defaultPatch } from '../../src/lib/sampler/types.ts';
 import { startHub } from './hub.mjs';
 
 const { chromium, request } = createRequire(import.meta.url)('playwright');
@@ -264,4 +266,136 @@ test('multi-select sidebar, validation, 2-step merge modal, chronological order,
   await darkPage.waitForURL('**/#channel/studio-archive');
   await darkPage.locator('main article').filter({ hasText: '06 Dark theme capture' }).waitFor();
   await shot(darkPage, 'merge-07-dark-post-merge.png');
+});
+
+test('red-team regressions: HTTP abort after server merge, live SampleEditor remap, and Undo toast preservation', async (t) => {
+  // 1. CHAOS-UI-01 & CHAOS-UI-02: HTTP response drops after server commits + WS arrives.
+  const dropA = await createChan('Drop A');
+  const dropB = await createChan('Drop B');
+  await postItem(dropA.slug, { body: 'Drop A item' });
+  await postItem(dropB.slug, { body: 'Drop B item' });
+
+  const page = await openPage(t, 'light');
+  const rail = page.locator('[data-wzyrm-part="rail"]');
+  await rail.locator(`[data-channel-drop-slug="${dropA.slug}"]`).click({ modifiers: [modKey] });
+  await rail.locator(`[data-channel-drop-slug="${dropB.slug}"]`).click({ modifiers: [modKey] });
+  await rail.locator(`[data-channel-drop-slug="${dropA.slug}"]`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Merge 2 channels…' }).click();
+  const modal = page.locator('[data-merge-channels-modal="true"]');
+  await modal.waitFor();
+  await modal.getByLabel('Merged channel name').fill('Drop Merged');
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-merge-channels-modal="true"] button[type="submit"]');
+    return btn && !btn.hasAttribute('disabled');
+  });
+  await modal.getByRole('button', { name: 'Review merge' }).click();
+
+  // Forward merge to server so it commits & publishes WS, then abort HTTP response.
+  let resolveRouteDone;
+  const routeDone = new Promise((r) => { resolveRouteDone = r; });
+  await page.route('**/api/v1/channels/merge', async (route) => {
+    try {
+      const req = route.request();
+      const res = await api.post('/api/v1/channels/merge', {
+        data: JSON.parse(req.postData() || '{}'),
+        headers: { 'X-Wzyrm-Client': req.headers()['x-wzyrm-client'] || '' }
+      });
+      assert.equal(res.status(), 200);
+      await new Promise((r) => setTimeout(r, 80));
+      await route.abort('failed').catch(() => {});
+    } finally {
+      resolveRouteDone();
+    }
+  });
+  await modal.locator('[data-confirm-merge-channels="true"]').click();
+  await modal.waitFor({ state: 'detached' });
+  await routeDone;
+  await page.waitForURL('**/#channel/drop-merged');
+  await page.locator('main article').filter({ hasText: 'Drop A item' }).waitFor();
+  await page.locator('main article').filter({ hasText: 'Drop B item' }).waitFor();
+  await page.unroute('**/api/v1/channels/merge');
+
+  // 2. CHAOS-UI-03b: Open SampleEditor updates Save target label & channel_id live across merge.
+  const audioA = await createChan('Audio Src A');
+  const audioB = await createChan('Audio Src B');
+  const wavBytes = Buffer.from(renderWav({ left: new Float32Array(24000), right: new Float32Array(24000), sampleRate: 48000 }, defaultPatch(0.5), 16));
+  const audioRes = await api.post(`/api/v1/channels/${audioA.slug}/items`, {
+    multipart: {
+      body: 'Drum loop take',
+      files: { name: 'loop.wav', mimeType: 'audio/wav', buffer: wavBytes }
+    }
+  });
+  assert.equal(audioRes.status(), 201);
+  await rail.locator(`[data-channel-drop-slug="${audioA.slug}"]`).click();
+  await page.waitForURL(`**/#channel/${audioA.slug}`);
+  await page.getByRole('button', { name: /Sample Editor/i }).first().click();
+  const editor = page.locator('[data-wzyrm-part="sample-editor"]');
+  await editor.waitFor();
+  await editor.getByRole('button', { name: `Save to #${audioA.slug}` }).waitFor();
+
+  const mergeAudioRes = await api.post('/api/v1/channels/merge', {
+    data: { source_channel_ids: [audioA.id, audioB.id], name: 'Audio Merged' }
+  });
+  assert.equal(mergeAudioRes.status(), 200);
+  const saveMergedBtn = editor.getByRole('button', { name: 'Save to #audio-merged' });
+  await saveMergedBtn.waitFor();
+  await editor.getByRole('button', { name: /Close Sample Editor/i }).click();
+  await editor.waitFor({ state: 'detached' });
+
+  // 3. CHAOS-UI-04a: Remote merge does NOT clobber an active Delete Undo toast.
+  const undoA = await createChan('Undo A');
+  const undoB = await createChan('Undo B');
+  const doomed = await postItem(undoA.slug, { body: 'Post to delete and undo across merge' });
+  await rail.locator(`[data-channel-drop-slug="${undoA.slug}"]`).click();
+  await page.waitForURL(`**/#channel/${undoA.slug}`);
+  const doomedCard = page.locator(`article[data-item-id="${doomed.id}"]`);
+  await doomedCard.waitFor();
+  await doomedCard.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Delete/i }).click();
+  const undoBtn = page.getByRole('button', { name: 'Undo', exact: true });
+  await undoBtn.waitFor();
+
+  const mergeUndoRes = await api.post('/api/v1/channels/merge', {
+    data: { source_channel_ids: [undoA.id, undoB.id], name: 'Undo Merged' }
+  });
+  assert.equal(mergeUndoRes.status(), 200);
+  await page.waitForURL('**/#channel/undo-merged');
+  // Undo toast MUST still be visible and clickable!
+  assert.equal(await undoBtn.isVisible(), true);
+  await undoBtn.click();
+  await page.locator(`article[data-item-id="${doomed.id}"]`).waitFor();
+
+  // 4. R2-7: Accented & CJK "Keep name" reuses existing source channel ID/slug & rejects unselected twins.
+  const cafe = await createChan('Café');
+  const jp = await createChan('日本語');
+  const intlOther = await createChan('Intl Other');
+  await postItem(cafe.slug, { body: 'Espresso note' });
+  await postItem(intlOther.slug, { body: 'Matcha note' });
+  await rail.locator(`[data-channel-drop-slug="${cafe.slug}"]`).waitFor();
+  await rail.locator(`[data-channel-drop-slug="${intlOther.slug}"]`).waitFor();
+
+  await rail.locator(`[data-channel-drop-slug="${cafe.slug}"]`).click({ modifiers: [modKey] });
+  await rail.locator(`[data-channel-drop-slug="${intlOther.slug}"]`).click({ modifiers: [modKey] });
+  await rail.locator(`[data-channel-drop-slug="${cafe.slug}"]`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Merge 2 channels…' }).click();
+  await modal.waitFor();
+
+  // Typing unselected CJK twin "日本語" must be rejected!
+  await modal.getByLabel('Merged channel name').fill(jp.name);
+  await modal.getByText(/already exists/i).waitFor();
+  assert.equal(await modal.getByRole('button', { name: 'Review merge' }).isDisabled(), true);
+
+  // Clicking "Keep name: #Café" reuses Café's exact stored slug ("caf") with zero flip!
+  await modal.getByRole('button', { name: `#${cafe.name}` }).click();
+  await modal.locator('[data-merge-slug-preview]').filter({ hasText: new RegExp(`Reuses #${cafe.slug}`, 'i') }).waitFor();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-merge-channels-modal="true"] button[type="submit"]');
+    return btn && !btn.hasAttribute('disabled');
+  });
+  await modal.getByRole('button', { name: 'Review merge' }).click();
+  await modal.locator('[data-confirm-merge-channels="true"]').click();
+  await modal.waitFor({ state: 'detached' });
+  await page.waitForURL(`**/#channel/${cafe.slug}`);
+  await page.locator('main article').filter({ hasText: 'Espresso note' }).waitFor();
+  await page.locator('main article').filter({ hasText: 'Matcha note' }).waitFor();
 });

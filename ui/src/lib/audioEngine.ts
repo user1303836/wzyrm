@@ -305,7 +305,14 @@ function mount() {
   };
 }
 
+let latestChannels: ChannelIndex | undefined;
+
+function resolveItem(item: Item): Item {
+  return latestChannels ? latestChannels.item(item) : item;
+}
+
 function syncChannels(index: ChannelIndex) {
+  latestChannels = index;
   const remap = (target?: AudioTarget) => {
     if (!target) return target;
     const item = index.item(target.item);
@@ -324,4 +331,4 @@ function syncChannels(index: ChannelIndex) {
   });
 }
 
-export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount, syncChannels };
+export const audioEngine = { subscribe: store.subscribe, play, pause, toggle, close, setOption, setVolume, pin, compare, mount, syncChannels, resolveItem };

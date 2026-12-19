@@ -93,6 +93,42 @@ test('name validation and slug normalization mirror backend rules', () => {
   const cjk = validateMergeName('日本語メモ', [chA, chB], all);
   assert.equal(cjk.valid, true);
   assert.equal(cjk.nonLatinFallback, true);
+
+  // R2-7: Accented & CJK channels created with legacy slugify ("caf", "channel")
+  // must reuse their existing source channel when keeping name AND reject twin collisions when unselected.
+  const chCafe = { ...chA, id: 'ch-cafe', slug: 'caf', name: 'Café' };
+  const chJp = { ...chA, id: 'ch-jp', slug: 'channel', name: '日本語' };
+  const allIntl = [chA, chB, chOther, chCafe, chJp, chScratch];
+
+  const reuseCafe = validateMergeName('Café', [chCafe, chOther], allIntl);
+  assert.equal(reuseCafe.valid, true);
+  assert.equal(reuseCafe.reusingChannel?.id, 'ch-cafe');
+  assert.equal(reuseCafe.slug, 'caf');
+  assert.equal(reuseCafe.nonLatinFallback, false);
+
+  const reuseJp = validateMergeName('日本語', [chJp, chOther], allIntl);
+  assert.equal(reuseJp.valid, true);
+  assert.equal(reuseJp.reusingChannel?.id, 'ch-jp');
+  assert.equal(reuseJp.slug, 'channel');
+  assert.equal(reuseJp.nonLatinFallback, false);
+
+  const twinCafe = validateMergeName('Café', [chA, chB], allIntl);
+  assert.equal(twinCafe.valid, false);
+  assert.equal(twinCafe.conflictChannel?.id, 'ch-cafe');
+  assert.equal(twinCafe.slug, 'caf');
+
+  const twinJp = validateMergeName('日本語', [chA, chB], allIntl);
+  assert.equal(twinJp.valid, false);
+  assert.equal(twinJp.conflictChannel?.id, 'ch-jp');
+  assert.equal(twinJp.slug, 'channel');
+
+  // If two selected sources share the same normalized display name and neither matches the slug,
+  // display-name fallback must not arbitrarily pick one.
+  const chCafe2 = { ...chCafe, id: 'ch-cafe-2', slug: 'caf-2', name: 'café' };
+  const dupSelected = validateMergeName('Café', [chCafe, chCafe2], [chCafe, chCafe2, chScratch]);
+  assert.equal(dupSelected.valid, true);
+  assert.equal(dupSelected.reusingChannel, undefined);
+  assert.equal(dupSelected.slug, 'cafe');
 });
 
 test('sidebar multi-select handles Cmd/Ctrl toggle, Shift range, active anchor, and pruning', () => {
@@ -228,8 +264,10 @@ test('channel merge redirects handle new target, reused target, chains, cycles, 
   assert.equal(mappedDrop.threadId, 'th-1');
   assert.deepEqual(mappedDrop.replyTo, { id: 'root-1', title: 'Root' });
 
-  // Query CSV deduplication.
+  // Query CSV and separate-token deduplication.
   assert.equal(idx1.query('in:#alpha,#beta test'), 'in:#gamma test');
+  assert.equal(idx1.query('in:#alpha in:#beta test'), 'in:#gamma test');
+  assert.equal(idx1.query('foo channel:alpha in:#beta bar'), 'foo channel:gamma bar');
   assert.equal(idx1.query('CHANNEL:"alpha, other, #beta"'), 'CHANNEL:"gamma, other"');
   assert.deepEqual(idx1.nav({ kind: 'channel', slug: 'alpha', threadId: 'th-1' }), { kind: 'channel', slug: 'gamma', threadId: 'th-1' });
 });

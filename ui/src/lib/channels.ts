@@ -222,20 +222,22 @@ export function channelIndex(channels: Channel[], previous: Channel[] = [], redi
 
   function query(value: string): string {
     // Match the hub's search tokenizer, including quoted phrases and CSV scopes.
-    return value.replace(/(?:[^" \t\n]|"[^"]*"?)+/g, (token) => {
+    let changed = false;
+    const rewritten = value.replace(/(?:[^" \t\n]|"[^"]*"?)+/g, (token) => {
       if (!/^(in|channel):/i.test(token)) return token;
       const colon = token.indexOf(':');
       const head = token.slice(0, colon + 1);
       const list = token.slice(colon + 1);
-      let anyChanged = false;
+      let tokenChanged = false;
       const replaced = list.replace(/(^["']*|,)(\s*#?)([\w-]+)(?=\s*(?:,|["']*$))/g,
         (part, start, prefix, slug) => {
           const next = lookupSlug(slug);
           if (!next) return part;
-          anyChanged = true;
+          tokenChanged = true;
           return start + prefix + next;
         });
-      if (!anyChanged) return token;
+      if (!tokenChanged) return token;
+      changed = true;
       // Deduplicate repeated slugs inside the same CSV list (e.g. in:#a,#b -> in:#c).
       const leadQuote = replaced.match(/^["']+/)?.[0] ?? '';
       const tailQuote = replaced.match(/["']+$/)?.[0] ?? '';
@@ -256,6 +258,26 @@ export function channelIndex(channels: Channel[], previous: Channel[] = [], redi
       }
       return head + leadQuote + parts.join(',') + tailQuote;
     });
+    if (!changed) return value;
+    // Deduplicate separate single-channel scope tokens that collapsed to the same slug (e.g. in:#a in:#b -> in:#c).
+    const seenSingle = new Set<string>();
+    const pieces = rewritten.match(/(?:[^" \t\n]|"[^"]*"?)+|[ \t\n]+/g);
+    if (!pieces) return rewritten;
+    const out: string[] = [];
+    for (let i = 0; i < pieces.length; i++) {
+      const part = pieces[i];
+      const single = part.match(/^(?:in|channel):["']?#?([\w-]+)["']?$/i);
+      if (single) {
+        const key = single[1].toLowerCase();
+        if (seenSingle.has(key)) {
+          if (out.length && /^[ \t\n]+$/.test(out[out.length - 1])) out.pop();
+          continue;
+        }
+        seenSingle.add(key);
+      }
+      out.push(part);
+    }
+    return out.join('').trim();
   }
 
   function nav(target: NavTarget): NavTarget {

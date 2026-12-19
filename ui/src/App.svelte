@@ -4971,8 +4971,25 @@
 
     if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
       const merged = ev.payload as ChannelMergedEvent;
-      await applyChannelMerged(merged, { seq: ev.seq });
-      if (!ev.replayed && ev.client_id !== clientId) {
+      const mergedSources = new Set(merged.source_ids ?? merged.merged_channels?.map((m) => m.id) ?? []);
+      const matchesSubmittingModal = Boolean(
+        pendingMergeChannels?.length &&
+        pendingMergeChannels.every((ch) => mergedSources.has(ch.id)) &&
+        ev.client_id === clientId &&
+        (mergeModalRef?.isSubmitting() || !ev.replayed)
+      );
+      if (matchesSubmittingModal) {
+        pendingMergeChannels = null;
+      }
+      await applyChannelMerged(merged, {
+        seq: ev.seq,
+        fromLocalAction: matchesSubmittingModal,
+        navigate: matchesSubmittingModal
+      });
+      if (matchesSubmittingModal) {
+        const count = merged.merged_channels?.length ?? merged.source_ids?.length ?? 2;
+        showToast(`Merged ${count} channels into ${channelLabel(merged.target_channel)}`);
+      } else if (!ev.replayed && ev.client_id !== clientId && !toast?.actionLabel) {
         const count = merged.merged_channels?.length ?? merged.source_ids?.length ?? 2;
         showToast(`Merged ${count} channels into ${channelLabel(merged.target_channel)}`);
       }
@@ -4982,7 +4999,7 @@
     if (ev.type === 'channel.updated' && ev.payload?.id && ev.payload?.slug) {
       channelRedirects = clearSlugRedirect(channelRedirects, ev.payload.slug);
       applyChannelUpdate(ev.payload);
-      if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId &&
+      if (ev.payload.old_slug && !ev.replayed && ev.client_id !== clientId && !toast?.actionLabel &&
           channels.some((c) => c.id === ev.payload.id && c.slug === ev.payload.slug)) {
         showToast(`Renamed to ${channelLabel(ev.payload)}`);
       }
