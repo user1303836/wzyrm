@@ -27,8 +27,11 @@ import {
   reframeCameraOnResize,
   relativeLuminance,
   resolveTileCopy,
+  scaledCellRect,
+  scaleMetrics,
   stepZoomMultiplier,
   summarizePostItems,
+  visibleCellsForViewport,
   zoomAroundPoint,
   zoomBounds,
   zoomMultiplier
@@ -523,4 +526,106 @@ test('tile copy hygiene strips generic image.png labels and suppresses duplicate
   const linkCopy = resolveTileCopy(genericLink, 2);
   assert.equal(linkCopy.title, 'deepseek.com');
   assert.equal(linkCopy.excerpt, '/en/harness');
+});
+
+test('inset territory contours maintain clean negative space with zero overlap across zoom levels 0.5x..3.8x', () => {
+  const metrics = computeGridMetrics(2, 2, 4);
+  // Left column topic A, right column topic B -> shared vertical boundary at col=1.
+  const cells = [
+    { col: 0, row: 0, topic_id: 'a' },
+    { col: 0, row: 1, topic_id: 'a' },
+    { col: 1, row: 0, topic_id: 'b' },
+    { col: 1, row: 1, topic_id: 'b' }
+  ];
+  const extractXs = (d) => {
+    const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+    const xs = [];
+    for (let i = 0; i < nums.length; i += 2) xs.push(nums[i]);
+    return xs;
+  };
+  for (const scale of [0.5, 1.0, 2.0, 3.8]) {
+    const { contours } = computeTerritoryGeometry(cells, metrics, scale);
+    const sm = scaleMetrics(metrics, scale);
+    const sharedCenterX = sm.padX + sm.stepX - sm.gap / 2;
+    const maxAx = Math.max(...extractXs(contours.get('a').paths[0]));
+    const minBx = Math.min(...extractXs(contours.get('b').paths[0]));
+    assert.ok(
+      maxAx < sharedCenterX - 0.5,
+      `scale=${scale}: topic A right edge (${maxAx}) should sit strictly left of gutter center (${sharedCenterX})`
+    );
+    assert.ok(
+      minBx > sharedCenterX + 0.5,
+      `scale=${scale}: topic B left edge (${minBx}) should sit strictly right of gutter center (${sharedCenterX})`
+    );
+    assert.ok(
+      minBx - maxAx >= 1.5,
+      `scale=${scale}: adjacent territory contours must keep >=1.5px negative space (got ${minBx - maxAx})`
+    );
+  }
+});
+
+test('screen-space scaledCellRect, scaled affinity arcs, and viewport virtualization work cleanly at 3.8x zoom', () => {
+  const metrics = computeGridMetrics(10, 10, 100);
+  const cells = [];
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 10; c++) {
+      cells.push(makeCell({
+        item_id: `c-${c}-${r}`,
+        col: c,
+        row: r,
+        topic_id: c < 5 ? 'a' : 'b',
+        related: c === 0 && r === 0 ? [{ item_id: 'c-1-0', title: 'Neighbor', topic_id: 'a', score: 0.9 }] : []
+      }));
+    }
+  }
+  const viewport = { width: 1100, height: 760 };
+  const { camera, baseScale } = fitCamera(metrics, viewport);
+  const zoomed = zoomAroundPoint(camera, baseScale * 3.8, 200, 200, metrics, viewport, baseScale);
+
+  // Integer pixel coordinates prevent blurry sub-pixel rasterization.
+  const b0 = scaledCellRect(0, 0, metrics, zoomed.scale);
+  assert.equal(b0.x, Math.round(b0.x));
+  assert.equal(b0.y, Math.round(b0.y));
+  assert.equal(b0.width, Math.round(b0.width));
+  assert.equal(b0.height, Math.round(b0.height));
+
+  // Virtualization culls offscreen cells at 3.8x while keeping pinned IDs mounted.
+  const visible = visibleCellsForViewport(cells, metrics, zoomed, viewport, {
+    overscanPx: 200,
+    pinnedIds: new Set(['c-9-9'])
+  });
+  assert.ok(visible.length < 40, `expected strong culling of 100-cell map at 3.8x, got ${visible.length}`);
+  assert.ok(visible.some((c) => c.item_id === 'c-9-9'), 'pinned cell must stay mounted even offscreen');
+
+  // Scaled affinity arcs dock cleanly on scaled cell borders.
+  const byId = new Map(cells.map((c) => [c.item_id, c]));
+  const arcs = computeAffinityArcs(cells[0], byId, metrics, new Set(), false, zoomed.scale);
+  assert.equal(arcs.length, 1);
+  const b1 = scaledCellRect(1, 0, metrics, zoomed.scale);
+  assert.ok(Math.abs(arcs[0].x1 - (b0.x + b0.width)) < 1e-3 || Math.abs(arcs[0].y1 - b0.y) < 1e-3 || Math.abs(arcs[0].y1 - (b0.y + b0.height)) < 1e-3);
+  assert.ok(Math.abs(arcs[0].x2 - b1.x) < 1e-3 || Math.abs(arcs[0].y2 - b1.y) < 1e-3 || Math.abs(arcs[0].y2 - (b1.y + b1.height)) < 1e-3);
+});
+
+test('resolveTileCopy deduplicates truncated titles against matching excerpts', () => {
+  const shortSentence = makeCell({
+    item_id: 'dup-1',
+    kind: 'note',
+    title: 'Swiss international typographic grid baseline rhythm optical …',
+    full_title: 'Swiss international typographic grid baseline rhythm optical …',
+    excerpt: 'Swiss international typographic grid baseline rhythm optical kerning rules'
+  });
+  const copy1 = resolveTileCopy(shortSentence, 3);
+  assert.equal(copy1.title, 'Swiss international typographic grid baseline rhythm optical kerning rules');
+  assert.equal(copy1.excerpt, '');
+
+  const multiLine = makeCell({
+    item_id: 'dup-2',
+    kind: 'note',
+    title: 'Design system rules',
+    full_title: 'Design system rules',
+    excerpt: 'Design system rules: never use ad-hoc hex colors in component CSS'
+  });
+  const copy2 = resolveTileCopy(multiLine, 3);
+  assert.equal(copy2.title, 'Design system rules');
+  assert.equal(copy2.excerpt, 'never use ad-hoc hex colors in component CSS');
 });

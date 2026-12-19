@@ -330,7 +330,7 @@
         class="sg-zoom-level font-mono-meta"
         data-semantic-zoom-level
         aria-label={`Zoom level ${zoomText}, click to step`}
-        title="Step zoom level (1× · 2× · 3×)"
+        title="Step zoom level (1× · 2× · 3× · 3.8×)"
         onclick={onZoomCycle}
       >
         {zoomText}

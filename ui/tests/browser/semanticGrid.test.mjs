@@ -313,6 +313,23 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   }, zoomedCellId);
   assert.ok(framing.cellRight <= framing.vpRight + 2, `zoomed cell clipped on right: ${JSON.stringify(framing)}`);
 
+  // Zoom to 3.8x and verify crisp screen-space layout (matrix scale=1, zero CSS bitmap stretching)
+  await page.keyboard.press('+');
+  await page.keyboard.press('+');
+  await page.waitForTimeout(240);
+  const crispZoom = await page.evaluate(() => {
+    const world = document.querySelector('.sg-world');
+    const tf = world ? getComputedStyle(world).transform : '';
+    const m = tf.match(/matrix\(([^)]+)\)/);
+    const parts = m ? m[1].split(',').map((v) => Number(v.trim())) : [1, 0, 0, 1, 0, 0];
+    const cell = document.querySelector('[data-semantic-cell]');
+    const cw = cell ? parseFloat(getComputedStyle(cell).width) : 0;
+    return { scaleX: parts[0], scaleY: parts[3], cellWidthPx: cw };
+  });
+  assert.equal(crispZoom.scaleX, 1, `expected scaleX=1 (no blurry CSS scale), got ${crispZoom.scaleX}`);
+  assert.equal(crispZoom.scaleY, 1, `expected scaleY=1 (no blurry CSS scale), got ${crispZoom.scaleY}`);
+  assert.ok(crispZoom.cellWidthPx >= 260, `expected expanded screen-space cell width >=260px at high zoom, got ${crispZoom.cellWidthPx}`);
+
   // Keyboard J jumps directly to the selected post in Stream view
   await page.keyboard.press('j');
   await page.waitForFunction(() =>

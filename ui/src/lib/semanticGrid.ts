@@ -471,7 +471,7 @@ export function computeGridMetrics(cols: number, rows: number, cellCount?: numbe
   const tiny = (cellCount ?? safeCols * safeRows) <= 4;
   const cellWidth = tiny ? 196 : 168;
   const cellHeight = tiny ? 148 : 124;
-  const gap = tiny ? 12 : 8;
+  const gap = tiny ? 12 : 10;
   const padX = 32;
   const padY = 32;
   const stepX = cellWidth + gap;
@@ -523,6 +523,83 @@ export function cellRect(col: number, row: number, metrics: GridMetrics): CellBo
   };
 }
 
+export function scaleMetrics(metrics: GridMetrics, scale: number): GridMetrics {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const cellWidth = metrics.cellWidth * s;
+  const cellHeight = metrics.cellHeight * s;
+  const gap = metrics.gap * s;
+  const padX = metrics.padX * s;
+  const padY = metrics.padY * s;
+  return {
+    cols: metrics.cols,
+    rows: metrics.rows,
+    cellWidth,
+    cellHeight,
+    gap,
+    padX,
+    padY,
+    stepX: cellWidth + gap,
+    stepY: cellHeight + gap,
+    worldWidth: metrics.worldWidth * s,
+    worldHeight: metrics.worldHeight * s
+  };
+}
+
+export function scaledCellRect(col: number, row: number, metrics: GridMetrics, scale: number): CellBox {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const raw = cellRect(col, row, metrics);
+  const x = Math.round(raw.x * s);
+  const y = Math.round(raw.y * s);
+  const x2 = Math.round((raw.x + raw.width) * s);
+  const y2 = Math.round((raw.y + raw.height) * s);
+  const width = Math.max(1, x2 - x);
+  const height = Math.max(1, y2 - y);
+  return {
+    x,
+    y,
+    width,
+    height,
+    cx: x + width / 2,
+    cy: y + height / 2
+  };
+}
+
+export function visibleCellsForViewport<T extends SemanticGridCoord & { item_id: string }>(
+  cells: readonly T[],
+  metrics: GridMetrics,
+  camera: CameraState,
+  viewport: ViewportSize,
+  opts?: { overscanPx?: number; pinnedIds?: ReadonlySet<string> }
+): T[] {
+  if (cells.length === 0 || viewport.width <= 0 || viewport.height <= 0 || metrics.worldWidth <= 0) {
+    return [...cells];
+  }
+  const s = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : 1;
+  const pad = opts?.overscanPx ?? 240;
+  const minX = -pad;
+  const minY = -pad;
+  const maxX = viewport.width + pad;
+  const maxY = viewport.height + pad;
+  const pinned = opts?.pinnedIds;
+
+  const out: T[] = [];
+  for (const cell of cells) {
+    if (pinned?.has(cell.item_id)) {
+      out.push(cell);
+      continue;
+    }
+    const raw = cellRect(cell.col, cell.row, metrics);
+    const sx = raw.x * s + camera.tx;
+    const sy = raw.y * s + camera.ty;
+    const sw = raw.width * s;
+    const sh = raw.height * s;
+    if (sx + sw >= minX && sx <= maxX && sy + sh >= minY && sy <= maxY) {
+      out.push(cell);
+    }
+  }
+  return out;
+}
+
 function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
@@ -531,7 +608,7 @@ export function zoomBounds(baseScale: number): { minScale: number; maxScale: num
   const safeBase = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1;
   return {
     minScale: Math.max(0.18, safeBase * 0.72),
-    maxScale: Math.max(safeBase * 3.8, 2.4)
+    maxScale: Math.max(safeBase * 4.0, 2.6)
   };
 }
 
@@ -917,9 +994,33 @@ function traceLoops(edges: DirectedEdge[]): [number, number][][] {
   return loops;
 }
 
+function insetOrthogonalLoop(points: [number, number][], inset: number): [number, number][] {
+  const n = points.length;
+  if (n < 3 || inset <= 0) return points;
+  const out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = points[(i - 1 + n) % n];
+    const curr = points[i];
+    const next = points[(i + 1) % n];
+    const ux1 = Math.sign(curr[0] - prev[0]);
+    const uy1 = Math.sign(curr[1] - prev[1]);
+    const ux2 = Math.sign(next[0] - curr[0]);
+    const uy2 = Math.sign(next[1] - curr[1]);
+    // For clockwise outer loops and CCW interior hole loops in y-down space,
+    // (-uy, ux) always points strictly INTO the territory interior.
+    const nx1 = -uy1;
+    const ny1 = ux1;
+    const nx2 = -uy2;
+    const ny2 = ux2;
+    out.push([curr[0] + (nx1 + nx2) * inset, curr[1] + (ny1 + ny2) * inset]);
+  }
+  return out;
+}
+
 export function computeTerritoryGeometry(
   cells: readonly Pick<SemanticGridCell, 'col' | 'row' | 'topic_id'>[],
-  metrics: GridMetrics
+  metrics: GridMetrics,
+  scale = 1
 ): { contours: Map<string, TerritoryContour>; boundaries: TerritorySegment[] } {
   const contours = new Map<string, TerritoryContour>();
   const boundaries: TerritorySegment[] = [];
@@ -927,6 +1028,7 @@ export function computeTerritoryGeometry(
     return { contours, boundaries };
   }
 
+  const m = scale === 1 ? metrics : scaleMetrics(metrics, scale);
   const gridMap = new Map<string, string>();
   const byTopic = new Map<string, Pick<SemanticGridCell, 'col' | 'row' | 'topic_id'>[]>();
   for (const cell of cells) {
@@ -936,10 +1038,10 @@ export function computeTerritoryGeometry(
     else byTopic.set(cell.topic_id, [cell]);
   }
 
-  const gx = (c: number) => metrics.padX + c * metrics.stepX - metrics.gap / 2;
-  const gy = (r: number) => metrics.padY + r * metrics.stepY - metrics.gap / 2;
+  const gx = (c: number) => m.padX + c * m.stepX - m.gap / 2;
+  const gy = (r: number) => m.padY + r * m.stepY - m.gap / 2;
 
-  // Inter-cluster boundary lines (ONLY where adjacent occupied cells belong to different clusters).
+  // Inter-cluster boundary segments (kept for geometric analysis & tests).
   for (const cell of cells) {
     const rightTopic = gridMap.get(pointKey(cell.col + 1, cell.row));
     if (rightTopic !== undefined && rightTopic !== cell.topic_id) {
@@ -967,8 +1069,13 @@ export function computeTerritoryGeometry(
     }
   }
 
-  // Per-topic closed architectural territory outlines & subtle fill polygons.
-  const cornerRadius = Math.max(3, Math.min(8, metrics.gap * 0.75));
+  // Per-topic closed inset territory outlines: each territory pulls strictly inward from the shared
+  // gutter centerline so adjacent contours NEVER overlap or layer under/over one another at any zoom.
+  const halfGap = m.gap / 2;
+  const cellMargin = Math.max(0.6, Math.min(halfGap * 0.45, 5.0));
+  const inset = Math.min(halfGap * 0.88, Math.max(0.85, halfGap - cellMargin));
+  const cornerRadius = Math.max(4, Math.min(12, cellMargin + 5.5));
+
   for (const [topicId, topicCells] of byTopic.entries()) {
     const edges: DirectedEdge[] = [];
     for (const c of topicCells) {
@@ -990,7 +1097,8 @@ export function computeTerritoryGeometry(
     const paths: string[] = [];
     for (const loop of loops) {
       const worldPoints: [number, number][] = loop.map(([c, r]) => [gx(c), gy(r)]);
-      const d = roundedPolygonPath(worldPoints, cornerRadius);
+      const insetPoints = insetOrthogonalLoop(worldPoints, inset);
+      const d = roundedPolygonPath(insetPoints, cornerRadius);
       if (d) paths.push(d);
     }
     contours.set(topicId, { topicId, paths, fillPaths: paths });
@@ -1070,17 +1178,22 @@ export function computeAffinityArcs(
   cellById: ReadonlyMap<string, SemanticGridCell>,
   metrics: GridMetrics,
   matchingIds: ReadonlySet<string>,
-  hasFilter: boolean
+  hasFilter: boolean,
+  scale = 1
 ): AffinityArc[] {
   if (!source || !source.related?.length || metrics.worldWidth <= 0) return [];
-  const srcBox = cellRect(source.col, source.row, metrics);
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const m = s === 1 ? metrics : scaleMetrics(metrics, s);
+  const boxOf = (col: number, row: number) =>
+    s === 1 ? cellRect(col, row, metrics) : scaledCellRect(col, row, metrics, s);
+  const srcBox = boxOf(source.col, source.row);
   const arcs: AffinityArc[] = [];
 
   for (let i = 0; i < source.related.length; i++) {
     const rel = source.related[i];
     const target = cellById.get(rel.item_id);
     if (!target || target.item_id === source.item_id) continue;
-    const dstBox = cellRect(target.col, target.row, metrics);
+    const dstBox = boxOf(target.col, target.row);
     const dx = dstBox.cx - srcBox.cx;
     const dy = dstBox.cy - srcBox.cy;
     const dist = Math.hypot(dx, dy);
@@ -1089,25 +1202,25 @@ export function computeAffinityArcs(
     // Balanced perpendicular bend: tight for adjacent neighbors, outer-gutter bias for same-column arcs.
     const sameCol = Math.abs(dx) < 1;
     const sameRow = Math.abs(dy) < 1;
-    const adjacent = dist <= Math.max(metrics.stepX, metrics.stepY) * 1.2;
+    const adjacent = dist <= Math.max(m.stepX, m.stepY) * 1.2;
     let bendSign = i % 2 === 0 ? 1 : -1;
     if (sameCol) {
-      // Gently bend toward the outer edge nearest this column so vertical arcs stay out of interior card titles.
-      bendSign = srcBox.cx < metrics.worldWidth / 2 ? -1 : 1;
-      if (i % 2 === 1 && dist > metrics.stepY * 1.5) bendSign *= 1.18;
+      bendSign = srcBox.cx < m.worldWidth / 2 ? -1 : 1;
+      if (i % 2 === 1 && dist > m.stepY * 1.5) bendSign *= 1.18;
     } else if (sameRow) {
-      bendSign = srcBox.cy < metrics.worldHeight / 2 ? -1 : 1;
+      bendSign = srcBox.cy < m.worldHeight / 2 ? -1 : 1;
     }
     const rawBend = adjacent
-      ? Math.min(18, Math.max(8, dist * 0.11))
-      : Math.min(42, Math.max(14, dist * 0.14));
+      ? Math.min(22 * s, Math.max(8, dist * 0.11))
+      : Math.min(48 * s, Math.max(14, dist * 0.14));
     const bend = rawBend * bendSign;
     const mx = (srcBox.cx + dstBox.cx) / 2;
     const my = (srcBox.cy + dstBox.cy) / 2;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const ctrlX = Math.max(12, Math.min(metrics.worldWidth - 12, mx + nx * bend));
-    const ctrlY = Math.max(12, Math.min(metrics.worldHeight - 12, my + ny * bend));
+    const edgePad = Math.max(8, 12 * s);
+    const ctrlX = Math.max(edgePad, Math.min(m.worldWidth - edgePad, mx + nx * bend));
+    const ctrlY = Math.max(edgePad, Math.min(m.worldHeight - edgePad, my + ny * bend));
 
     // Dock start and end points cleanly on each cell's border frame so threads & dots never cover card text.
     const start = borderPointToward(srcBox, ctrlX, ctrlY);
@@ -1509,9 +1622,27 @@ export function resolveTileCopy(cell: SemanticGridCell, lod: LodTier): TileCopy 
   }
 
   let excerpt = (cell.excerpt || primaryLink?.description || cell.item.body?.trim() || '').trim();
-  // Avoid repeating identical text in both title and excerpt (e.g. "Muh_keys" / "Muh_keys" or "code.storage" / "code.storage").
-  if (excerpt && title && excerpt.toLowerCase() === title.toLowerCase()) {
-    excerpt = '';
+  // Avoid repeating identical or prefix-truncated text in both title and excerpt
+  // (e.g. "Muh_keys" / "Muh_keys", "code.storage" / "code.storage", or 60-char truncated title + full sentence).
+  if (excerpt && title) {
+    const excerptLow = excerpt.toLowerCase();
+    const titleLow = title.toLowerCase();
+    const strippedTitle = title.replace(/(?:\.\.\.|…)\s*$/, '').trim();
+    const strippedLow = strippedTitle.toLowerCase();
+    if (excerptLow === titleLow) {
+      excerpt = '';
+    } else if (strippedTitle !== title && strippedLow.length >= 12 && excerptLow.startsWith(strippedLow)) {
+      if (excerpt.length <= strippedTitle.length + 80) {
+        title = excerpt;
+        excerpt = '';
+      } else {
+        const rest = excerpt.slice(strippedTitle.length).replace(/^[\s\-–—:;,./]+/, '').trim();
+        excerpt = rest;
+      }
+    } else if (titleLow.length >= 8 && excerptLow.startsWith(titleLow)) {
+      const rest = excerpt.slice(title.length).replace(/^[\s\r\n\-–—:]+/, '').trim();
+      excerpt = rest;
+    }
   }
   if (cell.kind === 'link' && primaryLink?.url && !excerpt && domain && title.toLowerCase() === domain.toLowerCase()) {
     try {

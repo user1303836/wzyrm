@@ -70,7 +70,8 @@ func (s *Server) handlePurgeTrash(w http.ResponseWriter, r *http.Request) {
 		if filepath.Base(id) != id {
 			continue
 		}
-		for _, suffix := range []string{".jpg", media.SpriteFilenameSuffix, "_sprite.jpg"} {
+		suffixes := append([]string{".jpg", media.SpriteFilenameSuffix}, media.LegacySpriteFilenameSuffixes...)
+		for _, suffix := range suffixes {
 			if err := os.Remove(filepath.Join(s.store.DerivedDir, id+suffix)); err != nil && !os.IsNotExist(err) {
 				pending = true
 			}

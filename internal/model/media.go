@@ -30,6 +30,6 @@ func (a *Attachment) SetMediaURLs() {
 		a.ThumbURL = base + "/thumb"
 	}
 	if a.SpritePath != "" {
-		a.SpriteURL = base + "/sprite?v=2"
+		a.SpriteURL = base + "/sprite?v=3"
 	}
 }

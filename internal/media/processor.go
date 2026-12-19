@@ -36,8 +36,11 @@ import (
 
 const (
 	SpriteFrameCount     = 10
-	SpriteFilenameSuffix = "_sprite_v2.jpg"
+	SpriteFilenameSuffix = "_sprite_v3.jpg"
 )
+
+// LegacySpriteFilenameSuffixes lists older sprite filenames superseded by SpriteFilenameSuffix.
+var LegacySpriteFilenameSuffixes = []string{"_sprite_v2.jpg", "_sprite.jpg"}
 
 var (
 	ErrInvalidSliceRange  = errors.New("slice range out of bounds")
@@ -473,8 +476,15 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 	const targetFrames = SpriteFrameCount
 	spritePath := filepath.Join(p.store.DerivedDir, attID+SpriteFilenameSuffix)
 
-	// Normalize SAR first, then fit each frame inside 320x320 with even dims so native DAR is preserved.
-	scaleChain := fmt.Sprintf("scale='trunc(iw*sar/2)*2':'trunc(ih/2)*2',setsar=1,scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2,tile=%dx1", targetFrames)
+	// Normalize SAR first, then keep each contact-sheet frame sharp for large square/justified
+	// cover tiles: target >=480px on the shorter edge while capping frame width <=768 (10-frame
+	// strip <=7680px, safe under 8192px GPU texture limits), frame height <=854, and never
+	// upscaling past native dimensions.
+	scaleFactor := "min(1,min(480/min(iw,ih),min(768/iw,854/ih)))"
+	scaleChain := fmt.Sprintf(
+		"scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)',setsar=1,scale='max(2,trunc(iw*%s/2)*2)':'max(2,trunc(ih*%s/2)*2)',tile=%dx1",
+		scaleFactor, scaleFactor, targetFrames,
+	)
 	vf := scaleChain
 	if durMs != nil && *durMs > 0 {
 		durSec := float64(*durMs) / 1000.0
@@ -485,7 +495,7 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 		vf = fmt.Sprintf("fps=%.6f,%s", fps, scaleChain)
 	}
 
-	tmpFile, err := os.CreateTemp(p.store.DerivedDir, attID+"_sprite_v2_*.jpg")
+	tmpFile, err := os.CreateTemp(p.store.DerivedDir, attID+"_sprite_v3_*.jpg")
 	if err != nil {
 		return "", 0
 	}
@@ -499,7 +509,7 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 		"-y", "-v", "error", "-i", inputPath,
 		"-frames:v", "1",
 		"-vf", vf,
-		"-q:v", "5",
+		"-q:v", "3",
 		tmpPath,
 	)
 	if err := cmd.Run(); err != nil {
@@ -515,7 +525,9 @@ func (p *Processor) generateVideoSprite(ctx context.Context, attID, inputPath st
 		_ = os.Remove(tmpPath)
 		return "", 0
 	}
-	_ = os.Remove(filepath.Join(p.store.DerivedDir, attID+"_sprite.jpg"))
+	for _, legacy := range LegacySpriteFilenameSuffixes {
+		_ = os.Remove(filepath.Join(p.store.DerivedDir, attID+legacy))
+	}
 	return spritePath, targetFrames
 }
 
@@ -754,6 +766,9 @@ type ffprobeOutput struct {
 		Disposition      struct {
 			AttachedPic int `json:"attached_pic"`
 		} `json:"disposition"`
+		SideDataList []struct {
+			Rotation int `json:"rotation"`
+		} `json:"side_data_list"`
 	} `json:"streams"`
 	Format struct {
 		FormatName string            `json:"format_name"`
@@ -824,6 +839,26 @@ func (p *Processor) probeMedia(ctx context.Context, inputPath string) probedMedi
 			res.HasVideo = true
 			if st.Width > 0 && st.Height > 0 {
 				wv, hv := st.Width, st.Height
+				rot := 0
+				if rStr := st.Tags["rotate"]; rStr != "" {
+					if r, err := strconv.Atoi(strings.TrimSpace(rStr)); err == nil {
+						rot = r
+					}
+				}
+				if rot == 0 {
+					for _, sd := range st.SideDataList {
+						if sd.Rotation != 0 {
+							rot = sd.Rotation
+							break
+						}
+					}
+				}
+				if rot < 0 {
+					rot = -rot
+				}
+				if rot%180 == 90 {
+					wv, hv = hv, wv
+				}
 				res.Width, res.Height = &wv, &hv
 			}
 			if res.VideoCodec == "" && st.CodecName != "" {

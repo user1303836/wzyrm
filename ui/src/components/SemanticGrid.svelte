@@ -19,7 +19,9 @@
     lodTierForZoom,
     panCamera,
     reframeCameraOnResize,
+    scaledCellRect,
     stepZoomMultiplier,
+    visibleCellsForViewport,
     zoomAroundPoint,
     zoomBounds,
     zoomMultiplier,
@@ -132,9 +134,9 @@
 
   let camera = $state<CameraState>({ tx: 0, ty: 0, scale: 1 });
   let baseScale = $state(1);
-  let animatingCamera = $state(false);
   let userMovedCamera = $state(false);
-  let animateTimer: ReturnType<typeof setTimeout> | undefined;
+  let animRaf = 0;
+  let animTarget: CameraState | null = null;
   let lastDatasetKey = '';
   let lastExternalSelectedId: string | null | undefined = undefined;
 
@@ -153,17 +155,21 @@
   const selectedTopic = $derived(selectedCell ? topicById.get(selectedCell.topic_id) ?? null : null);
   const activeTopic = $derived(activeTopicId ? topicById.get(activeTopicId) ?? null : null);
 
-  const territory = $derived(computeTerritoryGeometry(cells, metrics));
+  const camScale = $derived(camera.scale);
+  const worldW = $derived(Math.max(0, Math.round(metrics.worldWidth * camScale)));
+  const worldH = $derived(Math.max(0, Math.round(metrics.worldHeight * camScale)));
+
+  const territory = $derived(computeTerritoryGeometry(cells, metrics, camScale));
   const islandLabels = $derived(computeIslandLabels(topics, metrics));
 
-  const currentZoomMult = $derived(zoomMultiplier(camera.scale, baseScale));
+  const currentZoomMult = $derived(zoomMultiplier(camScale, baseScale));
   const bounds = $derived(zoomBounds(baseScale));
-  const renderedCellW = $derived(metrics.cellWidth * camera.scale);
+  const renderedCellW = $derived(metrics.cellWidth * camScale);
   const lod = $derived(lodTierForZoom(currentZoomMult, renderedCellW, cells.length));
   const labelOpacity = $derived(islandLabelOpacity(currentZoomMult));
   const directDragEnabled = $derived(currentZoomMult <= 1.06);
-  const canZoomOut = $derived(camera.scale > bounds.minScale + 0.01);
-  const canZoomIn = $derived(camera.scale < bounds.maxScale - 0.01);
+  const canZoomOut = $derived(camScale > bounds.minScale + 0.01);
+  const canZoomIn = $derived(camScale < bounds.maxScale - 0.01);
   const isResettable = $derived(userMovedCamera || Math.abs(currentZoomMult - 1) > 0.06);
 
   const relatedItems = $derived(
@@ -174,13 +180,25 @@
     selectedCell ?? (settledHoverId ? cellById.get(settledHoverId) ?? null : null)
   );
   const affinityArcs = $derived(
-    computeAffinityArcs(affinitySource, cellById, metrics, filterState.matchingIds, filterState.hasFilter)
+    computeAffinityArcs(affinitySource, cellById, metrics, filterState.matchingIds, filterState.hasFilter, camScale)
   );
   const affinityScores = $derived.by(() => {
     const map = new Map<string, number>();
     for (const arc of affinityArcs) map.set(arc.targetId, arc.score);
     return map;
   });
+  const pinnedCellIds = $derived.by(() => {
+    const ids = new Set<string>();
+    if (selectedId) ids.add(selectedId);
+    for (const arc of affinityArcs) ids.add(arc.targetId);
+    return ids;
+  });
+  const visibleCells = $derived(
+    visibleCellsForViewport(cells, metrics, camera, viewport, {
+      overscanPx: 260,
+      pinnedIds: pinnedCellIds
+    })
+  );
 
   const footerTopic = $derived(activeTopic ?? selectedTopic);
 
@@ -207,18 +225,51 @@
     }, 160);
   }
 
-  function triggerCameraAnimation() {
-    animatingCamera = true;
-    clearTimeout(animateTimer);
-    animateTimer = setTimeout(() => {
-      animatingCamera = false;
-    }, 155);
+  function stopCameraAnimation() {
+    if (animRaf) {
+      cancelAnimationFrame(animRaf);
+      animRaf = 0;
+    }
+    animTarget = null;
   }
 
-  function stopCameraAnimation() {
-    if (!animatingCamera) return;
-    animatingCamera = false;
-    clearTimeout(animateTimer);
+  function animateCameraTo(target: CameraState, animate: boolean) {
+    stopCameraAnimation();
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (
+      !animate ||
+      reducedMotion ||
+      typeof requestAnimationFrame !== 'function' ||
+      (Math.abs(camera.tx - target.tx) < 0.5 &&
+        Math.abs(camera.ty - target.ty) < 0.5 &&
+        Math.abs(camera.scale - target.scale) < 0.001)
+    ) {
+      camera = target;
+      return;
+    }
+    const start = { ...camera };
+    const startAt = performance.now();
+    const duration = 140;
+    animTarget = target;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startAt) / duration);
+      const ease = 1 - (1 - t) ** 3;
+      camera = {
+        tx: start.tx + (target.tx - start.tx) * ease,
+        ty: start.ty + (target.ty - start.ty) * ease,
+        scale: start.scale + (target.scale - start.scale) * ease
+      };
+      if (t < 1) {
+        animRaf = requestAnimationFrame(step);
+      } else {
+        animRaf = 0;
+        animTarget = null;
+        camera = target;
+      }
+    };
+    animRaf = requestAnimationFrame(step);
   }
 
   function applyFit(animate = false) {
@@ -226,9 +277,7 @@
     const fitted = fitCamera(metrics, viewport, 22);
     baseScale = fitted.baseScale;
     userMovedCamera = false;
-    if (animate) triggerCameraAnimation();
-    else stopCameraAnimation();
-    camera = fitted.camera;
+    animateCameraTo(fitted.camera, animate);
   }
 
   // Sync external selectedItemId prop when parent sets one explicitly.
@@ -289,7 +338,7 @@
       untrack(() => {
         if (metrics.worldWidth <= 0) return;
         const reframed = reframeCameraOnResize(
-          camera,
+          animTarget ?? camera,
           prevViewport,
           viewport,
           metrics,
@@ -301,9 +350,7 @@
           }
         );
         baseScale = reframed.baseScale;
-        if (reframed.shouldAnimate) triggerCameraAnimation();
-        else stopCameraAnimation();
-        camera = reframed.camera;
+        animateCameraTo(reframed.camera, reframed.shouldAnimate);
       });
     };
 
@@ -316,7 +363,7 @@
     observer.observe(el);
     return () => {
       observer.disconnect();
-      clearTimeout(animateTimer);
+      stopCameraAnimation();
       clearTimeout(hoverTimer);
     };
   });
@@ -479,9 +526,8 @@
     }
     const topic = topicById.get(topicId);
     if (!topic || viewport.width <= 0 || viewport.height <= 0) return;
-    triggerCameraAnimation();
-    camera = fitTopicCamera(topic.bounds, metrics, viewport, baseScale, 42);
     userMovedCamera = true;
+    animateCameraTo(fitTopicCamera(topic.bounds, metrics, viewport, baseScale, 42), true);
   }
 
   function selectCell(cell: SemanticGridCell, opts?: { centerCamera?: boolean; revealIfDimmed?: boolean }) {
@@ -493,12 +539,12 @@
     settledHoverId = null;
     selectedId = cell.item_id;
     onFocusItem?.(cell.item);
-    if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || currentZoomMult > 1.05)) {
-      const nextCam = focusCellCamera(cell, camera, metrics, viewport, !!opts?.centerCamera);
-      if (nextCam.tx !== camera.tx || nextCam.ty !== camera.ty) {
-        triggerCameraAnimation();
-        camera = nextCam;
+    const baseCam = animTarget ?? camera;
+    if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || zoomMultiplier(baseCam.scale, baseScale) > 1.05)) {
+      const nextCam = focusCellCamera(cell, baseCam, metrics, viewport, !!opts?.centerCamera);
+      if (nextCam.tx !== baseCam.tx || nextCam.ty !== baseCam.ty) {
         userMovedCamera = true;
+        animateCameraTo(nextCam, true);
       }
     }
   }
@@ -545,33 +591,39 @@
 
   function setZoomToMultiplier(targetMult: number) {
     if (viewport.width <= 0 || viewport.height <= 0 || metrics.worldWidth <= 0) return;
-    triggerCameraAnimation();
     if (Math.abs(targetMult - 1) < 0.05) {
       applyFit(true);
       return;
     }
+    const refCam = animTarget ?? camera;
     const anchorX = selectedCell
-      ? cellRect(selectedCell.col, selectedCell.row, metrics).cx * camera.scale + camera.tx
+      ? cellRect(selectedCell.col, selectedCell.row, metrics).cx * refCam.scale + refCam.tx
       : viewport.width / 2;
     const anchorY = selectedCell
-      ? cellRect(selectedCell.col, selectedCell.row, metrics).cy * camera.scale + camera.ty
+      ? cellRect(selectedCell.col, selectedCell.row, metrics).cy * refCam.scale + refCam.ty
       : viewport.height / 2;
     const clampedAnchorX = Math.max(0, Math.min(viewport.width, anchorX));
     const clampedAnchorY = Math.max(0, Math.min(viewport.height, anchorY));
-    camera = zoomAroundPoint(camera, baseScale * targetMult, clampedAnchorX, clampedAnchorY, metrics, viewport, baseScale);
+    const next = zoomAroundPoint(refCam, baseScale * targetMult, clampedAnchorX, clampedAnchorY, metrics, viewport, baseScale);
     userMovedCamera = true;
+    animateCameraTo(next, true);
   }
 
   function zoomIn() {
-    setZoomToMultiplier(stepZoomMultiplier(currentZoomMult, 1));
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult >= 2.88 ? 3.8 : stepZoomMultiplier(mult, 1);
+    setZoomToMultiplier(next);
   }
 
   function zoomOut() {
-    setZoomToMultiplier(stepZoomMultiplier(currentZoomMult, -1));
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult > 3.15 ? 3 : stepZoomMultiplier(mult, -1);
+    setZoomToMultiplier(next);
   }
 
   function zoomCycle() {
-    const next = currentZoomMult < 1.5 ? 2 : currentZoomMult < 2.5 ? 3 : 1;
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult < 1.5 ? 2 : mult < 2.5 ? 3 : mult < 3.4 ? 3.8 : 1;
     setZoomToMultiplier(next);
   }
 
@@ -878,17 +930,17 @@
       >
         <div
           class="sg-world"
-          class:animating={animatingCamera}
-          style:width={`${metrics.worldWidth}px`}
-          style:height={`${metrics.worldHeight}px`}
-          style:transform={`translate3d(${camera.tx}px, ${camera.ty}px, 0) scale(${camera.scale})`}
+          class:panning={isPanning}
+          style:width={`${worldW}px`}
+          style:height={`${worldH}px`}
+          style:transform={`translate3d(${Math.round(camera.tx)}px, ${Math.round(camera.ty)}px, 0)`}
         >
-          <!-- Layer 1: Architectural Territory Outlines & Inter-Cluster Contours -->
+          <!-- Layer 1: Inset Zero-Overlap Territory Contours (Crisp Screen-Space SVG) -->
           <svg
             class="sg-svg-layer sg-territories"
-            width={metrics.worldWidth}
-            height={metrics.worldHeight}
-            viewBox={`0 0 ${metrics.worldWidth} ${metrics.worldHeight}`}
+            width={worldW}
+            height={worldH}
+            viewBox={`0 0 ${worldW} ${worldH}`}
             aria-hidden="true"
           >
             {#each topics as topic (topic.id)}
@@ -897,43 +949,25 @@
               {@const isActive = activeTopicId === topic.id}
               {@const isHovered = hoveredTopicId === topic.id}
               {@const isDimmedTopic = activeTopicId !== null && !isActive}
-              {#if contour}
-                {#each contour.paths as pathD}
-                  <path
-                    d={pathD}
-                    fill={token.territoryFill}
-                    fill-opacity={isDimmedTopic ? 0.12 : isActive || isHovered ? 0.95 : 0.65}
-                    stroke={isActive || isHovered ? token.contourActive : token.contour}
-                    stroke-opacity={isDimmedTopic ? 0.16 : isActive || isHovered ? 0.92 : 0.36}
-                    stroke-width={isActive || isHovered ? 1.8 : 1.0}
-                    vector-effect="non-scaling-stroke"
-                    class="sg-territory-path"
-                  />
-                {/each}
+              {#if contour && contour.paths.length > 0}
+                <path
+                  d={contour.paths.join(' ')}
+                  fill={token.territoryFill}
+                  fill-rule="evenodd"
+                  fill-opacity={isDimmedTopic ? 0.14 : isActive || isHovered ? 0.95 : 0.72}
+                  stroke={isActive || isHovered ? token.contourActive : token.contour}
+                  stroke-opacity={isDimmedTopic ? 0.18 : isActive || isHovered ? 0.95 : 0.62}
+                  stroke-width={isActive || isHovered ? 1.75 : 1.15}
+                  stroke-linejoin="round"
+                  class="sg-territory-path"
+                />
               {/if}
-            {/each}
-
-            {#each territory.boundaries as seg}
-              {@const involvesActive = activeTopicId === null || seg.topicA === activeTopicId || seg.topicB === activeTopicId}
-              {@const topicObj = topicById.get(seg.topicA)}
-              {@const tok = getTopicColorToken(topicObj?.color_slot ?? 0, themeKey, topicObj?.dominant_color, preferDominant)}
-              <line
-                x1={seg.x1}
-                y1={seg.y1}
-                x2={seg.x2}
-                y2={seg.y2}
-                stroke={tok.contour}
-                stroke-opacity={involvesActive ? 0.78 : 0.18}
-                stroke-width={involvesActive ? 1.5 : 1}
-                stroke-linecap="round"
-                vector-effect="non-scaling-stroke"
-              />
             {/each}
           </svg>
 
-          <!-- Layer 2: Multi-Modal Adaptive LOD Semantic Cells -->
+          <!-- Layer 2: Crisp Screen-Space Adaptive LOD Semantic Cells (Virtualized) -->
           <div class="sg-cells-layer">
-            {#each cells as cell (cell.item_id)}
+            {#each visibleCells as cell (cell.item_id)}
               {@const topic = topicById.get(cell.topic_id)}
               {@const token = getTopicColorToken(
                 topic?.color_slot ?? 0,
@@ -941,7 +975,7 @@
                 cell.dominant_color ?? topic?.dominant_color,
                 preferDominant
               )}
-              {@const box = cellRect(cell.col, cell.row, metrics)}
+              {@const box = scaledCellRect(cell.col, cell.row, metrics, camScale)}
               {@const isDimmed = filterState.hasFilter && !filterState.matchingIds.has(cell.item_id)}
               {@const isSelected = selectedId === cell.item_id}
               {@const isMultiSelected = selectedIds.has(cell.item_id) || Boolean(cell.item.attachments?.some((a) => selectedIds.has(a.id)))}
@@ -967,13 +1001,13 @@
             {/each}
           </div>
 
-          <!-- Layer 3: Live Spatial Affinity Overlay (Curved SVG Neighbor Threads) -->
+          <!-- Layer 3: Live Spatial Affinity Overlay (Crisp Screen-Space Curved Neighbor Threads) -->
           {#if affinityArcs.length > 0}
             <svg
               class="sg-svg-layer sg-affinity-layer"
-              width={metrics.worldWidth}
-              height={metrics.worldHeight}
-              viewBox={`0 0 ${metrics.worldWidth} ${metrics.worldHeight}`}
+              width={worldW}
+              height={worldH}
+              viewBox={`0 0 ${worldW} ${worldH}`}
               aria-hidden="true"
             >
               {#each affinityArcs as arc (arc.sourceId + ':' + arc.targetId)}
@@ -994,7 +1028,6 @@
                   stroke-width={emphasized ? 4.4 : 3.2}
                   stroke-opacity={mutedByHover ? 0.14 : 0.72}
                   stroke-linecap="round"
-                  vector-effect="non-scaling-stroke"
                 />
                 <path
                   d={arc.path}
@@ -1004,7 +1037,6 @@
                   stroke-opacity={baseOpacity}
                   stroke-dasharray={arc.outsideFilter ? '4 4' : 'none'}
                   stroke-linecap="round"
-                  vector-effect="non-scaling-stroke"
                 />
                 <circle
                   cx={arc.x2}
@@ -1014,7 +1046,6 @@
                   fill-opacity={mutedByHover ? 0.25 : emphasized ? 1 : 0.9}
                   stroke="var(--bg-canvas)"
                   stroke-width="1.4"
-                  vector-effect="non-scaling-stroke"
                 />
               {/each}
             </svg>
@@ -1031,9 +1062,9 @@
                 {@const token = getTopicColorToken(lbl.colorSlot, themeKey, lbl.dominantColor, preferDominant)}
                 <div
                   class="sg-island-label"
-                  style:left={`${lbl.x}px`}
-                  style:top={`${lbl.y}px`}
-                  style:transform={`translate(-50%, -50%) scale(${(1 / Math.max(0.45, camera.scale)).toFixed(3)})`}
+                  style:left={`${Math.round(lbl.x * camScale)}px`}
+                  style:top={`${Math.round(lbl.y * camScale)}px`}
+                  style:transform="translate(-50%, -50%)"
                 >
                   <span class="sg-island-dot" style:background={token.swatch}></span>
                   <span class="sg-island-name">{lbl.label}</span>
@@ -1248,11 +1279,9 @@
     position: absolute;
     left: 0;
     top: 0;
-    transform-origin: 0 0;
-    will-change: transform;
   }
-  .sg-world.animating {
-    transition: transform 145ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  .sg-world.panning {
+    will-change: transform;
   }
 
   .sg-svg-layer {

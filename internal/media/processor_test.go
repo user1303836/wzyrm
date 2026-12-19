@@ -90,10 +90,15 @@ func TestGenerateVideoSpritePreservesAspectRatioAndUpgradesLegacy(t *testing.T) 
 		name      string
 		size      string
 		wantRatio float64
+		wantW     int
+		wantH     int
 	}{
-		{"landscape_16_9", "640x360", 16.0 / 9.0},
-		{"portrait_9_16", "360x640", 9.0 / 16.0},
-		{"square_1_1", "480x480", 1.0},
+		{"landscape_16_9", "640x360", 16.0 / 9.0, 640, 360},
+		{"portrait_9_16", "360x640", 9.0 / 16.0, 360, 640},
+		{"portrait_480x852", "480x852", 480.0 / 852.0, 480, 852},
+		{"portrait_1080x1920", "1080x1920", 9.0 / 16.0, 480, 852},
+		{"landscape_1920x1080", "1920x1080", 16.0 / 9.0, 768, 432},
+		{"square_1_1", "480x480", 1.0, 480, 480},
 	}
 
 	dur := int64(2000)
@@ -117,50 +122,58 @@ func TestGenerateVideoSpritePreservesAspectRatioAndUpgradesLegacy(t *testing.T) 
 			if err != nil {
 				t.Fatalf("decode sprite jpeg: %v", err)
 			}
-			frameW := float64(cfgImg.Width) / float64(frames)
-			gotRatio := frameW / float64(cfgImg.Height)
-			if math.Abs(gotRatio-tc.wantRatio) > 0.03 {
+			frameW := cfgImg.Width / frames
+			if cfgImg.Width > 8192 {
+				t.Fatalf("%s sprite strip width %d exceeds 8192px GPU texture budget", tc.name, cfgImg.Width)
+			}
+			if frameW != tc.wantW || cfgImg.Height != tc.wantH {
+				t.Fatalf("%s sprite frame dims = %dx%d (strip %dx%d), want %dx%d", tc.name, frameW, cfgImg.Height, cfgImg.Width, cfgImg.Height, tc.wantW, tc.wantH)
+			}
+			gotRatio := float64(frameW) / float64(cfgImg.Height)
+			if math.Abs(gotRatio-tc.wantRatio) > 0.02 {
 				t.Fatalf("%s sprite frame ratio = %.4f (%dx%d / %d cols), want %.4f", tc.name, gotRatio, cfgImg.Width, cfgImg.Height, frames, tc.wantRatio)
 			}
 		})
 	}
 
-	// Verify EnsureVideoSprite upgrades a legacy _sprite.jpg attachment to _sprite_v2.jpg.
-	portPath := filepath.Join(tmp, "portrait_9_16.mp4")
+	// Verify EnsureVideoSprite upgrades legacy _sprite.jpg and _sprite_v2.jpg attachments to _sprite_v3.jpg.
+	portPath := filepath.Join(tmp, "portrait_480x852.mp4")
 	ch, err := database.GetChannel(ctx, "general")
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyPath := filepath.Join(storeMgr.DerivedDir, "legacy_sprite.jpg")
-	_ = os.WriteFile(legacyPath, []byte("old-v1"), 0o644)
+	for _, legacySuffix := range LegacySpriteFilenameSuffixes {
+		legacyPath := filepath.Join(storeMgr.DerivedDir, "legacy"+legacySuffix)
+		_ = os.WriteFile(legacyPath, []byte("old-sprite"), 0o644)
 
-	item, _, err := database.CreateItem(ctx, db.CreateItemInput{
-		ChannelID: ch.ID,
-		Attachments: []db.CreateAttachmentInput{
-			{
-				Kind:        "video",
-				StorageMode: "linked",
-				LinkedPath:  portPath,
-				Filename:    "portrait.mp4",
-				MimeType:    "video/mp4",
-				SpritePath:  legacyPath,
+		item, _, err := database.CreateItem(ctx, db.CreateItemInput{
+			ChannelID: ch.ID,
+			Attachments: []db.CreateAttachmentInput{
+				{
+					Kind:        "video",
+					StorageMode: "linked",
+					LinkedPath:  portPath,
+					Filename:    "portrait.mp4",
+					MimeType:    "video/mp4",
+					SpritePath:  legacyPath,
+				},
 			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	att := item.Attachments[0]
-	newPath, frames, err := proc.EnsureVideoSprite(ctx, &att)
-	if err != nil {
-		t.Fatalf("EnsureVideoSprite: %v", err)
-	}
-	if !strings.HasSuffix(newPath, SpriteFilenameSuffix) || frames != SpriteFrameCount {
-		t.Fatalf("expected upgraded v2 sprite path, got %q (%d frames)", newPath, frames)
-	}
-	reloaded, err := database.GetAttachment(ctx, att.ID)
-	if err != nil || reloaded.SpritePath != newPath || !strings.HasSuffix(reloaded.SpriteURL, "?v=2") {
-		t.Fatalf("expected DB updated to v2 sprite, got %+v err=%v", reloaded, err)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		att := item.Attachments[0]
+		newPath, frames, err := proc.EnsureVideoSprite(ctx, &att)
+		if err != nil {
+			t.Fatalf("EnsureVideoSprite (%s): %v", legacySuffix, err)
+		}
+		if !strings.HasSuffix(newPath, SpriteFilenameSuffix) || frames != SpriteFrameCount {
+			t.Fatalf("expected upgraded v3 sprite path from %s, got %q (%d frames)", legacySuffix, newPath, frames)
+		}
+		reloaded, err := database.GetAttachment(ctx, att.ID)
+		if err != nil || reloaded.SpritePath != newPath || !strings.HasSuffix(reloaded.SpriteURL, "?v=3") {
+			t.Fatalf("expected DB updated to v3 sprite from %s, got %+v err=%v", legacySuffix, reloaded, err)
+		}
 	}
 }
 

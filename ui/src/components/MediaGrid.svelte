@@ -114,6 +114,7 @@
   let scrubId = $state<string | null>(null);
   let scrubX = $state(0);
   let spriteDims = $state<Record<string, { w: number; h: number }>>({});
+  let failedSprites = $state<Record<string, true>>({});
   let canvas: HTMLDivElement;
   const toolbarHeight = $derived(quietMode ? 0 : 42);
   let width = $state(0);
@@ -921,19 +922,24 @@
             {/if}
             {#if att.sprite_url && (att.sprite_frames ?? 0) > 1 && scrubId === att.id}
               {@const spriteUrl = resolveAssetUrl(att.sprite_url)}
-              {@const frames = att.sprite_frames!}
-              {@const scrubRatio = Math.max(0, Math.min(1, (scrubX - canvasLeft - cell.x) / cell.width))}
-              {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
-              {@const cover = spriteCover(spriteDims[spriteUrl], frames, idx, cell.width / cell.height)}
-              <div class="pointer-events-none absolute inset-0 overflow-hidden">
-                <img src={spriteUrl} alt="" draggable="false" data-scrub-sprite={att.id}
-                  use:captureSpriteDims={spriteUrl} class="absolute left-1/2 top-1/2 max-w-none max-h-none"
-                  style:width={cover.widthPct + '%'} style:height={cover.heightPct + '%'}
-                  style:transform={`translate(-${cover.centerPct}%, -50%)`} />
-              </div>
-              <div class="scrub-track">
-                <div style:transform={`scaleX(${scrubRatio})`}></div>
-              </div>
+              {#if !failedSprites[spriteUrl]}
+                {@const frames = att.sprite_frames!}
+                {@const scrubRatio = Math.max(0, Math.min(1, (scrubX - canvasLeft - cell.x) / cell.width))}
+                {@const idx = Math.min(frames - 1, Math.floor(scrubRatio * frames))}
+                {@const cover = spriteCover(spriteDims[spriteUrl], frames, idx, cell.width / cell.height)}
+                <div class="pointer-events-none absolute inset-0 overflow-hidden">
+                  <img src={spriteUrl} alt="" draggable="false" data-scrub-sprite={att.id}
+                    use:captureSpriteDims={spriteUrl}
+                    onerror={() => { failedSprites = { ...failedSprites, [spriteUrl]: true }; }}
+                    class="scrub-sprite absolute left-1/2 top-1/2 max-w-none max-h-none"
+                    style:width={cover.widthPct + '%'} style:height={cover.heightPct + '%'}
+                    style:opacity={cover.widthPct > 0 ? 1 : 0}
+                    style:transform={`translate(-${cover.centerPct}%, -50%)`} />
+                </div>
+                <div class="scrub-track">
+                  <div style:transform={`scaleX(${scrubRatio})`}></div>
+                </div>
+              {/if}
             {/if}
           {:else}
             {#if att.kind === 'audio'}
@@ -1167,6 +1173,7 @@
   .attachment { position: relative; background: var(--bg-subtle); container: tile / inline-size; }
   .attachment:not(.visual) { border: 1px solid var(--border-subtle); }
   .target, .offline {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1186,7 +1193,8 @@
   }
   .scrub-track div { height: 100%; transform-origin: left center; background: var(--accent); }
   .target img { flex: none; }
-  .sheet[data-layout="justified"] .in-stack .target img { object-fit: contain; }
+  .scrub-sprite { object-fit: fill; }
+  .sheet[data-layout="justified"] .in-stack .target > img { object-fit: contain; }
   .target .filename { max-width: 92%; font-size: 12px; color: var(--ink-primary); }
   .info { max-width: 96%; font-size: 10.5px; }
   .offline { padding: 8px; text-align: center; font-size: 12px; cursor: default; }
