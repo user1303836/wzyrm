@@ -707,6 +707,14 @@ func ClassifyAttachment(filename, mimeType string) (kind string, normalizedMime 
 		mt = "image/svg+xml"
 	case ".pdf":
 		mt = "application/pdf"
+	case ".epub":
+		return "document", "application/epub+zip"
+	case ".mid", ".midi":
+		return "file", "audio/midi"
+	case ".psd":
+		return "file", "image/vnd.adobe.photoshop"
+	case ".ttf", ".otf", ".woff", ".woff2":
+		return "file", "font/" + ext[1:]
 	case ".md", ".markdown":
 		mt = "text/markdown"
 	}

@@ -397,6 +397,7 @@ type ServerInfo struct {
 	FFmpegEnabled      bool   `json:"ffmpeg_enabled"`
 	YtdlpEnabled       bool   `json:"ytdlp_enabled"`
 	AutoDownloadMedia  bool   `json:"auto_download_media"`
+	AutoDownloadDirectFiles bool `json:"auto_download_direct_files"`
 	AutoDownloadXMedia bool   `json:"auto_download_x_media"`
 	ActorID            string `json:"actor_id,omitempty"`
 }
@@ -505,6 +506,7 @@ type HubStatus struct {
 	MediaToolsReady       bool            `json:"media_tools_ready"`
 	MediaToolsInstalling  bool            `json:"media_tools_installing"`
 	AutoDownloadMedia     bool            `json:"auto_download_media"`
+	AutoDownloadDirectFiles bool `json:"auto_download_direct_files"`
 	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
 	MediaPlatforms        map[string]bool `json:"media_platforms"`
 	SupportedPlatforms    []PlatformInfo  `json:"supported_platforms"`

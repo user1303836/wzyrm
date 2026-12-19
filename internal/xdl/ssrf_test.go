@@ -16,6 +16,7 @@ func TestXDLIsBlockedIPHardening(t *testing.T) {
 		"255.255.255.255",
 		"ff02::1",
 		"::ffff:0.0.0.1",
+		"64:ff9b::a9fe:a9fe",
 	}
 	for _, s := range blocked {
 		if !isBlockedIP(net.ParseIP(s)) {

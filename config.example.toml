@@ -61,6 +61,7 @@ enable_processing = true
 enable_unfurl = true
 # Automatically download media from supported links (can also be toggled in Settings)
 auto_download_media = true
+auto_download_direct_files = true
 auto_download_x_media = true
 # Max single-file media download size in MB (guards against oversized streams)
 max_download_mb = 500

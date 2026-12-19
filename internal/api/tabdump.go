@@ -9,7 +9,6 @@ import (
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
-	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 type tabDumpStats struct {
@@ -92,7 +91,7 @@ func (s *Server) handleCreateTabDump(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		hasContent = true
-		if s.xdl != nil && len(xdl.ExtractMediaURLs(child.URL)) > 0 {
+		if s.xdl != nil && child.URL != "" {
 			s.xdl.Enqueue(child.ItemID)
 		}
 		if s.autotag != nil {

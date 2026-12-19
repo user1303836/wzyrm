@@ -68,16 +68,17 @@ type S3Config struct {
 }
 
 type MediaConfig struct {
-	FFmpegPath         string          `toml:"ffmpeg_path"`
-	FFprobePath        string          `toml:"ffprobe_path"`
-	YtdlpPath          string          `toml:"ytdlp_path"`
-	ArenaToken         string          `toml:"arena_token" json:"-"`
-	EnableProcessing   bool            `toml:"enable_processing"`
-	EnableUnfurl       bool            `toml:"enable_unfurl"`
-	AutoDownloadMedia  bool            `toml:"auto_download_media"`
-	AutoDownloadXMedia bool            `toml:"auto_download_x_media"`
-	MediaPlatforms     map[string]bool `toml:"media_platforms"`
-	MaxDownloadMB      int64           `toml:"max_download_mb"`
+	FFmpegPath              string          `toml:"ffmpeg_path"`
+	FFprobePath             string          `toml:"ffprobe_path"`
+	YtdlpPath               string          `toml:"ytdlp_path"`
+	ArenaToken              string          `toml:"arena_token" json:"-"`
+	EnableProcessing        bool            `toml:"enable_processing"`
+	EnableUnfurl            bool            `toml:"enable_unfurl"`
+	AutoDownloadDirectFiles bool            `toml:"auto_download_direct_files"`
+	AutoDownloadMedia       bool            `toml:"auto_download_media"`
+	AutoDownloadXMedia      bool            `toml:"auto_download_x_media"`
+	MediaPlatforms          map[string]bool `toml:"media_platforms"`
+	MaxDownloadMB           int64           `toml:"max_download_mb"`
 }
 
 type TTLConfig struct {
@@ -108,12 +109,13 @@ func Default() *Config {
 			},
 		},
 		Media: MediaConfig{
-			EnableProcessing:   true,
-			EnableUnfurl:       true,
-			AutoDownloadMedia:  true,
-			AutoDownloadXMedia: true,
-			MediaPlatforms:     map[string]bool{"arena": true},
-			MaxDownloadMB:      500,
+			EnableProcessing:        true,
+			EnableUnfurl:            true,
+			AutoDownloadDirectFiles: true,
+			AutoDownloadMedia:       true,
+			AutoDownloadXMedia:      true,
+			MediaPlatforms:          map[string]bool{"arena": true},
+			MaxDownloadMB:           500,
 		},
 		TTL: TTLConfig{
 			SweepIntervalSeconds: 300,

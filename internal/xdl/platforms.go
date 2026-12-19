@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	PrefKeyAutoDownloadMedia  = "auto_download_media"
-	PrefKeyAutoDownloadXMedia = "auto_download_x_media"
-	PrefKeyMediaPlatforms     = "media_platforms"
-	PrefKeyMaxDownloadMB      = "max_download_mb"
+	PrefKeyAutoDownloadDirectFiles = "auto_download_direct_files"
+	PrefKeyAutoDownloadMedia       = "auto_download_media"
+	PrefKeyAutoDownloadXMedia      = "auto_download_x_media"
+	PrefKeyMediaPlatforms          = "media_platforms"
+	PrefKeyMaxDownloadMB           = "max_download_mb"
 )
 
 type PlatformSpec struct {
@@ -64,21 +65,23 @@ type MediaLink struct {
 }
 
 type MediaSettings struct {
-	AutoDownloadMedia  bool
-	AutoDownloadXMedia bool
-	Platforms          map[string]bool
-	Supported          []model.PlatformInfo
-	MaxDownloadMB      int64
+	AutoDownloadDirectFiles bool
+	AutoDownloadMedia       bool
+	AutoDownloadXMedia      bool
+	Platforms               map[string]bool
+	Supported               []model.PlatformInfo
+	MaxDownloadMB           int64
 }
 
 func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config) MediaSettings {
-	master := true
+	master, direct := true, true
 	xCfgDefault := true
 	var cfgPlatforms map[string]bool
 	maxMB := int64(500)
 
 	if cfg != nil {
 		master = cfg.Media.AutoDownloadMedia
+		direct = cfg.Media.AutoDownloadDirectFiles
 		xCfgDefault = cfg.Media.AutoDownloadXMedia
 		cfgPlatforms = cfg.Media.MediaPlatforms
 		if cfg.Media.MaxDownloadMB > 0 {
@@ -108,6 +111,9 @@ func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config)
 		if prefs, err := database.GetUserPrefs(ctx); err == nil {
 			if v, ok := prefs[PrefKeyAutoDownloadMedia].(bool); ok {
 				master = v
+			}
+			if v, ok := prefs[PrefKeyAutoDownloadDirectFiles].(bool); ok {
+				direct = v
 			}
 			explicitXInMap := false
 			if rawMap, ok := prefs[PrefKeyMediaPlatforms].(map[string]any); ok {
@@ -146,15 +152,20 @@ func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config)
 	}
 
 	return MediaSettings{
-		AutoDownloadMedia:  master,
-		AutoDownloadXMedia: master && platforms["x"],
-		Platforms:          platforms,
-		Supported:          supported,
-		MaxDownloadMB:      maxMB,
+		AutoDownloadMedia:       master,
+		AutoDownloadDirectFiles: direct,
+		AutoDownloadXMedia:      master && platforms["x"],
+		Platforms:               platforms,
+		Supported:               supported,
+		MaxDownloadMB:           maxMB,
 	}
 }
 
 func ExtractMediaURLs(body string) []MediaLink {
+	return captureLinks(body, false)
+}
+
+func captureLinks(body string, direct bool) []MediaLink {
 	urls := db.ExtractURLs(body)
 	if len(urls) == 0 {
 		return nil
@@ -163,6 +174,9 @@ func ExtractMediaURLs(body string) []MediaLink {
 	var out []MediaLink
 	for _, raw := range urls {
 		ml, ok := ParseMediaURL(raw)
+		if !ok && direct {
+			ml, ok = directLink(raw)
+		}
 		if !ok {
 			continue
 		}

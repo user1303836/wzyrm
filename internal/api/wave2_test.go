@@ -301,6 +301,9 @@ func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 	if boot.Status == nil || len(boot.Status.Hub.SupportedPlatforms) != len(xdl.SupportedPlatforms) || boot.Status.Hub.MaxDownloadMB != 500 {
 		t.Fatalf("expected all supported platforms and 500 MB max in status, got %+v", boot.Status)
 	}
+	if !boot.Status.Hub.AutoDownloadDirectFiles || !boot.ServerInfo.AutoDownloadDirectFiles {
+		t.Fatal("direct files should default to enabled")
+	}
 	if !boot.Status.Hub.MediaPlatforms["arena"] || !slices.ContainsFunc(boot.Status.Hub.SupportedPlatforms, func(p model.PlatformInfo) bool {
 		return p.ID == "arena" && p.Label == "Are.na" && p.Enabled && !p.NeedsYtdlp
 	}) {

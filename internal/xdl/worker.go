@@ -191,14 +191,9 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		ytdlpTimeout:   defaultYtdlpTimeout,
 		queue:          make(chan string, 512),
 		client: &http.Client{
-			Transport: transport,
-			Timeout:   defaultMediaDLTimeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 6 {
-					return errors.New("too many redirects")
-				}
-				return nil
-			},
+			Transport:     transport,
+			Timeout:       defaultMediaDLTimeout,
+			CheckRedirect: publicRedirect,
 		},
 	}
 	return w
@@ -339,7 +334,7 @@ func (w *Worker) effectiveMaxBytes(settings MediaSettings) int64 {
 	if w.maxDownloadBytes > 0 {
 		return w.maxDownloadBytes
 	}
-	if settings.MaxDownloadMB > 0 {
+	if settings.MaxDownloadMB > 0 && settings.MaxDownloadMB < 1<<43 {
 		return settings.MaxDownloadMB * 1024 * 1024
 	}
 	return defaultMaxDownloadBytes
@@ -364,7 +359,7 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		return
 	}
 
-	links := ExtractMediaURLs(item.Body)
+	links := captureLinks(item.Body, settings.AutoDownloadDirectFiles)
 	if len(links) == 0 {
 		return
 	}
@@ -381,7 +376,11 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !settings.Platforms[link.Platform] {
+		if link.Platform == "direct" {
+			if link.Kind == "probe" && !w.probeFile(ctx, link.CanonicalURL) {
+				continue
+			}
+		} else if !settings.Platforms[link.Platform] {
 			continue
 		}
 		w.processMediaLink(ctx, item, link, existingHashes, maxBytes)
@@ -436,6 +435,9 @@ func (w *Worker) publishDownload(item *model.Item, eventType string, payload any
 func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
 	spec := platformByID[link.Platform]
 	platformLabel := spec.Label
+	if link.Platform == "direct" {
+		platformLabel = "Direct file"
+	}
 	if platformLabel == "" {
 		platformLabel = link.Platform
 	}
@@ -464,7 +466,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	}
 
 	var ytdlpBin string
-	if link.Platform != "arena" {
+	if link.Platform != "arena" && link.Platform != "direct" {
 		ytdlpBin = w.resolveYtdlpPath()
 	}
 
@@ -534,6 +536,9 @@ func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.
 	var lookupErr error
 	probeWithYtdlp := false
 	switch link.Platform {
+	case "direct":
+		_, err := w.downloadFile(ctx, item, remoteFile{URL: link.CanonicalURL}, existingHashes, maxBytes)
+		return err
 	case "arena":
 		return w.archiveArena(ctx, item, link, existingHashes, maxBytes)
 
@@ -1763,7 +1768,7 @@ var errDownloadLimit = errors.New("download exceeded max size")
 
 func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp *http.Response, input db.CreateAttachmentInput, existingHashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, maxBytes)
+		return nil, fmt.Errorf("%w (%d > %d)", errDownloadLimit, resp.ContentLength, maxBytes)
 	}
 
 	tmpFile, err := os.CreateTemp(w.store.TempDir, "xdl-media-*")
@@ -1785,8 +1790,17 @@ func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp
 	if written <= 0 {
 		return nil, errors.New("empty response body")
 	}
+	if resp.ContentLength > 0 && written < resp.ContentLength {
+		return nil, io.ErrUnexpectedEOF
+	}
 	if written > maxBytes {
 		return nil, fmt.Errorf("%w (%d bytes)", errDownloadLimit, maxBytes)
+	}
+
+	if input.MimeType == "image/svg+xml" {
+		if err := validateSVG(tmpPath); err != nil {
+			return nil, err
+		}
 	}
 
 	defer w.store.BeginIngest()()
@@ -2050,7 +2064,7 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	}
 	for _, ipAddr := range ips {
 		if isBlockedIP(ipAddr.IP) {
-			return nil, errors.New("blocked private/internal address")
+			return nil, errBlockedURL
 		}
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
@@ -2063,6 +2077,11 @@ func isBlockedIP(ip net.IP) bool {
 	}
 	if ip4 := ip.To4(); ip4 != nil {
 		ip = ip4
+	}
+	// A NAT64 translator can otherwise turn a public-looking IPv6 URL
+	// into a request to the local network or a cloud metadata service.
+	if len(ip) == net.IPv6len && bytes.Equal(ip[:12], []byte{0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		return isBlockedIP(ip[12:])
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return true
