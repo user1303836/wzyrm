@@ -2,7 +2,7 @@
   import { resolveAssetUrl } from '../lib/api';
   import { channelLabel } from '../lib/channels';
   import { fileExtension, formatDuration, formatRelativeDate } from '../lib/format';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { largeImage, thumbnailSource } from '../lib/imagePreview';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -12,6 +12,8 @@
   import {
     generateMiniWaveform,
     generateTextSkeleton,
+    resolveTileCopy,
+    summarizePostItems,
     type CellBox,
     type LodTier,
     type TopicColorToken
@@ -32,6 +34,7 @@
     directDragEnabled = true,
     onSelect,
     onActivate,
+    onJump,
     onHover,
     onItemContextMenu,
     onDragError,
@@ -49,6 +52,7 @@
     directDragEnabled?: boolean;
     onSelect: (cell: SemanticGridCell, e: MouseEvent) => void;
     onActivate: (cell: SemanticGridCell) => void;
+    onJump?: (cell: SemanticGridCell) => void;
     onHover: (cell: SemanticGridCell | null) => void;
     onItemContextMenu?: (e: MouseEvent, item: Item) => void;
     onDragError?: (msg: string) => void;
@@ -60,10 +64,24 @@
   const onShelf = useShelfMembership();
 
   let thumbFailed = $state('');
+  let highResFailed = $state('');
+  let highResLoadedSrc = $state('');
   let linkImgFailed = $state('');
+  let linkImgIsFavicon = $state(false);
 
-  const primaryAtt = $derived<Attachment | undefined>(cell.item.attachments?.[0]);
+  const sizeTier = $derived<'compact' | 'medium' | 'expanded'>(
+    box.width >= 260 ? 'expanded' : box.width >= 165 ? 'medium' : 'compact'
+  );
+  const kindIconSize = $derived(sizeTier === 'expanded' ? 14 : sizeTier === 'medium' ? 12 : 10);
+  const badgeIconSize = $derived(sizeTier === 'expanded' ? 11 : 10);
+  const quickIconSize = $derived(sizeTier === 'expanded' ? 12 : 10);
+
+  const attachments = $derived(cell.item.attachments ?? []);
+  const primaryAtt = $derived<Attachment | undefined>(attachments[0]);
   const primaryLink = $derived(cell.item.links?.[0]);
+  const postSummary = $derived(summarizePostItems(cell.item));
+  const tileCopy = $derived(resolveTileCopy(cell, lod));
+
   const isMediaVisual = $derived(
     (cell.kind === 'image' || cell.kind === 'video') &&
     !!primaryAtt &&
@@ -71,13 +89,49 @@
   );
   const rawThumb = $derived(primaryAtt ? thumbnailSource(primaryAtt) : '');
   const thumbSrc = $derived(rawThumb && rawThumb !== thumbFailed ? resolveAssetUrl(rawThumb) : '');
-  const linkThumbRaw = $derived(!isMediaVisual && cell.kind === 'link' ? (primaryLink?.image_url || '') : '');
+
+  // Upgrade to higher-resolution display preview when zoomed in so images stay razor-sharp.
+  const wantsHighRes = $derived(
+    isMediaVisual &&
+    primaryAtt?.kind === 'image' &&
+    !primaryAtt.source_offline &&
+    Math.max(box.width, box.height) >= 200
+  );
+  const highResRaw = $derived.by(() => {
+    if (!wantsHighRes || !primaryAtt) return '';
+    if (primaryAtt.preview_url && primaryAtt.preview_url !== rawThumb) return primaryAtt.preview_url;
+    if (!largeImage(primaryAtt) && primaryAtt.content_url && primaryAtt.content_url !== rawThumb) {
+      return primaryAtt.content_url;
+    }
+    return '';
+  });
+  const highResSrc = $derived(
+    highResRaw && highResRaw !== highResFailed ? resolveAssetUrl(highResRaw) : ''
+  );
+  const highResReady = $derived(Boolean(highResSrc) && highResLoadedSrc === highResSrc);
+
+  const linkThumbRaw = $derived(
+    !isMediaVisual && cell.kind === 'link'
+      ? (primaryLink?.image_url || primaryLink?.favicon_url || '')
+      : ''
+  );
+  const linkThumbFromFavicon = $derived(!primaryLink?.image_url && Boolean(primaryLink?.favicon_url));
   const linkThumbSrc = $derived(linkThumbRaw && linkThumbRaw !== linkImgFailed ? resolveAssetUrl(linkThumbRaw) : '');
+  const useFaviconFrame = $derived(linkThumbFromFavicon || linkImgIsFavicon);
   const isAudio = $derived(cell.kind === 'audio' || primaryAtt?.kind === 'audio');
   const isOnShelf = $derived(onShelf(cell.item_id, primaryAtt?.id) || onShelf(cell.item_id));
 
+  $effect(() => {
+    void linkThumbRaw;
+    linkImgIsFavicon = false;
+  });
+
   const skeletonLines = $derived(generateTextSkeleton(cell.item_id + ':' + cell.excerpt, cell.kind));
-  const waveBars = $derived(isAudio ? generateMiniWaveform(cell.item_id, primaryAtt?.waveform, lod === 1 ? 18 : 26) : []);
+  const waveBars = $derived(
+    isAudio
+      ? generateMiniWaveform(cell.item_id, primaryAtt?.waveform, sizeTier === 'expanded' ? 36 : lod === 1 ? 18 : 26)
+      : []
+  );
 
   const audioBpm = $derived(typeof primaryAtt?.metadata?.bpm === 'number' ? Math.round(primaryAtt.metadata.bpm) : null);
   const audioKey = $derived(typeof primaryAtt?.metadata?.key === 'string' ? primaryAtt.metadata.key : '');
@@ -88,17 +142,38 @@
     return typeof meta.total_tabs === 'number' ? meta.total_tabs : 0;
   });
 
-  const displayTitle = $derived(lod >= 2 ? (cell.full_title || cell.title) : cell.title);
-  const excerptText = $derived(cell.excerpt || primaryLink?.description || cell.item.body?.trim() || '');
-  const visibleTags = $derived((cell.item.tags ?? []).slice(0, 2));
+  const displayTitle = $derived(tileCopy.title);
+  const excerptText = $derived(tileCopy.excerpt);
+  const linkDomain = $derived(tileCopy.domain || 'link');
+  const linkTitleRedundant = $derived(
+    cell.kind === 'link' &&
+    Boolean(linkDomain) &&
+    displayTitle.trim().toLowerCase() === linkDomain.trim().toLowerCase()
+  );
+  const visibleTags = $derived((cell.item.tags ?? []).slice(0, sizeTier === 'expanded' ? 3 : 2));
+  const multiTooltip = $derived(
+    postSummary.detailLabel
+      ? `${postSummary.label} (${postSummary.detailLabel})`
+      : postSummary.label
+  );
+  const accessibleLabel = $derived.by(() => {
+    const base = cell.full_title || cell.title || cell.kind;
+    return postSummary.isMulti ? `${base} (${postSummary.label})` : `${base} (${cell.kind})`;
+  });
+  const showQuickActions = $derived(
+    !dimmed && !cell.item._queued && box.width >= 104 && box.height >= 72
+  );
+
+  function dragTarget() {
+    return attachments.length > 1 ? cell.item : (primaryAtt ?? cell.item);
+  }
 
   function startPointerDrag(e: PointerEvent, forceDrag: boolean) {
     if (!inTauri || cell.item._queued) return;
     if (!forceDrag && !directDragEnabled) return;
-    if (primaryAtt?.source_offline) return;
+    if (attachments.length === 1 && primaryAtt?.source_offline) return;
     if (forceDrag) e.stopPropagation();
-    const target = primaryAtt ?? cell.item;
-    const { files, workspace } = workspaceSelection(target, selectedAttachments, selectedPosts, cell.item.thread_id);
+    const { files, workspace } = workspaceSelection(dragTarget(), selectedAttachments, selectedPosts, cell.item.thread_id);
     if (!files.length && !workspace.entries.length) return;
     beginNativePointerDrag(e, () => files, { workspace, onError: onDragError });
   }
@@ -112,10 +187,8 @@
       e.preventDefault();
       return;
     }
-    const target = primaryAtt ?? cell.item;
-    const { files, workspace } = workspaceSelection(target, selectedAttachments, selectedPosts, cell.item.thread_id);
+    const { files, workspace } = workspaceSelection(dragTarget(), selectedAttachments, selectedPosts, cell.item.thread_id);
     if (!files.length) {
-      // Notes/links without attachments still carry text/uri drag data.
       e.stopPropagation();
       try {
         e.dataTransfer?.setData('text/plain', cell.item.body || cell.full_title || cell.title);
@@ -124,6 +197,16 @@
       return;
     }
     setBrowserAttachmentDragData(e, files, workspace);
+  }
+
+  function handleLinkImgLoad(e: Event) {
+    const img = e.currentTarget as HTMLImageElement | null;
+    if (!img) return;
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w > 0 && h > 0 && w <= 72 && h <= 72) {
+      linkImgIsFavicon = true;
+    }
   }
 </script>
 
@@ -134,9 +217,14 @@
   class:multi={multiSelected}
   class:affinity={affinityScore > 0 && !selected}
   class:visual={isMediaVisual && !!thumbSrc}
+  class:is-stack={postSummary.isMulti}
+  class:is-deep-stack={postSummary.isMulti && postSummary.count >= 3}
   class:lod-1={lod === 1}
   class:lod-2={lod === 2}
   class:lod-3={lod === 3}
+  class:sz-compact={sizeTier === 'compact'}
+  class:sz-medium={sizeTier === 'medium'}
+  class:sz-expanded={sizeTier === 'expanded'}
   class:code={cell.kind === 'code'}
   data-semantic-cell={cell.item_id}
   data-topic-id={cell.topic_id}
@@ -144,10 +232,12 @@
   data-row={cell.row}
   data-dimmed={dimmed ? 'true' : 'false'}
   data-selected={selected ? 'true' : 'false'}
+  data-multi-count={postSummary.isMulti ? postSummary.count : undefined}
+  data-hires-active={highResReady ? 'true' : undefined}
   role="button"
   tabindex={selected ? 0 : -1}
   aria-pressed={selected}
-  aria-label={`${cell.full_title || cell.title} (${cell.kind})`}
+  aria-label={accessibleLabel}
   draggable={!inTauri && directDragEnabled && !cell.item._queued}
   style:left={`${box.x}px`}
   style:top={`${box.y}px`}
@@ -182,200 +272,424 @@
     }
   }}
   onkeydown={(e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.key === 'Enter' || e.key === 'j' || e.key === 'J') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (onJump) onJump(cell);
+      else onActivate(cell);
+    } else if (e.key === ' ') {
       e.preventDefault();
       e.stopPropagation();
       onActivate(cell);
     }
   }}
 >
-  {#if isMediaVisual && thumbSrc}
-    <div class="sg-media-frame">
-      <img
-        src={thumbSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        draggable="false"
-        onerror={() => { thumbFailed = rawThumb; }}
-      />
-      {#if cell.kind === 'video'}
-        <span class="sg-media-pill">
-          <Icon name="play" size={9} />
-          {#if durationLabel}<span class="font-mono-meta">{durationLabel}</span>{/if}
-        </span>
-      {/if}
-      {#if lod >= 2 || selected}
-        <div class="sg-media-caption">
-          <span class="sg-media-title">{displayTitle}</span>
-          {#if lod === 3 && primaryAtt?.width && primaryAtt?.height}
-            <span class="sg-media-meta font-mono-meta">{primaryAtt.width}×{primaryAtt.height}</span>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {:else if isAudio}
-    <div class="sg-card-inner">
-      <div class="sg-head">
-        <span class="sg-kind-badge" aria-hidden="true">
-          <Icon name="waveform" size={10} />
-        </span>
-        <span class="sg-title">{displayTitle}</span>
-        {#if durationLabel}
-          <span class="sg-badge-mono font-mono-meta">{durationLabel}</span>
-        {/if}
-      </div>
-      <div class="sg-wave" aria-hidden="true">
-        <svg viewBox={`0 0 ${waveBars.length * 4} 28`} preserveAspectRatio="none">
-          {#each waveBars as amp, idx}
-            {@const h = Math.max(3, Math.round(amp * 24))}
-            <rect
-              x={idx * 4 + 0.7}
-              y={(28 - h) / 2}
-              width="2.4"
-              height={h}
-              rx="1"
-            />
-          {/each}
-        </svg>
-      </div>
-      {#if lod >= 2}
-        <div class="sg-audio-meta">
-          {#if audioBpm}<span class="font-mono-meta">{audioBpm} BPM</span>{/if}
-          {#if audioKey}<span class="font-mono-meta">{audioKey}</span>{/if}
-          {#if !audioBpm && !audioKey && primaryAtt?.filename}
-            <span class="sg-truncate">{primaryAtt.filename}</span>
-          {/if}
-        </div>
-      {/if}
-      {#if lod === 3 && excerptText}
-        <p class="sg-excerpt">{excerptText}</p>
-      {/if}
-    </div>
-  {:else if cell.kind === 'link' && linkThumbSrc && lod >= 2}
-    <div class="sg-card-inner sg-link-card">
-      <div class="sg-head">
-        <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={10} /></span>
-        <span class="sg-domain font-mono-meta">{primaryLink?.domain || 'link'}</span>
-      </div>
-      <div class="sg-link-body">
+  <div class="sg-cell-body">
+    {#if isMediaVisual && thumbSrc}
+      <div class="sg-media-frame">
         <img
-          class="sg-link-thumb"
-          src={linkThumbSrc}
+          class="sg-media-base"
+          src={thumbSrc}
           alt=""
           loading="lazy"
           decoding="async"
           draggable="false"
-          onerror={() => { linkImgFailed = linkThumbRaw; }}
+          onerror={() => { thumbFailed = rawThumb; }}
         />
-        <div class="sg-link-copy">
-          <div class="sg-title sg-title-multi">{displayTitle}</div>
-          {#if lod === 3 && excerptText}
-            <p class="sg-excerpt">{excerptText}</p>
-          {/if}
-        </div>
-      </div>
-    </div>
-  {:else}
-    <div class="sg-card-inner">
-      <div class="sg-head">
-        {#if cell.kind === 'link'}
-          <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={10} /></span>
-        {:else if cell.kind === 'file'}
-          <span class="sg-ext-pill font-mono-meta">{extLabel}</span>
-        {:else if cell.kind === 'tab_dump'}
-          <span class="sg-kind-badge" aria-hidden="true"><Icon name="app-window" size={10} /></span>
-        {:else if cell.kind === 'image' || cell.kind === 'video'}
-          <span class="sg-kind-badge" aria-hidden="true">
-            <Icon name={cell.kind === 'video' ? 'video' : 'image'} size={10} />
+        {#if highResSrc}
+          <img
+            class="sg-media-hires"
+            class:ready={highResReady}
+            src={highResSrc}
+            alt=""
+            decoding="async"
+            draggable="false"
+            onload={() => { highResLoadedSrc = highResSrc; }}
+            onerror={() => { highResFailed = highResRaw; }}
+          />
+        {/if}
+
+        {#if cell.kind === 'video'}
+          <span class="sg-media-pill">
+            <Icon name="play" size={badgeIconSize} />
+            {#if durationLabel}<span class="font-mono-meta">{durationLabel}</span>{/if}
           </span>
         {/if}
-        <span class="sg-title">{displayTitle}</span>
-        {#if cell.kind === 'tab_dump' && tabCount > 0}
-          <span class="sg-badge-mono font-mono-meta">{tabCount}</span>
+
+        <div class="sg-visual-top-right">
+          {#if showQuickActions}
+            <div class="sg-cell-actions sg-actions-visual" data-semantic-quick-action>
+              {#if onJump}
+                <button
+                  type="button"
+                  class="sg-quick-btn"
+                  data-semantic-quick-jump
+                  title="Jump to post (Enter)"
+                  aria-label="Jump to post"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={(e) => { e.stopPropagation(); onJump(cell); }}
+                >
+                  <Icon name="arrow-right" size={quickIconSize} />
+                </button>
+              {/if}
+              <span
+                class="sg-quick-btn sg-drag-grip"
+                data-semantic-drag-handle
+                role="presentation"
+                title="Drag to channel, Shelf, or desktop"
+                draggable={!inTauri}
+                onpointerdown={(e) => startPointerDrag(e, true)}
+                ondragstart={(e) => startBrowserDrag(e, true)}
+                onclick={(e) => e.stopPropagation()}
+              >
+                <Icon name="grip" size={quickIconSize} />
+              </span>
+            </div>
+          {/if}
+
+          {#if isOnShelf}
+            <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
+              <Icon name="bookmark" size={badgeIconSize - 1} />
+            </span>
+          {/if}
+
+          {#if postSummary.isMulti}
+            <span
+              class="sg-multi-badge sg-multi-badge-visual"
+              data-semantic-multi-badge
+              title={multiTooltip}
+              aria-label={multiTooltip}
+            >
+              <Icon name={postSummary.icon} size={badgeIconSize} />
+              <span class="font-mono-meta">{postSummary.count}</span>
+            </span>
+          {/if}
+        </div>
+
+        {#if (lod >= 2 || selected) && tileCopy.showMediaCaption}
+          {@const showDims = primaryAtt?.width && primaryAtt?.height && (lod === 3 || !displayTitle)}
+          {#if displayTitle || showDims}
+            <div class="sg-media-caption">
+              {#if displayTitle}
+                <span class="sg-media-title">{displayTitle}</span>
+              {:else if showDims}
+                <span class="sg-media-title font-mono-meta">{primaryAtt.width}×{primaryAtt.height}</span>
+              {/if}
+              {#if displayTitle && lod === 3 && primaryAtt?.width && primaryAtt?.height}
+                <span class="sg-media-meta font-mono-meta">{primaryAtt.width}×{primaryAtt.height}</span>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
-
-      {#if lod === 1}
-        <div class="sg-skeleton" aria-hidden="true">
-          {#each skeletonLines as line}
+    {:else if isAudio}
+      <div class="sg-card-inner">
+        <div class="sg-head">
+          <span class="sg-kind-badge" aria-hidden="true">
+            <Icon name="waveform" size={kindIconSize} />
+          </span>
+          <span class="sg-title">{displayTitle}</span>
+          {#if postSummary.isMulti}
             <span
-              class="sg-skel-line"
-              class:accent={line.accent}
-              style:width={`${line.width}%`}
-              style:margin-left={`${line.indent}%`}
-            ></span>
-          {/each}
+              class="sg-multi-badge sg-multi-badge-card"
+              data-semantic-multi-badge
+              title={multiTooltip}
+              aria-label={multiTooltip}
+            >
+              <Icon name={postSummary.icon} size={badgeIconSize - 1} />
+              <span class="font-mono-meta">{postSummary.count}</span>
+            </span>
+          {:else if durationLabel}
+            <span class="sg-badge-mono font-mono-meta">{durationLabel}</span>
+          {/if}
         </div>
-      {:else}
-        {#if excerptText}
-          <p class="sg-excerpt" class:mono-code={cell.kind === 'code'}>{excerptText}</p>
-        {:else if primaryLink?.domain}
-          <p class="sg-excerpt font-mono-meta">{primaryLink.domain}</p>
-        {:else if primaryAtt?.filename}
-          <p class="sg-excerpt font-mono-meta">{primaryAtt.filename}</p>
-        {/if}
-
-        {#if lod === 3}
-          <div class="sg-foot">
-            {#if cell.item.channel_slug}
-              <span class="sg-foot-meta font-mono-meta">{channelLabel(cell.item.channel_slug)}</span>
-            {/if}
-            {#each visibleTags as tag}
-              <span class="sg-foot-tag font-mono-meta">#{tag.name}</span>
+        <div class="sg-wave" aria-hidden="true">
+          <svg viewBox={`0 0 ${waveBars.length * 4} 28`} preserveAspectRatio="none">
+            {#each waveBars as amp, idx}
+              {@const h = Math.max(3, Math.round(amp * 24))}
+              <rect
+                x={idx * 4 + 0.7}
+                y={(28 - h) / 2}
+                width="2.4"
+                height={h}
+                rx="1"
+              />
             {/each}
-            <span class="sg-foot-time font-mono-meta">{formatRelativeDate(cell.item.created_at)}</span>
+          </svg>
+        </div>
+        {#if lod >= 2}
+          <div class="sg-audio-meta">
+            {#if audioBpm}<span class="font-mono-meta">{audioBpm} BPM</span>{/if}
+            {#if audioKey}<span class="font-mono-meta">{audioKey}</span>{/if}
+            {#if postSummary.isMulti && durationLabel}
+              <span class="font-mono-meta">{durationLabel}</span>
+            {/if}
+            {#if !audioBpm && !audioKey && primaryAtt?.filename}
+              <span class="sg-truncate">{primaryAtt.filename}</span>
+            {/if}
           </div>
         {/if}
-      {/if}
-    </div>
-  {/if}
+        {#if lod === 3 && excerptText}
+          <p class="sg-excerpt">{excerptText}</p>
+        {/if}
+      </div>
+    {:else if cell.kind === 'link' && linkThumbSrc && lod >= 2}
+      <div class="sg-card-inner sg-link-card">
+        <div class="sg-head">
+          <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={kindIconSize} /></span>
+          <span class="sg-domain font-mono-meta">{linkDomain}</span>
+          {#if postSummary.isMulti}
+            <span
+              class="sg-multi-badge sg-multi-badge-card"
+              data-semantic-multi-badge
+              title={multiTooltip}
+              aria-label={multiTooltip}
+            >
+              <Icon name={postSummary.icon} size={badgeIconSize - 1} />
+              <span class="font-mono-meta">{postSummary.count}</span>
+            </span>
+          {/if}
+        </div>
+        <div class="sg-link-body" class:favicon-layout={useFaviconFrame}>
+          <span class="sg-link-thumb-frame" class:is-favicon={useFaviconFrame}>
+            <img
+              class="sg-link-thumb"
+              src={linkThumbSrc}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable="false"
+              onload={handleLinkImgLoad}
+              onerror={() => { linkImgFailed = linkThumbRaw; }}
+            />
+          </span>
+          <div class="sg-link-copy">
+            {#if !linkTitleRedundant}
+              <div class="sg-title sg-title-multi">{displayTitle}</div>
+            {/if}
+            {#if (lod === 3 || linkTitleRedundant) && excerptText}
+              <p class="sg-excerpt">{excerptText}</p>
+            {:else if linkTitleRedundant && primaryLink?.url}
+              <p class="sg-excerpt font-mono-meta">{primaryLink.url.replace(/^https?:\/\/(www\.)?/i, '')}</p>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {:else}
+      <div class="sg-card-inner">
+        <div class="sg-head">
+          {#if cell.kind === 'link'}
+            <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={kindIconSize} /></span>
+          {:else if cell.kind === 'file'}
+            <span class="sg-ext-pill font-mono-meta">{extLabel}</span>
+          {:else if cell.kind === 'tab_dump'}
+            <span class="sg-kind-badge" aria-hidden="true"><Icon name="app-window" size={kindIconSize} /></span>
+          {:else if cell.kind === 'image' || cell.kind === 'video'}
+            <span class="sg-kind-badge" aria-hidden="true">
+              <Icon name={cell.kind === 'video' ? 'video' : 'image'} size={kindIconSize} />
+            </span>
+          {/if}
+          <span class="sg-title" class:sg-title-wrap={lod >= 2 && !excerptText && cell.kind !== 'tab_dump'}>{displayTitle}</span>
+          {#if postSummary.isMulti}
+            <span
+              class="sg-multi-badge sg-multi-badge-card"
+              data-semantic-multi-badge
+              title={multiTooltip}
+              aria-label={multiTooltip}
+            >
+              <Icon name={postSummary.icon} size={badgeIconSize - 1} />
+              <span class="font-mono-meta">{postSummary.count}</span>
+            </span>
+          {:else if cell.kind === 'tab_dump' && tabCount > 0}
+            <span class="sg-badge-mono font-mono-meta">{tabCount}</span>
+          {/if}
+        </div>
 
-  {#if isOnShelf}
-    <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
-      <Icon name="bookmark" size={9} />
-    </span>
-  {/if}
+        {#if lod === 1}
+          <div class="sg-skeleton" aria-hidden="true">
+            {#each skeletonLines as line}
+              <span
+                class="sg-skel-line"
+                class:accent={line.accent}
+                style:width={`${line.width}%`}
+                style:margin-left={`${line.indent}%`}
+              ></span>
+            {/each}
+          </div>
+        {:else}
+          {#if excerptText}
+            <p class="sg-excerpt" class:mono-code={cell.kind === 'code'}>{excerptText}</p>
+          {:else if primaryLink?.domain && !linkTitleRedundant}
+            <p class="sg-excerpt font-mono-meta">{linkDomain}</p>
+          {:else if primaryAtt?.filename}
+            <p class="sg-excerpt font-mono-meta">{primaryAtt.filename}</p>
+          {/if}
 
-  {#if !cell.item._queued}
-    <span
-      class="sg-drag-handle"
-      data-semantic-drag-handle
-      role="presentation"
-      title="Drag to channel, Shelf, or desktop"
-      draggable={!inTauri}
-      onpointerdown={(e) => startPointerDrag(e, true)}
-      ondragstart={(e) => startBrowserDrag(e, true)}
-      onclick={(e) => e.stopPropagation()}
-    >
-      <Icon name="grip" size={11} />
-    </span>
-  {/if}
+          {#if lod === 3}
+            <div class="sg-foot">
+              {#if cell.item.channel_slug}
+                <span class="sg-foot-meta font-mono-meta">{channelLabel(cell.item.channel_slug)}</span>
+              {/if}
+              {#each visibleTags as tag}
+                <span class="sg-foot-tag font-mono-meta">#{tag.name}</span>
+              {/each}
+              <span class="sg-foot-time font-mono-meta">{formatRelativeDate(cell.item.created_at)}</span>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+
+    {#if !(isMediaVisual && thumbSrc)}
+      <div class="sg-card-corner" data-semantic-quick-action>
+        {#if isOnShelf}
+          <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
+            <Icon name="bookmark" size={badgeIconSize - 1} />
+          </span>
+        {/if}
+        {#if showQuickActions}
+          <div class="sg-cell-actions">
+            {#if onJump}
+              <button
+                type="button"
+                class="sg-quick-btn"
+                data-semantic-quick-jump
+                title="Jump to post (Enter)"
+                aria-label="Jump to post"
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={(e) => { e.stopPropagation(); onJump(cell); }}
+              >
+                <Icon name="arrow-right" size={quickIconSize} />
+              </button>
+            {/if}
+            <span
+              class="sg-quick-btn sg-drag-grip"
+              data-semantic-drag-handle
+              role="presentation"
+              title="Drag to channel, Shelf, or desktop"
+              draggable={!inTauri}
+              onpointerdown={(e) => startPointerDrag(e, true)}
+              ondragstart={(e) => startBrowserDrag(e, true)}
+              onclick={(e) => e.stopPropagation()}
+            >
+              <Icon name="grip" size={quickIconSize} />
+            </span>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
   .sg-cell {
+    --card-radius: 7px;
+    --stack-shift: 3px;
+    --stack-shift-deep: 6px;
     position: absolute;
-    border-radius: 7px;
+    border-radius: var(--card-radius);
     background: var(--cell-bg);
     border: 1px solid var(--cell-border);
     color: var(--cell-ink);
-    overflow: hidden;
+    overflow: visible;
+    isolation: isolate;
     cursor: pointer;
     user-select: none;
     transition:
       background-color 110ms ease,
       border-color 110ms ease,
       box-shadow 130ms ease,
-      opacity 150ms ease,
-      filter 150ms ease;
-    will-change: opacity;
+      opacity 140ms ease,
+      filter 140ms ease;
+  }
+  .sg-cell.sz-medium {
+    --card-radius: 8px;
+    --stack-shift: 4px;
+    --stack-shift-deep: 7px;
+  }
+  .sg-cell.sz-expanded {
+    --card-radius: 9px;
+    --stack-shift: 4.5px;
+    --stack-shift-deep: 8px;
   }
 
-  .sg-cell:hover:not(.selected) {
+  .sg-cell-body {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    border-radius: calc(var(--card-radius) - 1px);
+    overflow: hidden;
+    background: inherit;
+    transition:
+      background-color 110ms ease,
+      border-color 110ms ease,
+      box-shadow 130ms ease;
+  }
+
+  /* Subtle archival stacked-card back-edges kept strictly within the cell footprint so they never cross territory contours */
+  .sg-cell.is-stack {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .sg-cell.is-stack .sg-cell-body {
+    position: absolute;
+    inset: 0 var(--stack-shift) var(--stack-shift) 0;
+    width: auto;
+    height: auto;
+    border-radius: var(--card-radius);
+    background: var(--cell-bg);
+    border: 1px solid var(--cell-border);
+  }
+  .sg-cell.is-deep-stack .sg-cell-body {
+    inset: 0 var(--stack-shift-deep) var(--stack-shift-deep) 0;
+  }
+  .sg-cell.is-stack::before {
+    content: "";
+    position: absolute;
+    inset: var(--stack-shift) 0 0 var(--stack-shift);
+    border-radius: var(--card-radius);
+    background: color-mix(in srgb, var(--cell-bg) 78%, var(--bg-subtle));
+    border: 1px solid color-mix(in srgb, var(--cell-contour) 58%, var(--cell-border));
+    z-index: 1;
+    pointer-events: none;
+    transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .sg-cell.is-deep-stack::before {
+    inset: var(--stack-shift) calc(var(--stack-shift-deep) - var(--stack-shift)) calc(var(--stack-shift-deep) - var(--stack-shift)) var(--stack-shift);
+  }
+  .sg-cell.is-deep-stack::after {
+    content: "";
+    position: absolute;
+    inset: var(--stack-shift-deep) 0 0 var(--stack-shift-deep);
+    border-radius: var(--card-radius);
+    background: color-mix(in srgb, var(--cell-bg) 56%, var(--bg-canvas));
+    border: 1px solid color-mix(in srgb, var(--cell-contour) 36%, var(--cell-border));
+    z-index: 0;
+    pointer-events: none;
+    transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .sg-cell.is-stack:hover::before,
+  .sg-cell.is-stack.selected::before {
+    border-color: var(--cell-contour);
+  }
+  .sg-cell.is-deep-stack:hover::after,
+  .sg-cell.is-deep-stack.selected::after {
+    border-color: color-mix(in srgb, var(--cell-contour) 68%, var(--cell-border));
+  }
+
+  .sg-cell:hover:not(.selected):not(.is-stack) {
     background: var(--cell-hover);
     border-color: var(--cell-contour);
     z-index: 3;
+  }
+  .sg-cell.is-stack:hover:not(.selected) {
+    z-index: 3;
+  }
+  .sg-cell.is-stack:hover:not(.selected) .sg-cell-body {
+    background: var(--cell-hover);
+    border-color: var(--cell-contour);
   }
 
   .sg-cell:focus-visible {
@@ -384,23 +698,43 @@
     z-index: 7;
   }
 
-  .sg-cell.affinity {
+  .sg-cell.affinity:not(.is-stack) {
     box-shadow: 0 0 0 1.5px var(--cell-contour);
     border-color: var(--cell-contour);
     z-index: 4;
   }
+  .sg-cell.affinity.is-stack {
+    z-index: 4;
+  }
+  .sg-cell.affinity.is-stack .sg-cell-body {
+    box-shadow: 0 0 0 1.5px var(--cell-contour);
+    border-color: var(--cell-contour);
+  }
 
-  .sg-cell.multi:not(.selected) {
+  .sg-cell.multi:not(.selected):not(.is-stack) {
     box-shadow: 0 0 0 2px var(--accent);
     z-index: 4;
   }
+  .sg-cell.multi.is-stack:not(.selected) {
+    z-index: 4;
+  }
+  .sg-cell.multi.is-stack:not(.selected) .sg-cell-body {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
 
   .sg-cell.selected {
-    background: var(--cell-sel-bg);
     color: var(--cell-sel-ink);
-    border-color: var(--cell-sel-border);
-    box-shadow: 0 0 0 1.5px var(--cell-sel-border), 0 8px 22px rgba(0, 0, 0, 0.16);
     z-index: 6;
+  }
+  .sg-cell.selected:not(.is-stack) {
+    background: var(--cell-sel-bg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
+  }
+  .sg-cell.selected.is-stack .sg-cell-body {
+    background: var(--cell-sel-bg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
   }
 
   .sg-cell.dimmed {
@@ -414,29 +748,30 @@
 
   .sg-card-inner {
     height: 100%;
-    padding: 9px 10px;
+    padding: 7px 8px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
-
-  .lod-2 .sg-card-inner {
-    padding: 9px 11px;
-    gap: 5px;
+  .sz-medium .sg-card-inner {
+    padding: 10px 12px;
+    gap: 6px;
   }
-
-  .lod-3 .sg-card-inner {
-    padding: 10px 11px;
-    gap: 5px;
+  .sz-expanded .sg-card-inner {
+    padding: 14px 16px;
+    gap: 8px;
   }
 
   .sg-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 5px;
     min-width: 0;
     flex: none;
+  }
+  .sz-expanded .sg-head {
+    gap: 7px;
   }
 
   .sg-kind-badge {
@@ -444,10 +779,11 @@
     align-items: center;
     justify-content: center;
     color: var(--cell-swatch);
+    margin-top: 2px;
     flex: none;
   }
   .selected .sg-kind-badge {
-    color: var(--cell-sel-muted);
+    color: var(--cell-sel-border);
   }
 
   .sg-ext-pill {
@@ -461,15 +797,23 @@
     letter-spacing: 0.03em;
     flex: none;
   }
+  .sz-medium .sg-ext-pill {
+    font-size: 9.5px;
+    padding: 2px 5px;
+  }
+  .sz-expanded .sg-ext-pill {
+    font-size: 10px;
+    padding: 3px 6px;
+  }
   .selected .sg-ext-pill {
-    background: color-mix(in srgb, var(--cell-sel-ink) 16%, transparent);
+    background: color-mix(in srgb, var(--cell-sel-border) 20%, transparent);
     color: var(--cell-sel-ink);
   }
 
   .sg-title {
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-weight: 600;
-    line-height: 1.25;
+    line-height: 1.28;
     letter-spacing: -0.01em;
     white-space: nowrap;
     overflow: hidden;
@@ -477,22 +821,39 @@
     min-width: 0;
     flex: 1 1 auto;
   }
+  .sz-medium .sg-title {
+    font-size: 12.5px;
+    letter-spacing: -0.012em;
+  }
+  .sz-expanded .sg-title {
+    font-size: 14px;
+    letter-spacing: -0.016em;
+    line-height: 1.32;
+  }
   .code .sg-title {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 10px;
   }
-  .lod-2 .sg-title {
-    font-size: 11px;
+  .sz-medium.code .sg-title {
+    font-size: 11.5px;
   }
-  .lod-3 .sg-title {
-    font-size: 10.5px;
+  .sz-expanded.code .sg-title {
+    font-size: 12.5px;
   }
   .sg-title-multi {
     white-space: normal;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
+  }
+  .sg-title-wrap {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    line-height: 1.36;
   }
 
   .sg-badge-mono {
@@ -500,28 +861,84 @@
     line-height: 1;
     color: var(--cell-muted);
     font-variant-numeric: tabular-nums;
+    margin-top: 2px;
     flex: none;
+  }
+  .sz-medium .sg-badge-mono {
+    font-size: 10px;
+  }
+  .sz-expanded .sg-badge-mono {
+    font-size: 11px;
   }
   .selected .sg-badge-mono {
     color: var(--cell-sel-muted);
   }
 
+  /* Compact vector multi-item count + type badge */
+  .sg-multi-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 15px;
+    padding: 0 4.5px;
+    border-radius: 4px;
+    font-size: 8.5px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    flex: none;
+    pointer-events: none;
+  }
+  .sz-medium .sg-multi-badge {
+    height: 18px;
+    padding: 0 6px;
+    font-size: 10px;
+    gap: 3.5px;
+  }
+  .sz-expanded .sg-multi-badge {
+    height: 21px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    gap: 4px;
+    border-radius: 5px;
+  }
+  .sg-multi-badge-card {
+    background: color-mix(in srgb, var(--cell-swatch) 18%, var(--bg-canvas));
+    color: var(--cell-ink);
+    border: 1px solid color-mix(in srgb, var(--cell-swatch) 34%, transparent);
+  }
+  .selected .sg-multi-badge-card {
+    background: color-mix(in srgb, var(--accent) 18%, var(--cell-sel-bg));
+    color: var(--cell-sel-ink);
+    border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  }
+  .sg-multi-badge-visual {
+    background: color-mix(in srgb, var(--bg-media) 80%, transparent);
+    color: var(--media-light);
+    border: 1px solid color-mix(in srgb, var(--media-light) 18%, transparent);
+  }
+
   .sg-skeleton {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    margin-top: 4px;
+    gap: 4px;
+    margin-top: 3px;
     flex: 1;
     min-height: 0;
     overflow: hidden;
   }
-
+  .sz-medium .sg-skeleton {
+    gap: 6px;
+  }
   .sg-skel-line {
     display: block;
-    height: 3.5px;
+    height: 3px;
     border-radius: 99px;
     background: var(--cell-skel);
     flex: none;
+  }
+  .sz-medium .sg-skel-line {
+    height: 4px;
   }
   .sg-skel-line.accent {
     background: var(--cell-skel-accent);
@@ -530,7 +947,7 @@
     background: var(--cell-sel-skel);
   }
   .selected .sg-skel-line.accent {
-    background: var(--cell-sel-muted);
+    background: var(--cell-sel-border);
   }
 
   .sg-excerpt {
@@ -541,20 +958,33 @@
     overflow: hidden;
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     overflow-wrap: anywhere;
   }
-  .lod-3 .sg-excerpt {
-    font-size: 8.5px;
-    line-height: 1.4;
-    -webkit-line-clamp: 6;
-    line-clamp: 6;
+  .sz-medium .sg-excerpt {
+    font-size: 11px;
+    line-height: 1.42;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+  .sz-expanded .sg-excerpt {
+    font-size: 12.5px;
+    line-height: 1.5;
+    -webkit-line-clamp: 7;
+    line-clamp: 7;
   }
   .sg-excerpt.mono-code {
     font-family: var(--font-mono);
-    font-size: 8.5px;
+    font-size: 9px;
     line-height: 1.38;
+  }
+  .sz-medium .sg-excerpt.mono-code {
+    font-size: 10.5px;
+  }
+  .sz-expanded .sg-excerpt.mono-code {
+    font-size: 11.5px;
+    line-height: 1.48;
   }
   .selected .sg-excerpt {
     color: var(--cell-sel-muted);
@@ -566,13 +996,18 @@
     align-items: center;
     gap: 5px;
     min-width: 0;
-    padding-top: 3px;
+    padding-top: 4px;
     border-top: 1px solid color-mix(in srgb, var(--cell-border) 70%, transparent);
-    font-size: 7.5px;
+    font-size: 9.5px;
     color: var(--cell-muted);
   }
+  .sz-expanded .sg-foot {
+    gap: 7px;
+    padding-top: 7px;
+    font-size: 11px;
+  }
   .selected .sg-foot {
-    border-top-color: color-mix(in srgb, var(--cell-sel-ink) 18%, transparent);
+    border-top-color: color-mix(in srgb, var(--cell-sel-ink) 16%, transparent);
     color: var(--cell-sel-muted);
   }
   .sg-foot-meta,
@@ -592,47 +1027,103 @@
   }
 
   /* Visual image/video cell framed cleanly inside archival cluster mat */
-  .sg-cell.visual {
+  .sg-cell.visual .sg-cell-body {
     padding: 3px;
+  }
+  .sg-cell.visual.sz-expanded .sg-cell-body {
+    padding: 4px;
   }
   .sg-media-frame {
     position: relative;
     width: 100%;
     height: 100%;
-    border-radius: 4.5px;
+    border-radius: calc(var(--card-radius) - 3px);
     overflow: hidden;
     background: var(--bg-media);
   }
-  .sg-media-frame img {
+  .sg-media-frame::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--thumbnail-edge);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .sg-media-base,
+  .sg-media-hires {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
   }
+  .sg-media-hires {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: opacity 110ms ease;
+  }
+  .sg-media-hires.ready {
+    opacity: 1;
+  }
   .sg-media-pill {
     position: absolute;
     top: 5px;
     left: 5px;
+    z-index: 3;
     display: inline-flex;
     align-items: center;
     gap: 3px;
     padding: 2px 5px;
     border-radius: 4px;
-    background: rgba(16, 17, 20, 0.72);
-    color: #ffffff;
+    background: color-mix(in srgb, var(--bg-media) 78%, transparent);
+    color: var(--media-light);
     font-size: 9px;
     line-height: 1;
+  }
+  .sz-expanded .sg-media-pill {
+    top: 8px;
+    left: 8px;
+    padding: 3px 7px;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .sg-visual-top-right {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    z-index: 3;
+  }
+  .sz-expanded .sg-visual-top-right {
+    top: 8px;
+    right: 8px;
+    gap: 5px;
   }
   .sg-media-caption {
     position: absolute;
     inset: auto 0 0 0;
+    z-index: 3;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
     padding: 12px 7px 5px;
-    background: linear-gradient(to top, rgba(12, 13, 16, 0.82), rgba(12, 13, 16, 0));
-    color: #ffffff;
+    background: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--bg-media) 84%, transparent),
+      transparent
+    );
+    color: var(--media-light);
+    pointer-events: none;
+  }
+  .sz-medium .sg-media-caption {
+    padding: 16px 9px 7px;
+  }
+  .sz-expanded .sg-media-caption {
+    padding: 22px 12px 9px;
   }
   .sg-media-title {
     font-size: 9.5px;
@@ -642,24 +1133,42 @@
     text-overflow: ellipsis;
     min-width: 0;
   }
+  .sz-medium .sg-media-title {
+    font-size: 11.5px;
+  }
+  .sz-expanded .sg-media-title {
+    font-size: 12.5px;
+  }
   .sg-media-meta {
-    font-size: 8px;
-    opacity: 0.82;
+    font-size: 8.5px;
+    opacity: 0.86;
     flex: none;
+  }
+  .sz-medium .sg-media-meta {
+    font-size: 10px;
+  }
+  .sz-expanded .sg-media-meta {
+    font-size: 11px;
   }
 
   /* Audio cell waveform */
   .sg-wave {
     width: 100%;
-    height: 34px;
+    height: 28px;
     margin-top: auto;
     margin-bottom: auto;
     color: var(--cell-swatch);
-    opacity: 0.85;
+    opacity: 0.88;
+  }
+  .sz-medium .sg-wave {
+    height: 44px;
+  }
+  .sz-expanded .sg-wave {
+    height: 66px;
   }
   .selected .sg-wave {
-    color: var(--cell-sel-ink);
-    opacity: 0.92;
+    color: var(--cell-sel-border);
+    opacity: 1;
   }
   .sg-wave svg {
     display: block;
@@ -673,9 +1182,13 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 8.5px;
+    font-size: 9.5px;
     color: var(--cell-muted);
     min-width: 0;
+  }
+  .sz-expanded .sg-audio-meta {
+    font-size: 11px;
+    gap: 8px;
   }
   .selected .sg-audio-meta {
     color: var(--cell-sel-muted);
@@ -687,45 +1200,109 @@
     min-width: 0;
   }
 
-  /* Link card with preview thumb */
+  /* Link card with crisp thumbnail / favicon handling */
   .sg-domain {
-    font-size: 8.5px;
+    font-size: 9px;
     color: var(--cell-muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .sz-medium .sg-domain {
+    font-size: 10.5px;
+  }
+  .sz-expanded .sg-domain {
+    font-size: 11.5px;
   }
   .selected .sg-domain {
     color: var(--cell-sel-muted);
   }
   .sg-link-body {
     display: flex;
-    gap: 7px;
+    align-items: flex-start;
+    gap: 8px;
     min-height: 0;
     flex: 1;
     overflow: hidden;
   }
-  .sg-link-thumb {
-    width: 46px;
-    height: 46px;
-    border-radius: 4px;
-    object-fit: cover;
+  .sz-expanded .sg-link-body {
+    gap: 11px;
+  }
+  .sg-link-thumb-frame {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    border-radius: 5px;
+    overflow: hidden;
     flex: none;
     background: var(--bg-subtle);
+    border: 1px solid var(--thumbnail-edge);
+    display: grid;
+    place-items: center;
+  }
+  .sz-medium .sg-link-thumb-frame {
+    width: 44px;
+    height: 44px;
+  }
+  .sz-expanded .sg-link-thumb-frame {
+    width: 58px;
+    height: 58px;
+    border-radius: 6px;
+  }
+  .sg-link-thumb-frame.is-favicon {
+    width: 24px;
+    height: 24px;
+    padding: 4px;
+    background: var(--favicon-mat);
+  }
+  .sz-expanded .sg-link-thumb-frame.is-favicon {
+    width: 30px;
+    height: 30px;
+    padding: 5px;
+  }
+  .sg-link-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .sg-link-thumb-frame.is-favicon .sg-link-thumb {
+    object-fit: contain;
   }
   .sg-link-copy {
     min-width: 0;
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
   }
 
-  /* Subtle shelf indicator & hover drag grip */
-  .sg-shelf-dot {
+  /* Corner indicators & non-overlapping hover/selected quick actions */
+  .sg-card-corner {
     position: absolute;
     bottom: 5px;
     right: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    z-index: 2;
+  }
+  .sz-expanded .sg-card-corner {
+    bottom: 8px;
+    right: 8px;
+  }
+  .lod-3 .sg-card-corner {
+    bottom: 26px;
+    right: 7px;
+  }
+  .lod-3.sz-expanded .sg-card-corner {
+    bottom: 34px;
+    right: 10px;
+  }
+
+  .sg-shelf-dot {
     display: grid;
     place-items: center;
     width: 16px;
@@ -735,29 +1312,79 @@
     color: var(--action-primary-ink);
     pointer-events: none;
   }
+  .sz-expanded .sg-shelf-dot {
+    width: 20px;
+    height: 20px;
+  }
 
-  .sg-drag-handle {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    display: grid;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-    color: var(--ink-secondary);
+  .sg-cell-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
     border: 1px solid var(--border-subtle);
     opacity: 0;
+    pointer-events: none;
+    transition: opacity 110ms ease;
+  }
+  .sz-expanded .sg-cell-actions {
+    padding: 2px;
+    gap: 3px;
+    border-radius: 6px;
+  }
+  .sg-actions-visual {
+    background: color-mix(in srgb, var(--bg-media) 80%, transparent);
+    border-color: color-mix(in srgb, var(--media-light) 18%, transparent);
+  }
+  .sg-cell.selected .sg-cell-actions,
+  .sg-cell-actions:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  @media (hover: hover) {
+    .sg-cell:hover .sg-cell-actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  .sg-quick-btn {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 3.5px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition: background-color 100ms ease, color 100ms ease;
+  }
+  .sz-medium .sg-quick-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+  }
+  .sz-expanded .sg-quick-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 4.5px;
+  }
+  .sg-quick-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .sg-actions-visual .sg-quick-btn {
+    color: var(--media-light);
+  }
+  .sg-actions-visual .sg-quick-btn:hover {
+    background: color-mix(in srgb, var(--media-light) 18%, transparent);
+    color: var(--media-light);
+  }
+  .sg-drag-grip {
     cursor: grab;
-    transition: opacity 100ms ease, background-color 100ms ease;
   }
-  .sg-drag-handle:active {
+  .sg-drag-grip:active {
     cursor: grabbing;
-  }
-  .sg-cell:hover .sg-drag-handle,
-  .sg-cell.selected .sg-drag-handle,
-  .sg-drag-handle:focus-visible {
-    opacity: 0.92;
   }
 </style>

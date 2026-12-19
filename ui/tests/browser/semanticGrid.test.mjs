@@ -266,10 +266,13 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   await page.keyboard.press('Escape');
   await page.locator('[data-wzyrm-part="inspector-drawer"]').waitFor({ state: 'detached' });
 
-  // Right-click context menu on a cell opens wzyrm context menu
+  // Right-click context menu on a cell opens wzyrm context menu with Jump to post first & no Saved around this time
   await firstCell.click({ button: 'right' });
   const menu = page.locator('[data-wzyrm-context-menu]');
   await menu.waitFor();
+  const menuLabels = await menu.locator('[role="menuitem"], [role="menuitemradio"]').allInnerTexts();
+  assert.match(menuLabels[0], /Jump to post/i);
+  assert.equal(menuLabels.some((t) => /Saved around this time/i.test(t)), false);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
 
@@ -277,14 +280,159 @@ test('Semantic Grid view switcher, layout, topic filtering, inline search, and D
   await page.keyboard.press('Escape');
   await detail.waitFor({ state: 'detached' });
 
-  // Re-open detail card and click Jump -> switches to Stream view on that item
+  // Re-open detail card and click prominent Jump to post -> switches to Stream view on that item
   await firstCell.click();
   await detail.waitFor();
-  await detail.getByTitle('Jump to item in channel').click();
+  await detail.locator('[data-semantic-jump]').click();
   await page.waitForFunction(() =>
     document.querySelector('.view-switch [data-view-mode="stream"]')?.getAttribute('aria-pressed') === 'true'
   );
   await page.locator(`main article[data-item-id="${layout[0].id}"]`).waitFor();
+
+  // Clicking a rightmost cell at 1x Fit smoothly reframes camera so Detail Card never clips it and zoom stays 1x
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().waitFor();
+  await page.waitForTimeout(200);
+  const rightmostFitId = await page.evaluate(() => {
+    const cells = [...document.querySelectorAll('[data-semantic-cell]')]
+      .map((el) => ({ id: el.getAttribute('data-semantic-cell'), r: el.getBoundingClientRect() }));
+    cells.sort((a, b) => b.r.right - a.r.right);
+    return cells[0]?.id ?? null;
+  });
+  assert.ok(rightmostFitId, 'should locate rightmost cell at 1x Fit');
+  await page.locator(`[data-semantic-cell="${rightmostFitId}"]`).click();
+  await detail.waitFor();
+  await page.waitForTimeout(260);
+  const fitReframe = await page.evaluate((id) => {
+    const vp = document.querySelector('.sg-viewport');
+    const vpRect = vp?.getBoundingClientRect();
+    const detailRect = document.querySelector('[data-semantic-detail]')?.getBoundingClientRect();
+    const cellRect = document.querySelector(`[data-semantic-cell="${id}"]`)?.getBoundingClientRect();
+    const zoomText = document.querySelector('[data-semantic-zoom-level]')?.textContent?.trim();
+    return {
+      overflow: vp ? getComputedStyle(vp).overflow : '',
+      scrollLeft: vp?.scrollLeft ?? -1,
+      scrollTop: vp?.scrollTop ?? -1,
+      vpRight: vpRect?.right ?? 0,
+      detailLeft: detailRect?.left ?? 0,
+      cellRight: cellRect?.right ?? 0,
+      zoomText
+    };
+  }, rightmostFitId);
+  assert.equal(fitReframe.overflow, 'clip', `expected .sg-viewport overflow: clip, got ${fitReframe.overflow}`);
+  assert.equal(fitReframe.zoomText, '1×', `1x Fit should remain 1× after detail opens, got ${fitReframe.zoomText}`);
+  assert.ok(
+    fitReframe.cellRight <= fitReframe.detailLeft + 1 && fitReframe.cellRight <= fitReframe.vpRight + 1,
+    `1x rightmost cell clipped behind detail panel: ${JSON.stringify(fitReframe)}`
+  );
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'detached' });
+  await page.waitForTimeout(220);
+
+  // Clicking a rightmost cell while zoomed in (2x) opens Detail Card and smoothly shifts it clear of Detail Card
+  await page.keyboard.press('+');
+  await page.waitForTimeout(220);
+  const zoomedCellId = await page.evaluate(() => {
+    const vp = document.querySelector('.sg-viewport')?.getBoundingClientRect();
+    if (!vp) return null;
+    const vis = [...document.querySelectorAll('[data-semantic-cell]')]
+      .map((el) => ({ id: el.getAttribute('data-semantic-cell'), r: el.getBoundingClientRect() }))
+      .filter((c) => c.r.left >= vp.left + 8 && c.r.right <= vp.right - 8 && c.r.top >= vp.top + 8 && c.r.bottom <= vp.bottom - 8);
+    vis.sort((a, b) => b.r.right - a.r.right);
+    return vis[0]?.id ?? null;
+  });
+  assert.ok(zoomedCellId, 'should find a visible cell near right edge at 2x zoom');
+  await page.locator(`[data-semantic-cell="${zoomedCellId}"]`).click();
+  await detail.waitFor();
+  await page.waitForTimeout(260);
+  const framing = await page.evaluate((id) => {
+    const vp = document.querySelector('.sg-viewport')?.getBoundingClientRect();
+    const det = document.querySelector('[data-semantic-detail]')?.getBoundingClientRect();
+    const cell = document.querySelector(`[data-semantic-cell="${id}"]`)?.getBoundingClientRect();
+    return {
+      vpRight: vp?.right ?? 0,
+      detailLeft: det?.left ?? 0,
+      cellRight: cell?.right ?? 0,
+      vpLeft: vp?.left ?? 0,
+      cellLeft: cell?.left ?? 0
+    };
+  }, zoomedCellId);
+  assert.ok(
+    framing.cellRight <= framing.detailLeft + 1 && framing.cellRight <= framing.vpRight + 1,
+    `zoomed cell clipped on right: ${JSON.stringify(framing)}`
+  );
+
+  // Right-clicking a tile partially past the viewport edge keeps context menu open with zero ghost scroll
+  await page.keyboard.press('+');
+  await page.waitForTimeout(240);
+  const edgeTarget = await page.evaluate(() => {
+    const vp = document.querySelector('.sg-viewport')?.getBoundingClientRect();
+    if (!vp) return null;
+    for (const el of document.querySelectorAll('[data-semantic-cell]')) {
+      const r = el.getBoundingClientRect();
+      const partiallyOutside = r.left < vp.left || r.right > vp.right || r.top < vp.top || r.bottom > vp.bottom;
+      const visLeft = Math.max(r.left, vp.left);
+      const visRight = Math.min(r.right, vp.right);
+      const visTop = Math.max(r.top, vp.top);
+      const visBottom = Math.min(r.bottom, vp.bottom);
+      if (partiallyOutside && visRight - visLeft >= 24 && visBottom - visTop >= 24) {
+        return {
+          id: el.getAttribute('data-semantic-cell'),
+          x: Math.round((visLeft + visRight) / 2),
+          y: Math.round((visTop + visBottom) / 2)
+        };
+      }
+    }
+    return null;
+  });
+  if (edgeTarget) {
+    await page.mouse.click(edgeTarget.x, edgeTarget.y, { button: 'right' });
+    await page.waitForTimeout(180);
+    const menuState = await page.evaluate(() => {
+      const vp = document.querySelector('.sg-viewport');
+      const menu = document.querySelector('[role="menu"]');
+      return {
+        menuVisible: !!menu && getComputedStyle(menu).display !== 'none',
+        scrollLeft: vp?.scrollLeft ?? -1,
+        scrollTop: vp?.scrollTop ?? -1
+      };
+    });
+    assert.equal(menuState.menuVisible, true, 'right-clicking partially clipped tile must keep context menu open');
+    assert.equal(menuState.scrollLeft, 0, 'viewport must not emit ghost horizontal scroll');
+    assert.equal(menuState.scrollTop, 0, 'viewport must not emit ghost vertical scroll');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+  }
+
+  // Zoom to 3.8x and verify crisp screen-space layout (matrix scale=1, zero CSS bitmap stretching)
+  await page.keyboard.press('+');
+  await page.waitForTimeout(240);
+  const crispZoom = await page.evaluate(() => {
+    const world = document.querySelector('.sg-world');
+    const tf = world ? getComputedStyle(world).transform : '';
+    const m = tf.match(/matrix\(([^)]+)\)/);
+    const parts = m ? m[1].split(',').map((v) => Number(v.trim())) : [1, 0, 0, 1, 0, 0];
+    const cell = document.querySelector('[data-semantic-cell]');
+    const cw = cell ? parseFloat(getComputedStyle(cell).width) : 0;
+    const zoomLevel = document.querySelector('[data-semantic-zoom-level]');
+    const zoomMinW = zoomLevel ? parseFloat(getComputedStyle(zoomLevel).minWidth) : 0;
+    return { scaleX: parts[0], scaleY: parts[3], cellWidthPx: cw, zoomMinW };
+  });
+  assert.equal(crispZoom.scaleX, 1, `expected scaleX=1 (no blurry CSS scale), got ${crispZoom.scaleX}`);
+  assert.equal(crispZoom.scaleY, 1, `expected scaleY=1 (no blurry CSS scale), got ${crispZoom.scaleY}`);
+  assert.ok(crispZoom.cellWidthPx >= 260, `expected expanded screen-space cell width >=260px at high zoom, got ${crispZoom.cellWidthPx}`);
+  assert.ok(crispZoom.zoomMinW >= 38, `expected zoom readout min-width >=38px, got ${crispZoom.zoomMinW}`);
+
+  // Keyboard J jumps directly to the selected post in Stream view
+  const activeSelectedId = await page.evaluate(() =>
+    document.querySelector('[data-semantic-cell].selected')?.getAttribute('data-semantic-cell')
+  );
+  assert.ok(activeSelectedId, 'expected a selected semantic cell before pressing J');
+  await page.keyboard.press('j');
+  await page.waitForFunction(() =>
+    document.querySelector('.view-switch [data-view-mode="stream"]')?.getAttribute('aria-pressed') === 'true'
+  );
+  await page.locator(`main article[data-item-id="${activeSelectedId}"]`).waitFor();
 
   // Verify zero horizontal overflow on 1440x900
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);

@@ -1,5 +1,6 @@
 import type { BuiltinThemeId } from './theme';
 import type {
+  Item,
   SemanticCellKind,
   SemanticGridBounds,
   SemanticGridCell,
@@ -126,6 +127,26 @@ export interface SkeletonLine {
   accent: boolean;
 }
 
+export type MultiItemIcon = 'image' | 'video' | 'waveform' | 'file' | 'link' | 'layers';
+
+export interface PostItemSummary {
+  isMulti: boolean;
+  count: number;
+  attachmentCount: number;
+  linkCount: number;
+  icon: MultiItemIcon;
+  label: string;
+  detailLabel: string;
+}
+
+export interface TileCopy {
+  title: string;
+  excerpt: string;
+  domain: string;
+  showMediaCaption: boolean;
+  genericMedia: boolean;
+}
+
 // 10 harmonious architectural hues (restrained mineral tones, zero neon slop).
 // Used to derive theme-aware low-chroma archival tints + crisp swatch/contour accents.
 const ARCHIVAL_HUES_LIGHT: readonly string[] = [
@@ -205,10 +226,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#ffffff',
     ink: '#18181b',
     inkMuted: '#52525b',
-    selectedBg: '#18181b',
-    selectedInk: '#ffffff',
-    selectedMuted: '#d4d4dc',
-    selectedSkeleton: '#6c6c78',
+    selectedBg: '#eef0f6',
+    selectedInk: '#18181b',
+    selectedMuted: '#474752',
+    selectedSkeleton: '#b7bac6',
     washAmount: 0.065,
     hoverAmount: 0.11,
     borderAmount: 0.18,
@@ -221,10 +242,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#fffcf0',
     ink: '#100f0f',
     inkMuted: '#4e4d49',
-    selectedBg: '#1c1b1a',
-    selectedInk: '#fffcf0',
-    selectedMuted: '#d6d2c3',
-    selectedSkeleton: '#78746a',
+    selectedBg: '#ebe6d8',
+    selectedInk: '#100f0f',
+    selectedMuted: '#45433e',
+    selectedSkeleton: '#b8b2a2',
     washAmount: 0.075,
     hoverAmount: 0.125,
     borderAmount: 0.2,
@@ -237,10 +258,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#ffffff',
     ink: '#111111',
     inkMuted: '#4a4a4a',
-    selectedBg: '#111111',
-    selectedInk: '#ffffff',
-    selectedMuted: '#d4d4d4',
-    selectedSkeleton: '#6a6a6a',
+    selectedBg: '#eaeaea',
+    selectedInk: '#111111',
+    selectedMuted: '#454545',
+    selectedSkeleton: '#b2b2b2',
     washAmount: 0.05,
     hoverAmount: 0.1,
     borderAmount: 0.18,
@@ -253,10 +274,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#16181d',
     ink: '#eceef2',
     inkMuted: '#a5abb9',
-    selectedBg: '#eceef2',
-    selectedInk: '#121317',
-    selectedMuted: '#3e434f',
-    selectedSkeleton: '#949aa8',
+    selectedBg: '#252935',
+    selectedInk: '#f4f6fa',
+    selectedMuted: '#bac0ce',
+    selectedSkeleton: '#616878',
     washAmount: 0.12,
     hoverAmount: 0.18,
     borderAmount: 0.24,
@@ -269,10 +290,10 @@ const THEME_BASES: Record<BuiltinThemeId, ThemeBase> = {
     canvas: '#191816',
     ink: '#eceae2',
     inkMuted: '#b4b1a7',
-    selectedBg: '#eceae2',
-    selectedInk: '#141312',
-    selectedMuted: '#4b4943',
-    selectedSkeleton: '#9b988e',
+    selectedBg: '#292723',
+    selectedInk: '#f5f3ec',
+    selectedMuted: '#c2bfb5',
+    selectedSkeleton: '#6c6960',
     washAmount: 0.125,
     hoverAmount: 0.185,
     borderAmount: 0.25,
@@ -406,8 +427,21 @@ export function getTopicColorToken(
 
   const skeleton = mixHex(surface, ink, base.dark ? 0.2 : 0.16);
   const skeletonAccent = mixHex(surface, hue, base.dark ? 0.55 : 0.45);
+
+  // Calm elevated selection surface anchored to theme tokens (never blinding inverted white/black).
+  const selTintAmt = base.dark ? 0.14 : 0.11;
+  const selectedBg = mixHex(base.selectedBg, hue, selTintAmt);
+  const selectedInk = contrastRatio(selectedBg, base.selectedInk) >= 7
+    ? base.selectedInk
+    : (contrastRatio(selectedBg, '#111111') >= contrastRatio(selectedBg, '#f5f5f7') ? '#111111' : '#f5f5f7');
+  const selectedMuted = contrastRatio(selectedBg, base.selectedMuted) >= 4.5
+    ? base.selectedMuted
+    : mixHex(selectedInk, selectedBg, 0.26);
+  const selectedSkeleton = mixHex(selectedBg, selectedInk, base.dark ? 0.26 : 0.22);
   const selectedBorder = hue;
-  const affinityStroke = hue;
+  const affinityStroke = contrastRatio(base.canvas, hue) >= 2.6
+    ? hue
+    : mixHex(hue, base.ink, 0.35);
 
   return {
     slot: safeSlot,
@@ -422,10 +456,10 @@ export function getTopicColorToken(
     inkMuted,
     skeleton,
     skeletonAccent,
-    selectedBg: base.selectedBg,
-    selectedInk: base.selectedInk,
-    selectedMuted: base.selectedMuted,
-    selectedSkeleton: base.selectedSkeleton,
+    selectedBg,
+    selectedInk,
+    selectedMuted,
+    selectedSkeleton,
     selectedBorder,
     affinityStroke
   };
@@ -437,7 +471,7 @@ export function computeGridMetrics(cols: number, rows: number, cellCount?: numbe
   const tiny = (cellCount ?? safeCols * safeRows) <= 4;
   const cellWidth = tiny ? 196 : 168;
   const cellHeight = tiny ? 148 : 124;
-  const gap = tiny ? 12 : 8;
+  const gap = tiny ? 12 : 10;
   const padX = 32;
   const padY = 32;
   const stepX = cellWidth + gap;
@@ -489,6 +523,83 @@ export function cellRect(col: number, row: number, metrics: GridMetrics): CellBo
   };
 }
 
+export function scaleMetrics(metrics: GridMetrics, scale: number): GridMetrics {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const cellWidth = metrics.cellWidth * s;
+  const cellHeight = metrics.cellHeight * s;
+  const gap = metrics.gap * s;
+  const padX = metrics.padX * s;
+  const padY = metrics.padY * s;
+  return {
+    cols: metrics.cols,
+    rows: metrics.rows,
+    cellWidth,
+    cellHeight,
+    gap,
+    padX,
+    padY,
+    stepX: cellWidth + gap,
+    stepY: cellHeight + gap,
+    worldWidth: metrics.worldWidth * s,
+    worldHeight: metrics.worldHeight * s
+  };
+}
+
+export function scaledCellRect(col: number, row: number, metrics: GridMetrics, scale: number): CellBox {
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const raw = cellRect(col, row, metrics);
+  const x = Math.round(raw.x * s);
+  const y = Math.round(raw.y * s);
+  const x2 = Math.round((raw.x + raw.width) * s);
+  const y2 = Math.round((raw.y + raw.height) * s);
+  const width = Math.max(1, x2 - x);
+  const height = Math.max(1, y2 - y);
+  return {
+    x,
+    y,
+    width,
+    height,
+    cx: x + width / 2,
+    cy: y + height / 2
+  };
+}
+
+export function visibleCellsForViewport<T extends SemanticGridCoord & { item_id: string }>(
+  cells: readonly T[],
+  metrics: GridMetrics,
+  camera: CameraState,
+  viewport: ViewportSize,
+  opts?: { overscanPx?: number; pinnedIds?: ReadonlySet<string> }
+): T[] {
+  if (cells.length === 0 || viewport.width <= 0 || viewport.height <= 0 || metrics.worldWidth <= 0) {
+    return [...cells];
+  }
+  const s = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : 1;
+  const pad = opts?.overscanPx ?? 240;
+  const minX = -pad;
+  const minY = -pad;
+  const maxX = viewport.width + pad;
+  const maxY = viewport.height + pad;
+  const pinned = opts?.pinnedIds;
+
+  const out: T[] = [];
+  for (const cell of cells) {
+    if (pinned?.has(cell.item_id)) {
+      out.push(cell);
+      continue;
+    }
+    const raw = cellRect(cell.col, cell.row, metrics);
+    const sx = raw.x * s + camera.tx;
+    const sy = raw.y * s + camera.ty;
+    const sw = raw.width * s;
+    const sh = raw.height * s;
+    if (sx + sw >= minX && sx <= maxX && sy + sh >= minY && sy <= maxY) {
+      out.push(cell);
+    }
+  }
+  return out;
+}
+
 function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
@@ -497,7 +608,7 @@ export function zoomBounds(baseScale: number): { minScale: number; maxScale: num
   const safeBase = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1;
   return {
     minScale: Math.max(0.18, safeBase * 0.72),
-    maxScale: Math.max(safeBase * 3.8, 2.4)
+    maxScale: Math.max(safeBase * 4.0, 2.6)
   };
 }
 
@@ -721,14 +832,78 @@ export function focusCellCamera(
   const marginY = Math.min(56, vh * 0.14);
   let dx = 0;
   let dy = 0;
-  if (screenLeft < marginX) dx = marginX - screenLeft;
-  else if (screenRight > vw - marginX) dx = (vw - marginX) - screenRight;
+  if (screenRight - screenLeft > vw - marginX * 2) {
+    dx = vw / 2 - (screenLeft + screenRight) / 2;
+  } else if (screenLeft < marginX) {
+    dx = marginX - screenLeft;
+  } else if (screenRight > vw - marginX) {
+    dx = (vw - marginX) - screenRight;
+  }
 
-  if (screenTop < marginY) dy = marginY - screenTop;
-  else if (screenBottom > vh - marginY) dy = (vh - marginY) - screenBottom;
+  if (screenBottom - screenTop > vh - marginY * 2) {
+    dy = vh / 2 - (screenTop + screenBottom) / 2;
+  } else if (screenTop < marginY) {
+    dy = marginY - screenTop;
+  } else if (screenBottom > vh - marginY) {
+    dy = (vh - marginY) - screenBottom;
+  }
 
   if (dx === 0 && dy === 0) return camera;
   return panCamera(camera, dx, dy, metrics, viewport);
+}
+
+export function reframeCameraOnResize(
+  camera: CameraState,
+  prevViewport: ViewportSize,
+  nextViewport: ViewportSize,
+  metrics: GridMetrics,
+  prevBaseScale: number,
+  opts: {
+    userMovedCamera: boolean;
+    selectedCell?: SemanticGridCoord | null;
+    activeTopicBounds?: SemanticGridBounds | null;
+  }
+): { camera: CameraState; baseScale: number; shouldAnimate: boolean } {
+  const fitted = fitCamera(metrics, nextViewport, 22);
+  const hadSize = prevViewport.width > 0 && prevViewport.height > 0;
+  if (!hadSize || metrics.worldWidth <= 0) {
+    return { camera: fitted.camera, baseScale: fitted.baseScale, shouldAnimate: false };
+  }
+
+  const prevMult = zoomMultiplier(camera.scale, prevBaseScale);
+  const nearFit = Math.abs(prevMult - 1) < 0.08;
+
+  if ((!opts.userMovedCamera || nearFit) && !opts.activeTopicBounds) {
+    return { camera: fitted.camera, baseScale: fitted.baseScale, shouldAnimate: true };
+  }
+
+  if (opts.activeTopicBounds && !opts.selectedCell) {
+    const topicCam = fitTopicCamera(opts.activeTopicBounds, metrics, nextViewport, fitted.baseScale, 42);
+    return { camera: topicCam, baseScale: fitted.baseScale, shouldAnimate: true };
+  }
+
+  // Keep world scale steady (clamped to new bounds) and anchor the visual center so opening/closing
+  // the detail inspector shifts the canvas cleanly without unexpected zoom jumps or right-edge clipping.
+  const nextBounds = zoomBounds(fitted.baseScale);
+  const oldScale = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : fitted.baseScale;
+  const nextScale = Math.max(nextBounds.minScale, Math.min(nextBounds.maxScale, oldScale));
+  const worldCenterX = (prevViewport.width / 2 - finiteOr(camera.tx, 0)) / oldScale;
+  const worldCenterY = (prevViewport.height / 2 - finiteOr(camera.ty, 0)) / oldScale;
+  let nextCam = clampCamera(
+    {
+      tx: nextViewport.width / 2 - worldCenterX * nextScale,
+      ty: nextViewport.height / 2 - worldCenterY * nextScale,
+      scale: nextScale
+    },
+    metrics,
+    nextViewport
+  );
+
+  if (opts.selectedCell) {
+    nextCam = focusCellCamera(opts.selectedCell, nextCam, metrics, nextViewport, false);
+  }
+
+  return { camera: nextCam, baseScale: fitted.baseScale, shouldAnimate: true };
 }
 
 // ---------- Territory Contours & Inter-Cluster Boundaries ----------
@@ -829,9 +1004,33 @@ function traceLoops(edges: DirectedEdge[]): [number, number][][] {
   return loops;
 }
 
+function insetOrthogonalLoop(points: [number, number][], inset: number): [number, number][] {
+  const n = points.length;
+  if (n < 3 || inset <= 0) return points;
+  const out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = points[(i - 1 + n) % n];
+    const curr = points[i];
+    const next = points[(i + 1) % n];
+    const ux1 = Math.sign(curr[0] - prev[0]);
+    const uy1 = Math.sign(curr[1] - prev[1]);
+    const ux2 = Math.sign(next[0] - curr[0]);
+    const uy2 = Math.sign(next[1] - curr[1]);
+    // For clockwise outer loops and CCW interior hole loops in y-down space,
+    // (-uy, ux) always points strictly INTO the territory interior.
+    const nx1 = -uy1;
+    const ny1 = ux1;
+    const nx2 = -uy2;
+    const ny2 = ux2;
+    out.push([curr[0] + (nx1 + nx2) * inset, curr[1] + (ny1 + ny2) * inset]);
+  }
+  return out;
+}
+
 export function computeTerritoryGeometry(
   cells: readonly Pick<SemanticGridCell, 'col' | 'row' | 'topic_id'>[],
-  metrics: GridMetrics
+  metrics: GridMetrics,
+  scale = 1
 ): { contours: Map<string, TerritoryContour>; boundaries: TerritorySegment[] } {
   const contours = new Map<string, TerritoryContour>();
   const boundaries: TerritorySegment[] = [];
@@ -839,6 +1038,7 @@ export function computeTerritoryGeometry(
     return { contours, boundaries };
   }
 
+  const m = scale === 1 ? metrics : scaleMetrics(metrics, scale);
   const gridMap = new Map<string, string>();
   const byTopic = new Map<string, Pick<SemanticGridCell, 'col' | 'row' | 'topic_id'>[]>();
   for (const cell of cells) {
@@ -848,10 +1048,10 @@ export function computeTerritoryGeometry(
     else byTopic.set(cell.topic_id, [cell]);
   }
 
-  const gx = (c: number) => metrics.padX + c * metrics.stepX - metrics.gap / 2;
-  const gy = (r: number) => metrics.padY + r * metrics.stepY - metrics.gap / 2;
+  const gx = (c: number) => m.padX + c * m.stepX - m.gap / 2;
+  const gy = (r: number) => m.padY + r * m.stepY - m.gap / 2;
 
-  // Inter-cluster boundary lines (ONLY where adjacent occupied cells belong to different clusters).
+  // Inter-cluster boundary segments (kept for geometric analysis & tests).
   for (const cell of cells) {
     const rightTopic = gridMap.get(pointKey(cell.col + 1, cell.row));
     if (rightTopic !== undefined && rightTopic !== cell.topic_id) {
@@ -879,8 +1079,13 @@ export function computeTerritoryGeometry(
     }
   }
 
-  // Per-topic closed architectural territory outlines & subtle fill polygons.
-  const cornerRadius = Math.max(3, Math.min(8, metrics.gap * 0.75));
+  // Per-topic closed inset territory outlines: each territory pulls strictly inward from the shared
+  // gutter centerline so adjacent contours NEVER overlap or layer under/over one another at any zoom.
+  const halfGap = m.gap / 2;
+  const cellMargin = Math.max(0.6, Math.min(halfGap * 0.45, 5.0));
+  const inset = Math.min(halfGap * 0.88, Math.max(0.85, halfGap - cellMargin));
+  const cornerRadius = Math.max(4, Math.min(12, cellMargin + 5.5));
+
   for (const [topicId, topicCells] of byTopic.entries()) {
     const edges: DirectedEdge[] = [];
     for (const c of topicCells) {
@@ -902,7 +1107,8 @@ export function computeTerritoryGeometry(
     const paths: string[] = [];
     for (const loop of loops) {
       const worldPoints: [number, number][] = loop.map(([c, r]) => [gx(c), gy(r)]);
-      const d = roundedPolygonPath(worldPoints, cornerRadius);
+      const insetPoints = insetOrthogonalLoop(worldPoints, inset);
+      const d = roundedPolygonPath(insetPoints, cornerRadius);
       if (d) paths.push(d);
     }
     contours.set(topicId, { topicId, paths, fillPaths: paths });
@@ -982,31 +1188,49 @@ export function computeAffinityArcs(
   cellById: ReadonlyMap<string, SemanticGridCell>,
   metrics: GridMetrics,
   matchingIds: ReadonlySet<string>,
-  hasFilter: boolean
+  hasFilter: boolean,
+  scale = 1
 ): AffinityArc[] {
   if (!source || !source.related?.length || metrics.worldWidth <= 0) return [];
-  const srcBox = cellRect(source.col, source.row, metrics);
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const m = s === 1 ? metrics : scaleMetrics(metrics, s);
+  const boxOf = (col: number, row: number) =>
+    s === 1 ? cellRect(col, row, metrics) : scaledCellRect(col, row, metrics, s);
+  const srcBox = boxOf(source.col, source.row);
   const arcs: AffinityArc[] = [];
 
   for (let i = 0; i < source.related.length; i++) {
     const rel = source.related[i];
     const target = cellById.get(rel.item_id);
     if (!target || target.item_id === source.item_id) continue;
-    const dstBox = cellRect(target.col, target.row, metrics);
+    const dstBox = boxOf(target.col, target.row);
     const dx = dstBox.cx - srcBox.cx;
     const dy = dstBox.cy - srcBox.cy;
     const dist = Math.hypot(dx, dy);
     if (dist < 1) continue;
 
-    // Subtle balanced perpendicular bend that keeps arcs graceful & inside the canvas.
-    const bendSign = i % 2 === 0 ? 1 : -1;
-    const bend = Math.min(48, Math.max(14, dist * 0.16)) * bendSign;
+    // Balanced perpendicular bend: tight for adjacent neighbors, outer-gutter bias for same-column arcs.
+    const sameCol = Math.abs(dx) < 1;
+    const sameRow = Math.abs(dy) < 1;
+    const adjacent = dist <= Math.max(m.stepX, m.stepY) * 1.2;
+    let bendSign = i % 2 === 0 ? 1 : -1;
+    if (sameCol) {
+      bendSign = srcBox.cx < m.worldWidth / 2 ? -1 : 1;
+      if (i % 2 === 1 && dist > m.stepY * 1.5) bendSign *= 1.18;
+    } else if (sameRow) {
+      bendSign = srcBox.cy < m.worldHeight / 2 ? -1 : 1;
+    }
+    const rawBend = adjacent
+      ? Math.min(22 * s, Math.max(8, dist * 0.11))
+      : Math.min(48 * s, Math.max(14, dist * 0.14));
+    const bend = rawBend * bendSign;
     const mx = (srcBox.cx + dstBox.cx) / 2;
     const my = (srcBox.cy + dstBox.cy) / 2;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const ctrlX = Math.max(12, Math.min(metrics.worldWidth - 12, mx + nx * bend));
-    const ctrlY = Math.max(12, Math.min(metrics.worldHeight - 12, my + ny * bend));
+    const edgePad = Math.max(8, 12 * s);
+    const ctrlX = Math.max(edgePad, Math.min(m.worldWidth - edgePad, mx + nx * bend));
+    const ctrlY = Math.max(edgePad, Math.min(m.worldHeight - edgePad, my + ny * bend));
 
     // Dock start and end points cleanly on each cell's border frame so threads & dots never cover card text.
     const start = borderPointToward(srcBox, ctrlX, ctrlY);
@@ -1256,6 +1480,196 @@ export function generateMiniWaveform(seed: string, peaks?: number[], bars = 24):
     out.push(Math.max(0.16, Math.min(1, 0.18 + env * wave * 0.82)));
   }
   return out;
+}
+
+// ---------- Multi-Item Post Detection & Tile Copy Hygiene ----------
+
+const GENERIC_MEDIA_RE = /^(image|img|photo|picture|pic|screenshot|screen[\s_-]?shot|pasted[\s_-]?image|clipboard|capture|untitled|attachment|media|video|clip|recording|dsc|pxl|heic|frame)([\s_-]?\d[\d\s_.-]*)?(\.[a-z0-9]{2,5})?$/i;
+
+export function isGenericMediaLabel(raw?: string | null): boolean {
+  const clean = (raw ?? '').trim();
+  if (!clean) return true;
+  if (GENERIC_MEDIA_RE.test(clean)) return true;
+  // Also catch macOS "Screenshot 2026-04-12 at 10.22.14.png" style auto-names.
+  if (/^screen[\s_-]?shot\s+\d{4}[-._]\d{2}[-._]\d{2}/i.test(clean)) return true;
+  return false;
+}
+
+export function summarizePostItems(item: Pick<Item, 'attachments' | 'links'> | null | undefined): PostItemSummary {
+  const attachments = item?.attachments ?? [];
+  const links = item?.links ?? [];
+  const attCount = attachments.length;
+  const linkCount = links.length;
+
+  if (attCount > 1) {
+    let images = 0;
+    let videos = 0;
+    let audio = 0;
+    let files = 0;
+    for (const att of attachments) {
+      if (att.kind === 'image') images++;
+      else if (att.kind === 'video') videos++;
+      else if (att.kind === 'audio') audio++;
+      else files++;
+    }
+    if (images === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'image',
+        label: `${attCount} images`,
+        detailLabel: ''
+      };
+    }
+    if (videos === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'video',
+        label: `${attCount} videos`,
+        detailLabel: ''
+      };
+    }
+    if (audio === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'waveform',
+        label: `${attCount} audio files`,
+        detailLabel: ''
+      };
+    }
+    if (files === attCount) {
+      return {
+        isMulti: true,
+        count: attCount,
+        attachmentCount: attCount,
+        linkCount,
+        icon: 'file',
+        label: `${attCount} files`,
+        detailLabel: ''
+      };
+    }
+    const parts: string[] = [];
+    if (images) parts.push(`${images} ${images === 1 ? 'image' : 'images'}`);
+    if (videos) parts.push(`${videos} ${videos === 1 ? 'video' : 'videos'}`);
+    if (audio) parts.push(`${audio} audio`);
+    if (files) parts.push(`${files} ${files === 1 ? 'file' : 'files'}`);
+    return {
+      isMulti: true,
+      count: attCount,
+      attachmentCount: attCount,
+      linkCount,
+      icon: 'layers',
+      label: `${attCount} attachments`,
+      detailLabel: parts.join(', ')
+    };
+  }
+
+  if (attCount === 0 && linkCount > 1) {
+    return {
+      isMulti: true,
+      count: linkCount,
+      attachmentCount: 0,
+      linkCount,
+      icon: 'link',
+      label: `${linkCount} links`,
+      detailLabel: ''
+    };
+  }
+
+  const singleKind = attachments[0]?.kind;
+  const icon: MultiItemIcon =
+    singleKind === 'image' ? 'image' :
+    singleKind === 'video' ? 'video' :
+    singleKind === 'audio' ? 'waveform' :
+    singleKind === 'file' || singleKind === 'document' ? 'file' :
+    linkCount > 0 ? 'link' : 'layers';
+
+  return {
+    isMulti: false,
+    count: Math.max(1, attCount || linkCount),
+    attachmentCount: attCount,
+    linkCount,
+    icon,
+    label: attCount === 1 ? '1 attachment' : linkCount === 1 ? '1 link' : '1 item',
+    detailLabel: ''
+  };
+}
+
+function cleanDomain(raw?: string | null): string {
+  return (raw ?? '').trim().replace(/^www\./i, '');
+}
+
+export function resolveTileCopy(cell: SemanticGridCell, lod: LodTier): TileCopy {
+  const primaryAtt = cell.item.attachments?.[0];
+  const primaryLink = cell.item.links?.[0];
+  const domain = cleanDomain(primaryLink?.domain || primaryLink?.site_name);
+  const rawTitle = (lod >= 2 ? (cell.full_title || cell.title) : (cell.title || cell.full_title)).trim();
+  let title = rawTitle;
+
+  const isVisual = cell.kind === 'image' || cell.kind === 'video';
+  const hasMeaningfulText = Boolean(
+    cell.item.body?.trim() ||
+    primaryLink?.title?.trim() ||
+    (primaryAtt?.filename && !isGenericMediaLabel(primaryAtt.filename))
+  );
+  const genericMedia = isVisual && !hasMeaningfulText && isGenericMediaLabel(rawTitle);
+
+  if (genericMedia) {
+    const firstTag = cell.item.tags?.[0]?.name;
+    title = firstTag ? firstTag : '';
+  } else if (cell.kind === 'link' && domain) {
+    if (!title || title.toLowerCase() === 'link') {
+      title = primaryLink?.title?.trim() || domain;
+    }
+  }
+
+  let excerpt = (cell.excerpt || primaryLink?.description || cell.item.body?.trim() || '').trim();
+  // Avoid repeating identical or prefix-truncated text in both title and excerpt
+  // (e.g. "Muh_keys" / "Muh_keys", "code.storage" / "code.storage", or 60-char truncated title + full sentence).
+  if (excerpt && title) {
+    const excerptLow = excerpt.toLowerCase();
+    const titleLow = title.toLowerCase();
+    const strippedTitle = title.replace(/(?:\.\.\.|…)\s*$/, '').trim();
+    const strippedLow = strippedTitle.toLowerCase();
+    if (excerptLow === titleLow) {
+      excerpt = '';
+    } else if (strippedTitle !== title && strippedLow.length >= 12 && excerptLow.startsWith(strippedLow)) {
+      if (excerpt.length <= strippedTitle.length + 80) {
+        title = excerpt;
+        excerpt = '';
+      } else {
+        const rest = excerpt.slice(strippedTitle.length).replace(/^[\s\-–—:;,./]+/, '').trim();
+        excerpt = rest;
+      }
+    } else if (titleLow.length >= 8 && excerptLow.startsWith(titleLow)) {
+      const rest = excerpt.slice(title.length).replace(/^[\s\r\n\-–—:]+/, '').trim();
+      excerpt = rest;
+    }
+  }
+  if (cell.kind === 'link' && primaryLink?.url && !excerpt && domain && title.toLowerCase() === domain.toLowerCase()) {
+    try {
+      const u = new URL(primaryLink.url);
+      const path = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/$/, '') : '';
+      if (path) excerpt = path;
+    } catch {}
+  }
+
+  const showMediaCaption = !genericMedia || Boolean(title) || lod === 3;
+  return {
+    title,
+    excerpt,
+    domain,
+    showMediaCaption,
+    genericMedia
+  };
 }
 
 // ---------- Keyboard / DOM Target Guard ----------

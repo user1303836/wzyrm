@@ -18,7 +18,10 @@
     islandLabelOpacity,
     lodTierForZoom,
     panCamera,
+    reframeCameraOnResize,
+    scaledCellRect,
     stepZoomMultiplier,
+    visibleCellsForViewport,
     zoomAroundPoint,
     zoomBounds,
     zoomMultiplier,
@@ -121,6 +124,8 @@
   let activeTopicId = $state<string | null>(null);
   let hoveredTopicId = $state<string | null>(null);
   let hoveredCellId = $state<string | null>(null);
+  let settledHoverId = $state<string | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let hoveredRelatedId = $state<string | null>(null);
   let selectedId = $state<string | null>(null);
   let query = $state('');
@@ -129,9 +134,9 @@
 
   let camera = $state<CameraState>({ tx: 0, ty: 0, scale: 1 });
   let baseScale = $state(1);
-  let animatingCamera = $state(false);
   let userMovedCamera = $state(false);
-  let animateTimer: ReturnType<typeof setTimeout> | undefined;
+  let animRaf = 0;
+  let animTarget: CameraState | null = null;
   let lastDatasetKey = '';
   let lastExternalSelectedId: string | null | undefined = undefined;
 
@@ -150,17 +155,21 @@
   const selectedTopic = $derived(selectedCell ? topicById.get(selectedCell.topic_id) ?? null : null);
   const activeTopic = $derived(activeTopicId ? topicById.get(activeTopicId) ?? null : null);
 
-  const territory = $derived(computeTerritoryGeometry(cells, metrics));
+  const camScale = $derived(camera.scale);
+  const worldW = $derived(Math.max(0, Math.round(metrics.worldWidth * camScale)));
+  const worldH = $derived(Math.max(0, Math.round(metrics.worldHeight * camScale)));
+
+  const territory = $derived(computeTerritoryGeometry(cells, metrics, camScale));
   const islandLabels = $derived(computeIslandLabels(topics, metrics));
 
-  const currentZoomMult = $derived(zoomMultiplier(camera.scale, baseScale));
+  const currentZoomMult = $derived(zoomMultiplier(camScale, baseScale));
   const bounds = $derived(zoomBounds(baseScale));
-  const renderedCellW = $derived(metrics.cellWidth * camera.scale);
+  const renderedCellW = $derived(metrics.cellWidth * camScale);
   const lod = $derived(lodTierForZoom(currentZoomMult, renderedCellW, cells.length));
   const labelOpacity = $derived(islandLabelOpacity(currentZoomMult));
   const directDragEnabled = $derived(currentZoomMult <= 1.06);
-  const canZoomOut = $derived(camera.scale > bounds.minScale + 0.01);
-  const canZoomIn = $derived(camera.scale < bounds.maxScale - 0.01);
+  const canZoomOut = $derived(camScale > bounds.minScale + 0.01);
+  const canZoomIn = $derived(camScale < bounds.maxScale - 0.01);
   const isResettable = $derived(userMovedCamera || Math.abs(currentZoomMult - 1) > 0.06);
 
   const relatedItems = $derived(
@@ -168,16 +177,28 @@
   );
 
   const affinitySource = $derived(
-    selectedCell ?? (hoveredCellId ? cellById.get(hoveredCellId) ?? null : null)
+    selectedCell ?? (settledHoverId ? cellById.get(settledHoverId) ?? null : null)
   );
   const affinityArcs = $derived(
-    computeAffinityArcs(affinitySource, cellById, metrics, filterState.matchingIds, filterState.hasFilter)
+    computeAffinityArcs(affinitySource, cellById, metrics, filterState.matchingIds, filterState.hasFilter, camScale)
   );
   const affinityScores = $derived.by(() => {
     const map = new Map<string, number>();
     for (const arc of affinityArcs) map.set(arc.targetId, arc.score);
     return map;
   });
+  const pinnedCellIds = $derived.by(() => {
+    const ids = new Set<string>();
+    if (selectedId) ids.add(selectedId);
+    for (const arc of affinityArcs) ids.add(arc.targetId);
+    return ids;
+  });
+  const visibleCells = $derived(
+    visibleCellsForViewport(cells, metrics, camera, viewport, {
+      overscanPx: 260,
+      pinnedIds: pinnedCellIds
+    })
+  );
 
   const footerTopic = $derived(activeTopic ?? selectedTopic);
 
@@ -185,18 +206,70 @@
     data ? `${data.seq}:${data.mode}:${data.cols}x${data.rows}:${cells.length}:${topics.length}` : 'empty'
   );
 
-  function triggerCameraAnimation() {
-    animatingCamera = true;
-    clearTimeout(animateTimer);
-    animateTimer = setTimeout(() => {
-      animatingCamera = false;
-    }, 240);
+  function handleCellHover(cell: SemanticGridCell | null) {
+    const nextId = cell?.item_id ?? null;
+    hoveredCellId = nextId;
+    clearTimeout(hoverTimer);
+    if (!nextId) {
+      settledHoverId = null;
+      return;
+    }
+    if (selectedId) {
+      settledHoverId = null;
+      return;
+    }
+    hoverTimer = setTimeout(() => {
+      if (hoveredCellId === nextId && !selectedId) {
+        settledHoverId = nextId;
+      }
+    }, 160);
   }
 
   function stopCameraAnimation() {
-    if (!animatingCamera) return;
-    animatingCamera = false;
-    clearTimeout(animateTimer);
+    if (animRaf) {
+      cancelAnimationFrame(animRaf);
+      animRaf = 0;
+    }
+    animTarget = null;
+  }
+
+  function animateCameraTo(target: CameraState, animate: boolean) {
+    stopCameraAnimation();
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (
+      !animate ||
+      reducedMotion ||
+      typeof requestAnimationFrame !== 'function' ||
+      (Math.abs(camera.tx - target.tx) < 0.5 &&
+        Math.abs(camera.ty - target.ty) < 0.5 &&
+        Math.abs(camera.scale - target.scale) < 0.001)
+    ) {
+      camera = target;
+      return;
+    }
+    const start = { ...camera };
+    const startAt = performance.now();
+    const duration = 140;
+    animTarget = target;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startAt) / duration);
+      const ease = 1 - (1 - t) ** 3;
+      camera = {
+        tx: start.tx + (target.tx - start.tx) * ease,
+        ty: start.ty + (target.ty - start.ty) * ease,
+        scale: start.scale + (target.scale - start.scale) * ease
+      };
+      if (t < 1) {
+        animRaf = requestAnimationFrame(step);
+      } else {
+        animRaf = 0;
+        animTarget = null;
+        camera = target;
+      }
+    };
+    animRaf = requestAnimationFrame(step);
   }
 
   function applyFit(animate = false) {
@@ -204,9 +277,7 @@
     const fitted = fitCamera(metrics, viewport, 22);
     baseScale = fitted.baseScale;
     userMovedCamera = false;
-    if (animate) triggerCameraAnimation();
-    else stopCameraAnimation();
-    camera = fitted.camera;
+    animateCameraTo(fitted.camera, animate);
   }
 
   // Sync external selectedItemId prop when parent sets one explicitly.
@@ -233,6 +304,8 @@
         onFocusItem?.(null);
       }
       hoveredCellId = null;
+      settledHoverId = null;
+      clearTimeout(hoverTimer);
       hoveredTopicId = null;
       hoveredRelatedId = null;
       if (viewport.width > 0 && viewport.height > 0 && metrics.worldWidth > 0) {
@@ -259,30 +332,25 @@
       const nextW = Math.round(w);
       const nextH = Math.round(h);
       if (nextW <= 0 || nextH <= 0) return;
-      if (nextW === viewport.width && nextH === viewport.height) return;
-      const hadSize = viewport.width > 0 && viewport.height > 0;
-      viewport = { width: nextW, height: nextH };
       untrack(() => {
+        if (nextW === viewport.width && nextH === viewport.height) return;
+        const prevViewport = viewport;
+        viewport = { width: nextW, height: nextH };
         if (metrics.worldWidth <= 0) return;
-        const fitted = fitCamera(metrics, viewport, 22);
-        const prevBase = baseScale;
-        baseScale = fitted.baseScale;
-        if (!hadSize || !userMovedCamera) {
-          if (hadSize) triggerCameraAnimation();
-          camera = fitted.camera;
-        } else {
-          // Preserve relative zoom ratio and keep selected cell comfortably in view.
-          const relMult = zoomMultiplier(camera.scale, prevBase);
-          const nextScale = Math.max(
-            zoomBounds(fitted.baseScale).minScale,
-            Math.min(zoomBounds(fitted.baseScale).maxScale, fitted.baseScale * relMult)
-          );
-          let nextCam = clampCamera({ ...camera, scale: nextScale }, metrics, viewport);
-          if (selectedCell) {
-            nextCam = focusCellCamera(selectedCell, nextCam, metrics, viewport, false);
+        const reframed = reframeCameraOnResize(
+          animTarget ?? camera,
+          prevViewport,
+          viewport,
+          metrics,
+          baseScale,
+          {
+            userMovedCamera,
+            selectedCell,
+            activeTopicBounds: activeTopic?.bounds ?? null
           }
-          camera = nextCam;
-        }
+        );
+        baseScale = reframed.baseScale;
+        animateCameraTo(reframed.camera, reframed.shouldAnimate);
       });
     };
 
@@ -295,7 +363,8 @@
     observer.observe(el);
     return () => {
       observer.disconnect();
-      clearTimeout(animateTimer);
+      stopCameraAnimation();
+      clearTimeout(hoverTimer);
     };
   });
 
@@ -373,7 +442,7 @@
     if (!isMiddle && (e.button !== 0 || e.isPrimary === false)) return;
 
     const target = e.target as Element | null;
-    if (target?.closest('[data-semantic-drag-handle]')) return;
+    if (target?.closest('[data-semantic-drag-handle], [data-semantic-quick-action]')) return;
     const onCell = !!target?.closest('[data-semantic-cell]');
     // At 1x Fit, left-dragging a cell belongs to wzyrm workspace/OS drag-out.
     if (onCell && !isMiddle && directDragEnabled) return;
@@ -386,9 +455,6 @@
       lastY: e.clientY,
       moved: false
     };
-    try {
-      viewportEl.setPointerCapture(e.pointerId);
-    } catch {}
   }
 
   function onStagePointerMove(e: PointerEvent) {
@@ -418,7 +484,12 @@
     if (!panState || e.pointerId !== panState.pointerId) return;
     const totalMove = Math.hypot(e.clientX - panState.startX, e.clientY - panState.startY);
     if (!panState.moved && totalMove < 5) return;
-    panState.moved = true;
+    if (!panState.moved) {
+      panState.moved = true;
+      try {
+        viewportEl?.setPointerCapture(e.pointerId);
+      } catch {}
+    }
     isPanning = true;
     stopCameraAnimation();
     const dx = e.clientX - panState.lastX;
@@ -455,9 +526,8 @@
     }
     const topic = topicById.get(topicId);
     if (!topic || viewport.width <= 0 || viewport.height <= 0) return;
-    triggerCameraAnimation();
-    camera = fitTopicCamera(topic.bounds, metrics, viewport, baseScale, 42);
     userMovedCamera = true;
+    animateCameraTo(fitTopicCamera(topic.bounds, metrics, viewport, baseScale, 42), true);
   }
 
   function selectCell(cell: SemanticGridCell, opts?: { centerCamera?: boolean; revealIfDimmed?: boolean }) {
@@ -465,14 +535,16 @@
       if (activeTopicId && activeTopicId !== cell.topic_id) activeTopicId = null;
       if (query.trim()) query = '';
     }
+    clearTimeout(hoverTimer);
+    settledHoverId = null;
     selectedId = cell.item_id;
     onFocusItem?.(cell.item);
-    if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || currentZoomMult > 1.05)) {
-      const nextCam = focusCellCamera(cell, camera, metrics, viewport, !!opts?.centerCamera);
-      if (nextCam.tx !== camera.tx || nextCam.ty !== camera.ty) {
-        triggerCameraAnimation();
-        camera = nextCam;
+    const baseCam = animTarget ?? camera;
+    if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || zoomMultiplier(baseCam.scale, baseScale) > 1.05)) {
+      const nextCam = focusCellCamera(cell, baseCam, metrics, viewport, !!opts?.centerCamera);
+      if (nextCam.tx !== baseCam.tx || nextCam.ty !== baseCam.ty) {
         userMovedCamera = true;
+        animateCameraTo(nextCam, true);
       }
     }
   }
@@ -519,33 +591,39 @@
 
   function setZoomToMultiplier(targetMult: number) {
     if (viewport.width <= 0 || viewport.height <= 0 || metrics.worldWidth <= 0) return;
-    triggerCameraAnimation();
     if (Math.abs(targetMult - 1) < 0.05) {
       applyFit(true);
       return;
     }
+    const refCam = animTarget ?? camera;
     const anchorX = selectedCell
-      ? cellRect(selectedCell.col, selectedCell.row, metrics).cx * camera.scale + camera.tx
+      ? cellRect(selectedCell.col, selectedCell.row, metrics).cx * refCam.scale + refCam.tx
       : viewport.width / 2;
     const anchorY = selectedCell
-      ? cellRect(selectedCell.col, selectedCell.row, metrics).cy * camera.scale + camera.ty
+      ? cellRect(selectedCell.col, selectedCell.row, metrics).cy * refCam.scale + refCam.ty
       : viewport.height / 2;
     const clampedAnchorX = Math.max(0, Math.min(viewport.width, anchorX));
     const clampedAnchorY = Math.max(0, Math.min(viewport.height, anchorY));
-    camera = zoomAroundPoint(camera, baseScale * targetMult, clampedAnchorX, clampedAnchorY, metrics, viewport, baseScale);
+    const next = zoomAroundPoint(refCam, baseScale * targetMult, clampedAnchorX, clampedAnchorY, metrics, viewport, baseScale);
     userMovedCamera = true;
+    animateCameraTo(next, true);
   }
 
   function zoomIn() {
-    setZoomToMultiplier(stepZoomMultiplier(currentZoomMult, 1));
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult >= 2.88 ? 3.8 : stepZoomMultiplier(mult, 1);
+    setZoomToMultiplier(next);
   }
 
   function zoomOut() {
-    setZoomToMultiplier(stepZoomMultiplier(currentZoomMult, -1));
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult > 3.15 ? 3 : stepZoomMultiplier(mult, -1);
+    setZoomToMultiplier(next);
   }
 
   function zoomCycle() {
-    const next = currentZoomMult < 1.5 ? 2 : currentZoomMult < 2.5 ? 3 : 1;
+    const mult = zoomMultiplier((animTarget ?? camera).scale, baseScale);
+    const next = mult < 1.5 ? 2 : mult < 2.5 ? 3 : mult < 3.4 ? 3.8 : 1;
     setZoomToMultiplier(next);
   }
 
@@ -657,7 +735,17 @@
       return true;
     }
 
-    if ((e.key === ' ' || e.key === 'Enter') && selectedCell) {
+    if ((e.key === 'Enter' || e.key === 'j' || e.key === 'J') && selectedCell) {
+      const target = e.target as Element | null;
+      if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
+        return false;
+      }
+      e.preventDefault();
+      onJumpItem(selectedCell.item);
+      return true;
+    }
+
+    if (e.key === ' ' && selectedCell) {
       const target = e.target as Element | null;
       if (target?.closest('button, a[href]') && !target.closest('[data-semantic-cell]')) {
         return false;
@@ -826,6 +914,7 @@
         onpointermove={onStagePointerMove}
         onpointerup={endStagePointer}
         onpointercancel={endStagePointer}
+        onpointerleave={() => { if (panState && !panState.moved) panState = null; }}
         onkeydown={(e) => { handleKey(e); }}
         onclick={(e) => {
           if (suppressClick) return;
@@ -841,17 +930,17 @@
       >
         <div
           class="sg-world"
-          class:animating={animatingCamera}
-          style:width={`${metrics.worldWidth}px`}
-          style:height={`${metrics.worldHeight}px`}
-          style:transform={`translate3d(${camera.tx}px, ${camera.ty}px, 0) scale(${camera.scale})`}
+          class:panning={isPanning}
+          style:width={`${worldW}px`}
+          style:height={`${worldH}px`}
+          style:transform={`translate3d(${Math.round(camera.tx)}px, ${Math.round(camera.ty)}px, 0)`}
         >
-          <!-- Layer 1: Architectural Territory Outlines & Inter-Cluster Contours -->
+          <!-- Layer 1: Inset Zero-Overlap Territory Contours (Crisp Screen-Space SVG) -->
           <svg
             class="sg-svg-layer sg-territories"
-            width={metrics.worldWidth}
-            height={metrics.worldHeight}
-            viewBox={`0 0 ${metrics.worldWidth} ${metrics.worldHeight}`}
+            width={worldW}
+            height={worldH}
+            viewBox={`0 0 ${worldW} ${worldH}`}
             aria-hidden="true"
           >
             {#each topics as topic (topic.id)}
@@ -860,43 +949,25 @@
               {@const isActive = activeTopicId === topic.id}
               {@const isHovered = hoveredTopicId === topic.id}
               {@const isDimmedTopic = activeTopicId !== null && !isActive}
-              {#if contour}
-                {#each contour.paths as pathD}
-                  <path
-                    d={pathD}
-                    fill={token.territoryFill}
-                    fill-opacity={isDimmedTopic ? 0.12 : isActive || isHovered ? 0.95 : 0.65}
-                    stroke={isActive || isHovered ? token.contourActive : token.contour}
-                    stroke-opacity={isDimmedTopic ? 0.16 : isActive || isHovered ? 0.92 : 0.36}
-                    stroke-width={isActive || isHovered ? 1.8 : 1.0}
-                    vector-effect="non-scaling-stroke"
-                    class="sg-territory-path"
-                  />
-                {/each}
+              {#if contour && contour.paths.length > 0}
+                <path
+                  d={contour.paths.join(' ')}
+                  fill={token.territoryFill}
+                  fill-rule="evenodd"
+                  fill-opacity={isDimmedTopic ? 0.14 : isActive || isHovered ? 0.95 : 0.72}
+                  stroke={isActive || isHovered ? token.contourActive : token.contour}
+                  stroke-opacity={isDimmedTopic ? 0.18 : isActive || isHovered ? 0.95 : 0.62}
+                  stroke-width={isActive || isHovered ? 1.75 : 1.15}
+                  stroke-linejoin="round"
+                  class="sg-territory-path"
+                />
               {/if}
-            {/each}
-
-            {#each territory.boundaries as seg}
-              {@const involvesActive = activeTopicId === null || seg.topicA === activeTopicId || seg.topicB === activeTopicId}
-              {@const topicObj = topicById.get(seg.topicA)}
-              {@const tok = getTopicColorToken(topicObj?.color_slot ?? 0, themeKey, topicObj?.dominant_color, preferDominant)}
-              <line
-                x1={seg.x1}
-                y1={seg.y1}
-                x2={seg.x2}
-                y2={seg.y2}
-                stroke={tok.contour}
-                stroke-opacity={involvesActive ? 0.78 : 0.18}
-                stroke-width={involvesActive ? 1.5 : 1}
-                stroke-linecap="round"
-                vector-effect="non-scaling-stroke"
-              />
             {/each}
           </svg>
 
-          <!-- Layer 2: Multi-Modal Adaptive LOD Semantic Cells -->
+          <!-- Layer 2: Crisp Screen-Space Adaptive LOD Semantic Cells (Virtualized) -->
           <div class="sg-cells-layer">
-            {#each cells as cell (cell.item_id)}
+            {#each visibleCells as cell (cell.item_id)}
               {@const topic = topicById.get(cell.topic_id)}
               {@const token = getTopicColorToken(
                 topic?.color_slot ?? 0,
@@ -904,7 +975,7 @@
                 cell.dominant_color ?? topic?.dominant_color,
                 preferDominant
               )}
-              {@const box = cellRect(cell.col, cell.row, metrics)}
+              {@const box = scaledCellRect(cell.col, cell.row, metrics, camScale)}
               {@const isDimmed = filterState.hasFilter && !filterState.matchingIds.has(cell.item_id)}
               {@const isSelected = selectedId === cell.item_id}
               {@const isMultiSelected = selectedIds.has(cell.item_id) || Boolean(cell.item.attachments?.some((a) => selectedIds.has(a.id)))}
@@ -922,20 +993,21 @@
                 {selectedPosts}
                 onSelect={handleCellClick}
                 onActivate={activateCell}
-                onHover={(c) => { hoveredCellId = c?.item_id ?? null; }}
+                onJump={(c) => onJumpItem(c.item)}
+                onHover={handleCellHover}
                 {onItemContextMenu}
                 {onDragError}
               />
             {/each}
           </div>
 
-          <!-- Layer 3: Live Spatial Affinity Overlay (Curved SVG Neighbor Threads) -->
+          <!-- Layer 3: Live Spatial Affinity Overlay (Crisp Screen-Space Curved Neighbor Threads) -->
           {#if affinityArcs.length > 0}
             <svg
               class="sg-svg-layer sg-affinity-layer"
-              width={metrics.worldWidth}
-              height={metrics.worldHeight}
-              viewBox={`0 0 ${metrics.worldWidth} ${metrics.worldHeight}`}
+              width={worldW}
+              height={worldH}
+              viewBox={`0 0 ${worldW} ${worldH}`}
               aria-hidden="true"
             >
               {#each affinityArcs as arc (arc.sourceId + ':' + arc.targetId)}
@@ -947,40 +1019,52 @@
                   preferDominant
                 )}
                 {@const emphasized = hoveredRelatedId === arc.targetId}
+                {@const mutedByHover = hoveredRelatedId !== null && !emphasized}
+                {@const baseOpacity = emphasized ? 0.96 : mutedByHover ? 0.16 : arc.outsideFilter ? 0.45 : 0.44 + arc.score * 0.44}
+                <path
+                  d={arc.path}
+                  fill="none"
+                  stroke="var(--bg-canvas)"
+                  stroke-width={emphasized ? 4.4 : 3.2}
+                  stroke-opacity={mutedByHover ? 0.14 : 0.72}
+                  stroke-linecap="round"
+                />
                 <path
                   d={arc.path}
                   fill="none"
                   stroke={tok.affinityStroke}
-                  stroke-width={emphasized ? 2.2 : 1.35}
-                  stroke-opacity={emphasized ? 0.95 : arc.outsideFilter ? 0.42 : 0.34 + arc.score * 0.46}
-                  stroke-dasharray={arc.outsideFilter ? '4 4' : arc.crossCluster ? 'none' : 'none'}
+                  stroke-width={emphasized ? 2.2 : 1.5}
+                  stroke-opacity={baseOpacity}
+                  stroke-dasharray={arc.outsideFilter ? '4 4' : 'none'}
                   stroke-linecap="round"
-                  vector-effect="non-scaling-stroke"
                 />
                 <circle
                   cx={arc.x2}
                   cy={arc.y2}
-                  r={emphasized ? 4.5 : 3.2}
+                  r={emphasized ? 4.4 : 3.2}
                   fill={tok.swatch}
-                  fill-opacity={emphasized ? 1 : 0.86}
+                  fill-opacity={mutedByHover ? 0.25 : emphasized ? 1 : 0.9}
                   stroke="var(--bg-canvas)"
-                  stroke-width="1.2"
-                  vector-effect="non-scaling-stroke"
+                  stroke-width="1.4"
                 />
               {/each}
             </svg>
           {/if}
 
-          <!-- Layer 4: Quiet Floating 1x Island Labels (only in 1x overview with no topic filter active) -->
-          {#if activeTopicId === null && lod === 1 && labelOpacity > 0.02 && islandLabels.length > 0}
-            <div class="sg-labels-layer" style:opacity={labelOpacity} aria-hidden="true">
+          <!-- Layer 4: Quiet Floating 1x Island Labels (only in 1x overview with no topic filter or active selection) -->
+          {#if activeTopicId === null && !selectedCell && lod === 1 && labelOpacity > 0.02 && islandLabels.length > 0}
+            <div
+              class="sg-labels-layer"
+              style:opacity={labelOpacity}
+              aria-hidden="true"
+            >
               {#each islandLabels as lbl (lbl.topicId)}
                 {@const token = getTopicColorToken(lbl.colorSlot, themeKey, lbl.dominantColor, preferDominant)}
                 <div
                   class="sg-island-label"
-                  style:left={`${lbl.x}px`}
-                  style:top={`${lbl.y}px`}
-                  style:transform={`translate(-50%, -50%) scale(${(1 / Math.max(0.45, camera.scale)).toFixed(3)})`}
+                  style:left={`${Math.round(lbl.x * camScale)}px`}
+                  style:top={`${Math.round(lbl.y * camScale)}px`}
+                  style:transform="translate(-50%, -50%)"
                 >
                   <span class="sg-island-dot" style:background={token.swatch}></span>
                   <span class="sg-island-name">{lbl.label}</span>
@@ -1108,7 +1192,8 @@
               <div><dt>Arrows</dt><dd>Walk 2D neighbors</dd></div>
               <div><dt>+ / - / 0</dt><dd>Zoom &amp; fit map</dd></div>
               <div><dt>/</dt><dd>Filter map</dd></div>
-              <div><dt>Space</dt><dd>Open Lightbox or Inspector</dd></div>
+              <div><dt>Enter / J</dt><dd>Jump to post</dd></div>
+              <div><dt>Space</dt><dd>Preview item</dd></div>
               <div><dt>Shift+S</dt><dd>Keep on Shelf</dd></div>
               <div><dt>Esc</dt><dd>Close detail or clear filter</dd></div>
             </dl>
@@ -1165,7 +1250,7 @@
     min-width: 0;
     min-height: 0;
     display: flex;
-    overflow: hidden;
+    overflow: clip;
   }
 
   .sg-viewport {
@@ -1173,10 +1258,15 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
-    overflow: hidden;
+    overflow: clip;
     background: var(--bg-canvas);
     touch-action: none;
     user-select: none;
+  }
+  .sg-viewport:focus,
+  .sg-viewport:focus-visible {
+    outline: none !important;
+    outline-offset: 0 !important;
   }
   .sg-viewport.can-pan {
     cursor: grab;
@@ -1189,11 +1279,9 @@
     position: absolute;
     left: 0;
     top: 0;
-    transform-origin: 0 0;
-    will-change: transform;
   }
-  .sg-world.animating {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  .sg-world.panning {
+    will-change: transform;
   }
 
   .sg-svg-layer {
@@ -1207,7 +1295,7 @@
     z-index: 1;
   }
   .sg-territory-path {
-    transition: fill-opacity 150ms ease, stroke-opacity 150ms ease, stroke-width 150ms ease;
+    transition: fill-opacity 130ms ease, stroke-opacity 130ms ease, stroke-width 130ms ease;
   }
 
   .sg-cells-layer {

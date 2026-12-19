@@ -2079,7 +2079,8 @@
   }
 
   function addItemActions(
-    entries: ContextMenuEntry[], item: Item, editTags?: () => void, att?: Attachment
+    entries: ContextMenuEntry[], item: Item, editTags?: () => void, att?: Attachment,
+    opts?: { inSemanticGrid?: boolean }
   ) {
     if (item._queued) return;
     entries.push({
@@ -2099,10 +2100,13 @@
         onSelect: () => openReplyThread(item)
       });
     }
-    entries.push({
-      kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
-      onSelect: () => openAroundTime(item)
-    }, { kind: 'divider' }, {
+    if (!opts?.inSemanticGrid) {
+      entries.push({
+        kind: 'action', id: 'around-time', label: 'Saved around this time', icon: 'clock',
+        onSelect: () => openAroundTime(item)
+      });
+    }
+    entries.push({ kind: 'divider' }, {
       kind: 'action', id: 'share', label: att ? fileActionLabels(att.kind, inTauri).share : 'Share…', icon: 'share',
       onSelect: () => att ? shareFiles([att]) : sharePost(item)
     }, {
@@ -2138,12 +2142,24 @@
     e: MouseEvent,
     att: Attachment,
     item: Item,
-    triggerEditTags?: () => void
+    triggerEditTags?: () => void,
+    opts?: { inSemanticGrid?: boolean }
   ) {
     const tauriActive = isTauri();
     const workspace = item.thread_id === activeArena?.collection.thread_id ? arenaViewRef : undefined;
     const isSel = workspace?.isSelected(item.id) ?? selectedIds.has(att.id);
     const entries: ContextMenuEntry[] = [];
+
+    if (opts?.inSemanticGrid && !item._queued) {
+      entries.push({
+        kind: 'action',
+        id: 'jump-to-post',
+        label: 'Jump to post',
+        icon: 'arrow-right',
+        shortcut: 'J',
+        onSelect: () => { void jumpToResult(item); }
+      });
+    }
 
     if (att.kind === 'image' || att.kind === 'video') {
       entries.push({
@@ -2159,7 +2175,7 @@
     if (att.kind === 'image' && !item._queued) {
       entries.push(moreLikeThisAction(() => openQuickFind(null, '', att)));
     }
-    addItemActions(entries, item, triggerEditTags, att);
+    addItemActions(entries, item, triggerEditTags, att, opts);
     entries.push({ kind: 'divider' });
     if (!att.source_offline) entries.push(copyFileAction(item, att));
     if (tauriActive && att.kind === 'image' && !att.source_offline) {
@@ -2205,16 +2221,32 @@
     openContextMenu(e, entries);
   }
 
-  function openItemContextMenu(e: MouseEvent, item: Item, triggerEditTags?: () => void) {
+  function openItemContextMenu(
+    e: MouseEvent,
+    item: Item,
+    triggerEditTags?: () => void,
+    opts?: { inSemanticGrid?: boolean }
+  ) {
     const tauriActive = isTauri();
     const selected = selectedAttachments.filter((file) => file.item_id === item.id);
-    if (selected.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags);
+    if (selected.length === 1) return openAttachmentContextMenu(e, selected[0], item, triggerEditTags, opts);
     const isTabDump = item.metadata?.kind === 'tab_dump';
     const collection = arenaCollections(item)[0];
     const firstLink = item.links?.[0] ?? null;
     const firstAtt = item.attachments?.length === 1 ? item.attachments[0] : null;
     const text = copyableText(item.body, firstLink ?? undefined);
     const entries: ContextMenuEntry[] = [];
+
+    if (opts?.inSemanticGrid && !item._queued) {
+      entries.push({
+        kind: 'action',
+        id: 'jump-to-post',
+        label: 'Jump to post',
+        icon: 'arrow-right',
+        shortcut: 'J',
+        onSelect: () => { void jumpToResult(item); }
+      });
+    }
 
     const visual = matchedAttachments(item).find((file) => file.kind === 'image' || file.kind === 'video');
     if (visual) entries.push({
@@ -2275,7 +2307,12 @@
           });
         }
       }
-      if (text) {
+      const redundantLinkText =
+        opts?.inSemanticGrid &&
+        firstLink &&
+        text &&
+        (text.trim() === (firstLink.canonical_url || firstLink.url).trim() || text.trim() === firstLink.url.trim());
+      if (text && !redundantLinkText) {
         entries.push({
           kind: 'action',
           id: 'copy-text',
@@ -2313,7 +2350,7 @@
 
     entries.push({ kind: 'divider' });
 
-    addItemActions(entries, item, triggerEditTags);
+    addItemActions(entries, item, triggerEditTags, undefined, opts);
     const pin = !isTabDump && itemHubPin(item);
     if (pin) entries.push(pin.entry);
     if (firstAtt) {
@@ -6205,8 +6242,8 @@
                 onAddToShelf={(item, att) => void keepOnShelf(item, att)}
                 onAddItemsToShelf={(clusterItems) => void keepItemsOnShelf(clusterItems)}
                 onDownloadAttachment={handleDownloadSingleAttachment}
-                onItemContextMenu={(e, item) => openItemContextMenu(e, item)}
-                onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item)}
+                onItemContextMenu={(e, item) => openItemContextMenu(e, item, undefined, { inSemanticGrid: true })}
+                onAttachmentContextMenu={(e, att, item) => openAttachmentContextMenu(e, att, item, undefined, { inSemanticGrid: true })}
                 onDragError={(msg) => showToast(msg)}
               />
             {:else if loadingFeed && filteredItems.length === 0}

@@ -44,7 +44,8 @@ func (s *Server) handleCopyItems(w http.ResponseWriter, r *http.Request) {
 		if path == "" {
 			return ""
 		}
-		for _, suffix := range []string{".jpg", media.SpriteFilenameSuffix, "_sprite.jpg"} {
+		suffixes := append([]string{".jpg", media.SpriteFilenameSuffix}, media.LegacySpriteFilenameSuffixes...)
+		for _, suffix := range suffixes {
 			if path != filepath.Join(s.store.DerivedDir, oldID+suffix) {
 				continue
 			}
