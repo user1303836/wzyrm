@@ -82,7 +82,22 @@ func (s *Server) handlePreviewMergeChannels(w http.ResponseWriter, r *http.Reque
 		mapDBError(w, err)
 		return
 	}
+	s.annotateMergePreviewViewsConflict(preview)
 	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) annotateMergePreviewViewsConflict(preview *model.MergeChannelsPreview) {
+	if preview == nil || !preview.NameValid || preview.TargetSlug == "" || preview.ReusingChannelID != nil || !s.store.EnableViewsMirror {
+		return
+	}
+	srcSlugs := make([]string, len(preview.Sources))
+	for i, src := range preview.Sources {
+		srcSlugs[i] = src.Slug
+	}
+	if errors.Is(s.store.CheckMergeTargetViewAvailable(srcSlugs, preview.TargetSlug), os.ErrExist) {
+		preview.NameValid = false
+		preview.NameError = "A folder or file already exists at the target channel location in views."
+	}
 }
 
 func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +122,7 @@ func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
 			mapDBError(w, err)
 			return
 		}
+		s.annotateMergePreviewViewsConflict(preview)
 		writeJSON(w, http.StatusOK, preview)
 		return
 	}
@@ -142,9 +158,16 @@ func (s *Server) handleMergeChannels(w http.ResponseWriter, r *http.Request) {
 		s.bus.Publish(ev)
 	}
 
-	// Best-effort offline cache hydration if the merged target channel is pinned offline.
+	// Best-effort async offline cache hydration so large remote/external channels
+	// never block or time out the HTTP merge response.
 	if result.Counts.OfflinePinsMigrated > 0 || s.isChannelOfflinePinned(r.Context(), result.TargetChannel.ID) {
-		s.hydrateMergedChannelOfflinePin(r.Context(), result.TargetChannel.ID, auth.ActorID)
+		targetID := result.TargetChannel.ID
+		actorID := auth.ActorID
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			s.hydrateMergedChannelOfflinePin(bgCtx, targetID, actorID)
+		}()
 	}
 
 	writeJSON(w, http.StatusOK, result)

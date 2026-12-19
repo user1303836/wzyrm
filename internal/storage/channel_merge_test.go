@@ -173,3 +173,129 @@ func TestMergeChannelViewsPreservesOfflineExternalSymlinksAndCleansStale(t *test
 		}
 	}
 }
+
+func TestMergeChannelViewsCrashRecoveryReconcile(t *testing.T) {
+	ctx := t.Context()
+	day := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("rolled back brand-new target restores sources and removes orphan", func(t *testing.T) {
+		mgr := newTestViewsManager(t)
+		hA, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("alpha-file")))
+		hB, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("beta-file")))
+		_ = mgr.EnsureViewSymlink("crash-a", "managed", hA, "", "a.txt", day)
+		_ = mgr.EnsureViewSymlink("crash-b", "managed", hB, "", "b.txt", day)
+
+		files := []MergeViewFile{
+			{ID: "a1", OldChannelSlug: "crash-a", StorageMode: "managed", BlobHash: hA, Filename: "a.txt", CreatedAt: day, AttachedAt: day},
+			{ID: "b1", OldChannelSlug: "crash-b", StorageMode: "managed", BlobHash: hB, Filename: "b.txt", CreatedAt: day, AttachedAt: day},
+		}
+		// Simulate SIGKILL right after MergeChannelViews returns (before undo or cleanup runs).
+		if _, _, err := mgr.MergeChannelViews([]string{"crash-a", "crash-b"}, "crash-c", files); err != nil {
+			t.Fatal(err)
+		}
+
+		// SQLite rolled back -> crash-a and crash-b are still live; crash-c does not exist.
+		mgr.ReconcileMergeViews([]string{"crash-a", "crash-b"})
+
+		if _, err := os.Lstat(filepath.Join(mgr.ViewsDir, "crash-c")); !os.IsNotExist(err) {
+			t.Fatalf("orphan uncommitted views/crash-c survived reconcile: %v", err)
+		}
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-a", hA, "", "a.txt", day)); err != nil || string(got) != "alpha-file" {
+			t.Fatalf("crash-a view not restored: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-b", hB, "", "b.txt", day)); err != nil || string(got) != "beta-file" {
+			t.Fatalf("crash-b view not restored: %q, %v", got, err)
+		}
+
+		// Retrying the merge now succeeds cleanly (no permanent 409 / ErrExist).
+		_, cleanup, err := mgr.MergeChannelViews([]string{"crash-a", "crash-b"}, "crash-c", files)
+		if err != nil {
+			t.Fatalf("retry MergeChannelViews after crash recovery failed: %v", err)
+		}
+		if err := cleanup(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("rolled back keep-source-name restores original source dir", func(t *testing.T) {
+		mgr := newTestViewsManager(t)
+		hA, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("alpha-only")))
+		hB, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("beta-only")))
+		_ = mgr.EnsureViewSymlink("crash-a", "managed", hA, "", "a.txt", day)
+		_ = mgr.EnsureViewSymlink("crash-b", "managed", hB, "", "b.txt", day)
+
+		files := []MergeViewFile{
+			{ID: "a1", OldChannelSlug: "crash-a", StorageMode: "managed", BlobHash: hA, Filename: "a.txt", CreatedAt: day, AttachedAt: day},
+			{ID: "b1", OldChannelSlug: "crash-b", StorageMode: "managed", BlobHash: hB, Filename: "b.txt", CreatedAt: day, AttachedAt: day},
+		}
+		if _, _, err := mgr.MergeChannelViews([]string{"crash-a", "crash-b"}, "crash-a", files); err != nil {
+			t.Fatal(err)
+		}
+
+		mgr.ReconcileMergeViews([]string{"crash-a", "crash-b"})
+
+		if _, err := os.Lstat(mgr.ViewSymlinkPath("crash-a", hB, "", "b.txt", day)); !os.IsNotExist(err) {
+			t.Fatalf("uncommitted beta symlink leaked into crash-a after rollback: %v", err)
+		}
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-a", hA, "", "a.txt", day)); err != nil || string(got) != "alpha-only" {
+			t.Fatalf("crash-a view lost: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-b", hB, "", "b.txt", day)); err != nil || string(got) != "beta-only" {
+			t.Fatalf("crash-b view lost: %q, %v", got, err)
+		}
+	})
+
+	t.Run("committed crash keeps target and rescues user regular files", func(t *testing.T) {
+		mgr := newTestViewsManager(t)
+		hA, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("alpha-commit")))
+		hB, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("beta-commit")))
+		_ = mgr.EnsureViewSymlink("crash-a", "managed", hA, "", "a.txt", day)
+		_ = mgr.EnsureViewSymlink("crash-b", "managed", hB, "", "b.txt", day)
+		_ = os.WriteFile(filepath.Join(mgr.ViewsDir, "crash-a", "notes.txt"), []byte("precious"), 0o600)
+
+		files := []MergeViewFile{
+			{ID: "a1", OldChannelSlug: "crash-a", StorageMode: "managed", BlobHash: hA, Filename: "a.txt", CreatedAt: day, AttachedAt: day},
+			{ID: "b1", OldChannelSlug: "crash-b", StorageMode: "managed", BlobHash: hB, Filename: "b.txt", CreatedAt: day, AttachedAt: day},
+		}
+		if _, _, err := mgr.MergeChannelViews([]string{"crash-a", "crash-b"}, "crash-c", files); err != nil {
+			t.Fatal(err)
+		}
+
+		// SQLite committed -> crash-c is live, crash-a and crash-b are gone.
+		mgr.ReconcileMergeViews([]string{"crash-c"})
+
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-c", hA, "", "a.txt", day)); err != nil || string(got) != "alpha-commit" {
+			t.Fatalf("committed target view missing a.txt: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(mgr.ViewsDir, "crash-c", "notes.txt")); err != nil || string(got) != "precious" {
+			t.Fatalf("user file from .merge-old not rescued into target: %q, %v", got, err)
+		}
+	})
+
+	t.Run("unjournaled manual crash artifacts recover cleanly without touching user dirs", func(t *testing.T) {
+		mgr := newTestViewsManager(t)
+		hA, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("manual-a")))
+		hB, _, _ := mgr.Store.Put(ctx, bytes.NewReader([]byte("manual-b")))
+		_ = mgr.EnsureViewSymlink("crash-a", "managed", hA, "", "a.txt", day)
+		_ = mgr.EnsureViewSymlink("crash-b", "managed", hB, "", "b.txt", day)
+		_ = mgr.EnsureViewSymlink("crash-c", "managed", hA, "", "a.txt", day)
+		_ = os.Rename(filepath.Join(mgr.ViewsDir, "crash-a"), filepath.Join(mgr.ViewsDir, ".merge-old-deadbeef-crash-a"))
+		_ = os.Rename(filepath.Join(mgr.ViewsDir, "crash-b"), filepath.Join(mgr.ViewsDir, ".merge-old-deadbeef-crash-b"))
+		// Unrelated directory containing a regular user file MUST remain untouched.
+		occupied := filepath.Join(mgr.ViewsDir, "occupied")
+		_ = os.MkdirAll(occupied, 0o755)
+		_ = os.WriteFile(filepath.Join(occupied, "keep.txt"), []byte("do-not-delete"), 0o600)
+
+		mgr.ReconcileMergeViews([]string{"crash-a", "crash-b"})
+
+		if _, err := os.Lstat(filepath.Join(mgr.ViewsDir, "crash-c")); !os.IsNotExist(err) {
+			t.Fatalf("orphan symlink-only views/crash-c not swept: %v", err)
+		}
+		if got, err := os.ReadFile(mgr.ViewSymlinkPath("crash-a", hA, "", "a.txt", day)); err != nil || string(got) != "manual-a" {
+			t.Fatalf("unjournaled crash-a not restored: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(occupied, "keep.txt")); err != nil || string(got) != "do-not-delete" {
+			t.Fatalf("unrelated user dir damaged: %q, %v", got, err)
+		}
+	})
+}

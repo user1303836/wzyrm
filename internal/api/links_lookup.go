@@ -9,8 +9,7 @@ import (
 
 // A nil list grants all channels. A narrower item grant can accompany the
 // legacy channels:read permission used to populate the clipper's channel menu.
-func readableChannels(w http.ResponseWriter, r *http.Request) ([]string, bool) {
-	scopes := authFromCtx(r.Context()).Scopes
+func readableChannelsFromScopes(scopes []string) ([]string, bool) {
 	if db.TokenHasScope(scopes, "items:read:*") {
 		return nil, true
 	}
@@ -23,6 +22,17 @@ func readableChannels(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 		}
 	}
 	if len(channels) != 0 || db.TokenHasScope(scopes, "channels:read:*") {
+		return channels, true
+	}
+	return nil, false
+}
+
+func readableChannels(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+	a := authFromCtx(r.Context())
+	if a.IsToken {
+		a.reloadTokenScopes(r.Context())
+	}
+	if channels, ok := readableChannelsFromScopes(a.Scopes); ok {
 		return channels, true
 	}
 	writeError(w, http.StatusForbidden, "missing required scope: items:read or channels:read")

@@ -38,15 +38,16 @@ type ctxKey string
 const authCtxKey ctxKey = "wzyrm_auth"
 
 type AuthInfo struct {
-	ActorID    string
-	Scopes     []string
-	IsToken    bool
-	TokenID    string
-	IsDevice   bool
-	DeviceID   string
-	DeviceName string
-	LocalOwner bool
-	FromCookie bool
+	ActorID       string
+	Scopes        []string
+	IsToken       bool
+	TokenID       string
+	IsDevice      bool
+	DeviceID      string
+	DeviceName    string
+	LocalOwner    bool
+	FromCookie    bool
+	refreshScopes func(context.Context) ([]string, error)
 }
 
 // IdentityResolver optionally resolves Tailscale WhoIs identity (e.g. from tsnet).
@@ -705,11 +706,15 @@ func (s *Server) authenticate(r *http.Request) (AuthInfo, string, bool) {
 		if err != nil {
 			return AuthInfo{}, "unauthorized", false
 		}
+		tokID := tok.ID
 		return AuthInfo{
 			ActorID: tok.ActorID,
 			Scopes:  tok.Scopes,
 			IsToken: true,
-			TokenID: tok.ID,
+			TokenID: tokID,
+			refreshScopes: func(ctx context.Context) ([]string, error) {
+				return s.db.TokenScopes(ctx, tokID)
+			},
 		}, "", true
 	}
 
@@ -770,9 +775,25 @@ func authFromCtx(ctx context.Context) AuthInfo {
 	return AuthInfo{}
 }
 
+func (a *AuthInfo) reloadTokenScopes(ctx context.Context) bool {
+	if !a.IsToken || a.refreshScopes == nil {
+		return false
+	}
+	fresh, err := a.refreshScopes(ctx)
+	if err != nil {
+		a.Scopes = nil
+		return true
+	}
+	a.Scopes = fresh
+	return true
+}
+
 func requireScope(w http.ResponseWriter, r *http.Request, scope string) (AuthInfo, bool) {
 	a := authFromCtx(r.Context())
 	if !db.TokenHasScope(a.Scopes, scope) {
+		if a.reloadTokenScopes(r.Context()) && db.TokenHasScope(a.Scopes, scope) {
+			return a, true
+		}
 		writeError(w, http.StatusForbidden, "missing required scope: "+scope)
 		return a, false
 	}
@@ -781,10 +802,19 @@ func requireScope(w http.ResponseWriter, r *http.Request, scope string) (AuthInf
 
 func requireAnyScope(w http.ResponseWriter, r *http.Request, scopes ...string) (AuthInfo, bool) {
 	a := authFromCtx(r.Context())
-	for _, sc := range scopes {
-		if db.TokenHasScope(a.Scopes, sc) {
-			return a, true
+	hasAny := func(have []string) bool {
+		for _, sc := range scopes {
+			if db.TokenHasScope(have, sc) {
+				return true
+			}
 		}
+		return false
+	}
+	if hasAny(a.Scopes) {
+		return a, true
+	}
+	if a.reloadTokenScopes(r.Context()) && hasAny(a.Scopes) {
+		return a, true
 	}
 	writeError(w, http.StatusForbidden, "missing required scope: "+strings.Join(scopes, " or "))
 	return a, false
@@ -792,13 +822,22 @@ func requireAnyScope(w http.ResponseWriter, r *http.Request, scopes ...string) (
 
 func requireAnyItemWriteScope(w http.ResponseWriter, r *http.Request) (AuthInfo, bool) {
 	a := authFromCtx(r.Context())
-	if db.TokenHasScope(a.Scopes, "items:write") {
+	hasWrite := func(have []string) bool {
+		if db.TokenHasScope(have, "items:write") {
+			return true
+		}
+		for _, sc := range have {
+			if strings.HasPrefix(sc, "items:write:") && len(sc) > len("items:write:") {
+				return true
+			}
+		}
+		return false
+	}
+	if hasWrite(a.Scopes) {
 		return a, true
 	}
-	for _, sc := range a.Scopes {
-		if strings.HasPrefix(sc, "items:write:") && len(sc) > len("items:write:") {
-			return a, true
-		}
+	if a.reloadTokenScopes(r.Context()) && hasWrite(a.Scopes) {
+		return a, true
 	}
 	writeError(w, http.StatusForbidden, "missing required scope: items:write")
 	return a, false

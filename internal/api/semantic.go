@@ -222,6 +222,19 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 
 	// Normalize readable channel scopes and build canonical authScopeKey.
 	readableSet, authScopeKey, normalizedReadable := normalizeReadableChannels(channels)
+	refreshReadable := func() bool {
+		a := authFromCtx(r.Context())
+		if !a.reloadTokenScopes(r.Context()) {
+			return false
+		}
+		freshCh, ok := readableChannelsFromScopes(a.Scopes)
+		if !ok {
+			return false
+		}
+		channels = freshCh
+		readableSet, authScopeKey, normalizedReadable = normalizeReadableChannels(channels)
+		return true
+	}
 
 	ctx := r.Context()
 	channelParam := strings.TrimSpace(p.Get("channel"))
@@ -236,8 +249,10 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if channels != nil && !readableSet[strings.ToLower(chSlug)] {
-			writeError(w, http.StatusForbidden, "missing required scope: items:read:"+chSlug)
-			return
+			if !(refreshReadable() && (channels == nil || readableSet[strings.ToLower(chSlug)])) {
+				writeError(w, http.StatusForbidden, "missing required scope: items:read:"+chSlug)
+				return
+			}
 		}
 		resolvedChannelID = chID
 		resolvedChannelSlug = chSlug
@@ -256,8 +271,10 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if channels != nil && !readableSet[strings.ToLower(thSlug)] {
-			writeError(w, http.StatusForbidden, "missing required scope: items:read:"+thSlug)
-			return
+			if !(refreshReadable() && (channels == nil || readableSet[strings.ToLower(thSlug)])) {
+				writeError(w, http.StatusForbidden, "missing required scope: items:read:"+thSlug)
+				return
+			}
 		}
 		if resolvedChannelID != "" && th.ChannelID != resolvedChannelID {
 			threadChannelMismatch = true
@@ -434,8 +451,8 @@ func (s *Server) fetchSemanticListItems(
 		merged := make([]model.Item, 0, limit)
 		total := 0
 		for _, slug := range normalizedReadable {
-			cid, _, err := s.db.ResolveChannel(ctx, slug)
-			if err != nil {
+			cid, resolvedSlug, err := s.db.ResolveChannelExact(ctx, slug)
+			if err != nil || !strings.EqualFold(resolvedSlug, slug) {
 				continue
 			}
 			f := baseFilter

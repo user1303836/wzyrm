@@ -308,6 +308,47 @@ func tokenIDFromContext(ctx context.Context) string {
 	return id
 }
 
+// ResolveChannelExact resolves only live channels by ID or slug without following
+// merge redirects. Security/scope mapping MUST use this so a stale per-channel scope
+// cannot follow a redirect into a merged channel containing ungranted items.
+func (d *DB) ResolveChannelExact(ctx context.Context, idOrSlug string) (id, slug string, err error) {
+	return resolveChannelExactQ(ctx, d.sql, idOrSlug)
+}
+
+// ChannelLineageIDs resolves idOrSlug to its live target channel ID plus every
+// historical/intermediate channel ID redirected into that target. Used by filtered
+// WebSocket replay so reconnecting with a pre-merge ID replays pre-merge, intermediate,
+// and post-merge events in strict sequence order.
+func (d *DB) ChannelLineageIDs(ctx context.Context, idOrSlug string) ([]string, error) {
+	ref := strings.TrimSpace(idOrSlug)
+	targetID, _, err := d.ResolveChannel(ctx, ref)
+	if err != nil {
+		if ref != "" {
+			return []string{ref}, err
+		}
+		return nil, err
+	}
+	ids := []string{targetID}
+	seen := map[string]bool{targetID: true}
+	rows, qErr := d.sql.QueryContext(ctx, `SELECT source_key FROM channel_redirects WHERE source_kind = 'id' AND target_channel_id = ?`, targetID)
+	if qErr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var srcID string
+			if rows.Scan(&srcID) == nil && srcID != "" && !seen[srcID] {
+				seen[srcID] = true
+				ids = append(ids, srcID)
+			}
+		}
+	}
+	return ids, nil
+}
+
+// TokenScopes reloads the current live scopes for an active API token from SQLite.
+func (d *DB) TokenScopes(ctx context.Context, tokenID string) ([]string, error) {
+	return tokenScopesForTx(ctx, d.sql, tokenID, nil)
+}
+
 func tokenScopesForTx(ctx context.Context, q sqlQueryer, tokenID string, fallback []string) ([]string, error) {
 	if tokenID == "" {
 		tokenID = tokenIDFromContext(ctx)
@@ -639,6 +680,82 @@ func (d *DB) computeMergeStatsQ(ctx context.Context, q sqlQueryer, sources []mod
 	return summaries, counts, nil
 }
 
+func normalizeMergeDisplayName(name string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "#"))
+}
+
+// resolveMergeTargetMatchQ determines whether a merge reuses one of the selected
+// source channels (matching by slug first, then by exact case-insensitive display
+// name when no explicit slug was provided) and rejects collisions with any unselected
+// channel by either slug or normalized display name.
+func resolveMergeTargetMatchQ(
+	ctx context.Context,
+	q sqlQueryer,
+	sources []model.Channel,
+	targetName, targetSlug string,
+	hasExplicitSlug bool,
+) (reused *model.Channel, resolvedSlug string, conflictID, conflictSlug, conflictMsg string, err error) {
+	resolvedSlug = targetSlug
+
+	// 1. Exact slug match among selected sources.
+	for i := range sources {
+		if sources[i].Slug == targetSlug {
+			ch := sources[i]
+			reused = &ch
+			break
+		}
+	}
+
+	// 2. Fallback: exact case-insensitive display-name match among selected sources
+	// (e.g. legacy accented/CJK channels whose stored slug differs from mergeSlugify).
+	if reused == nil && !hasExplicitSlug && targetName != "" {
+		var matches []model.Channel
+		for _, src := range sources {
+			if strings.EqualFold(normalizeMergeDisplayName(src.Name), targetName) {
+				matches = append(matches, src)
+			}
+		}
+		if len(matches) == 1 {
+			ch := matches[0]
+			reused = &ch
+			resolvedSlug = ch.Slug
+		}
+	}
+
+	sourceIDs := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		sourceIDs[src.ID] = true
+	}
+
+	rows, qErr := q.QueryContext(ctx, `SELECT id, slug, name FROM channels`)
+	if qErr != nil {
+		return nil, "", "", "", "", qErr
+	}
+	defer rows.Close()
+
+	checkNameConflict := reused == nil || !strings.EqualFold(normalizeMergeDisplayName(reused.Name), targetName)
+	for rows.Next() {
+		var id, slug, name string
+		if sErr := rows.Scan(&id, &slug, &name); sErr != nil {
+			return nil, "", "", "", "", sErr
+		}
+		if sourceIDs[id] {
+			continue
+		}
+		if slug == resolvedSlug {
+			return nil, resolvedSlug, id, slug, fmt.Sprintf("Channel #%s already exists. Include it in the merge or choose a different name.", slug), nil
+		}
+		if checkNameConflict && targetName != "" && strings.EqualFold(normalizeMergeDisplayName(name), targetName) {
+			return nil, resolvedSlug, id, slug, fmt.Sprintf("Channel %q (#%s) already exists. Include it in the merge or choose a different name.", strings.TrimSpace(name), slug), nil
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		return nil, "", "", "", "", rErr
+	}
+
+	return reused, resolvedSlug, "", "", "", nil
+}
+
 func (d *DB) PreviewMergeChannels(ctx context.Context, in MergeChannelsInput) (*model.MergeChannelsPreview, error) {
 	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -668,29 +785,25 @@ func (d *DB) PreviewMergeChannels(ctx context.Context, in MergeChannelsInput) (*
 			preview.NameValid = false
 			preview.NameError = strings.TrimPrefix(idErr.Error(), ErrInvalidInput.Error()+": ")
 		} else {
-			preview.TargetName = name
-			preview.TargetSlug = slug
-			sourceBySlug := make(map[string]model.Channel, len(sources))
-			for _, s := range sources {
-				sourceBySlug[s.Slug] = s
+			reused, resolvedSlug, conflictID, conflictSlug, conflictMsg, matchErr := resolveMergeTargetMatchQ(
+				ctx, tx, sources, name, slug, strings.TrimSpace(in.Slug) != "",
+			)
+			if matchErr != nil {
+				return nil, matchErr
 			}
-			if match, ok := sourceBySlug[slug]; ok {
-				reusedID = match.ID
-				preview.ReusingChannelID = &reusedID
-				preview.NameValid = true
+			preview.TargetName = name
+			preview.TargetSlug = resolvedSlug
+			if conflictID != "" {
+				preview.NameValid = false
+				preview.ConflictChannelID = conflictID
+				preview.ConflictChannelSlug = conflictSlug
+				preview.NameError = conflictMsg
 			} else {
-				var existingID, existingSlug string
-				err := tx.QueryRowContext(ctx, `SELECT id, slug FROM channels WHERE slug = ?`, slug).Scan(&existingID, &existingSlug)
-				if err == nil {
-					preview.NameValid = false
-					preview.ConflictChannelID = existingID
-					preview.ConflictChannelSlug = existingSlug
-					preview.NameError = fmt.Sprintf("Channel #%s already exists. Include it in the merge or choose a different name.", existingSlug)
-				} else if errors.Is(err, sql.ErrNoRows) {
-					preview.NameValid = true
-				} else {
-					return nil, err
+				if reused != nil {
+					reusedID = reused.ID
+					preview.ReusingChannelID = &reusedID
 				}
+				preview.NameValid = true
 			}
 		}
 	}
@@ -732,23 +845,15 @@ func (d *DB) MergeChannels(ctx context.Context, in MergeChannelsInput, actorID s
 		return nil, nil, nil, err
 	}
 
-	var reusedTarget *model.Channel
-	for i := range sources {
-		if sources[i].Slug == targetSlug {
-			ch := sources[i]
-			reusedTarget = &ch
-			break
-		}
+	reusedTarget, resolvedSlug, conflictID, _, conflictMsg, err := resolveMergeTargetMatchQ(
+		ctx, tx, sources, targetName, targetSlug, strings.TrimSpace(in.Slug) != "",
+	)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	if reusedTarget == nil {
-		var existingSlug string
-		err := tx.QueryRowContext(ctx, `SELECT slug FROM channels WHERE slug = ?`, targetSlug).Scan(&existingSlug)
-		if err == nil {
-			return nil, nil, nil, fmt.Errorf("%w: channel #%s already exists. Include it in the merge or choose a different name", ErrConflict, existingSlug)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, nil, err
-		}
+	targetSlug = resolvedSlug
+	if conflictID != "" {
+		return nil, nil, nil, fmt.Errorf("%w: %s", ErrConflict, conflictMsg)
 	}
 
 	if in.SetCategory && in.CategoryID != nil && *in.CategoryID != "" {
@@ -1333,7 +1438,14 @@ func rewriteTokenScopesForMerge(scopes []string, sourceSlugs []string, targetSlu
 		}
 		hasAll := len(sourceSlugs) > 0
 		for _, src := range sourceSlugs {
-			if !slices.Contains(scopes, prefix+src) {
+			found := false
+			for _, sc := range scopes {
+				if slug, ok := strings.CutPrefix(sc, prefix); ok && strings.EqualFold(slug, src) {
+					found = true
+					break
+				}
+			}
+			if !found {
 				hasAll = false
 				break
 			}

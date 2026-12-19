@@ -706,7 +706,7 @@ func TestMergeChannelsViewsRollbackOnOccupiedDirAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Occupied target dir in views/ with real user file -> 409, nothing touched.
+	// 1. Occupied target dir in views/ with real user file -> preview flags name_valid=false AND commit returns 409, nothing touched.
 	occupiedDir := filepath.Join(s.store.ViewsDir, "occupied")
 	if err := os.MkdirAll(occupiedDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -714,6 +714,23 @@ func TestMergeChannelsViewsRollbackOnOccupiedDirAndCancel(t *testing.T) {
 	userFile := filepath.Join(occupiedDir, "user.txt")
 	if err := os.WriteFile(userFile, []byte("precious"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path   string
+		dryRun bool
+	}{
+		{"/api/v1/channels/merge/preview", false},
+		{"/api/v1/channels/merge", true},
+	} {
+		var prev model.MergeChannelsPreview
+		postJSONMergeTest(t, h, tc.path, map[string]any{
+			"source_channel_ids": []string{alpha.ID, beta.ID},
+			"name":               "Occupied",
+			"dry_run":            tc.dryRun,
+		}, nil, http.StatusOK, &prev)
+		if prev.NameValid || !strings.Contains(prev.NameError, "views") {
+			t.Fatalf("%s (dry_run=%v) missed occupied views dir: %+v", tc.path, tc.dryRun, prev)
+		}
 	}
 	postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
 		"source_channel_ids": []string{alpha.ID, beta.ID},
@@ -964,4 +981,196 @@ func TestMergeChannelsScopedReaderCannotEscalateAndCaptureIDUnrelatedConflicts(t
 		"capture_id": "cap-unique-1",
 		"body":       "capture payload",
 	}, nil, http.StatusConflict, nil)
+}
+
+func TestMergeChannelsRedTeamRegressions(t *testing.T) {
+	t.Run("EXP-02b semantic grid never follows redirects on token scope slugs", func(t *testing.T) {
+		s, d := newTestServer(t)
+		h := s.Handler()
+		ctx := t.Context()
+
+		secA := createChannelForMergeTest(t, h, "sec-a")
+		secB := createChannelForMergeTest(t, h, "sec-b")
+		_, _, _ = d.CreateItem(ctx, db.CreateItemInput{ChannelID: secA.ID, Body: "PUBLIC_ALPHA_DATA"})
+		_, _, _ = d.CreateItem(ctx, db.CreateItemInput{ChannelID: secB.ID, Body: "TOP_SECRET_BETA_DATA_999"})
+
+		postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+			"source_channel_ids": []string{secA.ID, secB.ID},
+			"name":               "sec-merged",
+		}, nil, http.StatusOK, nil)
+
+		// Even if a token holding old scope slugs exists after merge (automation/restored token),
+		// GET /api/v1/semantic-grid must NEVER follow channel_redirects on normalizedReadable slugs.
+		staleTok := createTokenForTest(t, h, "stale-sec-a", []string{"items:read:sec-a", "channels:read:sec-a"})
+		rec := doReq(h, http.MethodGet, "/api/v1/semantic-grid", nil, map[string]string{"Authorization": "Bearer " + staleTok})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/semantic-grid returned %d: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "TOP_SECRET_BETA_DATA_999") || strings.Contains(rec.Body.String(), "PUBLIC_ALPHA_DATA") {
+			t.Fatalf("semantic-grid leaked merged channel items via stale scope slug: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("EXP-03 authorized dual-source scoped token never falsely 403s during concurrent merge", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		h := s.Handler()
+
+		for round := range 6 {
+			chA := createChannelForMergeTest(t, h, fmt.Sprintf("race-a-%d", round))
+			chB := createChannelForMergeTest(t, h, fmt.Sprintf("race-b-%d", round))
+			tok := createTokenForTest(t, h, fmt.Sprintf("dual-%d", round), []string{
+				"channels:read",
+				"items:write:" + chA.Slug,
+				"items:write:" + chB.Slug,
+			})
+			hdrs := map[string]string{
+				"Content-Type":  "application/json",
+				"Authorization": "Bearer " + tok,
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var forbiddenCount atomic.Int32
+			for i := range 20 {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					target := chA.Slug
+					if i%2 == 1 {
+						target = chB.Slug
+					}
+					body := fmt.Sprintf(`{"body":"round-%d-msg-%d"}`, round, i)
+					rec := doReq(h, http.MethodPost, "/api/v1/channels/"+target+"/items", strings.NewReader(body), hdrs)
+					if rec.Code != http.StatusCreated {
+						forbiddenCount.Add(1)
+						t.Errorf("round %d write %d to %s returned %d: %s", round, i, target, rec.Code, rec.Body.String())
+					}
+				}(i)
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+					"source_channel_ids": []string{chA.ID, chB.ID},
+					"name":               fmt.Sprintf("race-c-%d", round),
+				}, nil, http.StatusOK, nil)
+			}()
+
+			close(start)
+			wg.Wait()
+			if forbiddenCount.Load() != 0 {
+				t.Fatalf("round %d had %d false rejections on authorized dual-source token", round, forbiddenCount.Load())
+			}
+		}
+	})
+
+	t.Run("EXP-11b WS reconnect replay across chained merges delivers pre-merge and intermediate events", func(t *testing.T) {
+		s, d := newTestServer(t)
+		h := s.Handler()
+		ctx := t.Context()
+
+		chA := createChannelForMergeTest(t, h, "ws-a")
+		chB := createChannelForMergeTest(t, h, "ws-b")
+		chD := createChannelForMergeTest(t, h, "ws-d")
+
+		seqBefore, err := d.LatestSeq(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var itPreA, itC, itE model.Item
+		postJSONMergeTest(t, h, "/api/v1/channels/"+chA.ID+"/items", map[string]any{"body": "pre-merge A"}, nil, http.StatusCreated, &itPreA)
+
+		var merge1 model.MergeChannelsResult
+		postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+			"source_channel_ids": []string{chA.ID, chB.ID},
+			"name":               "ws-c",
+		}, nil, http.StatusOK, &merge1)
+
+		postJSONMergeTest(t, h, "/api/v1/channels/"+merge1.TargetChannel.ID+"/items", map[string]any{"body": "intermediate C"}, nil, http.StatusCreated, &itC)
+
+		var merge2 model.MergeChannelsResult
+		postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+			"source_channel_ids": []string{merge1.TargetChannel.ID, chD.ID},
+			"name":               "ws-e",
+		}, nil, http.StatusOK, &merge2)
+
+		postJSONMergeTest(t, h, "/api/v1/channels/"+merge2.TargetChannel.ID+"/items", map[string]any{"body": "final E"}, nil, http.StatusCreated, &itE)
+
+		ts := httptest.NewServer(h)
+		t.Cleanup(ts.Close)
+		wsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(wsCtx, fmt.Sprintf("ws%s/api/v1/events?channels=%s&since_seq=%d", strings.TrimPrefix(ts.URL, "http"), chA.ID, seqBefore), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+
+		var sawPreA, sawC, sawE bool
+		var mergeCount int
+		var lastSeq int64
+		for !sawE {
+			var ev model.Event
+			if err := wsjson.Read(wsCtx, conn, &ev); err != nil {
+				t.Fatalf("ws replay read: %v", err)
+			}
+			if ev.Seq <= lastSeq {
+				t.Fatalf("out-of-order replay seq: %d <= %d (%+v)", ev.Seq, lastSeq, ev)
+			}
+			lastSeq = ev.Seq
+			switch {
+			case ev.Type == "channel.merged":
+				mergeCount++
+			case ev.Type == "item.created" && ev.ItemID == itPreA.ID:
+				sawPreA = true
+			case ev.Type == "item.created" && ev.ItemID == itC.ID:
+				sawC = true
+			case ev.Type == "item.created" && ev.ItemID == itE.ID:
+				sawE = true
+			}
+		}
+		if !sawPreA || !sawC || !sawE || mergeCount != 2 {
+			t.Fatalf("incomplete chained-merge replay: preA=%v C=%v E=%v merges=%d", sawPreA, sawC, sawE, mergeCount)
+		}
+	})
+
+	t.Run("offline pin hydration runs asynchronously without blocking HTTP merge", func(t *testing.T) {
+		s, d := newTestServer(t)
+		h := s.Handler()
+		ctx := t.Context()
+
+		pinA := createChannelForMergeTest(t, h, "pin-a")
+		pinB := createChannelForMergeTest(t, h, "pin-b")
+		_ = uploadFileItem(t, h, pinA.Slug, "a.bin", []byte("offline-bytes"), "pinned")
+		if _, err := d.AddOfflinePin(ctx, "channel", pinA.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold offlinePinMu across the merge HTTP request; if hydration ran synchronously
+		// under offlinePinMu this call would deadlock/hang.
+		s.offlinePinMu.Lock()
+		done := make(chan int, 1)
+		go func() {
+			raw, _ := json.Marshal(map[string]any{
+				"source_channel_ids": []string{pinA.ID, pinB.ID},
+				"name":               "pin-merged",
+			})
+			rec := doReq(h, http.MethodPost, "/api/v1/channels/merge", bytes.NewReader(raw), map[string]string{"Content-Type": "application/json"})
+			done <- rec.Code
+		}()
+
+		select {
+		case code := <-done:
+			s.offlinePinMu.Unlock()
+			if code != http.StatusOK {
+				t.Fatalf("merge with offline pin returned %d, want 200", code)
+			}
+		case <-time.After(3 * time.Second):
+			s.offlinePinMu.Unlock()
+			t.Fatal("HTTP merge blocked synchronously on offlinePinMu hydration")
+		}
+	})
 }

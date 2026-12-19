@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -713,6 +714,15 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 	}
 
 	nonce := randomHex8()
+	journalPath := filepath.Join(m.ViewsDir, ".merge-txn-"+nonce+".json")
+	if jBytes, jErr := json.Marshal(mergeViewJournal{
+		SourceSlugs: sourceSlugs,
+		TargetSlug:  targetSlug,
+	}); jErr == nil {
+		_ = os.WriteFile(journalPath, jBytes, 0o600)
+	}
+	removeJournal := func() { _ = os.Remove(journalPath) }
+
 	for _, slug := range slugsToBackup {
 		srcPath := filepath.Join(m.ViewsDir, slug)
 		st, statErr := os.Lstat(srcPath)
@@ -722,17 +732,20 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 		if statErr != nil {
 			_ = restoreAll()
 			cleanupStage()
+			removeJournal()
 			return nil, nil, statErr
 		}
 		if !st.IsDir() {
 			_ = restoreAll()
 			cleanupStage()
+			removeJournal()
 			return nil, nil, fmt.Errorf("channel view %q is not a directory", slug)
 		}
 		backupPath := filepath.Join(m.ViewsDir, ".merge-old-"+nonce+"-"+slug)
 		if err := os.Rename(srcPath, backupPath); err != nil {
 			_ = restoreAll()
 			cleanupStage()
+			removeJournal()
 			return nil, nil, err
 		}
 		moved = append(moved, movedDir{orig: srcPath, backup: backupPath})
@@ -743,6 +756,7 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 		if err := os.Rename(stageDir, dstDir); err != nil {
 			_ = restoreAll()
 			cleanupStage()
+			removeJournal()
 			return nil, nil, err
 		}
 		createdTarget = true
@@ -757,39 +771,17 @@ func (m *Manager) MergeChannelViews(sourceSlugs []string, targetSlug string, fil
 				uErr = errors.Join(uErr, rErr)
 			}
 		}
-		return errors.Join(uErr, restoreAll())
+		uErr = errors.Join(uErr, restoreAll())
+		removeJournal()
+		return uErr
 	}
 
 	cleanup = func() error {
 		var cErr error
 		for _, b := range moved {
-			entries, rErr := os.ReadDir(b.backup)
-			if rErr != nil {
-				if !os.IsNotExist(rErr) {
-					cErr = errors.Join(cErr, rErr)
-				}
-				continue
-			}
-			for _, e := range entries {
-				full := filepath.Join(b.backup, e.Name())
-				st, sErr := os.Lstat(full)
-				if sErr != nil {
-					continue
-				}
-				if st.Mode()&os.ModeSymlink != 0 || e.Name() == ".DS_Store" {
-					_ = os.Remove(full)
-					continue
-				}
-				// Never destroy an unexpected user-placed non-symlink file; preserve it in target dir.
-				if mkErr := os.MkdirAll(dstDir, 0o755); mkErr == nil {
-					dest := uniqueDestPath(dstDir, e.Name())
-					_ = os.Rename(full, dest)
-				}
-			}
-			if rErr := os.Remove(b.backup); rErr != nil && !os.IsNotExist(rErr) {
-				cErr = errors.Join(cErr, rErr)
-			}
+			cErr = errors.Join(cErr, sweepMergeBackupDir(b.backup, dstDir))
 		}
+		removeJournal()
 		return cErr
 	}
 
@@ -835,9 +827,137 @@ func uniqueDestPath(dir, name string) string {
 	}
 }
 
-// CleanupStaleMergeViews sweeps leftover .merge-stage-* and symlink-only .merge-old-*
-// directories after an unclean shutdown without ever deleting user-placed regular files.
+type mergeViewJournal struct {
+	SourceSlugs []string `json:"source_slugs"`
+	TargetSlug  string   `json:"target_slug"`
+}
+
+func sweepMergeBackupDir(backupDir, preserveDestDir string) error {
+	entries, rErr := os.ReadDir(backupDir)
+	if rErr != nil {
+		if os.IsNotExist(rErr) {
+			return nil
+		}
+		return rErr
+	}
+	hasReal := false
+	for _, e := range entries {
+		full := filepath.Join(backupDir, e.Name())
+		st, sErr := os.Lstat(full)
+		if sErr != nil {
+			hasReal = true
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 || e.Name() == ".DS_Store" {
+			_ = os.Remove(full)
+			continue
+		}
+		if preserveDestDir != "" {
+			if mkErr := os.MkdirAll(preserveDestDir, 0o755); mkErr == nil {
+				dest := uniqueDestPath(preserveDestDir, e.Name())
+				if os.Rename(full, dest) == nil {
+					continue
+				}
+			}
+		}
+		hasReal = true
+	}
+	if hasReal {
+		return nil
+	}
+	if rErr := os.Remove(backupDir); rErr != nil && !os.IsNotExist(rErr) {
+		return rErr
+	}
+	return nil
+}
+
+func isSymlinkOnlyDir(dir string) bool {
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == ".DS_Store" {
+			continue
+		}
+		est, err := os.Lstat(filepath.Join(dir, e.Name()))
+		if err != nil || est.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func removeSymlinkOnlyDir(dir string) bool {
+	if !isSymlinkOnlyDir(dir) {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+	return os.Remove(dir) == nil
+}
+
+func parseMergeOldName(name string) (nonce, slug string, ok bool) {
+	rest, found := strings.CutPrefix(name, ".merge-old-")
+	if !found {
+		return "", "", false
+	}
+	nonce, slug, found = strings.Cut(rest, "-")
+	if !found || nonce == "" || slug == "" {
+		return "", "", false
+	}
+	return nonce, slug, true
+}
+
+// CheckMergeTargetViewAvailable verifies without mutating disk that views/<targetSlug>
+// is either absent, one of the merged sources, or disposable (empty/.DS_Store/broken symlinks).
+func (m *Manager) CheckMergeTargetViewAvailable(sourceSlugs []string, targetSlug string) error {
+	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
+		return nil
+	}
+	targetDir := sanitizeChannelDir(targetSlug)
+	for _, s := range sourceSlugs {
+		if strings.EqualFold(sanitizeChannelDir(s), targetDir) {
+			return nil
+		}
+	}
+	dstDir := filepath.Join(m.ViewsDir, targetDir)
+	st, err := os.Lstat(dstDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || !isDisposableViewsDir(dstDir) {
+		return os.ErrExist
+	}
+	return nil
+}
+
+// CleanupStaleMergeViews sweeps leftover merge scratch dirs without DB context.
+// Prefer ReconcileMergeViews(liveChannelSlugs) on daemon startup so crashes between
+// the views swap and SQLite COMMIT restore pre-merge source directories cleanly.
 func (m *Manager) CleanupStaleMergeViews() {
+	m.ReconcileMergeViews(nil)
+}
+
+// ReconcileMergeViews reconciles interrupted channel-merge view swaps against the
+// authoritative live channel slugs from SQLite:
+//   - If SQLite rolled back before COMMIT, removes uncommitted symlink-only target dirs
+//     and restores .merge-old-* backups back to their live views/<slug> locations.
+//   - If SQLite committed before crashing, preserves views/<target> and cleans up
+//     .merge-old-* backups without ever deleting user-placed regular files.
+func (m *Manager) ReconcileMergeViews(liveChannelSlugs []string) {
 	if m == nil || !m.EnableViewsMirror || m.ViewsDir == "" {
 		return
 	}
@@ -845,33 +965,140 @@ func (m *Manager) CleanupStaleMergeViews() {
 	if err != nil {
 		return
 	}
+
+	var liveSet map[string]bool
+	if liveChannelSlugs != nil {
+		liveSet = make(map[string]bool, len(liveChannelSlugs))
+		for _, slug := range liveChannelSlugs {
+			liveSet[strings.ToLower(sanitizeChannelDir(slug))] = true
+		}
+	}
+
+	type oldBackup struct {
+		name string
+		path string
+		slug string
+	}
+	backupsByNonce := make(map[string][]oldBackup)
+	var journalFiles []string
+	hadMergeArtifacts := false
+
 	for _, e := range entries {
 		name := e.Name()
 		full := filepath.Join(m.ViewsDir, name)
 		switch {
 		case strings.HasPrefix(name, ".merge-stage-"):
+			hadMergeArtifacts = true
 			_ = os.RemoveAll(full)
-		case strings.HasPrefix(name, ".merge-old-"):
-			sub, err := os.ReadDir(full)
-			if err != nil {
-				continue
+		case strings.HasPrefix(name, ".merge-txn-") && strings.HasSuffix(name, ".json"):
+			hadMergeArtifacts = true
+			journalFiles = append(journalFiles, name)
+		default:
+			if nonce, slug, ok := parseMergeOldName(name); ok {
+				hadMergeArtifacts = true
+				backupsByNonce[nonce] = append(backupsByNonce[nonce], oldBackup{
+					name: name,
+					path: full,
+					slug: slug,
+				})
 			}
-			hasReal := false
-			for _, se := range sub {
-				sp := filepath.Join(full, se.Name())
-				st, sErr := os.Lstat(sp)
-				if sErr != nil {
-					hasReal = true
+		}
+	}
+
+	restoreBackup := func(b oldBackup, replaceSymlinkOnly bool) {
+		orig := filepath.Join(m.ViewsDir, b.slug)
+		if _, err := os.Lstat(orig); os.IsNotExist(err) {
+			_ = os.Rename(b.path, orig)
+			return
+		}
+		if replaceSymlinkOnly && removeSymlinkOnlyDir(orig) {
+			_ = os.Rename(b.path, orig)
+			return
+		}
+		_ = sweepMergeBackupDir(b.path, orig)
+	}
+
+	// 1. Reconcile journaled transactions first using authoritative SQLite state.
+	handledNonces := make(map[string]bool, len(journalFiles))
+	for _, jf := range journalFiles {
+		nonce := strings.TrimSuffix(strings.TrimPrefix(jf, ".merge-txn-"), ".json")
+		jPath := filepath.Join(m.ViewsDir, jf)
+		if liveSet == nil {
+			_ = os.Remove(jPath)
+			continue
+		}
+		raw, rErr := os.ReadFile(jPath)
+		var j mergeViewJournal
+		if rErr != nil || json.Unmarshal(raw, &j) != nil || j.TargetSlug == "" {
+			_ = os.Remove(jPath)
+			continue
+		}
+		handledNonces[nonce] = true
+		committed := liveSet[strings.ToLower(j.TargetSlug)]
+		if committed {
+			for _, src := range j.SourceSlugs {
+				if !strings.EqualFold(src, j.TargetSlug) && liveSet[strings.ToLower(src)] {
+					committed = false
+					break
+				}
+			}
+		}
+		dstDir := filepath.Join(m.ViewsDir, j.TargetSlug)
+		if committed {
+			for _, b := range backupsByNonce[nonce] {
+				_ = sweepMergeBackupDir(b.path, dstDir)
+			}
+		} else {
+			_ = removeSymlinkOnlyDir(dstDir)
+			for _, b := range backupsByNonce[nonce] {
+				if liveSet[strings.ToLower(b.slug)] {
+					restoreBackup(b, true)
+				} else {
+					_ = sweepMergeBackupDir(b.path, "")
+				}
+			}
+		}
+		_ = os.Remove(jPath)
+	}
+
+	// 2. Reconcile any unjournaled .merge-old-<nonce>-<slug> backups.
+	for nonce, group := range backupsByNonce {
+		if handledNonces[nonce] {
+			continue
+		}
+		if liveSet == nil {
+			for _, b := range group {
+				_ = sweepMergeBackupDir(b.path, "")
+			}
+			continue
+		}
+		allLive := true
+		for _, b := range group {
+			if !liveSet[strings.ToLower(b.slug)] {
+				allLive = false
+				break
+			}
+		}
+		for _, b := range group {
+			if liveSet[strings.ToLower(b.slug)] {
+				restoreBackup(b, allLive)
+			} else {
+				_ = sweepMergeBackupDir(b.path, "")
+			}
+		}
+	}
+
+	// 3. If an interrupted merge left an orphan symlink-only views/<slug> dir whose
+	// channel does not exist in SQLite, sweep it so retrying the merge never hits 409.
+	if liveSet != nil && hadMergeArtifacts {
+		freshEntries, err := os.ReadDir(m.ViewsDir)
+		if err == nil {
+			for _, e := range freshEntries {
+				name := e.Name()
+				if strings.HasPrefix(name, ".") || liveSet[strings.ToLower(name)] {
 					continue
 				}
-				if st.Mode()&os.ModeSymlink != 0 || se.Name() == ".DS_Store" {
-					_ = os.Remove(sp)
-				} else {
-					hasReal = true
-				}
-			}
-			if !hasReal {
-				_ = os.Remove(full)
+				_ = removeSymlinkOnlyDir(filepath.Join(m.ViewsDir, name))
 			}
 		}
 	}

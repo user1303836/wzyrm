@@ -65,18 +65,28 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Optional channel filter (accepts IDs or slugs)
+	// Optional channel filter (accepts IDs or slugs; includes full merge redirect lineage
+	// so since_seq replay across chained merges never drops pre-merge or intermediate events).
 	var filterIDs []string
 	if rawChs := strings.TrimSpace(r.URL.Query().Get("channels")); rawChs != "" {
+		seen := make(map[string]bool)
+		addFilterID := func(id string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				filterIDs = append(filterIDs, id)
+			}
+		}
 		for _, tok := range strings.Split(rawChs, ",") {
 			tok = strings.TrimSpace(tok)
 			if tok == "" {
 				continue
 			}
-			if id, _, err := s.db.ResolveChannel(ctx, tok); err == nil {
-				filterIDs = append(filterIDs, id)
+			if ids, err := s.db.ChannelLineageIDs(ctx, tok); err == nil {
+				for _, id := range ids {
+					addFilterID(id)
+				}
 			} else {
-				filterIDs = append(filterIDs, tok)
+				addFilterID(tok)
 			}
 		}
 	}

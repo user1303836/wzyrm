@@ -13,7 +13,11 @@ import (
 
 // Explicit item grants narrow history even when channels:read is present for bootstrap.
 func usageChannels(w http.ResponseWriter, r *http.Request) ([]string, bool) {
-	scopes := authFromCtx(r.Context()).Scopes
+	a := authFromCtx(r.Context())
+	if a.IsToken {
+		a.reloadTokenScopes(r.Context())
+	}
+	scopes := a.Scopes
 	if db.TokenHasScope(scopes, "items:read:*") {
 		return nil, true
 	}

@@ -938,6 +938,12 @@ func TestMergeChannelsTokenNoPrivilegeEscalation(t *testing.T) {
 			want:           []string{"channels:read"},
 			wantDowngraded: false,
 		},
+		{
+			name:           "case-insensitive slug matching grants target when all sources match",
+			scopes:         []string{"items:write:Tok-A", "items:write:TOK-B"},
+			want:           []string{"items:write:tok-merged"},
+			wantDowngraded: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -989,4 +995,72 @@ func TestMergeChannelsBackupRestorePreservesRedirects(t *testing.T) {
 		t.Fatalf("restored DB lost channel redirect: (%q, %q, %v)", id, slug, err)
 	}
 	assertForeignKeysClean(t, d2)
+}
+
+func TestMergeChannelsAccentedAndCJKKeepNameAndTwinConflict(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+
+	cafe, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "Café"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jp, _, err := d.CreateChannel(ctx, CreateChannelInput{Name: "日本語"}, "me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other1, _, _ := d.CreateChannel(ctx, CreateChannelInput{Name: "other-one"}, "me")
+	other2, _, _ := d.CreateChannel(ctx, CreateChannelInput{Name: "other-two"}, "me")
+
+	// Merging unrelated sources into an UNSELECTED accented/CJK channel's display name MUST conflict (no twin channels).
+	for _, targetName := range []string{"Café", "café", "日本語"} {
+		prev, err := d.PreviewMergeChannels(ctx, MergeChannelsInput{
+			SourceChannelIDs: []string{other1.ID, other2.ID},
+			Name:             targetName,
+		})
+		if err != nil {
+			t.Fatalf("PreviewMergeChannels(%q): %v", targetName, err)
+		}
+		if prev.NameValid || prev.ConflictChannelID == "" {
+			t.Fatalf("PreviewMergeChannels(%q) allowed twin channel: %+v", targetName, prev)
+		}
+		if _, _, _, err := d.MergeChannels(ctx, MergeChannelsInput{
+			SourceChannelIDs: []string{other1.ID, other2.ID},
+			Name:             targetName,
+		}, "me"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("MergeChannels(%q) = %v, want ErrConflict", targetName, err)
+		}
+	}
+
+	// Keeping selected #Café's name MUST reuse its ID and original slug ("caf").
+	prevCafe, err := d.PreviewMergeChannels(ctx, MergeChannelsInput{
+		SourceChannelIDs: []string{cafe.ID, other1.ID},
+		Name:             "Café",
+	})
+	if err != nil || !prevCafe.NameValid || prevCafe.ReusingChannelID == nil || *prevCafe.ReusingChannelID != cafe.ID || prevCafe.TargetSlug != cafe.Slug {
+		t.Fatalf("PreviewMergeChannels keep Café = %+v, %v", prevCafe, err)
+	}
+	resCafe, _, _, err := d.MergeChannels(ctx, MergeChannelsInput{
+		SourceChannelIDs: []string{cafe.ID, other1.ID},
+		Name:             "Café",
+	}, "me")
+	if err != nil || !resCafe.ReusedTargetID || resCafe.TargetChannel.ID != cafe.ID || resCafe.TargetChannel.Slug != cafe.Slug {
+		t.Fatalf("MergeChannels keep Café = %+v, %v", resCafe, err)
+	}
+
+	// Keeping selected #日本語's name MUST reuse its ID and original slug ("channel").
+	prevJP, err := d.PreviewMergeChannels(ctx, MergeChannelsInput{
+		SourceChannelIDs: []string{jp.ID, other2.ID},
+		Name:             "日本語",
+	})
+	if err != nil || !prevJP.NameValid || prevJP.ReusingChannelID == nil || *prevJP.ReusingChannelID != jp.ID || prevJP.TargetSlug != jp.Slug {
+		t.Fatalf("PreviewMergeChannels keep 日本語 = %+v, %v", prevJP, err)
+	}
+	resJP, _, _, err := d.MergeChannels(ctx, MergeChannelsInput{
+		SourceChannelIDs: []string{jp.ID, other2.ID},
+		Name:             "日本語",
+	}, "me")
+	if err != nil || !resJP.ReusedTargetID || resJP.TargetChannel.ID != jp.ID || resJP.TargetChannel.Slug != jp.Slug {
+		t.Fatalf("MergeChannels keep 日本語 = %+v, %v", resJP, err)
+	}
 }
