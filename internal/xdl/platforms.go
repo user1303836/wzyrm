@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	PrefKeyAutoDownloadMedia  = "auto_download_media"
-	PrefKeyAutoDownloadXMedia = "auto_download_x_media"
-	PrefKeyMediaPlatforms     = "media_platforms"
-	PrefKeyMaxDownloadMB      = "max_download_mb"
+	PrefKeyAutoDownloadDirectFiles = "auto_download_direct_files"
+	PrefKeyAutoDownloadMedia       = "auto_download_media"
+	PrefKeyAutoDownloadXMedia      = "auto_download_x_media"
+	PrefKeyMediaPlatforms          = "media_platforms"
+	PrefKeyMaxDownloadMB           = "max_download_mb"
 )
 
 type PlatformSpec struct {
@@ -28,6 +29,7 @@ type PlatformSpec struct {
 	NeedsYtdlp  bool
 	HasFallback bool
 	AudioOnly   bool
+	extract     extractor
 }
 
 var SupportedPlatforms = []PlatformSpec{
@@ -43,6 +45,30 @@ var SupportedPlatforms = []PlatformSpec{
 	{ID: "bluesky", Label: "Bluesky", NeedsYtdlp: false, HasFallback: true},
 	{ID: "vimeo", Label: "Vimeo", NeedsYtdlp: true, HasFallback: false},
 	{ID: "twitch", Label: "Twitch Clips", NeedsYtdlp: true, HasFallback: false},
+	{ID: "kick", Label: "Kick", extract: (*Worker).kick, HasFallback: true},
+	{ID: "arxiv", Label: "arXiv", extract: (*Worker).arxiv},
+	{ID: "discord", Label: "Discord", extract: sharedFile},
+	{ID: "imgur", Label: "Imgur", extract: (*Worker).imgur},
+	{ID: "internet_archive", Label: "Internet Archive", extract: (*Worker).internetArchive, HasFallback: true},
+	{ID: "streamable", Label: "Streamable", extract: (*Worker).streamable, HasFallback: true},
+	{ID: "freesound", Label: "Freesound", extract: (*Worker).freesound},
+	{ID: "apple_podcasts", Label: "Apple Podcasts", extract: (*Worker).applePodcasts},
+	{ID: "cosmos", Label: "Cosmos", extract: (*Worker).cosmos},
+	{ID: "behance", Label: "Behance", extract: (*Worker).behance},
+	{ID: "artstation", Label: "ArtStation", extract: (*Worker).artstation},
+	{ID: "flickr", Label: "Flickr", extract: (*Worker).flickr},
+	{ID: "tumblr", Label: "Tumblr", extract: (*Worker).tumblr},
+	{ID: "wikimedia", Label: "Wikimedia Commons", extract: (*Worker).wikimedia},
+	{ID: "substack", Label: "Substack", extract: (*Worker).substack, HasFallback: true},
+	{ID: "bandlab", Label: "BandLab", extract: (*Worker).bandlab, HasFallback: true, AudioOnly: true},
+	{ID: "bilibili", Label: "Bilibili", NeedsYtdlp: true},
+	{ID: "medal", Label: "Medal.tv", extract: (*Worker).medal, HasFallback: true},
+	{ID: "facebook", Label: "Facebook", NeedsYtdlp: true},
+	{ID: "mastodon", Label: "Mastodon", extract: (*Worker).mastodon},
+	{ID: "gdrive", Label: "Google Drive", extract: sharedFile},
+	{ID: "dropbox", Label: "Dropbox", extract: sharedFile},
+	{ID: "openreview", Label: "OpenReview", extract: (*Worker).openReview},
+	{ID: "huggingface_papers", Label: "Hugging Face Papers", extract: (*Worker).huggingFacePaper},
 }
 
 var platformByID = func() map[string]PlatformSpec {
@@ -64,21 +90,23 @@ type MediaLink struct {
 }
 
 type MediaSettings struct {
-	AutoDownloadMedia  bool
-	AutoDownloadXMedia bool
-	Platforms          map[string]bool
-	Supported          []model.PlatformInfo
-	MaxDownloadMB      int64
+	AutoDownloadDirectFiles bool
+	AutoDownloadMedia       bool
+	AutoDownloadXMedia      bool
+	Platforms               map[string]bool
+	Supported               []model.PlatformInfo
+	MaxDownloadMB           int64
 }
 
 func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config) MediaSettings {
-	master := true
+	master, direct := true, true
 	xCfgDefault := true
 	var cfgPlatforms map[string]bool
 	maxMB := int64(500)
 
 	if cfg != nil {
 		master = cfg.Media.AutoDownloadMedia
+		direct = cfg.Media.AutoDownloadDirectFiles
 		xCfgDefault = cfg.Media.AutoDownloadXMedia
 		cfgPlatforms = cfg.Media.MediaPlatforms
 		if cfg.Media.MaxDownloadMB > 0 {
@@ -108,6 +136,9 @@ func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config)
 		if prefs, err := database.GetUserPrefs(ctx); err == nil {
 			if v, ok := prefs[PrefKeyAutoDownloadMedia].(bool); ok {
 				master = v
+			}
+			if v, ok := prefs[PrefKeyAutoDownloadDirectFiles].(bool); ok {
+				direct = v
 			}
 			explicitXInMap := false
 			if rawMap, ok := prefs[PrefKeyMediaPlatforms].(map[string]any); ok {
@@ -146,15 +177,20 @@ func EffectiveSettings(ctx context.Context, database *db.DB, cfg *config.Config)
 	}
 
 	return MediaSettings{
-		AutoDownloadMedia:  master,
-		AutoDownloadXMedia: master && platforms["x"],
-		Platforms:          platforms,
-		Supported:          supported,
-		MaxDownloadMB:      maxMB,
+		AutoDownloadMedia:       master,
+		AutoDownloadDirectFiles: direct,
+		AutoDownloadXMedia:      master && platforms["x"],
+		Platforms:               platforms,
+		Supported:               supported,
+		MaxDownloadMB:           maxMB,
 	}
 }
 
 func ExtractMediaURLs(body string) []MediaLink {
+	return captureLinks(body, false)
+}
+
+func captureLinks(body string, direct bool) []MediaLink {
 	urls := db.ExtractURLs(body)
 	if len(urls) == 0 {
 		return nil
@@ -163,6 +199,9 @@ func ExtractMediaURLs(body string) []MediaLink {
 	var out []MediaLink
 	for _, raw := range urls {
 		ml, ok := ParseMediaURL(raw)
+		if !ok && direct {
+			ml, ok = directLink(raw)
+		}
 		if !ok {
 			continue
 		}
@@ -298,7 +337,7 @@ func ParseMediaURL(raw string) (MediaLink, bool) {
 		}
 	}
 
-	return MediaLink{}, false
+	return parseSourceURL(raw, u)
 }
 
 func splitPathSegs(p string) []string {

@@ -3,13 +3,14 @@
   import { thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick } from 'svelte';
-  import { articleContent, articlePreview, articleSource, isSocialDomain } from '../lib/article';
+  import { articleContent, articlePreview, articleSource, isSocialDomain, paperSummary } from '../lib/article';
   import { ensureLinkMediaCached, resolvedLinkEmbed } from '../lib/articleMedia.svelte';
   import ExpiryBadge from './ExpiryBadge.svelte';
   import { channelLabel } from '../lib/channels';
   import { fromOtherDevice, type DeviceIdentity } from '../lib/transfers';
   import TagInput from './TagInput.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
+  import { streamGroups } from '../lib/feed';
   import { matchedAttachments } from '../lib/tags';
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import { fileExtension, formatBytes, formatDuration, formatTimeExact, formatTimeShort } from '../lib/format';
@@ -30,6 +31,7 @@
   import { arenaCaption, arenaCollections, blockTitle, collectionLink, inlineArenaFile, isArenaBlock, type OpenArena } from '../lib/arena';
   import ArenaCollectionCard from './ArenaCollectionCard.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
+  import { isPDF } from '../lib/filesView';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import { collectionEntries, itemDragFiles, shelfFiles } from '../lib/shelf';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -195,7 +197,9 @@
     const text = arenaCaption(item, arena);
     return item.links?.some(link => link.url === text?.trim() && hasPreview(link)) ? '' : text;
   });
-  const blocks = $derived(caption && source?.derived_kind !== 'article_quote' ? parseMarkdown(caption) : []);
+  const fileSource = $derived(item.attachments?.length && item.links?.length === 1 && item.links[0].url === caption?.trim()
+    ? item.links[0] : null);
+  const blocks = $derived(caption && !fileSource && source?.derived_kind !== 'article_quote' ? parseMarkdown(caption) : []);
   const visibleTags = $derived.by(() => {
     const tags = item.tags ?? [];
     if (addingTag || !tags.length || source?.derived_kind === 'article_quote') return tags;
@@ -213,8 +217,11 @@
   const visible = $derived(showAll && subset ? allAttachments : matching);
   const images = $derived(visible.filter((a) => a.kind === 'image'));
   const videos = $derived(visible.filter((a) => a.kind === 'video'));
-  const audios = $derived(visible.filter((a) => a.kind === 'audio'));
-  const files = $derived(visible.filter((a) => a.kind === 'document' || a.kind === 'file'));
+  const firstAudio = $derived(visible.find(a => a.kind === 'audio'));
+  const longGallery = $derived(!subset && visible.length > 12 && !!visible[0]?.metadata?.source_link_id &&
+    visible.every(a => (a.kind === 'image' || a.kind === 'video') && a.metadata?.source_link_id === visible[0].metadata?.source_link_id));
+  let galleryExpanded = $state(false);
+  const groups = $derived(streamGroups(longGallery && !galleryExpanded ? visible.slice(0, 9) : visible));
   const hasVisualAttachments = $derived(images.length > 0 || videos.length > 0);
 
   // The keyed tile keeps its first box even when a later item.updated supplies dimensions.
@@ -234,14 +241,13 @@
     return { update };
   }
 
-  const imageGridClass = $derived.by(() => {
-    const n = images.length;
+  function imageGridClass(n: number) {
     if (n === 1) return 'grid-cols-1 max-w-[440px]';
     if (n === 2) return 'grid-cols-2 max-w-[540px]';
     if (n === 3) return 'grid-cols-2 grid-rows-2 h-[280px] sm:h-[310px] max-w-[540px]';
     if (n === 4) return 'grid-cols-2 max-w-[520px]';
     return 'grid-cols-3 max-w-[560px]';
-  });
+  }
 
   function hasPreview(link: LinkEmbed) {
     return link.title || link.description?.trim() || articleSource(link) ||
@@ -531,6 +537,13 @@
     {#if /^https?:\/\//i.test(source.source_url)}
       <a class="block text-xs mt-1 pl-3 text-[var(--accent)] truncate hover:underline" href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title || source.source_url}</a>
     {/if}
+  {:else if fileSource}
+    <a class="inline-flex max-w-full items-center gap-1.5 align-middle text-xs text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:underline"
+      href={fileSource.url} title={fileSource.url} target="_blank" rel="noopener noreferrer">
+      <Icon name="link" size={13} />
+      <span class="truncate">{fileSource.domain || fileSource.url}</span>
+      <Icon name="external-link" size={11} />
+    </a>
   {:else if caption}
     <RichText body={blocks} itemId={item.id} {onClickTag} {onJumpChannel} />
   {/if}
@@ -549,9 +562,10 @@
         {@const lk = resolvedLinkEmbed(rawLink)}
         {#if hasPreview(lk)}
           {@const sourceText = articleSource(lk)}
-          {@const preview = articlePreview(lk)}
+          {@const paper = paperSummary(lk)}
+          {@const preview = paper?.abstract ?? articlePreview(lk)}
           {@const full = sourceText || preview}
-          {@const showThumb = !hasVisualAttachments && lk.image_url && !brokenEmbedImgs.has(lk.id)}
+          {@const showThumb = !paper && !hasVisualAttachments && lk.image_url && !brokenEmbedImgs.has(lk.id)}
           {@const expanded = !!full && expandedEmbedIds.has(lk.id)}
           {@const content = expanded ? articleContent(lk) : null}
           {@const social = isSocialDomain(lk.domain)}
@@ -604,6 +618,12 @@
                 {#snippet label()}
                   {#if !arenaFile && lk.title}
                     <span class={expanded ? 'embed-title' : 'line-clamp-2 text-[13px] font-medium text-[var(--ink-primary)] leading-snug'}>{lk.title}</span>
+                  {/if}
+                  {#if paper}
+                    {#if paper.authors}
+                      <span class="text-[12px] leading-[1.45] text-[var(--ink-secondary)]" class:line-clamp-2={!expanded} title={paper.authors}>{paper.authors}</span>
+                    {/if}
+                    <span class="font-mono-meta text-[11px] text-[var(--ink-secondary)]">{paper.detail}</span>
                   {/if}
                   {#if !expanded && preview}
                     <span class="text-[12px] leading-[1.5] text-[var(--ink-secondary)] line-clamp-3">{preview}</span>
@@ -660,7 +680,7 @@
             </div>
             {#if content}
               <div class:embed-body={!arenaFile} class:mt-2={!!arenaFile}>
-                <RichText body={content.blocks} itemId={item.id} article="inline" media={lk.media} />
+                <RichText body={paper ? content.blocks.slice(1) : content.blocks} itemId={item.id} article="inline" media={lk.media} />
               </div>
             {/if}
           </div>
@@ -715,25 +735,25 @@
     </button>
   {/if}
 
-  {#if images.length > 0}
-    <div class={`mt-2 grid gap-1 ${imageGridClass}`}>
-      {#each images as img, imgIdx (img.id)}
+  {#snippet imageTiles(tiles: Attachment[])}
+    <div class={`mt-2 grid gap-1 ${imageGridClass(tiles.length)}`}>
+      {#each tiles as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
         {@const thumbnail = thumbnailSource(img)}
-        {@const spanThreeFirst = images.length === 3 && imgIdx === 0}
+        {@const spanThreeFirst = tiles.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
-          images.length === 1
+          tiles.length === 1
             ? 'max-w-full max-h-[380px] min-h-10 self-start'
-            : images.length === 3
+            : tiles.length === 3
               ? spanThreeFirst
                 ? 'row-span-2 h-full min-h-0'
                 : 'h-full min-h-0'
-              : images.length === 2 || images.length === 4
+              : tiles.length === 2 || tiles.length === 4
                 ? 'aspect-[4/3]'
                 : 'aspect-square'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          use:reservePreview={images.length === 1 ? img : null}
+          use:reservePreview={tiles.length === 1 ? img : null}
           data-attachment-id={img.id}
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
@@ -791,14 +811,14 @@
               {#if thumbnail && thumbnail !== failedThumbs[img.id]}
                 <img
                   src={mediaUrlFor(thumbnail, img.id)}
-                  alt={img.filename}
+                  alt={img.metadata?.alt_text || img.filename}
                   loading="lazy"
                   draggable="false"
                   onerror={() => {
                     if (!storageAvailable && !img.source_offline) markMediaFailed(img.id);
                     else failedThumbs[img.id] = thumbnail;
                   }}
-                  class={images.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
+                  class={tiles.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
                 />
               {:else}
                 <span class="flex justify-center text-[var(--ink-secondary)]" aria-label={img.filename}>
@@ -842,10 +862,9 @@
         </div>
       {/each}
     </div>
-  {/if}
+  {/snippet}
 
-  <!-- Videos (HTTP Range streaming + selection + drag-out handle) -->
-  {#if videos.length > 0}
+  {#snippet videoTiles(videos: Attachment[])}
     <div class="mt-2 space-y-2 max-w-[540px]">
       {#each videos as vid (vid.id)}
         {@const isSel = selectedIds.has(vid.id)}
@@ -995,16 +1014,11 @@
         </div>
       {/each}
     </div>
-  {/if}
+  {/snippet}
 
-  {#if videos.length}
-    <MediaToolsPrompt missingPreview={videos.some(v => !v.source_offline && (!v.thumb_url || !v.sprite_url))} />
-  {/if}
-
-  <!-- Audio Waveform Players -->
-  {#if audios.length > 0}
+  {#snippet audioRows(audios: Attachment[])}
     <div class="mt-2 space-y-2">
-      {#each audios as aud, aIdx (aud.id)}
+      {#each audios as aud (aud.id)}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           oncontextmenu={(e) => {
@@ -1020,9 +1034,9 @@
             selectedGroup={selectedAttachments}
             {selectedPosts}
             {themeKey}
-            auditionActive={auditionActive && aIdx === 0}
-            auditionNonce={auditionActive && aIdx === 0 ? auditionNonce : 0}
-            auditionToggleNonce={auditionActive && aIdx === 0 ? auditionToggleNonce : 0}
+            auditionActive={auditionActive && firstAudio?.id === aud.id}
+            auditionNonce={auditionActive && firstAudio?.id === aud.id ? auditionNonce : 0}
+            auditionToggleNonce={auditionActive && firstAudio?.id === aud.id ? auditionToggleNonce : 0}
             onToggleSelect={onToggleSelectAttachment}
             onDownload={onDownloadAttachment}
             {onDragError}
@@ -1031,10 +1045,9 @@
         </div>
       {/each}
     </div>
-  {/if}
+  {/snippet}
 
-  <!-- Generic Documents / Files -->
-  {#if files.length > 0}
+  {#snippet fileRows(files: Attachment[])}
     <div class="mt-2 flex flex-wrap gap-2">
       {#each files as f (f.id)}
         {@const isSel = selectedIds.has(f.id)}
@@ -1054,12 +1067,15 @@
               onToggleSelectAttachment(f);
               return;
             }
-            if (onInspectAttachment) {
+            if (isPDF(f) && !f.source_offline) {
+              e.stopPropagation();
+              onOpenLightbox(f, item);
+            } else if (onInspectAttachment) {
               e.stopPropagation();
               onInspectAttachment(f, item);
             }
           }}
-          class={`group/file flex items-center gap-2.5 px-2.5 py-2 rounded-lg border transition max-w-md select-none ${
+          class={`group/file flex items-center gap-2.5 px-2.5 py-2 rounded-lg border transition-[background-color,border-color] min-w-0 max-w-[min(100%,28rem)] select-none ${
             f.source_offline
               ? 'border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] text-[var(--status-warn)] cursor-pointer'
               : isSel
@@ -1093,7 +1109,7 @@
           <FileTypeIcon filename={f.filename} localPath={f.linked_path} size={36} />
 
           <div class="min-w-0 flex-1">
-            <button type="button" data-preview-id={f.id} class="block max-w-full text-xs font-medium text-[var(--ink-primary)] truncate cursor-pointer">
+            <button type="button" data-preview-id={f.id} aria-label={isPDF(f) ? "Preview " + f.filename : f.filename} class="block max-w-full text-xs font-medium text-[var(--ink-primary)] truncate cursor-pointer">
               {f.filename}
             </button>
             <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
@@ -1139,6 +1155,28 @@
         </div>
       {/each}
     </div>
+  {/snippet}
+
+  {#each groups as group (group.files[0].id)}
+    {#if group.kind === 'image'}
+      {@render imageTiles(group.files)}
+    {:else if group.kind === 'video'}
+      {@render videoTiles(group.files)}
+    {:else if group.kind === 'audio'}
+      {@render audioRows(group.files)}
+    {:else}
+      {@render fileRows(group.files)}
+    {/if}
+  {/each}
+  {#if longGallery}
+    <button type="button" class="mt-2 flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+      aria-expanded={galleryExpanded} onclick={() => galleryExpanded = !galleryExpanded}>
+      {galleryExpanded ? 'Show fewer files' : 'Show all ' + visible.length + ' files'}
+      <Icon name={galleryExpanded ? 'chevron-up' : 'chevron-down'} size={14} />
+    </button>
+  {/if}
+  {#if videos.length}
+    <MediaToolsPrompt missingPreview={videos.some(v => !v.source_offline && (!v.thumb_url || !v.sprite_url))} />
   {/if}
 
   <!-- Cross-channel Item References -->

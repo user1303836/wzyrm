@@ -68,16 +68,19 @@ type S3Config struct {
 }
 
 type MediaConfig struct {
-	FFmpegPath         string          `toml:"ffmpeg_path"`
-	FFprobePath        string          `toml:"ffprobe_path"`
-	YtdlpPath          string          `toml:"ytdlp_path"`
-	ArenaToken         string          `toml:"arena_token" json:"-"`
-	EnableProcessing   bool            `toml:"enable_processing"`
-	EnableUnfurl       bool            `toml:"enable_unfurl"`
-	AutoDownloadMedia  bool            `toml:"auto_download_media"`
-	AutoDownloadXMedia bool            `toml:"auto_download_x_media"`
-	MediaPlatforms     map[string]bool `toml:"media_platforms"`
-	MaxDownloadMB      int64           `toml:"max_download_mb"`
+	FFmpegPath              string          `toml:"ffmpeg_path"`
+	FFprobePath             string          `toml:"ffprobe_path"`
+	YtdlpPath               string          `toml:"ytdlp_path"`
+	FlickrAPIKey            string          `toml:"flickr_api_key" json:"-"`
+	FreesoundToken          string          `toml:"freesound_token" json:"-"`
+	ArenaToken              string          `toml:"arena_token" json:"-"`
+	EnableProcessing        bool            `toml:"enable_processing"`
+	EnableUnfurl            bool            `toml:"enable_unfurl"`
+	AutoDownloadDirectFiles bool            `toml:"auto_download_direct_files"`
+	AutoDownloadMedia       bool            `toml:"auto_download_media"`
+	AutoDownloadXMedia      bool            `toml:"auto_download_x_media"`
+	MediaPlatforms          map[string]bool `toml:"media_platforms"`
+	MaxDownloadMB           int64           `toml:"max_download_mb"`
 }
 
 type TTLConfig struct {
@@ -108,12 +111,13 @@ func Default() *Config {
 			},
 		},
 		Media: MediaConfig{
-			EnableProcessing:   true,
-			EnableUnfurl:       true,
-			AutoDownloadMedia:  true,
-			AutoDownloadXMedia: true,
-			MediaPlatforms:     map[string]bool{"arena": true},
-			MaxDownloadMB:      500,
+			EnableProcessing:        true,
+			EnableUnfurl:            true,
+			AutoDownloadDirectFiles: true,
+			AutoDownloadMedia:       true,
+			AutoDownloadXMedia:      true,
+			MediaPlatforms:          map[string]bool{"arena": true},
+			MaxDownloadMB:           500,
 		},
 		TTL: TTLConfig{
 			SweepIntervalSeconds: 300,
@@ -217,6 +221,12 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("WZYRM_YTDLP_PATH"); v != "" {
 		cfg.Media.YtdlpPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WZYRM_FLICKR_API_KEY")); v != "" {
+		cfg.Media.FlickrAPIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("WZYRM_FREESOUND_TOKEN")); v != "" {
+		cfg.Media.FreesoundToken = v
 	}
 	if v := strings.TrimSpace(os.Getenv("WZYRM_ARENA_TOKEN")); v != "" {
 		cfg.Media.ArenaToken = v

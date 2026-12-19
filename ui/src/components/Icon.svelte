@@ -17,6 +17,8 @@
     | 'image'
     | 'music'
     | 'waveform'
+    | 'midi'
+    | 'font'
     | 'mic'
     | 'link'
     | 'file'
@@ -192,6 +194,12 @@
     <circle cx="10" cy="10" r="7" />
     <path d="m15 15 6 6M7 10h6" />
     {#if name === 'zoom-in'}<path d="M10 7v6" />{/if}
+  {:else if name === 'midi'}
+    <rect x="2.5" y="4" width="19" height="16" rx="2" />
+    <path d="M7.25 4v16M12 4v16M16.75 4v16" />
+    <path d="M6 4.5h2.5V13H6zM15.5 4.5H18V13h-2.5z" stroke="none" fill="currentColor" />
+  {:else if name === 'font'}
+    <path d="m2 19 5-14 5 14M4 14h6m5-3.5a5 5 0 0 1 3-1c2 0 3.5 1 3.5 3V19m0-5.5H18c-2.5 0-4 1.1-4 3s1.6 2.8 3.3 2.8c2 0 3.2-1 4.2-2.4" />
   {:else if name === 'waveform'}
     <path d="M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4" />
   {:else if name === 'mic'}

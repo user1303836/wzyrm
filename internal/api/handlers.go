@@ -21,7 +21,6 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/storage"
 	"github.com/user1303836/wzyrm/internal/version"
-	"github.com/user1303836/wzyrm/internal/xdl"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -102,41 +101,42 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 		Tailscale: ts,
 		Storage:   storageStatus,
 		Hub: model.HubStatus{
-			Version:               version.Normalized(),
-			HostName:              hubDisplayName(),
-			LibraryID:             libID,
-			HubNetworkStatus:      s.hubNetworkStatus(),
-			RelocatedTo:           s.db.RelocatedTo(ctx),
-			DataDir:               s.cfg.DataDir,
-			UptimeSec:             uptime,
-			FFmpegEnabled:         paths.Available(),
-			FFmpegManaged:         paths.Managed,
-			FFmpegInstalling:      installing,
-			FFmpegPath:            paths.FFmpeg,
-			FFprobePath:           paths.FFprobe,
-			YtdlpEnabled:          yt.Installed,
-			YtdlpManaged:          yt.Managed,
-			YtdlpVersion:          yt.Version,
-			YtdlpInstalling:       yt.Installing,
-			YtdlpPath:             yt.Path,
-			JSRuntimeEnabled:      jsRT.Available(),
-			JSRuntimeName:         jsRT.Name,
-			JSRuntimeManaged:      jsRT.Managed,
-			JSRuntimePath:         jsRT.Path,
-			MediaToolsReady:       yt.Installed && paths.Available() && jsRT.Available(),
-			MediaToolsInstalling:  mediaBundleInstalling || yt.Installing || installing || jsInstalling,
-			AutoDownloadMedia:     ms.AutoDownloadMedia,
-			AutoDownloadXMedia:    ms.AutoDownloadXMedia,
-			MediaPlatforms:        ms.Platforms,
-			SupportedPlatforms:    ms.Supported,
-			MaxDownloadMB:         ms.MaxDownloadMB,
-			AutoTagEnabled:        at.Enabled,
-			AutoTagMax:            at.MaxTags,
-			AutoTagVocabularyOnly: at.VocabularyOnly,
-			AutoTagProvider:       at.Provider,
-			ItemCount:             itemCount,
-			ChannelCount:          channelCount,
-			PinnedCount:           pinnedCount,
+			Version:                 version.Normalized(),
+			HostName:                hubDisplayName(),
+			LibraryID:               libID,
+			HubNetworkStatus:        s.hubNetworkStatus(),
+			RelocatedTo:             s.db.RelocatedTo(ctx),
+			DataDir:                 s.cfg.DataDir,
+			UptimeSec:               uptime,
+			FFmpegEnabled:           paths.Available(),
+			FFmpegManaged:           paths.Managed,
+			FFmpegInstalling:        installing,
+			FFmpegPath:              paths.FFmpeg,
+			FFprobePath:             paths.FFprobe,
+			YtdlpEnabled:            yt.Installed,
+			YtdlpManaged:            yt.Managed,
+			YtdlpVersion:            yt.Version,
+			YtdlpInstalling:         yt.Installing,
+			YtdlpPath:               yt.Path,
+			JSRuntimeEnabled:        jsRT.Available(),
+			JSRuntimeName:           jsRT.Name,
+			JSRuntimeManaged:        jsRT.Managed,
+			JSRuntimePath:           jsRT.Path,
+			MediaToolsReady:         yt.Installed && paths.Available() && jsRT.Available(),
+			MediaToolsInstalling:    mediaBundleInstalling || yt.Installing || installing || jsInstalling,
+			AutoDownloadMedia:       ms.AutoDownloadMedia,
+			AutoDownloadDirectFiles: ms.AutoDownloadDirectFiles,
+			AutoDownloadXMedia:      ms.AutoDownloadXMedia,
+			MediaPlatforms:          ms.Platforms,
+			SupportedPlatforms:      ms.Supported,
+			MaxDownloadMB:           ms.MaxDownloadMB,
+			AutoTagEnabled:          at.Enabled,
+			AutoTagMax:              at.MaxTags,
+			AutoTagVocabularyOnly:   at.VocabularyOnly,
+			AutoTagProvider:         at.Provider,
+			ItemCount:               itemCount,
+			ChannelCount:            channelCount,
+			PinnedCount:             pinnedCount,
 		},
 	}
 }
@@ -314,15 +314,16 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"status":         status,
 		"plugin_actions": s.plugins.ListActions(),
 		"server_info": model.ServerInfo{
-			Version:            version.Normalized(),
-			LibraryID:          status.Hub.LibraryID,
-			StorageBackend:     s.store.Store.BackendName(),
-			TailscaleMode:      s.cfg.Tailscale.Mode,
-			FFmpegEnabled:      status.Hub.FFmpegEnabled,
-			YtdlpEnabled:       status.Hub.YtdlpEnabled,
-			AutoDownloadMedia:  status.Hub.AutoDownloadMedia,
-			AutoDownloadXMedia: status.Hub.AutoDownloadXMedia,
-			ActorID:            auth.ActorID,
+			Version:                 version.Normalized(),
+			LibraryID:               status.Hub.LibraryID,
+			StorageBackend:          s.store.Store.BackendName(),
+			TailscaleMode:           s.cfg.Tailscale.Mode,
+			FFmpegEnabled:           status.Hub.FFmpegEnabled,
+			YtdlpEnabled:            status.Hub.YtdlpEnabled,
+			AutoDownloadMedia:       status.Hub.AutoDownloadMedia,
+			AutoDownloadDirectFiles: status.Hub.AutoDownloadDirectFiles,
+			AutoDownloadXMedia:      status.Hub.AutoDownloadXMedia,
+			ActorID:                 auth.ActorID,
 		},
 	})
 }
@@ -1098,7 +1099,7 @@ func (s *Server) createItem(w http.ResponseWriter, r *http.Request, auth AuthInf
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
 	}
-	if s.xdl != nil && item.Metadata["derived_kind"] != "article_quote" && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
+	if s.xdl != nil && item.Metadata["derived_kind"] != "article_quote" && len(item.Links) > 0 {
 		s.xdl.Enqueue(item.ID)
 	}
 
@@ -1695,7 +1696,7 @@ func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	if len(item.Links) > 0 {
 		s.unfurl.Trigger()
 	}
-	if s.xdl != nil && len(xdl.ExtractMediaURLs(item.Body)) > 0 {
+	if s.xdl != nil && len(item.Links) > 0 {
 		s.xdl.Enqueue(item.ID)
 	}
 	s.bus.Publish(ev)

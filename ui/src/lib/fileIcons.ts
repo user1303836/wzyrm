@@ -1,3 +1,4 @@
+import type { IconName } from '../components/Icon.svelte';
 import { writable } from 'svelte/store';
 import { getEffectiveHubUrl, resolveApiUrl, sameOriginAuthHeaders, uploadExtIcon } from './api';
 import { getFileTypeIcon, isTauri } from './native';
@@ -30,6 +31,20 @@ export function extractNormalizedExt(filenameOrExt: string): string {
   }
   const clean = candidate.replace(/^\.+/, '').toLowerCase();
   return EXT_RE.test(clean) ? clean : '';
+}
+
+const fileSymbols: Record<string, IconName> = {
+  mid: 'midi', midi: 'midi', psd: 'layers', epub: 'book-open', pdf: 'file-text',
+  ttf: 'font', otf: 'font', woff: 'font', woff2: 'font',
+  aiff: 'waveform', aif: 'waveform', flac: 'waveform', wav: 'waveform', wave: 'waveform',
+  mp3: 'waveform', ogg: 'waveform', m4a: 'waveform', opus: 'waveform',
+  avif: 'image', svg: 'image', png: 'image', jpg: 'image', jpeg: 'image', webp: 'image', gif: 'image',
+  mov: 'video', webm: 'video', mp4: 'video'
+};
+
+export function fileTypeSymbol(filenameOrExt: string): IconName | null {
+  const ext = extractNormalizedExt(filenameOrExt);
+  return Object.hasOwn(fileSymbols, ext) ? fileSymbols[ext] : null;
 }
 
 const pngPrefix = 'data:image/png;base64,';

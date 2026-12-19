@@ -61,6 +61,7 @@ var friendlyFileTypes = map[string]string{
 	"fxp":       "Synth Preset",
 	"fxb":       "Synth Preset Bank",
 	"pdf":       "PDF Document",
+	"epub":      "EPUB Book",
 	"zip":       "ZIP Archive",
 	"tar":       "TAR Archive",
 	"gz":        "Gzip Archive",

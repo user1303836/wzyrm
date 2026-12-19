@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { fetchLibraryPage, resolveApiUrl, sameOriginAuthHeaders } from '../lib/api';
+  import { fetchLibraryPage } from '../lib/api';
   import { createLibraryPager, type LibraryScope, type PageChanged } from '../lib/library';
   import { formatBytes, formatRelativeDate, formatTimeExact } from '../lib/format';
   import {
-    extensionFilters, fileColumns, fileOrder, fileRows, nextFileSort, previewBlob, previewKind,
+    extensionFilters, fileColumns, fileOrder, fileRows, nextFileSort, previewKind,
     selectVisible, type FileColumn, type FileRow, type FileSort
   } from '../lib/filesView';
   import {
@@ -14,6 +14,7 @@
   import AssetPreview from './AssetPreview.svelte';
   import AssetThumbnail from './AssetThumbnail.svelte';
   import AttachmentTags from './AttachmentTags.svelte';
+  import DocumentPreview from './DocumentPreview.svelte';
   import FileTypeIcon from './FileTypeIcon.svelte';
   import Icon from './Icon.svelte';
   import RichText from './RichText.svelte';
@@ -59,8 +60,6 @@
   const visible = $derived(rows.map(row => row.file));
   const checked = $derived(visible.filter(file => selectedIds.has(file.id)).length);
   const preview = $derived(rows.find(row => row.file.id === expanded));
-  const previewFile = $derived(preview?.file);
-  const previewType = $derived(preview && previewKind(preview));
   const focusIndex = $derived(rows.findIndex(row => row.file.id === focused));
   const source = $derived(libraryScope.source);
   const restore = $derived(libraryScope.restore);
@@ -186,56 +185,9 @@
     beginNativePointerDrag(e, () => targets(row.file), { onError: onDragError });
   }
 
-  const textLimit = 64 * 1024;
-  let text = $state('');
-  let pdf = $state('');
-  let message = $state('');
-  $effect(() => {
-    const kind = previewType;
-    text = pdf = message = '';
-    if (!previewFile || (kind !== 'pdf' && kind !== 'text')) return;
-    const file = previewFile;
-    const limit = kind === 'pdf' ? 16 * 1024 * 1024 : textLimit;
-    if (file.size_bytes === 0) {
-      message = 'Empty file';
-      return;
-    }
-    if (kind === 'pdf' && (!navigator.pdfViewerEnabled || file.size_bytes > limit)) {
-      if (file.extracted_text) text = file.extracted_text.slice(0, textLimit);
-      else message = file.size_bytes > limit ? 'This PDF is too large for inline preview.' : 'PDF preview is unavailable in this browser.';
-      return;
-    }
-    const controller = new AbortController();
-    const url = resolveApiUrl(file.content_url);
-    let objectUrl = '';
-    message = 'Loading preview…';
-    async function load() {
-      const response = await fetch(url, {
-        headers: { ...sameOriginAuthHeaders(url), Range: `bytes=0-${limit - 1}` }, signal: controller.signal
-      });
-      const blob = await previewBlob(response, limit);
-      if (kind === 'pdf') {
-        // Hub responses are sandboxed. Only pass a verified PDF to the built-in viewer.
-        if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error();
-        if (controller.signal.aborted) return;
-        pdf = objectUrl = URL.createObjectURL(blob.slice(0, blob.size, 'application/pdf'));
-      } else {
-        const contents = await blob.text();
-        if (controller.signal.aborted) return;
-        text = contents;
-      }
-      message = kind === 'text' && !text ? 'Empty file' : '';
-      await tick();
-      if (!controller.signal.aborted && document.activeElement?.getAttribute('data-file-row') === file.id) {
-        reveal(file);
-      }
-    }
-    void load().catch(() => { if (!controller.signal.aborted) message = 'Could not load preview.'; });
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  });
+  function previewLoaded(file: Attachment) {
+    if (document.activeElement?.getAttribute('data-file-row') === file.id) reveal(file);
+  }
 </script>
 
 <svelte:window onkeyup={e => { if (e.key === 'Shift') rangeBase = undefined; }}
@@ -370,15 +322,10 @@
                   <div class="media">
                     <AssetPreview {item} attachment={file} onError={onDragError} onDownload={onDownloadAttachment} />
                   </div>
-                {:else if message}
-                  <p role="status">{message}</p>
-                {:else if pdf}
-                  <object type="application/pdf" data={pdf + '#toolbar=0&navpanes=0'} aria-label={file.filename}>
-                    <p>PDF preview is unavailable in this browser.</p>
-                  </object>
-                {:else if text || file.extracted_text}
-                  <pre>{text || file.extracted_text?.slice(0, textLimit)}</pre>
-                  {#if kind === 'text' && file.size_bytes > textLimit}<p>Showing the first {formatBytes(textLimit)}.</p>{/if}
+                {:else if kind === 'pdf' || kind === 'text'}
+                  <DocumentPreview attachment={file} type={kind} onLoaded={previewLoaded} />
+                {:else if file.extracted_text}
+                  <pre>{file.extracted_text.slice(0, 64 * 1024)}</pre>
                 {:else}
                   <div class="details">
                     <FileTypeIcon filename={file.filename} localPath={file.linked_path} size={46} />
@@ -523,7 +470,7 @@
   .details { gap: 12px; overflow-wrap: anywhere; }
   .details strong { font-weight: 500; }
   p { font-size: 12px; color: var(--ink-secondary); margin-top: 3px; }
-  .media, object { height: min(42vh, 360px); width: 100%; display: block; }
+  .media { height: min(42vh, 360px); width: 100%; display: block; }
   pre {
     max-height: min(32vh, 260px);
     overflow: auto;

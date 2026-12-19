@@ -67,7 +67,8 @@ test('named regions are scoped by file, filtered, ordered and safe to drag', () 
   assert.deepEqual(regions.map(r => r.id), ['x', 'z']);
   assert.deepEqual(namedRegions(item, snare), []);
   assert.deepEqual(regionPatch(acid, 'z', null), { audio_regions: { a: { z: null } } });
-  const file = regionFile(acid, regions[1]);
+  const file = regionFile({ ...acid, preview_url: '/full-track' }, regions[1]);
+  assert.equal(file.preview_url, undefined);
   assert.equal(file.filename, 'acid_loop_128_Am - Intro _ Fill.wav');
   assert.equal(file.content_url, '/api/v1/attachments/a/slice?start_ms=1000&end_ms=2200');
   assert.deepEqual(audioRows({ items: [item], rows: [{ attachment_id: 'a' }] })[0].regions, regions);

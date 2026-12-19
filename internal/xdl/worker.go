@@ -163,6 +163,8 @@ type Worker struct {
 	arenaSpace       arenaSpace
 	arenaAPI         arenaRateLimit
 	arenaCDN         arenaRateLimit
+	arxivMu          sync.Mutex
+	lastArxivQuery   time.Time
 	processing       sync.Map
 	maxDownloadBytes int64
 	ytdlpTimeout     time.Duration
@@ -191,14 +193,9 @@ func NewWorker(cfg *config.Config, database *db.DB, store *storage.Manager, bus 
 		ytdlpTimeout:   defaultYtdlpTimeout,
 		queue:          make(chan string, 512),
 		client: &http.Client{
-			Transport: transport,
-			Timeout:   defaultMediaDLTimeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 6 {
-					return errors.New("too many redirects")
-				}
-				return nil
-			},
+			Transport:     transport,
+			Timeout:       defaultMediaDLTimeout,
+			CheckRedirect: publicRedirect,
 		},
 	}
 	return w
@@ -339,7 +336,7 @@ func (w *Worker) effectiveMaxBytes(settings MediaSettings) int64 {
 	if w.maxDownloadBytes > 0 {
 		return w.maxDownloadBytes
 	}
-	if settings.MaxDownloadMB > 0 {
+	if settings.MaxDownloadMB > 0 && settings.MaxDownloadMB < 1<<43 {
 		return settings.MaxDownloadMB * 1024 * 1024
 	}
 	return defaultMaxDownloadBytes
@@ -364,7 +361,7 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		return
 	}
 
-	links := ExtractMediaURLs(item.Body)
+	links := captureLinks(item.Body, settings.AutoDownloadDirectFiles)
 	if len(links) == 0 {
 		return
 	}
@@ -381,7 +378,7 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !settings.Platforms[link.Platform] {
+		if link.Platform != "direct" && !settings.Platforms[link.Platform] {
 			continue
 		}
 		w.processMediaLink(ctx, item, link, existingHashes, maxBytes)
@@ -405,6 +402,9 @@ func (w *Worker) needsToolsUpfront(link MediaLink, spec PlatformSpec, ytdlpBin s
 		return false
 	}
 	if ytdlpBin == "" && ((spec.NeedsYtdlp && !spec.HasFallback) || link.Platform == "instagram") {
+		return true
+	}
+	if link.Platform == "bilibili" && w.media != nil && !w.media.HasFFmpeg() {
 		return true
 	}
 	if link.Platform == "youtube" {
@@ -436,6 +436,9 @@ func (w *Worker) publishDownload(item *model.Item, eventType string, payload any
 func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) {
 	spec := platformByID[link.Platform]
 	platformLabel := spec.Label
+	if link.Platform == "direct" {
+		platformLabel = "Direct file"
+	}
 	if platformLabel == "" {
 		platformLabel = link.Platform
 	}
@@ -464,7 +467,7 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 	}
 
 	var ytdlpBin string
-	if link.Platform != "arena" {
+	if link.Platform != "arena" && link.Platform != "direct" && (spec.extract == nil || spec.HasFallback) {
 		ytdlpBin = w.resolveYtdlpPath()
 	}
 
@@ -492,9 +495,41 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 		return
 	}
 
-	emitStarted("downloading")
 	before := len(existingHashes)
-	err := w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	// A status-shaped URL on an unknown host is only a candidate until
+	// the instance confirms the public post and its author.
+	probe := link.Platform == "direct" && link.Kind == "probe"
+	if !probe && link.Platform != "mastodon" {
+		emitStarted("downloading")
+	}
+	var err error
+	if probe {
+		started := false
+		err = w.probeFile(ctx, item, link.CanonicalURL, existingHashes, maxBytes, func() {
+			started = true
+			emitStarted("downloading")
+		})
+		if !started {
+			if !errors.Is(err, errDownloadLimit) {
+				return
+			}
+			emitStarted("downloading")
+		}
+	} else if spec.extract != nil {
+		post, lookupErr := spec.extract(w, ctx, link, maxBytes)
+		if link.Platform == "mastodon" {
+			if lookupErr != nil {
+				return
+			}
+			emitStarted("downloading")
+		}
+		err = w.archiveSource(ctx, item, link, post, lookupErr, existingHashes, maxBytes)
+		if err != nil && spec.HasFallback && canRetrySource(err) && ctx.Err() == nil && len(existingHashes) == before {
+			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		}
+	} else {
+		err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	}
 	needsLazyYouTubeJS := link.Platform == "youtube" && !ensured && !w.hasManagedDeno() && isYouTubeJSRuntimeOrChallengeError(err)
 	if ensureFn != nil && ctx.Err() == nil && (errors.Is(err, errYtdlpRequired) || needsLazyYouTubeJS) {
 		wasYtdlpMissing := errors.Is(err, errYtdlpRequired)
@@ -529,11 +564,31 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 }
 
 func (w *Worker) downloadLink(ctx context.Context, ytdlpBin string, item *model.Item, link MediaLink, existingHashes map[string]bool, maxBytes int64) error {
+	if link.Kind == "short" && (link.Platform == "bilibili" || link.Platform == "facebook") {
+		resolved, err := w.resolveShortVideo(ctx, link)
+		if err != nil {
+			return err
+		}
+		link.CanonicalURL = resolved
+	}
+	if platformByID[link.Platform].extract != nil {
+		if ytdlpBin == "" {
+			return errYtdlpRequired
+		}
+		count, err := w.downloadWithYtdlp(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		if count == 0 && err == nil {
+			return errors.New("no public media was available within the download limit")
+		}
+		return err
+	}
 	prefix, user := link.Platform, link.User
 	var files []fxMediaItem
 	var lookupErr error
 	probeWithYtdlp := false
 	switch link.Platform {
+	case "direct":
+		_, err := w.downloadFile(ctx, item, remoteFile{URL: link.CanonicalURL}, existingHashes, maxBytes)
+		return err
 	case "arena":
 		return w.archiveArena(ctx, item, link, existingHashes, maxBytes)
 
@@ -1183,23 +1238,64 @@ func (w *Worker) runManagedYtdlpUpdate(ctx context.Context) (tools.ToolStatus, e
 	return tm.InstallOrUpdate(ctx)
 }
 
+func oversizedOutput(dir string, limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	files, _ := os.ReadDir(dir)
+	for _, entry := range files {
+		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".info.json") {
+			continue
+		}
+		if st, err := entry.Info(); err == nil && st.Size() > limit {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Worker) runYtdlpCommand(ctx context.Context, ytdlpPath string, args []string, outDir string, maxBytes int64) error {
 	if w.execCmd != nil {
 		return w.execCmd(ctx, ytdlpPath, args, outDir, maxBytes)
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	cmd.WaitDelay = 2 * time.Second
 	if env := w.ytdlpSubprocessEnv(); env != nil {
 		cmd.Env = env
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// HLS fragment downloads can have no declared size and ignore --max-filesize.
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	var runErr error
+wait:
+	for {
+		select {
+		case runErr = <-done:
+			break wait
+		case <-ticker.C:
+			if oversizedOutput(outDir, maxBytes) {
+				cancel(errDownloadLimit)
+				<-done
+				return errDownloadLimit
+			}
+		}
+	}
+	if runErr != nil {
 		msg := extractYtdlpErrorLine(stderr.String())
 		if msg != "" {
 			return fmt.Errorf("%s", msg)
 		}
-		return err
+		return runErr
 	}
 	combined := strings.ToLower(stdout.String() + "\n" + stderr.String())
 	if strings.Contains(combined, "larger than max-filesize") && !hasDownloadedMediaFile(outDir) {
@@ -1763,7 +1859,7 @@ var errDownloadLimit = errors.New("download exceeded max size")
 
 func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp *http.Response, input db.CreateAttachmentInput, existingHashes map[string]bool, maxBytes int64) (*model.Attachment, error) {
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("remote media exceeds max size (%d > %d)", resp.ContentLength, maxBytes)
+		return nil, fmt.Errorf("%w (%d > %d)", errDownloadLimit, resp.ContentLength, maxBytes)
 	}
 
 	tmpFile, err := os.CreateTemp(w.store.TempDir, "xdl-media-*")
@@ -1785,8 +1881,17 @@ func (w *Worker) attachMediaResponse(ctx context.Context, item *model.Item, resp
 	if written <= 0 {
 		return nil, errors.New("empty response body")
 	}
+	if resp.ContentLength > 0 && written < resp.ContentLength {
+		return nil, io.ErrUnexpectedEOF
+	}
 	if written > maxBytes {
 		return nil, fmt.Errorf("%w (%d bytes)", errDownloadLimit, maxBytes)
+	}
+
+	if input.MimeType == "image/svg+xml" {
+		if err := validateSVG(tmpPath); err != nil {
+			return nil, err
+		}
 	}
 
 	defer w.store.BeginIngest()()
@@ -2051,7 +2156,7 @@ func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error
 	}
 	for _, ipAddr := range ips {
 		if isBlockedIP(ipAddr.IP) {
-			return nil, errors.New("blocked private/internal address")
+			return nil, errBlockedURL
 		}
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
@@ -2064,6 +2169,11 @@ func isBlockedIP(ip net.IP) bool {
 	}
 	if ip4 := ip.To4(); ip4 != nil {
 		ip = ip4
+	}
+	// A NAT64 translator can otherwise turn a public-looking IPv6 URL
+	// into a request to the local network or a cloud metadata service.
+	if len(ip) == net.IPv6len && bytes.Equal(ip[:12], []byte{0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		return isBlockedIP(ip[12:])
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return true

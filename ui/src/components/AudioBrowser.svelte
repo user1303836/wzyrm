@@ -252,6 +252,7 @@
     {@const playing = current && $audioEngine.playing}
     {@const selected = selectedIds.has(file.id)}
     {@const duration = (current && $audioEngine.duration) || (file.duration_ms ?? 0) / 1000}
+    {@const credit = [file.metadata?.source_creator, file.metadata?.source_license].filter(Boolean).join(' · ')}
     {@const format = [file.sample_rate && (file.sample_rate / 1000) + ' kHz', file.bit_depth && file.bit_depth + '-bit'].filter(Boolean).join(' · ')}
     <div class="sample" data-audio-row={file.id} data-item-id={row.item.id} class:focused={cursor === file.id}
       class:selected class:playing role="group" aria-label={file.filename}
@@ -276,9 +277,10 @@
             <Icon name={playing ? 'pause' : 'play'} size={12} />
           </button>
         </div>
-        <button type="button" class="sample-name" title={file.filename} onclick={e => select(row, e)}>
+        <button type="button" class="sample-name" title={[file.filename, credit].filter(Boolean).join('\n')} onclick={e => select(row, e)}>
           <span>{file.filename}</span>
           {#if file.source_offline}<small>Source offline</small>
+          {:else if credit}<small class="credit">{credit}</small>
           {:else}<small class="compact-format">{format || file.mime_type}</small>
             <small class="compact-channel">{channelLabel(row.item.channel_slug)}</small>{/if}
         </button>
@@ -417,6 +419,7 @@
   .wave { display: flex; align-items: center; min-width: 0; }
   small, .number { color: var(--ink-secondary); font: 11.5px var(--font-mono); font-variant-numeric: tabular-nums; }
   .format, small { color: var(--ink-muted); font-size: 10.5px; }
+  .credit { font: inherit; font-weight: 400; font-size: 11px; color: var(--ink-secondary); }
   .focused .format, .focused small { color: var(--ink-secondary); }
   .compact-format, .compact-channel { display: none; }
   .channel button { max-width: 100%; font-size: 11px; color: var(--ink-secondary); padding: 2px 5px; border-radius: 4px; background: var(--bg-subtle); cursor: pointer; }

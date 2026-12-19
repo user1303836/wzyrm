@@ -10,6 +10,7 @@
     formatAudioChannels,
     formatBytes,
     formatDuration,
+    formatMediaLength,
     formatDurationPrecise
   } from '../lib/format';
   import { mediaSource, regionAttachment, type Region } from '../lib/pieces';
@@ -114,7 +115,7 @@
   const inTauri = isTauri();
   const tools = useMediaTools();
   let prompt: ReturnType<typeof MediaToolsPrompt>;
-  const audioSrc = $derived(resolveAssetUrl(attachment.content_url));
+  const audioSrc = $derived(resolveAssetUrl(attachment.preview_url || attachment.content_url));
 
   const duration = $derived(
     loadedDuration ?? (attachment.duration_ms ? attachment.duration_ms / 1000 : 0)
@@ -574,11 +575,11 @@
       {/if}
     </div>
     <div class="clocks font-mono-meta text-[10.5px]" class:full={box && clockWidth > box.width}>
-      <span bind:contentRect={elapsed}>{formatDuration(currentTime * 1000)}</span>
+      <span bind:contentRect={elapsed}>{duration > 0 && duration < 1 ? Math.round(currentTime * 1000) + ' ms' : formatDuration(currentTime * 1000)}</span>
       {#if showHint}
         <span bind:contentRect={hint} class="text-[var(--accent)]">Select a region</span>
       {/if}
-      <span bind:contentRect={durationBox}>{formatDuration(duration * 1000)}</span>
+      <span bind:contentRect={durationBox}>{formatMediaLength(Math.round(duration * 1000)) || formatDuration(0)}</span>
     </div>
   </div>
 

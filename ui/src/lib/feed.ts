@@ -1,4 +1,4 @@
-import type { Item } from './types';
+import type { Attachment, Item } from './types';
 
 function standalone(item: Item) {
   return !item.pinned && !item.expires_at && !item._queued && !item.reply_thread_id && !item.reply_count &&
@@ -16,4 +16,22 @@ export function continuesCapture(previous: Item | undefined, current: Item): boo
   const now = new Date(current.created_at);
   const gap = now.getTime() - before.getTime();
   return gap >= 0 && gap <= 5 * 60_000 && before.toDateString() === now.toDateString();
+}
+
+type AttachmentGroup = { kind: 'image' | 'video' | 'audio' | 'file'; files: Attachment[] };
+
+export function streamGroups(files: Attachment[]): AttachmentGroup[] {
+  const groups: AttachmentGroup[] = [];
+  const ordered = files.some(file => file.metadata?.source_position);
+  for (const file of files) {
+    const kind = file.kind === 'document' ? 'file' : file.kind;
+    const previous = ordered ? groups.at(-1) : groups.find(group => group.kind === kind);
+    if (previous?.kind === kind) previous.files.push(file);
+    else groups.push({ kind, files: [file] });
+  }
+  if (!ordered) {
+    const rank = { image: 0, video: 1, audio: 2, file: 3 };
+    groups.sort((a, b) => rank[a.kind] - rank[b.kind]);
+  }
+  return groups;
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext } from 'svelte';
-  import { cachedFileIconsOnly, extractNormalizedExt, fileTypeIconVersion, getCachedFileTypeIcon, resolveFileTypeIcon } from '../lib/fileIcons';
+  import { cachedFileIconsOnly, extractNormalizedExt, fileTypeSymbol, fileTypeIconVersion, getCachedFileTypeIcon, resolveFileTypeIcon } from '../lib/fileIcons';
   import Icon from './Icon.svelte';
 
   let {
@@ -16,11 +16,13 @@
   } = $props();
 
   const ext = $derived(extractNormalizedExt(filename));
+  const symbol = $derived(fileTypeSymbol(filename));
   const cacheOnly = getContext<boolean>(cachedFileIconsOnly);
   let iconUrl = $state<string | null>(null);
   let loadFailed = $state(false);
 
   $effect(() => {
+    if (symbol) return;
     $fileTypeIconVersion;
     const f = filename;
     const p = localPath;
@@ -44,7 +46,13 @@
   const stampSize = $derived((size < 36 ? 9.5 : size < 52 ? 11 : size < 64 ? 12 : 14) - (badgeLabel.length === 5 ? 1 : 0));
 </script>
 
-{#if iconUrl && !loadFailed}
+{#if symbol}
+  <div data-file-type-icon={ext} title={badgeLabel}
+    class="shrink-0 flex items-center justify-center select-none text-[var(--ink-secondary)]"
+    style:width={size + 'px'} style:height={size + 'px'}>
+    <Icon name={symbol} size={compact ? Math.min(size, 17) : Math.round(size * 0.72)} />
+  </div>
+{:else if iconUrl && !loadFailed}
   <div
     data-file-type-icon={ext || 'file'}
     class="shrink-0 flex items-center justify-center select-none"

@@ -165,3 +165,32 @@ func TestLinkedDisplayPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestAIFFPlaybackPreview(t *testing.T) {
+	srv, _ := newTestServer(t)
+	h := srv.Handler()
+	// Two mono PCM samples at 44100 Hz.
+	raw := []byte("FORM\x00\x00\x002AIFFCOMM\x00\x00\x00\x12\x00\x01\x00\x00\x00\x02\x00\x10" +
+		"\x40\x0e\xac\x44\x00\x00\x00\x00\x00\x00SSND\x00\x00\x00\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x12\x34\x56\x78")
+	file := uploadFileItem(t, h, "general", "Bell.aiff", raw, "").Attachments[0]
+	if file.PreviewURL == "" || file.ThumbURL != "" || file.MimeType != "audio/aiff" {
+		t.Fatalf("AIFF metadata: %+v", file)
+	}
+	wav := doReq(h, "GET", file.PreviewURL, nil, nil)
+	body := wav.Body.Bytes()
+	if wav.Code != 200 || wav.Header().Get("Content-Type") != "audio/wav" || len(body) != 48 ||
+		string(body[8:12]) != "WAVE" || string(body[44:]) != "\x34\x12\x78\x56" {
+		t.Fatalf("PCM preview: %d %x", wav.Code, body)
+	}
+	if got := doReq(h, "GET", file.PreviewURL, nil, map[string]string{"Range": "bytes=45-46"}); got.Code != 206 ||
+		got.Header().Get("Content-Range") != "bytes 45-46/48" || string(got.Body.Bytes()) != "\x12\x78" {
+		t.Fatalf("unaligned range: %d %x", got.Code, got.Body.Bytes())
+	}
+	for _, url := range []string{file.ContentURL, file.PreviewURL + "?download=1"} {
+		got := doReq(h, "GET", url, nil, nil)
+		if got.Code != 200 || got.Header().Get("Content-Type") != "audio/aiff" || !bytes.Equal(raw, got.Body.Bytes()) ||
+			got.Header().Get("ETag") == wav.Header().Get("ETag") || !strings.Contains(got.Header().Get("Content-Disposition"), "Bell.aiff") {
+			t.Errorf("original: %s %d %v", url, got.Code, got.Header())
+		}
+	}
+}

@@ -220,10 +220,15 @@
           {#if link.title}
             <header>
               <h1>{link.title}</h1>
-              {#if content.summary}<p>{content.summary}</p>{/if}
+              {#if content.paper}
+                {#if content.paper.authors}<p>{content.paper.authors}</p>{/if}
+                <p class="font-mono-meta">{content.paper.detail}</p>
+              {:else if content.summary}
+                <p>{content.summary}</p>
+              {/if}
             </header>
           {/if}
-          <RichText body={content.blocks} itemId={link.item_id} article="reader" media={activeLink?.media} />
+          <RichText body={content.paper ? content.blocks.slice(1) : content.blocks} itemId={link.item_id} article="reader" media={activeLink?.media} />
         </article>
       </div>
     </div>

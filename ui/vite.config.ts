@@ -45,6 +45,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('/node_modules/svelte/')) return 'svelte';
           if (id.endsWith('/components/QuickFind.svelte')) return 'quick-find';
+          if (/\/components\/(ItemCard|MediaGrid|AudioBrowser|FilesListView|Lightbox)\.svelte$/.test(id)) return 'media';
         }
       }
     }

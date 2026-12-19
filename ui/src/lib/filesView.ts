@@ -66,10 +66,14 @@ const textExtensions = new Set([
   'js', 'ts', 'jsx', 'tsx', 'mjs', 'go', 'py', 'rb', 'rs', 'java', 'c', 'cpp', 'h', 'sh', 'css', 'html', 'xml', 'svelte'
 ]);
 
+export function isPDF(file: Attachment) {
+  return file.mime_type?.split(';')[0].trim().toLowerCase() === 'application/pdf' || fileExtension(file.filename) === 'pdf';
+}
+
 export function previewKind({ file, extension }: FileRow) {
   if (file.source_offline) return 'offline';
   const mime = file.mime_type.split(';')[0].trim().toLowerCase();
-  if (mime === 'application/pdf' || extension === 'pdf') return 'pdf';
+  if (isPDF(file)) return 'pdf';
   if (file.kind === 'image' || file.kind === 'audio' || file.kind === 'video') return 'media';
   if (mime.startsWith('text/') || textExtensions.has(extension) ||
     /^application\/(json|xml|javascript)$/.test(mime)) return 'text';

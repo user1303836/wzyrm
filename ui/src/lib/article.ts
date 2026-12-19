@@ -105,6 +105,21 @@ function postBlocks(source: string, text: string) {
   return parseMarkdown(source, 'article');
 }
 
+export function paperSummary(link: Archive) {
+  if (!['arxiv.org', 'openreview.net', 'huggingface.co'].includes(link.domain ?? '')) return;
+  const text = link.article_text?.trim() ?? '';
+  const split = text.indexOf('\n\n');
+  const byline = text.slice(0, split);
+  const description = link.description?.trim();
+  if (split <= 0 || !description || !byline.startsWith(description.replace(/(?:…|\.{3})$/, '').trim())) return;
+  const [first, ...rest] = byline.split(' · ');
+  const authors = rest.length && !first.startsWith('arXiv ') ? first : '';
+  const detail = authors ? rest.join(' · ') : byline;
+  const body = text.slice(split + 2);
+  const abstract = body.split('\n\n', 1)[0];
+  return { authors, detail, abstract, body, byline };
+}
+
 export function articleContent(link: Archive) {
   const description = link.description?.trim() ?? '';
   const archive = articleSource(link);
@@ -113,7 +128,13 @@ export function articleContent(link: Archive) {
   let body = cleanSource(archive || description);
   let markdown = !!link.article_markdown?.trim();
   let blocks: Block[] = [];
-  if (body && social) {
+  const paper = paperSummary(link);
+  if (paper) {
+    const sections = paper.body.replace(/\n\n(Public reviews|Related links)\n\n/g, '\n\n## $1\n\n');
+    const abstract = '## Abstract\n\n' + sections;
+    body = paper.byline + '\n\n' + abstract;
+    blocks = [literal(paper.byline), ...parseMarkdown(abstract, 'article')];
+  } else if (body && social) {
     blocks = postBlocks(body, post);
   } else if (archive) {
     body = withoutTitle(body, link.title);
@@ -137,7 +158,7 @@ export function articleContent(link: Archive) {
   const lead = key(description).slice(0, 60);
   const summary = lead && !key(text.slice(0, 240)).startsWith(lead) && key(description) !== key(link.title ?? '')
     ? description : '';
-  return { blocks, text, markdown: markdown ? body : '', summary };
+  return { blocks, text, markdown: markdown ? body : '', summary, paper };
 }
 
 export function articlePreview(link?: Archive) {

@@ -148,7 +148,8 @@ func (w *Worker) enrichLinkFromInfoJSON(ctx context.Context, itemID string, link
 			writeDesc = preview
 		}
 	}
-	if strings.TrimSpace(target.Title) == "" && title != "" {
+	// Anonymous Bilibili pages can return a challenge title even when the video is public.
+	if title != "" && (strings.TrimSpace(target.Title) == "" || link.Platform == "bilibili") {
 		writeTitle = title
 	}
 	if strings.TrimSpace(target.Description) == "" && writeDesc == "" && preview != "" {

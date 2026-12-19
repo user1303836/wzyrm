@@ -659,6 +659,7 @@ enable_cow_clone = true
 enable_processing = true
 enable_unfurl = true
 auto_download_media = true
+auto_download_direct_files = true
 auto_download_x_media = true
 max_download_mb = 500
 

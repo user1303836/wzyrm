@@ -256,7 +256,7 @@ func (s *Server) handleServeAttachmentContent(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.serveOriginal(w, r, att)
+	s.serveFile(w, r, att, false)
 }
 
 func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +266,10 @@ func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Req
 	att, err := s.db.AttachmentForServing(r.Context(), r.PathValue("id"))
 	if err != nil {
 		mapDBError(w, err)
+		return
+	}
+	if att.Kind == "audio" && att.PreviewURL != "" {
+		s.serveFile(w, r, att, true)
 		return
 	}
 	if att.Kind != "image" {
@@ -290,7 +294,7 @@ func (s *Server) handleServeAttachmentPreview(w http.ResponseWriter, r *http.Req
 	if path == "" {
 		w.Header().Set("Content-Location", att.ContentURL)
 		w.Header().Set("Access-Control-Expose-Headers", "Content-Location")
-		s.serveOriginal(w, r, att)
+		s.serveFile(w, r, att, false)
 		return
 	}
 	if att.StorageMode == "linked" {
@@ -338,8 +342,8 @@ func (s *Server) attachmentOffline(w http.ResponseWriter, att *model.Attachment,
 	return true
 }
 
-func (s *Server) serveOriginal(w http.ResponseWriter, r *http.Request, att *model.Attachment) {
-	rsc, _, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, att *model.Attachment, audioPreview bool) {
+	rsc, size, err := s.store.OpenAttachment(r.Context(), att.StorageMode, att.BlobHash, att.LinkedPath)
 	if err != nil {
 		if !s.attachmentOffline(w, att, err) {
 			writeError(w, http.StatusNotFound, "attachment content not found")
@@ -348,20 +352,30 @@ func (s *Server) serveOriginal(w http.ResponseWriter, r *http.Request, att *mode
 	}
 	defer rsc.Close()
 
-	w.Header().Set("Content-Type", att.MimeType)
+	download := r.URL.Query().Get("download") == "1"
+	var body io.ReadSeeker = rsc
+	name, mime, tag := att.Filename, att.MimeType, att.BlobHash
+	if src, ok := rsc.(io.ReaderAt); ok && audioPreview && !download {
+		if wav, err := media.AIFFPreview(src, size); err == nil {
+			body = wav
+			name = strings.TrimSuffix(name, filepath.Ext(name)) + ".wav"
+			mime, tag = "audio/wav", tag+"-wav-v1"
+		}
+	}
+	w.Header().Set("Content-Type", mime)
 	modified := att.CreatedAt
 	if att.StorageMode == "linked" {
 		// External editors can rewrite a linked file within one HTTP timestamp tick.
 		modified = time.Time{}
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else if att.BlobHash != "" {
-		w.Header().Set("ETag", `"`+att.BlobHash+`"`)
+		w.Header().Set("ETag", `"`+tag+`"`)
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
-	setAttachmentSecurityHeaders(w, att.MimeType, att.Filename, r.URL.Query().Get("download") == "1")
+	setAttachmentSecurityHeaders(w, mime, name, download)
 
 	// http.ServeContent handles HTTP Range (206 Partial Content), If-Range, Content-Length, and HEAD automatically!
-	http.ServeContent(w, r, att.Filename, modified, rsc)
+	http.ServeContent(w, r, name, modified, body)
 }
 
 func (s *Server) handleServeAttachmentThumb(w http.ResponseWriter, r *http.Request) {
