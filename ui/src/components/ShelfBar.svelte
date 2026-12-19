@@ -18,7 +18,7 @@
   import { collectTargets, watchShelfDrops } from '../lib/shelfDrop';
   import { addedMessage, shelfEntry, shelfFiles, shelfSources, shelfTargets, type ShelfEntry, type ShelfStore, type ShelfTarget } from '../lib/shelf';
   import { canWarmShelf, duplicateFileKeys, firstFile, shelfKind, shelfKinds, shelfView, type ShelfKind, type ShelfLayout, type ShelfSort } from '../lib/shelfView';
-  import type { Attachment, Channel, Item, StatusResponse } from '../lib/types';
+  import type { Attachment, Channel, ChannelRedirects, Item, StatusResponse } from '../lib/types';
   import { recordTargets } from '../lib/usage';
   import type { ExportNotice } from '../lib/workspaceExport';
   import AssetQuickLook from './AssetQuickLook.svelte';
@@ -33,10 +33,11 @@
   import ShelfTrack from './ShelfTrack.svelte';
   import WorkspaceExport from './WorkspaceExport.svelte';
 
-  let { shelf, channels, status, connected = false, detached = false, onNotify, onPosted, onRemoved,
+  let { shelf, channels, channelRedirects, status, connected = false, detached = false, onNotify, onPosted, onRemoved,
     onReveal, onClose, getItems, pending = $bindable(0), extraHeight = $bindable(0) }: {
     shelf: ShelfStore;
     channels: Channel[];
+    channelRedirects?: ChannelRedirects;
     status?: StatusResponse | null;
     connected?: boolean;
     detached?: boolean;
@@ -80,7 +81,7 @@
   let dropKind = $state<'items' | 'files' | null>(null);
   let over = $state(false);
 
-  const currentChannels = $derived(channelIndex(channels));
+  const currentChannels = $derived(channelIndex(channels, [], channelRedirects));
   const current = $derived(currentChannels.resolve($shelf.channelId, $shelf.channel));
   const destination = $derived(current ?? (!$shelf.channelId ? permanentDestination(channels) : undefined));
   let wsAcceptsShelf = $state(false);
@@ -195,7 +196,10 @@
 
   $effect(() => {
     const key = preview?.key;
-    if (key && !entries.some(entry => entry.key === key)) preview = undefined;
+    if (!key) return;
+    const next = entries.find(entry => entry.key === key);
+    if (!next) preview = undefined;
+    else if (next !== preview) preview = next;
   });
 
   $effect(() => {
@@ -623,7 +627,7 @@
   </ShelfPopover>
 {/if}
 {#if sending && send}
-  <ShelfSend anchor={send} {channels} {current} entries={scope} onPosted={posted} onClose={() => sending = false} />
+  <ShelfSend anchor={send} {channels} {channelRedirects} {current} entries={scope} onPosted={posted} onClose={() => sending = false} />
 {/if}
 {#if preview}
   <AssetQuickLook item={preview.item} {currentChannels} attachment={preview.attachment ?? preview.region} refresh onClose={() => preview = undefined} />

@@ -3,6 +3,7 @@
   import { autofocus, escape, focusNearest, focusPanel, navigationKey, overlayDrag, restoreFocus, rovingList, showDialog } from '../lib/focus';
   import { openContextMenu, type ContextMenuEntry, type ContextMenuAction } from '../lib/contextMenu';
   import { channelLabel } from '../lib/channels';
+  import { isMergeableChannel, pruneChannelSelection, updateChannelSelection } from '../lib/channelMerge';
   import { dropChannel, stepChannel, type ChannelGroup, type ChannelMove } from '../lib/channelOrder';
   import {
     clampSidebarWidth, isUnusedStarter, lenses, lensRows, lensTile, moveLens, sidebarPrefs, sidebarStorageKey, sidebarWidth, toggleEntry, type SidebarPrefs
@@ -48,6 +49,7 @@
     onDropFilesOnChannel,
     onRenameChannel,
     onReorder,
+    onMergeChannels,
     channelActions,
     onCloseMobile
   }: {
@@ -83,6 +85,7 @@
     onDropFilesOnChannel: (files: File[], channelId: string) => void;
     onRenameChannel?: (channel: Channel, newName: string) => Promise<void>;
     onReorder: (move: ChannelMove) => void;
+    onMergeChannels?: (channels: Channel[]) => void;
     channelActions: (channel: Channel, startRename: () => void) => ContextMenuEntry[];
     onCloseMobile: () => void;
   } = $props();
@@ -113,8 +116,26 @@
   let viewName = $state('');
   let viewQuery = $state('');
   let savingView = $state(false);
+  let selectedChannelIds = $state.raw(new Set<string>());
+  let selectionAnchorId = $state<string | null>(null);
+
+  export function hasChannelSelection(): boolean {
+    return selectedChannelIds.size > 0;
+  }
+
+  export function clearChannelSelection(): boolean {
+    if (!selectedChannelIds.size) return false;
+    selectedChannelIds = new Set();
+    return true;
+  }
+
+  export function reloadPrefs() {
+    try { prefs = sidebarPrefs(localStorage.getItem(storageKey)); }
+    catch { prefs = sidebarPrefs(null); }
+  }
 
   function startInlineRename(target: Channel | Category) {
+    selectedChannelIds = new Set();
     renaming = target;
     renameDraft = target.name;
   }
@@ -233,6 +254,29 @@
   }
 
   function channelMenu(event: MouseEvent, channel: Channel) {
+    if (onMergeChannels && selectedChannelIds.size >= 2 && selectedChannelIds.has(channel.id)) {
+      const targets = selectedChannels;
+      if (targets.length >= 2) {
+        openContextMenu(event, [
+          {
+            kind: 'action',
+            id: 'merge-channels',
+            label: `Merge ${targets.length} channels…`,
+            icon: 'merge',
+            onSelect: () => onMergeChannels?.(targets)
+          },
+          { kind: 'divider' },
+          {
+            kind: 'action',
+            id: 'clear-channel-selection',
+            label: 'Clear selection',
+            icon: 'x',
+            onSelect: () => { clearChannelSelection(); }
+          }
+        ]);
+        return;
+      }
+    }
     openContextMenu(event, [
       ...(channel.kind === 'scratchpad' ? [] : [favoriteAction(`channel:${channel.id}`)]),
       ...channelActions(channel, () => startInlineRename(channel))
@@ -273,6 +317,57 @@
     id: cat.id, cat, channels: regular.filter(ch => ch.category_id === cat.id)
   })));
   const visibleGroups = $derived([topGroup, ...channelsByCategory.filter(group => !group.cat.collapsed)]);
+  const channelById = $derived(new Map(channels.map((ch) => [ch.id, ch])));
+  const activeChannelId = $derived(
+    activeNav.kind === 'channel' ? channels.find((c) => c.slug === activeNav.slug)?.id ?? null : null
+  );
+  const visibleMergeableChannelIds = $derived.by(() => {
+    const ids: string[] = [];
+    for (const entry of favorites) {
+      if ('slug' in entry && isMergeableChannel(entry)) ids.push(entry.id);
+    }
+    for (const group of visibleGroups) {
+      for (const ch of group.channels) {
+        if (isMergeableChannel(ch)) ids.push(ch.id);
+      }
+    }
+    return ids;
+  });
+  const selectedChannels = $derived(
+    visibleMergeableChannelIds
+      .filter((id) => selectedChannelIds.has(id))
+      .map((id) => channelById.get(id))
+      .filter((ch): ch is Channel => !!ch)
+  );
+
+  $effect(() => {
+    const pruned = pruneChannelSelection(selectedChannelIds, visibleMergeableChannelIds);
+    if (pruned !== selectedChannelIds) selectedChannelIds = pruned;
+    if (selectionAnchorId && !visibleMergeableChannelIds.includes(selectionAnchorId)) {
+      selectionAnchorId = null;
+    }
+  });
+
+  function handleChannelClick(e: MouseEvent, ch: Channel) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+      e.preventDefault();
+      if (!isMergeableChannel(ch)) return;
+      const next = updateChannelSelection(
+        selectedChannelIds,
+        selectionAnchorId,
+        ch.id,
+        visibleMergeableChannelIds,
+        { metaOrCtrl: e.metaKey || e.ctrlKey, shift: e.shiftKey, activeChannelId }
+      );
+      selectedChannelIds = next.selected;
+      selectionAnchorId = next.anchorId;
+      return;
+    }
+    if (selectedChannelIds.size) selectedChannelIds = new Set();
+    selectionAnchorId = isMergeableChannel(ch) ? ch.id : null;
+    onSelect({ kind: 'channel', slug: ch.slug });
+    onCloseMobile();
+  }
 
   const channelMime = 'application/x-wzyrm-channel-id';
   let moving = $state<string>();
@@ -482,28 +577,31 @@
   {@const scratch = ch.kind === 'scratchpad'}
   {@const name = scratch ? channelLabel(ch.slug) : ch.name}
   {@const ttl = formatTTL(ch.default_ttl_sec)}
+  {@const multiSelected = selectedChannelIds.has(ch.id)}
   {#if renaming?.id === ch.id}
     {@render renameField(`Rename #${ch.slug}`)}
   {:else}
-    <div class="nav-row" class:active={isChannelActive(ch.slug)} class:drop={isValidDropHighlight(ch.slug)}>
+    <div class="nav-row" class:active={isChannelActive(ch.slug)} class:multi-selected={multiSelected} class:drop={isValidDropHighlight(ch.slug)}>
       <button type="button" class="destination" data-channel-drop-slug={ch.slug}
         data-channel-drop-id={ch.id} data-drop-label={channelLabel(ch)}
         data-channel-drop-active={isValidDropHighlight(ch.slug) ? 'true' : undefined}
         data-channel-drop-same={isSameChannelHover(ch.slug) ? 'true' : undefined}
+        data-channel-selected={multiSelected ? 'true' : undefined}
         aria-current={isChannelActive(ch.slug) ? 'page' : undefined}
-        title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder' : undefined}
+        aria-pressed={selectedChannelIds.size > 0 && !scratch ? multiSelected : undefined}
+        title={scratch && ttl ? `Scratchpad · expires after ${ttl}` : group ? 'Drag or press Alt + Up or Down to reorder · Cmd/Ctrl or Shift + click to select multiple' : undefined}
         draggable={!!group}
         aria-keyshortcuts={group ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         data-insert={insertion?.id === ch.id ? (insertion.after ? 'after' : 'before') : undefined}
         ondragstart={(e) => group && startReorder(e, ch.id)}
         onkeydown={(e) => group && reorderKey(e, ch)}
         oncontextmenu={(event) => channelMenu(event, ch)}
-        onclick={() => { onSelect({ kind: 'channel', slug: ch.slug }); onCloseMobile(); }}
+        onclick={(e) => handleChannelClick(e, ch)}
         ondragenter={(e) => handleChannelDragOver(e, ch, group)}
         ondragover={(e) => handleChannelDragOver(e, ch, group)}
         ondragleave={leaveChannel}
         ondrop={(e) => handleChannelDrop(e, ch, group)}>
-        <Icon name={scratch ? 'inbox' : 'hash'} class="text-[var(--ink-muted)]" />
+        <Icon name={scratch ? 'inbox' : 'hash'} class={multiSelected ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'} />
         <span class="truncate">{name}</span>
         <span class="nav-count font-mono-meta">
           {#if scratch && ttl}<span>{ttl}</span>{/if}
@@ -522,7 +620,7 @@
       {#each ch.threads as th (th.id)}
         <button type="button" data-sidebar-thread={th.id} data-thread-drop-id={th.id}
           data-channel-drop-id={ch.id} data-drop-label={th.title} aria-current={isChannelActive(ch.slug, th.id) ? 'page' : undefined}
-          onclick={() => { onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
+          onclick={() => { clearChannelSelection(); onSelect({ kind: 'channel', slug: ch.slug, threadId: th.id }); onCloseMobile(); }}
           class={`w-full h-[26px] px-2 rounded-md text-[12px] flex items-center justify-between gap-2 cursor-pointer ${
             isChannelActive(ch.slug, th.id)
               ? 'bg-[var(--bg-selected)] text-[var(--ink-primary)] font-medium'
@@ -555,7 +653,7 @@
     <div class="nav-row" class:active={isViewActive(view.id)}>
       <button type="button" class="destination" title={view.query}
         aria-current={isViewActive(view.id) ? 'page' : undefined}
-        onclick={() => { onSelect({ kind: 'view', view }); onCloseMobile(); }}
+        onclick={() => { clearChannelSelection(); onSelect({ kind: 'view', view }); onCloseMobile(); }}
         oncontextmenu={(event) => viewMenu(event, view)}>
         <Icon name="bookmark" class="text-[var(--ink-muted)]" />
         <span class="truncate">{view.name}</span>
@@ -689,7 +787,7 @@
               aria-current={isLensActive(id) ? 'page' : undefined}
               title={tile.description ?? (tile.caption !== tile.label ? tile.label : undefined)}
               onkeydowncapture={(e) => lensKey(e, i, j)}
-              onclick={() => { onSelect({ kind: 'lens', lens: id }); onCloseMobile(); }}>
+              onclick={() => { clearChannelSelection(); onSelect({ kind: 'lens', lens: id }); onCloseMobile(); }}>
               <Icon name={tile.icon} size={wide ? 17 : 19} />
               <span>{tile.caption}</span>
               {#if tile.count}<span class="lens-count font-mono-meta">{tile.count}</span>{/if}
@@ -759,6 +857,31 @@
           </button>
         </div>
       </div>
+
+      {#if selectedChannels.length >= 2 && onMergeChannels}
+        <div class="merge-bar" role="region" aria-label="Selected channels" data-sidebar-merge-bar="true">
+          <span class="merge-count">{selectedChannels.length} selected</span>
+          <div class="merge-bar-actions">
+            <button
+              type="button"
+              class="merge-trigger"
+              onclick={() => onMergeChannels?.(selectedChannels)}
+            >
+              <Icon name="merge" size={12} />
+              <span>Merge…</span>
+            </button>
+            <button
+              type="button"
+              class="merge-clear"
+              aria-label="Clear channel selection"
+              title="Clear selection (Esc)"
+              onclick={() => { clearChannelSelection(); }}
+            >
+              <Icon name="x" size={12} />
+            </button>
+          </div>
+        </div>
+      {/if}
 
       {#if showNewChannel}
         <form use:restoreFocus use:escape={cancelChannel} onsubmit={submitChannel} class="mb-2 mx-1 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] space-y-1.5">
@@ -903,6 +1026,7 @@
                 data-sidebar-tag
                 type="button"
                 onclick={() => {
+                  clearChannelSelection();
                   onSelect({ kind: 'tag', tag: tg.name });
                   onCloseMobile();
                 }}
@@ -1075,6 +1199,71 @@
     background: var(--bg-selected);
     color: var(--ink-primary);
     font-weight: 500;
+  }
+  .nav-row.multi-selected {
+    background: var(--accent-soft);
+    color: var(--ink-primary);
+    font-weight: 500;
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  .nav-row.multi-selected:hover {
+    background: var(--accent-soft-hover);
+  }
+  @media (forced-colors: active) {
+    .nav-row.multi-selected { outline: 2px solid Highlight; outline-offset: -1px; }
+  }
+  .merge-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 2px 2px 6px;
+    padding: 3px 4px 3px 8px;
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+  }
+  .merge-count {
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+  .merge-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .merge-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding-inline: 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--action-primary-ink);
+    background: var(--action-primary-bg);
+    cursor: pointer;
+    transition: background-color 90ms;
+  }
+  .merge-trigger:hover { background: var(--action-primary-hover); }
+  .merge-clear {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition: background-color 90ms, color 90ms;
+  }
+  .merge-clear:hover { background: var(--bg-hover); color: var(--ink-primary); }
+  .merge-trigger:focus-visible, .merge-clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .thread-list.related { border-color: var(--accent); }
   .thread-list.related button { color: var(--ink-primary); background: var(--accent-soft); }

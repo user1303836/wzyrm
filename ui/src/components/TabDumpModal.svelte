@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { channelLabel } from '../lib/channels';
+  import { channelIndex, channelLabel } from '../lib/channels';
   import { autofocus, escape, focusPanel, overlayDrag } from '../lib/focus';
   import { untrack } from 'svelte';
-  import type { Channel, Item } from '../lib/types';
+  import type { Channel, ChannelRedirects, Item } from '../lib/types';
   import { normalizeTabUrl } from '../lib/tabResume';
   import { createTabDump } from '../lib/api';
   import {
@@ -17,6 +17,7 @@
   let {
     open,
     channels,
+    channelRedirects,
     defaultChannelId,
     onClose,
     onCreated,
@@ -24,6 +25,7 @@
   }: {
     open: boolean;
     channels: Channel[];
+    channelRedirects?: ChannelRedirects;
     defaultChannelId?: string;
     onClose: () => void;
     onCreated: (item: Item, tabCount: number) => void;
@@ -38,6 +40,13 @@
   let targetId = $state('');
   const target = $derived(channels.find((ch) => ch.id === targetId));
   let keepPinned = $state(true);
+
+  $effect(() => {
+    if (!open || !targetId || target) return;
+    const remapped = channelIndex(channels, [], channelRedirects).resolve(targetId);
+    if (remapped) targetId = remapped.id;
+    else if (defaultChannelId && channels.some((ch) => ch.id === defaultChannelId)) targetId = defaultChannelId;
+  });
 
   function windowKey(w: BrowserWindowTabs, idx: number): string {
     return `${w.browser}::${w.window_id || idx}`;

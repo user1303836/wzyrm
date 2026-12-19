@@ -61,23 +61,34 @@ export function writeSavedViewMode(raw: string | null, nav: NavTarget, mode: Vie
 
 export function renameSavedViewMode(raw: string | null, oldSlug: string, newSlug: string): string | null {
   if (!raw || oldSlug === newSlug) return raw;
+  return remapSavedViewModes(raw, new Map([[oldSlug, newSlug]])) ?? raw;
+}
+
+export function remapSavedViewModes(raw: string | null, slugMap: Map<string, string>): string | null {
+  if (!raw || !slugMap.size) return null;
   const map = parseSavedViewModes(raw);
   let changed = false;
-  const oldPrefix = `ch:${oldSlug}:th:`;
-  const newPrefix = `ch:${newSlug}:th:`;
   const next: Record<string, ViewMode> = {};
   for (const [key, val] of Object.entries(map)) {
-    if (key === `ch:${oldSlug}`) {
-      next[`ch:${newSlug}`] = val;
-      changed = true;
-    } else if (key.startsWith(oldPrefix)) {
-      next[newPrefix + key.slice(oldPrefix.length)] = val;
-      changed = true;
-    } else if (!(key in next)) {
+    const match = key.match(/^ch:([^:]+)(:th:.+)?$/);
+    if (!match) {
       next[key] = val;
+      continue;
+    }
+    const [, slug, threadSuffix] = match;
+    const mapped = slugMap.get(slug) ?? slugMap.get(slug.toLowerCase());
+    if (!mapped || mapped === slug) {
+      next[key] = val;
+      continue;
+    }
+    changed = true;
+    const targetKey = `ch:${mapped}${threadSuffix ?? ''}`;
+    // Preserve an explicit mode already stored for the target channel, while always migrating threads.
+    if (threadSuffix || !(targetKey in map) && !(targetKey in next)) {
+      next[targetKey] = val;
     }
   }
-  return changed ? JSON.stringify(next) : raw;
+  return changed ? JSON.stringify(next) : null;
 }
 
 export const fileLensTypes = 'file,document,image,audio,video';

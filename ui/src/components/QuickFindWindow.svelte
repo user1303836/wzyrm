@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { connectEventSocket, fetchBootstrap, setAuthToken, setHubBaseUrl } from '../lib/api';
-  import { displayChannels, mergeChannel } from '../lib/channels';
+  import { applyChannelMerge, displayChannels, mergeChannel } from '../lib/channels';
   import { clearFileTypeIconCache } from '../lib/fileIcons';
   import { provideMediaTools } from '../lib/mediaTools.svelte';
   import { shelfEvents, getHubConfig, hideQuickFind, listenTauriEvent, openQuickFindResult, subscribeNativeOutboundDragEvents } from '../lib/native';
@@ -67,6 +67,10 @@
           if (ev.type === 'status.updated' && ev.payload?.hub) status = ev.payload;
           if (ev.type === 'usage.updated') notifyUsageChanged();
           if (ev.type === 'channel.updated' && ev.payload?.id) channels = mergeChannel(channels, ev.payload);
+          if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
+            channels = applyChannelMerge(channels, ev.payload);
+            recentRevision++;
+          }
           if (ev.type === 'channel.deleted') channels = channels.filter(ch => ch.id !== ev.channel_id);
           if (ev.type === 'channel.deleted' || ev.type === 'thread.deleted' ||
             (ev.item_id && (ev.type.startsWith('item.') || ev.type.startsWith('attachment.')))) recentRevision++;

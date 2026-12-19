@@ -2,7 +2,7 @@ import type { Piece } from './pieces';
 import { libraryParams, type LibraryQuery, type LibraryPage } from './library.ts';
 import { legacyLibrary } from './legacyLibrary.ts';
 import { compareVersions } from './updates.ts';
-import { mergeChannel, type ChannelUpdate } from './channels.ts';
+import { applyChannelMerge, mergeChannel, type ChannelUpdate } from './channels.ts';
 import { applyChannelMove, type ChannelMove } from './channelOrder.ts';
 import type { ShelfTarget } from './shelf';
 import type { ShareApproval } from './sharePreview';
@@ -26,6 +26,7 @@ import type {
   BootstrapResponse,
   Category,
   Channel,
+  ChannelMergedEvent,
   CreateTabDumpPayload,
   CreateTabDumpResponse,
   DevicesListResponse,
@@ -38,6 +39,9 @@ import type {
   Item,
   ItemsAround,
   ItemsPage,
+  MergeChannelsPreviewResponse,
+  MergeChannelsRequest,
+  MergeChannelsResponse,
   TrashEntry,
   TrashKind,
   NearbyDiscoveryResponse,
@@ -1009,6 +1013,26 @@ export async function deleteChannel(idOrSlug: string): Promise<void> {
   await reqJSON(`/api/v1/channels/${encodeURIComponent(idOrSlug)}`, { method: 'DELETE' });
 }
 
+export async function previewMergeChannels(
+  payload: MergeChannelsRequest,
+  signal?: AbortSignal
+): Promise<MergeChannelsPreviewResponse> {
+  return reqJSON<MergeChannelsPreviewResponse>('/api/v1/channels/merge/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  });
+}
+
+export async function mergeChannels(payload: MergeChannelsRequest): Promise<MergeChannelsResponse> {
+  return reqJSON<MergeChannelsResponse>('/api/v1/channels/merge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function createThread(
   channelIdOrSlug: string,
   payload: { title: string; icon?: string; parent_item_id?: string | null }
@@ -1531,7 +1555,11 @@ function buildWebSocketUrl(qs: URLSearchParams): string {
   return `${proto}//${location.host}/api/v1/events?${qs.toString()}`;
 }
 
-export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels: Channel[]) => void, onStatus?: (status: StatusResponse) => void) {
+export function watchChannelUpdates(
+  boot: BootstrapResponse,
+  onChange: (channels: Channel[], merged?: ChannelMergedEvent) => void,
+  onStatus?: (status: StatusResponse) => void
+) {
   let { latest_seq: since, channels } = boot;
   return connectEventSocket({
     getSinceSeq: () => since,
@@ -1539,8 +1567,12 @@ export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels
     onEvent: (ev) => {
       since = Math.max(since, ev.seq || 0);
       if (ev.type === 'status.updated' && ev.payload?.hub) return onStatus?.(ev.payload);
+      let merged: ChannelMergedEvent | undefined;
       if (ev.type === 'channel.deleted') {
         channels = channels.filter(c => c.id !== ev.channel_id);
+      } else if (ev.type === 'channel.merged' && ev.payload?.target_channel?.id) {
+        merged = ev.payload as ChannelMergedEvent;
+        channels = applyChannelMerge(channels, merged);
       } else if (ev.type === 'channel.created' && ev.payload?.id && ev.payload.slug) {
         if (channels.some(c => c.id === ev.payload.id)) return;
         channels = [...channels, ev.payload];
@@ -1549,7 +1581,7 @@ export function watchChannelUpdates(boot: BootstrapResponse, onChange: (channels
       } else if (ev.type === 'channels.reordered' && ev.payload?.channel_id) {
         channels = applyChannelMove(channels, ev.payload);
       } else return;
-      onChange(channels);
+      onChange(channels, merged);
     }
   });
 }

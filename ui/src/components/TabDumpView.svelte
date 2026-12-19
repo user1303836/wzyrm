@@ -5,7 +5,7 @@
   import AssetThumbnail from './AssetThumbnail.svelte';
   import { tick } from 'svelte';
   import type { TabDumpHistory, TabGroupMode as GroupMode } from '../lib/navHistory';
-  import type { Attachment, Channel, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
+  import type { Attachment, Channel, ChannelRedirects, Item, LinkEmbed, TabDumpDetailResponse } from '../lib/types';
   import { channelLabel, channelIndex } from '../lib/channels';
   import { autoExtractTabDump, batchItems, deleteItem, fetchTabDump, modifyItemTags, resolveAssetUrl, savePiece, updateItem } from '../lib/api';
   import { formatDuration } from '../lib/format';
@@ -45,6 +45,7 @@
     initial = {},
     actionsHeight = $bindable(0),
     channels,
+    channelRedirects,
     tauriMac = false,
     refreshNonce = 0,
     onBack,
@@ -63,6 +64,7 @@
     initial?: TabDumpHistory;
     actionsHeight?: number;
     channels: Channel[];
+    channelRedirects?: ChannelRedirects;
     tauriMac?: boolean;
     refreshNonce?: number;
     onBack: () => void;
@@ -107,7 +109,7 @@
   let brokenPreviews = $state<Set<string>>(new Set());
   let expandedGridIds = $state<Set<string>>(new Set());
 
-  const currentChannels = $derived(channelIndex(channels));
+  const currentChannels = $derived(channelIndex(channels, [], channelRedirects));
   const parent = $derived(detail && currentChannels.item(detail.item));
   const tabs = $derived(detail?.tabs.map(currentChannels.item) ?? []);
   const stats = $derived(
@@ -337,6 +339,10 @@
   });
 
   $effect(() => {
+    if (bulkMoveId && !channels.some((c) => c.id === bulkMoveId)) {
+      const remapped = currentChannels.resolve(bulkMoveId);
+      bulkMoveId = remapped?.id ?? '';
+    }
     if (!bulkMoveId && channels.length > 0) {
       const alt = channels.find((c) => c.slug !== sourceSlug && c.kind !== 'scratchpad') ?? channels[0];
       bulkMoveId = alt.id;

@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  applyChannelMerge,
+  channelIndex,
+  clearSlugRedirect,
+  mergeChannelRedirects
+} from '../src/lib/channels.ts';
+import {
+  isMergeableChannel,
+  pruneChannelSelection,
+  slugifyMergeName,
+  updateChannelSelection,
+  validateMergeName
+} from '../src/lib/channelMerge.ts';
+import { createDrafts, draftTextLimit, TransferDrafts } from '../src/lib/drafts.ts';
+import { remapRecentChannels, rememberChannel } from '../src/lib/destinations.ts';
+import { recentSearches, remapRecentSearches, rememberSearch } from '../src/lib/exploreMemory.ts';
+import { createNavHistory, workspaceState } from '../src/lib/navHistory.ts';
+import { shelfEntry, ShelfStore } from '../src/lib/shelf.ts';
+import { remapSidebarFavorites, sidebarPrefs } from '../src/lib/sidebar.ts';
+import { remapSavedViewModes } from '../src/lib/workspace.ts';
+
+function mockStorage(t) {
+  const map = new Map();
+  const prevLocal = globalThis.localStorage;
+  const prevWin = globalThis.window;
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+    clear: () => { map.clear(); }
+  };
+  if (!globalThis.window) {
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {}
+    };
+  }
+  t.after(() => {
+    globalThis.localStorage = prevLocal;
+    globalThis.window = prevWin;
+  });
+  return map;
+}
+
+const chA = { id: 'ch-a', slug: 'alpha', name: 'Alpha', icon: '', position: 1, kind: 'stream', default_view: 'stream', item_count: 3, created_at: '2026-01-01T00:00:00Z' };
+const chB = { id: 'ch-b', slug: 'beta', name: 'Beta', icon: '', position: 2, kind: 'stream', default_view: 'stream', item_count: 5, created_at: '2026-01-01T00:00:00Z' };
+const chOther = { id: 'ch-o', slug: 'other', name: 'Other', icon: '', position: 3, kind: 'stream', default_view: 'stream', item_count: 1, created_at: '2026-01-01T00:00:00Z' };
+const chScratch = { id: 'ch-s', slug: '_', name: '_', icon: '', position: 0, kind: 'scratchpad', default_view: 'stream', item_count: 0, created_at: '2026-01-01T00:00:00Z' };
+
+test('name validation and slug normalization mirror backend rules', () => {
+  assert.equal(isMergeableChannel(chA), true);
+  assert.equal(isMergeableChannel(chScratch), false);
+
+  assert.deepEqual(slugifyMergeName('  #Café Notes!!  '), { slug: 'cafe-notes', nonLatinFallback: false });
+  assert.deepEqual(slugifyMergeName('日本語'), { slug: '', nonLatinFallback: true });
+  assert.deepEqual(slugifyMergeName('!!!'), { slug: '', nonLatinFallback: false });
+
+  const all = [chA, chB, chOther, chScratch];
+  assert.equal(validateMergeName('', [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('   ###  ', [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('---', [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('_', [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('a'.repeat(101), [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('bad\x07name', [chA, chB], all).valid, false);
+
+  const conflict = validateMergeName('#Other', [chA, chB], all);
+  assert.equal(conflict.valid, false);
+  assert.equal(conflict.conflictChannel?.id, 'ch-o');
+  assert.match(conflict.error ?? '', /already exists/i);
+
+  const reuse = validateMergeName('Alpha', [chA, chB], all);
+  assert.equal(reuse.valid, true);
+  assert.equal(reuse.reusingChannel?.id, 'ch-a');
+  assert.equal(reuse.slug, 'alpha');
+
+  const brandNew = validateMergeName('Combined Archive', [chA, chB], all);
+  assert.equal(brandNew.valid, true);
+  assert.equal(brandNew.reusingChannel, undefined);
+  assert.equal(brandNew.slug, 'combined-archive');
+
+  const cjk = validateMergeName('日本語メモ', [chA, chB], all);
+  assert.equal(cjk.valid, true);
+  assert.equal(cjk.nonLatinFallback, true);
+});
+
+test('sidebar multi-select handles Cmd/Ctrl toggle, Shift range, active anchor, and pruning', () => {
+  const ordered = ['ch-1', 'ch-2', 'ch-3', 'ch-4', 'ch-5'];
+  // Cmd-click toggles single item without auto-selecting active channel.
+  let res = updateChannelSelection(new Set(), null, 'ch-2', ordered, {
+    metaOrCtrl: true, shift: false, activeChannelId: 'ch-1'
+  });
+  assert.deepEqual([...res.selected], ['ch-2']);
+  assert.equal(res.anchorId, 'ch-2');
+
+  res = updateChannelSelection(res.selected, res.anchorId, 'ch-4', ordered, {
+    metaOrCtrl: true, shift: false, activeChannelId: 'ch-1'
+  });
+  assert.deepEqual([...res.selected], ['ch-2', 'ch-4']);
+
+  // Toggle off ch-2.
+  res = updateChannelSelection(res.selected, res.anchorId, 'ch-2', ordered, {
+    metaOrCtrl: true, shift: false, activeChannelId: 'ch-1'
+  });
+  assert.deepEqual([...res.selected], ['ch-4']);
+
+  // Shift-click from activeChannelId when no prior selection exists.
+  const range = updateChannelSelection(new Set(), null, 'ch-4', ordered, {
+    metaOrCtrl: false, shift: true, activeChannelId: 'ch-2'
+  });
+  assert.deepEqual([...range.selected], ['ch-2', 'ch-3', 'ch-4']);
+  assert.equal(range.anchorId, 'ch-2');
+
+  // Reverse Shift-click range.
+  const rev = updateChannelSelection(range.selected, range.anchorId, 'ch-1', ordered, {
+    metaOrCtrl: false, shift: true, activeChannelId: 'ch-2'
+  });
+  assert.deepEqual([...rev.selected], ['ch-1', 'ch-2']);
+
+  // Plain click clears multi-select and sets anchor.
+  const plain = updateChannelSelection(rev.selected, rev.anchorId, 'ch-3', ordered, {
+    metaOrCtrl: false, shift: false, activeChannelId: 'ch-1'
+  });
+  assert.equal(plain.selected.size, 0);
+  assert.equal(plain.anchorId, 'ch-3');
+
+  // Prune removes collapsed or remotely deleted IDs.
+  const pruned = pruneChannelSelection(new Set(['ch-1', 'ch-3', 'gone']), ['ch-1', 'ch-2']);
+  assert.deepEqual([...pruned], ['ch-1']);
+});
+
+test('channel merge redirects handle new target, reused target, chains, cycles, and slug reuse', () => {
+  const chC = { ...chA, id: 'ch-c', slug: 'gamma', name: 'Gamma', item_count: 8 };
+  const merged1 = {
+    target_channel: chC,
+    merged_channels: [
+      { id: 'ch-a', slug: 'alpha', name: 'Alpha' },
+      { id: 'ch-b', slug: 'beta', name: 'Beta' }
+    ],
+    source_ids: ['ch-a', 'ch-b'],
+    source_slugs: ['alpha', 'beta'],
+    removed_channel_ids: ['ch-a', 'ch-b'],
+    removed_channel_slugs: ['alpha', 'beta'],
+    reused_target_id: false,
+    counts: { top_level_items: 8, reply_items: 0, total_live_items: 8, threads: 0, archived_threads: 0, pinned_items: 0, deleted_items: 0, deleted_attachments: 0, attachments: 0 }
+  };
+
+  const after1 = applyChannelMerge([chScratch, chA, chB, chOther], merged1);
+  assert.deepEqual(after1.map((c) => c.id), ['ch-s', 'ch-c', 'ch-o']);
+
+  const redirects1 = mergeChannelRedirects(undefined, merged1);
+  assert.equal(redirects1.by_id['ch-a'], 'ch-c');
+  assert.equal(redirects1.by_id['ch-b'], 'ch-c');
+  assert.equal(redirects1.by_slug['alpha'], 'ch-c');
+  assert.equal(redirects1.by_slug['beta'], 'ch-c');
+
+  // Chained merge: gamma + other -> delta.
+  const chD = { ...chC, id: 'ch-d', slug: 'delta', name: 'Delta', item_count: 9 };
+  const merged2 = {
+    target_channel: chD,
+    merged_channels: [
+      { id: 'ch-c', slug: 'gamma', name: 'Gamma' },
+      { id: 'ch-o', slug: 'other', name: 'Other' }
+    ],
+    source_ids: ['ch-c', 'ch-o'],
+    source_slugs: ['gamma', 'other'],
+    removed_channel_ids: ['ch-c', 'ch-o'],
+    removed_channel_slugs: ['gamma', 'other'],
+    reused_target_id: false,
+    counts: merged1.counts
+  };
+  const after2 = applyChannelMerge(after1, merged2);
+  const redirects2 = mergeChannelRedirects(redirects1, merged2);
+  assert.equal(redirects2.by_id['ch-a'], 'ch-d');
+  assert.equal(redirects2.by_slug['alpha'], 'ch-d');
+
+  // New channel later claims slug "alpha" -> slug redirect clears, old UUID redirect persists!
+  const chAlphaNew = { ...chA, id: 'ch-a-new', slug: 'alpha', name: 'Alpha New', position: 5 };
+  const redirects3 = clearSlugRedirect(redirects2, 'alpha');
+  const idx = channelIndex([...after2, chAlphaNew], after2, redirects3);
+  assert.equal(idx.resolve('ch-a')?.id, 'ch-d');
+  assert.equal(idx.resolve(undefined, 'alpha')?.id, 'ch-a-new');
+  assert.equal(idx.resolve(undefined, 'beta')?.id, 'ch-d');
+
+  // Cycle guard on malformed redirect map never hangs.
+  const cyclic = channelIndex([chD], [], { by_id: { x: 'y', y: 'x' }, by_slug: { old: 'x' } });
+  assert.equal(cyclic.resolve('x'), undefined);
+  assert.equal(cyclic.resolve(undefined, 'old'), undefined);
+
+  // Item, nested refs, QueuedDrop, query CSV dedupe, and nav remap cleanly.
+  const idx1 = channelIndex(after1, [chScratch, chA, chB, chOther], redirects1);
+  const targetItem = { id: 'it-b', channel_id: 'ch-b', channel_slug: 'beta', body: 'hi', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', seq: 2, author_kind: 'user', author_name: 'me', pinned: false };
+  const sourceItem = { ...targetItem, id: 'it-a', channel_id: 'ch-a', channel_slug: 'alpha', refs: [{ source_item_id: 'it-a', target_item_id: 'it-b', relation: 'ref', position: 0, target: targetItem }] };
+  const mappedItem = idx1.item(sourceItem);
+  assert.equal(mappedItem.channel_id, 'ch-c');
+  assert.equal(mappedItem.channel_slug, 'gamma');
+  assert.equal(mappedItem.refs[0].target.channel_id, 'ch-c');
+  assert.equal(mappedItem.refs[0].target.channel_slug, 'gamma');
+
+  // QueuedDrop remaps channelId, channelSlug, and draftKey while preserving threadId & replyTo.
+  const drop = {
+    id: 'q1',
+    channelId: 'ch-a',
+    channelSlug: 'alpha',
+    threadId: 'th-1',
+    replyTo: { id: 'root-1', title: 'Root' },
+    draftKey: 'channel:ch-a',
+    body: 'queued',
+    files: [],
+    createdAt: '2026-01-01T00:00:00Z',
+    sourceDevice: 'mac'
+  };
+  const mappedDrop = idx1.drop(drop);
+  assert.equal(mappedDrop.channelId, 'ch-c');
+  assert.equal(mappedDrop.channelSlug, 'gamma');
+  assert.equal(mappedDrop.draftKey, 'channel:ch-c');
+  assert.equal(mappedDrop.threadId, 'th-1');
+  assert.deepEqual(mappedDrop.replyTo, { id: 'root-1', title: 'Root' });
+
+  // Query CSV deduplication.
+  assert.equal(idx1.query('in:#alpha,#beta test'), 'in:#gamma test');
+  assert.equal(idx1.query('CHANNEL:"alpha, other, #beta"'), 'CHANNEL:"gamma, other"');
+  assert.deepEqual(idx1.nav({ kind: 'channel', slug: 'alpha', threadId: 'th-1' }), { kind: 'channel', slug: 'gamma', threadId: 'th-1' });
+});
+
+test('ShelfStore remaps active items, undo history, and cold-open destination across merge', async (t) => {
+  mockStorage(t);
+  const store = new ShelfStore('lib-merge');
+  const itemA = {
+    id: 'i-a', seq: 1, channel_id: 'ch-a', channel_slug: 'alpha',
+    author_kind: 'user', author_name: 'me', body: 'note a', pinned: false,
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z'
+  };
+  const itemB = { ...itemA, id: 'i-b', seq: 2, channel_id: 'ch-b', channel_slug: 'beta', body: 'note b' };
+
+  await store.setChannel('alpha', 'ch-a');
+  await store.add([shelfEntry(itemA)]);
+  await store.remove();
+  await store.add([shelfEntry(itemB)]);
+
+  const chC = { ...chA, id: 'ch-c', slug: 'gamma', name: 'Gamma' };
+  const idx = channelIndex([chC], [chA, chB], {
+    by_id: { 'ch-a': 'ch-c', 'ch-b': 'ch-c' },
+    by_slug: { alpha: 'ch-c', beta: 'ch-c' }
+  });
+  const synced = await store.syncChannels(idx);
+  assert.equal(synced.channelId, 'ch-c');
+  assert.equal(synced.channel, 'gamma');
+  assert.equal(synced.entries[0].item.channel_id, 'ch-c');
+  assert.equal(synced.entries[0].item.channel_slug, 'gamma');
+  assert.equal(synced.lastClearedShelf[0].item.channel_id, 'ch-c');
+  assert.equal(synced.lastClearedShelf[0].item.channel_slug, 'gamma');
+
+  // Reopen cold from localStorage to verify WeakMap cache didn't emit stale JSON.
+  const reopened = new ShelfStore('lib-merge');
+  const restored = await reopened.restore();
+  assert.deepEqual(restored.entries.map((e) => [e.item.id, e.item.channel_id, e.item.channel_slug]), [
+    ['i-a', 'ch-c', 'gamma'],
+    ['i-b', 'ch-c', 'gamma']
+  ]);
+});
+
+test('drafts combine unsent text and staged files across merged source channels without loss', (t) => {
+  const storage = mockStorage(t);
+  const lib = 'lib-drafts';
+  // Seed a persisted-only draft for ch-b (not currently open in session).
+  storage.set(`wzyrm_drafts_v1:${lib}`, JSON.stringify([['channel:ch-b', 'Draft from beta']]));
+
+  const draftFor = createDrafts();
+  const transferDrafts = new TransferDrafts();
+  const draftA = draftFor(lib, 'channel:ch-a');
+  const fileA = new File(['hello'], 'photo.png', { type: 'image/png' });
+  draftA.set({ body: 'Draft from alpha', files: [fileA], split: false });
+  transferDrafts.hold('tx-1', draftA, { body: 'Draft from alpha', files: [fileA] });
+
+  const threadDraft = draftFor(lib, 'thread:th-1');
+  threadDraft.set({ body: 'Thread reply draft', files: [], split: false });
+
+  const chC = { ...chA, id: 'ch-c', slug: 'gamma', name: 'Gamma' };
+  const idx = channelIndex([chC], [chA, chB], {
+    by_id: { 'ch-a': 'ch-c', 'ch-b': 'ch-c' },
+    by_slug: { alpha: 'ch-c', beta: 'ch-c' }
+  });
+  const moved = draftFor.mergeChannels(lib, idx);
+  for (const { from, to } of moved) if (from) transferDrafts.remapDraft(from, to);
+
+  const targetDraft = draftFor(lib, 'channel:ch-c');
+  assert.equal(targetDraft.value.body, 'Draft from alpha\n\nDraft from beta');
+  assert.equal(targetDraft.value.files.length, 1);
+  assert.equal(targetDraft.value.files[0], fileA);
+  // Thread draft remains untouched.
+  assert.equal(draftFor(lib, 'thread:th-1').value.body, 'Thread reply draft');
+  // Source keys are cleared from localStorage so obsolete drafts don't linger.
+  const persisted = JSON.parse(storage.get(`wzyrm_drafts_v1:${lib}`) ?? '[]');
+  assert.equal(persisted.some(([k]) => k === 'channel:ch-a' || k === 'channel:ch-b'), false);
+  assert.equal(persisted.some(([k]) => k === 'channel:ch-c'), true);
+
+  // Clamping works safely when combined drafts exceed 64 KiB.
+  const hugeDraft = draftFor(lib, 'channel:ch-huge');
+  hugeDraft.set({ body: 'x'.repeat(draftTextLimit - 10), files: [], split: false });
+  const idx2 = channelIndex([chC], [chC], { by_id: { 'ch-huge': 'ch-c' }, by_slug: {} });
+  draftFor.mergeChannels(lib, idx2);
+  assert.equal(draftFor(lib, 'channel:ch-c').value.body.length, draftTextLimit);
+});
+
+test('favorites, recent channels, saved view modes, recent searches, and navHistory remap cleanly', (t) => {
+  mockStorage(t);
+  const lib = 'lib-prefs';
+  const remapId = (id) => (id === 'ch-a' || id === 'ch-b' ? 'ch-c' : id);
+
+  // Favorites remap & deduplicate.
+  const rawFav = JSON.stringify({ favorites: ['channel:ch-a', 'view:v1', 'channel:ch-b', 'channel:ch-o'] });
+  const nextFav = remapSidebarFavorites(rawFav, remapId);
+  assert.deepEqual(sidebarPrefs(nextFav).favorites, ['channel:ch-c', 'view:v1', 'channel:ch-o']);
+  assert.equal(remapSidebarFavorites(nextFav, remapId), null);
+
+  // Recent channels remap & deduplicate.
+  rememberChannel(lib, 'ch-o');
+  rememberChannel(lib, 'ch-b');
+  rememberChannel(lib, 'ch-a');
+  remapRecentChannels(lib, remapId);
+  assert.deepEqual(JSON.parse(localStorage.getItem(`wzyrm_recent_channels_v1:${lib}`)), ['ch-c', 'ch-o']);
+
+  // Saved view modes remap threads & preserve explicit target mode.
+  const rawModes = JSON.stringify({
+    'ch:alpha': 'grid',
+    'ch:alpha:th:t1': 'stream',
+    'ch:beta': 'semantic',
+    'ch:other': 'grid'
+  });
+  const nextModes = JSON.parse(remapSavedViewModes(rawModes, new Map([['alpha', 'gamma'], ['beta', 'gamma']])));
+  assert.equal(nextModes['ch:gamma'], 'grid');
+  assert.equal(nextModes['ch:gamma:th:t1'], 'stream');
+  assert.equal(nextModes['ch:other'], 'grid');
+  assert.equal('ch:alpha' in nextModes, false);
+  assert.equal('ch:beta' in nextModes, false);
+
+  // Recent searches rewrite & deduplicate.
+  rememberSearch(lib, 'in:#beta synth');
+  rememberSearch(lib, 'in:#alpha synth');
+  const chC = { ...chA, id: 'ch-c', slug: 'gamma', name: 'Gamma' };
+  const idx = channelIndex([chC], [chA, chB], { by_id: { 'ch-a': 'ch-c', 'ch-b': 'ch-c' }, by_slug: { alpha: 'ch-c', beta: 'ch-c' } });
+  remapRecentSearches(lib, idx.query);
+  assert.deepEqual(recentSearches(lib), ['in:#gamma synth']);
+
+  // navHistory rewrites back/forward snapshots across merged channels.
+  let current = {
+    ...workspaceState({ kind: 'channel', slug: 'alpha', threadId: 't1' }),
+    activeNav: { kind: 'channel', slug: 'alpha', threadId: 't1' },
+    scrollTop: 0,
+    focusedItemId: null,
+    tabDumpView: { filterText: '', groupBy: 'chronological', mode: 'list', destinationId: 'ch-b', scrollTop: 0 }
+  };
+  const history = createNavHistory(() => current, (s) => { current = s; }, () => {});
+  history.reset();
+  const prev = current;
+  current = {
+    ...workspaceState({ kind: 'channel', slug: 'beta' }),
+    activeNav: { kind: 'channel', slug: 'beta' },
+    scrollTop: 0,
+    focusedItemId: null
+  };
+  history.push(prev);
+  history.rewrite((snap) => ({
+    ...snap,
+    activeNav: idx.nav(snap.activeNav),
+    ...(snap.tabDumpView ? { tabDumpView: { ...snap.tabDumpView, destinationId: idx.resolveId(snap.tabDumpView.destinationId) } } : {})
+  }));
+  assert.deepEqual(history.current.activeNav, { kind: 'channel', slug: 'gamma' });
+  history.go(-1);
+  assert.deepEqual(current.activeNav, { kind: 'channel', slug: 'gamma', threadId: 't1' });
+  assert.equal(current.tabDumpView.destinationId, 'ch-c');
+});

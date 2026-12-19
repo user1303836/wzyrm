@@ -1,6 +1,7 @@
 import { get, writable, type Writable } from 'svelte/store';
 import { captureFiles, newCapture } from './capture.ts';
-import { stageOfflineDrops, transferFiles } from './offline.ts';
+import type { ChannelIndex } from './channels';
+import { removeOfflineDrop, stageOfflineDrops, transferFiles } from './offline.ts';
 import { planPosts, type CapturePost, type SavePosts } from './stagedFiles.ts';
 import type { Channel, QueuedDrop } from './types';
 
@@ -58,6 +59,33 @@ function combine(before: DraftValue, after: DraftValue): DraftValue {
     files: [...before.files, ...after.files],
     split: before.files.length ? before.split : after.split
   };
+}
+
+function mergeDraftBodies(parts: string[]): string {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(raw);
+  }
+  const joined = unique.join('\n\n');
+  return joined.length > draftTextLimit ? joined.slice(0, draftTextLimit) : joined;
+}
+
+function mergeDraftFiles(lists: File[][]): File[] {
+  const result: File[] = [];
+  const seen = new Set<File>();
+  for (const files of lists) {
+    for (const file of files) {
+      if (!seen.has(file)) {
+        seen.add(file);
+        result.push(file);
+      }
+    }
+  }
+  return result;
 }
 
 export class Draft {
@@ -221,6 +249,49 @@ export class Draft {
     return target;
   }
 
+  // Merge unsent text, staged files, and recovered/voice-memo editing drops from a merged source channel.
+  absorb(source: Draft, targetChannel?: Pick<Channel, 'id' | 'slug'>): boolean {
+    if (source === this) return false;
+    clearTimeout(this.timer);
+    clearTimeout(source.timer);
+    const before = this.value;
+    const incoming = source.value;
+    const mergedBody = mergeDraftBodies([before.body, incoming.body]);
+    const mergedFiles = mergeDraftFiles([before.files, incoming.files]);
+    const mergedSplit = mergedFiles.length >= 2 && (before.split || incoming.split);
+    const hasIncoming = incoming.body.trim().length > 0 || incoming.files.length > 0 || !!source.editing;
+    if (!hasIncoming) return false;
+
+    const sourceEditing = source.editing;
+    if (sourceEditing) {
+      source.editing = undefined;
+      source.changed = false;
+      if (!this.editing) {
+        this.editing = {
+          ...sourceEditing,
+          channelId: targetChannel?.id ?? sourceEditing.channelId,
+          channelSlug: targetChannel?.slug ?? sourceEditing.channelSlug,
+          draftKey: this.key
+        };
+        this.changed = true;
+      } else {
+        this.changed = true;
+        if (sourceEditing.id !== this.editing.id) {
+          void removeOfflineDrop(sourceEditing.id).catch(() => {});
+        }
+      }
+    } else if (this.editing) {
+      this.changed = true;
+    }
+
+    this.state.set({ body: mergedBody, files: mergedFiles, split: mergedSplit });
+    source.state.set(empty());
+    source.queuedPost = undefined;
+    void source.flush();
+    void this.flush();
+    return true;
+  }
+
   async submit(save: SavePosts, allowConcurrent = false) {
     if (this.pending.length && !allowConcurrent) return false;
     const original = this.value;
@@ -304,6 +375,63 @@ export function createDrafts(onTransfer?: TransferChanged) {
     },
     flush(id: string) {
       for (const draft of session.values()) if (draft.owns(id)) return draft.flush();
+    },
+    mergeChannels(library: string | null, index: ChannelIndex): Array<{ from?: Draft; to: Draft; sourceId: string; targetId: string }> {
+      if (!library || !index.hasRemaps) return [];
+      const stored = read(library);
+      const grouped = new Map<string, { target: Channel; keys: { key: string; sourceId: string }[] }>();
+
+      function addMapping(target: Channel | undefined, key: string, sourceId: string) {
+        if (!target || key === `channel:${target.id}`) return;
+        let bucket = grouped.get(target.id);
+        if (!bucket) {
+          bucket = { target, keys: [] };
+          grouped.set(target.id, bucket);
+        }
+        if (!bucket.keys.some((k) => k.key === key)) bucket.keys.push({ key, sourceId });
+      }
+
+      for (const [oldId, targetId] of index.remappedIds) {
+        addMapping(index.resolve(targetId), `channel:${oldId}`, oldId);
+      }
+      for (const [oldSlug, targetSlug] of index.renamed) {
+        const target = index.resolve(undefined, targetSlug);
+        if (target) addMapping(target, `pending:${oldSlug}`, oldSlug);
+      }
+
+      const moved: Array<{ from?: Draft; to: Draft; sourceId: string; targetId: string }> = [];
+      for (const { target, keys } of grouped.values()) {
+        const activeSources = keys.filter(({ key }) => {
+          const id = JSON.stringify([library, key]);
+          const live = session.get(id);
+          return (live && live.hasWork) || Boolean(stored.get(key));
+        });
+        if (!activeSources.length) continue;
+
+        const targetDraft = open(library, `channel:${target.id}`);
+        for (const { key, sourceId } of activeSources) {
+          const sessionId = JSON.stringify([library, key]);
+          const existing = session.get(sessionId);
+          if (existing) {
+            targetDraft.absorb(existing, target);
+            moved.push({ from: existing, to: targetDraft, sourceId, targetId: target.id });
+            if (existing.canEvict) session.delete(sessionId);
+          } else {
+            const text = stored.get(key);
+            if (text) {
+              const cur = targetDraft.value;
+              const mergedBody = mergeDraftBodies([cur.body, text]);
+              if (mergedBody !== cur.body) {
+                targetDraft.set({ ...cur, body: mergedBody });
+              }
+              void targetDraft.flush();
+              write(library, key, '');
+              moved.push({ to: targetDraft, sourceId, targetId: target.id });
+            }
+          }
+        }
+      }
+      return moved;
     }
   });
 }
@@ -314,6 +442,13 @@ export class TransferDrafts {
 
   hold(id: string, draft: Draft, post: CapturePost) {
     this.held.set(id, { draft, post });
+  }
+
+  remapDraft(from: Draft, to: Draft) {
+    if (from === to) return;
+    for (const held of this.held.values()) {
+      if (held.draft === from) held.draft = to;
+    }
   }
 
   redirect(from: Draft, to: Draft) {

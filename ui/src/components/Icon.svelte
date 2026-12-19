@@ -96,7 +96,8 @@
     | 'calendar'
     | 'qr-code'
     | 'shield'
-    | 'laptop';
+    | 'laptop'
+    | 'merge';
 
   const minusPath = 'M5 12h14';
 
@@ -490,5 +491,9 @@
     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
   {:else if name === 'laptop'}
     <path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16" />
+  {:else if name === 'merge'}
+    <path d="m8 6 4-4 4 4" />
+    <path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22" />
+    <path d="m20 22-5-5" />
   {/if}
 </svg>
