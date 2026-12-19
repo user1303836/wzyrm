@@ -150,6 +150,14 @@ func main() {
 	apiSrv.SetTailscaleProbe(remoteMgr.Status)
 	apiSrv.SetToolsManager(toolsMgr)
 	apiSrv.SetXDownloader(xdlWorker)
+	if autoInstallToolsAllowed() {
+		xdlWorker.SetEnsureTools(func(ensureCtx context.Context) error {
+			_, err := apiSrv.EnsureMediaTools(ensureCtx, api.EnsureMediaToolsOptions{
+				Actor: "system:xdl",
+			})
+			return err
+		})
+	}
 	apiSrv.SetAutoTagger(autoTagger)
 	apiSrv.StartStorageMonitor(ctx)
 	apiSrv.StartBackupScheduler(ctx)
@@ -195,6 +203,10 @@ func main() {
 	discSvc.Start(ctx)
 	apiSrv.StartLAN(ctx, ln.Addr())
 
+	if shouldAutoInstallMediaTools(ctx, cfg, database) {
+		go startBackgroundMediaToolsProvision(ctx, apiSrv)
+	}
+
 	if strings.EqualFold(cfg.Tailscale.Mode, "tsnet") || database.GetPrefBool(ctx, "tailscale.embedded_enabled") {
 		if err := remoteMgr.StartTSNet(ctx); err != nil {
 			log.Printf("tsnet: startup warning (local listener unaffected): %v", err)
@@ -227,4 +239,48 @@ func main() {
 			log.Fatalf("http serve error: %v", err)
 		}
 	}
+}
+
+var runningUnderGoTest = false
+
+func autoInstallToolsAllowed() bool {
+	return autoInstallToolsAllowedWith(os.Getenv("WZYRM_AUTO_INSTALL_TOOLS"), runningUnderGoTest)
+}
+
+func autoInstallToolsAllowedWith(envVal string, inTest bool) bool {
+	v := strings.TrimSpace(strings.ToLower(envVal))
+	switch v {
+	case "0", "false", "no", "off":
+		return false
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return !inTest
+}
+
+func shouldAutoInstallMediaTools(ctx context.Context, cfg *config.Config, database *db.DB) bool {
+	if !autoInstallToolsAllowed() || cfg == nil || !cfg.Media.AutoDownloadMedia {
+		return false
+	}
+	return xdl.EffectiveSettings(ctx, database, cfg).AutoDownloadMedia
+}
+
+func startBackgroundMediaToolsProvision(ctx context.Context, apiSrv *api.Server) {
+	if apiSrv == nil || ctx.Err() != nil {
+		return
+	}
+	if apiSrv.MediaToolsReady(ctx) {
+		return
+	}
+	res, err := apiSrv.EnsureMediaTools(ctx, api.EnsureMediaToolsOptions{
+		Actor: "system:startup",
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("media-tools: background setup skipped/incomplete (will retry on demand): %v", err)
+		}
+		return
+	}
+	log.Printf("media-tools: ready (ytdlp=%v ffmpeg=%v js=%s)",
+		res.Ytdlp.Installed, res.FFmpeg.Available(), res.JSRuntime.Name)
 }

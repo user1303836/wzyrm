@@ -26,24 +26,30 @@
   }
 
   $effect(() => {
-    if (!tools.missing || tools.dismissed || !missingPreview || !visible) return;
+    if (!tools.missing || tools.dismissed || !missingPreview || !visible || tools.passiveInstalling) return;
     if (foreground || !tools.active) show();
   });
 </script>
 
-{#if tools.missing && missingPreview && !tools.dismissed}
+{#if tools.missing && missingPreview && !tools.dismissed && !tools.passiveInstalling}
   <span hidden use:watchPreview></span>
 {/if}
 {#if settings || (tools.missing && tools.active === id)}
   <div class="media-tools" class:settings data-wzyrm-part="media-tools">
     <div class="description">
-      <strong>{settings ? 'Audio & video tools' : 'Enable audio and video tools'}</strong>
+      <strong>
+        {settings
+          ? 'Audio & video tools'
+          : tools.busy
+            ? 'Setting up audio & video tools'
+            : 'Enable audio and video tools'}
+      </strong>
       <p>Generate waveforms, video previews, and export clips directly into other apps.</p>
-      {#if tools.error && tools.missing}<p role="alert">{tools.error}</p>{/if}
+      {#if tools.error && tools.missing && !tools.busy}<p role="alert">{tools.error}</p>{/if}
     </div>
     <div class="actions">
       {#if tools.busy}
-        <span role="status">Installing…</span>
+        <span role="status">{tools.passiveInstalling ? 'Setting up automatically…' : 'Installing…'}</span>
       {:else if tools.enabled}
         <span class="enabled"><Icon name="check" size={14} />Enabled</span>
       {:else if tools.missing}
