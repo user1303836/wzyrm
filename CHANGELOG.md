@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-18
+
+Silent automatic media-tool provisioning (`yt-dlp`, `ffmpeg`, and managed **Deno `v2.9.9`**) plus Windows 10/11 YouTube download resilience and invisible-plumbing UX.
+
+### Added
+
+- **Silent Background & Just-in-Time Media Tool Provisioning (`internal/tools/deno.go`, `internal/api/media_tools.go`, `cmd/wzyrmd/main.go`):** Automatically provisions any missing media tools (`yt-dlp`, `ffmpeg`/`ffprobe`, and pinned SHA-256 verified **Deno `v2.9.9`** when no supported system JS runtime is present) silently in the background after hub startup—covering both brand-new installs and existing upgrades without delaying `/api/v1/health`. Also wires a unified `POST /api/v1/tools/media/install` endpoint and seamless just-in-time setup inside the link-download worker if a user pastes a link before startup provisioning finishes or after coming back online.
+
+### Fixed
+
+- **Windows 10/11 & Fresh-Install YouTube Downloads (`internal/xdl/worker.go`, `internal/tools/deno.go`):** Fixes `Requested format is not available. Use --list-formats for a list of available formats` on fresh Windows machines by fixing `.exe` JS runtime discovery (`<dataDir>/bin/deno.exe`, `%USERPROFILE%\.deno\bin\deno.exe`, `%USERPROFILE%\.bun\bin\bun.exe`, `%ProgramFiles%\nodejs\node.exe`), validating runtime versions (`Deno >= 2`, `Node >= 20`, `Bun >= 1`), passing `--remote-components ejs:github` + `--js-runtimes`, adding a resilient `android_vr,web` format/client retry, automatically updating older/stale managed `yt-dlp` binaries (including pre-2025.11 unknown-option upgrades), and translating raw CLI failures into plain English.
+- **Zero-Jargon Media Saving UX (`ui/src/lib/downloads.ts`, `ItemCard.svelte`, `OnboardingModal.svelte`, `SettingsModal.svelte`, `App.svelte`):** Removes the `"Install yt-dlp"` onboarding nag and raw tool jargon from normal user flows; displays calm inline `"Preparing media saving…"` → `"Saving YouTube video…"` progress and plain-English failure chips with one-click **Retry** (`POST /api/v1/items/{id}/retry-media`).
+
 ## [0.4.9] - 2026-12-18
 
 Fixes Windows local hub auto-start failure (`error sending request for url (http://127.0.0.1:7433/api/v1/health)`), eliminates the spurious Windows Defender Firewall prompt on loopback-only startup, and polishes Connect Your Hub startup diagnostics across Windows, macOS, and Linux.
