@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-19
+
+Multi-channel merge, 36 supported media sources + universal direct-file downloads, inline cached article figures, Semantic Grid & video hover polish, and a redesigned What's New update sheet.
+
+### Added
+
+- **Multi-Channel Merge:** Select two or more channels in the sidebar (`Cmd/Ctrl`-click or `Shift`-click) and right-click **Merge channels…** to consolidate them into a new or existing channel name with an explicit preview and confirmation dialog. Runs atomically in a single SQLite transaction preserving chronological order, threads, replies, pins, post references, Trash restores, unsent drafts & voice memos, Shelf items, and `views/` symlinks—plus persistent `channel_redirects` tombstones so simultaneous or offline writes from other devices, `wzyrm watch`, CLI, MCP, and extensions land safely in the merged channel with zero data loss.
+- **36 Supported Media Platforms & Universal Direct-File Downloads:** Expands auto-download coverage from 12 to 36 sources (adding Kick, arXiv, Discord, Imgur, Internet Archive, Streamable, Freesound, Apple Podcasts, Cosmos, Behance, ArtStation, Flickr, Tumblr, Wikimedia Commons, Substack, BandLab, Bilibili, Medal.tv, Facebook, Mastodon, Google Drive, Dropbox, OpenReview, and Hugging Face Papers) alongside universal direct-file auto-download for 24 image, audio (including seekable browser playback for AIFF while keeping the original file), video, PDF/EPUB, MIDI, PSD, and font formats. Settings now groups all 36 sources into five collapsible, searchable categories with an independent **Direct file links** toggle.
+- **Inline Cached Article Figures:** Downloads inline images from saved articles (such as essays and diagrams) locally into the hub's blob store without cluttering your Media or Grid lenses, renders them inline in both expanded link embeds and Reader with dark-mode diagram backing and click-to-zoom, and retroactively caches already-saved articles on open.
+
+### Improved
+
+- **Semantic Grid Craft & Multi-Item Discovery:** Eliminates zoomed bitmap blur with crisp screen-space geometry (`3.8×+` sharp text, `1px` borders, and progressive high-res image upgrades), insets cluster territory contours cleanly with zero overlapping edges, fixes dark-mode selection surfaces and viewport focus rings, smoothly reframes tiles when opening the inspector, adds multi-item card stacks & full attachment galleries in the inspector, and promotes **Jump to post** to the primary inspector action and top of the Semantic context menu without increasing menu height.
+- **Readable Update Patch Notes:** Replaces the raw scrollable text box in **Settings → Updates** with a structured **What's new** sheet featuring grouped headings, formatted bullets, inline code styling, safe links, expand/collapse controls, and sticky install actions.
+- **Private Stash Copy & Mobile Homepage:** Updates product copy across the app, docs, and `wzyrm.com` from `"inbox"` to **"private stash"** and places the interactive preview above the fold on mobile.
+
+### Fixed
+
+- **Regular Grid Video Hover Sharpness:** Upgrades hover-scrub sprite sheets (`_sprite_v3.jpg`) so portrait, landscape, and rotated videos stay sharp with exact aspect ratios on hover instead of blurring or stretching.
+- **Semantic Grid Edge Context Menus:** Switches the semantic viewport to `overflow: clip` so right-clicking partially offscreen tiles no longer triggers ghost scroll events that dismiss the context menu.
+
 ## [0.4.11] - 2026-12-19
 
 Universal article extraction & inline/Reader formatting overhaul (including retroactive recovery for already-saved plain-text embeds) plus automated CI macOS Gatekeeper package verification.

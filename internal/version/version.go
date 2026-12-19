@@ -3,7 +3,7 @@ package version
 import "strings"
 
 var (
-	Version = "0.4.11"
+	Version = "0.4.12"
 	Commit  = ""
 	Date    = ""
 )
