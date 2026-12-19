@@ -11,16 +11,25 @@ export function normalizeChannelDisplayName(raw: string): string {
 export function slugifyMergeName(rawName: string): { slug: string; nonLatinFallback: boolean } {
   const displayName = normalizeChannelDisplayName(rawName);
   if (!displayName) return { slug: '', nonLatinFallback: false };
-  const folded = displayName.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  const ascii = folded
-    .replace(/[^a-z0-9_]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64)
-    .replace(/-+$/g, '');
+  const decomposed = displayName.toLowerCase().normalize('NFD');
+  let out = '';
+  let prevDash = false;
+  for (const ch of decomposed) {
+    if (/\p{Mn}/u.test(ch)) continue;
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_') {
+      out += ch;
+      prevDash = false;
+    } else if (ch === '-' || ch === ' ' || ch === '/') {
+      if (!prevDash && out.length > 0) {
+        out += '-';
+        prevDash = true;
+      }
+    }
+  }
+  const ascii = out.replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '');
   if (ascii) return { slug: ascii, nonLatinFallback: false };
-  const hasLettersOrDigits = /[\p{L}\p{N}]/u.test(displayName);
-  return { slug: '', nonLatinFallback: hasLettersOrDigits };
+  const hasMeaningful = /[\p{L}\p{N}\p{S}]/u.test(displayName);
+  return { slug: '', nonLatinFallback: hasMeaningful };
 }
 
 export interface MergeNameValidation {
@@ -38,6 +47,9 @@ export function validateMergeName(
   sources: Channel[],
   allChannels: Channel[]
 ): MergeNameValidation {
+  if (/[\u0000-\u001F\u007F]/.test(rawName)) {
+    return { valid: false, displayName: normalizeChannelDisplayName(rawName), slug: '', nonLatinFallback: false, error: 'Channel name cannot contain control characters.' };
+  }
   const displayName = normalizeChannelDisplayName(rawName);
   if (!displayName) {
     return { valid: false, displayName: '', slug: '', nonLatinFallback: false, error: 'Enter a name for the merged channel.' };
@@ -46,11 +58,11 @@ export function validateMergeName(
   if (runeCount > 100) {
     return { valid: false, displayName, slug: '', nonLatinFallback: false, error: 'Channel name must be 100 characters or fewer.' };
   }
-  if (/[\u0000-\u001F\u007F]/.test(displayName)) {
-    return { valid: false, displayName, slug: '', nonLatinFallback: false, error: 'Channel name cannot contain control characters.' };
+  if (displayName === '_') {
+    return { valid: false, displayName, slug: '_', nonLatinFallback: false, error: 'Scratchpad slug “_” is reserved.' };
   }
-  if (!/[\p{L}\p{N}]/u.test(displayName)) {
-    return { valid: false, displayName, slug: '', nonLatinFallback: false, error: 'Channel name must include at least one letter or number.' };
+  if (!/[\p{L}\p{N}\p{S}]/u.test(displayName)) {
+    return { valid: false, displayName, slug: '', nonLatinFallback: false, error: 'Channel name must include at least one letter, number, or symbol.' };
   }
   const { slug, nonLatinFallback } = slugifyMergeName(displayName);
   if (slug === '_') {

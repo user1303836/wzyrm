@@ -31,6 +31,7 @@
   let nameInput = $state('');
   let step = $state<'configure' | 'confirm'>('configure');
   let preview = $state.raw<MergeChannelsPreviewResponse | null>(null);
+  let previewTargetName = $state<string | null>(null);
   let loadingPreview = $state(true);
   let previewError = $state<string | null>(null);
   let submitting = $state(false);
@@ -57,11 +58,15 @@
   $effect(() => {
     const ids = initialSourceIds;
     const targetName = normalizedName;
-    if (sourcesStale) return;
+    if (sourcesStale) {
+      loadingPreview = false;
+      return;
+    }
     const controller = new AbortController();
+    const hasInitialPreview = untrack(() => preview !== null);
+    loadingPreview = true;
+    previewError = null;
     const timer = setTimeout(() => {
-      loadingPreview = true;
-      previewError = null;
       void previewMergeChannels(
         { source_channel_ids: ids, name: targetName, dry_run: true },
         controller.signal
@@ -69,6 +74,7 @@
         .then((res) => {
           if (controller.signal.aborted) return;
           preview = res;
+          previewTargetName = targetName;
           loadingPreview = false;
         })
         .catch((err) => {
@@ -76,15 +82,18 @@
           loadingPreview = false;
           previewError = err instanceof Error ? err.message : 'Could not load merge preview.';
         });
-    }, preview ? 140 : 0);
+    }, hasInitialPreview ? 140 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
   });
 
+  const serverPreviewMatches = $derived(
+    Boolean(preview) && previewTargetName === normalizedName && !loadingPreview
+  );
   const resolvedSlug = $derived(
-    (preview && preview.target_name === normalizedName && preview.target_slug) || validation.slug
+    (serverPreviewMatches && preview?.target_slug) || validation.slug
   );
   const effectiveError = $derived.by(() => {
     if (sourcesStale) {
@@ -92,28 +101,27 @@
     }
     if (!normalizedName) return null;
     if (!validation.valid) return validation.error ?? 'Enter a valid channel name.';
-    if (preview && preview.target_name === normalizedName && !preview.name_valid) {
+    if (serverPreviewMatches && preview && !preview.name_valid) {
       return preview.name_error || 'This channel name cannot be used.';
     }
     return null;
   });
   const reusingChannel = $derived.by(() => {
-    if (preview && preview.target_name === normalizedName && preview.reusing_channel_id) {
+    if (serverPreviewMatches && preview?.reusing_channel_id) {
       return liveSources.find((ch) => ch.id === preview!.reusing_channel_id);
     }
     return validation.reusingChannel;
   });
-  const serverPreviewMatches = $derived(
-    !preview || preview.target_name === normalizedName
-  );
   const canReview = $derived(
     !sourcesStale &&
     !submitting &&
     Boolean(normalizedName) &&
     validation.valid &&
     !effectiveError &&
-    !(preview && serverPreviewMatches && !preview.name_valid) &&
-    !(validation.nonLatinFallback && (!preview || !serverPreviewMatches || loadingPreview))
+    (
+      (serverPreviewMatches && Boolean(preview?.name_valid)) ||
+      (Boolean(previewError) && !loadingPreview && !validation.nonLatinFallback)
+    )
   );
 
   const sourceSummaries = $derived.by((): MergeChannelSourceSummary[] => {

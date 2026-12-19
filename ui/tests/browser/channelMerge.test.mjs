@@ -171,6 +171,19 @@ test('multi-select sidebar, validation, 2-step merge modal, chronological order,
   await modal.getByRole('alert').filter({ hasText: /already exists/i }).waitFor();
   assert.equal(await modal.getByRole('button', { name: 'Review merge' }).isDisabled(), true);
 
+  // Test Go-exact punctuation slugify ("Dan's v2.0" -> "#dans-v20") with zero jump,
+  // and verify Review merge stays gated while preview debounce is in flight!
+  await nameField.fill("Dan's v2.0");
+  assert.equal(await modal.getByRole('button', { name: 'Review merge' }).isDisabled(), true);
+  await modal.locator('[data-merge-slug-preview]').filter({ hasText: /Creates #dans-v20/i }).waitFor();
+  await page1.waitForFunction(() => {
+    const btn = document.querySelector('[data-merge-channels-modal="true"] button[type="submit"]');
+    return btn && !btn.hasAttribute('disabled');
+  });
+  // Verify symbol-only name ("🔥") is accepted and resolves deterministic server ch-<hex> slug.
+  await nameField.fill('🔥');
+  await modal.locator('[data-merge-slug-preview]').filter({ hasText: /Creates #ch-[0-9a-f]{6}/i }).waitFor();
+
   // Test one-click Keep Name chip, then type a brand-new merged name.
   await modal.getByRole('button', { name: `#${alpha.name}` }).click();
   assert.equal(await nameField.inputValue(), alpha.name);

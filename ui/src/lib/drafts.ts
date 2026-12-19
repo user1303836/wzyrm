@@ -92,6 +92,11 @@ export class Draft {
   private state: Writable<DraftValue>;
   private pending: { value: DraftValue; posts: CapturePost[]; failed: boolean; staged: boolean }[] = [];
   private editing?: QueuedDrop;
+  private editingAllowedChannels = new Set<string>();
+  private absorbedEditingIds: string[] = [];
+  private flushing?: Promise<void>;
+  private flushAgain = false;
+  private flushKeptMemo = false;
   private changed = false;
   private onTransfer?: TransferChanged;
   private queuedPost?: CapturePost;
@@ -154,6 +159,8 @@ export class Draft {
   discard(id: string) {
     if (this.editing?.id !== id) return;
     this.editing = undefined;
+    this.editingAllowedChannels.clear();
+    this.absorbedEditingIds = [];
     this.changed = false;
     this.state.set(empty());
     this.flush();
@@ -220,21 +227,54 @@ export class Draft {
     if (this.library && body !== this.stored && write(this.library, this.key, body)) this.stored = body;
   }
 
-  async flush(keptMemo = false) {
+  async flush(keptMemo = false): Promise<void> {
     clearTimeout(this.timer);
     this.saveText();
-    if (!this.editing || (!this.changed && !this.editing.memoryOnly) || !this.hasContent) return;
-    this.changed = false;
-    const value = this.value;
-    const editing = this.editing;
-    const [next] = await stageOfflineDrops([{
-      ...editing, libraryId: this.library ?? undefined, draftKey: this.key,
-      body: value.body, files: captureFiles(value.files), split: value.split
-    }], editing.draftKey && !editing.memoryOnly ? 'edit' : 'stage');
-    if (this.editing?.id !== editing.id) return;
-    this.editing = next;
-    this.saveText();
-    if (next) this.onTransfer?.(next, keptMemo);
+    if (keptMemo) this.flushKeptMemo = true;
+    if (this.flushing) {
+      this.flushAgain = true;
+      return this.flushing;
+    }
+    const run = (async () => {
+      do {
+        this.flushAgain = false;
+        const memo = this.flushKeptMemo;
+        this.flushKeptMemo = false;
+        this.saveText();
+        if (!this.editing || (!this.changed && !this.editing.memoryOnly) || !this.hasContent) continue;
+        this.changed = false;
+        const value = this.value;
+        const editing = this.editing;
+        const replaced = [...this.absorbedEditingIds];
+        const allowedChannels = [...this.editingAllowedChannels];
+        const mode = editing.draftKey && !editing.memoryOnly ? 'edit' : 'stage';
+        const [next] = await stageOfflineDrops(
+          [{
+            ...editing,
+            libraryId: this.library ?? undefined,
+            draftKey: this.key,
+            body: value.body,
+            files: captureFiles(value.files),
+            split: value.split
+          }],
+          mode,
+          replaced,
+          allowedChannels
+        );
+        if (this.editing?.id !== editing.id) continue;
+        this.editing = next;
+        if (next) {
+          this.editingAllowedChannels.clear();
+          this.absorbedEditingIds = this.absorbedEditingIds.filter((id) => !replaced.includes(id));
+        }
+        this.saveText();
+        if (next) this.onTransfer?.(next, memo);
+      } while (this.flushAgain);
+    })().finally(() => {
+      if (this.flushing === run) this.flushing = undefined;
+    });
+    this.flushing = run;
+    return run;
   }
 
   // A destination with its own unsent work must never have it silently included in this save.
@@ -250,7 +290,7 @@ export class Draft {
   }
 
   // Merge unsent text, staged files, and recovered/voice-memo editing drops from a merged source channel.
-  absorb(source: Draft, targetChannel?: Pick<Channel, 'id' | 'slug'>): boolean {
+  absorb(source: Draft, targetChannel?: Pick<Channel, 'id' | 'slug'>, deferFlush = false): boolean {
     if (source === this) return false;
     clearTimeout(this.timer);
     clearTimeout(source.timer);
@@ -263,10 +303,19 @@ export class Draft {
     if (!hasIncoming) return false;
 
     const sourceEditing = source.editing;
+    const sourceAllowed = [...source.editingAllowedChannels];
+    const sourceAbsorbed = [...source.absorbedEditingIds];
     if (sourceEditing) {
       source.editing = undefined;
+      source.editingAllowedChannels.clear();
+      source.absorbedEditingIds = [];
       source.changed = false;
+      for (const chId of sourceAllowed) this.editingAllowedChannels.add(chId);
+      for (const id of sourceAbsorbed) {
+        if (!this.absorbedEditingIds.includes(id)) this.absorbedEditingIds.push(id);
+      }
       if (!this.editing) {
+        this.editingAllowedChannels.add(sourceEditing.channelId);
         this.editing = {
           ...sourceEditing,
           channelId: targetChannel?.id ?? sourceEditing.channelId,
@@ -275,12 +324,26 @@ export class Draft {
         };
         this.changed = true;
       } else {
+        this.editingAllowedChannels.add(this.editing.channelId);
+        this.editing = {
+          ...this.editing,
+          channelId: targetChannel?.id ?? this.editing.channelId,
+          channelSlug: targetChannel?.slug ?? this.editing.channelSlug,
+          draftKey: this.key
+        };
         this.changed = true;
-        if (sourceEditing.id !== this.editing.id) {
-          void removeOfflineDrop(sourceEditing.id).catch(() => {});
+        if (sourceEditing.id !== this.editing.id && !this.absorbedEditingIds.includes(sourceEditing.id)) {
+          this.absorbedEditingIds.push(sourceEditing.id);
         }
       }
     } else if (this.editing) {
+      this.editingAllowedChannels.add(this.editing.channelId);
+      this.editing = {
+        ...this.editing,
+        channelId: targetChannel?.id ?? this.editing.channelId,
+        channelSlug: targetChannel?.slug ?? this.editing.channelSlug,
+        draftKey: this.key
+      };
       this.changed = true;
     }
 
@@ -288,7 +351,7 @@ export class Draft {
     source.state.set(empty());
     source.queuedPost = undefined;
     void source.flush();
-    void this.flush();
+    if (!deferFlush) void this.flush();
     return true;
   }
 
@@ -299,8 +362,11 @@ export class Draft {
     if (!posts.length) return false;
     this.queuedPost = undefined;
     const editing = this.editing;
+    const allowedChannels = [...this.editingAllowedChannels];
+    const absorbedIds = this.absorbedEditingIds.splice(0);
     if (editing) posts[0].transferId = editing.id;
     this.editing = undefined;
+    this.editingAllowedChannels.clear();
     this.changed = false;
     const entry = { value: original, posts, failed: false, staged: false };
     this.pending.push(entry);
@@ -313,8 +379,13 @@ export class Draft {
     } finally {
       if (saved === posts.length) {
         this.pending.splice(this.pending.indexOf(entry), 1);
+        for (const id of absorbedIds) void removeOfflineDrop(id).catch(() => {});
       } else {
-        if (!entry.staged && editing) this.editing = editing;
+        if (!entry.staged && editing) {
+          this.editing = editing;
+          for (const chId of allowedChannels) this.editingAllowedChannels.add(chId);
+        }
+        if (absorbedIds.length) this.absorbedEditingIds.push(...absorbedIds);
         entry.failed = true;
         entry.value = saved ? {
           body: posts[saved].body,
@@ -409,11 +480,12 @@ export function createDrafts(onTransfer?: TransferChanged) {
         if (!activeSources.length) continue;
 
         const targetDraft = open(library, `channel:${target.id}`);
+        let touched = false;
         for (const { key, sourceId } of activeSources) {
           const sessionId = JSON.stringify([library, key]);
           const existing = session.get(sessionId);
           if (existing) {
-            targetDraft.absorb(existing, target);
+            if (targetDraft.absorb(existing, target, true)) touched = true;
             moved.push({ from: existing, to: targetDraft, sourceId, targetId: target.id });
             if (existing.canEvict) session.delete(sessionId);
           } else {
@@ -424,12 +496,13 @@ export function createDrafts(onTransfer?: TransferChanged) {
               if (mergedBody !== cur.body) {
                 targetDraft.set({ ...cur, body: mergedBody });
               }
-              void targetDraft.flush();
+              touched = true;
               write(library, key, '');
               moved.push({ to: targetDraft, sourceId, targetId: target.id });
             }
           }
         }
+        if (touched) void targetDraft.flush();
       }
       return moved;
     }

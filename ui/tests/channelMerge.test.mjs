@@ -14,6 +14,7 @@ import {
   validateMergeName
 } from '../src/lib/channelMerge.ts';
 import { createDrafts, draftTextLimit, TransferDrafts } from '../src/lib/drafts.ts';
+import { listOfflineDrops, remapCachedChannels, stageOfflineDrops } from '../src/lib/offline.ts';
 import { remapRecentChannels, rememberChannel } from '../src/lib/destinations.ts';
 import { recentSearches, remapRecentSearches, rememberSearch } from '../src/lib/exploreMemory.ts';
 import { createNavHistory, workspaceState } from '../src/lib/navHistory.ts';
@@ -54,7 +55,10 @@ test('name validation and slug normalization mirror backend rules', () => {
   assert.equal(isMergeableChannel(chScratch), false);
 
   assert.deepEqual(slugifyMergeName('  #Café Notes!!  '), { slug: 'cafe-notes', nonLatinFallback: false });
+  assert.deepEqual(slugifyMergeName("Dan's v2.0"), { slug: 'dans-v20', nonLatinFallback: false });
+  assert.deepEqual(slugifyMergeName('A & B / C'), { slug: 'a-b-c', nonLatinFallback: false });
   assert.deepEqual(slugifyMergeName('日本語'), { slug: '', nonLatinFallback: true });
+  assert.deepEqual(slugifyMergeName('🔥'), { slug: '', nonLatinFallback: true });
   assert.deepEqual(slugifyMergeName('!!!'), { slug: '', nonLatinFallback: false });
 
   const all = [chA, chB, chOther, chScratch];
@@ -64,6 +68,12 @@ test('name validation and slug normalization mirror backend rules', () => {
   assert.equal(validateMergeName('_', [chA, chB], all).valid, false);
   assert.equal(validateMergeName('a'.repeat(101), [chA, chB], all).valid, false);
   assert.equal(validateMergeName('bad\x07name', [chA, chB], all).valid, false);
+  assert.equal(validateMergeName('\tvalid', [chA, chB], all).valid, false);
+
+  const emoji = validateMergeName('🔥', [chA, chB], all);
+  assert.equal(emoji.valid, true);
+  assert.equal(emoji.nonLatinFallback, true);
+  assert.equal(emoji.slug, '');
 
   const conflict = validateMergeName('#Other', [chA, chB], all);
   assert.equal(conflict.valid, false);
@@ -371,4 +381,178 @@ test('favorites, recent channels, saved view modes, recent searches, and navHist
   history.go(-1);
   assert.deepEqual(current.activeNav, { kind: 'channel', slug: 'gamma', threadId: 't1' });
   assert.equal(current.tabDumpView.destinationId, 'ch-c');
+});
+
+function mockIndexedDB(t) {
+  const stores = {
+    kv: new Map(),
+    feeds: new Map(),
+    outbox: new Map()
+  };
+  const prevIDB = globalThis.indexedDB;
+  const prevRange = globalThis.IDBKeyRange;
+
+  function makeReq(run) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+    queueMicrotask(() => {
+      try {
+        req.result = run();
+        req.onsuccess?.({ target: req });
+      } catch (err) {
+        req.error = err;
+        req.onerror?.({ target: req });
+      }
+    });
+    return req;
+  }
+
+  function makeStore(name, keyPath) {
+    const map = stores[name];
+    return {
+      get: (k) => makeReq(() => map.get(k)),
+      getAll: () => makeReq(() => [...map.values()]),
+      put: (val, k) => makeReq(() => {
+        const key = keyPath ? val[keyPath] : k;
+        map.set(key, val);
+        return key;
+      }),
+      delete: (k) => makeReq(() => { map.delete(k); }),
+      openCursor: (range) => {
+        const req = { result: null, error: null, onsuccess: null, onerror: null };
+        const entries = [...map.entries()].filter(([k]) => {
+          if (!range) return true;
+          const s = String(k);
+          return s >= range.lower && s <= range.upper;
+        });
+        let idx = 0;
+        function step() {
+          queueMicrotask(() => {
+            if (idx >= entries.length) {
+              req.result = null;
+              req.onsuccess?.({ target: req });
+              return;
+            }
+            const [key, value] = entries[idx++];
+            req.result = {
+              key,
+              value,
+              update(nextVal) { map.set(key, nextVal); },
+              delete() { map.delete(key); },
+              continue() { step(); }
+            };
+            req.onsuccess?.({ target: req });
+          });
+        }
+        step();
+        return req;
+      }
+    };
+  }
+
+  const db = {
+    objectStoreNames: { contains: () => true },
+    onclose: null,
+    onversionchange: null,
+    close() { this.onclose?.(); },
+    transaction(names) {
+      const list = Array.isArray(names) ? names : [names];
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onabort: null,
+        abort() { this.onabort?.(); },
+        objectStore(name) {
+          if (!list.includes(name)) throw new Error(`store ${name} not in tx`);
+          return makeStore(name, name === 'outbox' ? 'id' : undefined);
+        }
+      };
+      setTimeout(() => tx.oncomplete?.(), 5);
+      return tx;
+    }
+  };
+
+  globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: db, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => req.onsuccess?.({ target: req }));
+      return req;
+    }
+  };
+  t.after(() => {
+    db.close();
+    globalThis.indexedDB = prevIDB;
+    globalThis.IDBKeyRange = prevRange;
+  });
+  return stores;
+}
+
+test('voice memo / editing drops survive single-source and dual-source merges into a new channel ID', async (t) => {
+  mockStorage(t);
+  const stores = mockIndexedDB(t);
+  const lib = 'lib-memo-merge';
+  const chC = { ...chA, id: 'ch-c', slug: 'gamma', name: 'Gamma' };
+  const idx = channelIndex([chC], [chA, chB], {
+    by_id: { 'ch-a': 'ch-c', 'ch-b': 'ch-c' },
+    by_slug: { alpha: 'ch-c', beta: 'ch-c' }
+  });
+
+  // Case 1: Single-source editing Voice Memo in #alpha merged into brand-new #gamma BEFORE remapCachedChannels.
+  const draftFor1 = createDrafts();
+  const dA1 = draftFor1(lib, 'channel:ch-a');
+  const memoA1 = new File(['audio-a1'], 'memo-a1.webm', { type: 'audio/webm' });
+  dA1.set({ body: 'Alpha memo note', files: [], split: false });
+  await dA1.keepMemo(memoA1, chA);
+  assert.equal(stores.outbox.size, 1);
+
+  draftFor1.mergeChannels(lib, idx);
+  await draftFor1(lib, 'channel:ch-c').flush();
+  await remapCachedChannels(lib, idx, ['alpha', 'beta', 'gamma']);
+
+  const afterSingle = await listOfflineDrops(lib);
+  assert.equal(afterSingle.length, 1);
+  assert.equal(afterSingle[0].channelId, 'ch-c');
+  assert.equal(afterSingle[0].channelSlug, 'gamma');
+  assert.equal(afterSingle[0].draftKey, 'channel:ch-c');
+  assert.equal(afterSingle[0].body, 'Alpha memo note');
+  assert.deepEqual(afterSingle[0].files.map((f) => f.name), ['memo-a1.webm']);
+
+  // Clear outbox for Case 2.
+  stores.outbox.clear();
+
+  // Case 2: Dual-source editing Voice Memos in BOTH #alpha AND #beta merged into brand-new #gamma.
+  const draftFor2 = createDrafts();
+  const dA2 = draftFor2(lib, 'channel:ch-a');
+  const dB2 = draftFor2(lib, 'channel:ch-b');
+  const memoA2 = new File(['audio-a2'], 'memo-a2.webm', { type: 'audio/webm' });
+  const memoB2 = new File(['audio-b2'], 'memo-b2.webm', { type: 'audio/webm' });
+  dA2.set({ body: 'Note A', files: [], split: false });
+  dB2.set({ body: 'Note B', files: [], split: false });
+  await dA2.keepMemo(memoA2, chA);
+  await dB2.keepMemo(memoB2, chB);
+  assert.equal(stores.outbox.size, 2);
+
+  draftFor2.mergeChannels(lib, idx);
+  await draftFor2(lib, 'channel:ch-c').flush();
+  await remapCachedChannels(lib, idx, ['alpha', 'beta', 'gamma']);
+
+  const afterDual = await listOfflineDrops(lib);
+  assert.equal(afterDual.length, 1);
+  assert.equal(afterDual[0].channelId, 'ch-c');
+  assert.equal(afterDual[0].channelSlug, 'gamma');
+  assert.equal(afterDual[0].draftKey, 'channel:ch-c');
+  assert.equal(afterDual[0].body, 'Note A\n\nNote B');
+  assert.deepEqual(afterDual[0].files.map((f) => f.name), ['memo-a2.webm', 'memo-b2.webm']);
+
+  // Case 3: Externally discarded editing drop must NOT be resurrected by a merge edit write.
+  const discardedId = afterDual[0].id;
+  stores.outbox.delete(discardedId);
+  const res = await stageOfflineDrops(
+    [{ ...afterDual[0], channelId: 'ch-d', channelSlug: 'delta' }],
+    'edit',
+    [],
+    ['ch-c']
+  );
+  assert.deepEqual(res, []);
+  assert.equal(stores.outbox.has(discardedId), false);
 });

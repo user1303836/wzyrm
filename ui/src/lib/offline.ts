@@ -283,7 +283,10 @@ function signalChange() {
 
 // Commit the entire split before transmitting its first file.
 export async function stageOfflineDrops(
-  drops: QueuedDrop[], mode: 'stage' | 'restore' | 'edit' = 'stage', replaced: string[] = []
+  drops: QueuedDrop[],
+  mode: 'stage' | 'restore' | 'edit' = 'stage',
+  replaced: string[] = [],
+  allowedEditChannelIds?: Iterable<string>
 ): Promise<QueuedDrop[]> {
   const copies: QueuedDrop[] = drops.map(({ memoryOnly, uploading, ...drop }) => ({
     ...drop,
@@ -302,11 +305,18 @@ export async function stageOfflineDrops(
       }
       // A delayed draft write must not recreate a discarded or resubmitted transfer.
       const [edit] = copies;
+      const allowedChannels = new Set<string>([edit.channelId, ...(allowedEditChannelIds ?? [])]);
       const request = store.get(edit.id);
       request.onsuccess = () => {
         const current = request.result as QueuedDrop | undefined;
-        if (current?.state === 'editing' && current.channelId === edit.channelId) store.put(edit);
-        else stale = true;
+        if (current?.state === 'editing' && allowedChannels.has(current.channelId)) {
+          for (const id of replaced) {
+            if (id !== edit.id) store.delete(id);
+          }
+          store.put(edit);
+        } else {
+          stale = true;
+        }
       };
     });
     if (stale) return [];
