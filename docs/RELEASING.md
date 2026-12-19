@@ -33,10 +33,11 @@
 6. **Update the website (`site/`) release catalog and deploy:**
    Once `vX.Y.Z` is public on GitHub Releases, fetch the exact uploaded asset sizes and update the website's static fallback catalog so offline/rate-limited visitors and initial HTML links point directly to the new release:
    ```bash
-   gh release view vX.Y.Z --json assets --jq '.assets[] | [.name, .size] | @tsv'
+   gh api repos/user1303836/wzyrm/releases/tags/vX.Y.Z --jq '.assets[] | [.name, .size, .digest] | @tsv'
    ```
    - Update `site/public/assets/releases.js`: bump `fallback = catalog('X.Y.Z')` and update the 9 exact byte counts in `bytes` (`silicon`, `intel`, `windows`, `msi`, `linux`, `deb`, `android`, `extension`, `checksums`).
-   - Update `site/test/release.mjs` (version and asset sizes) and `site/test/releases.test.mjs` (static fallback tag, floor checks, and mock release assertions).
+   - Copy the two published DMG SHA-256 digests without the `sha256:` prefix into the matching `fallback.assets` entries. Check both against `SHA256SUMS.txt`. The Mac guide uses them for a local file check even when the GitHub API is unavailable.
+   - Update `site/test/release.mjs` (version, asset sizes and both DMG digests) and `site/test/releases.test.mjs` (static fallback tag, floor checks, and mock release assertions).
    - Confirm `site/package.json` matches `X.Y.Z` (already bumped by `./scripts/bump-version.sh`).
    - Verify and rebuild the website, then commit and redeploy (`site/` on Cloudflare Workers):
      ```bash
@@ -61,6 +62,16 @@
 | `wzyrm-browser-extension-vX.Y.Z.zip` | Unpacked MV3 browser extension |
 | `ghcr.io/user1303836/wzyrm:vX.Y.Z` / `:latest` | Multi-arch Docker NAS image (`linux/amd64`, `linux/arm64`) |
 | `SHA256SUMS.txt` | SHA-256 checksums for every other release asset, including `latest.json` |
+
+### macOS distribution
+
+Without Apple credentials, Tauri ad-hoc signs the bundled hub and then the app. Keep Hardened Runtime enabled. The seal lets macOS detect changes to the app. It supplies neither a Developer ID nor a notarization ticket. A self-signed certificate, ZIP or unsigned Installer package won’t establish an Apple-trusted publisher.
+
+Check both executables with `otool -l` when changing toolchains. The desktop targets macOS 12, while the bundled hub built with [Go 1.27](https://go.dev/wiki/MinimumRequirements#macos) needs macOS 13. Keep the local setup instructions aligned with the higher minimum.
+
+Both Mac jobs run `scripts/verify-macos-release.sh VERSION aarch64|x64 APP DMG [UPDATER.app.tar.gz]` before upload. The script verifies the disk image, checks the app copied from a read-only mount and compares each payload with the signed build. It checks the bundle ID, version, executable names, architecture and nested signatures. A separate Gatekeeper scan uses a quarantined temporary copy. For an ad-hoc build only, the expected unidentified-distributor result is permitted. An altered bundle or an unrecognized scan failure blocks upload. Both denials can return status 70, so preserve the diagnostic in build logs.
+
+For a first-launch test, use a clean Mac or VM with normal Gatekeeper settings. Download the DMG through a browser, drag wzyrm to Applications and launch it there. Follow the [Mac first launch steps](GETTING_STARTED.md#mac-first-launch) for an unverified developer. Stop on a damage or malware alert and record its exact wording, OS build, architecture and DMG checksum. Confirm the bundled hub starts, then check an in-app update and restart from the previous release. A successful local build or unquarantined scan alone cannot confirm the browser flow.
 
 ### Desktop updates
 

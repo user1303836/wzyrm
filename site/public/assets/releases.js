@@ -29,6 +29,8 @@ const bytes = {
   deb: 25277008, android: 2710563, extension: 70063, checksums: 2019
 };
 for (const [id, size] of Object.entries(bytes)) fallback.assets[id].size = size;
+fallback.assets.silicon.sha256 = 'f6181ac99d4d45f98bb6bf0a64c06d1f03acddcddc42ddf679a9126de4ae9707';
+fallback.assets.intel.sha256 = 'afbfee77f3391cdfa2b5e0061f7ec0cfedcb0be009597b38466bad47605cc4b8';
 
 // Keep the checksums, version label and every installer on the same published tag.
 export function resolveRelease(data) {
@@ -42,14 +44,35 @@ export function resolveRelease(data) {
   if (difference !== -1 && parts[difference] < floor[difference]) return fallback;
 
   const release = catalog(tag.slice(1));
-  for (const asset of Object.values(release.assets)) {
+  for (const [id, asset] of Object.entries(release.assets)) {
     const matches = data.assets.filter(item => item?.name === asset.name);
     const file = matches[0];
     if (matches.length !== 1 || file.state !== 'uploaded' || file.browser_download_url !== asset.url ||
         !Number.isSafeInteger(file.size) || file.size <= 0) return fallback;
     asset.size = file.size;
+    if (id === 'silicon' || id === 'intel') {
+      if (tag === fallback.tag) {
+        if (file.size !== fallback.assets[id].size) return fallback;
+        asset.sha256 = fallback.assets[id].sha256;
+      } else if (typeof file.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(file.digest)) {
+        asset.sha256 = file.digest.slice(7);
+      }
+    }
   }
   return release;
+}
+
+export async function checkMacDownload(file, release) {
+  const candidates = ['silicon', 'intel'].filter(id => release.assets[id].size === file.size);
+  const mismatch = `This file doesn’t match either ${release.tag} disk image. Check the version or download it again.`;
+  const unavailable = 'The browser check is unavailable for this release. See SHA256SUMS.txt.';
+  if (!candidates.length) return mismatch;
+  if (file.size > 256 * 1024 * 1024 || !candidates.some(id => release.assets[id].sha256)) return unavailable;
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  const hex = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const id = candidates.find(id => release.assets[id].sha256 === hex);
+  if (!id) return candidates.every(id => release.assets[id].sha256) ? mismatch : unavailable;
+  return `Matches the wzyrm ${release.tag} disk image for ${id === 'silicon' ? 'Apple silicon' : 'Intel'}. This checks the download only.`;
 }
 
 export async function latestRelease() {

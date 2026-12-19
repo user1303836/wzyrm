@@ -31,7 +31,7 @@ svg.lucide {
 #siteFooter > * {
   pointer-events: auto;
 }
-#get button:hover,
+#get a:hover,
 dialog a:hover,
 dialog button:hover,
 #inside button:hover {
@@ -104,7 +104,7 @@ main {
   display: flex;
   margin-top: 1.1em;
 }
-#get button {
+#get a {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -596,84 +596,20 @@ dialog h2 {
   text-transform: lowercase;
 }
 #macInstall {
-  margin: 22px 0 6px;
-  padding: 12px 13px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-#macInstall .mac-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  font-size: 11px;
+  margin: 0 0 16px;
   color: var(--muted);
-}
-#macInstall .mac-head a {
-  color: var(--muted);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-#macInstall .cmd-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: rgba(127, 127, 127, 0.08);
-  text-align: left;
-  cursor: pointer;
-}
-#macInstall .cmd-bar:hover {
-  border-color: var(--muted);
-}
-#macInstall .cmd-bar code {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 11.5px;
+  font: 13px/1.5 var(--sans);
   text-transform: none;
-  overflow-x: auto;
-  white-space: nowrap;
-  color: inherit;
+  text-wrap: pretty;
 }
-#macInstall .cmd-state {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--muted);
+#macInstall strong {
+  color: var(--white);
+  font-weight: 500;
 }
-#macInstall .mac-note {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--muted);
-}
-#macInstall .cmd-inline {
-  display: inline;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  background: rgba(127, 127, 127, 0.08);
-  color: inherit;
-  cursor: pointer;
-}
-#macInstall .cmd-inline.copied {
-  border-color: var(--signal, var(--muted));
-}
-#macInstall .cmd-inline code {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 10.5px;
-  text-transform: none;
-  word-break: break-all;
-}
-#macInstall .mac-note a {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+#macInstall a {
+  display: inline-block;
+  color: var(--signal);
+  margin-top: 4px;
 }
 #platforms {
   display: flex;
@@ -682,7 +618,7 @@ dialog h2 {
   align-items: stretch;
   gap: 0;
 }
-#platforms a {
+#platforms > a {
   display: grid;
   grid-template-columns: 1.2fr 1.55fr 0.9fr 15px;
   gap: 8px;
@@ -691,7 +627,7 @@ dialog h2 {
   padding: 11px 0;
   border-top: 1px solid var(--line);
 }
-#platforms a span + span {
+#platforms > a span + span {
   color: var(--muted);
   font-size: 12px;
 }
@@ -864,7 +800,7 @@ dialog h2 {
     left: auto;
     right: 4%;
   }
-  #platforms a span + span {
+  #platforms > a span + span {
     font-size: 10.5px;
   }
   #frame :is(img, video) {
@@ -911,7 +847,7 @@ dialog h2 {
   #downloads {
     padding: 14px;
   }
-  #platforms a {
+  #platforms > a {
     font-size: 10.5px;
     gap: 5px;
   }

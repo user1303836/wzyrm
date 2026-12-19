@@ -33,11 +33,11 @@ const quickStart = {
       </div>
       <div class="platform" id="mac" data-keywords="m1 m2 m3 m4 arm64 x64">
         <h4>Mac</h4>
-        <p>Recommended — open <strong>Terminal</strong> and run one line (auto-detects Apple Silicon or Intel, verifies <code>SHA256SUMS.txt</code>, and avoids macOS’s browser quarantine popup):</p>
-        ${command('curl -fsSL https://wzyrm.com/install.sh | sh', 'macOS install command')}
-        <p>Or download the <code>.dmg</code> directly for ${assetLink('silicon', 'Apple Silicon')} (M‑series) or ${assetLink('intel', 'Intel')}, drag <strong>wzyrm</strong> to Applications, then run once to clear Chrome/Safari’s download flag:</p>
-        ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
-        <p class="note">Why macOS shows a warning on browser downloads: <a href="#first-launch">Mac first launch</a></p>
+        <p>In <strong>About This Mac</strong>, look for Chip or Processor. Download the disk image for
+        ${assetLink('silicon', 'Apple silicon')} (M-series) or ${assetLink('intel', 'Intel')}.
+        The bundled hub needs macOS 13 or later.</p>
+        <p>Open the <code>.dmg</code>, drag <strong>wzyrm</strong> to <strong>Applications</strong> and open it there.
+        If Apple can’t verify wzyrm, choose <strong>Done</strong> and follow the <a href="#first-launch">Mac first launch steps</a>.</p>
       </div>
       <div class="platform" id="windows" data-keywords="exe pc smartscreen">
         <h4>Windows</h4>
@@ -60,15 +60,29 @@ const quickStart = {
       <p>Switch apps. Press ${shortcut('Shift K')} for Quick Find.
       Type <strong>side&nbsp;B</strong> and drag the screenshot into place.</p>`, 'find it later global search finding saved files'),
     topic('first-launch', 'Mac first launch', `
-      <p>wzyrm is free, open-source, and not Apple-notarized. When you download a <code>.dmg</code> through Chrome or Safari,
-      macOS attaches a browser quarantine flag and warns that Apple could not verify wzyrm (or on older builds, that it is damaged).</p>
-      <p>The app isn’t damaged. The easiest install is the Terminal one-liner, which verifies ${assetLink('checksums', 'SHA256SUMS.txt')} automatically and avoids the quarantine prompt:</p>
-      ${command('curl -fsSL https://wzyrm.com/install.sh | sh', 'macOS install command')}
-      <p>If you downloaded a <code>.dmg</code> directly and dragged <strong>wzyrm</strong> into Applications, you can either open
-      <strong>System Settings → Privacy &amp; Security</strong> and click <strong>Open Anyway</strong> after the first launch attempt, or clear the quarantine flag once in Terminal:</p>
-      ${command('xattr -dr com.apple.quarantine /Applications/wzyrm.app', 'clear macOS quarantine command')}
-      <p>You can inspect <a href="/install.sh">install.sh</a> before running it, or verify your <code>.dmg</code> against ${assetLink('checksums', 'SHA256SUMS.txt')} on the <a href="${latest}">official release</a>.
-      For manual architecture choice, check <strong>About This Mac</strong>: Apple chip → ${assetLink('silicon', 'Apple&nbsp;Silicon&nbsp;build')}, Intel processor → ${assetLink('intel', 'Intel&nbsp;build')}.</p>`, 'mac version gatekeeper damaged trash unverified developer unsigned checksums notarization cannot opened open anyway xattr quarantine')
+      <p>wzyrm doesn’t have an Apple Developer ID or Apple notarization. Check the wording of the alert.
+      <strong>Move to Trash</strong> can appear even when the message only says Apple couldn’t verify the app.</p>
+      <p><strong>If the message says “damaged” or “will damage your computer,” stop.</strong>
+      Don’t override it. For a damaged copy, download a fresh <a href="#mac">disk image</a>.
+      If the warning persists, <a href="${repository}/issues">report it</a> with the exact alert, macOS version and chip.</p>
+      <p><strong>If Apple could not verify wzyrm</strong>, only continue if you trust the download and are sure it hasn’t been altered.</p>
+      <ol>
+        <li>Click <strong>Done</strong>. Keep the copy in Applications.</li>
+        <li>Open <strong>System Settings → Privacy &amp; Security</strong>. Scroll down to Security and find wzyrm.</li>
+        <li>Click <strong>Open</strong> if shown, then <strong>Open Anyway</strong> and confirm when asked.</li>
+      </ol>
+      <p class="note">The option is available for about an hour after an attempted launch. If it’s missing, try opening wzyrm
+      from Applications again. A managed Mac may require help from your administrator. <a href="https://support.apple.com/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a></p>
+      <div id="mac-check" hidden>
+        <p><label for="mac-image"><strong>Check your <span data-release>${fallback.tag}</span> download</strong></label></p>
+        <p class="note" id="mac-check-help">Choose the original <code>.dmg</code> to compare it with the published SHA-256 checksum.
+        The file stays on your Mac.</p>
+        <input type="file" id="mac-image" accept=".dmg" aria-describedby="mac-check-help">
+        <p class="note" role="status"></p>
+      </div>
+      <p class="note">See ${assetLink('checksums', 'SHA256SUMS.txt')} on the <a href="${latest}">official release</a>.
+      The <code>.app.tar.gz</code> files are for the in-app updater. An optional <a href="/install.sh">install script</a> is available for Terminal users.</p>`,
+    'mac version gatekeeper damaged trash unverified developer unsigned checksums notarization cannot opened open anyway quarantine')
   ]
 };
 
