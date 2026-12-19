@@ -652,8 +652,8 @@
     width: 22px;
   }
   .sg-zoom-level {
-    min-width: 34px;
-    padding: 0 4px;
+    min-width: 40px;
+    padding: 0 6px;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
     color: var(--ink-primary);
@@ -682,6 +682,9 @@
   :is(button, input):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+  .sg-zoom-group button:focus-visible {
+    outline-offset: -1px;
   }
 
   @container semantic-grid (width < 880px) {

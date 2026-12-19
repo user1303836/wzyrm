@@ -585,7 +585,7 @@
   .sg-cell {
     --card-radius: 7px;
     --stack-shift: 3px;
-    --stack-shift-deep: 5px;
+    --stack-shift-deep: 6px;
     position: absolute;
     border-radius: var(--card-radius);
     background: var(--cell-bg);
@@ -605,55 +605,91 @@
   .sg-cell.sz-medium {
     --card-radius: 8px;
     --stack-shift: 4px;
-    --stack-shift-deep: 6px;
+    --stack-shift-deep: 7px;
   }
   .sg-cell.sz-expanded {
     --card-radius: 9px;
-    --stack-shift: 5px;
+    --stack-shift: 4.5px;
     --stack-shift-deep: 8px;
   }
 
   .sg-cell-body {
     position: relative;
-    z-index: 1;
+    z-index: 2;
     width: 100%;
     height: 100%;
     border-radius: calc(var(--card-radius) - 1px);
     overflow: hidden;
     background: inherit;
+    transition:
+      background-color 110ms ease,
+      border-color 110ms ease,
+      box-shadow 130ms ease;
   }
 
-  /* Subtle archival stacked-card back-edges for multi-item posts */
+  /* Subtle archival stacked-card back-edges kept strictly within the cell footprint so they never cross territory contours */
+  .sg-cell.is-stack {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .sg-cell.is-stack .sg-cell-body {
+    position: absolute;
+    inset: 0 var(--stack-shift) var(--stack-shift) 0;
+    width: auto;
+    height: auto;
+    border-radius: var(--card-radius);
+    background: var(--cell-bg);
+    border: 1px solid var(--cell-border);
+  }
+  .sg-cell.is-deep-stack .sg-cell-body {
+    inset: 0 var(--stack-shift-deep) var(--stack-shift-deep) 0;
+  }
   .sg-cell.is-stack::before {
     content: "";
     position: absolute;
-    inset: var(--stack-shift) calc(var(--stack-shift) * -1) calc(var(--stack-shift) * -1) var(--stack-shift);
+    inset: var(--stack-shift) 0 0 var(--stack-shift);
     border-radius: var(--card-radius);
     background: color-mix(in srgb, var(--cell-bg) 78%, var(--bg-subtle));
     border: 1px solid color-mix(in srgb, var(--cell-contour) 58%, var(--cell-border));
-    z-index: 0;
+    z-index: 1;
     pointer-events: none;
     transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .sg-cell.is-deep-stack::before {
+    inset: var(--stack-shift) calc(var(--stack-shift-deep) - var(--stack-shift)) calc(var(--stack-shift-deep) - var(--stack-shift)) var(--stack-shift);
   }
   .sg-cell.is-deep-stack::after {
     content: "";
     position: absolute;
-    inset: var(--stack-shift-deep) calc(var(--stack-shift-deep) * -1) calc(var(--stack-shift-deep) * -1) var(--stack-shift-deep);
+    inset: var(--stack-shift-deep) 0 0 var(--stack-shift-deep);
     border-radius: var(--card-radius);
     background: color-mix(in srgb, var(--cell-bg) 56%, var(--bg-canvas));
     border: 1px solid color-mix(in srgb, var(--cell-contour) 36%, var(--cell-border));
-    z-index: -1;
+    z-index: 0;
     pointer-events: none;
+    transition: border-color 110ms ease, background-color 110ms ease;
   }
   .sg-cell.is-stack:hover::before,
   .sg-cell.is-stack.selected::before {
     border-color: var(--cell-contour);
   }
+  .sg-cell.is-deep-stack:hover::after,
+  .sg-cell.is-deep-stack.selected::after {
+    border-color: color-mix(in srgb, var(--cell-contour) 68%, var(--cell-border));
+  }
 
-  .sg-cell:hover:not(.selected) {
+  .sg-cell:hover:not(.selected):not(.is-stack) {
     background: var(--cell-hover);
     border-color: var(--cell-contour);
     z-index: 3;
+  }
+  .sg-cell.is-stack:hover:not(.selected) {
+    z-index: 3;
+  }
+  .sg-cell.is-stack:hover:not(.selected) .sg-cell-body {
+    background: var(--cell-hover);
+    border-color: var(--cell-contour);
   }
 
   .sg-cell:focus-visible {
@@ -662,23 +698,43 @@
     z-index: 7;
   }
 
-  .sg-cell.affinity {
+  .sg-cell.affinity:not(.is-stack) {
     box-shadow: 0 0 0 1.5px var(--cell-contour);
     border-color: var(--cell-contour);
     z-index: 4;
   }
+  .sg-cell.affinity.is-stack {
+    z-index: 4;
+  }
+  .sg-cell.affinity.is-stack .sg-cell-body {
+    box-shadow: 0 0 0 1.5px var(--cell-contour);
+    border-color: var(--cell-contour);
+  }
 
-  .sg-cell.multi:not(.selected) {
+  .sg-cell.multi:not(.selected):not(.is-stack) {
     box-shadow: 0 0 0 2px var(--accent);
     z-index: 4;
   }
+  .sg-cell.multi.is-stack:not(.selected) {
+    z-index: 4;
+  }
+  .sg-cell.multi.is-stack:not(.selected) .sg-cell-body {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
 
   .sg-cell.selected {
-    background: var(--cell-sel-bg);
     color: var(--cell-sel-ink);
+    z-index: 6;
+  }
+  .sg-cell.selected:not(.is-stack) {
+    background: var(--cell-sel-bg);
     border-color: var(--accent);
     box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
-    z-index: 6;
+  }
+  .sg-cell.selected.is-stack .sg-cell-body {
+    background: var(--cell-sel-bg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-toolbar);
   }
 
   .sg-cell.dimmed {

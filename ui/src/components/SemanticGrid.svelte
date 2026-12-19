@@ -332,10 +332,10 @@
       const nextW = Math.round(w);
       const nextH = Math.round(h);
       if (nextW <= 0 || nextH <= 0) return;
-      if (nextW === viewport.width && nextH === viewport.height) return;
-      const prevViewport = viewport;
-      viewport = { width: nextW, height: nextH };
       untrack(() => {
+        if (nextW === viewport.width && nextH === viewport.height) return;
+        const prevViewport = viewport;
+        viewport = { width: nextW, height: nextH };
         if (metrics.worldWidth <= 0) return;
         const reframed = reframeCameraOnResize(
           animTarget ?? camera,
@@ -1250,7 +1250,7 @@
     min-width: 0;
     min-height: 0;
     display: flex;
-    overflow: hidden;
+    overflow: clip;
   }
 
   .sg-viewport {
@@ -1258,7 +1258,7 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
-    overflow: hidden;
+    overflow: clip;
     background: var(--bg-canvas);
     touch-action: none;
     user-select: none;

@@ -832,11 +832,21 @@ export function focusCellCamera(
   const marginY = Math.min(56, vh * 0.14);
   let dx = 0;
   let dy = 0;
-  if (screenLeft < marginX) dx = marginX - screenLeft;
-  else if (screenRight > vw - marginX) dx = (vw - marginX) - screenRight;
+  if (screenRight - screenLeft > vw - marginX * 2) {
+    dx = vw / 2 - (screenLeft + screenRight) / 2;
+  } else if (screenLeft < marginX) {
+    dx = marginX - screenLeft;
+  } else if (screenRight > vw - marginX) {
+    dx = (vw - marginX) - screenRight;
+  }
 
-  if (screenTop < marginY) dy = marginY - screenTop;
-  else if (screenBottom > vh - marginY) dy = (vh - marginY) - screenBottom;
+  if (screenBottom - screenTop > vh - marginY * 2) {
+    dy = vh / 2 - (screenTop + screenBottom) / 2;
+  } else if (screenTop < marginY) {
+    dy = marginY - screenTop;
+  } else if (screenBottom > vh - marginY) {
+    dy = (vh - marginY) - screenBottom;
+  }
 
   if (dx === 0 && dy === 0) return camera;
   return panCamera(camera, dx, dy, metrics, viewport);
