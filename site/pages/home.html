@@ -48,7 +48,7 @@
    <li>optionally, back stuff up on gdrive, dropbox, or onedrive</li>
    <li>native support for connecting agents to synthesize and connect your ideas across your media (or don't, wzyrm is designed to work entirely without agents if you hate datacenters or whatever)</li>
   </ul>
-  <div id="get"><button data-download><i data-lucide="download"></i>download wzyrm</button></div>
+  <div id="get"><a data-download href="/docs/#install" aria-haspopup="dialog"><i data-lucide="download"></i>download wzyrm</a></div>
  </section>
  <section id="stage" aria-label="interactive wzyrm demo">
  <div id="mount">
@@ -188,9 +188,22 @@
 <!--zone-->
 <dialog id="clipViewer" aria-labelledby="watchTitle"><header><a id="watchTitle" target="_blank" rel="noopener noreferrer"></a><button class="bracket" id="watchClose">Close</button></header></dialog>
 <dialog id="frame" aria-labelledby="frameLabel"><header><span id="frameLabel"></span><button id="frameChannel" hidden></button><button class="bracket" id="frameClose">Close</button></header><img id="frameContent" draggable="true" alt=""><video hidden id="frameVideo" playsinline loop controls></video><div><button id="framePrev">Previous</button><button hidden id="frameDoor" data-zone>z o n e</button><button id="frameUse">Use as cover</button><a id="frameSave" download>Save image</a><button id="frameNext">Next</button></div></dialog>
-<dialog id="downloads" aria-labelledby="dlHeading"><header><h2 id="dlHeading">download wzyrm</h2><button class="bracket" id="closeDl">close</button></header><section id="macInstall" aria-label="macOS quick install"><div class="mac-head"><span>macos · terminal (no gatekeeper warning)</span><a href="/install.sh" target="_blank" rel="noreferrer">inspect script</a></div><button type="button" class="cmd-bar" data-copy-cmd="curl -fsSL https://wzyrm.com/install.sh | sh" aria-label="Copy macOS install command"><code>curl -fsSL https://wzyrm.com/install.sh | sh</code><span class="cmd-state">copy</span></button><p class="mac-note">downloaded a .dmg directly? drag to applications, then run <button type="button" class="cmd-inline" data-copy-cmd="xattr -dr com.apple.quarantine /Applications/wzyrm.app" title="Click to copy"><code>xattr -dr com.apple.quarantine /Applications/wzyrm.app</code></button> · <a href="/docs/#first-launch">why?</a></p></section><div id="platforms"></div><nav><span>iphone support coming soon</span><a id="releases" href="https://github.com/user1303836/wzyrm/releases/latest" target="_blank" rel="noreferrer">latest release on github</a></nav></dialog>
+<dialog id="downloads" aria-labelledby="dlHeading">
+  <header><h2 id="dlHeading">download wzyrm</h2><button class="bracket" id="closeDl">close</button></header>
+  <div id="platforms">
+    <!--mac-downloads-->
+    <p id="macInstall">
+      Drag wzyrm to <strong>Applications</strong> and open it there. Stop if macOS reports damage or malware.
+      If Apple can’t verify wzyrm, click <strong>Done</strong>. If you trust the download, find wzyrm in
+      <strong>System Settings → Privacy &amp; Security</strong>. Click <strong>Open</strong> if shown,
+      then <strong>Open Anyway</strong>.
+      <a href="/docs/#first-launch">Check your download or get help</a>
+    </p>
+    <!--other-downloads-->
+  </div>
+  <nav><span>iphone support coming soon</span><a id="releases" href="https://github.com/user1303836/wzyrm/releases/latest" target="_blank" rel="noreferrer">latest release on github</a></nav>
+</dialog>
 <input id="musicPick" hidden multiple type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.opus,.ogg,.aac"><div id="soundNote" role="status" hidden></div>
-<noscript><a href="https://github.com/user1303836/wzyrm/releases/latest">download wzyrm</a></noscript>
 <script type="application/json" id="payload"><!--data--></script>
 
 </body>

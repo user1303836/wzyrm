@@ -18,12 +18,23 @@ The native desktop app wraps `wzyrm` in a lightweight macOS/Windows window, star
 
 ### First Launch
 
-1. Download the desktop installer for macOS, Windows, or Linux from **[GitHub Releases](https://github.com/user1303836/wzyrm/releases/latest)**—the desktop app bundles `wzyrmd` inside itself so no extra setup is required. *(macOS preview builds: run `xattr -dr com.apple.quarantine /Applications/wzyrm.app` once after installing. Prefer building from source? Run `make build-desktop` or `make dev-desktop`; for browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).)*
+1. [Download the desktop installer](https://wzyrm.com/#download) for macOS, Windows or Linux. The desktop app includes the hub. On a Mac, follow [Mac first launch](#mac-first-launch) below.
 2. Open **wzyrm**. Your local library starts automatically and opens to **`#general`**. If you already have a library, choose **Connect an existing library** or **Restore from backup** below the welcome message.
 3. Drop a screenshot, paste a link, or write a note. Press `Enter` to save.
 4. Try the Quick Find shortcut shown beside your first save. Drag the result into another app or press `Cmd/Ctrl+C` to copy it. You can also open **Quick Find** from the sidebar.
 
 Add inline `#tags` whenever you like. For temporary saves, use **`#_`** (Scratchpad). Choose **Keep** beside the 14-day expiry to keep a drop permanently, or move it to a permanent channel.
+
+Prefer building from source? Run `make build-desktop` or `make dev-desktop`. For browser-only mode, run `make build && ./bin/wzyrmd` and open [http://127.0.0.1:7433](http://127.0.0.1:7433).
+
+### Mac first launch
+
+1. Check **About This Mac**. Choose the Apple silicon (`aarch64`) disk image for an Apple chip or the Intel (`x64`) image for an Intel processor. The bundled hub needs macOS 13 or later.
+2. Open the `.dmg`, drag **wzyrm** to **Applications**, then open the copy in Applications. Leave the `.app.tar.gz` files to the in-app updater.
+3. wzyrm doesn’t have an Apple Developer ID or Apple notarization. If the alert says Apple couldn’t verify wzyrm, click **Done**. A **Move to Trash** button can also appear on this alert.
+4. Only if you trust the download, go to **System Settings → Privacy & Security**, scroll to Security and find wzyrm. Click **Open** if shown, then **Open Anyway** and confirm. The option lasts about an hour after the launch attempt. Managed Macs may restrict it.
+
+If the alert says **damaged** or **will damage your computer**, stop. Don’t override that warning. You can [check the disk image in your browser](https://wzyrm.com/docs/#first-launch) and read [Apple’s guide to Mac security alerts](https://support.apple.com/en-us/102445).
 
 ### Updates
 

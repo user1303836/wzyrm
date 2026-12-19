@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { basename, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { icons } from '../public/vendor/lucide.mjs'
-import { fallback } from '../public/assets/releases.js'
+import { fallback, fileSize } from '../public/assets/releases.js'
 import { siteHeader } from '../pages/layout.mjs'
 
 const base = fileURLToPath(new URL('../pages/home/', import.meta.url))
@@ -18,6 +18,15 @@ const artists = {
   'Grace Under Maximal Pressure.mp3': { credit: 'Audio by binty' },
 }
 const playlist = Object.keys(artists)
+
+function download(id, platform, format) {
+  const { url, size } = fallback.assets[id]
+  const help = platform === 'macOS' ? ' aria-describedby="macInstall"' : ''
+  return `<a data-asset="${id}" href="${url}" target="_blank" rel="noreferrer"${help}>
+      <span>${platform}</span><span>${format}</span><span data-size="${id}">${fileSize(size)}</span>
+      <i data-lucide="download"></i>
+    </a>`
+}
 
 function library(asset) {
   const sizes = JSON.parse(read('previews/sizes.json'))
@@ -113,6 +122,17 @@ export function home(dir) {
   inject('siteHeader', siteHeader('home'))
   inject('infoHead', siteHeader('info'))
   inject('zone', read('zone.html'))
+  inject('mac-downloads', [
+    download('silicon', 'macOS', 'Apple silicon'),
+    download('intel', 'macOS', 'Intel'),
+  ].join('\n    '))
+  inject('other-downloads', [
+    download('windows', 'Windows', 'x64'),
+    download('linux', 'Linux', 'AppImage'),
+    download('deb', 'Linux', 'Debian'),
+    download('android', 'Android', 'APK'),
+    download('extension', 'Browser', 'Extension'),
+  ].join('\n    '))
   const styles = ['page', 'anatomy', 'zone', 'window', 'replica', 'tabs', 'workspace', 'library'].map(
     (name) => read(name + '.css'),
   )

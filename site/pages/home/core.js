@@ -254,81 +254,28 @@ $('zoneTrack').onclick =
   $('deckSong').onclick =
     () => $('musicPick').click()
 $('zoneNext').onclick = $('infoNext').onclick = $('inNext').onclick = $('bNext').onclick = nextSound
-const formats = [
-  ['silicon', 'macOS', 'Apple silicon'],
-  ['intel', 'macOS', 'Intel'],
-  ['windows', 'Windows', 'x64'],
-  ['linux', 'Linux', 'AppImage'],
-  ['deb', 'Linux', 'Debian'],
-  ['android', 'Android', 'APK'],
-  ['extension', 'Browser', 'Extension'],
-]
-function renderDownloads(release) {
+function showReleaseVersion(release) {
   $('demoVersion').textContent = '# ' + release.tag
   $('dlHeading').textContent = 'wzyrm ' + release.tag
-  $('platforms').innerHTML = formats
-    .map(([id, label, arch]) => {
-      const { url, size } = release.assets[id]
-      return (
-        '<a href="' +
-        safe(url) +
-        '" target="_blank" rel="noreferrer"><span>' +
-        label +
-        '</span><span>' +
-        arch +
-        '</span><span>' +
-        sizeOf(size) +
-        '</span>' +
-        icon('Download') +
-        '</a>'
-      )
-    })
-    .join('')
 }
-renderDownloads(book.release)
+showReleaseVersion(book.release)
 import('/assets/releases.js')
-  .then(({ latestRelease }) => latestRelease())
-  .then((release) => {
-    if (release.tag !== book.release.tag) renderDownloads(release)
+  .then(async ({ latestRelease, applyRelease }) => {
+    const release = await latestRelease()
+    applyRelease(release)
+    showReleaseVersion(release)
   })
   .catch(() => {
     // The bundled release is usable offline.
   })
 const downloads = $('downloads')
-all('[data-download]').forEach((btn) => (btn.onclick = () => downloads.showModal()))
-$('closeDl').onclick = () => downloads.close()
-for (const btn of all('[data-copy-cmd]', downloads)) {
-  btn.onclick = () => {
-    const text = btn.dataset.copyCmd || ''
-    const finish = () => {
-      const label = btn.querySelector('.cmd-state')
-      if (label) {
-        clearTimeout(btn._t)
-        label.textContent = 'copied'
-        btn._t = setTimeout(() => (label.textContent = 'copy'), 1600)
-      } else {
-        clearTimeout(btn._t)
-        btn.classList.add('copied')
-        btn._t = setTimeout(() => btn.classList.remove('copied'), 1600)
-      }
-    }
-    const fallbackCopy = () => {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.setAttribute('readonly', '')
-      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
-      downloads.appendChild(ta)
-      ta.select()
-      try {
-        document.execCommand('copy')
-      } catch {}
-      ta.remove()
-      finish()
-    }
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(finish, fallbackCopy)
-    else fallbackCopy()
+all('[data-download]').forEach((trigger) => {
+  trigger.onclick = (event) => {
+    downloads.showModal()
+    event.preventDefault()
   }
-}
+})
+$('closeDl').onclick = () => downloads.close()
 downloads.addEventListener('close', () => {
   if (location.hash === '#download') history.replaceState(null, '', location.pathname + location.search)
 })

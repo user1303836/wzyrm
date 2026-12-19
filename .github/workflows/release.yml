@@ -323,13 +323,16 @@ jobs:
           BUNDLE_DIR="desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
           case "$RUNNER_OS" in
             macOS)
-              codesign --verify --deep --strict --verbose=2 "$BUNDLE_DIR/macos/wzyrm.app"
-              cp "$BUNDLE_DIR"/dmg/*.dmg release-assets/
+              name="wzyrm_${VERSION}_${MAC_ARCH}"
+              cp "$BUNDLE_DIR/dmg/$name.dmg" release-assets/
+              verify=("$VERSION" "$MAC_ARCH" "$BUNDLE_DIR/macos/wzyrm.app" "release-assets/$name.dmg")
               if [ "$SIGNED" = true ]; then
-                name="release-assets/wzyrm_${VERSION}_${MAC_ARCH}.app.tar.gz"
-                cp "$BUNDLE_DIR"/macos/*.app.tar.gz "$name"
-                cp "$BUNDLE_DIR"/macos/*.app.tar.gz.sig "$name.sig"
+                archive="release-assets/$name.app.tar.gz"
+                cp "$BUNDLE_DIR"/macos/*.app.tar.gz "$archive"
+                cp "$BUNDLE_DIR"/macos/*.app.tar.gz.sig "$archive.sig"
+                verify+=("$archive")
               fi
+              ./scripts/verify-macos-release.sh "${verify[@]}"
               ;;
             Windows)
               cp "$BUNDLE_DIR"/nsis/*-setup.exe "$BUNDLE_DIR"/msi/*.msi release-assets/
@@ -560,7 +563,7 @@ jobs:
           ---
 
           ### Install & Verify
-          - **macOS (unsigned preview):** After dragging `wzyrm.app` to `/Applications`, clear Gatekeeper once: `xattr -dr com.apple.quarantine /Applications/wzyrm.app`
+          - **macOS** — Open the `.dmg` for Apple silicon (`aarch64`) or Intel (`x64`), drag wzyrm to Applications and open it there. Stop if macOS reports damage or malware. If Apple cannot verify wzyrm, choose **Done**. If you trust the download, find wzyrm in **System Settings → Privacy & Security**. Click **Open** if shown, then **Open Anyway**. [Mac first launch and download checks](https://wzyrm.com/docs/#first-launch)
           - **Android:** Sideload `wzyrm-android-*.apk` directly on Android 10–16. Coming from v0.3.0–v0.3.2? Finish pending Android transfers and verify them on the hub before uninstalling the preview. Uninstalling removes local data. Install the new APK and pair again.
           - **Browser Extension:** Unzip `wzyrm-browser-extension-*.zip` and click **Load unpacked** in `chrome://extensions` (or `about:debugging` in Firefox).
           - **Docker / NAS (`linux/amd64`, `linux/arm64`):** `docker pull ghcr.io/user1303836/wzyrm:latest` (see `docker-compose.yml`).

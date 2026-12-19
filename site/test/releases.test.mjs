@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { endpoint, fallback, fileSize, latestRelease, resolveRelease } from '../public/assets/releases.js';
+import { checkMacDownload, endpoint, fallback, fileSize, latestRelease, resolveRelease } from '../public/assets/releases.js';
 import { release } from './release.mjs';
 
 const keys = ['silicon', 'intel', 'windows', 'msi', 'linux', 'deb', 'android', 'extension', 'checksums'];
@@ -22,11 +23,46 @@ test('the resolver picks the nine public assets by name, regardless of upload or
   assert.equal(resolved.tag, 'v0.4.10');
   assert.equal(Object.keys(resolved.assets).length, keys.length);
   for (const [i, id] of keys.entries()) {
-    const { name, size, browser_download_url: url } = published[i];
-    assert.deepEqual(resolved.assets[id], { name, size, url });
+    const { name, size, browser_download_url: url, digest } = published[i];
+    const expected = { name, size, url };
+    if (digest) expected.sha256 = digest.slice(7);
+    assert.deepEqual(resolved.assets[id], expected);
+    assert.deepEqual(fallback.assets[id], expected);
   }
   assert.equal(fileSize(resolved.assets.silicon.size), '26 MB');
   assert.equal(fileSize(resolved.assets.extension.size), '71 KB');
+});
+
+test('Mac downloads are checked locally against the selected version, even after a browser rename', async () => {
+  const data = release('0.4.11');
+  for (const [i, bytes] of ['arm', 'x64'].entries()) {
+    data.assets[i].size = bytes.length;
+    data.assets[i].digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  }
+  const resolved = resolveRelease(data);
+  const disk = contents => new File([contents], 'wzyrm (1).dmg');
+  assert.match(await checkMacDownload(disk('arm'), resolved), /Matches .*v0\.4\.11.*Apple silicon/);
+  assert.match(await checkMacDownload(disk('x64'), resolved), /Matches .*v0\.4\.11.*Intel/);
+  assert.match(await checkMacDownload(disk('bad'), resolved), /doesn’t match/);
+  assert.match(await checkMacDownload({ size: 1 }, resolved), /doesn’t match/);
+  delete resolved.assets.intel.sha256;
+  assert.match(await checkMacDownload(disk('arm'), resolved), /Apple silicon/);
+  assert.match(await checkMacDownload(disk('x64'), resolved), /unavailable/);
+  resolved.assets.silicon.size = 300 * 1024 * 1024;
+  assert.match(await checkMacDownload({ size: resolved.assets.silicon.size }, resolved), /unavailable/);
+});
+
+test('a live response cannot replace a pinned Mac checksum or reuse it for a new release', async () => {
+  const same = release();
+  same.assets[0].digest = 'sha256:' + '0'.repeat(64);
+  assert.equal(resolveRelease(same).assets.silicon.sha256, fallback.assets.silicon.sha256);
+  for (const digest of [undefined, null, 'sha256:bad', 'md5:' + '0'.repeat(64)]) {
+    const newer = release('0.4.11');
+    newer.assets[0].digest = digest;
+    const resolved = resolveRelease(newer);
+    assert.equal(resolved.assets.silicon.sha256, undefined);
+    assert.match(await checkMacDownload({ size: newer.assets[0].size }, resolved), /unavailable/);
+  }
 });
 
 test('only stable, valid versions at or above the fallback qualify', () => {

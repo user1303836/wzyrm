@@ -1,8 +1,25 @@
 import { device, tabs, notify, copyText, setKeys, openDialog } from './shared.js';
-import { applyRelease, latestRelease } from './releases.js';
+import { applyRelease, checkMacDownload, latestRelease } from './releases.js';
 import { searchDocs } from './doc-search.js';
 
-latestRelease().then(applyRelease);
+const release = latestRelease();
+release.then(applyRelease);
+const check = document.getElementById('mac-check');
+if (check && globalThis.crypto?.subtle) {
+  const picker = check.querySelector('input');
+  const status = check.querySelector('[role="status"]');
+  check.hidden = false;
+  picker.addEventListener('change', async () => {
+    const file = picker.files[0];
+    status.textContent = file ? 'Checking…' : '';
+    if (!file) return;
+    const result = await checkMacDownload(file, await release).catch(() => 'Couldn’t read that disk image. Choose the file again.');
+    if (picker.files[0] !== file) return;
+    status.textContent = result;
+    const bounds = picker.getBoundingClientRect();
+    if (bounds.bottom > 0 && bounds.top < innerHeight) status.scrollIntoView({ block: 'nearest' });
+  });
+}
 
 const platforms = document.getElementById('platforms');
 const panels = [...document.querySelectorAll('.platform')];

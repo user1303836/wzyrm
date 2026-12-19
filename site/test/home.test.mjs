@@ -20,12 +20,25 @@ test('the site builds a complete homepage from the tracked sources', t => {
     html.match(/<script type="application\/json" id="payload">(.+)<\/script>/)[1]
   );
   assert.deepEqual(release, fallback);
-  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|siteHeader|infoHead|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
+  assert.doesNotMatch(html, /<!--(?:styles|symbols|data|siteHeader|infoHead|mac-downloads|other-downloads|anatomy|zone|engine|js)-->|data:video\/|data:audio\//);
   assert.ok(html.includes(siteHeader('home')));
   assert.ok(html.includes(siteHeader('info')));
   assert.doesNotMatch(html, /<a\b(?=[^>]*href="\/docs\/)[^>]*target="_blank"/);
   assert.doesNotMatch(html, /class="callout"/);
   assert.match(html, /<button[^>]*data-act="tabdump"[^>]*aria-haspopup="dialog"/);
+  assert.match(html, /<a data-download href="\/docs\/#install"/);
+  const downloads = html.match(/<dialog id="downloads"[\s\S]*?<\/dialog>/)[0];
+  for (const page of [downloads, guide]) {
+    for (const id of ['silicon', 'intel']) {
+      assert.ok(page.includes(`data-asset="${id}" href="${fallback.assets[id].url}"`));
+    }
+    assert.match(page, /Applications[\s\S]*Done[\s\S]*Privacy &amp; Security[\s\S]*Open Anyway/);
+    assert.doesNotMatch(page, /xattr -|curl .*install\.sh|data-copy-cmd|no gatekeeper warning/i);
+  }
+  assert.match(downloads, /href="\/docs\/#first-launch"/);
+  assert.match(downloads, /Stop if macOS reports damage or malware/);
+  assert.match(guide, /“damaged”[\s\S]*Don’t override/);
+  assert.match(guide, /type="file" id="mac-image" accept="\.dmg"/);
   for (const [, id] of html.matchAll(/href="\/docs\/#([\w-]+)"/g)) {
     assert.ok(guide.includes(`id="${id}"`), 'Missing docs destination ' + id);
   }
