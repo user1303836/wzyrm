@@ -1,7 +1,7 @@
 {
   "name": "wzyrm",
   "short_name": "wzyrm",
-  "description": "Personal chronological channel inbox & media locker",
+  "description": "Personal chronological channel stash & media locker",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

@@ -7,23 +7,23 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self' https://api.github.com/repos/user1303836/wzyrm/releases/latest; img-src 'self' blob: data:; media-src 'self' blob: data:; worker-src blob:; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#000000">
-<meta name="description" content="A local personal inbox and media locker on your own computer. Chronological channels for notes, links, browser tab dumps, photos, and raw audio in ~/.wzyrm. Zero telemetry, open source, paired over Tailscale with optional encrypted backups.">
+<meta name="description" content="A local private stash and media locker on your own computer. Chronological channels for notes, links, browser tab dumps, photos, and raw audio in ~/.wzyrm. Zero telemetry, open source, paired over Tailscale with optional encrypted backups.">
 <link rel="canonical" href="https://wzyrm.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta property="og:site_name" content="wzyrm">
-<meta property="og:title" content="wzyrm — a private inbox">
+<meta property="og:title" content="wzyrm — a private stash">
 <meta property="og:type" content="website">
-<meta property="og:description" content="A local personal inbox and media locker on your own computer. Chronological channels for notes, links, browser tab dumps, photos, and raw audio in ~/.wzyrm.">
+<meta property="og:description" content="A local private stash and media locker on your own computer. Chronological channels for notes, links, browser tab dumps, photos, and raw audio in ~/.wzyrm.">
 <meta property="og:url" content="https://wzyrm.com/">
 <meta property="og:image" content="https://wzyrm.com/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="wzyrm — A local inbox for notes, links, tabs, and raw media.">
+<meta property="og:image:alt" content="wzyrm — A local private stash for notes, links, tabs, and raw media.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://wzyrm.com/og.png">
-<meta name="twitter:image:alt" content="wzyrm — A local inbox for notes, links, tabs, and raw media.">
-<title>wzyrm — a private inbox</title>
+<meta name="twitter:image:alt" content="wzyrm — A local private stash for notes, links, tabs, and raw media.">
+<title>wzyrm — a private stash</title>
 <style><!--styles--></style>
 <script defer id="foundry" src="<!--engine-->"></script>
 <script defer src="<!--js-->"></script>
@@ -36,7 +36,7 @@
 <main>
  <section id="copy" aria-label="about wzyrm">
   <button id="wyrm" data-z aria-keyshortcuts="Z" aria-description="drop a picture here to change the cover." aria-label="open the case" aria-pressed="false"><canvas id="creature" width="600" height="414" aria-hidden="true"></canvas></button>
-  <h2>your private inbox: never send yourself messages over discord or slack again</h2>
+  <h2>your private stash: never send yourself messages over discord or slack again</h2>
   <ul>
    <li>send yourself links, images, audio, video as an append only log with auto tagging</li>
    <li>separate stuff with channels</li>
@@ -84,7 +84,7 @@
        <button type="button" class="sb-btn" data-act="tabdump" aria-haspopup="dialog"><i data-lucide="panels-top-left"></i>Tab Dump<span class="cnt" id="tabCount"></span></button>
       </div>
       </aside>
-      <section class="app-center" aria-label="Inbox">
+      <section class="app-center" aria-label="Stash">
        <div class="app-top">
          <button type="button" class="top-btn" id="toggle-sb-btn" aria-controls="app-side" aria-expanded="true" aria-label="Toggle sidebar" title="Toggle sidebar" style="padding:4px 6px"><i data-lucide="panel-left"></i></button>
          <div class="chan-h" id="chan-heading"><i data-lucide="hash"></i><span>general</span><small id="chan-count">8 items</small></div>

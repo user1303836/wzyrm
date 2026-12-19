@@ -52,8 +52,8 @@
     "active": true,
     "targets": "all",
     "category": "Productivity",
-    "shortDescription": "Self-hosted chronological channel inbox and media locker",
-    "longDescription": "Self-hosted single-player chronological channel inbox, media locker, and agent-native hub with native multi-file OS drag-out.",
+    "shortDescription": "Self-hosted chronological channel stash and media locker",
+    "longDescription": "Self-hosted single-player chronological channel stash, media locker, and agent-native hub with native multi-file OS drag-out.",
     "icon": [
       "icons/128x128@2x.png",
       "icons/128x128.png",

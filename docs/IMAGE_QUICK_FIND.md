@@ -59,7 +59,7 @@ The [search API](ARCHITECTURE.md#7-agent-native--plugin-architecture) exposes bo
 
 ### Tier 1 — Native On-Device OCR Plugin (Highest ROI, ~0 MB Model Download)
 
-In a personal inbox (`#dev-inspo`, `#notes`, `#charts`, `#twt-download`), **~70–80% of hard-to-find images contain text**: tweets, error dialogs, code snippets, slides, receipts, chart axes, book pages, or UI copy.
+In a private stash (`#dev-inspo`, `#notes`, `#charts`, `#twt-download`), **~70–80% of hard-to-find images contain text**: tweets, error dialogs, code snippets, slides, receipts, chart axes, book pages, or UI copy.
 
 Because `PATCH /api/v1/attachments/{id}/text` and `items_fts` **already exist**, Tier 1 requires **zero changes to `wzyrmd` core**—only a tiny opt-in plugin in `~/.wzyrm/plugins/ocr.toml`.
 

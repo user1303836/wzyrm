@@ -138,7 +138,7 @@ dispatch:
 }
 
 func printUsage() {
-	fmt.Print(`wzyrm — personal channel inbox & media locker CLI (the z is silent)
+	fmt.Print(`wzyrm — personal channel stash & media locker CLI (the z is silent)
 
 Usage:
   wzyrm [--json] [--url URL] [--token TOKEN] <command> [args]

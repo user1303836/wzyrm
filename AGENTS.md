@@ -2,7 +2,7 @@
 
 *The z is silent.*
 
-`wzyrm` is a self-hosted, single-player chronological channel inbox, media locker, and agent-native personal hub running over Tailscale / Headscale (`wzyrmd` Go daemon + `wzyrm` Go CLI + Svelte 5 UI + Tauri v2 desktop shell).
+`wzyrm` is a self-hosted, single-player chronological channel stash, media locker, and agent-native personal hub running over Tailscale / Headscale (`wzyrmd` Go daemon + `wzyrm` Go CLI + Svelte 5 UI + Tauri v2 desktop shell).
 
 This file is the operating contract for every contributor and coding agent working in this repository. Follow it strictly.
 
