@@ -32,6 +32,7 @@ import type {
   DiscoveryConfigResponse,
   HandoffInspectResponse,
   HandoffState,
+  InstallMediaToolsResponse,
   InstallYtdlpResponse,
   ImageSignature,
   Item,
@@ -1375,12 +1376,54 @@ export function installFFmpeg(signal?: AbortSignal) {
   );
 }
 
-export async function installYtdlp(retryItemId?: string): Promise<InstallYtdlpResponse> {
+export async function installYtdlp(retryItemId?: string, signal?: AbortSignal): Promise<InstallYtdlpResponse> {
   return reqJSON<InstallYtdlpResponse>('/api/v1/tools/ytdlp/install', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(retryItemId ? { retry_item_id: retryItemId } : {})
+    body: JSON.stringify(retryItemId ? { retry_item_id: retryItemId } : {}),
+    signal
   });
+}
+
+export async function installMediaTools(opts?: {
+  retryItemId?: string;
+  forceUpdate?: boolean;
+  signal?: AbortSignal;
+}): Promise<InstallMediaToolsResponse> {
+  const body: Record<string, unknown> = {};
+  if (opts?.retryItemId) {
+    body.retry_item_id = opts.retryItemId;
+    body.item_id = opts.retryItemId;
+  }
+  if (opts?.forceUpdate) body.force_update = true;
+  try {
+    return await reqJSON<InstallMediaToolsResponse>('/api/v1/tools/media/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: opts?.signal
+    });
+  } catch (err) {
+    // Older hubs expose /api/v1/tools/ytdlp/install instead of the unified endpoint.
+    if (err instanceof HttpError && err.status === 404) {
+      const legacy = await installYtdlp(opts?.retryItemId, opts?.signal);
+      return {
+        ok: legacy.ok,
+        ready: legacy.installed,
+        installed: legacy.installed,
+        managed: legacy.managed,
+        version: legacy.version,
+        path: legacy.path,
+        ytdlp: {
+          installed: legacy.installed,
+          managed: legacy.managed,
+          version: legacy.version,
+          path: legacy.path
+        }
+      };
+    }
+    throw err;
+  }
 }
 
 export async function retryItemMedia(itemId: string): Promise<{ ok?: boolean }> {

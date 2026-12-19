@@ -17,9 +17,11 @@ function mediaTools(status: () => StatusResponse | null, update: (next: StatusRe
   let active = $state<symbol>();
   let dismissed = $state(false);
   let fallbackEnabled = $state<boolean>();
-  const enabled = $derived(status()?.hub?.ffmpeg_enabled ?? fallbackEnabled);
+  const hub = $derived(status()?.hub);
+  const enabled = $derived(hub?.ffmpeg_enabled ?? fallbackEnabled);
   const missing = $derived(enabled === false);
-  const busy = $derived(!!request || !!status()?.hub?.ffmpeg_installing);
+  const passiveInstalling = $derived(Boolean(hub?.ffmpeg_installing || (missing && hub?.media_tools_installing)));
+  const busy = $derived(!!request || passiveInstalling);
 
   async function enable() {
     if (!missing || busy) return;
@@ -52,6 +54,7 @@ function mediaTools(status: () => StatusResponse | null, update: (next: StatusRe
     get missing() { return missing; },
     get enabled() { return enabled === true; },
     get busy() { return busy; },
+    get passiveInstalling() { return passiveInstalling; },
     get error() { return error; },
     get active() { return active; },
     get dismissed() { return dismissed; },

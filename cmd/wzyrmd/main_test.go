@@ -15,8 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/user1303836/wzyrm/internal/config"
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/version"
+	"github.com/user1303836/wzyrm/internal/xdl"
 )
+
+func init() {
+	runningUnderGoTest = true
+}
 
 func TestDesktopStartup(t *testing.T) {
 	if os.Getenv("WZYRM_TEST_STARTUP") == "1" {
@@ -114,5 +121,69 @@ func TestDesktopStartup(t *testing.T) {
 	remaining, readErr := io.ReadAll(reader)
 	if err := child.Wait(); err != nil || readErr != nil || !strings.Contains(string(remaining), "wzyrmd shutting down") {
 		t.Fatalf("hub did not drain on desktop exit: %s (%v, %v)", remaining, err, readErr)
+	}
+}
+
+func TestAutoInstallToolsGating(t *testing.T) {
+	if !runningUnderGoTest {
+		t.Fatal("expected runningUnderGoTest=true in go test")
+	}
+	if autoInstallToolsAllowedWith("", true) {
+		t.Fatal("auto-install must default to disabled under go test")
+	}
+	if !autoInstallToolsAllowedWith("", false) {
+		t.Fatal("auto-install must default to enabled in production builds")
+	}
+	for _, off := range []string{"false", "FALSE", "0", "no", "off"} {
+		if autoInstallToolsAllowedWith(off, false) {
+			t.Fatalf("expected WZYRM_AUTO_INSTALL_TOOLS=%q to disable auto-install", off)
+		}
+	}
+	if !autoInstallToolsAllowedWith("true", true) {
+		t.Fatal("explicit WZYRM_AUTO_INSTALL_TOOLS=true should enable")
+	}
+
+	ctx := t.Context()
+	cfg := config.Default()
+	cfg.SetDataDir(t.TempDir())
+	database, err := db.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	// Under go test with empty env, shouldAutoInstallMediaTools is false (hermetic).
+	t.Setenv("WZYRM_AUTO_INSTALL_TOOLS", "")
+	if shouldAutoInstallMediaTools(ctx, cfg, database) {
+		t.Fatal("expected shouldAutoInstallMediaTools=false under go test")
+	}
+
+	// Explicitly allow auto-install to verify cfg + user_prefs gating.
+	t.Setenv("WZYRM_AUTO_INSTALL_TOOLS", "true")
+	if !shouldAutoInstallMediaTools(ctx, cfg, database) {
+		t.Fatal("expected shouldAutoInstallMediaTools=true when enabled in config and prefs")
+	}
+
+	// Disabled in config (e.g. WZYRM_AUTO_DOWNLOAD_MEDIA=false)
+	cfg.Media.AutoDownloadMedia = false
+	if shouldAutoInstallMediaTools(ctx, cfg, database) {
+		t.Fatal("expected shouldAutoInstallMediaTools=false when AutoDownloadMedia=false in config")
+	}
+	cfg.Media.AutoDownloadMedia = true
+
+	// Disabled in user_prefs
+	if _, _, err := database.UpdateUserPrefs(ctx, map[string]any{
+		xdl.PrefKeyAutoDownloadMedia: false,
+	}, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if shouldAutoInstallMediaTools(ctx, cfg, database) {
+		t.Fatal("expected shouldAutoInstallMediaTools=false when disabled in user_prefs")
+	}
+
+	// Disabled via WZYRM_AUTO_INSTALL_TOOLS=false
+	t.Setenv("WZYRM_AUTO_INSTALL_TOOLS", "false")
+	if shouldAutoInstallMediaTools(ctx, cfg, database) {
+		t.Fatal("expected shouldAutoInstallMediaTools=false when WZYRM_AUTO_INSTALL_TOOLS=false")
 	}
 }

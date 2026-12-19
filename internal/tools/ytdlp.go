@@ -21,7 +21,7 @@ import (
 
 const (
 	defaultReleaseBaseURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download"
-	maxBinaryBytes        = 200 * 1024 * 1024
+	maxBinaryBytes        = 256 * 1024 * 1024
 )
 
 type ToolStatus struct {
@@ -65,8 +65,8 @@ func NewManager(dataDir, configuredYtdlpPath string) *Manager {
 		client: &http.Client{
 			Timeout: 5 * time.Minute,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 10 {
-					return errors.New("too many redirects")
+				if req.URL.Scheme != "https" || len(via) >= 10 {
+					return errors.New("invalid yt-dlp redirect")
 				}
 				return nil
 			},

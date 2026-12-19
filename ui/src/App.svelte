@@ -93,7 +93,7 @@
     getLibraryHandoffStatus,
     getStorageMigration,
     HttpError,
-    installYtdlp,
+    installMediaTools,
     invokePluginAction,
     isLoopbackHub,
     isSameHubOrigin,
@@ -149,7 +149,15 @@
     withOutboxLock
   } from './lib/offline';
   import { detectDefaultDevice, formatDateDivider, formatTTL } from './lib/format';
-  import { updateDownloads, type DownloadState } from './lib/downloads';
+  import {
+    isDownloadInFlight,
+    legacyMissingToolNotice,
+    retryDownloadState,
+    sanitizeDownloadError,
+    sanitizeSetupError,
+    updateDownloads,
+    type DownloadState
+  } from './lib/downloads';
   import { channelIndex, channelLabel, defaultNavigation, displayChannels, mergeChannel, permanentDestination, type ChannelUpdate } from './lib/channels';
   import { applyChannelMove, type ChannelMove } from './lib/channelOrder';
   import { failedDrop, saveCaptures, sendDrop, unavailableDestination } from './lib/capture';
@@ -535,8 +543,8 @@
   let trashRequest: AbortController | undefined;
   let trashTimer: ReturnType<typeof setTimeout>;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  let installingYtdlp = $state(false);
-  let ytdlpInstallError = $state<string | null>(null);
+  let installingMediaTools = $state(false);
+  let mediaToolsError = $state<string | null>(null);
   const downloads = $state<Record<string, DownloadState[]>>({});
   const activeDownloads = $derived(
     Object.fromEntries(Object.entries(downloads).map(([id, states]) => [id, states[0]] as const))
@@ -1366,16 +1374,17 @@
   async function handleRetryItemMedia(target: Item) {
     const arena = hasArenaLink(target);
     if (arena && (!autoDownloadMedia || mediaPlatforms.arena === false)) {
-      showToast('Enable Are.na in Settings under Media auto-download to archive this link.');
+      showToast('Enable Are.na in Settings under Auto-download Media Links to archive this link.');
       return;
     }
-    const prevLabel = activeDownloads[target.id]?.platformLabel || (arena ? 'Are.na' : 'media');
-    downloads[target.id] = [{ platformLabel: prevLabel, status: 'downloading' }];
+    const prev = activeDownloads[target.id];
+    const optimistic = retryDownloadState(prev, statusInfo?.hub, arena);
+    downloads[target.id] = [optimistic];
     try {
       await retryItemMedia(target.id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Retry failed';
-      downloads[target.id] = [{ platformLabel: prevLabel, status: 'failed', error: msg }];
+      const msg = sanitizeDownloadError(err instanceof Error ? err.message : null, optimistic.platformLabel);
+      downloads[target.id] = [{ ...optimistic, status: 'failed', error: msg, retryable: true }];
       showToast(msg);
     }
   }
@@ -1499,27 +1508,53 @@
     persistPrefs(patch);
   }
 
-  async function handleInstallYtdlp(retryItemId?: string) {
-    if (installingYtdlp) return;
-    installingYtdlp = true;
-    ytdlpInstallError = null;
+  async function handleInstallMediaTools(opts?: { retryItemId?: string; forceUpdate?: boolean }) {
+    if (installingMediaTools) return;
+    installingMediaTools = true;
+    mediaToolsError = null;
+    const retryItemId = opts?.retryItemId;
     if (retryItemId) {
-      showToast('Installing yt-dlp…', { durationMs: 20000 });
+      const prev = activeDownloads[retryItemId];
+      downloads[retryItemId] = [{
+        ...(prev?.platform ? { platform: prev.platform } : {}),
+        platformLabel: prev?.platformLabel || 'media',
+        status: 'preparing'
+      }];
+      showToast('Preparing media saving…', { durationMs: 20000 });
     }
     try {
-      const res = await installYtdlp(retryItemId);
+      const res = await installMediaTools({ retryItemId, forceUpdate: opts?.forceUpdate });
       await refreshStatus(true);
-      const ver = res.version ? ` (${res.version})` : '';
+      if (res.ok === false || res.ready === false) {
+        throw new Error(res.error || 'Media saving setup could not finish.');
+      }
       showToast(
-        retryItemId ? `yt-dlp${ver} installed — downloading media…` : `yt-dlp${ver} installed`,
+        retryItemId
+          ? 'Media saving ready — saving link…'
+          : opts?.forceUpdate
+            ? 'Media tools updated'
+            : 'Media saving is ready',
         { durationMs: 3600 }
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to install yt-dlp';
-      ytdlpInstallError = msg;
-      showToast(`yt-dlp install failed: ${msg}`, { durationMs: 5000 });
+      const msg =
+        err instanceof HttpError && err.status === 403
+          ? 'Ask the hub owner to set up media saving.'
+          : sanitizeSetupError(err instanceof Error ? err.message : null);
+      mediaToolsError = msg;
+      if (retryItemId) {
+        const prev = activeDownloads[retryItemId];
+        downloads[retryItemId] = [{
+          ...(prev?.platform ? { platform: prev.platform } : {}),
+          platformLabel: prev?.platformLabel || 'media',
+          status: 'failed',
+          error: msg,
+          retryable: true
+        }];
+      }
+      showToast(msg, { durationMs: 5000 });
     } finally {
-      installingYtdlp = false;
+      installingMediaTools = false;
     }
   }
 
@@ -2197,7 +2232,7 @@
         onSelect: () => openArena(item, collection)
       });
     }
-    if (hasArenaLink(item) && activeDownloads[item.id]?.status !== 'downloading') {
+    if (hasArenaLink(item) && !isDownloadInFlight(activeDownloads[item.id])) {
       entries.push({
         kind: 'action', id: 'archive-arena', label: collection ? 'Retry Are.na Archive' : 'Archive Are.na Link',
         icon: 'download', onSelect: () => handleRetryItemMedia(item)
@@ -4494,6 +4529,20 @@
     if (pairedDevice && !firstDrop) firstDrop = pairingArrival(ev, pairedDevice.id, clientId);
 
     if (ev.type === 'status.updated' || ev.type === 'storage.updated') {
+      if (
+        ev.type === 'status.updated' &&
+        ev.payload &&
+        typeof ev.payload === 'object' &&
+        'hub' in ev.payload &&
+        'storage' in ev.payload &&
+        'tailscale' in ev.payload
+      ) {
+        const nextStatus = ev.payload as StatusResponse;
+        if (!activeLibraryId || !nextStatus.hub?.library_id || nextStatus.hub.library_id === activeLibraryId) {
+          statusInfo = nextStatus;
+          if (nextStatus.hub?.media_tools_ready) mediaToolsError = null;
+        }
+      }
       refreshStatus(false);
       if (ev.type === 'storage.updated') {
         void refreshOfflinePins();
@@ -4589,9 +4638,9 @@
     if (ev.type === 'xdl.started' || ev.type === 'xdl.finished') {
       updateDownloads(downloads, ev);
       if (ev.type === 'xdl.finished') {
-        const p = (ev.payload ?? {}) as { platform?: string; status?: string; error?: string };
+        const p = (ev.payload ?? {}) as { platform?: string; platform_label?: string; status?: string; error?: string };
         if (p.status === 'failed' && p.platform === 'arena' && p.error && (viewMode === 'grid' || activeArena)) {
-          showToast(p.error);
+          showToast(sanitizeDownloadError(p.error, p.platform_label || 'Are.na'));
         }
       }
       return;
@@ -4605,12 +4654,12 @@
         platform_label?: string;
         item_id?: string;
       };
-      const label = p.platform_label || p.platform || 'this';
+      const notice = legacyMissingToolNotice(p);
       const targetItemId = p.item_id || ev.item_id;
-      showToast(`Install yt-dlp to auto-save ${label} media`, {
-        actionLabel: 'Install & download',
+      showToast(notice.message, {
+        actionLabel: notice.actionLabel,
         onAction: () => {
-          handleInstallYtdlp(targetItemId);
+          handleInstallMediaTools({ retryItemId: targetItemId });
         },
         durationMs: 12000
       });
@@ -5287,6 +5336,7 @@
   async function handleHubReconnected() {
     clearFileTypeIconCache();
     mediaTools.reset();
+    mediaToolsError = null;
     statusInfo = null;
     resetRecovery();
     disconnectWS?.();
@@ -6804,8 +6854,8 @@
       {serverInfo}
       status={settingsStatus}
       {wsConnected}
-      {installingYtdlp}
-      {ytdlpInstallError}
+      {installingMediaTools}
+      {mediaToolsError}
       {reconnectingStorage}
       {devicesRefreshNonce}
       deviceLabel={device.name}
@@ -6830,7 +6880,7 @@
       onToggleAutoDownloadMedia={handleToggleAutoDownloadMedia}
       onToggleMediaPlatform={handleToggleMediaPlatform}
       onChangeAutoTagPrefs={handleChangeAutoTagPrefs}
-      onInstallYtdlp={() => handleInstallYtdlp()}
+      onInstallMediaTools={(opts) => handleInstallMediaTools(opts)}
       onReconnectStorage={handleReconnectStorage}
       onRefreshStatus={refreshStatus}
       onMigrationChange={(next) => (storageMigration = next)}
@@ -6879,9 +6929,6 @@
       currentLibraryId={activeLibraryId}
       status={statusInfo}
       {wsConnected}
-      {installingYtdlp}
-      {ytdlpInstallError}
-      onInstallYtdlp={() => handleInstallYtdlp()}
       onTransferLocalItems={handleTransferLocalItems}
       onOpenAddDevice={() => {
         refreshStatus(true);

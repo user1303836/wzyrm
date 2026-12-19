@@ -134,6 +134,11 @@ func EffectiveAutoDownload(ctx context.Context, database *db.DB, cfgDefault bool
 
 type YtdlpRunner func(ctx context.Context, ytdlpPath, mediaURL, outDir string) error
 
+// ToolEnsureFunc ensures required media tools (yt-dlp, ffmpeg/ffprobe, JS runtime) are installed.
+type ToolEnsureFunc func(ctx context.Context) error
+
+type ytdlpExecFunc func(ctx context.Context, ytdlpPath string, args []string, outDir string, maxBytes int64) error
+
 type Worker struct {
 	cfg              *config.Config
 	db               *db.DB
@@ -143,6 +148,12 @@ type Worker struct {
 	tools            *tools.Manager
 	binMu            sync.RWMutex
 	ytdlpPath        string // explicit test override only
+	ensureTools      ToolEnsureFunc
+	jsRuntimesFn     func(dataDir string) []tools.JSRuntime
+	execCmd          ytdlpExecFunc
+	updateYtdlp      func(ctx context.Context) (tools.ToolStatus, error)
+	updateMu         sync.Mutex
+	lastAutoUpdate   time.Time
 	client           *http.Client
 	fxAPIBase        string
 	bskyAPIBase      string
@@ -199,6 +210,43 @@ func (w *Worker) SetToolsManager(m *tools.Manager) {
 		w.tools = m
 		w.binMu.Unlock()
 	}
+}
+
+func (w *Worker) SetEnsureTools(fn ToolEnsureFunc) {
+	if w != nil {
+		w.binMu.Lock()
+		w.ensureTools = fn
+		w.binMu.Unlock()
+	}
+}
+
+func (w *Worker) getEnsureTools() ToolEnsureFunc {
+	if w == nil {
+		return nil
+	}
+	w.binMu.RLock()
+	fn := w.ensureTools
+	w.binMu.RUnlock()
+	return fn
+}
+
+func (w *Worker) dataDir() string {
+	if w == nil || w.cfg == nil {
+		return ""
+	}
+	return w.cfg.DataDir
+}
+
+func (w *Worker) findJSRuntimes() []tools.JSRuntime {
+	if w != nil {
+		w.binMu.RLock()
+		fn := w.jsRuntimesFn
+		w.binMu.RUnlock()
+		if fn != nil {
+			return fn(w.dataDir())
+		}
+	}
+	return tools.FindJSRuntimes(w.dataDir())
 }
 
 func (w *Worker) resolveYtdlpPath() string {
@@ -340,7 +388,35 @@ func (w *Worker) ProcessItem(ctx context.Context, itemID string) {
 	}
 }
 
-var errYtdlpRequired = errors.New("yt-dlp is required to download this video")
+var (
+	errYtdlpRequired         = errors.New("yt-dlp is required to download this video")
+	errMediaToolsSetupFailed = errors.New("media tools setup failed")
+)
+
+func wrapSetupErr(err error) error {
+	if err == nil {
+		return errMediaToolsSetupFailed
+	}
+	return fmt.Errorf("%w: %v", errMediaToolsSetupFailed, err)
+}
+
+func (w *Worker) needsToolsUpfront(link MediaLink, spec PlatformSpec, ytdlpBin string) bool {
+	if link.Platform == "arena" {
+		return false
+	}
+	if ytdlpBin == "" && ((spec.NeedsYtdlp && !spec.HasFallback) || link.Platform == "instagram") {
+		return true
+	}
+	if link.Platform == "youtube" {
+		if w.media != nil && !w.media.HasFFmpeg() {
+			return true
+		}
+		if len(w.findJSRuntimes()) == 0 {
+			return true
+		}
+	}
+	return false
+}
 
 func (w *Worker) publishDownload(item *model.Item, eventType string, payload any) {
 	if w.bus == nil {
@@ -373,32 +449,77 @@ func (w *Worker) processMediaLink(ctx context.Context, item *model.Item, link Me
 			"url":            link.CanonicalURL,
 		})
 	}
+	basePayload := func() map[string]any {
+		return map[string]any{
+			"item_id":        item.ID,
+			"platform":       link.Platform,
+			"platform_label": platformLabel,
+			"url":            link.CanonicalURL,
+		}
+	}
+	emitStarted := func(phase string) {
+		p := basePayload()
+		p["phase"] = phase
+		w.publishDownload(item, "xdl.started", p)
+	}
 
 	var ytdlpBin string
 	if link.Platform != "arena" {
 		ytdlpBin = w.resolveYtdlpPath()
 	}
-	if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
+
+	ensureFn := w.getEnsureTools()
+	ensured := false
+	if w.needsToolsUpfront(link, spec, ytdlpBin) && ensureFn != nil {
+		emitStarted("preparing")
+		ensureErr := ensureFn(ctx)
+		ensured = true
+		ytdlpBin = w.resolveYtdlpPath()
+		if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
+			log.Printf("xdl: prepare media tools failed for %s (%s): %v", link.Platform, link.CanonicalURL, ensureErr)
+			p := basePayload()
+			p["status"] = "failed"
+			p["error"] = trimErrMsg(sanitizeXdlError(wrapSetupErr(ensureErr)), 240)
+			p["retryable"] = true
+			w.publishDownload(item, "xdl.finished", p)
+			return
+		}
+		if ensureErr != nil {
+			log.Printf("xdl: partial media tools setup warning for %s (%s): %v", link.Platform, link.CanonicalURL, ensureErr)
+		}
+	} else if ytdlpBin == "" && spec.NeedsYtdlp && !spec.HasFallback {
 		missingTool()
 		return
 	}
 
-	payload := map[string]any{
-		"item_id":        item.ID,
-		"platform":       link.Platform,
-		"platform_label": platformLabel,
-		"url":            link.CanonicalURL,
-	}
-	w.publishDownload(item, "xdl.started", maps.Clone(payload))
+	emitStarted("downloading")
 	before := len(existingHashes)
 	err := w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+	needsLazyYouTubeJS := link.Platform == "youtube" && !ensured && !w.hasManagedDeno() && isYouTubeJSRuntimeOrChallengeError(err)
+	if ensureFn != nil && ctx.Err() == nil && (errors.Is(err, errYtdlpRequired) || needsLazyYouTubeJS) {
+		wasYtdlpMissing := errors.Is(err, errYtdlpRequired)
+		emitStarted("preparing")
+		ensureErr := ensureFn(ctx)
+		ensured = true
+		ytdlpBin = w.resolveYtdlpPath()
+		if ytdlpBin != "" && (!needsLazyYouTubeJS || ensureErr == nil || w.hasManagedDeno()) {
+			emitStarted("downloading")
+			err = w.downloadLink(ctx, ytdlpBin, item, link, existingHashes, maxBytes)
+		} else if wasYtdlpMissing {
+			log.Printf("xdl: lazy media tools setup failed for %s (%s): %v", link.Platform, link.CanonicalURL, ensureErr)
+			err = wrapSetupErr(ensureErr)
+		}
+	}
+
+	payload := basePayload()
 	switch {
 	case err != nil:
 		if errors.Is(err, errYtdlpRequired) {
 			missingTool()
 		}
 		payload["status"] = "failed"
-		payload["error"] = trimErrMsg(err.Error(), 240)
+		payload["error"] = trimErrMsg(sanitizeXdlError(err), 240)
+		payload["retryable"] = true
 	case len(existingHashes) > before || link.Platform == "arena":
 		payload["status"] = "ok"
 	default:
@@ -635,7 +756,7 @@ func (w *Worker) downloadWithYtdlp(ctx context.Context, ytdlpBin string, item *m
 	}
 
 	// Best-effort separate subtitle pass on YouTube so timedtext HTTP 429s never abort or discard video downloads.
-	if link.Platform == "youtube" && firstAttID != "" && extractedTranscript == "" && w.runYtdlp == nil && ctx.Err() == nil {
+	if link.Platform == "youtube" && firstAttID != "" && extractedTranscript == "" && w.runYtdlp == nil && w.execCmd == nil && ctx.Err() == nil {
 		if transcript, timed := w.fetchYouTubeSubtitles(ctx, ytdlpBin, link); transcript != "" {
 			if ev, err := w.db.UpdateAttachmentTranscript(ctx, firstAttID, transcript, timed, "system:xdl"); err == nil && ev != nil && w.bus != nil {
 				w.bus.Publish(ev)
@@ -680,9 +801,51 @@ func (w *Worker) buildYtdlpArgs(link MediaLink, outDir string, maxBytes int64) [
 	}
 
 	if link.Platform == "youtube" {
-		for _, rt := range findJSRuntimes() {
-			args = append(args, "--js-runtimes", rt)
+		args = append(args, "--remote-components", "ejs:github")
+		for _, rt := range w.findJSRuntimes() {
+			args = append(args, "--js-runtimes", rt.YtdlpArg())
 		}
+	}
+
+	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
+	return args
+}
+
+func (w *Worker) buildYtdlpYouTubeFallbackArgs(link MediaLink, outDir string, maxBytes int64) []string {
+	maxMB := maxBytes / (1024 * 1024)
+	if maxMB <= 0 {
+		maxMB = 1
+	}
+
+	args := []string{
+		"--no-playlist",
+		"--no-warnings",
+		"--no-progress",
+		"--write-info-json",
+		"--max-filesize", fmt.Sprintf("%dM", maxMB),
+	}
+
+	if w.media != nil {
+		if ff := w.media.FFmpegPath(); ff != "" {
+			args = append(args, "--ffmpeg-location", filepath.Dir(ff))
+		}
+	}
+
+	if w.media != nil && w.media.HasFFmpeg() {
+		args = append(args,
+			"-f", "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/best",
+			"--merge-output-format", "mp4",
+		)
+	} else {
+		args = append(args, "-f", "b[height<=1080]/best")
+	}
+
+	args = append(args,
+		"--extractor-args", "youtube:player_client=android_vr,web",
+		"--remote-components", "ejs:github",
+	)
+	for _, rt := range w.findJSRuntimes() {
+		args = append(args, "--js-runtimes", rt.YtdlpArg())
 	}
 
 	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
@@ -700,9 +863,10 @@ func (w *Worker) buildYtdlpSubtitleArgs(link MediaLink, outDir string) []string 
 		"--write-auto-subs",
 		"--sub-langs", "en",
 		"--sub-format", "vtt/srt/best",
+		"--remote-components", "ejs:github",
 	}
-	for _, rt := range findJSRuntimes() {
-		args = append(args, "--js-runtimes", rt)
+	for _, rt := range w.findJSRuntimes() {
+		args = append(args, "--js-runtimes", rt.YtdlpArg())
 	}
 	args = append(args, "-o", filepath.Join(outDir, "%(id)s_%(playlist_index|1)s.%(ext)s"), link.CanonicalURL)
 	return args
@@ -719,6 +883,9 @@ func (w *Worker) fetchYouTubeSubtitles(ctx context.Context, ytdlpPath string, li
 	defer cancel()
 
 	cmd := exec.CommandContext(subCtx, ytdlpPath, w.buildYtdlpSubtitleArgs(link, subDir)...)
+	if env := w.ytdlpSubprocessEnv(); env != nil {
+		cmd.Env = env
+	}
 	_ = cmd.Run()
 	return readSubtitlesFromDir(subDir)
 }
@@ -752,33 +919,53 @@ func readSubtitlesFromDir(dir string) (string, []model.TranscriptCue) {
 }
 
 func findJSRuntimes() []string {
-	candidates := []struct {
-		name      string
-		extraDirs []string
-	}{
-		{"deno", []string{".deno/bin"}},
-		{"node", nil},
-		{"bun", []string{".bun/bin"}},
-		{"quickjs", nil},
+	rts := tools.FindJSRuntimes("")
+	out := make([]string, 0, len(rts))
+	for _, rt := range rts {
+		out = append(out, rt.YtdlpArg())
 	}
-	home, _ := os.UserHomeDir()
-	var found []string
-	for _, c := range candidates {
-		p := media.FindBinary("", c.name)
-		if p == "" && home != "" {
-			for _, rel := range c.extraDirs {
-				cand := filepath.Join(home, rel, c.name)
-				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-					p = cand
-					break
+	return out
+}
+
+func (w *Worker) ytdlpSubprocessEnv() []string {
+	dir := w.dataDir()
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	return prependBinDirEnv(os.Environ(), filepath.Join(dir, "bin"))
+}
+
+func prependBinDirEnv(baseEnv []string, binDir string) []string {
+	binDir = strings.TrimSpace(binDir)
+	if binDir == "" {
+		return nil
+	}
+	sep := string(os.PathListSeparator)
+	out := make([]string, 0, len(baseEnv)+1)
+	updated := false
+	for _, entry := range baseEnv {
+		eq := strings.IndexByte(entry, '=')
+		if eq > 0 && strings.EqualFold(entry[:eq], "PATH") {
+			key := entry[:eq]
+			val := entry[eq+1:]
+			if !updated {
+				if val == "" {
+					out = append(out, key+"="+binDir)
+				} else if strings.HasPrefix(val, binDir+sep) || val == binDir {
+					out = append(out, entry)
+				} else {
+					out = append(out, key+"="+binDir+sep+val)
 				}
+				updated = true
 			}
+			continue
 		}
-		if p != "" {
-			found = append(found, c.name+":"+p)
-		}
+		out = append(out, entry)
 	}
-	return found
+	if !updated {
+		out = append(out, "PATH="+binDir)
+	}
+	return out
 }
 
 func extractYtdlpErrorLine(stderr string) string {
@@ -796,9 +983,214 @@ func extractYtdlpErrorLine(stderr string) string {
 	return tail
 }
 
-func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
-	args := w.buildYtdlpArgs(link, outDir, maxBytes)
+func (w *Worker) hasManagedDeno() bool {
+	return slices.ContainsFunc(w.findJSRuntimes(), func(rt tools.JSRuntime) bool {
+		return rt.Name == "deno" && rt.Managed
+	})
+}
+
+func isYtdlpUnknownOptionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "no such option") || strings.Contains(lower, "unrecognized arguments")
+}
+
+func isYouTubeJSRuntimeOrChallengeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isYouTubeFormatOrChallengeError(err) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"unsupported version",
+		"javascript runtime",
+		"js runtime",
+		"--js-runtimes",
+		"--remote-components",
+		"ejs:",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isYouTubeFormatOrChallengeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"requested format is not available",
+		"--list-formats",
+		"no video formats found",
+		"only images are available for download",
+		"signature extraction failed",
+		"signature solving failed",
+		"n challenge solving failed",
+		"challenge solving failed",
+		"challenge solver",
+		"no supported javascript runtime",
+		"failed to extract any player response",
+		"unable to extract",
+		"sabr",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeXdlError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, errMediaToolsSetupFailed) {
+		return "Couldn’t finish setting up media saving right now. Check your internet connection and try again."
+	}
+	if errors.Is(err, errYtdlpRequired) {
+		return "Media saving isn’t ready for this link yet. Try again in a moment."
+	}
+	raw := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(raw)
+
+	switch {
+	case strings.Contains(lower, "requested format is not available"),
+		strings.Contains(lower, "--list-formats"),
+		strings.Contains(lower, "no video formats found"),
+		strings.Contains(lower, "only images are available for download"):
+		return "Couldn’t save a playable version of this video right now. Try again in a moment."
+	case strings.Contains(lower, "no supported javascript runtime"),
+		strings.Contains(lower, "javascript runtime"),
+		strings.Contains(lower, "js runtime"),
+		strings.Contains(lower, "unsupported version"),
+		strings.Contains(lower, "no such option"),
+		strings.Contains(lower, "unrecognized arguments"),
+		strings.Contains(lower, "--js-runtimes"),
+		strings.Contains(lower, "--remote-components"),
+		strings.Contains(lower, "ejs:"),
+		strings.Contains(lower, "n challenge solving failed"),
+		strings.Contains(lower, "challenge solving failed"),
+		strings.Contains(lower, "challenge solver"),
+		strings.Contains(lower, "signature extraction failed"),
+		strings.Contains(lower, "signature solving failed"):
+		return "Couldn’t prepare playback for this video right now. Try again in a moment."
+	case strings.Contains(lower, "sign in to confirm you're not a bot"),
+		strings.Contains(lower, "sign in to confirm you’re not a bot"):
+		return "YouTube asked for verification for this video. Try again in a moment."
+	case strings.Contains(lower, "sign in to confirm your age"),
+		strings.Contains(lower, "age-restricted"):
+		return "This video is age-restricted and can’t be saved automatically."
+	case strings.Contains(lower, "private video"):
+		return "This video is private and can’t be saved."
+	case strings.Contains(lower, "members-only"),
+		strings.Contains(lower, "join this channel"):
+		return "This video is members-only and can’t be saved."
+	case strings.Contains(lower, "video unavailable"):
+		return "Video unavailable on YouTube."
+	case strings.Contains(lower, "this live event will begin"),
+		strings.Contains(lower, "premieres in"):
+		return "This stream hasn’t started yet. Try again once it’s live."
+	case strings.Contains(lower, "http error 429"):
+		return "This site is temporarily rate-limiting downloads (429). Try again in a moment."
+	case strings.Contains(lower, "http error 403"):
+		return "Couldn’t download this media right now (403). Try again in a moment."
+	case strings.Contains(lower, "unable to download webpage"),
+		strings.Contains(lower, "urlopen error"),
+		strings.Contains(lower, "no such host"),
+		strings.Contains(lower, "nodename nor servname"),
+		strings.Contains(lower, "temporary failure in name resolution"):
+		return "Couldn’t reach the site to save this media. Check your connection and try again."
+	case strings.Contains(lower, "yt-dlp"),
+		strings.Contains(lower, "ffmpeg"),
+		strings.Contains(lower, "ffprobe"),
+		strings.Contains(lower, "deno"):
+		return "Couldn’t save this media right now. Try again in a moment."
+	}
+
+	if strings.HasPrefix(raw, "[") {
+		if idx := strings.Index(raw, ": "); idx > 0 && idx < 64 {
+			if closeIdx := strings.Index(raw[:idx], "]"); closeIdx > 1 {
+				if cleaned := strings.TrimSpace(raw[idx+2:]); cleaned != "" {
+					return cleaned
+				}
+			}
+		}
+	}
+	return raw
+}
+
+func cleanDirEntries(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+}
+
+func (w *Worker) shouldAutoUpdateManagedYtdlp(ytdlpPath string, ignoreAge bool) bool {
+	w.binMu.RLock()
+	tm := w.tools
+	canUpdate := w.ensureTools != nil || w.updateYtdlp != nil
+	w.binMu.RUnlock()
+
+	if !canUpdate || tm == nil {
+		return false
+	}
+	isManaged := filepath.Clean(ytdlpPath) == filepath.Clean(tm.ManagedPath())
+	if !isManaged {
+		// On unknown-option errors (pre-2025.11 system yt-dlp), allow installing managed yt-dlp
+		// when no explicit custom ytdlp_path override is configured.
+		if !ignoreAge || (w.cfg != nil && strings.TrimSpace(w.cfg.Media.YtdlpPath) != "") {
+			return false
+		}
+	}
+	if !ignoreAge {
+		info, err := os.Stat(ytdlpPath)
+		if err != nil || time.Since(info.ModTime()) <= 24*time.Hour {
+			return false
+		}
+	}
+
+	w.updateMu.Lock()
+	defer w.updateMu.Unlock()
+	if !w.lastAutoUpdate.IsZero() && time.Since(w.lastAutoUpdate) < time.Hour {
+		return false
+	}
+	w.lastAutoUpdate = time.Now()
+	return true
+}
+
+func (w *Worker) runManagedYtdlpUpdate(ctx context.Context) (tools.ToolStatus, error) {
+	w.binMu.RLock()
+	custom := w.updateYtdlp
+	tm := w.tools
+	w.binMu.RUnlock()
+	if custom != nil {
+		return custom(ctx)
+	}
+	if tm == nil {
+		return tools.ToolStatus{}, errors.New("tools manager unavailable")
+	}
+	return tm.InstallOrUpdate(ctx)
+}
+
+func (w *Worker) runYtdlpCommand(ctx context.Context, ytdlpPath string, args []string, outDir string, maxBytes int64) error {
+	if w.execCmd != nil {
+		return w.execCmd(ctx, ytdlpPath, args, outDir, maxBytes)
+	}
 	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	if env := w.ytdlpSubprocessEnv(); env != nil {
+		cmd.Env = env
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -814,6 +1206,50 @@ func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, lin
 		return fmt.Errorf("media exceeds max download size (%d MB)", maxBytes/(1024*1024))
 	}
 	return nil
+}
+
+func (w *Worker) execYtdlpForPlatform(ctx context.Context, ytdlpPath string, link MediaLink, outDir string, maxBytes int64) error {
+	args := w.buildYtdlpArgs(link, outDir, maxBytes)
+	err := w.runYtdlpCommand(ctx, ytdlpPath, args, outDir, maxBytes)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+
+	if isYtdlpUnknownOptionError(err) && w.shouldAutoUpdateManagedYtdlp(ytdlpPath, true) {
+		log.Printf("xdl: yt-dlp rejected modern CLI options (%v); updating managed yt-dlp before retrying %s", err, link.CanonicalURL)
+		if st, upErr := w.runManagedYtdlpUpdate(ctx); upErr == nil && st.Path != "" {
+			cleanDirEntries(outDir)
+			retryArgs := w.buildYtdlpArgs(link, outDir, maxBytes)
+			return w.runYtdlpCommand(ctx, st.Path, retryArgs, outDir, maxBytes)
+		} else if upErr != nil {
+			log.Printf("xdl: managed yt-dlp auto-update failed: %v", upErr)
+		}
+		return err
+	}
+
+	if link.Platform != "youtube" || !isYouTubeFormatOrChallengeError(err) {
+		return err
+	}
+
+	log.Printf("xdl: YouTube primary attempt failed (%v); retrying with fallback player clients", err)
+	cleanDirEntries(outDir)
+	fallbackArgs := w.buildYtdlpYouTubeFallbackArgs(link, outDir, maxBytes)
+	err = w.runYtdlpCommand(ctx, ytdlpPath, fallbackArgs, outDir, maxBytes)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+
+	if isYouTubeFormatOrChallengeError(err) && w.shouldAutoUpdateManagedYtdlp(ytdlpPath, false) {
+		log.Printf("xdl: managed yt-dlp is older than 24h; updating once before retrying %s", link.CanonicalURL)
+		if st, upErr := w.runManagedYtdlpUpdate(ctx); upErr == nil && st.Path != "" {
+			cleanDirEntries(outDir)
+			retryArgs := w.buildYtdlpArgs(link, outDir, maxBytes)
+			return w.runYtdlpCommand(ctx, st.Path, retryArgs, outDir, maxBytes)
+		} else if upErr != nil {
+			log.Printf("xdl: managed yt-dlp auto-update skipped/failed: %v", upErr)
+		}
+	}
+	return err
 }
 
 func hasDownloadedMediaFile(dir string) bool {

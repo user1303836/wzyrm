@@ -77,6 +77,7 @@
   import BackupsPanel from './BackupsPanel.svelte';
   import UpdateDetails from './UpdateDetails.svelte';
   import type { UpdateController } from '../lib/updates';
+  import { summarizeMediaTools } from '../lib/downloads';
 
   export type SettingsTab =
     | 'general'
@@ -125,8 +126,8 @@
     serverInfo,
     status,
     wsConnected,
-    installingYtdlp = false,
-    ytdlpInstallError = null,
+    installingMediaTools = false,
+    mediaToolsError = null,
     reconnectingStorage = false,
     devicesRefreshNonce = 0,
     deviceLabel,
@@ -148,7 +149,7 @@
     onToggleAutoDownloadMedia,
     onToggleMediaPlatform,
     onChangeAutoTagPrefs,
-    onInstallYtdlp,
+    onInstallMediaTools,
     onReconnectStorage,
     onRefreshStatus,
     onMigrationChange,
@@ -182,8 +183,8 @@
     serverInfo: ServerInfo | null;
     status: StatusResponse | null;
     wsConnected: boolean;
-    installingYtdlp?: boolean;
-    ytdlpInstallError?: string | null;
+    installingMediaTools?: boolean;
+    mediaToolsError?: string | null;
     reconnectingStorage?: boolean;
     devicesRefreshNonce?: number;
     deviceLabel: string;
@@ -209,7 +210,7 @@
       auto_tag_max?: number;
       auto_tag_vocabulary_only?: boolean;
     }) => void;
-    onInstallYtdlp?: () => Promise<void>;
+    onInstallMediaTools?: (opts?: { forceUpdate?: boolean }) => Promise<void>;
     onReconnectStorage?: () => Promise<void> | void;
     onRefreshStatus?: (force?: boolean) => Promise<void>;
     onMigrationChange?: (next: StorageMigrationState | null) => void;
@@ -328,9 +329,9 @@
     status?.media?.ytdlp_enabled ?? status?.hub?.ytdlp_enabled ?? serverInfo?.ytdlp_enabled ?? null
   );
 
-  const ytdlpManaged = $derived(Boolean(status?.hub?.ytdlp_managed));
-  const ytdlpVersion = $derived(status?.hub?.ytdlp_version?.trim() || '');
-  const ytdlpBusy = $derived(installingYtdlp || Boolean(status?.hub?.ytdlp_installing));
+  const mediaSummary = $derived(
+    summarizeMediaTools(status?.hub, serverInfo, status?.media, installingMediaTools)
+  );
 
   const maxDownloadMb = $derived(
     status?.media?.max_download_mb ?? status?.hub?.max_download_mb ?? 500
@@ -1024,40 +1025,59 @@
               <div class="space-y-0.5">
                 <div class="text-[12.5px] font-medium text-[var(--ink-primary)] flex items-center gap-2 flex-wrap">
                   <span>Auto-download Media Links</span>
-                  {#if ytdlpDetected === true}
-                    <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]">
-                      yt-dlp {ytdlpVersion || 'ready'}{ytdlpManaged ? '' : ' (system)'} · max {maxDownloadMb} MB
+                  {#if mediaSummary.installing}
+                    <span
+                      class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-secondary)] inline-flex items-center gap-1"
+                      title={mediaSummary.detailsTooltip || undefined}
+                    >
+                      <svg class="w-2.5 h-2.5 wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="1.5" />
+                        <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                      </svg>
+                      <span>{mediaSummary.statusLabel}</span>
                     </span>
-                    {#if ytdlpManaged && onInstallYtdlp}
+                  {:else if mediaSummary.ready === true}
+                    <span
+                      class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--status-ok-soft)] text-[var(--status-ok-ink)]"
+                      title={mediaSummary.detailsTooltip || undefined}
+                    >
+                      Ready · max {maxDownloadMb} MB
+                    </span>
+                    {#if mediaSummary.canUpdate && onInstallMediaTools}
                       <button
                         type="button"
-                        disabled={ytdlpBusy}
-                        onclick={onInstallYtdlp}
-                        class="px-2 py-0.5 rounded-sm border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-50"
+                        disabled={mediaSummary.installing}
+                        onclick={() => onInstallMediaTools({ forceUpdate: true })}
+                        title={mediaSummary.detailsTooltip || undefined}
+                        class="px-2 py-0.5 rounded-sm border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-[border-color,color] duration-100 cursor-pointer disabled:opacity-50"
                       >
-                        {ytdlpBusy ? 'Updating…' : 'Update'}
+                        Update
                       </button>
                     {/if}
-                  {:else if ytdlpDetected === false}
-                    {#if onInstallYtdlp}
+                  {:else if mediaSummary.needsSetup}
+                    {#if onInstallMediaTools}
                       <button
                         type="button"
-                        disabled={ytdlpBusy}
-                        onclick={onInstallYtdlp}
-                        class="px-2 py-0.5 rounded-sm bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[10.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                        disabled={mediaSummary.installing}
+                        onclick={() => onInstallMediaTools()}
+                        title={mediaSummary.detailsTooltip || undefined}
+                        class="px-2 py-0.5 rounded-sm bg-[var(--action-primary-bg)] hover:bg-[var(--action-primary-hover)] text-[var(--action-primary-ink)] text-[10.5px] font-medium inline-flex items-center gap-1 transition-[background-color] duration-100 cursor-pointer disabled:opacity-50"
                       >
                         <Icon name="download" size={11} />
-                        <span>{ytdlpBusy ? 'Installing…' : 'Install yt-dlp'}</span>
+                        <span>Set up</span>
                       </button>
                     {:else}
-                      <span class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]">
-                        yt-dlp not found
+                      <span
+                        class="font-mono-meta text-[10px] px-1.5 py-0.5 rounded-sm bg-[var(--bg-subtle)] text-[var(--ink-muted)]"
+                        title={mediaSummary.detailsTooltip || undefined}
+                      >
+                        Setup needed
                       </span>
                     {/if}
                   {/if}
                 </div>
-                {#if ytdlpInstallError}
-                  <div class="text-[11px] text-[var(--status-danger-ink)]">{ytdlpInstallError}</div>
+                {#if mediaToolsError}
+                  <div class="text-[11px] text-[var(--status-danger-ink)]">{mediaToolsError}</div>
                 {/if}
                 <p class="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
                   Includes YouTube captions and up to 200 blocks per Are.na collection.
@@ -1888,6 +1908,9 @@
               <div><span class="text-[var(--ink-muted)]">storage:</span> {status?.storage?.backend || serverInfo?.storage_backend}</div>
               <div><span class="text-[var(--ink-muted)]">ffmpeg:</span> {(status?.hub?.ffmpeg_enabled ?? serverInfo?.ffmpeg_enabled) ? 'ready' : 'off'}</div>
               <div><span class="text-[var(--ink-muted)]">yt-dlp:</span> {ytdlpDetected === true ? 'ready' : ytdlpDetected === false ? 'off' : 'n/a'}</div>
+              {#if typeof status?.hub?.js_runtime_enabled === 'boolean'}
+                <div><span class="text-[var(--ink-muted)]">js runtime:</span> {status.hub.js_runtime_enabled ? (status.hub.js_runtime_name || 'ready') : 'off'}</div>
+              {/if}
               {#if status?.hub}
                 <div><span class="text-[var(--ink-muted)]">items:</span> {status.hub.item_count}</div>
                 <div><span class="text-[var(--ink-muted)]">pinned:</span> {status.hub.pinned_count}</div>

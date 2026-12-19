@@ -37,6 +37,7 @@
   import { postActionLabels } from '../lib/actionLabels';
   import MediaToolsPrompt from './MediaToolsPrompt.svelte';
   import { useMediaTools } from '../lib/mediaTools.svelte';
+  import { downloadStatusLabel, isDownloadInFlight, type DownloadState } from '../lib/downloads';
 
   let {
     item,
@@ -97,7 +98,7 @@
     selectedAttachments?: Attachment[];
     selectedPosts?: Item[];
     themeKey?: string;
-    downloadState?: { platformLabel: string; status: 'downloading' | 'failed'; error?: string } | null;
+    downloadState?: DownloadState | null;
     storageAvailable?: boolean;
     storageVolumeLabel?: string;
     onReconnectStorage?: () => Promise<void> | void;
@@ -769,31 +770,42 @@
     </div>
   {/if}
 
-  {#if downloadState && !(arenaDownload && arena.length && (downloadState.status === 'downloading' || arena.some((c) => c.message === downloadState?.error)))}
-    <div class="mt-2 inline-flex items-center gap-2 text-[11px] font-mono-meta text-[var(--ink-muted)]">
-      {#if downloadState.status === 'downloading'}
+  {#if downloadState && !(arenaDownload && arena.length && (isDownloadInFlight(downloadState) || arena.some((c) => c.message === downloadState?.error)))}
+    {#if isDownloadInFlight(downloadState)}
+      <div
+        role="status"
+        aria-live="polite"
+        class="mt-2 inline-flex items-center gap-2 text-[11.5px] font-mono-meta text-[var(--ink-muted)]"
+      >
         <svg class="w-3 h-3 text-[var(--ink-muted)] wzyrm-spin shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.2" stroke-width="1.5" />
           <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
-        <span>{arenaDownload ? 'Archiving Are.na…' : `Downloading from ${downloadState.platformLabel}…`}</span>
-      {:else}
-        <Icon name={arenaDownload ? 'info' : 'alert-circle'} size={12} class={arenaDownload ? '' : 'text-[var(--status-danger)]'} />
-        <span title={downloadState.error || undefined}>
-          {arenaDownload && downloadState.error ? downloadState.error : downloadState.platformLabel ? `${downloadState.platformLabel} download failed` : 'Download failed'}
-        </span>
-        {#if onRetryMedia}
-          <span>·</span>
+        <span>{downloadStatusLabel(downloadState)}</span>
+      </div>
+    {:else}
+      <div
+        role="status"
+        class="mt-2 inline-flex items-center gap-2 max-w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[11.5px] text-[var(--ink-secondary)]"
+      >
+        <Icon
+          name={arenaDownload ? 'info' : 'alert-circle'}
+          size={13}
+          class={arenaDownload ? 'text-[var(--ink-muted)]' : 'text-[var(--status-warn)]'}
+        />
+        <span class="min-w-0 leading-snug">{downloadStatusLabel(downloadState)}</span>
+        {#if onRetryMedia && downloadState.retryable !== false}
           <button
             type="button"
             onclick={() => onRetryMedia(item)}
-            class="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline cursor-pointer"
+            class="px-2 py-0.5 rounded-sm border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 transition-[border-color,background-color] duration-100 cursor-pointer shrink-0"
           >
-            Retry
+            <Icon name="refresh" size={11} />
+            <span>Retry</span>
           </button>
         {/if}
-      {/if}
-    </div>
+      </div>
+    {/if}
   {/if}
 
   {#if subset}

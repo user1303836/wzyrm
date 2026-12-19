@@ -69,10 +69,13 @@ type Server struct {
 	autotag    *autotag.Worker
 	plugins    *plugins.Manager
 	themes     *themes.Store
-	tools      *tools.Manager
-	ffmpeg     *tools.FFmpegInstaller
-	ffmpegMu   sync.Mutex
-	ffmpegJob  *ffmpegInstall
+	tools         *tools.Manager
+	ffmpeg        *tools.FFmpegInstaller
+	deno          *tools.DenoInstaller
+	ffmpegMu      sync.Mutex
+	ffmpegJob     *ffmpegInstall
+	mediaToolsMu  sync.Mutex
+	mediaToolsJob *mediaToolsInstall
 	extIconMu  sync.Mutex
 	resolver   IdentityResolver
 	mux        *http.ServeMux
@@ -159,6 +162,7 @@ func NewServer(
 		themes:     themes.NewStore(cfg.ThemesDir()),
 		tools:      tools.NewManager(cfg.DataDir, cfg.Media.YtdlpPath),
 		ffmpeg:     tools.NewFFmpegInstaller(),
+		deno:       tools.NewDenoInstaller(),
 		resolver:   resolver,
 		mux:        http.NewServeMux(),
 		startedAt:  time.Now(),
@@ -357,6 +361,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/items/{id}/attachments", s.handleAddAttachment)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/clipboard", s.handleSendClipboard)
 	s.mux.HandleFunc("POST /api/v1/items/{id}/retry-media", s.handleRetryItemMedia)
+	s.mux.HandleFunc("POST /api/v1/items/{id}/download-media", s.handleRetryItemMedia)
 
 	s.mux.HandleFunc("POST /api/v1/items/{id}/restore", s.handleRestore("item"))
 	s.mux.HandleFunc("POST /api/v1/attachments/{id}/restore", s.handleRestore("attachment"))
@@ -364,6 +369,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/trash/{kind}/{id}", s.handlePurgeTrash)
 	s.mux.HandleFunc("POST /api/v1/trash/empty", s.handlePurgeTrash)
 
+	s.mux.HandleFunc("POST /api/v1/tools/media/install", s.handleInstallMediaTools)
 	s.mux.HandleFunc("POST /api/v1/tools/ytdlp/install", s.handleInstallYtdlp)
 	s.mux.HandleFunc("POST /api/v1/tools/ffmpeg/install", s.handleInstallFFmpeg)
 

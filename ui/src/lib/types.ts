@@ -379,6 +379,12 @@ export interface HubRuntimeStatus {
   ytdlp_version?: string;
   ytdlp_installing?: boolean;
   ytdlp_path?: string;
+  js_runtime_enabled?: boolean;
+  js_runtime_name?: string;
+  js_runtime_managed?: boolean;
+  js_runtime_path?: string;
+  media_tools_ready?: boolean;
+  media_tools_installing?: boolean;
   auto_download_x_media?: boolean;
   auto_download_media?: boolean;
   media_platforms?: Record<string, boolean>;
@@ -402,6 +408,29 @@ export interface InstallYtdlpResponse {
   managed: boolean;
   version?: string;
   path?: string;
+}
+
+export interface InstallMediaToolsResponse {
+  ok: boolean;
+  ready?: boolean;
+  installed?: boolean;
+  managed?: boolean;
+  version?: string;
+  path?: string;
+  ytdlp?: {
+    installed?: boolean;
+    managed?: boolean;
+    version?: string;
+    path?: string;
+  };
+  ffmpeg_enabled?: boolean;
+  ffmpeg_managed?: boolean;
+  ffmpeg_path?: string;
+  ffprobe_path?: string;
+  js_runtime_enabled?: boolean;
+  js_runtime_name?: string;
+  js_runtime_managed?: boolean;
+  error?: string;
 }
 
 export interface StatusResponse {

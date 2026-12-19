@@ -94,6 +94,8 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 	ms := s.mediaSettings(ctx)
 	yt := s.ytdlpStatus(ctx)
 	paths, installing := s.ffmpegStatus()
+	jsRT, jsInstalling := s.jsRuntimeStatus(ctx)
+	mediaBundleInstalling := s.isMediaToolsInstalling()
 	at := s.autoTagSettings(ctx)
 
 	return model.SystemStatus{
@@ -117,6 +119,12 @@ func (s *Server) buildSystemStatus(ctx context.Context, refresh bool) model.Syst
 			YtdlpVersion:          yt.Version,
 			YtdlpInstalling:       yt.Installing,
 			YtdlpPath:             yt.Path,
+			JSRuntimeEnabled:      jsRT.Available(),
+			JSRuntimeName:         jsRT.Name,
+			JSRuntimeManaged:      jsRT.Managed,
+			JSRuntimePath:         jsRT.Path,
+			MediaToolsReady:       yt.Installed && paths.Available() && jsRT.Available(),
+			MediaToolsInstalling:  mediaBundleInstalling || yt.Installing || installing || jsInstalling,
 			AutoDownloadMedia:     ms.AutoDownloadMedia,
 			AutoDownloadXMedia:    ms.AutoDownloadXMedia,
 			MediaPlatforms:        ms.Platforms,

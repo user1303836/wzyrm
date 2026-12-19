@@ -495,10 +495,16 @@ type HubStatus struct {
 	FFprobePath        string          `json:"ffprobe_path"`
 	YtdlpEnabled       bool            `json:"ytdlp_enabled"`
 	YtdlpManaged       bool            `json:"ytdlp_managed"`
-	YtdlpVersion       string          `json:"ytdlp_version"`
-	YtdlpInstalling    bool            `json:"ytdlp_installing"`
-	YtdlpPath          string          `json:"ytdlp_path"`
-	AutoDownloadMedia  bool            `json:"auto_download_media"`
+	YtdlpVersion          string          `json:"ytdlp_version"`
+	YtdlpInstalling       bool            `json:"ytdlp_installing"`
+	YtdlpPath             string          `json:"ytdlp_path"`
+	JSRuntimeEnabled      bool            `json:"js_runtime_enabled"`
+	JSRuntimeName         string          `json:"js_runtime_name,omitempty"`
+	JSRuntimeManaged      bool            `json:"js_runtime_managed"`
+	JSRuntimePath         string          `json:"js_runtime_path,omitempty"`
+	MediaToolsReady       bool            `json:"media_tools_ready"`
+	MediaToolsInstalling  bool            `json:"media_tools_installing"`
+	AutoDownloadMedia     bool            `json:"auto_download_media"`
 	AutoDownloadXMedia bool            `json:"auto_download_x_media"`
 	MediaPlatforms        map[string]bool `json:"media_platforms"`
 	SupportedPlatforms    []PlatformInfo  `json:"supported_platforms"`

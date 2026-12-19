@@ -9,6 +9,7 @@
   import type { Attachment, Item, LinkEmbed } from '../lib/types';
   import type { Piece } from '../lib/pieces';
   import type { OpenArena } from '../lib/arena';
+  import type { DownloadState } from '../lib/downloads';
   import ItemCard from './ItemCard.svelte';
   import Composer from './Composer.svelte';
   import Icon from './Icon.svelte';
@@ -67,7 +68,7 @@
     selectedAttachments?: Attachment[];
     selectedPosts?: Item[];
     themeKey?: string;
-    activeDownloads?: Record<string, { platformLabel: string; status: 'downloading' | 'failed'; error?: string }>;
+    activeDownloads?: Record<string, DownloadState>;
     storageAvailable?: boolean;
     storageVolumeLabel?: string;
     onReconnectStorage?: () => Promise<void> | void;
