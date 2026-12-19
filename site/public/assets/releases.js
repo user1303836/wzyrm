@@ -23,14 +23,14 @@ function catalog(version) {
   return { tag, assets };
 }
 
-export const fallback = catalog('0.4.11');
+export const fallback = catalog('0.4.12');
 const bytes = {
-  silicon: 25798244, intel: 27525064, windows: 17890981, msi: 24145920, linux: 101579256,
-  deb: 25309158, android: 2710563, extension: 70062, checksums: 2019
+  silicon: 26117433, intel: 27842952, windows: 18143395, msi: 24453120, linux: 101870072,
+  deb: 25621442, android: 2710563, extension: 70574, checksums: 2019
 };
 for (const [id, size] of Object.entries(bytes)) fallback.assets[id].size = size;
-fallback.assets.silicon.sha256 = 'ea65782e9f805b6147f6fed4af008df0c8c9d34f709b78397cce7279ec11d3ac';
-fallback.assets.intel.sha256 = '6036545e6f815c51bd46b4d9a622e8ea4290e30bb56b6b999c9870f1bf587fa7';
+fallback.assets.silicon.sha256 = 'f9fb5943c8524d03cc5030283048f12c573ce1c63e6d9c1c4e49fd1f8d8b9ac1';
+fallback.assets.intel.sha256 = '7b14d3d2782e0f2822cfefc5888d0116b85557a451c0fc054c98eb888d94eb06';
 
 // Keep the checksums, version label and every installer on the same published tag.
 export function resolveRelease(data) {
