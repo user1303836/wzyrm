@@ -102,15 +102,15 @@ Use three backticks or tildes on their own lines around code. Add a language suc
 
 ---
 
-## 2. Add Your Phone & Other Computers (QR Pairing & Local Wi-Fi)
+## 2. Add Your Phone & Other Computers (Tailscale, Local Wi-Fi & 6-Digit Pairing)
 
 1. On the computer with your library, open **Add a device** in the sidebar.
-   - **At home or in the studio** turns on Local Wi-Fi. Both devices need the same trusted network. This connection requires approval and uses unencrypted HTTP. The setting stays on after a restart. Choose **Turn off** in **Add a device** to stop it.
    - **Anywhere** uses Tailscale over HTTPS. Sign in on both devices and follow the prompt to turn on private access. You can use the computer’s Tailscale installation or sign in with the built-in version.
-2. Wait for the connection check. Changing your choice generates a new link.
-   - **Phone or tablet** — Scan the code with your camera. On Android you can also use the [native app](https://github.com/user1303836/wzyrm/releases/latest) to scan, paste the link or select **Nearby on this Wi-Fi**. For a browser shortcut, use **Add to Home Screen** after pairing.
-   - **Second computer** — Click **Copy link**. In the other desktop app, open **Connect Existing Hub** and paste the whole link into **Hub Address**, or choose a nearby library. Select **Bring local items along** before pasting if you want to copy existing saves.
-3. Check that the six digits match, then click **Approve**. Leave the other device open until it finishes connecting. If a link expires or you change networks, get a fresh code.
+   - **At home or in the studio** turns on Local Wi-Fi. Both devices need the same trusted network. This connection requires approval and uses unencrypted HTTP. If Tailscale is also active on both devices, pairing over Wi-Fi upgrades automatically to your private Tailscale address once approved. The setting stays on after a restart; choose **Turn off** in **Add a device** to stop it.
+2. Connect your other device:
+   - **Second computer** — Open **wzyrm** and choose **Connect Existing Hub**. Your hub appears automatically under **Available hubs** over Tailscale or Local Wi-Fi—click **Connect** without copying any links. You can also enter the short hub address and 6-digit code shown under **Another Mac or PC**, open the address in a browser to request access, or paste a pairing link as a fallback. Select **Bring local items along** before connecting if you want to copy existing saves.
+   - **Phone or tablet** — Scan the QR code with your camera. On Android you can also use the [native app](https://github.com/user1303836/wzyrm/releases/latest) to scan, paste the link, or select **Nearby on this Wi-Fi**. For a browser shortcut, use **Add to Home Screen** after pairing.
+3. Check that the six digits match, then click **Approve** on your hub computer. Leave the other device open until it finishes connecting. If a code expires or you change networks, get a fresh code.
 4. Share a photo from your phone. The first save appears right in the pairing window. Drag it into another app or click **Show**.
 
 Keep the library computer awake and online. **Keep running in background** lets you close its window. Quitting wzyrm or putting the computer to sleep pauses access. In **Settings → Devices**, you can rename a device, remove its access or enable **Launch at login**.
