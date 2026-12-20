@@ -2461,6 +2461,32 @@ test('Quick Capture waits for a real destination and follows live renames and de
   assert.equal(await text.inputValue(), 'Still here');
 });
 
+test('Quick Capture keeps a long destination clear of the save confirmation at phone widths', async t => {
+  const page = await openPage(t);
+  const name = '資料 日本語 Café — Field recordings from the North Atlantic and photography references';
+  const created = await page.request.post('/api/v1/channels', { data: { name } });
+  assert.equal(created.status(), 201);
+  const channel = await created.json();
+  t.after(() => fetch(baseURL + '/api/v1/channels/' + channel.id, { method: 'DELETE' }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?mode=quick-capture');
+  const picker = page.getByRole('button', { name: 'Switch target channel' });
+  await picker.click();
+  await page.getByRole('option', { name: /Field recordings/ }).click();
+  await page.locator('textarea').fill('Ocean capture');
+  await page.locator('textarea').press('Enter');
+  const notice = page.getByText(/^Saved to #資料/);
+  await notice.waitFor();
+  for (const width of [390, 320, 540]) {
+    await page.setViewportSize({ width, height: 844 });
+    const destination = await picker.boundingBox();
+    const saved = await notice.boundingBox();
+    const show = await page.getByRole('button', { name: 'Show', exact: true }).boundingBox();
+    assert.ok(destination.x + destination.width < saved.x, 'destination obscures confirmation at ' + width);
+    assert.ok(saved.width >= 66 && saved.x + saved.width < show.x && show.x + show.width <= width);
+  }
+});
+
 test('Quick Capture can show its exact save in the workspace and return with Back', async t => {
   const page = await openPage(t);
   await page.goto('/?mode=quick-capture');

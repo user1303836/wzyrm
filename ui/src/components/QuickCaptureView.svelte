@@ -507,7 +507,7 @@
     class="detached-title h-9 px-3 flex items-center justify-between gap-2 shrink-0 select-none"
   >
     <div class="relative flex items-center gap-1.5 min-w-0">
-      <span class="brand-mark size-5" aria-hidden="true"></span>
+      <span class="brand-mark size-5 shrink-0" aria-hidden="true"></span>
 
       <button
         type="button"
@@ -516,7 +516,7 @@
         aria-expanded={pickerOpen}
         aria-label="Switch target channel"
         title={`Switch channel (${formatComboDisplay(channelHotkey)} or ⌥↑/↓)`}
-        class={`inline-flex items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
+        class={`inline-flex min-w-0 items-center gap-1 font-mono-meta text-[11.5px] font-medium px-2 py-0.5 rounded-md border transition cursor-pointer ${
           pickerOpen
             ? 'bg-[var(--bg-selected)] border-[var(--accent-border)] text-[var(--ink-primary)]'
             : 'bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border-[var(--border-hairline)] text-[var(--ink-primary)]'
@@ -586,12 +586,11 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="flex items-center gap-1.5 min-w-0">
       {#if postedFlash && (inTauri || (!body && !stagedFiles.length))}
         {@const saved = postedFlash}
-        <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]">
-          Saved to {channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
-        </span>
+        {@const confirmation = 'Saved to ' + channelLabel(channels.find(c => c.id === saved.channel_id) ?? saved.channel_slug)}
+        <span class="text-[11px] text-[var(--ink-secondary)] truncate max-w-[160px]" title={confirmation}>{confirmation}</span>
         <button type="button" class="text-[11px] font-medium hover:underline cursor-pointer"
           onclick={() => showSavedItem(saved).catch(() => { postedFlash = undefined; errorMsg = 'Could not open the post'; })}>Show</button>
       {:else if errorMsg}
