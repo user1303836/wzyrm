@@ -1360,7 +1360,7 @@
     outline-offset: 1px;
   }
 
-  @container semantic-grid (width < 860px) {
+  @container semantic-grid (width < 560px) {
     .sg-detail {
       position: absolute;
       inset: 0 0 0 auto;

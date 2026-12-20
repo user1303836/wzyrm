@@ -160,7 +160,7 @@
   const worldH = $derived(Math.max(0, Math.round(metrics.worldHeight * camScale)));
 
   const territory = $derived(computeTerritoryGeometry(cells, metrics, camScale));
-  const islandLabels = $derived(computeIslandLabels(topics, metrics));
+  const islandLabels = $derived(computeIslandLabels(topics, metrics, camScale));
 
   const currentZoomMult = $derived(zoomMultiplier(camScale, baseScale));
   const bounds = $derived(zoomBounds(baseScale));
@@ -277,7 +277,7 @@
     const fitted = fitCamera(metrics, viewport, 22);
     baseScale = fitted.baseScale;
     userMovedCamera = false;
-    animateCameraTo(fitted.camera, animate);
+    animateCameraTo(selectedCell ? focusCellCamera(selectedCell, fitted.camera, metrics, viewport) : fitted.camera, animate);
   }
 
   // Sync external selectedItemId prop when parent sets one explicitly.
@@ -540,7 +540,7 @@
     selectedId = cell.item_id;
     onFocusItem?.(cell.item);
     const baseCam = animTarget ?? camera;
-    if (viewport.width > 0 && viewport.height > 0 && (opts?.centerCamera || zoomMultiplier(baseCam.scale, baseScale) > 1.05)) {
+    if (viewport.width > 0 && viewport.height > 0) {
       const nextCam = focusCellCamera(cell, baseCam, metrics, viewport, !!opts?.centerCamera);
       if (nextCam.tx !== baseCam.tx || nextCam.ty !== baseCam.ty) {
         userMovedCamera = true;
@@ -606,7 +606,7 @@
     const clampedAnchorY = Math.max(0, Math.min(viewport.height, anchorY));
     const next = zoomAroundPoint(refCam, baseScale * targetMult, clampedAnchorX, clampedAnchorY, metrics, viewport, baseScale);
     userMovedCamera = true;
-    animateCameraTo(next, true);
+    animateCameraTo(selectedCell ? focusCellCamera(selectedCell, next, metrics, viewport) : next, true);
   }
 
   function zoomIn() {
@@ -965,7 +965,6 @@
             {/each}
           </svg>
 
-          <!-- Layer 2: Crisp Screen-Space Adaptive LOD Semantic Cells (Virtualized) -->
           <div class="sg-cells-layer">
             {#each visibleCells as cell (cell.item_id)}
               {@const topic = topicById.get(cell.topic_id)}
@@ -1001,7 +1000,6 @@
             {/each}
           </div>
 
-          <!-- Layer 3: Live Spatial Affinity Overlay (Crisp Screen-Space Curved Neighbor Threads) -->
           {#if affinityArcs.length > 0}
             <svg
               class="sg-svg-layer sg-affinity-layer"
@@ -1062,8 +1060,9 @@
                 {@const token = getTopicColorToken(lbl.colorSlot, themeKey, lbl.dominantColor, preferDominant)}
                 <div
                   class="sg-island-label"
-                  style:left={`${Math.round(lbl.x * camScale)}px`}
-                  style:top={`${Math.round(lbl.y * camScale)}px`}
+                  style:left={`${lbl.x}px`}
+                  style:top={`${lbl.y}px`}
+                  style:max-width={`${lbl.maxWidth}px`}
                   style:transform="translate(-50%, -50%)"
                 >
                   <span class="sg-island-dot" style:background={token.swatch}></span>
@@ -1301,11 +1300,11 @@
   .sg-cells-layer {
     position: absolute;
     inset: 0;
-    z-index: 2;
+    z-index: 3;
   }
 
   .sg-affinity-layer {
-    z-index: 8;
+    z-index: 2;
   }
 
   .sg-labels-layer {
@@ -1340,6 +1339,7 @@
     flex: none;
   }
   .sg-island-name {
+    min-width: 0;
     max-width: 140px;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -88,6 +88,7 @@ export interface IslandLabelLayout {
   count: number;
   x: number;
   y: number;
+  maxWidth: number;
   colorSlot: number;
   dominantColor?: string;
 }
@@ -874,7 +875,8 @@ export function reframeCameraOnResize(
   const nearFit = Math.abs(prevMult - 1) < 0.08;
 
   if ((!opts.userMovedCamera || nearFit) && !opts.activeTopicBounds) {
-    return { camera: fitted.camera, baseScale: fitted.baseScale, shouldAnimate: true };
+    const fit = opts.selectedCell ? focusCellCamera(opts.selectedCell, fitted.camera, metrics, nextViewport) : fitted.camera;
+    return { camera: fit, baseScale: fitted.baseScale, shouldAnimate: true };
   }
 
   if (opts.activeTopicBounds && !opts.selectedCell) {
@@ -1128,10 +1130,11 @@ export function islandLabelOpacity(multiplier: number): number {
 
 export function computeIslandLabels(
   topics: readonly SemanticGridTopic[],
-  metrics: GridMetrics
+  metrics: GridMetrics,
+  scale = 1
 ): IslandLabelLayout[] {
-  if (topics.length <= 1 || metrics.worldWidth <= 0 || metrics.worldHeight <= 0) {
-    // When there is only 1 topic, the toolbar chip already states it cleanly without cluttering the canvas.
+  if (topics.length <= 1 || metrics.worldWidth <= 0 || metrics.worldHeight <= 0 ||
+    metrics.cellWidth * scale < 104 || metrics.cellHeight * scale < 72) {
     return [];
   }
 
@@ -1140,18 +1143,9 @@ export function computeIslandLabels(
     if (topic.count <= 0) continue;
     const anchorCol = Number.isFinite(topic.anchor?.col) ? topic.anchor.col : topic.centroid.col;
     const anchorRow = Number.isFinite(topic.anchor?.row) ? topic.anchor.row : topic.centroid.row;
-    const cx = metrics.padX + anchorCol * metrics.stepX + metrics.cellWidth / 2;
-    const cy = metrics.padY + anchorRow * metrics.stepY + metrics.cellHeight / 2;
-
-    let x = Math.max(metrics.padX + 60, Math.min(metrics.worldWidth - metrics.padX - 60, cx));
-    let y = Math.max(metrics.padY + 24, Math.min(metrics.worldHeight - metrics.padY - 24, cy));
-
-    // Simple deterministic anti-collision nudge if two small islands sit very close.
-    for (const prev of placed) {
-      if (Math.abs(prev.x - x) < 120 && Math.abs(prev.y - y) < 34) {
-        y = Math.min(metrics.worldHeight - metrics.padY - 20, prev.y + 36);
-      }
-    }
+    const { cx: x, cy: y, width } = scaledCellRect(anchorCol, anchorRow, metrics, scale);
+    const maxWidth = Math.min(170, width - 8);
+    if (placed.some(prev => Math.abs(prev.x - x) < (maxWidth + prev.maxWidth) / 2 && Math.abs(prev.y - y) < 30)) continue;
 
     placed.push({
       topicId: topic.id,
@@ -1159,6 +1153,7 @@ export function computeIslandLabels(
       count: topic.count,
       x,
       y,
+      maxWidth,
       colorSlot: topic.color_slot,
       dominantColor: topic.dominant_color
     });

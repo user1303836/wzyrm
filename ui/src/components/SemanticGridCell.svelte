@@ -120,6 +120,9 @@
   const useFaviconFrame = $derived(linkThumbFromFavicon || linkImgIsFavicon);
   const isAudio = $derived(cell.kind === 'audio' || primaryAtt?.kind === 'audio');
   const isOnShelf = $derived(onShelf(cell.item_id, primaryAtt?.id) || onShelf(cell.item_id));
+  const tiny = $derived(box.width < 68 || box.height < 44);
+  const videoBadge = $derived(cell.kind === 'video' && (!postSummary.isMulti || box.width >= 122));
+  const showShelf = $derived(isOnShelf && box.width >= (videoBadge || postSummary.isMulti ? 100 : 68));
 
   $effect(() => {
     void linkThumbRaw;
@@ -161,7 +164,8 @@
     return postSummary.isMulti ? `${base} (${postSummary.label})` : `${base} (${cell.kind})`;
   });
   const showQuickActions = $derived(
-    !dimmed && !cell.item._queued && box.width >= 104 && box.height >= 72
+    !dimmed && !cell.item._queued && box.height >= 72 &&
+    box.width >= (videoBadge ? 128 + (showShelf ? 22 : 0) + (postSummary.isMulti ? 40 : 0) : 104)
   );
 
   function dragTarget() {
@@ -222,6 +226,7 @@
   class:lod-1={lod === 1}
   class:lod-2={lod === 2}
   class:lod-3={lod === 3}
+  class:tiny
   class:sz-compact={sizeTier === 'compact'}
   class:sz-medium={sizeTier === 'medium'}
   class:sz-expanded={sizeTier === 'expanded'}
@@ -311,10 +316,10 @@
           />
         {/if}
 
-        {#if cell.kind === 'video'}
+        {#if videoBadge}
           <span class="sg-media-pill">
-            <Icon name="play" size={badgeIconSize} />
-            {#if durationLabel}<span class="font-mono-meta">{durationLabel}</span>{/if}
+            {#if !tiny || !durationLabel || durationLabel.length > 5}<Icon name="play" size={badgeIconSize} />{/if}
+            {#if durationLabel && (!tiny || durationLabel.length <= 5)}<span class="font-mono-meta">{durationLabel}</span>{/if}
           </span>
         {/if}
 
@@ -349,11 +354,7 @@
             </div>
           {/if}
 
-          {#if isOnShelf}
-            <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
-              <Icon name="bookmark" size={badgeIconSize - 1} />
-            </span>
-          {/if}
+          {@render shelfMarker()}
 
           {#if postSummary.isMulti}
             <span
@@ -362,7 +363,7 @@
               title={multiTooltip}
               aria-label={multiTooltip}
             >
-              <Icon name={postSummary.icon} size={badgeIconSize} />
+              {#if !tiny}<Icon name={postSummary.icon} size={badgeIconSize} />{/if}
               <span class="font-mono-meta">{postSummary.count}</span>
             </span>
           {/if}
@@ -391,6 +392,7 @@
             <Icon name="waveform" size={kindIconSize} />
           </span>
           <span class="sg-title">{displayTitle}</span>
+          {@render shelfMarker()}
           {#if postSummary.isMulti}
             <span
               class="sg-multi-badge sg-multi-badge-card"
@@ -440,6 +442,7 @@
         <div class="sg-head">
           <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={kindIconSize} /></span>
           <span class="sg-domain font-mono-meta">{linkDomain}</span>
+          {@render shelfMarker()}
           {#if postSummary.isMulti}
             <span
               class="sg-multi-badge sg-multi-badge-card"
@@ -492,6 +495,7 @@
             </span>
           {/if}
           <span class="sg-title" class:sg-title-wrap={lod >= 2 && !excerptText && cell.kind !== 'tab_dump'}>{displayTitle}</span>
+          {@render shelfMarker()}
           {#if postSummary.isMulti}
             <span
               class="sg-multi-badge sg-multi-badge-card"
@@ -544,11 +548,6 @@
 
     {#if !(isMediaVisual && thumbSrc)}
       <div class="sg-card-corner" data-semantic-quick-action>
-        {#if isOnShelf}
-          <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
-            <Icon name="bookmark" size={badgeIconSize - 1} />
-          </span>
-        {/if}
         {#if showQuickActions}
           <div class="sg-cell-actions">
             {#if onJump}
@@ -583,6 +582,14 @@
   </div>
 </div>
 
+{#snippet shelfMarker()}
+  {#if showShelf}
+    <span class="sg-shelf-dot" title="On Shelf" aria-label="On Shelf">
+      <Icon name="bookmark" size={badgeIconSize - 1} />
+    </span>
+  {/if}
+{/snippet}
+
 <style>
   .sg-cell {
     --card-radius: 7px;
@@ -608,6 +615,10 @@
     --card-radius: 8px;
     --stack-shift: 4px;
     --stack-shift-deep: 7px;
+  }
+  .sg-cell.tiny {
+    --stack-shift: 1px;
+    --stack-shift-deep: 2px;
   }
   .sg-cell.sz-expanded {
     --card-radius: 9px;
@@ -1104,6 +1115,19 @@
     right: 8px;
     gap: 5px;
   }
+  .sg-cell.visual.tiny .sg-cell-body { padding: 1px; }
+  .tiny .sg-visual-top-right, .tiny .sg-media-pill {
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+  }
+  .tiny .sg-media-pill, .tiny .sg-multi-badge { padding-inline: 2px; }
+  .tiny .sg-card-inner { padding: 3px; }
+  .tiny .sg-head:has(.sg-multi-badge, .sg-badge-mono) {
+    justify-content: center;
+  }
+  .tiny .sg-head:has(.sg-multi-badge, .sg-badge-mono) > :is(.sg-kind-badge, .sg-title, .sg-ext-pill) {
+    display: none;
+  }
   .sg-media-caption {
     position: absolute;
     inset: auto 0 0 0;
@@ -1306,6 +1330,7 @@
 
   .sg-shelf-dot {
     display: grid;
+    flex: none;
     place-items: center;
     width: 16px;
     height: 16px;

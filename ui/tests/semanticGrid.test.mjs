@@ -298,7 +298,7 @@ test('2D keyboard neighbor navigation walks cardinal cells, skips holes, and pri
 
 test('search & topic filtering and related-item outside-filter detection work together', () => {
   const tA = makeTopic({ id: 'a', label: 'Audio', terms: ['synth', 'drum'] });
-  const tB = makeTopic({ id: 'b', label: 'Design', terms: ['figma', 'grid'] });
+  const tB = makeTopic({ id: 'b', label: 'Design', terms: ['figma', 'grid'], anchor: { col: 0, row: 1 } });
   const c1 = makeCell({
     item_id: 'i1',
     col: 0,
@@ -387,6 +387,16 @@ test('search & topic filtering and related-item outside-filter detection work to
   const labels = computeIslandLabels(topics, metrics);
   assert.equal(labels.length, 2);
   assert.equal(computeIslandLabels([tA], metrics).length, 0);
+  const dense = computeGridMetrics(6, 4, 23);
+  const phone = fitCamera(dense, { width: 390, height: 510 }, 22);
+  assert.deepEqual(computeIslandLabels(topics, dense, phone.baseScale), []);
+  const desktop = computeIslandLabels(topics, dense, .7);
+  assert.equal(desktop.length, 2);
+  for (const label of desktop) {
+    assert.ok(label.x - label.maxWidth / 2 >= 0);
+    assert.ok(label.x + label.maxWidth / 2 <= dense.worldWidth * .7);
+    assert.ok(label.maxWidth <= dense.cellWidth * .7 - 7);
+  }
 });
 
 test('skeleton lines, mini waveforms, and editable-target guards are deterministic and safe', () => {
