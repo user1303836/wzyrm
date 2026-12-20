@@ -814,11 +814,14 @@
     </div>
   {:else if tile.kind === 'tab_dump'}
     {@const td = tabDumpMeta(tile.item)}
+    {@const compact = cell.width < 178 || cell.height < 148}
     <div class="group w-full h-full flex flex-col">
       <div class="mx-3 h-[5px] rounded-t-[5px] border border-b-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] group-hover:border-[var(--border-strong)] transition-colors shrink-0"></div>
       <button
         type="button"
         data-tab-dump-tile={tile.item.id}
+        title={td.title}
+        class:compact-dump={compact}
         oncontextmenu={(e) => onItemContextMenu?.(e, tile.item)}
         onclick={() => {
           if (onOpenTabDump) onOpenTabDump(tile.item);
@@ -826,36 +829,40 @@
         }}
         class="flex-1 min-h-0 w-full rounded-lg border border-[var(--border-subtle)] border-t-2 border-t-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-t-[var(--accent)] p-3 flex flex-col justify-between text-left transition-colors cursor-pointer overflow-hidden"
       >
-        <div class="flex items-center justify-between gap-1.5">
-          <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] font-medium tracking-[0.05em] uppercase text-[var(--accent)]">
-            <Icon name="app-window" size={12} />
-            <span>Tab Dump</span>
-          </span>
-          {#if td.browser}
-            <span class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate max-w-[92px]">
-              {td.browser}
+        {#if !compact}
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="inline-flex items-center gap-1 font-mono-meta text-[10px] font-medium tracking-[0.05em] uppercase text-[var(--accent)]">
+              <Icon name="app-window" size={12} />
+              <span>Tab Dump</span>
             </span>
-          {/if}
-        </div>
+            {#if td.browser}
+              <span class="font-mono-meta text-[10px] text-[var(--ink-muted)] truncate max-w-[92px]">
+                {td.browser}
+              </span>
+            {/if}
+          </div>
+        {/if}
 
-        <div class="my-auto py-1 space-y-1.5 min-w-0">
+        <div class="my-auto py-1 space-y-1.5 min-w-0 w-full">
           <div class="text-[13px] font-semibold tracking-[-0.01em] leading-snug text-[var(--ink-primary)] line-clamp-2">
             {td.title}
           </div>
           <div class="font-mono-meta text-[11px] text-[var(--ink-secondary)] tabular-nums">
-            {td.tabLabel}{#if td.domainsCount > 0} · {td.domainsCount} {td.domainsCount === 1 ? 'domain' : 'domains'}{/if}
+            {td.tabLabel}{#if !compact && td.domainsCount > 0} · {td.domainsCount} {td.domainsCount === 1 ? 'domain' : 'domains'}{/if}
           </div>
         </div>
 
-        <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
-          <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-            {#if tile.item.channel_slug}{channelLabel(tile.item.channel_slug)}{/if}
-          </span>
-          <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
-            <span>Open</span>
-            <Icon name="arrow-right" size={11} />
-          </span>
-        </div>
+        {#if !compact}
+          <div class="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between gap-1.5">
+            <span class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
+              {#if tile.item.channel_slug}{channelLabel(tile.item.channel_slug)}{/if}
+            </span>
+            <span class="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)] shrink-0">
+              <span>Open</span>
+              <Icon name="arrow-right" size={11} />
+            </span>
+          </div>
+        {/if}
       </button>
     </div>
   {:else if tile.kind === 'attachment'}
@@ -1066,6 +1073,7 @@
 {/snippet}
 
 <style>
+  .compact-dump { padding: 6px 8px; }
   .sheet, .surface { display: flex; flex-direction: column; }
   .sheet { min-height: 100%; overflow-anchor: none; user-select: none; }
   .sticky-tools { position: sticky; top: 0; z-index: 4; flex: none; height: var(--toolbar-height); }

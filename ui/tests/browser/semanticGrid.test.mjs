@@ -536,10 +536,12 @@ test('compact multi-image and video badges fit the front face, Shelf markers lea
     const data = await (await route.fetch()).json();
     data.cols = 10;
     data.rows = 8;
-    const [stack, video, audio] = data.cells;
+    const [stack, video, audio, files] = data.cells;
     const repeat = (cell, count) => Array.from({ length: count }, (_, i) =>
       ({ ...cell.item.attachments[0], id: cell.item_id + '-' + i }));
     stack.item.attachments = repeat(stack, 15);
+    Object.assign(files, { kind: 'file', col: 4, row: 4 });
+    files.item.attachments = repeat(files, 5).map(att => ({ ...att, kind: 'file', filename: 'signal.mid' }));
     video.kind = 'video';
     const file = video.item.attachments[0];
     Object.assign(file, { kind: 'video', thumb_url: file.content_url, duration_ms: 5000 });
@@ -565,6 +567,17 @@ test('compact multi-image and video badges fit the front face, Shelf markers lea
   }
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.waitForTimeout(220);
+  const files = page.locator('.sg-cell:has(.sg-ext-pill) .sg-multi-badge-card');
+  assert.equal(await files.innerText(), '5');
+  for (const width of [68, 76, 84, 96, 104]) {
+    assert.ok(await files.evaluate((el, width) => {
+      const cell = el.closest('.sg-cell');
+      cell.style.width = width + 'px';
+      const front = el.closest('.sg-cell-body').getBoundingClientRect();
+      const count = el.getBoundingClientRect();
+      return count.left >= front.left && count.right <= front.right && count.height > 0;
+    }, width), 'file count clipped at ' + width);
+  }
   await page.locator('[data-semantic-zoom-level]').click();
   await page.waitForTimeout(220);
   await page.locator('[data-semantic-zoom-level]').click();

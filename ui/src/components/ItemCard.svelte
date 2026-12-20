@@ -141,6 +141,34 @@
   const selectedFiles = $derived(selectedAttachments.filter((att) => att.item_id === item.id));
   const onShelf = useShelfMembership();
   let showActionIcons = $state(false);
+  let hovering = $state(false);
+  let actionsFocused = $state(false);
+
+  function placeGroupedActions(actions: HTMLElement) {
+    const card = actions.closest('article');
+    const feed = card?.closest('[data-wzyrm-part="feed"]');
+    if (!card || !feed) return;
+    const place = () => {
+      const box = card.getBoundingClientRect();
+      const viewport = feed.getBoundingClientRect();
+      const above = 4 - actions.offsetHeight;
+      if (box.top + above >= viewport.top || box.bottom <= viewport.top) {
+        actions.style.removeProperty('--group-actions-top');
+        return;
+      }
+      const caption = card.querySelector('[data-message-body]')?.getBoundingClientRect();
+      const after = Math.min(caption?.bottom ?? box.top, viewport.bottom - actions.offsetHeight);
+      actions.style.setProperty('--group-actions-top', Math.ceil(Math.max(viewport.top, after) - box.top) + 'px');
+    };
+    place();
+    feed.addEventListener('scroll', place);
+    window.addEventListener('resize', place);
+    return () => {
+      feed.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+      actions.style.removeProperty('--group-actions-top');
+    };
+  }
   let addingTag = $state(false);
   let tagDraft = $state('');
   let tagInput: TagInput | undefined = $state();
@@ -407,7 +435,8 @@
     if (e.target === e.currentTarget || e.target.closest('[data-capture-meta]')) handleMoveItemPointerDown(e);
   }}
   data-keep-mounted={addingTag || showAll || expandedEmbedIds.size > 0 || draggingMove || undefined}
-  onpointerenter={() => (showActionIcons = true)}
+  onpointerenter={() => { showActionIcons = true; hovering = true; }}
+  onpointerleave={() => (hovering = false)}
   onfocusin={() => (showActionIcons = true)}
   onclick={(e) => {
     if (e.target instanceof Element && e.target.closest(':is([data-message-body], [data-link-embed]) :is(a, button, pre)')) return;
@@ -479,7 +508,10 @@
 
   {/if}
   {#if !item._queued}
-    <div class="card-actions" class:dragging={draggingMove}>
+    <div class="card-actions" class:dragging={draggingMove}
+      {@attach grouped && (hovering || actionsFocused) ? placeGroupedActions : undefined}
+      onfocusin={() => (actionsFocused = true)}
+      onfocusout={() => (actionsFocused = false)}>
       {#if grouped}
         <time class="font-mono-meta text-[11px] text-[var(--ink-muted)] px-1.5"
           datetime={item.created_at} title={formatTimeExact(item.created_at)}>{formatTimeShort(item.created_at)}</time>
@@ -1407,7 +1439,7 @@
     pointer-events: none;
     transition: opacity 90ms;
   }
-  [data-grouped] .card-actions { top: -26px; }
+  [data-grouped] .card-actions { top: var(--group-actions-top, -26px); }
   article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
     opacity: 1;
     pointer-events: auto;

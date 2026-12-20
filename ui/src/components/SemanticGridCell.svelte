@@ -482,7 +482,7 @@
       </div>
     {:else}
       <div class="sg-card-inner">
-        <div class="sg-head">
+        <div class="sg-head" class:file-stack={cell.kind === 'file' && postSummary.isMulti}>
           {#if cell.kind === 'link'}
             <span class="sg-kind-badge" aria-hidden="true"><Icon name="link" size={kindIconSize} /></span>
           {:else if cell.kind === 'file'}
@@ -627,6 +627,7 @@
   }
 
   .sg-cell-body {
+    container: cell-face / inline-size;
     position: relative;
     z-index: 2;
     width: 100%;
@@ -1127,6 +1128,17 @@
   }
   .tiny .sg-head:has(.sg-multi-badge, .sg-badge-mono) > :is(.sg-kind-badge, .sg-title, .sg-ext-pill) {
     display: none;
+  }
+  @container cell-face (width < 110px) {
+    .sg-card-inner:has(.file-stack) { padding-inline: 4px; }
+    .file-stack {
+      gap: 3px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .file-stack .sg-title { display: none; }
+    .file-stack .sg-ext-pill { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .file-stack .sg-multi-badge { padding-inline: 2px; }
   }
   .sg-media-caption {
     position: absolute;

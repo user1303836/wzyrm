@@ -760,6 +760,27 @@ test('opening a stack mid-sheet keeps the group in place and returns focus to it
   }
 });
 
+test('a minimum-size Grid Tab Dump keeps the title and tab count intact in both layouts', async t => {
+  const dump = post('tabs', 'North Pier reference material and interviews');
+  dump.metadata = { kind: 'tab_dump', total_tabs: 24, domains_count: 1, browser: 'Chrome' };
+  const page = await grid(t, [dump, ...examples()], { width: 1440, deviceScaleFactor: 2 });
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  const card = page.locator('[data-tab-dump-tile="tabs"]');
+  for (const mode of ['Square', 'Justified']) {
+    await button(page, mode).click();
+    await card.hover();
+    assert.ok(await card.evaluate(el => {
+      const frame = el.getBoundingClientRect();
+      const count = [...el.querySelectorAll('div')].find(d => d.textContent.trim().startsWith('24 tabs'));
+      const title = el.querySelector('.line-clamp-2');
+      return [title, count].every(d => {
+        const b = d.getBoundingClientRect();
+        return b.height > 0 && b.bottom <= frame.bottom && b.right <= frame.right && b.top >= frame.top;
+      }) && el.scrollHeight <= el.clientHeight && count.scrollWidth <= count.clientWidth;
+    }), mode);
+  }
+});
+
 test('offline Grid files keep Retry and Reconnect visible and clickable on compact tiles', async t => {
   const items = [image('cover', 'a', null, '#31675f'), image('copy', 'a', null, '#31675f'),
     image('screen', 'b', null, '#2256a8', 12), image('wide', 'c', null, '#834130', 11)];
@@ -924,6 +945,24 @@ test('a grouped gallery hover keeps the first line free of floating actions', as
   const tools = await card.locator('.card-actions').boundingBox();
   const text = await card.locator('[data-message-body]').boundingBox();
   assert.ok(tools.y + tools.height <= text.y);
+  await card.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]');
+    feed.style.paddingBottom = '100vh';
+    feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 1;
+  });
+  const imageBox = await card.locator('img').first().boundingBox();
+  await page.mouse.move(imageBox.x + 48, imageBox.y + 48);
+  const feed = await page.locator('[data-wzyrm-part="feed"]').boundingBox();
+  assert.ok(Math.abs((await card.boundingBox()).y - feed.y) < 3);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('article[data-grouped] .card-actions');
+    const rect = el.getBoundingClientRect();
+    const body = el.closest('article').querySelector('[data-message-body]').getBoundingClientRect();
+    return (rect.bottom <= body.top || rect.top >= body.bottom) && [...el.querySelectorAll('button')].every(b => {
+      const r = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+  }, null, { timeout: 1500 });
 });
 
 test('Move requires a separate destination click when the submenu cannot fit beside the trigger', async t => {
