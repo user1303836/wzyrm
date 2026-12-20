@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/image/webp"
 
+	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
@@ -169,37 +170,13 @@ func detectArticleImageMagic(head []byte) string {
 	if len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP" {
 		return "image/webp"
 	}
-	if isAVIFMagic(head) {
+	if media.IsAVIF(head) {
 		return "image/avif"
 	}
 	if isSVGMagic(head) {
 		return "image/svg+xml"
 	}
 	return ""
-}
-
-func isAVIFMagic(head []byte) bool {
-	if len(head) < 12 || string(head[4:8]) != "ftyp" {
-		return false
-	}
-	boxSize := int(binary.BigEndian.Uint32(head[0:4]))
-	if boxSize < 12 {
-		return false
-	}
-	if boxSize > len(head) {
-		boxSize = len(head)
-	}
-	major := string(head[8:12])
-	if major == "avif" || major == "avis" {
-		return true
-	}
-	for off := 16; off+4 <= boxSize; off += 4 {
-		brand := string(head[off : off+4])
-		if brand == "avif" || brand == "avis" {
-			return true
-		}
-	}
-	return false
 }
 
 func isSVGMagic(head []byte) bool {

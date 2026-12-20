@@ -154,6 +154,18 @@ func TestDownloadsAcrossChannelMerge(t *testing.T) {
 	}
 }
 
+func TestDirectAVIFCompatibleBrand(t *testing.T) {
+	const box = "\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00miaf"
+	for _, tc := range []struct{ data, want string }{
+		{box + "avif", ".avif"}, {box + "avis", ".avif"},
+		{box + "heicavif", ""}, {box + "avi", ""},
+	} {
+		if got := sniffFile([]byte(tc.data), "image/avif", ".avif"); got != tc.want {
+			t.Errorf("type for %q = %q, want %q", tc.data, got, tc.want)
+		}
+	}
+}
+
 func TestDirectFileTypes(t *testing.T) {
 	epub := "PK\x03\x04" + strings.Repeat("\x00", 22) + "\x08\x00\x00\x00mimetypeapplication/epub+zip"
 	cases := []struct{ ext, kind, data string }{

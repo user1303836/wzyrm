@@ -91,6 +91,14 @@ func TestBehanceOrderedProjectAndCover(t *testing.T) {
 }
 
 func TestArtstationRetryKeepsOrder(t *testing.T) {
+	for _, failure := range []string{"missing", "truncated-header", "truncated-body"} {
+		t.Run(failure, func(t *testing.T) {
+			testArtstationRetry(t, failure)
+		})
+	}
+}
+
+func testArtstationRetry(t *testing.T, failure string) {
 	var fail atomic.Bool
 	fail.Store(true)
 	var lastDownloads atomic.Int32
@@ -100,7 +108,16 @@ func TestArtstationRetryKeepsOrder(t *testing.T) {
 			serveBytes(rw, "application/json", `{"title":"Forest","user":{"full_name":"Alice"},"assets":[{"image_url":"https://cdn.example.org/2.jpg"},{"image_url":"https://cdn.example.org/1.jpg"}]}`)
 		case "/2.jpg", "/1.jpg":
 			if r.URL.Path == "/2.jpg" && fail.Swap(false) {
-				rw.WriteHeader(404)
+				if failure == "missing" {
+					rw.WriteHeader(404)
+				} else {
+					rw.Header().Set("Content-Type", "image/jpeg")
+					rw.Header().Set("Content-Length", "2048")
+					fmt.Fprint(rw, sampleJPEG)
+					if failure == "truncated-body" {
+						fmt.Fprint(rw, strings.Repeat("x", 700))
+					}
+				}
 				return
 			}
 			if r.URL.Path == "/1.jpg" {
