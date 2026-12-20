@@ -1,6 +1,7 @@
 <script lang="ts">
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
-  import { isSvgImage, thumbnailSource } from '../lib/imagePreview';
+  import { gridPreviewSource, isSvgImage, thumbnailSource } from '../lib/imagePreview';
+  import { devicePixelRatio } from 'svelte/reactivity/window';
   import { marqueeVelocity, scrollStep as edgeScrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
   import { flushSync, tick, untrack } from 'svelte';
@@ -131,6 +132,7 @@
   let failedMediaIds = $state<Set<string>>(new Set());
   let mediaRetryNonce = $state<Record<string, number>>({});
   let unavailableThumbnails = $state<Record<string, string>>({});
+  let unavailablePreviews = $state<Record<string, string>>({});
 
   $effect(() => {
     if (storageAvailable && failedMediaIds.size > 0) {
@@ -779,7 +781,7 @@
               </div>
             {/if}
             <div data-sheet-cell={tile.key} data-item-id={tile.item.id} role="group" class="cell"
-              {@attach onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
+              {@attach cell.width >= (cell.file?.kind === 'video' ? 92 : 56) && cell.height >= 56 && onShelf(tile.item.id, cell.file?.id) ? shelfBadge({
                 visual: !!cell.file && visualTile(cell.file), video: cell.file?.kind === 'video', stacked: !!stack && !frame
               }) : undefined}
               class:stacked={!!stack && !frame}
@@ -862,8 +864,11 @@
     {@const folded = stack && !frames.has(stack.lead)}
     {@const visual = visualTile(att)}
     {@const thumbnail = thumbnailSource(att)}
+    {@const preview = gridPreviewSource(att, cell.width, cell.height, devicePixelRatio.current ?? 1, !!stack && preferences.layout === 'justified')}
+    {@const source = preview && preview !== unavailablePreviews[att.id] ? preview : thumbnail}
+    {@const short = cell.height < 96}
     {@const isSel = isSelected(att.id)}
-    <div class="attachment" class:visual class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
+    <div class="attachment" class:visual class:short class:in-stack={!!stack} oncontextmenu={(e) => onAttachmentContextMenu?.(e, att, tile.item)}
       role="group" aria-label={att.filename}>
       {#if !storageAvailable && failedMediaIds.has(att.id)}
         {@const message = `On ${storageVolumeLabel || 'external storage'} (unavailable)`}
@@ -908,12 +913,13 @@
           onpointerleave={() => { if (scrubId === att.id) scrubId = null; }}
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
-            {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
-              <img src={mediaUrlFor(thumbnail, att.id)} class:svg-mat={isSvgImage(att)}
-                alt={att.metadata?.alt_text || att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
+            {#if source && unavailableThumbnails[att.id] !== source}
+              <img src={mediaUrlFor(source, att.id)} class:svg-mat={isSvgImage(att)}
+                alt={att.metadata?.alt_text || att.filename} loading={windowed && source === att.thumb_url ? 'eager' : 'lazy'} draggable="false"
                 onerror={() => {
-                  if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
-                  else unavailableThumbnails[att.id] = thumbnail;
+                  if (source !== thumbnail && thumbnail) unavailablePreviews[att.id] = source;
+                  else if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
+                  else unavailableThumbnails[att.id] = source;
                 }}
                 class="w-full h-full object-cover" />
             {:else}
@@ -942,16 +948,20 @@
               {/if}
             {/if}
           {:else}
-            {#if att.kind === 'audio'}
-              <Icon name="music" size={20} />
-            {:else}
-              <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={40} />
+            {#if cell.height >= 48}
+              {#if att.kind === 'audio'}
+                <Icon name="music" size={20} />
+              {:else}
+                <FileTypeIcon filename={att.filename} localPath={att.linked_path} size={short ? 20 : 40} />
+              {/if}
             {/if}
             <span class="filename">{att.filename}</span>
-            <span class="info font-mono-meta">
-              {fileExtension(att.filename)} · {formatBytes(att.size_bytes)}
-              {#if att.duration_ms} · {formatDuration(att.duration_ms)}{/if}
-            </span>
+            {#if !short}
+              <span class="info font-mono-meta">
+                {fileExtension(att.filename)} · {formatBytes(att.size_bytes)}
+                {#if att.duration_ms} · {formatDuration(att.duration_ms)}{/if}
+              </span>
+            {/if}
           {/if}
         </button>
       {/if}
@@ -966,10 +976,13 @@
         <AttachmentTags item={tile.item} file={att} overlay={att.kind === 'video' ? 'video' : true}
           {activeTag} {onInspectAttachment} {onClickTag} {onRemoveAttachmentTag} />
       {/if}
-      {#if att.kind === 'video'}
-        <span class="video-label font-mono-meta">
-          <Icon name="play" size={10} />
-          {#if att.duration_ms}{formatDuration(att.duration_ms)}{/if}
+      {#if att.kind === 'video' && (cell.height >= 50 || cell.width >= 92)}
+        {@const duration = att.duration_ms ? formatDuration(att.duration_ms) : ''}
+        {@const compact = cell.width < 92}
+        {@const showTime = duration && cell.width >= duration.length * 7 + (compact ? 10 : 58)}
+        <span class="video-label font-mono-meta" class:compact>
+          {#if !compact || !showTime}<Icon name="play" size={10} />{/if}
+          {#if showTime}{duration}{/if}
         </span>
       {/if}
       {#if stack}
@@ -1183,6 +1196,9 @@
     color: var(--ink-secondary);
   }
   .visual .target { cursor: zoom-in; }
+  .short:not(.visual) .target { gap: 3px; }
+  .short:not(.visual) .filename { flex: none; line-height: 16px; }
+  .short:not(.visual) .metadata, .short:has(.video-label) .metadata { display: none; }
   .stacked .target { cursor: pointer; }
   .scrub-track {
     position: absolute;
@@ -1208,7 +1224,7 @@
   .check, .metadata, .video-label { position: absolute; display: flex; align-items: center; }
   .check {
     top: 7px;
-    left: 7px;
+    left: clamp(0px, 50% - 9px, 7px);
     width: 18px;
     height: 18px;
     justify-content: center;
@@ -1236,6 +1252,15 @@
     right: 7px;
   }
   .video-label { top: 7px; }
+  .video-label.compact {
+    inset: auto auto 4px 50%;
+    transform: translateX(-50%);
+    padding: 2px 3px;
+    font-size: 10px;
+  }
+  @container tile (width < 92px) {
+    .visual .metadata { display: none; }
+  }
   .metadata { bottom: 7px; left: 7px; justify-content: space-between; color: var(--ink-secondary); }
   .metadata :is(span, button), .target :is(.filename, .info) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .metadata > span, .metadata button:not(.channel) { margin-left: auto; flex: 0 0 auto; max-width: 100%; }

@@ -22,6 +22,15 @@ export function thumbnailSource(file: Attachment) {
   return file.thumb_url || (file.kind === 'image' && !file.source_offline && !largeImage(file) ? file.content_url : '');
 }
 
+export function gridPreviewSource(file: Attachment, width: number, height: number, density: number, contain = false) {
+  if (file.kind !== 'image' || file.source_offline || !file.width || !file.height || isSvgImage(file)) return '';
+  const edge = Math.max(file.width, file.height);
+  const fit = contain ? Math.min : Math.max;
+  // The hub limits the long edge of thumbnails to 800px. Cover can magnify just a narrow slice.
+  if (edge <= 800 || fit(width / file.width, height / file.height) * edge * density <= 800) return '';
+  return file.preview_url || (!largeImage(file) ? file.content_url : '');
+}
+
 export function initialTier(file: PreviewSource) {
   return file.preview_url && file.preview_url !== file.content_url ? 'display' : 'original';
 }

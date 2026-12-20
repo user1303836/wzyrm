@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { shelfEntry } from '../../src/lib/shelf.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
@@ -37,8 +38,9 @@ function image(id, blob, dhash, color, day, width = 640) {
   return item;
 }
 
-async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume } = {}) {
-  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 790 } });
+async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, views = [], width = 1180, beforeSave, refresh, broadcast, offlineVolume,
+  destinations = [], deviceScaleFactor = 1 } = {}) {
+  const context = await browser.newContext({ serviceWorkers: 'block', deviceScaleFactor, viewport: { width, height: 790 } });
   const errors = [];
   context.on('page', page => {
     page.setDefaultTimeout(4000);
@@ -72,7 +74,8 @@ async function workspace(t, { items = [], platform = 'Win32', desktop, prefs, vi
     const reply = json => route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
     if (path.endsWith('/bootstrap')) return reply({
       status, server_info: hub, prefs: { onboarding_complete: true, ...prefs }, latest_seq: items.length,
-      categories: [], channels: [{ ...channel, item_count: items.length }], tags: [], saved_views: views,
+      categories: [], channels: [{ ...channel, item_count: items.length },
+        ...destinations.map(slug => ({ ...channel, id: slug, name: slug, slug }))], tags: [], saved_views: views,
       custom_themes: [], routing_rules: [], plugin_actions: []
     });
     if (path.endsWith('/items')) {
@@ -364,6 +367,64 @@ async function grid(t, items = examples(), options = {}) {
   await page.locator('[data-sheet-cell]').first().waitFor();
   return page;
 }
+
+test('short justified rows keep the filename and narrow portrait controls intact', async t => {
+  const items = ['tower', 'video', 'midi', 'wide'].map(id => image(id, id, null, '#31675f'));
+  const [tower, video, midi, wide] = items.map(item => item.attachments[0]);
+  Object.assign(tower, { width: 800, height: 2400 });
+  Object.assign(video, { kind: 'video', width: 480, height: 852, duration_ms: 5000, thumb_url: video.content_url });
+  Object.assign(midi, { kind: 'file', filename: 'pulse.mid', width: 0, height: 0 });
+  Object.assign(wide, { width: 6000, height: 600 });
+  const page = await grid(t, items, { width: 1220, deviceScaleFactor: 2 });
+  await page.waitForFunction(() => localStorage.wzyrm_library_id);
+  await page.evaluate(entries => {
+    const key = 'wzyrm_shelf:' + localStorage.wzyrm_library_id;
+    localStorage.setItem(key, JSON.stringify({ entries, collapsed: false, lastClearedShelf: [] }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  }, items.map(item => shelfEntry(item)));
+  await button(page, 'Justified').click();
+  await button(page, 'Comfortable').click();
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('Home');
+  await page.locator('[data-sheet-cell] [aria-label="On shelf"]').first().waitFor();
+  const file = tile(page, 'midi');
+  assert.ok((await file.boundingBox()).height < 96);
+  assert.ok(await file.locator('.filename').evaluate(el => el.clientHeight >= el.scrollHeight));
+  for (const id of ['tower', 'video']) {
+    const cell = tile(page, id).locator('../..');
+    await cell.hover();
+    assert.ok((await cell.boundingBox()).width < 52);
+    assert.equal(await cell.locator('[aria-label="On shelf"]').count(), 0);
+    assert.equal(await cell.locator('.metadata').isVisible(), false);
+    await cell.locator('.check').click();
+    assert.equal(await cell.locator('.check').getAttribute('aria-pressed'), 'true');
+    assert.ok(await cell.evaluate(el => {
+      const tile = el.getBoundingClientRect();
+      const check = el.querySelector('.check').getBoundingClientRect();
+      const duration = el.querySelector('.video-label')?.getBoundingClientRect();
+      return check.left >= tile.left && check.right <= tile.right && (!duration ||
+        (duration.top >= check.bottom && duration.left >= tile.left && duration.right <= tile.right));
+    }));
+  }
+  assert.equal((await tile(page, 'video').locator('..').locator('.video-label').textContent()).trim(), '0:05');
+});
+
+test('large grid crops use a sharper source and recover the thumbnail on preview failure', async t => {
+  const item = image('horizon', 'wide', null, '#31675f');
+  Object.assign(item.attachments[0], { width: 2400, height: 600, thumb_url: '/fixture/thumb', preview_url: '/fixture/display' });
+  const page = await grid(t, [item], { width: 1440, deviceScaleFactor: 2 });
+  const img = tile(page, 'horizon').locator('img');
+  await page.getByRole('slider', { name: 'Thumbnail size' }).press('End');
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/display$/);
+  await button(page, 'Justified').click();
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/display$/);
+  await page.route('**/fixture/display', route => route.abort());
+  await page.reload();
+  await page.locator('[data-attachment-id="horizon"] img[src$="/fixture/thumb"]').first().waitFor();
+  await img.evaluate(el => el.decode());
+  assert.match(await img.getAttribute('src'), /\/fixture\/thumb$/);
+});
 
 test('a long contact sheet keeps focus, ranges and the same photo across window boundaries', async t => {
   const items = Array.from({ length: 160 }, (_, i) => image('take' + i, 'blob' + i, null, '#31675f'));
