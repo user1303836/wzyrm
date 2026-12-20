@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
+	"github.com/user1303836/wzyrm/internal/storage"
 )
 
 type HandoffState struct {
@@ -238,6 +240,12 @@ func (s *Server) importHandoff(ctx context.Context, snapshot string) (string, er
 	for _, f := range files.Managed {
 		if err := s.store.VerifyOriginal(ctx, f.Hash, f.SizeBytes); err != nil {
 			return "", fmt.Errorf("an original file is missing or damaged. Check storage and retry the move")
+		}
+	}
+	for _, hash := range files.LinkImages {
+		size, err := s.store.StatOriginal(ctx, hash)
+		if err != nil || s.store.VerifyOriginal(ctx, hash, size) != nil {
+			return "", fmt.Errorf("a saved link image is missing or damaged. Check storage and retry the move")
 		}
 	}
 	safetyPath := filepath.Join(s.cfg.DataDir, fmt.Sprintf("wzyrm.db.pre-handoff-%s", time.Now().UTC().Format("20060102-150405")))
@@ -587,6 +595,23 @@ func (s *Server) runLibraryHandoff(targetURL, token string, retireSource bool) {
 	for _, file := range contents.Managed {
 		if _, ok := sizeByHash[file.Hash]; !ok {
 			s.failHandoff(fmt.Errorf("a new file arrived during the move. Retry to include it"))
+			return
+		}
+	}
+	var unavailable []string
+	for _, hash := range contents.LinkImages {
+		if _, sent := sizeByHash[hash]; sent {
+			continue
+		}
+		if _, err := s.store.StatOriginal(ctx, hash); !errors.Is(err, storage.ErrBlobNotFound) {
+			s.failHandoff(fmt.Errorf("the saved link images changed during the move. Check storage and retry"))
+			return
+		}
+		unavailable = append(unavailable, hash)
+	}
+	if len(unavailable) != 0 {
+		if err := db.PrepareHandoff(ctx, snapPath, unavailable); err != nil {
+			s.failHandoff(fmt.Errorf("prepare saved link images: %w", err))
 			return
 		}
 	}

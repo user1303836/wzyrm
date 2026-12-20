@@ -11,7 +11,49 @@ import (
 	"testing"
 
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/model"
 )
+
+func TestHandoffChecksCachedFiguresBeforeReplacingLibrary(t *testing.T) {
+	ctx := t.Context()
+	source, srcDB := newTestServer(t)
+	item := selectionFixture(t, source.Handler(), "https://example.org/article")
+	data := makeTestPNGBytes(t, 24, 24)
+	hash, n, err := source.store.Store.Put(ctx, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srcDB.SaveLinkEmbedMedia(ctx, item.Links[0].ID, []model.LinkMedia{{
+		URL: "https://example.org/figure.png", BlobHash: hash, SizeBytes: n,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := srcDB.VacuumInto(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"missing", "corrupt"} {
+		t.Run(state, func(t *testing.T) {
+			dest, dstDB := newTestServer(t)
+			before := selectionFixture(t, dest.Handler(), "keep this post")
+			if state == "corrupt" {
+				if _, _, err := dest.store.Store.Put(ctx, bytes.NewReader(data)); err != nil {
+					t.Fatal(err)
+				}
+				p, _ := dest.store.OriginalLocalPath(hash)
+				if err := os.WriteFile(p, make([]byte, n), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := dest.importHandoff(ctx, path); err == nil {
+				t.Error("accepted snapshot with unavailable figure")
+			}
+			if _, err := dstDB.GetItem(ctx, before.ID); err != nil {
+				t.Fatalf("replaced the destination: %v", err)
+			}
+		})
+	}
+}
 
 func TestHandoffChecksOriginalsBeforeReplacingLibrary(t *testing.T) {
 	ctx := t.Context()
@@ -65,7 +107,7 @@ func TestHandoffChecksOriginalsBeforeReplacingLibrary(t *testing.T) {
 }
 
 func TestHandoffRetiresOnlyAnAcknowledgedUnchangedSource(t *testing.T) {
-	for _, reason := range []string{"wrong library", "negative acknowledgment", "save during commit", "file during inventory"} {
+	for _, reason := range []string{"wrong library", "negative acknowledgment", "save during commit", "file during inventory", "figure during inventory"} {
 		t.Run(reason, func(t *testing.T) {
 			s, d := newTestServer(t)
 			ctx := t.Context()
@@ -80,6 +122,23 @@ func TestHandoffRetiresOnlyAnAcknowledgedUnchangedSource(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/handoff/check-blobs":
+					if reason == "figure during inventory" {
+						hash, n, err := s.store.Store.Put(ctx, strings.NewReader("new figure"))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						post, _, err := d.CreateItem(ctx, db.CreateItemInput{ChannelID: ch.ID, Body: "https://example.org/article"})
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if _, _, err := d.SaveLinkEmbedMedia(ctx, post.Links[0].ID, []model.LinkMedia{{
+							URL: "https://example.org/figure.png", BlobHash: hash, SizeBytes: n,
+						}}); err != nil {
+							t.Error(err)
+						}
+					}
 					if reason == "file during inventory" {
 						hash, size, err := s.store.Store.Put(ctx, strings.NewReader("new file"))
 						if err != nil {
@@ -94,7 +153,7 @@ func TestHandoffRetiresOnlyAnAcknowledgedUnchangedSource(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(checkBlobsResponse{TargetLibraryID: "other"})
 				case "/api/v1/handoff/commit":
-					if reason == "file during inventory" {
+					if reason == "file during inventory" || reason == "figure during inventory" {
 						t.Error("sent a snapshot referencing a file never transferred")
 					}
 					id := lib

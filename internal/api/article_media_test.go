@@ -248,14 +248,33 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 		t.Fatalf("AVIF blob GET = %d ct=%q", avifRec.Code, avifRec.Header().Get("Content-Type"))
 	}
 
-	// 4. Verify Hub Handoff transfers all cached inline article image blobs to Hub B!
-	dstSrv, _ := newTestServerWithUnfurl(t, nil)
+	// The outgoing snapshot can omit a missing cache entry without losing the remaining figures.
+	other := createChannelForMergeTest(t, srcSrv.Handler(), "Essays")
+	var merged model.MergeChannelsResult
+	postJSONMergeTest(t, srcSrv.Handler(), "/api/v1/channels/merge", map[string]any{
+		"source_channel_ids": []string{ch.ID, other.ID}, "name": "Library",
+	}, nil, 200, &merged)
+	if _, _, err := srcDB.SaveLinkEmbedMedia(ctx, resp.Link.ID, []model.LinkMedia{{
+		URL: "https://example.org/missing.png", BlobHash: strings.Repeat("b", 64),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	dstSrv, dstDB := newTestServerWithUnfurl(t, nil)
 	dstTS := httptest.NewServer(dstSrv.Handler())
 	defer dstTS.Close()
 
 	srcSrv.runLibraryHandoff(dstTS.URL, "", false)
 	if srcSrv.handoffState.Phase != "completed" {
 		t.Fatalf("handoff failed: %+v", srcSrv.handoffState)
+	}
+	if id, _, err := dstDB.ResolveChannel(ctx, ch.ID); err != nil || id != merged.TargetChannel.ID {
+		t.Fatalf("handoff redirect: %q, %v", id, err)
+	}
+	if link, err := dstDB.GetLinkEmbed(ctx, resp.Link.ID); err != nil || link.MediaHydrated || len(link.Media) != 3 {
+		t.Fatalf("handoff failed to prune missing figure: %+v, %v", link, err)
+	}
+	if _, err := dstDB.AuthenticateToken(ctx, roTok); err != nil {
+		t.Fatalf("handoff lost API token: %v", err)
 	}
 	for mime, m := range mediaByMime {
 		gotDst := doReq(dstSrv.Handler(), http.MethodGet, m.BlobURL, nil, nil)
@@ -291,7 +310,8 @@ func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 		t.Fatalf("backup Recover: %v", err)
 	}
 	restoredItem, err := restoredDB.GetItem(ctx, item.ID)
-	if err != nil || len(restoredItem.Links) != 1 || len(restoredItem.Links[0].Media) != 3 {
+	if err != nil || restoredItem.ChannelID != merged.TargetChannel.ID || len(restoredItem.Links) != 1 ||
+		restoredItem.Links[0].MediaHydrated || len(restoredItem.Links[0].Media) != 3 {
 		t.Fatalf("restored item missing article media: %+v err=%v", restoredItem, err)
 	}
 	for mime, m := range mediaByMime {

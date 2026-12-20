@@ -11,6 +11,52 @@ import (
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
+func TestMissingFigureIsRetryableAfterMergedBackup(t *testing.T) {
+	d, ctx := openTestDB(t), t.Context()
+	article := recallPost(t, d, CreateItemInput{Body: "https://example.org/paper"})
+	other, err := d.GetChannel(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, saved := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	if _, err := d.SetArchivedLink(ctx, model.LinkEmbed{
+		ID: article.Links[0].ID, ArticleMarkdown: "![A](https://example.org/a.png)\n\n![B](https://example.org/b.png)",
+		MediaHydrated: true, Media: []model.LinkMedia{
+			{URL: "https://example.org/a.png", BlobHash: missing},
+			{URL: "https://example.org/b.png", BlobHash: saved},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	merged, _, _, err := d.MergeChannels(ctx, MergeChannelsInput{
+		SourceChannelIDs: []string{article.ChannelID, other.ID}, Name: "Library",
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := d.VacuumInto(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareBackup(ctx, snapshot, nil, []string{missing}); err != nil {
+		t.Fatal(err)
+	}
+	restored := openTestDB(t)
+	if _, err := restored.RestoreFromSnapshot(ctx, snapshot, ""); err != nil {
+		t.Fatal(err)
+	}
+	if id, _, err := restored.ResolveChannel(ctx, article.ChannelID); err != nil || id != merged.TargetChannel.ID {
+		t.Fatalf("restored redirect: %q, %v", id, err)
+	}
+	link, err := restored.GetLinkEmbed(ctx, article.Links[0].ID)
+	if err != nil || link.MediaHydrated || len(link.Media) != 1 || link.Media[0].BlobHash != saved {
+		t.Fatalf("expected a retryable link preserving its available figure: %+v, %v", link, err)
+	}
+	if original, err := d.GetLinkEmbed(ctx, link.ID); err != nil || !original.MediaHydrated || len(original.Media) != 2 {
+		t.Fatalf("preparing the snapshot changed the live article: %+v, %v", original, err)
+	}
+}
+
 func TestLinkEmbedMediaMigrationVisibilityCopyGCAndBackup(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
