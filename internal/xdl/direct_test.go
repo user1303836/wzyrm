@@ -9,10 +9,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/user1303836/wzyrm/internal/db"
 	"github.com/user1303836/wzyrm/internal/model"
 )
 
@@ -59,6 +62,96 @@ func capturePost(t *testing.T, w *Worker, body string) *model.Item {
 func serveBytes(w http.ResponseWriter, mt, body string) {
 	w.Header().Set("Content-Type", mt)
 	_, _ = io.WriteString(w, body)
+}
+
+func TestDownloadsAcrossChannelMerge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	started, resume := make(chan struct{}), make(chan struct{})
+	w := fixtureWorker(t, func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/loop.wav":
+			close(started)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return
+			}
+			serveBytes(rw, "audio/wav", sampleWAV)
+		case "/api/query":
+			serveBytes(rw, "application/atom+xml", `<feed><entry><id>https://arxiv.org/abs/1706.03762v2</id><title>Paper</title></entry></feed>`)
+		case "/pdf/1706.03762v2.pdf":
+			serveBytes(rw, "application/pdf", samplePDF)
+		case "/lin/plates":
+			serveBytes(rw, "text/html", `<script>data.push({"data":{"cluster":{"name":"Prints","id":12},"clusterConnections":{"items":[{"element":{"id":42,"media":{"url":"https://cdn.cosmos.so/art"},"multipleMedia":[{"url":"https://cdn.cosmos.so/art"},{"url":"https://cdn.cosmos.so/last"}]}}],"meta":{}}}})</script>`)
+		case "/art", "/last":
+			serveBytes(rw, "image/jpeg", sampleJPEG+r.URL.Path)
+		case "/people/Mira/sounds/42/":
+			serveBytes(rw, "text/html", `<meta property="og:title" content="Wind.wav by Mira"><div id="share-link" data-static-file-url="https://cdn.example.org/hq.mp3"></div>`)
+		case "/hq.mp3":
+			serveBytes(rw, "audio/mpeg", sampleMP3)
+		default:
+			t.Errorf("unexpected URL %s", r.URL)
+			http.NotFound(rw, r)
+		}
+	})
+	item := arenaPost(t, w, "https://cdn.example.org/loop.wav https://arxiv.org/abs/1706.03762 https://www.cosmos.so/lin/plates https://freesound.org/people/Mira/sounds/42/")
+	other, err := w.db.GetChannel(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.ProcessItem(ctx, item.ID)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("worker did not request the direct file")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	unlock := w.store.BeginRemoval()
+	merge, _, _, err := w.db.MergeChannels(ctx, db.MergeChannelsInput{
+		SourceChannelIDs: []string{item.ChannelID, other.ID}, Name: "Archives",
+	}, "test")
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := merge.TargetChannel
+	sub := w.bus.Subscribe([]string{target.ID}, 32)
+	close(resume)
+	<-done
+	w.bus.Unsubscribe(sub)
+	fresh, err := w.db.GetItem(ctx, item.ID)
+	if err != nil || fresh.ChannelID != target.ID {
+		t.Fatalf("merged post = %+v, %v", fresh, err)
+	}
+	assertFiles(t, fresh, "loop.wav", "1706.03762v2.pdf", "Cosmos 42.jpg", "Cosmos 42-2.jpg", "Wind.mp3")
+	for _, a := range fresh.Attachments {
+		path := w.store.ViewSymlinkPath(target.Slug, a.BlobHash, "", a.Filename, a.CreatedAt)
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(w.store.ViewsDir, item.ChannelSlug)); !os.IsNotExist(err) {
+		t.Errorf("retired view directory exists: %v", err)
+	}
+	var finished []string
+	for ev := range sub.C {
+		if ev.Type == "xdl.finished" {
+			p := ev.Payload.(map[string]any)
+			if p["status"] != "ok" {
+				t.Errorf("unexpected completion: %v", p)
+			}
+			finished = append(finished, p["platform"].(string))
+		}
+	}
+	if strings.Join(finished, " ") != "direct arxiv cosmos freesound" {
+		t.Errorf("merged channel received completions for %v", finished)
+	}
 }
 
 func TestDirectFileTypes(t *testing.T) {

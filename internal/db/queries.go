@@ -1385,6 +1385,14 @@ func (d *DB) GetItem(ctx context.Context, id string) (*model.Item, error) {
 	return d.getItemQ(ctx, d.sql, id)
 }
 
+func (d *DB) ItemLocation(ctx context.Context, id string) (channelID string, threadID *string, err error) {
+	err = d.sql.QueryRowContext(ctx, `SELECT channel_id, thread_id FROM items WHERE id=? AND deleted_at IS NULL`, id).Scan(&channelID, &threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
 func (d *DB) getItemQ(ctx context.Context, q sqlQueryer, id string) (*model.Item, error) {
 	items, err := d.queryAndHydrateItemsQ(ctx, q, `
 		SELECT `+itemSelectColumns+`
