@@ -1,7 +1,7 @@
 <script lang="ts">
   import { channelLabel } from '../lib/channels';
   import { autofocus, escape, focusNearest, focusPanel, overlayDrag, restoreFocus } from '../lib/focus';
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { parseTags } from '../lib/tags';
   import { formatShareExpiry, shareLinkUrl, shareReachability } from '../lib/shareReachability';
   import type {
@@ -237,7 +237,7 @@
   let deviceName = $state('');
   let savingHandoffs = $state(false);
   let savedTimer: ReturnType<typeof setTimeout>;
-  onDestroy(() => clearTimeout(savedTimer));
+  let copyTimer: ReturnType<typeof setTimeout>;
 
   $effect(() => {
     if (open) deviceName = deviceLabel;
@@ -265,6 +265,16 @@
   let revealedToken = $state<string | null>(null);
   let savedMsg = $state(false);
   let copiedKey = $state<string | null>(null);
+
+  $effect(() => {
+    if (!open) return;
+    return () => {
+      clearTimeout(savedTimer);
+      clearTimeout(copyTimer);
+      savedMsg = false;
+      copiedKey = null;
+    };
+  });
 
   let themeFileInput: HTMLInputElement | undefined = $state();
   let importButton: HTMLButtonElement | undefined = $state();
@@ -547,6 +557,7 @@
     if (!name) return;
     try {
       await onSaveDevice(name);
+      if (!open) return;
       savedMsg = true;
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => (savedMsg = false), 1400);
@@ -558,10 +569,10 @@
   async function copyText(text: string, key: string) {
     try {
       await navigator.clipboard.writeText(text);
+      if (!open) return;
+      clearTimeout(copyTimer);
       copiedKey = key;
-      setTimeout(() => {
-        if (copiedKey === key) copiedKey = null;
-      }, 1500);
+      copyTimer = setTimeout(() => copiedKey = null, 1500);
     } catch {}
   }
 

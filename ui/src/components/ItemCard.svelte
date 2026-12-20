@@ -1407,10 +1407,7 @@
     pointer-events: none;
     transition: opacity 90ms;
   }
-  [data-grouped] .card-actions { top: -12px; }
-  @media (hover: hover) and (width >= 48rem) {
-    [data-grouped]:has(> :global([data-message-body] > .code-block:first-child)) .card-actions { top: -26px; }
-  }
+  [data-grouped] .card-actions { top: -26px; }
   article:hover .card-actions, .card-actions:focus-within, .card-actions.dragging {
     opacity: 1;
     pointer-events: auto;

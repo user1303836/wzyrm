@@ -915,6 +915,61 @@ test('expanded link and Reader share the saved article structure, width and copy
   assert.equal((await card.boundingBox()).height, collapsed.height);
 });
 
+test('a grouped gallery hover keeps the first line free of floating actions', async t => {
+  const gallery = image('gallery', 'proof', null, '#31675f');
+  gallery.body = 'Final shortlist for the print wall — choose three crops';
+  const page = await workspace(t, { items: [gallery, post('note', 'Reference')], width: 800 });
+  const card = page.locator('article[data-grouped][data-item-id="post-gallery"]');
+  await card.locator('img').first().hover();
+  const tools = await card.locator('.card-actions').boundingBox();
+  const text = await card.locator('[data-message-body]').boundingBox();
+  assert.ok(tools.y + tools.height <= text.y);
+});
+
+test('Move requires a separate destination click when the submenu cannot fit beside the trigger', async t => {
+  const destinations = ['_', 'commissions-and-research-from-the-north-pier', ...Array.from({ length: 9 }, (_, i) => 'channel-' + i)];
+  const page = await workspace(t, { width: 390, destinations, items: [post('note', 'Keep this post here')] });
+  const note = page.locator('article[data-item-id="note"]');
+  for (const [x, y] of [[366, 600], [20, 600], [366, 90]]) {
+    await note.evaluate((el, [clientX, clientY]) => el.dispatchEvent(new MouseEvent('contextmenu',
+      { clientX, clientY, button: 2, bubbles: true, cancelable: true })), [x, y]);
+    const move = page.getByRole('menuitem', { name: /^Move to/ });
+    const box = await move.boundingBox();
+    const point = [box.x + 24, box.y + box.height / 2];
+    await page.mouse.move(...point);
+    await page.mouse.click(...point);
+    const submenu = page.locator('[data-wzyrm-context-submenu="move-channel"]');
+    await submenu.waitFor();
+    const sub = await submenu.boundingBox();
+    assert.ok(sub.y + sub.height <= box.y + .5 || sub.y >= box.y + box.height - .5);
+    await page.keyboard.press('Escape');
+    await submenu.waitFor({ state: 'detached' });
+    assert.ok(await move.evaluate(el => document.activeElement === el));
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('a repeated copy in Settings gets a full confirmation interval', async t => {
+  const page = await workspace(t, { items: [post('note', 'Test')] });
+  await button(page, 'Settings').click();
+  const copy = button(page, 'Copy Starter CSS');
+  await copy.waitFor();
+  await page.clock.install();
+  await copy.click();
+  await page.clock.fastForward(1100);
+  const copied = button(page, 'Template Copied');
+  await copied.click();
+  await page.clock.fastForward(650);
+  assert.ok(await copied.isVisible());
+  await page.clock.fastForward(1000);
+  assert.ok(await copy.isVisible());
+  await copy.click();
+  await page.keyboard.press('Escape');
+  await button(page, 'Settings').click();
+  await copy.waitFor();
+  assert.equal(await copied.count(), 0);
+});
+
 test('Markdown leaves grouped code selectable and Copy accessible next to the post toolbar', async t => {
   const code = 'let sampleName = "Keys";';
   const items = [post('code', '```ts\n' + code + '\n```'), post('note', 'Two ||separate|| **bold** ||bits||')];
