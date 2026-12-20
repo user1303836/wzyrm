@@ -243,7 +243,11 @@
     if (open) deviceName = deviceLabel;
   });
   let tokens = $state<APIToken[]>([]);
-  let shares = $state<ShareLink[]>([]);
+  let shares = $state.raw<ShareLink[] | null>(null);
+  let shareLoadFailed = $state(false);
+  let shareRefresh = $state(0);
+  let revokeFailed = $state('');
+  let revokingShare = $state('');
   let rules = $state<RoutingRule[]>([]);
   let devices = $state<PairedDevice[]>([]);
   let requireDevicePairing = $state(false);
@@ -403,9 +407,6 @@
 
       listTokens()
         .then((t) => (tokens = t))
-        .catch(() => {});
-      listShares()
-        .then((s) => (shares = s.filter(link => !link.revoked_at && Date.parse(link.expires_at) > Date.now())))
         .catch(() => {});
       listRoutingRules()
         .then((r) => {
@@ -635,6 +636,11 @@
     ruleError = null;
     const addTags = parseTags(ruleActionTags);
 
+    if (!ruleMatchChannel && !ruleMatchKind && !ruleMatchDomain.trim() && !ruleMatchExt.trim() && !ruleMatchContains.trim()) {
+      ruleError = 'Choose at least one condition for this rule.';
+      return;
+    }
+
     if (!ruleActionChannel && addTags.length === 0) {
       ruleError = 'Pick a target channel or at least one tag to add.';
       return;
@@ -674,7 +680,10 @@
       const updated = await updateRoutingRule(rule.id, { enabled: !rule.enabled });
       rules = rules.map((r) => (r.id === rule.id ? updated : r));
       onRulesChanged(rules);
-    } catch {}
+      ruleError = null;
+    } catch (err) {
+      ruleError = err instanceof Error ? err.message : 'Could not update this rule.';
+    }
   }
 
   async function handleDeleteRule(id: string) {
@@ -695,16 +704,47 @@
     const acts: string[] = [];
     if (r.action_channel_slug) acts.push(channelLabel(r.action_channel_slug));
     if (r.action_add_tags?.length) acts.push(r.action_add_tags.map((t) => `Tag ${t}`).join(', '));
-    return `${conds.length ? conds.join(' · ') : 'any drop'} → ${acts.join(' + ')}`;
+    return `${conds.length ? conds.join(' · ') : 'No conditions'} → ${acts.join(' + ') || 'No action'}`;
   }
 
   const shareAccess = $derived(shareReachability(status, getEffectiveHubUrl()));
 
+  $effect(() => {
+    if (!open || activeTab !== 'tokens') return;
+    void shareRefresh;
+    const controller = new AbortController();
+    shares = null;
+    shareLoadFailed = false;
+    revokeFailed = '';
+    listShares(controller.signal).then(links => {
+      if (!controller.signal.aborted) shares = links.filter(link => !link.revoked_at && Date.parse(link.expires_at) > Date.now());
+    }).catch(() => {
+      if (!controller.signal.aborted) shareLoadFailed = true;
+    });
+    return () => controller.abort();
+  });
+
+  $effect(() => {
+    if (!open || activeTab !== 'tokens' || !shares?.length) return;
+    const next = shares.reduce((time, link) => Math.min(time, Date.parse(link.expires_at)), Infinity);
+    const timer = setTimeout(() => {
+      if (shares) shares = shares.filter(link => Date.parse(link.expires_at) > Date.now());
+    }, Math.min(2_147_483_647, Math.max(0, next - Date.now())));
+    return () => clearTimeout(timer);
+  });
+
   async function handleRevokeShare(id: string) {
+    if (revokingShare) return;
+    revokingShare = id;
+    revokeFailed = '';
     try {
       await deleteShare(id);
-      shares = shares.filter((s) => s.id !== id);
-    } catch {}
+      if (shares) shares = shares.filter((s) => s.id !== id);
+    } catch {
+      revokeFailed = id;
+    } finally {
+      revokingShare = '';
+    }
   }
 
   async function handleCreateToken(e: SubmitEvent) {
@@ -1922,7 +1962,14 @@
               <div class="text-[12.5px] font-medium text-[var(--ink-primary)]">Active Read-Only Share Links</div>
             </div>
 
-            {#if shares.length === 0}
+            {#if shareLoadFailed}
+              <p role="alert" class="text-xs text-[var(--status-danger-ink)]">
+                Could not load share links.
+                <button type="button" class="cursor-pointer underline" onclick={() => shareRefresh++}>Retry</button>
+              </p>
+            {:else if !shares}
+              <p class="text-xs text-[var(--ink-muted)]">Loading share links…</p>
+            {:else if shares.length === 0}
               <div class="p-2.5 rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] text-[11.5px] text-[var(--ink-muted)]">
                 No active share links.
               </div>
@@ -1940,6 +1987,9 @@
                         {s.live === false ? 'Snapshot' : 'Live'} · Expires <time datetime={s.expires_at} title={formatTimeExact(s.expires_at)}>{formatShareExpiry(new Date(s.expires_at))}</time>
                       </div>
                       <div class="text-[11.5px] text-[var(--ink-secondary)]">{shareAccess.audience}</div>
+                      {#if revokeFailed === s.id}
+                        <p role="alert" class="text-xs text-[var(--status-danger-ink)]">Could not revoke this link. Try again.</p>
+                      {/if}
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
                       <button
@@ -1953,6 +2003,7 @@
                       </button>
                       <button
                         type="button"
+                        disabled={!!revokingShare}
                         onclick={() => handleRevokeShare(s.id)}
                         class="text-[11px] px-2 py-0.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] cursor-pointer"
                       >

@@ -182,6 +182,32 @@ func TestSavedViewStateLegacyDatabase(t *testing.T) {
 	}
 }
 
+func TestRoutingRulesRequireAnEffectiveConditionAndAction(t *testing.T) {
+	srv, _ := newTestServer(t)
+	h := srv.Handler()
+	request := func(method, path, body string, want int) []byte {
+		t.Helper()
+		rec := doReq(h, method, "/api/v1/rules"+path, strings.NewReader(body), map[string]string{"Content-Type": "application/json"})
+		if rec.Code != want {
+			t.Errorf("%s %s: got %d, want %d: %s", method, body, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	request("POST", "", `{"name":"No condition","action_channel_slug":"audio"}`, 400)
+	request("POST", "", `{"name":"No action","match_kind":"audio","action_add_tags":[]}`, 400)
+	var rule model.RoutingRule
+	if err := json.Unmarshal(request("POST", "", `{"name":"Loops","match_ext":"wav","action_add_tags":["sample"]}`, 201), &rule); err != nil {
+		t.Fatal(err)
+	}
+	request("PATCH", "/"+rule.ID, `{"match_ext":" "}`, 400)
+	request("PATCH", "/"+rule.ID, `{"action_add_tags":[]}`, 400)
+	var rules []model.RoutingRule
+	if err := json.Unmarshal(request("GET", "", "", 200), &rules); err != nil || len(rules) != 1 ||
+		rules[0].MatchExt != "wav" || !slices.Equal(rules[0].ActionAddTags, []string{"sample"}) {
+		t.Fatalf("invalid change persisted: %+v %v", rules, err)
+	}
+}
+
 func TestWave2ViewsRulesThemesAndStatus(t *testing.T) {
 	srv, _ := newTestServer(t)
 	srv.SetTailscaleProbe(func(ctx context.Context) model.TailscaleStatus {

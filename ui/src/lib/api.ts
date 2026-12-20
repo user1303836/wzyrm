@@ -1354,8 +1354,8 @@ export async function deleteRoutingRule(id: string): Promise<void> {
   await reqJSON(`/api/v1/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function listShares(): Promise<ShareLink[]> {
-  return reqJSON<ShareLink[]>('/api/v1/shares');
+export async function listShares(signal?: AbortSignal): Promise<ShareLink[]> {
+  return reqJSON<ShareLink[]>('/api/v1/shares', { signal });
 }
 
 export async function createShare(payload: {

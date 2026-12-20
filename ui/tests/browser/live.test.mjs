@@ -4026,6 +4026,67 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('Settings refuses to save a routing rule that would never match', async t => {
+  const page = await openPage(t);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Rules', exact: true }).click();
+  await settings.getByPlaceholder(/^Rule name/).fill('Unroutable');
+  await settings.getByLabel('Route to channel').selectOption('audio');
+  await settings.getByRole('button', { name: 'Create Rule' }).click();
+  await settings.getByText(/at least one condition/).waitFor({ timeout: 1500 });
+  assert.ok(!(await (await page.request.get('/api/v1/rules')).json()).some(rule => rule.name === 'Unroutable'));
+});
+
+async function openTestShare(t, title, ttl = 3600) {
+  const page = await openPage(t);
+  const post = await save(page, title);
+  const result = await page.request.post('/api/v1/shares', { data: { title, item_ids: [post.id], ttl_sec: ttl } });
+  assert.equal(result.status(), 201);
+  const share = await result.json();
+  const path = '/api/v1/shares/' + share.id;
+  t.after(() => fetch(baseURL + path, { method: 'DELETE' }));
+  return { page, path, share, settings: page.getByRole('dialog', { name: 'Settings' }) };
+}
+
+test('Settings distinguishes an unavailable share list from an empty one', async t => {
+  const { page, settings } = await openTestShare(t, 'View the cut');
+  await page.route('**/api/v1/shares', route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await settings.getByRole('button', { name: 'Tokens & Shares' }).click();
+  await settings.getByRole('alert').filter({ hasText: /load share links/ }).waitFor({ timeout: 1500 });
+  assert.equal(await settings.getByText('No active share links.').count(), 0);
+  await settings.getByRole('button', { name: 'Retry' }).click();
+  await settings.getByText('View the cut', { exact: false }).waitFor();
+});
+
+test('Settings reports a failed share revocation and lets the user retry', async t => {
+  const { page, path, share, settings } = await openTestShare(t, 'Review cut');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await settings.getByRole('button', { name: 'Tokens & Shares' }).click();
+  const row = settings.getByText('Review cut', { exact: false });
+  await row.waitFor();
+  await page.route('**' + path, route => route.fulfill({ status: 503 }), { times: 1 });
+  const revoke = settings.getByRole('button', { name: 'Revoke', exact: true }).first();
+  await revoke.click();
+  await settings.getByRole('alert').filter({ hasText: /revoke/ }).waitFor();
+  assert.equal((await page.request.get('/s/' + share.token)).status(), 200);
+  await revoke.click();
+  await row.waitFor({ state: 'detached' });
+  assert.equal((await page.request.get('/s/' + share.token)).status(), 410);
+});
+
+test('Settings removes an expired share while the list stays open', async t => {
+  const { page, settings } = await openTestShare(t, 'Short review', 60);
+  await page.clock.install();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await settings.getByRole('button', { name: 'Tokens & Shares' }).click();
+  const row = settings.getByText('Short review', { exact: false });
+  await row.waitFor();
+  await page.clock.fastForward(61000);
+  assert.equal(await row.count(), 0);
+});
+
 test('Tab Dump Back from Everything Grid does not promise a return to its source channel', async t => {
   const page = await openPage(t);
   const result = await page.request.post('/api/v1/channels/general/tab-dumps', {
