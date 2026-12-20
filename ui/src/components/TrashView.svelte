@@ -1,6 +1,7 @@
 <script lang="ts">
   import { showDialog } from '../lib/focus';
   import { channelLabel } from '../lib/channels';
+  import { preserveSuffix } from '../lib/filename';
   import { formatTimeExact } from '../lib/format';
   import type { TrashEntry } from '../lib/types';
   import Icon from './Icon.svelte';
@@ -20,8 +21,17 @@
   const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
   function label(entry: TrashEntry) {
+    if (entry.file_count === 1 && entry.filename) return entry.filename;
     return entry.body?.trim() || entry.filename || 'Untitled post';
   }
+
+  $effect(() => {
+    const target = confirm;
+    if (!target) return;
+    if (target === 'all' ? !entries?.length : !entries?.some(entry =>
+      entry.kind === target.kind && entry.id === target.id && entry.deleted_at === target.deleted_at
+    )) confirm = null;
+  });
 
   async function act(operation: () => Promise<void>) {
     if (busy) return;
@@ -60,10 +70,14 @@
     {:else}
       <ul>
         {#each entries as entry (entry.id)}
+          {@const title = label(entry)}
           <li>
             <Icon name={entry.kind === 'attachment' ? 'file' : 'file-text'} size={16} />
             <div class="detail">
-              <strong title={label(entry)}>{label(entry)}</strong>
+              <strong title={title} use:preserveSuffix={title === entry.filename ? title : ''}>{title}</strong>
+              {#if entry.body?.trim() && title !== entry.body.trim()}
+                <span class="caption" title={entry.body}>{entry.body}</span>
+              {/if}
               <div class="meta">
                 <span>{channelLabel(entry.channel_slug)}</span>
                 <span>{entry.kind === 'attachment' ? 'File' : entry.file_count ? `Post with ${entry.file_count} ${entry.file_count === 1 ? 'file' : 'files'}` : 'Post'}</span>
@@ -105,7 +119,7 @@
   li { padding: 13px 16px; }
   li + li { border-top: 1px solid var(--border-hairline); }
   .detail { min-width: 0; flex: 1; }
-  strong, footer span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  strong, .caption { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   strong { color: var(--ink-primary); font-weight: 500; }
   .meta { margin-top: 3px; gap: 3px 12px; flex-wrap: wrap; align-items: baseline; font-size: 11.5px; }
   .meta span { overflow-wrap: anywhere; }
@@ -118,7 +132,7 @@
   button:disabled { cursor: default; color: var(--ink-muted); }
   .danger:hover, footer .danger { color: var(--status-danger-ink); }
   footer { justify-content: flex-end; border-top: 1px solid var(--border-subtle); gap: 6px; }
-  footer span { margin-right: auto; }
+  footer span { margin-right: auto; min-width: 0; overflow-wrap: anywhere; max-height: 25dvh; overflow-y: auto; }
   @media (max-width: 560px) {
     li { flex-wrap: wrap; gap: 6px; }
     .detail { flex-basis: calc(100% - 24px); }

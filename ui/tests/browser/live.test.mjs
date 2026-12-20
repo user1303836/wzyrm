@@ -4168,6 +4168,52 @@ test('Undo stays with Settings until it closes and preserves the deleted post fo
   await card.waitFor();
 });
 
+test('Trash distinguishes single-file posts sharing a caption in the list and confirmation', async t => {
+  const page = await openPage(t);
+  const names = ['Cyan proof.psd', 'Observations from the northern harbour on a very clear day.pdf'];
+  for (const name of names) {
+    const response = await page.request.post('/api/v1/channels/general/items', {
+      multipart: { body: 'Same caption', files: { name, mimeType: 'application/octet-stream', buffer: Buffer.from(name) } }
+    });
+    assert.equal(response.status(), 201);
+    assert.ok((await page.request.delete('/api/v1/items/' + (await response.json()).id)).ok());
+  }
+  await page.getByRole('button', { name: /Recently Deleted/ }).click();
+  const trash = page.getByRole('dialog', { name: 'Recently Deleted' });
+  await trash.getByRole('listitem').filter({ hasText: 'Same caption' }).nth(1).waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const name of names) {
+      const entry = trash.getByRole('listitem').filter({ hasText: name });
+      assert.equal(await entry.count(), 1, name);
+      await entry.getByRole('button', { name: 'Delete permanently' }).click();
+      const prompt = trash.locator('footer span');
+      assert.ok((await prompt.innerText()).includes(name));
+      assert.ok(await prompt.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await trash.getByRole('button', { name: 'Cancel' }).click();
+    }
+  }
+});
+
+test('Trash dismisses a permanent deletion when a second window restores its target', async t => {
+  const owner = await openPage(t);
+  const peer = await openPage(t);
+  for (const body of ['Keep this recording', 'Discarded rough cut']) {
+    const post = await save(owner, body);
+    assert.ok((await owner.request.delete('/api/v1/items/' + post.id)).ok());
+  }
+  for (const page of [owner, peer]) await page.getByRole('button', { name: /Recently Deleted/ }).click();
+  const dialog = page => page.getByRole('dialog', { name: 'Recently Deleted' });
+  const target = page => dialog(page).getByRole('listitem').filter({ hasText: 'Discarded rough cut' });
+  await target(owner).getByRole('button', { name: 'Delete permanently' }).click();
+  await dialog(owner).getByRole('button', { name: 'Cancel' }).waitFor();
+  await target(peer).getByRole('button', { name: 'Restore' }).click();
+  await target(owner).waitFor({ state: 'detached' });
+  assert.equal(await dialog(owner).getByRole('button', { name: 'Cancel' }).count(), 0);
+  const remaining = dialog(owner).getByRole('listitem').filter({ hasText: 'Keep this recording' });
+  assert.ok(await remaining.getByRole('button', { name: 'Restore' }).isEnabled());
+});
+
 test('removing one file and deleting a post can be reversed by Undo or Recently Deleted', async t => {
   const page = await openPage(t);
   const note = await save(page, 'A note to recover');
