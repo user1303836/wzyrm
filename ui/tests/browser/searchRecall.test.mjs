@@ -715,6 +715,19 @@ test('clipboard images and tracked URLs find saves without posting, with an exac
   assert.equal((await api('/items?limit=100')).length, before.length);
 });
 
+test('a filename hit in a mixed post keeps Quick Find actions on the requested type', async t => {
+  const data = new FormData();
+  data.append('files', new Blob(['a note']), 'northferry.txt');
+  data.append('files', new Blob([reference]), 'harbour.png');
+  const post = await api('/channels/general/items', data);
+  const image = post.attachments.find(file => file.kind === 'image');
+  const page = await workspace(t);
+  await find(page, 'type:image northferry');
+  const result = qf(page).locator('[role="option"][data-item-id="' + post.id + '"]');
+  await result.waitFor();
+  assert.equal(await result.getAttribute('data-attachment-id'), image.id);
+});
+
 test('full usage history selects and re-drags a specific sibling from days ago', async t => {
   const data = new FormData();
   for (const name of ['First.png', 'Second.png']) data.append('files', new Blob([reference]), name);
