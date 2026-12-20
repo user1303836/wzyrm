@@ -89,16 +89,37 @@ func isValidPeerDNSName(host string) bool {
 	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
 		return false
 	}
-	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return false
 	}
-	for _, r := range host {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
-			continue
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") || !strings.Contains(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
 		}
-		return false
+		for _, r := range label {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+				continue
+			}
+			return false
+		}
 	}
-	return strings.Contains(host, ".")
+	return true
+}
+
+func sortAndCapPeers(peers []PeerInfo) []PeerInfo {
+	sort.Slice(peers, func(i, j int) bool {
+		if peers[i].Active != peers[j].Active {
+			return peers[i].Active
+		}
+		return peers[i].DNSName < peers[j].DNSName
+	})
+	if len(peers) > MaxPeerProbes {
+		peers = peers[:MaxPeerProbes]
+	}
+	return peers
 }
 
 func normalizePeerDNS(raw string) string {
@@ -140,15 +161,7 @@ func ParsePeersJSON(raw []byte) (connected bool, selfDNS string, peers []PeerInf
 			OS:           strings.TrimSpace(entry.OS),
 		})
 	}
-	sort.Slice(peers, func(i, j int) bool {
-		if peers[i].Active != peers[j].Active {
-			return peers[i].Active
-		}
-		return peers[i].DNSName < peers[j].DNSName
-	})
-	if len(peers) > MaxPeerProbes {
-		peers = peers[:MaxPeerProbes]
-	}
+	peers = sortAndCapPeers(peers)
 	return true, selfDNS, peers, nil
 }
 

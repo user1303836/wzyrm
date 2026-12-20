@@ -95,6 +95,7 @@
   let urlInput: HTMLInputElement | undefined = $state();
   let tokenInput: HTMLInputElement | undefined = $state();
   let codeInput: HTMLInputElement | undefined = $state();
+  let errorEl: HTMLDivElement | undefined = $state();
   let remoteUrl = $state('');
   let remoteToken = $state('');
   let pairingCode = $state('');
@@ -155,6 +156,12 @@
     stopPairing();
     clearTimeout(closeTimer);
     clearTimeout(logFeedbackTimer);
+  });
+
+  $effect(() => {
+    if (open && errorMsg && errorEl) {
+      errorEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
   });
 
   function detectClientPlatform(): string {
@@ -555,21 +562,6 @@
       busy = false;
     }
   }
-
-  async function handlePairWithCode() {
-    if (busy) return;
-    const cleaned = validateHubAddress(remoteUrl);
-    if (!cleaned) {
-      errorMsg = 'Enter a valid hub address first.';
-      return;
-    }
-    const digits = normalizePairingCode(pairingCode);
-    if (!digits) {
-      errorMsg = 'Enter the 6-digit code shown in Add a device.';
-      return;
-    }
-    await startPairing({ hubUrl: cleaned, verifyCode: digits });
-  }
 </script>
 
 {#if open}
@@ -762,15 +754,15 @@
                         data-discovered-hub={hub.transport || 'lan'}
                         class="px-2.5 py-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex items-center justify-between gap-2"
                       >
-                        <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="flex items-center gap-2.5 min-w-0 flex-1">
                           <Icon
                             name={hub.role === 'nas' ? 'server' : 'laptop'}
                             size={15}
                             class="text-[var(--ink-secondary)] shrink-0"
                           />
-                          <div class="min-w-0">
-                            <div class="flex items-center gap-1.5 min-w-0">
-                              <span class="text-xs font-medium text-[var(--ink-primary)] truncate">
+                          <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span class="text-xs font-medium text-[var(--ink-primary)] break-words">
                                 {hub.name}
                               </span>
                               <span
@@ -840,7 +832,7 @@
                   }}
                   autocomplete="off"
                   spellcheck="false"
-                  placeholder="mac-mini.tailnet.ts.net or pairing link"
+                  placeholder="mac-mini.tailnet.ts.net or link"
                   required
                   class="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none focus:border-[var(--accent-border)] machine-id"
                 />
@@ -888,16 +880,24 @@
                         class="flex-1 h-8 px-2.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus:border-[var(--accent-border)] font-mono-meta text-xs tracking-[0.1em] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
                       />
                       <button
-                        type="button"
+                        type="submit"
                         data-pair-with-code-btn="true"
                         disabled={busy || !normalizePairingCode(pairingCode)}
-                        onclick={() => void handlePairWithCode()}
                         class="h-8 px-3 rounded-md border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-medium text-[var(--ink-primary)] transition cursor-pointer disabled:opacity-45 shrink-0"
                       >
                         Pair
                       </button>
                     </div>
                   </div>
+                  {#if errorMsg}
+                    <div
+                      bind:this={errorEl}
+                      role="alert"
+                      class="p-2.5 rounded-md bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)]"
+                    >
+                      {errorMsg}
+                    </div>
+                  {/if}
                 </div>
               {:else}
                 {#if showCodeField}
@@ -1010,8 +1010,8 @@
           {/if}
         {/if}
 
-        {#if errorMsg}
-          <div role="alert" class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)] space-y-1.5">
+        {#if errorMsg && !(mode === 'remote' && !confirmation && approvalTargetUrl)}
+          <div bind:this={errorEl} role="alert" class="p-2.5 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/30 text-xs text-[var(--status-danger-ink)] space-y-1.5">
             <div>{errorMsg}</div>
             {#if errorDetail}
               <div class="font-mono-meta text-[11px] opacity-85 break-words">{errorDetail}</div>

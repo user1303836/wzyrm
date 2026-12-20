@@ -195,6 +195,20 @@ export async function joinPairing(
   throw signal.reason;
 }
 
+function validTailscaleUpgradeOrigin(raw: string): string | null {
+  try {
+    const ts = new URL(raw.trim());
+    if (ts.protocol !== 'https:' || ts.username || ts.password) return null;
+    if ((ts.pathname !== '' && ts.pathname !== '/') || ts.search || ts.hash) return null;
+    const host = ts.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost')) return null;
+    if (host.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || !host.includes('.')) return null;
+    return ts.origin;
+  } catch {
+    return null;
+  }
+}
+
 // Probes a hub's Tailscale HTTPS address after a LAN pairing approval so devices that also have
 // Tailscale automatically upgrade from a home Wi-Fi IP to an anywhere HTTPS URL. Never throws.
 export async function probeTailscaleUpgrade(
@@ -205,13 +219,12 @@ export async function probeTailscaleUpgrade(
   signal?: AbortSignal,
   timeoutMs = 1500
 ): Promise<string | null> {
-  if (!tailscaleUrl || !isLanHubUrl(currentHubUrl)) return null;
-  let tsOrigin: string;
+  const expectedLib = expectedLibraryId?.trim();
+  if (!tailscaleUrl || !expectedLib || !isLanHubUrl(currentHubUrl)) return null;
+  const tsOrigin = validTailscaleUpgradeOrigin(tailscaleUrl);
+  if (!tsOrigin) return null;
   let curOrigin: string;
   try {
-    const ts = new URL(tailscaleUrl.trim());
-    if (ts.protocol !== 'https:' || ts.username || ts.password || !ts.hostname) return null;
-    tsOrigin = ts.origin;
     curOrigin = new URL(currentHubUrl.trim()).origin;
   } catch {
     return null;
@@ -225,19 +238,22 @@ export async function probeTailscaleUpgrade(
   try {
     if (signal?.aborted) return null;
     const healthResp = await fetch(`${tsOrigin}/api/v1/health`, {
+      credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
       referrerPolicy: 'no-referrer',
       signal: ctrl.signal
     });
     if (!healthResp.ok) return null;
-    const health = (await healthResp.json()) as { ok?: boolean; library_id?: string };
+    const health = (await healthResp.json()) as { ok?: boolean; service?: string; library_id?: string };
     if (!health?.ok) return null;
-    if (expectedLibraryId && health.library_id !== expectedLibraryId) return null;
+    if (health.service && health.service !== 'wzyrm') return null;
+    if (health.library_id !== expectedLib) return null;
 
     if (sessionToken) {
       const statusResp = await fetch(`${tsOrigin}/api/v1/status`, {
         headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: 'omit',
         cache: 'no-store',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
@@ -245,7 +261,7 @@ export async function probeTailscaleUpgrade(
       });
       if (!statusResp.ok) return null;
       const status = (await statusResp.json()) as { hub?: { library_id?: string } };
-      if (expectedLibraryId && status?.hub?.library_id && status.hub.library_id !== expectedLibraryId) {
+      if (status?.hub?.library_id !== expectedLib) {
         return null;
       }
     }

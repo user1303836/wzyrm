@@ -351,6 +351,7 @@ CREATE TABLE IF NOT EXISTS pairing_sessions (
     device_kind TEXT NOT NULL DEFAULT '',
     device_platform TEXT NOT NULL DEFAULT '',
     issued_device_id TEXT NOT NULL DEFAULT '',
+    failed_code_attempts INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
 );

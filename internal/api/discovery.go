@@ -47,16 +47,44 @@ func isPrivateLANAddr(remoteAddr string) bool {
 	return ip.To4().IsPrivate()
 }
 
-func isTailscaleForwardedFor(xff string) bool {
-	parts := strings.Split(xff, ",")
-	if len(parts) == 0 {
-		return false
+func lastHeaderToken(h http.Header, name string) string {
+	vals := h.Values(name)
+	if len(vals) == 0 {
+		return ""
 	}
-	last := strings.TrimSpace(parts[len(parts)-1])
+	parts := strings.Split(strings.Join(vals, ","), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if tok := strings.TrimSpace(parts[i]); tok != "" {
+			return tok
+		}
+	}
+	return ""
+}
+
+func lastForwardedForIP(r *http.Request) string {
+	return lastHeaderToken(r.Header, "X-Forwarded-For")
+}
+
+func isTailscaleForwardedFor(r *http.Request) bool {
+	last := lastForwardedForIP(r)
 	if last == "" {
 		return false
 	}
 	return tailscale.IsTailscaleRemoteAddr(last)
+}
+
+func (s *Server) tailscaleServeHeadersTrusted(ctx context.Context) bool {
+	if !s.cfg.Tailscale.TrustServeHeaders {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(s.cfg.Tailscale.Mode), "none") {
+		return false
+	}
+	if s.remoteAccess != nil && s.remoteAccess.IsEmbeddedActive() {
+		return false
+	}
+	ts := s.probeTailscale(ctx, false)
+	return ts.Connected && ts.ServeActive && !ts.EmbeddedActive
 }
 
 func (s *Server) discoverTailscaleHubs(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub {
@@ -234,7 +262,9 @@ func (s *Server) handleDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) classifyTailscalePairingRequest(r *http.Request) (string, bool) {
-	if strings.EqualFold(strings.TrimSpace(s.cfg.Tailscale.Mode), "none") && !s.remoteAccess.IsEmbeddedActive() {
+	modeNone := strings.EqualFold(strings.TrimSpace(s.cfg.Tailscale.Mode), "none")
+	embeddedActive := s.remoteAccess != nil && s.remoteAccess.IsEmbeddedActive()
+	if modeNone && !embeddedActive {
 		return "", false
 	}
 	ts := s.probeTailscale(r.Context(), false)
@@ -252,26 +282,28 @@ func (s *Server) classifyTailscalePairingRequest(r *http.Request) (string, bool)
 		}
 	}
 
-	// 2. Tailscale Serve reverse proxy arriving on loopback.
-	// Never trust Tailscale-User-* headers from non-loopback peers.
-	if loopback && s.cfg.Tailscale.TrustServeHeaders && ts.ServeActive {
-		login := strings.TrimSpace(r.Header.Get("Tailscale-User-Login"))
-		name := strings.TrimSpace(r.Header.Get("Tailscale-User-Name"))
-		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	// 2. System Tailscale Serve reverse proxy arriving on loopback.
+	// Never trust Serve headers when Tailscale mode is none, embedded tsnet is active, or remote is non-loopback.
+	if loopback && !modeNone && !embeddedActive && s.cfg.Tailscale.TrustServeHeaders && ts.ServeActive && !ts.EmbeddedActive {
+		login := lastHeaderToken(r.Header, "Tailscale-User-Login")
+		name := lastHeaderToken(r.Header, "Tailscale-User-Name")
+		hasXFF := len(r.Header.Values("X-Forwarded-For")) > 0
 		if login != "" || name != "" {
-			if xff == "" || isTailscaleForwardedFor(xff) {
+			if !hasXFF || isTailscaleForwardedFor(r) {
 				if login != "" {
 					return login, true
 				}
 				return name, true
 			}
-		} else if xff != "" && isTailscaleForwardedFor(xff) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		} else if hasXFF && isTailscaleForwardedFor(r) && strings.EqualFold(lastHeaderToken(r.Header, "X-Forwarded-Proto"), "https") {
 			return "", true
 		}
 	}
 
-	// 3. Direct Tailscale CGNAT/ULA peer IP when Tailscale access is enabled.
-	if !loopback && !forwardedRequest(r) && tailscale.IsTailscaleRemoteAddr(r.RemoteAddr) {
+	// 3. Direct Tailscale CGNAT/ULA peer IP arriving on a Tailscale local interface.
+	if !loopback && !forwardedRequest(r) &&
+		tailscale.IsTailscaleRemoteAddr(r.RemoteAddr) &&
+		(local == nil || tailscale.IsTailscaleRemoteAddr(local.String())) {
 		return "", true
 	}
 
@@ -313,10 +345,12 @@ func (s *Server) handleDirectPairingRequest(w http.ResponseWriter, r *http.Reque
 	s.pairMu.Lock()
 	pairToken, sess, err := s.db.CreateNearbyPairingRequest(r.Context(), req.DeviceName, req.DeviceKind, req.DevicePlatform, 3*time.Minute)
 	if err == nil {
-		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, pairingEventMeta{
+		meta := pairingEventMeta{
 			Transport:     transport,
 			TailscaleUser: tailscaleUser,
-		})
+		}
+		s.setPairingMetaLocked(sess.ID, meta, sess.ExpiresAt)
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
 	}
 	s.pairMu.Unlock()
 	if err != nil {

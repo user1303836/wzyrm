@@ -123,6 +123,7 @@ func (m *RemoteAccessManager) DiscoverEmbeddedPeerHubs(ctx context.Context, self
 	if len(peers) == 0 {
 		return nil
 	}
+	peers = sortAndCapPeers(peers)
 	client := &http.Client{
 		Timeout:       peerProbeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

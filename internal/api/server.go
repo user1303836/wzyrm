@@ -91,12 +91,12 @@ type Server struct {
 	tsDisableServeFn  func(ctx context.Context) (string, error)
 	tsStartEmbeddedFn func(ctx context.Context) error
 	tsStopEmbeddedFn  func() error
-	pairMu              sync.Mutex // Order pairing transitions and their live events.
+	pairMu              sync.Mutex // Order pairing transitions, code rate limits, transient metadata, and live events.
 	pairingTransport    http.RoundTripper
 	pairRateMu          sync.Mutex
 	pairRate            map[string][]time.Time
-	pairCodeRateMu      sync.Mutex
 	pairCodeRate        map[string][]time.Time
+	pairMeta            map[string]pairingMetaEntry
 	lan                 lanListener
 	discovery           *discovery.Service
 	discoveryScanFn     func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
@@ -768,10 +768,19 @@ func (s *Server) requireDevicePairing(ctx context.Context) bool {
 		(!isLoopbackAddr(s.cfg.Server.Listen) && !strings.EqualFold(host, "localhost")) || s.db.RequireDevicePairing(ctx)
 }
 
+func hasAnyHeaderValue(h http.Header, name string) bool {
+	for _, v := range h.Values(name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func forwardedRequest(r *http.Request) bool {
-	return r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" ||
-		r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-Proto") != "" ||
-		r.Header.Get("Tailscale-User-Login") != "" || r.Header.Get("Tailscale-User-Name") != ""
+	return hasAnyHeaderValue(r.Header, "Forwarded") || hasAnyHeaderValue(r.Header, "X-Forwarded-For") ||
+		hasAnyHeaderValue(r.Header, "X-Forwarded-Host") || hasAnyHeaderValue(r.Header, "X-Forwarded-Proto") ||
+		hasAnyHeaderValue(r.Header, "Tailscale-User-Login") || hasAnyHeaderValue(r.Header, "Tailscale-User-Name")
 }
 
 func authFromCtx(ctx context.Context) AuthInfo {

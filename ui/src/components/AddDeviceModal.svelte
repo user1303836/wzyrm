@@ -80,6 +80,13 @@
     if (session.device_platform) parts.push(session.device_platform);
     return parts.length ? parts.join(' · ') : null;
   });
+  const peerIcon = $derived.by((): 'globe' | 'wifi' | 'shield' | null => {
+    if (!session) return null;
+    if (session.transport === 'tailscale' || session.tailscale_user) return 'globe';
+    if (session.transport === 'lan') return 'wifi';
+    if (session.transport === 'code') return 'shield';
+    return null;
+  });
   const qr = $derived.by(() => {
     if (!link || session?.status !== 'waiting') return null;
     try { return generateQrCode(link.pair_url); } catch { return null; }
@@ -244,11 +251,17 @@
       return;
     }
     if (state !== 'waiting') onDismissPendingRequest(next.id);
-    if (session.status !== next.status) {
+    const nextTransport = (next as ModalSession).transport || session.transport;
+    const nextTsUser = (next as ModalSession).tailscale_user || session.tailscale_user;
+    if (
+      session.status !== next.status ||
+      nextTransport !== session.transport ||
+      nextTsUser !== session.tailscale_user
+    ) {
       session = {
         ...next,
-        transport: session.transport,
-        tailscale_user: session.tailscale_user
+        transport: nextTransport,
+        tailscale_user: nextTsUser
       };
       error = '';
     }
@@ -363,7 +376,7 @@
           <h3>Allow {session.device_name || 'this device'} to open your library?</h3>
           {#if peerContext}
             <div class="peer-meta font-mono-meta" data-pairing-peer-meta="true">
-              <Icon name={session.transport === 'lan' ? 'wifi' : 'globe'} size={12} />
+              {#if peerIcon}<Icon name={peerIcon} size={12} />{/if}
               <span>{peerContext}</span>
             </div>
           {/if}
@@ -529,20 +542,20 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-overlay);
     box-shadow: var(--shadow-popover);
-    padding: 16px 20px;
+    padding: 14px 18px;
     font-size: 13px;
     color: var(--ink-primary);
     line-height: 1.45;
   }
   header, .actions, .scan, .scan-head, .access, .computer-head, .peer-meta { display: flex; align-items: center; gap: 8px; }
   header, .access, .scan-head { justify-content: space-between; }
-  header { margin: 0 -6px 12px 0; }
+  header { margin: 0 -6px 10px 0; }
   h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
   h3 { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; overflow-wrap: anywhere; }
   p { color: var(--ink-secondary); }
   p, .choices span { text-wrap: pretty; }
   h3 + p { margin-top: 6px; }
-  section { margin-top: 16px; }
+  section { margin-top: 12px; }
   .progress, .background, section > button, .actions { margin-top: 10px; }
   .actions { flex-wrap: wrap; gap: 6px; }
   .end { justify-content: flex-end; margin-top: 18px; }
@@ -568,7 +581,7 @@
     display: grid;
     grid-template-columns: auto 1fr auto;
     gap: 12px;
-    padding: 10px 12px;
+    padding: 8px 11px;
     text-align: left;
     color: var(--ink-secondary);
     font-weight: 400;
@@ -576,18 +589,18 @@
     border-radius: var(--radius-card);
   }
   .choices button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
-  .choices strong { display: block; font-size: 13px; font-weight: 500; color: var(--ink-primary); margin-bottom: 2px; }
-  .scan { gap: 16px; font-size: 12px; align-items: flex-start; }
+  .choices strong { display: block; font-size: 13px; font-weight: 500; color: var(--ink-primary); margin-bottom: 1px; }
+  .scan { gap: 14px; font-size: 12px; align-items: flex-start; }
   .qr-frame {
     flex-shrink: 0;
-    padding: 6px;
+    padding: 5px;
     background: var(--media-light);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
   }
-  .qr-frame svg { display: block; width: 132px; height: 132px; }
+  .qr-frame svg { display: block; width: 114px; height: 114px; }
   .scan-copy { flex: 1; min-width: 0; }
-  .scan-copy p { margin-top: 6px; }
+  .scan-copy p { margin-top: 5px; }
   .scan-copy input {
     width: 100%;
     margin-top: 8px;
@@ -599,8 +612,8 @@
   }
   time { color: var(--ink-muted); font-size: 11.5px; }
   .computer-pair {
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 11px;
+    padding-top: 11px;
     border-top: 1px solid var(--border-hairline);
     font-size: 12px;
   }
@@ -610,11 +623,11 @@
     font-weight: 600;
     color: var(--ink-primary);
     letter-spacing: -0.01em;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   .computer-pair p strong { color: var(--ink-primary); font-weight: 500; }
   .ref-rows {
-    margin-top: 10px;
+    margin-top: 8px;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-card);
@@ -625,7 +638,7 @@
     grid-template-columns: 76px minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 6px 10px;
   }
   .ref-row + .ref-row { border-top: 1px solid var(--border-hairline); }
   .ref-label { font-size: 11px; color: var(--ink-muted); }
@@ -638,7 +651,7 @@
     user-select: all;
   }
   .ref-code {
-    font-size: 16.5px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--ink-primary);
     user-select: all;
@@ -652,14 +665,14 @@
   }
   .panel button.ref-copy:hover { color: var(--ink-primary); background: var(--bg-hover); }
   .peer-meta {
-    margin-top: 6px;
+    margin: 6px 0 8px;
     gap: 5px;
     font-size: 11.5px;
     color: var(--ink-muted);
   }
   .code { text-align: center; font-size: 28px; margin: 22px 0; }
-  footer { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-hairline); color: var(--ink-secondary); font-size: 12px; }
-  .access { margin-bottom: 10px; }
+  footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-hairline); color: var(--ink-secondary); font-size: 11.5px; line-height: 1.4; }
+  .access { margin-bottom: 6px; }
   .access button { white-space: nowrap; text-decoration: underline; }
   @media (max-width: 460px) {
     .panel { padding: 12px 16px; }

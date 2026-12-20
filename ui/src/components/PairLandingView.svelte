@@ -164,10 +164,10 @@
 
 <main
   data-pair-landing="true"
-  class="min-h-screen w-screen bg-[var(--bg-frame)] text-[var(--ink-primary)] flex items-center justify-center p-4"
+  class="h-dvh w-screen overflow-y-auto bg-[var(--bg-frame)] text-[var(--ink-primary)] flex justify-center p-4"
 >
   <div
-    class="w-full max-w-[408px] rounded-[var(--radius-overlay)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-6 space-y-5"
+    class="my-auto w-full max-w-[408px] rounded-[var(--radius-overlay)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-6 space-y-5"
     style="box-shadow: var(--shadow-popover);"
   >
     <div class="flex items-center gap-2.5">

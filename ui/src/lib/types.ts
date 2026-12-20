@@ -771,6 +771,8 @@ export interface PairingPollResponse {
   device_platform?: string;
   expires_at?: string;
   tailscale_url?: string;
+  transport?: string;
+  tailscale_user?: string;
 }
 
 export interface PairingApproveResponse {

@@ -274,3 +274,54 @@ func TestProbePeersForHubs(t *testing.T) {
 		t.Fatalf("unexpected hub[1]: %+v", hubs[1])
 	}
 }
+
+func TestPeerDNSValidationAndDeterministicSortCap(t *testing.T) {
+	tooLongLabel := strings.Repeat("a", 64) + ".tail1.ts.net"
+	for _, bad := range []string{
+		"",
+		"localhost",
+		"foo.localhost",
+		"a.b.localhost",
+		"-bad.tail1.ts.net",
+		"bad-.tail1.ts.net",
+		"ok.-bad.ts.net",
+		"ok.bad-.ts.net",
+		"bad_label.tail1.ts.net",
+		"100.64.0.1",
+		"::1",
+		"singlelabel",
+		".leading.ts.net",
+		"double..dot.ts.net",
+		tooLongLabel,
+	} {
+		if isValidPeerDNSName(bad) {
+			t.Errorf("isValidPeerDNSName(%q) = true, want false", bad)
+		}
+	}
+	maxLabel := strings.Repeat("a", 63) + ".tail1.ts.net"
+	for _, good := range []string{
+		"jeremys-mac-mini.tail6fb64f.ts.net",
+		"a1.b2.ts.net",
+		maxLabel,
+	} {
+		if !isValidPeerDNSName(good) {
+			t.Errorf("isValidPeerDNSName(%q) = false, want true", good)
+		}
+	}
+
+	var unsorted []PeerInfo
+	for i := 39; i >= 0; i-- {
+		unsorted = append(unsorted, PeerInfo{
+			DNSName: fmt.Sprintf("node-%02d.tail1.ts.net", i),
+			Online:  true,
+			Active:  i == 35 || i == 20,
+		})
+	}
+	sorted := sortAndCapPeers(unsorted)
+	if len(sorted) != MaxPeerProbes {
+		t.Fatalf("sortAndCapPeers len = %d, want %d", len(sorted), MaxPeerProbes)
+	}
+	if sorted[0].DNSName != "node-20.tail1.ts.net" || sorted[1].DNSName != "node-35.tail1.ts.net" || sorted[2].DNSName != "node-00.tail1.ts.net" {
+		t.Fatalf("unexpected sort order: first3=%+v", sorted[:3])
+	}
+}

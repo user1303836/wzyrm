@@ -302,10 +302,12 @@ test('probeTailscaleUpgrade promotes LAN hub to verified Tailscale HTTPS and fal
   const lan = 'http://192.168.1.40:7433';
   const ts = 'https://mini.tail6fb64f.ts.net';
 
-  // 1. Reachable with matching library_id + valid authenticated status -> upgrades!
+  // 1. Reachable with matching library_id + valid authenticated status + credentials: omit -> upgrades!
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.credentials, 'omit');
     if (url === ts + '/api/v1/health') {
-      return Response.json({ ok: true, library_id: 'lib-mini' });
+      assert.equal(opts.headers, undefined);
+      return Response.json({ ok: true, service: 'wzyrm', library_id: 'lib-mini' });
     }
     if (url === ts + '/api/v1/status') {
       assert.equal(opts.headers.Authorization, 'Bearer wzyrm_dev_abc');
@@ -318,14 +320,60 @@ test('probeTailscaleUpgrade promotes LAN hub to verified Tailscale HTTPS and fal
   // 2. Already on Tailscale -> skips probe and returns null.
   assert.equal(await probeTailscaleUpgrade(ts, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
 
-  // 3. Mismatched library_id -> refuses upgrade!
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, library_id: 'wrong-lib' }));
+  // 3. Empty/missing expectedLibraryId or invalid origin -> rejected BEFORE any fetch!
+  let fetchCalled = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalled = true;
+    return Response.json({ ok: true });
+  });
+  for (const [badTs, badLib] of [
+    [ts, ''],
+    [ts, undefined],
+    [ts, '   '],
+    ['http://mini.tail6fb64f.ts.net', 'lib-mini'],
+    ['https://localhost', 'lib-mini'],
+    ['https://foo.localhost', 'lib-mini'],
+    ['https://100.64.0.1', 'lib-mini'],
+    ['https://[fd7a:115c:a1e0::1]', 'lib-mini'],
+    ['https://mini.tail6fb64f.ts.net/extra', 'lib-mini'],
+    ['https://mini.tail6fb64f.ts.net?foo=1', 'lib-mini'],
+    ['https://mini.tail6fb64f.ts.net#frag', 'lib-mini'],
+    ['https://user:pass@mini.tail6fb64f.ts.net', 'lib-mini']
+  ]) {
+    assert.equal(await probeTailscaleUpgrade(lan, badTs, badLib, 'wzyrm_dev_abc'), null, `${badTs} (${badLib})`);
+  }
+  assert.equal(fetchCalled, false, 'invalid origin or empty library_id must not trigger fetch');
+
+  // 4. Mismatched library_id, missing health.library_id, or wrong health.service -> refuses upgrade AND never sends Authorization!
+  for (const badHealth of [
+    { ok: true, service: 'wzyrm', library_id: 'wrong-lib' },
+    { ok: true, service: 'wzyrm' },
+    { ok: true, service: 'grafana', library_id: 'lib-mini' }
+  ]) {
+    const calledUrls = [];
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
+      calledUrls.push(url);
+      assert.equal(opts.credentials, 'omit');
+      if (url.endsWith('/api/v1/status')) {
+        assert.fail('must never send Authorization to unverified origin');
+      }
+      return Response.json(badHealth);
+    });
+    assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
+    assert.deepEqual(calledUrls, [ts + '/api/v1/health']);
+  }
+
+  // 5. Missing status.hub.library_id -> rejected!
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.credentials, 'omit');
+    if (url === ts + '/api/v1/health') {
+      return Response.json({ ok: true, service: 'wzyrm', library_id: 'lib-mini' });
+    }
+    return Response.json({ hub: {} });
+  });
   assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
 
-  // 4. Unreachable / network error -> falls back silently to null!
+  // 6. Unreachable / network error -> falls back silently to null!
   t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('network down'); });
   assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
-
-  // 5. Non-HTTPS tailscale URL -> rejected!
-  assert.equal(await probeTailscaleUpgrade(lan, 'http://mini.tail6fb64f.ts.net', 'lib-mini', 'wzyrm_dev_abc'), null);
 });

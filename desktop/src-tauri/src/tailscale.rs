@@ -155,11 +155,21 @@ fn is_valid_peer_dns(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 || host.parse::<IpAddr>().is_ok() {
         return false;
     }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return false;
+    }
     if host.starts_with('.') || host.ends_with('.') || host.contains("..") || !host.contains('.') {
         return false;
     }
-    host.bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
 pub fn parse_tailscale_peers(raw: &[u8]) -> Vec<TailscalePeer> {
@@ -414,6 +424,7 @@ pub async fn discover_tailscale_hubs(
     }
     let Ok(client) = reqwest::Client::builder()
         .user_agent(concat!("wzyrm-desktop/", env!("CARGO_PKG_VERSION")))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(PEER_CONNECT_TIMEOUT)
         .timeout(PEER_REQUEST_TIMEOUT)
@@ -611,5 +622,37 @@ mod tests {
     async fn absent_tailscale_cli_degrades_gracefully() {
         let missing = PathBuf::from("/definitely/does/not/exist/tailscale-binary");
         assert!(run_tailscale_status_cli(missing).await.is_none());
+    }
+
+    #[test]
+    fn peer_dns_validation_rejects_localhost_and_malformed_labels() {
+        let too_long_label = format!("{}.tail1.ts.net", "a".repeat(64));
+        for bad in [
+            "",
+            "localhost",
+            "foo.localhost",
+            "a.b.localhost",
+            "-bad.tail1.ts.net",
+            "bad-.tail1.ts.net",
+            "ok.-bad.ts.net",
+            "ok.bad-.ts.net",
+            "bad_name.tail1.ts.net",
+            "100.64.0.1",
+            "::1",
+            "singlelabel",
+            ".leading.ts.net",
+            "double..dot.ts.net",
+            too_long_label.as_str(),
+        ] {
+            assert!(!is_valid_peer_dns(bad), "expected {bad:?} to be rejected");
+        }
+        let max_label = format!("{}.tail1.ts.net", "a".repeat(63));
+        for good in [
+            "jeremys-mac-mini.tail6fb64f.ts.net",
+            "a1.b2.ts.net",
+            max_label.as_str(),
+        ] {
+            assert!(is_valid_peer_dns(good), "expected {good:?} to be valid");
+        }
     }
 }

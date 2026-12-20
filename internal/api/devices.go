@@ -21,6 +21,7 @@ const (
 	pairingRateLimitWindow     = time.Minute
 	pairingCodeRateLimitMax    = 5
 	pairingCodeRateLimitWindow = 5 * time.Minute
+	rateMapSweepThreshold      = 256
 )
 
 type pairingEventMeta struct {
@@ -28,15 +29,84 @@ type pairingEventMeta struct {
 	TailscaleUser string
 }
 
+type pairingMetaEntry struct {
+	meta      pairingEventMeta
+	expiresAt time.Time
+}
+
+func pruneRateTimestamps(ts []time.Time, cutoff time.Time) []time.Time {
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
+func sweepExpiredRateKeys(m map[string][]time.Time, cutoff time.Time) {
+	if len(m) <= rateMapSweepThreshold {
+		return
+	}
+	for k, ts := range m {
+		kept := pruneRateTimestamps(ts, cutoff)
+		if len(kept) == 0 {
+			delete(m, k)
+		} else {
+			m[k] = kept
+		}
+	}
+}
+
+func (s *Server) setPairingMetaLocked(sessionID string, meta pairingEventMeta, expiresAt time.Time) {
+	if sessionID == "" || (meta.Transport == "" && meta.TailscaleUser == "") {
+		return
+	}
+	now := time.Now()
+	if s.pairMeta == nil {
+		s.pairMeta = make(map[string]pairingMetaEntry)
+	}
+	for id, entry := range s.pairMeta {
+		if now.After(entry.expiresAt) {
+			delete(s.pairMeta, id)
+		}
+	}
+	exp := now.Add(10 * time.Minute)
+	if expiresAt.After(now) {
+		exp = expiresAt.Add(time.Minute)
+	}
+	s.pairMeta[sessionID] = pairingMetaEntry{meta: meta, expiresAt: exp}
+}
+
+func (s *Server) pairingMeta(sessionID string) pairingEventMeta {
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
+	if s.pairMeta == nil {
+		return pairingEventMeta{}
+	}
+	entry, ok := s.pairMeta[sessionID]
+	if !ok {
+		return pairingEventMeta{}
+	}
+	if time.Now().After(entry.expiresAt) {
+		delete(s.pairMeta, sessionID)
+		return pairingEventMeta{}
+	}
+	return entry.meta
+}
+
+func (s *Server) clearPairingMetaLocked(sessionID string) {
+	if s.pairMeta != nil {
+		delete(s.pairMeta, sessionID)
+	}
+}
+
 func (s *Server) pairingClientKey(r *http.Request) string {
 	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
-	if loopback && s.cfg.Tailscale.TrustServeHeaders {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
-			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-				return last
-			}
+	if loopback && s.tailscaleServeHeadersTrusted(r.Context()) {
+		if last := lastForwardedForIP(r); last != "" {
+			return last
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -49,42 +119,28 @@ func (s *Server) pairingClientKey(r *http.Request) string {
 	return host
 }
 
-func (s *Server) isPairingCodeRateLimited(clientKey string) bool {
-	now := time.Now()
-	cutoff := now.Add(-pairingCodeRateLimitWindow)
-
-	s.pairCodeRateMu.Lock()
-	defer s.pairCodeRateMu.Unlock()
+func (s *Server) isPairingCodeRateLimitedLocked(clientKey string) bool {
 	if s.pairCodeRate == nil {
 		return false
 	}
-	ts := s.pairCodeRate[clientKey]
-	kept := ts[:0]
-	for _, t := range ts {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
+	cutoff := time.Now().Add(-pairingCodeRateLimitWindow)
+	kept := pruneRateTimestamps(s.pairCodeRate[clientKey], cutoff)
+	if len(kept) == 0 {
+		delete(s.pairCodeRate, clientKey)
+		return false
 	}
 	s.pairCodeRate[clientKey] = kept
 	return len(kept) >= pairingCodeRateLimitMax
 }
 
-func (s *Server) recordFailedPairingCodeAttempt(clientKey string) {
+func (s *Server) recordFailedPairingCodeAttemptLocked(clientKey string) {
 	now := time.Now()
 	cutoff := now.Add(-pairingCodeRateLimitWindow)
-
-	s.pairCodeRateMu.Lock()
-	defer s.pairCodeRateMu.Unlock()
 	if s.pairCodeRate == nil {
 		s.pairCodeRate = make(map[string][]time.Time)
 	}
-	ts := s.pairCodeRate[clientKey]
-	kept := ts[:0]
-	for _, t := range ts {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
+	sweepExpiredRateKeys(s.pairCodeRate, cutoff)
+	kept := pruneRateTimestamps(s.pairCodeRate[clientKey], cutoff)
 	s.pairCodeRate[clientKey] = append(kept, now)
 }
 
@@ -93,12 +149,16 @@ func (s *Server) verifiedTailscaleURL(ctx context.Context) string {
 	if !ts.Connected || !ts.ServeActive || !ts.ServeVerified {
 		return ""
 	}
+	dnsName := strings.TrimSuffix(strings.TrimSpace(ts.DNSName), ".")
+	if dnsName == "" {
+		return ""
+	}
 	base := strings.TrimRight(strings.TrimSpace(ts.ServeURL), "/")
 	u, ok := pairingOrigin(base)
 	if !ok || u.Scheme != "https" || net.ParseIP(u.Hostname()) != nil {
 		return ""
 	}
-	if ts.DNSName != "" && !strings.EqualFold(u.Hostname(), strings.TrimSuffix(ts.DNSName, ".")) {
+	if !strings.EqualFold(u.Hostname(), dnsName) {
 		return ""
 	}
 	return base
@@ -120,13 +180,8 @@ func (s *Server) allowPairingPublicRequest(r *http.Request) bool {
 	if s.pairRate == nil {
 		s.pairRate = make(map[string][]time.Time)
 	}
-	ts := s.pairRate[host]
-	kept := ts[:0]
-	for _, t := range ts {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
+	sweepExpiredRateKeys(s.pairRate, cutoff)
+	kept := pruneRateTimestamps(s.pairRate[host], cutoff)
 	if len(kept) >= pairingRateLimitMax {
 		s.pairRate[host] = kept
 		return false
@@ -227,6 +282,7 @@ func (s *Server) handleRequestPairing(w http.ResponseWriter, r *http.Request) {
 	s.pairMu.Lock()
 	sess, err := s.db.RequestPairing(r.Context(), req.PairToken, req.DeviceName, req.DeviceKind, req.DevicePlatform)
 	if err == nil && sess.Status == "requested" {
+		s.setPairingMetaLocked(sess.ID, meta, sess.ExpiresAt)
 		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
 	}
 	s.pairMu.Unlock()
@@ -257,11 +313,6 @@ func (s *Server) handleRequestPairingByCode(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) completePairingByCode(w http.ResponseWriter, r *http.Request, verifyCode, deviceName, deviceKind, devicePlatform string) {
 	clientKey := s.pairingClientKey(r)
-	if s.isPairingCodeRateLimited(clientKey) {
-		writeError(w, http.StatusTooManyRequests, "too_many_code_attempts")
-		return
-	}
-
 	meta := pairingEventMeta{Transport: "code"}
 	if user, ok := s.classifyTailscalePairingRequest(r); ok {
 		meta.Transport = "tailscale"
@@ -269,13 +320,15 @@ func (s *Server) completePairingByCode(w http.ResponseWriter, r *http.Request, v
 	}
 
 	s.pairMu.Lock()
-	claimToken, sess, err := s.db.RequestPairingByCode(r.Context(), verifyCode, deviceName, deviceKind, devicePlatform)
-	if err == nil && sess.Status == "requested" {
-		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
+	if s.isPairingCodeRateLimitedLocked(clientKey) {
+		s.pairMu.Unlock()
+		writeError(w, http.StatusTooManyRequests, "too_many_code_attempts")
+		return
 	}
-	s.pairMu.Unlock()
+	claimToken, sess, err := s.db.RequestPairingByCode(r.Context(), verifyCode, deviceName, deviceKind, devicePlatform)
 	if err != nil {
-		s.recordFailedPairingCodeAttempt(clientKey)
+		s.recordFailedPairingCodeAttemptLocked(clientKey)
+		s.pairMu.Unlock()
 		if errors.Is(err, db.ErrInvalidInput) {
 			writeError(w, http.StatusBadRequest, "invalid_pairing_code")
 			return
@@ -287,6 +340,11 @@ func (s *Server) completePairingByCode(w http.ResponseWriter, r *http.Request, v
 		mapDBError(w, err)
 		return
 	}
+	if sess.Status == "requested" {
+		s.setPairingMetaLocked(sess.ID, meta, sess.ExpiresAt)
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
+	}
+	s.pairMu.Unlock()
 	s.writePairingRequest(w, r, sess, claimToken)
 }
 
@@ -344,10 +402,13 @@ func (s *Server) handleGetPairing(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
+	meta := s.pairingMeta(sess.ID)
 	writeJSON(w, http.StatusOK, struct {
 		*model.PairingSession
-		State string `json:"state"`
-	}{sess, sess.State()})
+		State         string `json:"state"`
+		Transport     string `json:"transport,omitempty"`
+		TailscaleUser string `json:"tailscale_user,omitempty"`
+	}{sess, sess.State(), meta.Transport, meta.TailscaleUser})
 }
 
 func (s *Server) handlePollPairing(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +476,7 @@ func (s *Server) handleDenyPairing(w http.ResponseWriter, r *http.Request) {
 	s.pairMu.Lock()
 	sess, err := s.db.DenyPairingSession(r.Context(), r.PathValue("id"))
 	if err == nil {
+		s.clearPairingMetaLocked(sess.ID)
 		s.publishPairingEvent("pairing.denied", auth.ActorID, sess, nil)
 	}
 	s.pairMu.Unlock()
@@ -443,6 +505,7 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 	s.pairMu.Lock()
 	sess, dev, secret, err := s.db.ClaimPairingSession(r.Context(), req.ID, req.PairToken)
 	if err == nil {
+		s.clearPairingMetaLocked(sess.ID)
 		s.publishPairingEvent("device.paired", "device:"+dev.ID, sess, dev)
 	}
 	s.pairMu.Unlock()

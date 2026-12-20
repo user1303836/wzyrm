@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -706,4 +708,317 @@ func TestSixDigitCodePairingHTTPAndRateLimits(t *testing.T) {
 		t.Fatalf("POST /pairing/request with verify_code = %d %s, want 200", r.Code, r.Body.String())
 	}
 	_ = sess3
+}
+
+func TestTailscaleSecurityAuditRegressions(t *testing.T) {
+	t.Run("multi-header X-Forwarded-For bypass rejected on tailscale-request and code rate limit", func(t *testing.T) {
+		s, database := newTestServer(t)
+		s.cfg.Tailscale.Mode = "serve"
+		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+			return model.TailscaleStatus{
+				Mode:          "serve",
+				Installed:     true,
+				Connected:     true,
+				DNSName:       "mini.tail6fb64f.ts.net",
+				ServeActive:   true,
+				ServeVerified: true,
+				ServeURL:      "https://mini.tail6fb64f.ts.net",
+			}
+		})
+		s.SetTailscaleCacheTTL(0)
+		h := s.Handler()
+		payload := []byte(`{"device_name":"Spoofer","device_kind":"desktop","device_platform":"macOS"}`)
+
+		// Spoofed first X-Forwarded-For header + real non-Tailscale second header added by proxy.
+		for _, ep := range []string{"/api/v1/pairing/tailscale-request", "/api/v1/pairing/nearby-request"} {
+			req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(string(payload)))
+			req.RemoteAddr = "127.0.0.1:53001"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Tailscale-User-Login", "attacker@example.com")
+			req.Header.Set("X-Forwarded-Proto", "https")
+			req.Header.Add("X-Forwarded-For", "100.64.0.8")
+			req.Header.Add("X-Forwarded-For", "203.0.113.9")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("multi-header XFF on %s = %d, want 403", ep, rec.Code)
+			}
+		}
+
+		// Rotating spoofed first X-Forwarded-For header cannot bypass 429 code rate limit when proxy appends real peer in second header.
+		_, sess, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badCode := "000000"
+		if strings.ReplaceAll(sess.VerifyCode, " ", "") == badCode {
+			badCode = "999999"
+		}
+		for i := 0; i < 6; i++ {
+			body, _ := json.Marshal(map[string]string{"verify_code": badCode, "device_name": "Attacker"})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/pairing/request-by-code", strings.NewReader(string(body)))
+			req.RemoteAddr = "127.0.0.1:53010"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Add("X-Forwarded-For", "100.64.9."+strconv.Itoa(i+1))
+			req.Header.Add("X-Forwarded-For", "100.64.0.77")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			want := http.StatusNotFound
+			if i == 5 {
+				want = http.StatusTooManyRequests
+			}
+			if rec.Code != want {
+				t.Fatalf("multi-header XFF attempt %d = %d, want %d", i+1, rec.Code, want)
+			}
+		}
+	})
+
+	t.Run("mode=none and embedded tsnet-only never trust loopback Serve headers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mode   string
+			status model.TailscaleStatus
+		}{
+			{
+				name: "mode none",
+				mode: "none",
+				status: model.TailscaleStatus{
+					Mode:          "serve",
+					Installed:     true,
+					Connected:     true,
+					DNSName:       "mini.tail6fb64f.ts.net",
+					ServeActive:   true,
+					ServeVerified: true,
+					ServeURL:      "https://mini.tail6fb64f.ts.net",
+				},
+			},
+			{
+				name: "embedded tsnet only",
+				mode: "auto",
+				status: model.TailscaleStatus{
+					Mode:           "tsnet",
+					Installed:      true,
+					Connected:      true,
+					DNSName:        "wzyrm.tail6fb64f.ts.net",
+					EmbeddedActive: true,
+					ServeActive:    true,
+					ServeVerified:  true,
+					ServeURL:       "https://wzyrm.tail6fb64f.ts.net",
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, database := newTestServer(t)
+				s.cfg.Tailscale.Mode = tc.mode
+				s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus { return tc.status })
+				s.SetTailscaleCacheTTL(0)
+				h := s.Handler()
+
+				// Loopback Serve headers must be rejected with 403 on tailscale-request.
+				rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/tailscale-request", "127.0.0.1:53100",
+					[]byte(`{"device_name":"Spoof","device_kind":"desktop","device_platform":"macOS"}`),
+					map[string]string{
+						"Content-Type":         "application/json",
+						"Tailscale-User-Login": "jeremy@example.com",
+						"X-Forwarded-For":      "100.64.0.15",
+						"X-Forwarded-Proto":    "https",
+					},
+				)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s loopback Serve headers = %d, want 403", tc.name, rec.Code)
+				}
+
+				// Loopback caller rotating X-Forwarded-For must STILL hit 429 on 6th attempt.
+				_, sess, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				badCode := "111111"
+				if strings.ReplaceAll(sess.VerifyCode, " ", "") == badCode {
+					badCode = "222222"
+				}
+				for i := 0; i < 6; i++ {
+					body, _ := json.Marshal(map[string]string{"verify_code": badCode, "device_name": "Spoof"})
+					r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", "127.0.0.1:53110", body, map[string]string{
+						"Content-Type":    "application/json",
+						"X-Forwarded-For": "100.64.5." + strconv.Itoa(i+1),
+					})
+					want := http.StatusNotFound
+					if i == 5 {
+						want = http.StatusTooManyRequests
+					}
+					if r.Code != want {
+						t.Fatalf("%s attempt %d = %d, want %d", tc.name, i+1, r.Code, want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("direct Tailscale CGNAT rejected on non-Tailscale local interface", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		s.cfg.Tailscale.Mode = "serve"
+		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+			return model.TailscaleStatus{
+				Mode:        "serve",
+				Installed:   true,
+				Connected:   true,
+				DNSName:     "mini.tail6fb64f.ts.net",
+				ServeActive: true,
+				ServeURL:    "https://mini.tail6fb64f.ts.net",
+			}
+		})
+		h := s.Handler()
+		payload := `{"device_name":"CGNAT Peer","device_kind":"desktop","device_platform":"macOS"}`
+
+		// Non-Tailscale local socket (LAN IP) -> MUST return 403!
+		lanLocal := &net.TCPAddr{IP: net.IPv4(192, 168, 1, 5), Port: 7433}
+		for _, ep := range []string{"/api/v1/pairing/tailscale-request", "/api/v1/pairing/nearby-request"} {
+			req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(payload))
+			req.RemoteAddr = "100.64.1.9:51234"
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, lanLocal)))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("CGNAT peer hitting LAN socket on %s = %d, want 403", ep, rec.Code)
+			}
+		}
+
+		// Tailscale local socket -> accepted!
+		tsLocal := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 1), Port: 7433}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/pairing/tailscale-request", strings.NewReader(payload))
+		req.RemoteAddr = "100.64.1.9:51235"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, tsLocal)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("CGNAT peer hitting Tailscale socket = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("verifiedTailscaleURL requires non-empty matching DNSName", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+			return model.TailscaleStatus{
+				Mode:          "serve",
+				Installed:     true,
+				Connected:     true,
+				DNSName:       "",
+				ServeActive:   true,
+				ServeVerified: true,
+				ServeURL:      "https://mini.tail6fb64f.ts.net",
+			}
+		})
+		if got := s.verifiedTailscaleURL(t.Context()); got != "" {
+			t.Fatalf("verifiedTailscaleURL with empty DNSName = %q, want empty", got)
+		}
+	})
+
+	t.Run("concurrent burst of wrong 6-digit codes respects strict 5-attempt cap under -race", func(t *testing.T) {
+		s, database := newTestServer(t)
+		h := s.Handler()
+		_, sess, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badCode := "123456"
+		if strings.ReplaceAll(sess.VerifyCode, " ", "") == badCode {
+			badCode = "654321"
+		}
+		body, _ := json.Marshal(map[string]string{"verify_code": badCode, "device_name": "Burst"})
+
+		const burst = 10
+		codes := make([]int, burst)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(burst)
+		for i := 0; i < burst; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", "203.0.113.88:55000", body, map[string]string{
+					"Content-Type": "application/json",
+				})
+				codes[idx] = rec.Code
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var notFound, tooMany int
+		for _, c := range codes {
+			switch c {
+			case http.StatusNotFound:
+				notFound++
+			case http.StatusTooManyRequests:
+				tooMany++
+			default:
+				t.Fatalf("unexpected burst status %d (all=%v)", c, codes)
+			}
+		}
+		if notFound != pairingCodeRateLimitMax || tooMany != burst-pairingCodeRateLimitMax {
+			t.Fatalf("burst results: 404=%d 429=%d, want 404=%d 429=%d", notFound, tooMany, pairingCodeRateLimitMax, burst-pairingCodeRateLimitMax)
+		}
+
+		// Verify expired entries are deleted from rate maps instead of lingering.
+		s.pairMu.Lock()
+		s.pairCodeRate["stale-ip"] = []time.Time{time.Now().Add(-10 * time.Minute)}
+		limited := s.isPairingCodeRateLimitedLocked("stale-ip")
+		_, stillPresent := s.pairCodeRate["stale-ip"]
+		s.pairMu.Unlock()
+		if limited || stillPresent {
+			t.Fatalf("stale rate key not pruned: limited=%v stillPresent=%v", limited, stillPresent)
+		}
+	})
+
+	t.Run("owner GET /pairing/{id} preserves transport metadata while public poll omits it", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		s.cfg.Tailscale.Mode = "serve"
+		s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+			return model.TailscaleStatus{
+				Mode:        "serve",
+				Installed:   true,
+				Connected:   true,
+				DNSName:     "mini.tail6fb64f.ts.net",
+				ServeActive: true,
+				ServeURL:    "https://mini.tail6fb64f.ts.net",
+			}
+		})
+		h := s.Handler()
+		reqRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/tailscale-request", "127.0.0.1:53200",
+			[]byte(`{"device_name":"Studio Air","device_kind":"desktop","device_platform":"macOS"}`),
+			map[string]string{
+				"Content-Type":         "application/json",
+				"Tailscale-User-Login": "jeremy@example.com",
+				"X-Forwarded-For":      "100.64.0.22",
+				"X-Forwarded-Proto":    "https",
+			},
+		)
+		if reqRec.Code != http.StatusOK {
+			t.Fatalf("tailscale-request = %d %s", reqRec.Code, reqRec.Body.String())
+		}
+		var started struct {
+			ID        string `json:"id"`
+			PairToken string `json:"pair_token"`
+		}
+		_ = json.Unmarshal(reqRec.Body.Bytes(), &started)
+
+		ownerRec := doReq(h, http.MethodGet, "/api/v1/pairing/"+started.ID, nil, nil)
+		if ownerRec.Code != http.StatusOK {
+			t.Fatalf("GET /pairing/%s = %d", started.ID, ownerRec.Code)
+		}
+		var ownerResp struct {
+			Transport     string `json:"transport"`
+			TailscaleUser string `json:"tailscale_user"`
+		}
+		_ = json.Unmarshal(ownerRec.Body.Bytes(), &ownerResp)
+		if ownerResp.Transport != "tailscale" || ownerResp.TailscaleUser != "jeremy@example.com" {
+			t.Fatalf("owner GET /pairing/{id} missing metadata: %+v", ownerResp)
+		}
+
+		pollRec := doReqRemote(h, http.MethodGet, "/api/v1/pairing/poll?id="+started.ID+"&pair_token="+started.PairToken, "100.64.0.22:53201", nil, nil)
+		if strings.Contains(pollRec.Body.String(), "tailscale_user") || strings.Contains(pollRec.Body.String(), "transport") {
+			t.Fatalf("public /poll leaked internal pairing metadata: %s", pollRec.Body.String())
+		}
+	})
 }
