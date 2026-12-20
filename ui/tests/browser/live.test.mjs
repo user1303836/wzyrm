@@ -3558,6 +3558,34 @@ test('Audio Space acts on the focused button or sample even when another track w
   await page.getByRole('dialog', { name: 'Settings' }).waitFor();
 });
 
+test('Sample Editor retries a failed AudioWorklet load after reopening and releases module URLs', async t => {
+  await uploadStudioPad('Worklet-retry.wav');
+  const page = await openPage(t);
+  await page.evaluate(() => {
+    const original = AudioWorklet.prototype.addModule;
+    window.moduleURLs = [];
+    AudioWorklet.prototype.addModule = function (url, options) {
+      window.moduleURLs.push(url);
+      if (window.moduleURLs.length === 1) return Promise.reject(new Error('Temporary worklet failure'));
+      return original.call(this, url, options);
+    };
+  });
+  const open = page.getByRole('button', { name: 'Open Sample Editor for Worklet-retry.wav' });
+  const editor = page.getByRole('dialog', { name: 'Sample Editor' });
+  const close = editor.getByRole('button', { name: 'Close Sample Editor' });
+  await open.click();
+  await editor.getByText('Temporary worklet failure').waitFor();
+  await close.click();
+  await open.click();
+  await editor.locator('button.gate:enabled').waitFor({ timeout: 2000 });
+  await close.click();
+  await open.click();
+  await editor.locator('button.gate:enabled').waitFor({ timeout: 2000 });
+  await close.click();
+  assert.deepEqual(await page.evaluate(() => Promise.all(window.moduleURLs.map(url =>
+    fetch(url).then(() => 'live', () => 'released')))), ['released', 'released']);
+});
+
 test('Sample Editor Space activates focused controls and still auditions from the waveform', async t => {
   await uploadStudioPad('Gate.wav');
   const page = await openPage(t);
