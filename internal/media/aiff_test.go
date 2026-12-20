@@ -59,6 +59,48 @@ func TestAIFFPreviewRanges(t *testing.T) {
 			}
 		}
 	}
+	t.Run("24-bit range across conversion blocks", func(t *testing.T) {
+		raw := bytes.Repeat([]byte("ABCDEF"), 12000)
+		b := build(3, "", raw)
+		r, err := AIFFPreview(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Seek(45, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, 65539)
+		if _, err := io.ReadFull(r, got); err != nil || !bytes.Equal(got, bytes.Repeat([]byte("CBAFED"), 12000)[1:1+len(got)]) {
+			t.Fatalf("misaligned PCM range: %v", err)
+		}
+	})
+	aifc := build(2, "sowt", []byte("1234"))
+	second := build(2, "NONE", []byte("1234"))
+	commEnd := 20 + be.Uint32(aifc[16:])
+	duplicate := chunk("FORM", append(bytes.Clone(aifc[8:commEnd]), second[12:]...))
+	ssnd := aifc[bytes.Index(aifc, []byte("SSND")):]
+	duplicateSound := chunk("FORM", append(bytes.Clone(aifc[8:]), ssnd...))
+	reversed := chunk("FORM", append(append([]byte("AIFC"), ssnd...), aifc[12:commEnd]...))
+	if _, err := AIFFPreview(bytes.NewReader(reversed), int64(len(reversed))); err != nil {
+		t.Fatalf("sound before common chunk: %v", err)
+	}
+	badRate := build(2, "", []byte("1234"))
+	be.PutUint16(badRate[28:], 0x400f)
+	be.PutUint64(badRate[30:], 0x5dc0000000000000)
+	missingPad := build(1, "", []byte("123"))
+	be.PutUint32(missingPad[4:], uint32(len(missingPad)-9))
+	badOffset := build(2, "", []byte("1234"))
+	be.PutUint32(badOffset[bytes.Index(badOffset, []byte("SSND"))+8:], 0xffffffff)
+	for name, b := range map[string][]byte{
+		"conflicting COMM": duplicate, "duplicate SSND": duplicateSound, "unnormalized rate": badRate,
+		"missing SSND padding": missingPad, "impossible offset": badOffset,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := AIFFPreview(bytes.NewReader(b), int64(len(b))); err == nil {
+				t.Fatal("invalid AIFF accepted")
+			}
+		})
+	}
 	bad := build(2, "", []byte("1234"))
 	be.PutUint32(bad[22:], 0xffffffff)
 	for _, b := range [][]byte{nil, bad, bad[:30], build(2, "fl32", []byte("1234")), build(5, "", []byte("12345"))} {
