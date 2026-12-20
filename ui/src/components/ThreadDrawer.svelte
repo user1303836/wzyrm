@@ -111,6 +111,12 @@
     return itemInViewport(viewportEl, id);
   }
 
+  export function revealReply(id: string) {
+    const card = repliesEl?.querySelector<HTMLElement>(`article[data-item-id="${CSS.escape(id)}"]`);
+    if (card) replyScroll.center(card);
+    return card;
+  }
+
   $effect(() => {
     if (parentId && viewportEl && repliesEl) return replyScroll.attach(viewportEl, repliesEl);
   });

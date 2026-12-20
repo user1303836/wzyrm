@@ -291,6 +291,26 @@ test('lens preferences and favorites survive a cached startup followed by a fres
   assert.equal((await side.boundingBox()).width, 240);
 });
 
+test('an undecodable staged Photoshop image falls back to a removable file tile', async t => {
+  const page = await openPage(t);
+  const psd = Buffer.alloc(43);
+  psd.write('8BPS');
+  psd.writeUInt16BE(1, 4);
+  psd.writeUInt16BE(3, 12);
+  psd.writeUInt32BE(1, 14);
+  psd.writeUInt32BE(1, 18);
+  psd.writeUInt16BE(8, 22);
+  psd.writeUInt16BE(3, 24);
+  await page.locator('main input[type=file]').setInputFiles({
+    name: 'Cyan proof.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: psd
+  });
+  const tile = page.locator('[data-staged-file="Cyan proof.psd"]');
+  await tile.getByText(/PSD ·/i).waitFor();
+  assert.equal(await tile.locator('img').count(), 0);
+  await tile.getByRole('button', { name: 'Remove Cyan proof.psd' }).click();
+  await tile.waitFor({ state: 'detached' });
+});
+
 test('a rejected save keeps the draft and staged file until a successful retry', async t => {
   const page = await openPage(t);
   const composer = page.locator('main textarea');
@@ -1120,6 +1140,30 @@ async function find(page, query) {
   await page.locator('#qf-results[aria-busy="false"]').waitFor();
   return input;
 }
+
+test('Quick Find opens direct and nested replies with their parent and keeps channel saves separate', async t => {
+  const page = await openPage(t);
+  let parent = await save(page, 'Review the recordings');
+  for (const query of ['outermicrophone', 'innerrecording']) {
+    const res = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+    const thread_id = (await res.json()).id;
+    const reply = await save(page, query, { thread_id });
+    const input = await find(page, query);
+    await input.press('Enter');
+    const drawer = page.locator('[data-drawer-thread="' + thread_id + '"]');
+    await drawer.locator('article[data-item-id="' + reply.id + '"]').waitFor();
+    assert.equal(await drawer.getAttribute('data-drawer-parent'), parent.id);
+    assert.ok(!page.url().includes('/thread/'));
+    await page.keyboard.press('Escape');
+    await drawer.waitFor({ state: 'detached' });
+    parent = reply;
+  }
+  const main = page.locator('main textarea').first();
+  await main.fill('This belongs in the main channel');
+  const posted = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await main.press('Enter');
+  assert.ok(!(await (await posted).json()).thread_id);
+});
 
 test('Quick Find stops offering edited and deleted hits while the query stays open', async t => {
   const page = await openPage(t);

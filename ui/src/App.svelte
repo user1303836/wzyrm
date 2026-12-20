@@ -84,6 +84,7 @@
     fetchBootstrap,
     fetchChannels,
     fetchChannelItems,
+    fetchChannelThreads,
     fetchItemsPage,
     type PageCursor,
     fetchItem,
@@ -1310,6 +1311,11 @@
     if (focusedItemId !== noteMatch.id || quickFind) {
       noteMatch = undefined;
       return;
+    }
+    if (activeReplyParent) {
+      const reply = threadDrawerRef?.revealReply(noteMatch.id);
+      if (reply) return highlightPassage(reply.querySelector<HTMLElement>('[data-message-body]') ?? reply, noteMatch.match,
+        reply.closest<HTMLElement>('[data-drawer-scroll]') ?? undefined, 'note-match');
     }
     const card = feedViewportEl?.querySelector<HTMLElement>(`article[data-item-id="${CSS.escape(noteMatch.id)}"]`);
     if (!card || !feedViewportEl) return;
@@ -4315,6 +4321,38 @@
         return;
       }
     }
+    const channel = currentChannels.resolve(item.channel_id, item.channel_slug);
+    if (channel && item.thread_id && !channel.threads?.some(thread => thread.id === item.thread_id)) {
+      // Bootstrap lists standalone threads only. Replies belong in their parent's drawer.
+      overlayRequest?.abort();
+      const request = overlayRequest = new AbortController();
+      const library = activeLibraryId;
+      try {
+        const threads = await fetchChannelThreads(channel.id, request.signal);
+        const thread = threads.find(row => row.id === item.thread_id);
+        if (!thread) throw new Error('Missing thread');
+        if (thread.parent_item_id) {
+          const parent = await fetchItem(thread.parent_item_id, request.signal);
+          if (request.signal.aborted || library !== activeLibraryId) return;
+          if (parent.reply_thread_id !== thread.id) throw new Error('Thread changed');
+          if (parent.thread_id) {
+            await selectNav({ kind: 'channel', slug: channel.slug }, { initial });
+          } else {
+            await jumpToFeedItem(parent, initial);
+          }
+          if (library !== activeLibraryId || activeNav.kind !== 'channel' || activeNav.slug !== channel.slug || activeNav.threadId) return;
+          await openReplyThread(parent, item);
+          if (activeReplyParent?.id !== parent.id) return;
+          focusedItemId = item.id;
+          await tick();
+          threadDrawerRef?.revealReply(item.id);
+          return;
+        }
+      } catch {
+        if (!request.signal.aborted && library === activeLibraryId) showToast('Could not open this conversation.');
+        return;
+      }
+    }
     return jumpToFeedItem(item, initial);
   }
 
@@ -5180,7 +5218,7 @@
     }
   }
 
-  async function openReplyThread(item: Item) {
+  async function openReplyThread(item: Item, target?: Item) {
     const reqSeq = ++repliesRequestSeq;
     closeDrawers();
     activeReplyParent = item;
@@ -5198,7 +5236,7 @@
         if (!channel) throw new Error('This channel is unavailable.');
         const list = await fetchChannelItems(channel, { threadId: item.reply_thread_id, repliesOnly: true, limit: 100 });
         if (reqSeq !== repliesRequestSeq || activeReplyParent?.id !== item.id) return;
-        threadReplies = mergeDrawerPage(list, threadReplies, changes)
+        threadReplies = mergeDrawerPage(target ? includeJumpTarget(list, target) : list, threadReplies, changes)
           .sort((a, b) => a.id.localeCompare(b.id));
         repliesError = null;
       } catch (err) {
