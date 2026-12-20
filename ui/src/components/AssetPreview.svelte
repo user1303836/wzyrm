@@ -5,6 +5,7 @@
   import { formatBytes, formatMediaLength } from '../lib/format';
   import { beginNativePointerDrag, isTauri, setBrowserAttachmentDragData } from '../lib/native';
   import { matchedLink } from '../lib/quickFind';
+  import { tabDumpCount } from '../lib/tabResume';
   import { articleContent, articleExcerpt, articleSource } from '../lib/article';
   import { exclusiveVideo } from '../lib/mediaPlayback';
   import type { Attachment, Item } from '../lib/types';
@@ -119,7 +120,7 @@
   {/if}
   {#if item.metadata?.kind === 'tab_dump'}
     <div class="meta"><Icon name="app-window" size={14} /> Tab dump
-      {#if typeof item.metadata.total_tabs === 'number'}<span>{item.metadata.total_tabs} tabs</span>{/if}
+      {#if typeof item.metadata.total_tabs === 'number'}<span>{tabDumpCount(item).label}</span>{/if}
     </div>
   {/if}
   <div class="meta source">

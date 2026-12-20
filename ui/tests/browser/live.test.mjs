@@ -4292,6 +4292,29 @@ test('public shares play PCM AIFF and distinguish long filenames without changin
   assert.ok((await download.body()).equals(audio));
 });
 
+test('Quick Find shows remaining Tab Dump counts after partial and complete extraction', async t => {
+  const page = await openPage(t);
+  const title = 'Seafloor reference brief';
+  const created = await page.request.post('/api/v1/channels/general/tab-dumps', {
+    data: { title, tabs: [1, 2, 3].map(n => ({ url: baseURL + '/seafloor/' + n, title: 'Survey ' + n })) }
+  });
+  const { item } = await created.json();
+  const detail = async () => (await page.request.get('/api/v1/tab-dumps/' + item.id)).json();
+  for (const remaining of [2, 0]) {
+    const { tabs } = await detail();
+    const moved = await page.request.post('/api/v1/items/batch', { data: {
+      item_ids: tabs.slice(remaining).map(tab => tab.id), action: 'move', channel_slug: 'notes', clear_thread: true
+    } });
+    assert.ok(moved.ok());
+    assert.equal((await detail()).stats.unfiled, remaining);
+    const input = await find(page, title);
+    const count = page.locator('[data-wzyrm-part="asset-preview"] .meta').filter({ hasText: 'Tab dump' }).locator('span');
+    await count.waitFor();
+    assert.equal(await count.textContent(), remaining + ' of 3 tabs');
+    await input.press('Escape');
+  }
+});
+
 test('Tab Dump Back from Everything Grid does not promise a return to its source channel', async t => {
   const page = await openPage(t);
   const result = await page.request.post('/api/v1/channels/general/tab-dumps', {

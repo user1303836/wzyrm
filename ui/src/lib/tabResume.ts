@@ -1,6 +1,16 @@
 import type { BrowserWindowTabs } from './native';
 import type { Item } from './types';
 
+export function tabDumpCount(item: Item) {
+  const total = typeof item.metadata?.total_tabs === 'number' ? item.metadata.total_tabs : 0;
+  // Empty threads omit reply_count on the wire.
+  const remaining = item.reply_count ?? (item.reply_thread_id ? 0 : total);
+  const label = total > 0 && remaining !== total
+    ? `${remaining} of ${total} tabs`
+    : `${remaining} ${remaining === 1 ? 'tab' : 'tabs'}`;
+  return { remaining, label };
+}
+
 export function normalizeTabUrl(raw: string) {
   try {
     const url = new URL(raw);
