@@ -11,6 +11,7 @@ pub mod icons;
 pub mod links;
 pub mod open_with;
 pub mod tabs;
+pub mod tailscale;
 pub mod tray;
 pub mod updater;
 pub mod windows;
@@ -128,6 +129,7 @@ pub fn run() {
             hub::check_local_hub,
             hub::start_local_hub,
             hub::stop_local_hub,
+            tailscale::discover_tailscale_hubs,
             updater::get_updater_info,
             updater::check_for_update,
             updater::install_update,
