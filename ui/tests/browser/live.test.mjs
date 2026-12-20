@@ -4026,6 +4026,29 @@ test('an inherited hub pin has an explicit channel action and an independent dev
   assert.equal(await hasPin(), false);
 });
 
+test('Tab Dump Back from Everything Grid does not promise a return to its source channel', async t => {
+  const page = await openPage(t);
+  const result = await page.request.post('/api/v1/channels/general/tab-dumps', {
+    data: { title: 'Dock studies', tabs: [{ url: baseURL + '/dock/1', title: 'Pier' }] }
+  });
+  const { item } = await result.json();
+  await page.getByRole('button', { name: 'Everything', exact: true }).click();
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  const tile = page.locator('[data-tab-dump-tile="' + item.id + '"]');
+  for (const width of [1024, 390]) {
+    await page.setViewportSize({ width, height: 700 });
+    await tile.click();
+    await page.locator('.dump h1').filter({ hasText: 'Dock studies' }).waitFor();
+    const back = page.locator('.dump').getByRole('button', { name: /^Back/ });
+    assert.equal(await back.getAttribute('aria-label'), 'Back');
+    assert.equal(await back.getAttribute('title'), 'Back');
+    assert.doesNotMatch(await back.textContent(), /general/);
+    await back.click();
+    await tile.waitFor();
+    await page.waitForURL('**/#lens/everything');
+  }
+});
+
 test('Back restores the live Tab Dump filter, grid, grouping, selection, destination and scroll', async t => {
   const page = await openPage(t);
   const tabs = Array.from({ length: 24 }, (_, i) => ({
