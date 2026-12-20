@@ -1,6 +1,14 @@
 package tailscale
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestParseStatusJSON(t *testing.T) {
 	raw := []byte(`{
@@ -143,5 +151,126 @@ func TestShareFunnelScope(t *testing.T) {
 				t.Fatalf("got %+v, %v, want shares at %q, public %v", routes, err, tc.want, tc.public)
 			}
 		})
+	}
+}
+
+func TestIsTailscaleIPAndRemoteAddr(t *testing.T) {
+	cases := []struct {
+		addr string
+		want bool
+	}{
+		{"100.64.0.1:443", true},
+		{"100.127.255.254:51234", true},
+		{"100.63.255.255:443", false},
+		{"100.128.0.1:443", false},
+		{"[fd7a:115c:a1e0::1]:54321", true},
+		{"[fd7a:115c:a1e1::1]:54321", false},
+		{"192.168.1.50:7433", false},
+		{"127.0.0.1:7433", false},
+		{"203.0.113.9:80", false},
+		{"not-an-ip", false},
+	}
+	for _, tc := range cases {
+		if got := IsTailscaleRemoteAddr(tc.addr); got != tc.want {
+			t.Errorf("IsTailscaleRemoteAddr(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+	if IsTailscaleIP(nil) {
+		t.Fatal("nil IP must not match Tailscale")
+	}
+}
+
+func TestParsePeersJSONAndBounds(t *testing.T) {
+	var peerJSON []string
+	peerJSON = append(peerJSON,
+		`"self": {"HostName":"self-mac","DNSName":"self-mac.tail1.ts.net.","TailscaleIPs":["100.64.0.1"],"Online":true,"Active":true}`,
+		`"off": {"HostName":"offline-pc","DNSName":"offline-pc.tail1.ts.net.","TailscaleIPs":["100.64.0.2"],"Online":false,"Active":false}`,
+		`"badip": {"HostName":"rawip","DNSName":"100.64.0.9","TailscaleIPs":["100.64.0.9"],"Online":true,"Active":true}`,
+		`"nodot": {"HostName":"nodot","DNSName":"localhost","TailscaleIPs":["100.64.0.10"],"Online":true,"Active":true}`,
+	)
+	for i := 0; i < 40; i++ {
+		active := i == 39
+		peerJSON = append(peerJSON, fmt.Sprintf(
+			`"p%d": {"HostName":"node-%02d","DNSName":"node-%02d.tail1.ts.net.","TailscaleIPs":["100.64.1.%d"],"Online":true,"Active":%v}`,
+			i, i, i, i+1, active,
+		))
+	}
+	raw := fmt.Sprintf(`{"BackendState":"Running","Self":{"DNSName":"self-mac.tail1.ts.net."},"Peer":{%s}}`, strings.Join(peerJSON, ","))
+	connected, selfDNS, peers, err := ParsePeersJSON([]byte(raw))
+	if err != nil || !connected || selfDNS != "self-mac.tail1.ts.net" {
+		t.Fatalf("ParsePeersJSON = connected=%v self=%q err=%v", connected, selfDNS, err)
+	}
+	if len(peers) != MaxPeerProbes {
+		t.Fatalf("expected cap %d, got %d", MaxPeerProbes, len(peers))
+	}
+	if peers[0].DNSName != "node-39.tail1.ts.net" || !peers[0].Active {
+		t.Fatalf("expected active peer prioritized first, got %+v", peers[0])
+	}
+	for _, p := range peers {
+		if p.DNSName == "self-mac.tail1.ts.net" || p.DNSName == "offline-pc.tail1.ts.net" {
+			t.Fatalf("unexpected peer leaked: %+v", p)
+		}
+	}
+
+	// Disconnected tailnet returns no peers
+	if conn, _, ps, err := ParsePeersJSON([]byte(`{"BackendState":"Stopped","Peer":{"a":{"DNSName":"a.ts.net.","Online":true}}}`)); err != nil || conn || len(ps) != 0 {
+		t.Fatalf("disconnected tailnet = conn=%v peers=%v err=%v", conn, ps, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestProbePeersForHubs(t *testing.T) {
+	client := &http.Client{
+		Timeout: 500 * time.Millisecond,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/api/v1/health" || r.URL.Scheme != "https" {
+				t.Errorf("unexpected probe URL: %s", r.URL.String())
+			}
+			body := ""
+			status := http.StatusOK
+			switch r.URL.Hostname() {
+			case "mini.tail1.ts.net":
+				body = `{"ok":true,"service":"wzyrm","version":"0.4.13","library_id":"lib-mini","server_role":"desktop","hub_name":"Jeremy's Mac mini"}`
+			case "nas.tail1.ts.net":
+				body = `{"ok":true,"version":"0.4.12","library_id":"lib-nas","server_role":"nas"}`
+			case "self.tail1.ts.net":
+				body = `{"ok":true,"service":"wzyrm","version":"0.4.13","library_id":"lib-self","server_role":"desktop"}`
+			case "grafana.tail1.ts.net":
+				body = `{"ok":true,"service":"grafana","version":"11.0","library_id":"xyz"}`
+			case "generic.tail1.ts.net":
+				body = `{"ok":true}`
+			default:
+				status = http.StatusNotFound
+				body = `not found`
+			}
+			return &http.Response{
+				StatusCode: status,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	peers := []PeerInfo{
+		{HostName: "mini", DNSName: "mini.tail1.ts.net", TailscaleIPs: []string{"100.64.0.10"}, Online: true},
+		{HostName: "nas", DNSName: "nas.tail1.ts.net", TailscaleIPs: []string{"100.64.0.11"}, Online: true},
+		{HostName: "self", DNSName: "self.tail1.ts.net", TailscaleIPs: []string{"100.64.0.12"}, Online: true},
+		{HostName: "grafana", DNSName: "grafana.tail1.ts.net", TailscaleIPs: []string{"100.64.0.13"}, Online: true},
+		{HostName: "generic", DNSName: "generic.tail1.ts.net", TailscaleIPs: []string{"100.64.0.14"}, Online: true},
+		{HostName: "offline", DNSName: "offline.tail1.ts.net", TailscaleIPs: []string{"100.64.0.15"}, Online: false},
+	}
+
+	hubs := ProbePeersForHubs(context.Background(), peers, "lib-self", client)
+	if len(hubs) != 2 {
+		t.Fatalf("expected 2 valid wzyrm hubs, got %d: %+v", len(hubs), hubs)
+	}
+	if hubs[0].Name != "Jeremy's Mac mini" || hubs[0].URL != "https://mini.tail1.ts.net" || hubs[0].LibraryID != "lib-mini" {
+		t.Fatalf("unexpected hub[0]: %+v", hubs[0])
+	}
+	if hubs[1].Name != "nas" || hubs[1].Role != "nas" || hubs[1].URL != "https://nas.tail1.ts.net" {
+		t.Fatalf("unexpected hub[1]: %+v", hubs[1])
 	}
 }

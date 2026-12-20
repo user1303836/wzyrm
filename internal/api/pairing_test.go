@@ -333,3 +333,377 @@ func TestLANListenerToggleAndRestore(t *testing.T) {
 		t.Fatal("Wi-Fi listener stayed reachable")
 	}
 }
+
+func TestDiscoverNearbyMergesLANAndTailscaleHubs(t *testing.T) {
+	s, database := newTestServer(t)
+	selfID, _ := database.LibraryID(t.Context())
+	s.discoveryScanFn = func(ctx context.Context, self string) []discovery.DiscoveredHub {
+		return []discovery.DiscoveredHub{
+			{
+				Name:        "Mac mini",
+				Host:        "mac-mini.local",
+				IP:          "192.168.1.40",
+				Port:        7433,
+				URL:         "http://192.168.1.40:7433",
+				LibraryID:   "lib-both",
+				Role:        "desktop",
+				PairEnabled: true,
+				Transport:   "lan",
+			},
+			{
+				Name:        "Studio NAS",
+				Host:        "studio-nas.local",
+				IP:          "192.168.1.50",
+				Port:        7433,
+				URL:         "http://192.168.1.50:7433",
+				LibraryID:   "lib-lan-only",
+				Role:        "nas",
+				PairEnabled: true,
+				Transport:   "lan",
+			},
+			{
+				Name:      "Self Hub",
+				URL:       "http://192.168.1.99:7433",
+				LibraryID: selfID,
+				Transport: "lan",
+			},
+		}
+	}
+	s.tailscaleDiscoverFn = func(ctx context.Context, self string) []discovery.DiscoveredHub {
+		return []discovery.DiscoveredHub{
+			{
+				Name:         "Jeremy's Mac mini",
+				Host:         "jeremys-mac-mini.tail6fb64f.ts.net",
+				IP:           "100.64.0.10",
+				Port:         443,
+				URL:          "https://jeremys-mac-mini.tail6fb64f.ts.net",
+				LibraryID:    "lib-both",
+				Role:         "desktop",
+				PairEnabled:  true,
+				Transport:    "tailscale",
+				TailscaleURL: "https://jeremys-mac-mini.tail6fb64f.ts.net",
+			},
+			{
+				Name:         "Self Tailscale",
+				Host:         "self.tail6fb64f.ts.net",
+				URL:          "https://self.tail6fb64f.ts.net",
+				LibraryID:    selfID,
+				Transport:    "tailscale",
+				TailscaleURL: "https://self.tail6fb64f.ts.net",
+			},
+		}
+	}
+
+	rec := doReq(s.Handler(), http.MethodGet, "/api/v1/discovery/nearby", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /discovery/nearby = %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Hubs []discovery.DiscoveredHub `json:"hubs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Hubs) != 2 {
+		t.Fatalf("expected 2 deduplicated hubs (self excluded, dual-transport merged), got %d: %+v", len(resp.Hubs), resp.Hubs)
+	}
+	byID := map[string]discovery.DiscoveredHub{}
+	for _, h := range resp.Hubs {
+		byID[h.LibraryID] = h
+	}
+	both := byID["lib-both"]
+	if both.Transport != "tailscale" || both.URL != "https://jeremys-mac-mini.tail6fb64f.ts.net" || both.TailscaleURL != "https://jeremys-mac-mini.tail6fb64f.ts.net" {
+		t.Fatalf("dual-transport hub should prefer Tailscale, got %+v", both)
+	}
+	lanOnly := byID["lib-lan-only"]
+	if lanOnly.Transport != "lan" || lanOnly.URL != "http://192.168.1.50:7433" {
+		t.Fatalf("LAN-only hub unexpected: %+v", lanOnly)
+	}
+}
+
+func TestTailscalePairingRequestAuthBoundaries(t *testing.T) {
+	s, _ := newTestServer(t)
+	tsStatus := model.TailscaleStatus{
+		Mode:        "serve",
+		Installed:   true,
+		Connected:   true,
+		DNSName:     "mini.tail6fb64f.ts.net",
+		ServeActive: true,
+		ServeURL:    "https://mini.tail6fb64f.ts.net",
+	}
+	s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus { return tsStatus })
+	s.SetTailscaleCacheTTL(0)
+	h := s.Handler()
+	sub := s.bus.Subscribe(nil, 32)
+	defer s.bus.Unsubscribe(sub)
+
+	payload := []byte(`{"device_name":"Work MacBook","device_kind":"desktop","device_platform":"macOS"}`)
+
+	// 1. Spoofed Tailscale-User-Login from non-loopback IPs MUST ALWAYS return 403!
+	for _, untrusted := range []string{"203.0.113.5:50001", "192.168.1.45:50002", "100.64.0.8:50003"} {
+		for _, ep := range []string{"/api/v1/pairing/nearby-request", "/api/v1/pairing/tailscale-request"} {
+			rec := doReqRemote(h, http.MethodPost, ep, untrusted, payload, map[string]string{
+				"Content-Type":         "application/json",
+				"Tailscale-User-Login": "attacker@example.com",
+				"X-Forwarded-For":      "100.64.0.8",
+			})
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("spoofed header from %s on %s = %d, want 403", untrusted, ep, rec.Code)
+			}
+		}
+	}
+
+	// 2. Spoofed Tailscale-User-Login from loopback with public X-Forwarded-For MUST return 403!
+	if rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/nearby-request", "127.0.0.1:50004", payload, map[string]string{
+		"Content-Type":         "application/json",
+		"Tailscale-User-Login": "attacker@example.com",
+		"X-Forwarded-For":      "203.0.113.99",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("public X-Forwarded-For with Tailscale-User-Login = %d, want 403", rec.Code)
+	}
+
+	// 3. Genuine loopback Tailscale Serve request succeeds even with LAN discovery OFF!
+	serveRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/nearby-request", "127.0.0.1:50005", payload, map[string]string{
+		"Content-Type":         "application/json",
+		"Tailscale-User-Login": "jeremy@example.com",
+		"X-Forwarded-For":      "100.64.0.12",
+		"X-Forwarded-Proto":    "https",
+	})
+	if serveRec.Code != http.StatusOK {
+		t.Fatalf("genuine tailscale serve nearby-request = %d %s, want 200", serveRec.Code, serveRec.Body.String())
+	}
+	select {
+	case ev := <-sub.C:
+		p := ev.Payload.(map[string]any)
+		if ev.Type != "pairing.requested" || p["transport"] != "tailscale" || p["tailscale_user"] != "jeremy@example.com" {
+			t.Fatalf("unexpected WS event: %+v", ev)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("missing pairing.requested WS event")
+	}
+
+	// 4. Genuine direct Tailscale CGNAT & ULA peers succeed when Tailscale is enabled.
+	for _, peer := range []string{"100.64.0.20:51001", "[fd7a:115c:a1e0::42]:51002"} {
+		rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/tailscale-request", peer, payload, map[string]string{
+			"Content-Type": "application/json",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tailscale peer %s = %d %s, want 200", peer, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. Genuine tsnet WhoIs resolver succeeds when embedded tsnet is active.
+	tsStatus = model.TailscaleStatus{
+		Mode:           "tsnet",
+		Installed:      true,
+		Connected:      true,
+		EmbeddedActive: true,
+		ServeActive:    true,
+		ServeURL:       "https://wzyrm.tail6fb64f.ts.net",
+	}
+	s.resolver = func(r *http.Request) (string, bool) { return "tsnet-user@example.com", true }
+	tsnetRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/tailscale-request", "100.64.0.77:51003", payload, map[string]string{
+		"Content-Type": "application/json",
+	})
+	if tsnetRec.Code != http.StatusOK {
+		t.Fatalf("tsnet resolver request = %d %s, want 200", tsnetRec.Code, tsnetRec.Body.String())
+	}
+
+	// 6. Tailscale disabled MUST reject ALL Tailscale routes with 403!
+	tsStatus = model.TailscaleStatus{Mode: "serve", Installed: true, Connected: false, ServeActive: false}
+	for _, tc := range []struct {
+		remote  string
+		headers map[string]string
+	}{
+		{"127.0.0.1:52001", map[string]string{"Content-Type": "application/json", "Tailscale-User-Login": "jeremy@example.com"}},
+		{"100.64.0.20:52002", map[string]string{"Content-Type": "application/json"}},
+		{"[fd7a:115c:a1e0::42]:52003", map[string]string{"Content-Type": "application/json"}},
+	} {
+		rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/nearby-request", tc.remote, payload, tc.headers)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("Tailscale disabled remote=%s = %d, want 403", tc.remote, rec.Code)
+		}
+	}
+
+	// 7. /tailscale-request rejects LAN-only peer even when LAN discovery is ON!
+	s.lan.enabled.Store(true)
+	if rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/tailscale-request", "192.168.1.50:52004", payload, map[string]string{
+		"Content-Type": "application/json",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("LAN peer on /tailscale-request = %d, want 403", rec.Code)
+	}
+}
+
+func TestLANToTailscaleURLUpgradeOnlyPostApproval(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.lan.enabled.Store(true)
+	const tsURL = "https://mini.tail6fb64f.ts.net"
+	s.SetTailscaleProbe(func(context.Context) model.TailscaleStatus {
+		return model.TailscaleStatus{
+			Mode:        "serve",
+			Installed:   true,
+			Connected:   true,
+			DNSName:     "mini.tail6fb64f.ts.net",
+			ServeActive: true,
+			ServeURL:    tsURL,
+		}
+	})
+	h := s.Handler()
+
+	// Health must NEVER leak tailscale_url.
+	healthRec := doReqRemote(h, http.MethodGet, "/api/v1/health", "192.168.1.60:40001", nil, nil)
+	if strings.Contains(healthRec.Body.String(), "tailscale_url") || strings.Contains(healthRec.Body.String(), tsURL) {
+		t.Fatalf("/health leaked tailscale_url: %s", healthRec.Body.String())
+	}
+
+	// LAN nearby-request must NOT leak tailscale_url before approval.
+	reqRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/nearby-request", "192.168.1.60:40002",
+		[]byte(`{"device_name":"Laptop","device_kind":"desktop","device_platform":"macOS"}`),
+		map[string]string{"Content-Type": "application/json"},
+	)
+	if reqRec.Code != http.StatusOK {
+		t.Fatalf("nearby-request = %d %s", reqRec.Code, reqRec.Body.String())
+	}
+	if strings.Contains(reqRec.Body.String(), "tailscale_url") || strings.Contains(reqRec.Body.String(), tsURL) {
+		t.Fatalf("nearby-request leaked tailscale_url pre-approval: %s", reqRec.Body.String())
+	}
+	var started struct {
+		ID        string `json:"id"`
+		PairToken string `json:"pair_token"`
+	}
+	_ = json.Unmarshal(reqRec.Body.Bytes(), &started)
+
+	// Poll BEFORE approval must NOT include tailscale_url.
+	pollBefore := doReqRemote(h, http.MethodGet, "/api/v1/pairing/poll?id="+started.ID+"&pair_token="+started.PairToken, "192.168.1.60:40003", nil, nil)
+	if pollBefore.Code != http.StatusOK || strings.Contains(pollBefore.Body.String(), "tailscale_url") {
+		t.Fatalf("poll before approval leaked tailscale_url: %d %s", pollBefore.Code, pollBefore.Body.String())
+	}
+
+	// Owner approves -> poll & claim now include verified tailscale_url!
+	if appRec := doReq(h, http.MethodPost, "/api/v1/pairing/"+started.ID+"/approve", nil, nil); appRec.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", appRec.Code, appRec.Body.String())
+	}
+	pollAfter := doReqRemote(h, http.MethodGet, "/api/v1/pairing/poll?id="+started.ID+"&pair_token="+started.PairToken, "192.168.1.60:40004", nil, nil)
+	var pollResp struct {
+		Status       string `json:"status"`
+		TailscaleURL string `json:"tailscale_url"`
+	}
+	_ = json.Unmarshal(pollAfter.Body.Bytes(), &pollResp)
+	if pollResp.Status != "approved" || pollResp.TailscaleURL != tsURL {
+		t.Fatalf("poll after approval missing tailscale_url: %+v", pollResp)
+	}
+
+	claimBody, _ := json.Marshal(map[string]string{"id": started.ID, "pair_token": started.PairToken})
+	claimRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/claim", "192.168.1.60:40005", claimBody, map[string]string{"Content-Type": "application/json"})
+	var claimResp struct {
+		SessionToken string `json:"session_token"`
+		TailscaleURL string `json:"tailscale_url"`
+	}
+	_ = json.Unmarshal(claimRec.Body.Bytes(), &claimResp)
+	if claimRec.Code != http.StatusOK || claimResp.SessionToken == "" || claimResp.TailscaleURL != tsURL {
+		t.Fatalf("claim missing tailscale_url: %d %+v", claimRec.Code, claimResp)
+	}
+}
+
+func TestSixDigitCodePairingHTTPAndRateLimits(t *testing.T) {
+	s, database := newTestServer(t)
+	h := s.Handler()
+	sub := s.bus.Subscribe(nil, 32)
+	defer s.bus.Unsubscribe(sub)
+
+	// 1. Happy path with explicit approval required + no hijack + code alone never claims.
+	origToken, sess, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeBody, _ := json.Marshal(map[string]string{
+		"verify_code":     sess.VerifyCode,
+		"device_name":     "Second Mac",
+		"device_kind":     "desktop",
+		"device_platform": "macOS",
+	})
+	rec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", "198.51.100.10:41001", codeBody, map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request-by-code = %d %s", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		ID         string `json:"id"`
+		PairToken  string `json:"pair_token"`
+		VerifyCode string `json:"verify_code"`
+		Status     string `json:"status"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &started)
+	if started.ID != sess.ID || started.PairToken == "" || started.PairToken == origToken || started.Status != "requested" {
+		t.Fatalf("unexpected request-by-code resp: %+v", started)
+	}
+
+	// Second caller cannot hijack already-requested session with same code.
+	if hijack := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", "198.51.100.11:41002", codeBody, map[string]string{"Content-Type": "application/json"}); hijack.Code != http.StatusNotFound {
+		t.Fatalf("hijack request-by-code = %d, want 404", hijack.Code)
+	}
+	// Claim before approval fails with 409.
+	claimBody, _ := json.Marshal(map[string]string{"id": started.ID, "pair_token": started.PairToken})
+	if preClaim := doReqRemote(h, http.MethodPost, "/api/v1/pairing/claim", "198.51.100.10:41003", claimBody, map[string]string{"Content-Type": "application/json"}); preClaim.Code != http.StatusConflict {
+		t.Fatalf("claim before approval = %d, want 409", preClaim.Code)
+	}
+	// Approve -> claim succeeds and authenticates!
+	if app := doReq(h, http.MethodPost, "/api/v1/pairing/"+started.ID+"/approve", nil, nil); app.Code != http.StatusOK {
+		t.Fatalf("approve = %d", app.Code)
+	}
+	// verify_code alone cannot claim.
+	codeAsToken, _ := json.Marshal(map[string]string{"id": started.ID, "pair_token": strings.ReplaceAll(sess.VerifyCode, " ", "")})
+	if badClaim := doReqRemote(h, http.MethodPost, "/api/v1/pairing/claim", "198.51.100.10:41004", codeAsToken, map[string]string{"Content-Type": "application/json"}); badClaim.Code != http.StatusNotFound {
+		t.Fatalf("claim with verify_code as token = %d, want 404", badClaim.Code)
+	}
+	claimRec := doReqRemote(h, http.MethodPost, "/api/v1/pairing/claim", "198.51.100.10:41005", claimBody, map[string]string{"Content-Type": "application/json"})
+	if claimRec.Code != http.StatusOK {
+		t.Fatalf("claim after approval = %d %s", claimRec.Code, claimRec.Body.String())
+	}
+
+	// 2. Session invalidation after 5 failed attempts across 5 different IPs.
+	_, sess2, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCode := "000 000"
+	if sess2.VerifyCode == badCode {
+		badCode = "999 999"
+	}
+	badBody, _ := json.Marshal(map[string]string{"verify_code": badCode, "device_name": "Brute"})
+	for i := 0; i < 5; i++ {
+		ip := "198.51.100." + string(rune('2'+i)) + "0:42000"
+		if r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", ip, badBody, map[string]string{"Content-Type": "application/json"}); r.Code != http.StatusNotFound {
+			t.Fatalf("attempt %d = %d, want 404", i+1, r.Code)
+		}
+	}
+	realBody2, _ := json.Marshal(map[string]string{"verify_code": sess2.VerifyCode, "device_name": "Real"})
+	if r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", "198.51.100.99:42006", realBody2, map[string]string{"Content-Type": "application/json"}); r.Code != http.StatusNotFound {
+		t.Fatalf("real code after 5 misses should fail (session invalidated), got %d", r.Code)
+	}
+
+	// 3. Per-IP rate limit (5 failed attempts -> 429 on 6th attempt even for a brand-new valid session).
+	_, sess3, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const attackerIP = "203.0.113.55:43000"
+	for i := 0; i < 5; i++ {
+		if r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", attackerIP, badBody, map[string]string{"Content-Type": "application/json"}); r.Code != http.StatusNotFound {
+			t.Fatalf("attacker attempt %d = %d, want 404", i+1, r.Code)
+		}
+	}
+	_, sess4, err := database.CreatePairingSession(t.Context(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realBody4, _ := json.Marshal(map[string]string{"verify_code": sess4.VerifyCode, "device_name": "Attacker"})
+	if r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request-by-code", attackerIP, realBody4, map[string]string{"Content-Type": "application/json"}); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt from rate-limited IP = %d, want 429", r.Code)
+	}
+
+	// 4. Verify POST /api/v1/pairing/request also supports verify_code fallback cleanly from a fresh IP.
+	if r := doReqRemote(h, http.MethodPost, "/api/v1/pairing/request", "198.51.100.77:44000", realBody4, map[string]string{"Content-Type": "application/json"}); r.Code != http.StatusOK {
+		t.Fatalf("POST /pairing/request with verify_code = %d %s, want 200", r.Code, r.Body.String())
+	}
+	_ = sess3
+}

@@ -316,3 +316,85 @@ func TestLegacyApprovedPairingCannotReactivateRevokedOrUsedDevice(t *testing.T) 
 		}
 	}
 }
+
+func TestRequestPairingByCodeLifecycleAndSecurity(t *testing.T) {
+	ctx := t.Context()
+	d := openTestDB(t)
+
+	// NormalizeVerifyCode validation
+	if digits, ok := NormalizeVerifyCode("482 910"); !ok || digits != "482910" {
+		t.Fatalf("NormalizeVerifyCode spaced = %q, %v", digits, ok)
+	}
+	if digits, ok := NormalizeVerifyCode("482-910"); !ok || digits != "482910" {
+		t.Fatalf("NormalizeVerifyCode dashed = %q, %v", digits, ok)
+	}
+	for _, bad := range []string{"", "12345", "1234567", "123abc", "482.910"} {
+		if _, ok := NormalizeVerifyCode(bad); ok {
+			t.Fatalf("NormalizeVerifyCode(%q) should fail", bad)
+		}
+	}
+
+	origToken, sess, err := d.CreatePairingSession(ctx, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDigits, _ := NormalizeVerifyCode(sess.VerifyCode)
+
+	// Match via 6-digit code transitions waiting -> requested and rotates to a fresh claimToken.
+	claimToken, reqSess, err := d.RequestPairingByCode(ctx, rawDigits, "MacBook Pro", "desktop", "macOS")
+	if err != nil || reqSess.ID != sess.ID || reqSess.Status != "requested" || claimToken == "" || claimToken == origToken {
+		t.Fatalf("RequestPairingByCode = token=%q sess=%+v err=%v", claimToken, reqSess, err)
+	}
+
+	// Second caller guessing the SAME 6-digit code must NOT hijack the already-requested session.
+	if tok2, _, err := d.RequestPairingByCode(ctx, sess.VerifyCode, "Attacker", "web", "Linux"); !errors.Is(err, ErrNotFound) || tok2 != "" {
+		t.Fatalf("hijack attempt on requested session = tok=%q err=%v, want ErrNotFound", tok2, err)
+	}
+
+	// Code alone NEVER grants access; claim before owner approval fails.
+	if _, _, secret, err := d.ClaimPairingSession(ctx, sess.ID, claimToken); !errors.Is(err, ErrConflict) || secret != "" {
+		t.Fatalf("claim before approval = secret=%q err=%v, want ErrConflict", secret, err)
+	}
+	// Original QR token was rotated out when bound by code so only this requester can poll/claim.
+	if _, err := d.GetPairingSessionByToken(ctx, sess.ID, origToken); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("old pair_token should no longer match after code bind, got %v", err)
+	}
+
+	// Owner approves -> only requester's claimToken can claim.
+	if _, _, err := d.ApprovePairingSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := d.ClaimPairingSession(ctx, sess.ID, rawDigits); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("verify_code alone must never claim session, got %v", err)
+	}
+	if _, _, _, err := d.ClaimPairingSession(ctx, sess.ID, origToken); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("original rotated token must not claim session, got %v", err)
+	}
+	claimedSess, dev, secret, err := d.ClaimPairingSession(ctx, sess.ID, claimToken)
+	if err != nil || claimedSess.Status != "claimed" || dev.Name != "MacBook Pro" || !strings.HasPrefix(secret, DeviceTokenPrefix) {
+		t.Fatalf("ClaimPairingSession = sess=%+v dev=%+v err=%v", claimedSess, dev, err)
+	}
+
+	// 5 failed code guesses must invalidate an active waiting session.
+	_, sess2, err := d.CreatePairingSession(ctx, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongCode := "000000"
+	if digits2, _ := NormalizeVerifyCode(sess2.VerifyCode); digits2 == wrongCode {
+		wrongCode = "999999"
+	}
+	for i := 0; i < MaxPairingCodeAttempts; i++ {
+		if _, _, err := d.RequestPairingByCode(ctx, wrongCode, "Guess", "web", ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("attempt %d: got %v, want ErrNotFound", i+1, err)
+		}
+	}
+	// Session must now be invalidated so even the REAL code fails!
+	after, err := d.GetPairingSession(ctx, sess2.ID)
+	if err != nil || after.Status != "expired" {
+		t.Fatalf("waiting session should expire after %d failed attempts, got %+v err=%v", MaxPairingCodeAttempts, after, err)
+	}
+	if _, _, err := d.RequestPairingByCode(ctx, sess2.VerifyCode, "Real", "desktop", "macOS"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("real code after session invalidation = %v, want ErrNotFound", err)
+	}
+}

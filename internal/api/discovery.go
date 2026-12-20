@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/user1303836/wzyrm/internal/discovery"
+	"github.com/user1303836/wzyrm/internal/tailscale"
 )
 
 func (s *Server) SetDiscoveryService(svc *discovery.Service) {
@@ -44,22 +47,142 @@ func isPrivateLANAddr(remoteAddr string) bool {
 	return ip.To4().IsPrivate()
 }
 
+func isTailscaleForwardedFor(xff string) bool {
+	parts := strings.Split(xff, ",")
+	if len(parts) == 0 {
+		return false
+	}
+	last := strings.TrimSpace(parts[len(parts)-1])
+	if last == "" {
+		return false
+	}
+	return tailscale.IsTailscaleRemoteAddr(last)
+}
+
+func (s *Server) discoverTailscaleHubs(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub {
+	if s.tailscaleDiscoverFn != nil {
+		return s.tailscaleDiscoverFn(ctx, selfLibraryID)
+	}
+	dctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	peers := tailscale.DiscoverPeerHubs(dctx, selfLibraryID, nil)
+	if len(peers) == 0 && s.remoteAccess.IsEmbeddedActive() {
+		peers = s.remoteAccess.DiscoverEmbeddedPeerHubs(dctx, selfLibraryID)
+	}
+	out := make([]discovery.DiscoveredHub, 0, len(peers))
+	for _, p := range peers {
+		out = append(out, discovery.DiscoveredHub{
+			Name:         p.Name,
+			Host:         p.Host,
+			IP:           p.IP,
+			Port:         p.Port,
+			URL:          p.URL,
+			LibraryID:    p.LibraryID,
+			Role:         p.Role,
+			PairEnabled:  p.PairEnabled,
+			Transport:    "tailscale",
+			TailscaleURL: p.URL,
+		})
+	}
+	return out
+}
+
+// MergeDiscoveredHubs merges LAN mDNS hubs and Tailscale peer hubs, excluding selfLibraryID and
+// deduplicating by library_id (preferring encrypted Tailscale HTTPS when reachable over both).
+func MergeDiscoveredHubs(lanHubs, tsHubs []discovery.DiscoveredHub, selfLibraryID string) []discovery.DiscoveredHub {
+	byKey := make(map[string]discovery.DiscoveredHub, len(lanHubs)+len(tsHubs))
+	keyFor := func(h discovery.DiscoveredHub) string {
+		if id := strings.TrimSpace(h.LibraryID); id != "" {
+			return "id:" + id
+		}
+		return "url:" + strings.ToLower(strings.TrimRight(strings.TrimSpace(h.URL), "/"))
+	}
+
+	for _, h := range lanHubs {
+		if strings.TrimSpace(h.URL) == "" {
+			continue
+		}
+		if selfLibraryID != "" && h.LibraryID == selfLibraryID {
+			continue
+		}
+		if h.Transport == "" {
+			h.Transport = "lan"
+		}
+		key := keyFor(h)
+		if _, exists := byKey[key]; !exists {
+			byKey[key] = h
+		}
+	}
+
+	for _, h := range tsHubs {
+		if strings.TrimSpace(h.URL) == "" {
+			continue
+		}
+		if selfLibraryID != "" && h.LibraryID == selfLibraryID {
+			continue
+		}
+		h.Transport = "tailscale"
+		if h.TailscaleURL == "" {
+			h.TailscaleURL = h.URL
+		}
+		key := keyFor(h)
+		if existing, exists := byKey[key]; exists {
+			if h.Name == "" {
+				h.Name = existing.Name
+			}
+			if h.Role == "" {
+				h.Role = existing.Role
+			}
+			h.PairEnabled = h.PairEnabled || existing.PairEnabled
+		}
+		byKey[key] = h
+	}
+
+	out := make([]discovery.DiscoveredHub, 0, len(byKey))
+	for _, h := range byKey {
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		if (out[i].Transport == "tailscale") != (out[j].Transport == "tailscale") {
+			return out[i].Transport == "tailscale"
+		}
+		return out[i].URL < out[j].URL
+	})
+	return out
+}
+
 func (s *Server) handleDiscoverNearby(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireScope(w, r, "channels:read"); !ok {
 		return
 	}
 	selfID, _ := s.db.LibraryID(r.Context())
 
-	var hubs []discovery.DiscoveredHub
-	if s.discoveryScanFn != nil {
-		hubs = s.discoveryScanFn(r.Context(), selfID)
-	} else {
-		hubs = s.discovery.Scan(r.Context(), 1200*time.Millisecond, selfID)
-	}
-	if hubs == nil {
-		hubs = []discovery.DiscoveredHub{}
-	}
+	var (
+		lanHubs []discovery.DiscoveredHub
+		tsHubs  []discovery.DiscoveredHub
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if s.discoveryScanFn != nil {
+			lanHubs = s.discoveryScanFn(r.Context(), selfID)
+		} else if s.discovery != nil {
+			lanHubs = s.discovery.Scan(r.Context(), 1200*time.Millisecond, selfID)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		tsHubs = s.discoverTailscaleHubs(r.Context(), selfID)
+	}()
+	wg.Wait()
 
+	hubs := MergeDiscoveredHubs(lanHubs, tsHubs, selfID)
 	resp := s.discoveryConfig()
 	resp["hubs"] = hubs
 	writeJSON(w, http.StatusOK, resp)
@@ -110,15 +233,73 @@ func (s *Server) handleDiscoveryConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Request) {
+func (s *Server) classifyTailscalePairingRequest(r *http.Request) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(s.cfg.Tailscale.Mode), "none") && !s.remoteAccess.IsEmbeddedActive() {
+		return "", false
+	}
+	ts := s.probeTailscale(r.Context(), false)
+	if !ts.Connected || (!ts.ServeActive && !ts.EmbeddedActive) {
+		return "", false
+	}
+
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
+
+	// 1. Embedded tsnet listener verified via WhoIs (never trusts spoofable forwarded headers).
+	if !loopback && !forwardedRequest(r) && s.resolver != nil {
+		if actor, ok := s.resolver(r); ok {
+			return strings.TrimSpace(actor), true
+		}
+	}
+
+	// 2. Tailscale Serve reverse proxy arriving on loopback.
+	// Never trust Tailscale-User-* headers from non-loopback peers.
+	if loopback && s.cfg.Tailscale.TrustServeHeaders && ts.ServeActive {
+		login := strings.TrimSpace(r.Header.Get("Tailscale-User-Login"))
+		name := strings.TrimSpace(r.Header.Get("Tailscale-User-Name"))
+		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if login != "" || name != "" {
+			if xff == "" || isTailscaleForwardedFor(xff) {
+				if login != "" {
+					return login, true
+				}
+				return name, true
+			}
+		} else if xff != "" && isTailscaleForwardedFor(xff) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			return "", true
+		}
+	}
+
+	// 3. Direct Tailscale CGNAT/ULA peer IP when Tailscale access is enabled.
+	if !loopback && !forwardedRequest(r) && tailscale.IsTailscaleRemoteAddr(r.RemoteAddr) {
+		return "", true
+	}
+
+	return "", false
+}
+
+func (s *Server) handleDirectPairingRequest(w http.ResponseWriter, r *http.Request, allowLAN bool) {
 	if !s.allowPairingPublicRequest(r) {
 		writeError(w, http.StatusTooManyRequests, "too many pairing requests")
 		return
 	}
-	if !s.lan.enabled.Load() || !isPrivateLANAddr(r.RemoteAddr) || forwardedRequest(r) {
-		writeError(w, http.StatusForbidden, "lan_discovery_disabled")
+
+	transport := ""
+	tailscaleUser := ""
+	if user, ok := s.classifyTailscalePairingRequest(r); ok {
+		transport = "tailscale"
+		tailscaleUser = user
+	} else if allowLAN && s.lan.enabled.Load() && isPrivateLANAddr(r.RemoteAddr) && !forwardedRequest(r) {
+		transport = "lan"
+	} else {
+		code := "direct_pairing_unavailable"
+		if !allowLAN {
+			code = "tailscale_pairing_unavailable"
+		}
+		writeError(w, http.StatusForbidden, code)
 		return
 	}
+
 	var req struct {
 		DeviceName     string `json:"device_name"`
 		DeviceKind     string `json:"device_kind"`
@@ -128,11 +309,27 @@ func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+
+	s.pairMu.Lock()
 	pairToken, sess, err := s.db.CreateNearbyPairingRequest(r.Context(), req.DeviceName, req.DeviceKind, req.DevicePlatform, 3*time.Minute)
+	if err == nil {
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, pairingEventMeta{
+			Transport:     transport,
+			TailscaleUser: tailscaleUser,
+		})
+	}
+	s.pairMu.Unlock()
 	if err != nil {
 		mapDBError(w, err)
 		return
 	}
-	s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil)
 	s.writePairingRequest(w, r, sess, pairToken)
+}
+
+func (s *Server) handleNearbyPairingRequest(w http.ResponseWriter, r *http.Request) {
+	s.handleDirectPairingRequest(w, r, true)
+}
+
+func (s *Server) handleTailscalePairingRequest(w http.ResponseWriter, r *http.Request) {
+	s.handleDirectPairingRequest(w, r, false)
 }

@@ -91,13 +91,16 @@ type Server struct {
 	tsDisableServeFn  func(ctx context.Context) (string, error)
 	tsStartEmbeddedFn func(ctx context.Context) error
 	tsStopEmbeddedFn  func() error
-	pairMu            sync.Mutex // Order pairing transitions and their live events.
-	pairingTransport  http.RoundTripper
-	pairRateMu        sync.Mutex
-	pairRate          map[string][]time.Time
-	lan               lanListener
-	discovery         *discovery.Service
-	discoveryScanFn   func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
+	pairMu              sync.Mutex // Order pairing transitions and their live events.
+	pairingTransport    http.RoundTripper
+	pairRateMu          sync.Mutex
+	pairRate            map[string][]time.Time
+	pairCodeRateMu      sync.Mutex
+	pairCodeRate        map[string][]time.Time
+	lan                 lanListener
+	discovery           *discovery.Service
+	discoveryScanFn     func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
+	tailscaleDiscoverFn func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
 	handoffMu         sync.Mutex
 	handoffRunning    bool
 	handoffState      HandoffState
@@ -287,7 +290,9 @@ func (s *Server) registerRoutes() {
 	// Device Pairing & Revocable Device Sessions
 	s.mux.HandleFunc("POST /api/v1/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/request", s.handleRequestPairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/request-by-code", s.handleRequestPairingByCode)
 	s.mux.HandleFunc("POST /api/v1/pairing/nearby-request", s.handleNearbyPairingRequest)
+	s.mux.HandleFunc("POST /api/v1/pairing/tailscale-request", s.handleTailscalePairingRequest)
 	s.mux.HandleFunc("GET /api/v1/pairing/poll", s.handlePollPairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/claim", s.handleClaimPairing)
 	s.mux.HandleFunc("GET /api/v1/pairing/{id}", s.handleGetPairing)
@@ -548,7 +553,7 @@ func isPublicAPIPath(method, cleanPath string) bool {
 		return true
 	}
 	switch cleanPath {
-	case "/api/v1/pairing/request", "/api/v1/pairing/nearby-request", "/api/v1/pairing/claim":
+	case "/api/v1/pairing/request", "/api/v1/pairing/request-by-code", "/api/v1/pairing/nearby-request", "/api/v1/pairing/tailscale-request", "/api/v1/pairing/claim":
 		return method == http.MethodPost
 	case "/api/v1/pairing/poll", "/api/v1/backups/oauth/gdrive/callback",
 		"/api/v1/backups/oauth/dropbox/callback", "/api/v1/backups/oauth/onedrive/callback":

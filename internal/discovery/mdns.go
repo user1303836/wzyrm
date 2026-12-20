@@ -41,14 +41,16 @@ type HubAnnouncement struct {
 }
 
 type DiscoveredHub struct {
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	IP          string `json:"ip"`
-	Port        int    `json:"port"`
-	URL         string `json:"url"`
-	LibraryID   string `json:"library_id"`
-	Role        string `json:"role"`
-	PairEnabled bool   `json:"pair_enabled"`
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	IP           string `json:"ip"`
+	Port         int    `json:"port"`
+	URL          string `json:"url"`
+	LibraryID    string `json:"library_id"`
+	Role         string `json:"role"`
+	PairEnabled  bool   `json:"pair_enabled"`
+	Transport    string `json:"transport,omitempty"`
+	TailscaleURL string `json:"tailscale_url,omitempty"`
 }
 
 type DNSQuestion struct {
@@ -316,6 +318,7 @@ func ParseHubsFromRecords(records []DNSRecord, fallbackIP string) []DiscoveredHu
 			LibraryID:   strings.TrimSpace(txt["id"]),
 			Role:        role,
 			PairEnabled: txt["pair"] != "0",
+			Transport:   "lan",
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

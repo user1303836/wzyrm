@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -15,9 +17,92 @@ import (
 )
 
 const (
-	pairingRateLimitMax    = 90
-	pairingRateLimitWindow = time.Minute
+	pairingRateLimitMax        = 90
+	pairingRateLimitWindow     = time.Minute
+	pairingCodeRateLimitMax    = 5
+	pairingCodeRateLimitWindow = 5 * time.Minute
 )
+
+type pairingEventMeta struct {
+	Transport     string
+	TailscaleUser string
+}
+
+func (s *Server) pairingClientKey(r *http.Request) string {
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	loopback := isLoopbackAddr(r.RemoteAddr) && (local == nil || isLoopbackAddr(local.String()))
+	if loopback && s.cfg.Tailscale.TrustServeHeaders {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+				return last
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if host == "" {
+		return "unknown"
+	}
+	return host
+}
+
+func (s *Server) isPairingCodeRateLimited(clientKey string) bool {
+	now := time.Now()
+	cutoff := now.Add(-pairingCodeRateLimitWindow)
+
+	s.pairCodeRateMu.Lock()
+	defer s.pairCodeRateMu.Unlock()
+	if s.pairCodeRate == nil {
+		return false
+	}
+	ts := s.pairCodeRate[clientKey]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	s.pairCodeRate[clientKey] = kept
+	return len(kept) >= pairingCodeRateLimitMax
+}
+
+func (s *Server) recordFailedPairingCodeAttempt(clientKey string) {
+	now := time.Now()
+	cutoff := now.Add(-pairingCodeRateLimitWindow)
+
+	s.pairCodeRateMu.Lock()
+	defer s.pairCodeRateMu.Unlock()
+	if s.pairCodeRate == nil {
+		s.pairCodeRate = make(map[string][]time.Time)
+	}
+	ts := s.pairCodeRate[clientKey]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	s.pairCodeRate[clientKey] = append(kept, now)
+}
+
+func (s *Server) verifiedTailscaleURL(ctx context.Context) string {
+	ts := s.probeTailscale(ctx, false)
+	if !ts.Connected || !ts.ServeActive || !ts.ServeVerified {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(ts.ServeURL), "/")
+	u, ok := pairingOrigin(base)
+	if !ok || u.Scheme != "https" || net.ParseIP(u.Hostname()) != nil {
+		return ""
+	}
+	if ts.DNSName != "" && !strings.EqualFold(u.Hostname(), strings.TrimSuffix(ts.DNSName, ".")) {
+		return ""
+	}
+	return base
+}
 
 func (s *Server) allowPairingPublicRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -115,6 +200,7 @@ func (s *Server) handleRequestPairing(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID             string `json:"id"`
 		PairToken      string `json:"pair_token"`
+		VerifyCode     string `json:"verify_code"`
 		DeviceName     string `json:"device_name"`
 		DeviceKind     string `json:"device_kind"`
 		DevicePlatform string `json:"device_platform"`
@@ -123,16 +209,25 @@ func (s *Server) handleRequestPairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if strings.TrimSpace(req.PairToken) == "" && strings.TrimSpace(req.VerifyCode) != "" {
+		s.completePairingByCode(w, r, req.VerifyCode, req.DeviceName, req.DeviceKind, req.DevicePlatform)
+		return
+	}
 	if req.ID != "" {
 		if _, err := s.db.GetPairingSessionByToken(r.Context(), req.ID, req.PairToken); err != nil {
 			mapDBError(w, err)
 			return
 		}
 	}
+	meta := pairingEventMeta{Transport: "link"}
+	if user, ok := s.classifyTailscalePairingRequest(r); ok {
+		meta.Transport = "tailscale"
+		meta.TailscaleUser = user
+	}
 	s.pairMu.Lock()
 	sess, err := s.db.RequestPairing(r.Context(), req.PairToken, req.DeviceName, req.DeviceKind, req.DevicePlatform)
 	if err == nil && sess.Status == "requested" {
-		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil)
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
 	}
 	s.pairMu.Unlock()
 	if err != nil {
@@ -142,7 +237,60 @@ func (s *Server) handleRequestPairing(w http.ResponseWriter, r *http.Request) {
 	s.writePairingRequest(w, r, sess, "")
 }
 
-func (s *Server) publishPairingEvent(kind, actor string, sess *model.PairingSession, device *model.Device) {
+func (s *Server) handleRequestPairingByCode(w http.ResponseWriter, r *http.Request) {
+	if !s.allowPairingPublicRequest(r) {
+		writeError(w, http.StatusTooManyRequests, "too many pairing requests")
+		return
+	}
+	var req struct {
+		VerifyCode     string `json:"verify_code"`
+		DeviceName     string `json:"device_name"`
+		DeviceKind     string `json:"device_kind"`
+		DevicePlatform string `json:"device_platform"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	s.completePairingByCode(w, r, req.VerifyCode, req.DeviceName, req.DeviceKind, req.DevicePlatform)
+}
+
+func (s *Server) completePairingByCode(w http.ResponseWriter, r *http.Request, verifyCode, deviceName, deviceKind, devicePlatform string) {
+	clientKey := s.pairingClientKey(r)
+	if s.isPairingCodeRateLimited(clientKey) {
+		writeError(w, http.StatusTooManyRequests, "too_many_code_attempts")
+		return
+	}
+
+	meta := pairingEventMeta{Transport: "code"}
+	if user, ok := s.classifyTailscalePairingRequest(r); ok {
+		meta.Transport = "tailscale"
+		meta.TailscaleUser = user
+	}
+
+	s.pairMu.Lock()
+	claimToken, sess, err := s.db.RequestPairingByCode(r.Context(), verifyCode, deviceName, deviceKind, devicePlatform)
+	if err == nil && sess.Status == "requested" {
+		s.publishPairingEvent("pairing.requested", "pairing:"+sess.ID, sess, nil, meta)
+	}
+	s.pairMu.Unlock()
+	if err != nil {
+		s.recordFailedPairingCodeAttempt(clientKey)
+		if errors.Is(err, db.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, "invalid_pairing_code")
+			return
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "invalid_pairing_code")
+			return
+		}
+		mapDBError(w, err)
+		return
+	}
+	s.writePairingRequest(w, r, sess, claimToken)
+}
+
+func (s *Server) publishPairingEvent(kind, actor string, sess *model.PairingSession, device *model.Device, meta ...pairingEventMeta) {
 	if s.bus == nil {
 		return
 	}
@@ -155,6 +303,14 @@ func (s *Server) publishPairingEvent(kind, actor string, sess *model.PairingSess
 		payload["device_name"] = sess.DeviceName
 		payload["device_kind"] = sess.DeviceKind
 		payload["device_platform"] = sess.DevicePlatform
+		if len(meta) > 0 {
+			if meta[0].Transport != "" {
+				payload["transport"] = meta[0].Transport
+			}
+			if meta[0].TailscaleUser != "" {
+				payload["tailscale_user"] = meta[0].TailscaleUser
+			}
+		}
 	}
 	if device != nil {
 		payload["device"] = device
@@ -210,7 +366,7 @@ func (s *Server) handlePollPairing(w http.ResponseWriter, r *http.Request) {
 		mapDBError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"id":          sess.ID,
 		"status":      sess.Status,
 		"state":       sess.State(),
@@ -218,7 +374,13 @@ func (s *Server) handlePollPairing(w http.ResponseWriter, r *http.Request) {
 		"device_name": sess.DeviceName,
 		"device_kind": sess.DeviceKind,
 		"expires_at":  sess.ExpiresAt,
-	})
+	}
+	if sess.Status == "approved" {
+		if tsURL := s.verifiedTailscaleURL(r.Context()); tsURL != "" {
+			resp["tailscale_url"] = tsURL
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleApprovePairing(w http.ResponseWriter, r *http.Request) {
@@ -300,13 +462,17 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 		Secure:   isHTTPS,
 	})
 	libID, _ := s.db.LibraryID(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"device":        dev,
 		"status":        sess.Status,
 		"state":         sess.State(),
 		"session_token": secret,
 		"library_id":    libID,
-	})
+	}
+	if tsURL := s.verifiedTailscaleURL(r.Context()); tsURL != "" {
+		resp["tailscale_url"] = tsURL
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
