@@ -3234,6 +3234,46 @@ test('composer queues the rest of a split in order if the connection drops', asy
   assert.deepEqual(posts.map(item => item.body), ['First queued #offline', '#offline', '#offline']);
 });
 
+test('dragging a WebM voice memo slice advertises the WAV the hub actually exports', async t => {
+  const page = await openPage(t);
+  const path = join(home, 'voice-trim.webm');
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'libopus', path],
+    { timeout: 5000 });
+  const upload = await page.request.post('/api/v1/channels/general/items', {
+    multipart: { files: { name: 'voice-trim.webm', mimeType: 'audio/webm', buffer: await readFile(path) } }
+  });
+  assert.equal(upload.status(), 201);
+  const item = await upload.json();
+  const file = item.attachments[0];
+  assert.equal(file.kind, 'audio');
+  const player = page.locator('[data-audio-id="' + file.id + '"]');
+  await player.getByRole('button', { name: 'Toggle slice selection' }).click();
+  await page.waitForFunction(id => document.querySelector('[data-audio-id="' + id + '"] audio')?.duration > 0, file.id);
+  const { x, y, width } = await player.locator('canvas').boundingBox();
+  await page.mouse.move(x + width * 0.2, y + 10);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.7, y + 10, { steps: 4 });
+  await page.mouse.up();
+  const payload = await player.getByRole('button', { name: 'Drag Slice' }).evaluate(button => {
+    const dataTransfer = new DataTransfer();
+    button.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+    button.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    return dataTransfer.getData('DownloadURL');
+  });
+  const url = new URL(payload.split(':').slice(2).join(':'));
+  const response = await page.request.get(url.href);
+  assert.equal(response.status(), 200);
+  assert.equal((await response.body()).toString('ascii', 8, 12), 'WAVE');
+  assert.equal(response.headers()['content-type'], 'audio/wav');
+  assert.match(payload, /^audio\/wav:voice-trim_slice\.wav:http/);
+  await player.getByRole('button', { name: 'Save Loop' }).click();
+  const range = ['start_ms', 'end_ms'].map(key => '00:00.' + url.searchParams.get(key)).join('–');
+  const label = 'From voice-trim.webm · ' + range;
+  const from = page.getByRole('button', { name: label, exact: true });
+  await from.waitFor();
+  assert.equal(await from.getAttribute('title'), label);
+});
+
 test('enabling media tools preserves the audio selection through dismissal and retry', async t => {
   const { renderWav } = await import('../../src/lib/sampler/dsp/renderWav.ts');
   const { defaultPatch } = await import('../../src/lib/sampler/types.ts');

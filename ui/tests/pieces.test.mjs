@@ -40,6 +40,30 @@ test('frame and clip names preserve the basename and use precise source position
   assert.equal(clip.content_url, '/api/v1/attachments/file%2F1/video-slice?start_ms=250&end_ms=1701');
 });
 
+test('subsecond audio loops and video clips distinguish both source endpoints', () => {
+  for (const [file, kind, start_ms, end_ms, label] of [
+    [audio, 'audio_loop', 1170, 1800, '00:01.170–00:01.800'],
+    [movie, 'video_clip', 2150, 2850, '00:02.150–00:02.850'],
+    [movie, 'video_clip', 59999, 60000, '00:59.999–01:00.000']
+  ]) {
+    const item = saved(file, kind, { start_ms, end_ms });
+    assert.equal(pieceLabel(item.metadata), file.filename + ' · ' + label);
+    assert.equal(itemTitle(item), pieceLabel(item.metadata));
+  }
+});
+
+test('audio loops use the hub slice format for voice memos and alternate extensions', () => {
+  for (const [input, ext, type] of [
+    ['webm', 'wav', 'audio/wav'], ['wave', 'wav', 'audio/wav'], ['AIF', 'aiff', 'audio/aiff'],
+    ['m4a', 'm4a', 'audio/mp4'], ['flac', 'flac', 'audio/flac'], ['mp3', 'mp3', 'audio/mpeg'], ['ogg', 'ogg', 'audio/ogg']
+  ]) {
+    const file = { ...audio, filename: 'recording.' + input, mime_type: 'audio/' + input };
+    const slice = regionAttachment(file, { start_ms: 100, end_ms: 610 });
+    assert.equal(slice.filename, 'recording_slice.' + ext);
+    assert.equal(slice.mime_type, type);
+  }
+});
+
 function clipSettings(t, settings = {}) {
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => settings[key] } });

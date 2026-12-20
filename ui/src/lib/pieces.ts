@@ -52,9 +52,10 @@ export function provenance(item: Item): Piece | null {
   }
 }
 
-function time(ms: number) {
+function time(ms: number, precise = false) {
   const sec = Math.floor(ms / 1000);
-  return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+  const clock = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+  return precise ? clock + '.' + String(ms % 1000).padStart(3, '0') : clock;
 }
 
 export function pieceLabel(p: Piece) {
@@ -64,7 +65,10 @@ export function pieceLabel(p: Piece) {
     case 'tab_collection': return 'Tab Dump · ' + p.tab_ids.length + (p.tab_ids.length === 1 ? ' tab' : ' tabs');
     case 'image_crop': return p.source_filename + ' · Crop';
     case 'video_frame': return p.source_filename + ' · ' + time(p.timestamp_ms);
-    default: return p.source_filename + ' · ' + time(p.start_ms) + '–' + time(p.end_ms);
+    default: {
+      const precise = p.end_ms - p.start_ms < 1000;
+      return p.source_filename + ' · ' + time(p.start_ms, precise) + '–' + time(p.end_ms, precise);
+    }
   }
 }
 
@@ -98,6 +102,19 @@ export function sampleFilename(file: Pick<Attachment, 'filename'>, name = '') {
   return strip(wavStem(stem, '.wav')) + '.wav';
 }
 
+// Match Processor.SliceAudio, which exports formats such as WebM as PCM WAV.
+function audioSliceFormat(filename: string) {
+  switch (filename.match(/\.[^.]+$/)?.[0].toLowerCase()) {
+    case '.aif':
+    case '.aiff': return { ext: '.aiff', mime: 'audio/aiff' };
+    case '.flac': return { ext: '.flac', mime: 'audio/flac' };
+    case '.m4a': return { ext: '.m4a', mime: 'audio/mp4' };
+    case '.mp3': return { ext: '.mp3', mime: 'audio/mpeg' };
+    case '.ogg': return { ext: '.ogg', mime: 'audio/ogg' };
+    default: return { ext: '.wav', mime: 'audio/wav' };
+  }
+}
+
 export function pieceFilename(file: Attachment, piece: MediaPiece) {
   if (piece.derived_kind === 'audio_edit') return sampleFilename(file);
   const { name, base } = mediaName(file.filename);
@@ -105,7 +122,7 @@ export function pieceFilename(file: Attachment, piece: MediaPiece) {
     case 'image_crop': return base + '_crop.png';
     case 'video_frame': return base + '_frame_' + time(piece.timestamp_ms).replace(':', 'm') + 's.png';
     case 'video_clip': return base + '_clip_' + piece.start_ms + '-' + piece.end_ms + '.mp4';
-    case 'audio_loop': return base + '_slice' + (name.match(/\.[^.]+$/)?.[0] || '.wav');
+    case 'audio_loop': return base + '_slice' + audioSliceFormat(name).ext;
   }
 }
 
@@ -116,7 +133,8 @@ export function regionAttachment(file: Attachment, region: Region): Attachment {
     start_ms: region.start_ms, end_ms: region.end_ms
   };
   return {
-    ...file, preview_url: undefined, filename: pieceFilename(file, piece), mime_type: video ? 'video/mp4' : file.mime_type,
+    ...file, preview_url: undefined, filename: pieceFilename(file, piece),
+    mime_type: video ? 'video/mp4' : audioSliceFormat(file.filename).mime,
     content_url: '/api/v1/attachments/' + encodeURIComponent(file.id) +
       (video ? '/video-slice' : '/slice') + '?start_ms=' + region.start_ms + '&end_ms=' + region.end_ms
   };

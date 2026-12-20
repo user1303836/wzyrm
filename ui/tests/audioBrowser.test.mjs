@@ -70,6 +70,9 @@ test('named regions are scoped by file, filtered, ordered and safe to drag', () 
   const file = regionFile({ ...acid, preview_url: '/full-track' }, regions[1]);
   assert.equal(file.preview_url, undefined);
   assert.equal(file.filename, 'acid_loop_128_Am - Intro _ Fill.wav');
+  const take = regionFile({ ...acid, filename: 'take.AIF', mime_type: 'audio/x-aiff' }, regions[0]);
+  assert.equal(take.filename, 'take - Kick 1.aiff');
+  assert.equal(take.mime_type, 'audio/aiff');
   assert.equal(file.content_url, '/api/v1/attachments/a/slice?start_ms=1000&end_ms=2200');
   assert.deepEqual(audioRows({ items: [item], rows: [{ attachment_id: 'a' }] })[0].regions, regions);
 });
