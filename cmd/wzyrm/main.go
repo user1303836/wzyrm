@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/user1303836/wzyrm/internal/model"
 	"github.com/user1303836/wzyrm/internal/version"
 )
@@ -920,7 +922,8 @@ func uniqueExportFilename(origName, attID string, used map[string]bool) string {
 			}
 		}
 		name := head + suffix + ext
-		key := strings.ToLower(name)
+		// APFS can resolve canonically equivalent spellings to the same file.
+		key := norm.NFC.String(strings.ToLower(name))
 		if used[key] {
 			return ""
 		}
@@ -943,13 +946,22 @@ func uniqueExportFilename(origName, attID string, used map[string]bool) string {
 	}
 }
 
+func itemTablePreview(body string) string {
+	preview := strings.ReplaceAll(strings.TrimSpace(body), "\n", " ")
+	if len(preview) <= 84 {
+		return preview
+	}
+	end := 81
+	for end > 0 && !utf8.RuneStart(preview[end]) {
+		end--
+	}
+	return preview[:end] + "..."
+}
+
 func printItemsTable(items []model.Item) {
 	for _, it := range items {
 		ts := it.CreatedAt.Local().Format("2006-01-02 15:04")
-		preview := strings.ReplaceAll(strings.TrimSpace(it.Body), "\n", " ")
-		if len(preview) > 84 {
-			preview = preview[:81] + "..."
-		}
+		preview := itemTablePreview(it.Body)
 		extras := ""
 		if len(it.Attachments) > 0 {
 			extras += fmt.Sprintf(" [%d files]", len(it.Attachments))
