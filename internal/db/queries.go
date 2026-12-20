@@ -3316,6 +3316,15 @@ func (d *DB) getLinkEmbedQ(ctx context.Context, q sqlQueryer, id string) (*model
 }
 
 func (d *DB) SaveLinkEmbedMedia(ctx context.Context, linkID string, media []model.LinkMedia) (*model.LinkEmbed, *model.Event, error) {
+	return d.saveLinkEmbedMedia(ctx, linkID, nil, media)
+}
+
+// HydrateArticleMedia discards a late download if the archived article changed in flight.
+func (d *DB) HydrateArticleMedia(ctx context.Context, linkID, markdown string, media []model.LinkMedia) (*model.LinkEmbed, *model.Event, error) {
+	return d.saveLinkEmbedMedia(ctx, linkID, &markdown, media)
+}
+
+func (d *DB) saveLinkEmbedMedia(ctx context.Context, linkID string, markdown *string, media []model.LinkMedia) (*model.LinkEmbed, *model.Event, error) {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
@@ -3327,11 +3336,13 @@ func (d *DB) SaveLinkEmbedMedia(ctx context.Context, linkID string, media []mode
 
 	var itemID, chID, status string
 	var threadID sql.NullString
+	var current bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT l.item_id, i.channel_id, i.thread_id, l.status
+		SELECT l.item_id, i.channel_id, i.thread_id, l.status,
+			?1 IS NULL OR (l.article_markdown = ?1 AND l.media_hydrated = 0)
 		FROM link_embeds l JOIN items i ON i.id = l.item_id
-		WHERE l.id = ? AND i.deleted_at IS NULL
-	`, linkID).Scan(&itemID, &chID, &threadID, &status)
+		WHERE l.id = ?2 AND i.deleted_at IS NULL
+	`, markdown, linkID).Scan(&itemID, &chID, &threadID, &status, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -3339,6 +3350,10 @@ func (d *DB) SaveLinkEmbedMedia(ctx context.Context, linkID string, media []mode
 		return nil, nil, err
 	}
 
+	if !current {
+		latest, err := d.getLinkEmbedQ(ctx, tx, linkID)
+		return latest, nil, err
+	}
 	now := time.Now().UTC()
 	if err := upsertLinkMediaTx(ctx, tx, linkID, media, now); err != nil {
 		return nil, nil, err
