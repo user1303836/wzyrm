@@ -91,13 +91,16 @@ type Server struct {
 	tsDisableServeFn  func(ctx context.Context) (string, error)
 	tsStartEmbeddedFn func(ctx context.Context) error
 	tsStopEmbeddedFn  func() error
-	pairMu            sync.Mutex // Order pairing transitions and their live events.
-	pairingTransport  http.RoundTripper
-	pairRateMu        sync.Mutex
-	pairRate          map[string][]time.Time
-	lan               lanListener
-	discovery         *discovery.Service
-	discoveryScanFn   func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
+	pairMu              sync.Mutex // Order pairing transitions, code rate limits, transient metadata, and live events.
+	pairingTransport    http.RoundTripper
+	pairRateMu          sync.Mutex
+	pairRate            map[string][]time.Time
+	pairCodeRate        map[string][]time.Time
+	pairMeta            map[string]pairingMetaEntry
+	lan                 lanListener
+	discovery           *discovery.Service
+	discoveryScanFn     func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
+	tailscaleDiscoverFn func(ctx context.Context, selfLibraryID string) []discovery.DiscoveredHub
 	handoffMu         sync.Mutex
 	handoffRunning    bool
 	handoffState      HandoffState
@@ -287,7 +290,9 @@ func (s *Server) registerRoutes() {
 	// Device Pairing & Revocable Device Sessions
 	s.mux.HandleFunc("POST /api/v1/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/request", s.handleRequestPairing)
+	s.mux.HandleFunc("POST /api/v1/pairing/request-by-code", s.handleRequestPairingByCode)
 	s.mux.HandleFunc("POST /api/v1/pairing/nearby-request", s.handleNearbyPairingRequest)
+	s.mux.HandleFunc("POST /api/v1/pairing/tailscale-request", s.handleTailscalePairingRequest)
 	s.mux.HandleFunc("GET /api/v1/pairing/poll", s.handlePollPairing)
 	s.mux.HandleFunc("POST /api/v1/pairing/claim", s.handleClaimPairing)
 	s.mux.HandleFunc("GET /api/v1/pairing/{id}", s.handleGetPairing)
@@ -548,7 +553,7 @@ func isPublicAPIPath(method, cleanPath string) bool {
 		return true
 	}
 	switch cleanPath {
-	case "/api/v1/pairing/request", "/api/v1/pairing/nearby-request", "/api/v1/pairing/claim":
+	case "/api/v1/pairing/request", "/api/v1/pairing/request-by-code", "/api/v1/pairing/nearby-request", "/api/v1/pairing/tailscale-request", "/api/v1/pairing/claim":
 		return method == http.MethodPost
 	case "/api/v1/pairing/poll", "/api/v1/backups/oauth/gdrive/callback",
 		"/api/v1/backups/oauth/dropbox/callback", "/api/v1/backups/oauth/onedrive/callback":
@@ -763,10 +768,19 @@ func (s *Server) requireDevicePairing(ctx context.Context) bool {
 		(!isLoopbackAddr(s.cfg.Server.Listen) && !strings.EqualFold(host, "localhost")) || s.db.RequireDevicePairing(ctx)
 }
 
+func hasAnyHeaderValue(h http.Header, name string) bool {
+	for _, v := range h.Values(name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func forwardedRequest(r *http.Request) bool {
-	return r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" ||
-		r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-Proto") != "" ||
-		r.Header.Get("Tailscale-User-Login") != "" || r.Header.Get("Tailscale-User-Name") != ""
+	return hasAnyHeaderValue(r.Header, "Forwarded") || hasAnyHeaderValue(r.Header, "X-Forwarded-For") ||
+		hasAnyHeaderValue(r.Header, "X-Forwarded-Host") || hasAnyHeaderValue(r.Header, "X-Forwarded-Proto") ||
+		hasAnyHeaderValue(r.Header, "Tailscale-User-Login") || hasAnyHeaderValue(r.Header, "Tailscale-User-Name")
 }
 
 func authFromCtx(ctx context.Context) AuthInfo {

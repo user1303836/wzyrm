@@ -18,9 +18,30 @@ import (
 )
 
 const (
-	DeviceTokenPrefix = "wzyrm_dev_"
-	DefaultPairingTTL = 5 * time.Minute
+	DeviceTokenPrefix      = "wzyrm_dev_"
+	DefaultPairingTTL      = 5 * time.Minute
+	MaxPairingCodeAttempts = 5
 )
+
+// NormalizeVerifyCode extracts a 6-digit pairing verification code (e.g. "482 910" -> "482910").
+func NormalizeVerifyCode(raw string) (string, bool) {
+	var b strings.Builder
+	b.Grow(6)
+	for _, r := range raw {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == ' ' || r == '-' || r == '\t' || r == '\n' || r == '\r':
+			continue
+		default:
+			return "", false
+		}
+	}
+	if b.Len() != 6 {
+		return "", false
+	}
+	return b.String(), true
+}
 
 func sha256Hex(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
@@ -229,6 +250,143 @@ func (d *DB) RequestPairing(ctx context.Context, pairToken, deviceName, deviceKi
 	default:
 		return nil, ErrConflict
 	}
+}
+
+// RequestPairingByCode binds a device to an actively waiting pairing session matching verifyCode.
+// It replaces the session's token_hash with a fresh claim token so only this requester can poll/claim,
+// never grants access without explicit owner approval, and invalidates waiting sessions after
+// MaxPairingCodeAttempts failed guesses.
+func (d *DB) RequestPairingByCode(ctx context.Context, verifyCode, deviceName, deviceKind, devicePlatform string) (string, *model.PairingSession, error) {
+	targetDigits, ok := NormalizeVerifyCode(verifyCode)
+	if !ok {
+		return "", nil, ErrInvalidInput
+	}
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, token_hash, verify_code, status, device_name, device_kind, device_platform, issued_device_id, expires_at, created_at, failed_code_attempts
+		FROM pairing_sessions
+		WHERE status = 'waiting'
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return "", nil, err
+	}
+
+	type candidate struct {
+		sess     *model.PairingSession
+		attempts int
+	}
+	var active []candidate
+	var expiredIDs []string
+	now := time.Now().UTC()
+
+	for rows.Next() {
+		var s model.PairingSession
+		var tokenHash, expiresAt, createdAt string
+		var attempts int
+		if err := rows.Scan(
+			&s.ID, &tokenHash, &s.VerifyCode, &s.Status,
+			&s.DeviceName, &s.DeviceKind, &s.DevicePlatform,
+			&s.IssuedDeviceID, &expiresAt, &createdAt, &attempts,
+		); err != nil {
+			rows.Close()
+			return "", nil, err
+		}
+		s.ExpiresAt = parseTime(expiresAt)
+		s.CreatedAt = parseTime(createdAt)
+		if !now.Before(s.ExpiresAt) || attempts >= MaxPairingCodeAttempts {
+			expiredIDs = append(expiredIDs, s.ID)
+			continue
+		}
+		active = append(active, candidate{sess: &s, attempts: attempts})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", nil, err
+	}
+	rows.Close()
+
+	for _, id := range expiredIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE pairing_sessions SET status = 'expired' WHERE id = ? AND status = 'waiting'`, id); err != nil {
+			return "", nil, err
+		}
+	}
+
+	var matched *model.PairingSession
+	for _, c := range active {
+		storedDigits, valid := NormalizeVerifyCode(c.sess.VerifyCode)
+		if !valid {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(storedDigits), []byte(targetDigits)) == 1 && matched == nil {
+			matched = c.sess
+		}
+	}
+
+	if matched == nil {
+		for _, c := range active {
+			nextAttempts := c.attempts + 1
+			if nextAttempts >= MaxPairingCodeAttempts {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE pairing_sessions SET failed_code_attempts = ?, status = 'expired'
+					WHERE id = ? AND status = 'waiting'
+				`, nextAttempts, c.sess.ID); err != nil {
+					return "", nil, err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE pairing_sessions SET failed_code_attempts = ?
+					WHERE id = ? AND status = 'waiting'
+				`, nextAttempts, c.sess.ID); err != nil {
+					return "", nil, err
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return "", nil, err
+		}
+		return "", nil, ErrNotFound
+	}
+
+	claimToken, err := randomHex(24)
+	if err != nil {
+		return "", nil, err
+	}
+	name := trimRunes(deviceName, 80)
+	if name == "" {
+		name = "New device"
+	}
+	kind := normalizeDeviceKind(deviceKind)
+	platform := trimRunes(devicePlatform, 80)
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE pairing_sessions
+		SET status = 'requested', token_hash = ?, device_name = ?, device_kind = ?, device_platform = ?
+		WHERE id = ? AND status = 'waiting'
+	`, sha256Hex(claimToken), name, kind, platform, matched.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", nil, ErrConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return "", nil, err
+	}
+	matched.Status = "requested"
+	matched.DeviceName = name
+	matched.DeviceKind = kind
+	matched.DevicePlatform = platform
+	return claimToken, matched, nil
 }
 
 func (d *DB) GetPairingSession(ctx context.Context, id string) (*model.PairingSession, error) {

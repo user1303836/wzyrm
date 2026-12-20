@@ -114,7 +114,8 @@ export function setLibraryRelocatedHandler(
 function isLocalHostSpec(hostPort: string): boolean {
   const host = hostPort.split('/')[0].toLowerCase();
   if (host.startsWith('[::1]') || host.startsWith('::1')) return true;
-  const bare = host.split(':')[0];
+  const [rawBare, port] = host.split(':');
+  const bare = rawBare.replace(/\.$/, '');
   if (
     bare === 'localhost' ||
     bare === '127.0.0.1' ||
@@ -131,6 +132,11 @@ function isLocalHostSpec(hostPort: string): boolean {
     const second = Number(m[1]);
     if (second >= 16 && second <= 31) return true;
   }
+  const cgnat = bare.match(/^100\.(\d+)\./);
+  if (cgnat && port && port !== '443') {
+    const second = Number(cgnat[1]);
+    if (second >= 64 && second <= 127) return true;
+  }
   return false;
 }
 
@@ -139,9 +145,10 @@ export function normalizeHubUrl(raw: string): string {
   if (!trimmed) return '';
   if (!/^https?:\/\//i.test(trimmed)) {
     const scheme = isLocalHostSpec(trimmed) ? 'http' : 'https';
-    return `${scheme}://${trimmed}`;
+    const cleaned = trimmed.replace(/^([^/?#]+?)\.($|[:/?#])/, '$1$2');
+    return `${scheme}://${cleaned}`;
   }
-  return trimmed;
+  return trimmed.replace(/^(https?:\/\/[^/?#]+?)\.($|[:/?#])/i, '$1$2');
 }
 
 export function isLoopbackHub(url: string): boolean {
@@ -333,7 +340,7 @@ export async function testHubConnection(
   hubUrl: string,
   token?: string | null,
   signal?: AbortSignal
-): Promise<{ ok: boolean; status?: StatusResponse; error?: string; retryable?: boolean }> {
+): Promise<{ ok: boolean; status?: StatusResponse; error?: string; retryable?: boolean; needsApproval?: boolean }> {
   const base = normalizeHubUrl(hubUrl);
   if (!base) return { ok: false, error: 'Enter a hub URL', retryable: false };
   const loopback = isLoopbackHub(base);
@@ -353,9 +360,10 @@ export async function testHubConnection(
       return {
         ok: false,
         retryable: false,
+        needsApproval: !loopback,
         error: loopback
           ? 'The local hub requires an access token. Check your local hub settings.'
-          : 'This library needs approval. Open Add a device on the computer with your library and paste its pairing link here.'
+          : 'This library needs approval. Request access, enter the 6-digit code, or paste a pairing link from Add a device.'
       };
     }
     if (!resp.ok) {

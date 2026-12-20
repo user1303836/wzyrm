@@ -27,9 +27,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	libID, _ := s.db.LibraryID(r.Context())
 	resp := map[string]any{
 		"ok":          true,
+		"service":     "wzyrm",
 		"version":     version.Normalized(),
 		"library_id":  libID,
 		"server_role": s.cfg.Server.Role,
+		"hub_name":    hubDisplayName(),
 	}
 	if reloc := s.db.RelocatedTo(r.Context()); reloc != "" {
 		resp["relocated_to"] = reloc

@@ -1,9 +1,127 @@
-import type { Item, PairingMethod, PairingSessionCreated, PairingState, PairingStatus, WSEvent } from './types';
+import type { Item, NearbyHub, PairingMethod, PairingSessionCreated, PairingState, PairingStatus, WSEvent } from './types';
 
 export interface PairingLink {
   hubUrl: string;
   pairToken: string;
   id?: string;
+}
+
+export function normalizePairingCode(raw: string): string | null {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  let digits = '';
+  for (const ch of cleaned) {
+    if (ch >= '0' && ch <= '9') digits += ch;
+    else if (ch === ' ' || ch === '-' || ch === '\t' || ch === '\n' || ch === '\r') continue;
+    else return null;
+  }
+  return digits.length === 6 ? digits : null;
+}
+
+export function formatPairingCodeInput(raw: string): string {
+  const digits = raw.replace(/\D+/g, '').slice(0, 6);
+  return digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+}
+
+export function formatShortHubAddress(hubUrl: string): string {
+  const raw = hubUrl.trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/\.$/, '');
+    const isDefaultPort =
+      !u.port || (u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80');
+    return isDefaultPort ? host : `${host}:${u.port}`;
+  } catch {
+    return raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/\.$/, '');
+  }
+}
+
+export function isLanHubUrl(hubUrl: string): boolean {
+  try {
+    const u = new URL(hubUrl);
+    const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+    if (host.endsWith('.ts.net')) return false;
+    if (host.endsWith('.local') || host.endsWith('.lan') || host.startsWith('192.168.') || host.startsWith('10.')) {
+      return true;
+    }
+    const m = host.match(/^172\.(\d+)\./);
+    if (m) {
+      const second = Number(m[1]);
+      if (second >= 16 && second <= 31) return true;
+    }
+    return u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function mergeDiscoveredHubs(
+  primary: readonly NearbyHub[],
+  secondary: readonly NearbyHub[] = [],
+  excludeLibraryId?: string | null
+): NearbyHub[] {
+  const excluded = excludeLibraryId?.trim() || '';
+  const byKey = new Map<string, NearbyHub>();
+
+  const normalizeKey = (hub: NearbyHub) => {
+    const id = hub.library_id?.trim();
+    if (id) return `id:${id}`;
+    return `url:${hub.url.trim().replace(/\/+$/, '').toLowerCase()}`;
+  };
+
+  const ingest = (hub: NearbyHub) => {
+    const url = hub.url?.trim().replace(/\/+$/, '');
+    if (!url) return;
+    if (excluded && hub.library_id?.trim() === excluded) return;
+
+    const isTailscale = hub.transport === 'tailscale' || Boolean(hub.tailscale_url && hub.tailscale_url === url);
+    const normalized: NearbyHub = {
+      ...hub,
+      url,
+      transport: isTailscale ? 'tailscale' : (hub.transport || 'lan'),
+      ...(isTailscale ? { tailscale_url: hub.tailscale_url || url } : {})
+    };
+
+    const key = normalizeKey(normalized);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, normalized);
+      return;
+    }
+
+    const existingTs = existing.transport === 'tailscale';
+    if (isTailscale && !existingTs) {
+      byKey.set(key, {
+        ...existing,
+        ...normalized,
+        name: normalized.name || existing.name,
+        role: normalized.role || existing.role,
+        pair_enabled: normalized.pair_enabled || existing.pair_enabled
+      });
+    } else if (!isTailscale && existingTs) {
+      byKey.set(key, {
+        ...normalized,
+        ...existing,
+        name: existing.name || normalized.name,
+        role: existing.role || normalized.role,
+        pair_enabled: existing.pair_enabled || normalized.pair_enabled
+      });
+    }
+  };
+
+  for (const h of primary) ingest(h);
+  for (const h of secondary) ingest(h);
+
+  return [...byKey.values()].sort((a, b) => {
+    const nameCmp = (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase());
+    if (nameCmp !== 0) return nameCmp;
+    const aTs = a.transport === 'tailscale' ? 0 : 1;
+    const bTs = b.transport === 'tailscale' ? 0 : 1;
+    if (aTs !== bTs) return aTs - bTs;
+    return a.url.localeCompare(b.url);
+  });
 }
 
 export function parsePairingLink(input: string): PairingLink | null {

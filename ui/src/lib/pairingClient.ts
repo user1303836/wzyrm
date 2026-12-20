@@ -1,4 +1,4 @@
-import { pairingState, type PairingLink } from './pairing.ts';
+import { isLanHubUrl, normalizePairingCode, pairingState, type PairingLink } from './pairing.ts';
 import type { PairingClaimResponse, PairingPollResponse, PairingRequestResponse } from './types';
 
 export interface PairingConfirmation {
@@ -7,10 +7,26 @@ export interface PairingConfirmation {
   approved: boolean;
 }
 
+export type PairingTarget =
+  | PairingLink
+  | { hubUrl: string; verifyCode: string; pairToken?: never; id?: never }
+  | { hubUrl: string; transport?: string; pairToken?: never; id?: never; verifyCode?: never };
+
 const expired = 'This pairing link has expired. Ask for a new code on the computer with your library.';
 const used = 'This pairing link has already been used. Ask for a new code.';
 
-class PairingUnavailable extends Error {
+export class PairingError extends Error {
+  status?: number;
+  code?: string;
+  constructor(message: string, opts?: { status?: number; code?: string }) {
+    super(message);
+    this.name = 'PairingError';
+    this.status = opts?.status;
+    this.code = opts?.code;
+  }
+}
+
+class PairingUnavailable extends PairingError {
   constructor() {
     super('Couldn’t reach the computer with your library. Check that it’s awake and both devices are on the same Wi-Fi or Tailscale.');
   }
@@ -33,12 +49,40 @@ async function pairingRequest<T>(url: string, signal: AbortSignal, body?: object
       referrerPolicy: 'no-referrer',
       signal: ctrl.signal
     });
-    if (response.status === 410 || response.status === 404) throw new Error(expired);
-    if (response.status === 409) throw new Error(used);
-    if (response.status === 403) throw new Error('Turn on Local Wi-Fi on the computer with your library.');
-    if (response.status === 429) throw new Error('Too many pairing attempts. Try again in a minute.');
-    if (!response.ok) throw new PairingUnavailable();
-    return await response.json() as T;
+    if (!response.ok) {
+      let apiCode = '';
+      try {
+        const errData = (await response.json()) as { error?: string };
+        if (typeof errData?.error === 'string') apiCode = errData.error;
+      } catch {}
+      if (response.status === 400 && apiCode === 'invalid_pairing_code') {
+        throw new PairingError('Enter the 6-digit code shown in Add a device.', { status: 400, code: apiCode });
+      }
+      if (response.status === 404 && apiCode === 'invalid_pairing_code') {
+        throw new PairingError('That code didn’t match an open Add a device screen. Check the code and try again.', { status: 404, code: apiCode });
+      }
+      if (response.status === 410 || response.status === 404) {
+        throw new PairingError(expired, { status: response.status, code: apiCode || 'pairing_expired' });
+      }
+      if (response.status === 409) {
+        throw new PairingError(used, { status: 409, code: apiCode || 'pairing_used' });
+      }
+      if (response.status === 403) {
+        throw new PairingError(
+          'Direct requests aren’t available on this connection. Enter the 6-digit code from Add a device instead.',
+          { status: 403, code: apiCode || 'direct_pairing_unavailable' }
+        );
+      }
+      if (response.status === 429) {
+        const msg =
+          apiCode === 'too_many_code_attempts'
+            ? 'Too many invalid code attempts. Try again in 5 minutes.'
+            : 'Too many pairing attempts. Try again in a minute.';
+        throw new PairingError(msg, { status: 429, code: apiCode || 'rate_limited' });
+      }
+      throw new PairingUnavailable();
+    }
+    return (await response.json()) as T;
   } catch (error) {
     if (signal.aborted) throw signal.reason;
     if (error instanceof TypeError || error instanceof SyntaxError || ctrl.signal.aborted) throw new PairingUnavailable();
@@ -65,7 +109,7 @@ function waitForPoll(signal: AbortSignal) {
 }
 
 export async function joinPairing(
-  target: PairingLink | { hubUrl: string; pairToken?: never; id?: never },
+  target: PairingTarget,
   device: { device_name: string; device_kind: string; device_platform: string },
   signal: AbortSignal,
   confirm: (step: PairingConfirmation) => void
@@ -73,19 +117,46 @@ export async function joinPairing(
   const origin = new URL(target.hubUrl);
   if (!/^https?:$/.test(origin.protocol) || origin.username || origin.password) throw new Error('Invalid hub address.');
   const base = origin.origin + '/api/v1/pairing/';
-  const request = await pairingRequest<PairingRequestResponse & { pair_token?: string }>(
-    base + (target.pairToken ? 'request' : 'nearby-request'), signal,
-    { ...device, id: target.id, pair_token: target.pairToken }
-  );
+
+  let request: PairingRequestResponse & { pair_token?: string };
+  let expectedCodeDigits: string | null = null;
+  if ('pairToken' in target && target.pairToken) {
+    request = await pairingRequest<PairingRequestResponse & { pair_token?: string }>(
+      base + 'request',
+      signal,
+      { ...device, id: target.id, pair_token: target.pairToken }
+    );
+  } else if ('verifyCode' in target && target.verifyCode !== undefined) {
+    expectedCodeDigits = normalizePairingCode(target.verifyCode);
+    if (!expectedCodeDigits) {
+      throw new PairingError('Enter the 6-digit code shown in Add a device.', { status: 400, code: 'invalid_pairing_code' });
+    }
+    request = await pairingRequest<PairingRequestResponse & { pair_token?: string }>(
+      base + 'request-by-code',
+      signal,
+      { ...device, verify_code: expectedCodeDigits }
+    );
+  } else {
+    request = await pairingRequest<PairingRequestResponse & { pair_token?: string }>(
+      base + 'nearby-request',
+      signal,
+      { ...device }
+    );
+  }
+
   const id = request.id;
-  const pairToken = target.pairToken || request.pair_token;
-  if (!id || (target.id && id !== target.id) || !pairToken || !/^\d{3} ?\d{3}$/.test(request.verify_code)) {
+  const pairToken = ('pairToken' in target && target.pairToken) || request.pair_token;
+  if (!id || ('id' in target && target.id && id !== target.id) || !pairToken || !/^\d{3} ?\d{3}$/.test(request.verify_code)) {
     throw new Error('This code doesn’t match the pairing link. Ask for a new code.');
+  }
+  if (expectedCodeDigits && normalizePairingCode(request.verify_code) !== expectedCodeDigits) {
+    throw new Error('This code doesn’t match the pairing code. Ask for a new code.');
   }
 
   const name = request.hub_name || origin.hostname;
   const query = new URLSearchParams({ id, pair_token: pairToken });
   let status = request.status;
+  let pollTailscaleUrl: string | undefined;
   let failures = 0;
   let shown: 'waiting' | 'approved' | undefined;
   while (!signal.aborted) {
@@ -103,6 +174,9 @@ export async function joinPairing(
       if (!reply.session_token || !reply.device?.id || (request.library_id && reply.library_id !== request.library_id)) {
         throw new Error('Couldn’t confirm this library. Ask for a new code.');
       }
+      if (!reply.tailscale_url && pollTailscaleUrl) {
+        reply.tailscale_url = pollTailscaleUrl;
+      }
       return reply;
     }
     await waitForPoll(signal);
@@ -110,10 +184,92 @@ export async function joinPairing(
       const poll = await pairingRequest<PairingPollResponse>(base + 'poll?' + query, signal);
       if (poll.id !== id || poll.verify_code !== request.verify_code) throw new Error('The pairing code changed. Ask for a new code.');
       status = poll.status;
+      if (poll.status === 'approved' && poll.tailscale_url) {
+        pollTailscaleUrl = poll.tailscale_url;
+      }
       failures = 0;
     } catch (error) {
       if (!(error instanceof PairingUnavailable) || ++failures >= 3) throw error;
     }
   }
   throw signal.reason;
+}
+
+function validTailscaleUpgradeOrigin(raw: string): string | null {
+  try {
+    const ts = new URL(raw.trim());
+    if (ts.protocol !== 'https:' || ts.username || ts.password) return null;
+    if ((ts.pathname !== '' && ts.pathname !== '/') || ts.search || ts.hash) return null;
+    const host = ts.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost')) return null;
+    if (host.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || !host.includes('.')) return null;
+    return ts.origin;
+  } catch {
+    return null;
+  }
+}
+
+// Probes a hub's Tailscale HTTPS address after a LAN pairing approval so devices that also have
+// Tailscale automatically upgrade from a home Wi-Fi IP to an anywhere HTTPS URL. Never throws.
+export async function probeTailscaleUpgrade(
+  currentHubUrl: string,
+  tailscaleUrl: string | undefined,
+  expectedLibraryId: string | undefined,
+  sessionToken: string | null,
+  signal?: AbortSignal,
+  timeoutMs = 1500
+): Promise<string | null> {
+  const expectedLib = expectedLibraryId?.trim();
+  if (!tailscaleUrl || !expectedLib || !isLanHubUrl(currentHubUrl)) return null;
+  const tsOrigin = validTailscaleUpgradeOrigin(tailscaleUrl);
+  if (!tsOrigin) return null;
+  let curOrigin: string;
+  try {
+    curOrigin = new URL(currentHubUrl.trim()).origin;
+  } catch {
+    return null;
+  }
+  if (tsOrigin === curOrigin) return null;
+
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  const timer = setTimeout(abort, timeoutMs);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    if (signal?.aborted) return null;
+    const healthResp = await fetch(`${tsOrigin}/api/v1/health`, {
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      signal: ctrl.signal
+    });
+    if (!healthResp.ok) return null;
+    const health = (await healthResp.json()) as { ok?: boolean; service?: string; library_id?: string };
+    if (!health?.ok) return null;
+    if (health.service && health.service !== 'wzyrm') return null;
+    if (health.library_id !== expectedLib) return null;
+
+    if (sessionToken) {
+      const statusResp = await fetch(`${tsOrigin}/api/v1/status`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        signal: ctrl.signal
+      });
+      if (!statusResp.ok) return null;
+      const status = (await statusResp.json()) as { hub?: { library_id?: string } };
+      if (status?.hub?.library_id !== expectedLib) {
+        return null;
+      }
+    }
+    return tsOrigin;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
 }

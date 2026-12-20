@@ -6,7 +6,7 @@ import type { NativeUpdater, UpdateCheck, UpdaterInfo } from './updates';
 import { getTauriInvoke, isTauri, isTauriMacOS } from './nativeWindow';
 import { normalizeTabUrl, openTabKeys } from './tabResume';
 import type { WorkspaceEntry } from './workspaceExport';
-import type { Attachment, Item, MatchContext } from './types';
+import type { Attachment, Item, MatchContext, NearbyHub } from './types';
 import { getStoredLibraryId } from './offline';
 import { recordFiles } from './usage';
 import { fileLink, getAuthToken, getDownloadUrl, getEffectiveHubUrl, isLoopbackHub, resolveAssetUrl } from './api';
@@ -944,6 +944,18 @@ export async function startLocalHub(): Promise<LocalHubStatus> {
 export async function stopLocalHub(): Promise<void> {
   if (!isTauri()) return;
   await invokeTauri<void>('stop_local_hub');
+}
+
+export async function discoverTailscaleHubs(excludeLibraryId?: string | null): Promise<NearbyHub[]> {
+  if (!isTauri()) return [];
+  try {
+    const hubs = await invokeTauri<NearbyHub[]>('discover_tailscale_hubs', {
+      excludeLibraryId: excludeLibraryId ?? null
+    });
+    return Array.isArray(hubs) ? hubs : [];
+  } catch {
+    return [];
+  }
 }
 
 export const nativeUpdater: NativeUpdater = {

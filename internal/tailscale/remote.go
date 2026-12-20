@@ -69,6 +69,69 @@ func (m *RemoteAccessManager) EmbeddedTransport() http.RoundTripper {
 	return m.tsSrv.HTTPClient().Transport
 }
 
+// DiscoverEmbeddedPeerHubs discovers online wzyrm hubs via the embedded tsnet client when active.
+func (m *RemoteAccessManager) DiscoverEmbeddedPeerHubs(ctx context.Context, selfLibraryID string) []PeerHub {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	active := m.active
+	lc := m.lc
+	tsSrv := m.tsSrv
+	ready := m.listenerReady
+	m.mu.Unlock()
+	if !active || lc == nil || tsSrv == nil || !ready {
+		return nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, cliProbeTimeout)
+	st, err := lc.Status(tctx)
+	cancel()
+	if err != nil || st == nil || !strings.EqualFold(st.BackendState, "Running") {
+		return nil
+	}
+	var selfDNS string
+	if st.Self != nil {
+		selfDNS = normalizePeerDNS(st.Self.DNSName)
+	}
+	seen := make(map[string]struct{}, len(st.Peer))
+	var peers []PeerInfo
+	for _, entry := range st.Peer {
+		if entry == nil || !entry.Online {
+			continue
+		}
+		dns := normalizePeerDNS(entry.DNSName)
+		if !isValidPeerDNSName(dns) || dns == selfDNS {
+			continue
+		}
+		if _, dup := seen[dns]; dup {
+			continue
+		}
+		seen[dns] = struct{}{}
+		ips := make([]string, 0, len(entry.TailscaleIPs))
+		for _, ip := range entry.TailscaleIPs {
+			ips = append(ips, ip.String())
+		}
+		peers = append(peers, PeerInfo{
+			HostName:     strings.TrimSpace(entry.HostName),
+			DNSName:      dns,
+			TailscaleIPs: ips,
+			Online:       entry.Online,
+			Active:       entry.Active,
+			OS:           strings.TrimSpace(entry.OS),
+		})
+	}
+	if len(peers) == 0 {
+		return nil
+	}
+	peers = sortAndCapPeers(peers)
+	client := &http.Client{
+		Timeout:       peerProbeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     tsSrv.HTTPClient().Transport,
+	}
+	return ProbePeersForHubs(ctx, peers, selfLibraryID, client)
+}
+
 func (m *RemoteAccessManager) Resolver() func(r *http.Request) (string, bool) {
 	return func(r *http.Request) (string, bool) {
 		if m == nil {

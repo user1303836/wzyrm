@@ -226,7 +226,7 @@ func (d *DB) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS watched_files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, blob_hash TEXT NOT NULL DEFAULT '', item_id TEXT NOT NULL, ingested_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'web', platform TEXT NOT NULL DEFAULT '', session_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT)`,
 		`CREATE INDEX IF NOT EXISTS idx_devices_session_hash ON devices(session_hash)`,
-		`CREATE TABLE IF NOT EXISTS pairing_sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, verify_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', device_name TEXT NOT NULL DEFAULT '', device_kind TEXT NOT NULL DEFAULT '', device_platform TEXT NOT NULL DEFAULT '', issued_device_id TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS pairing_sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, verify_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', device_name TEXT NOT NULL DEFAULT '', device_kind TEXT NOT NULL DEFAULT '', device_platform TEXT NOT NULL DEFAULT '', issued_device_id TEXT NOT NULL DEFAULT '', failed_code_attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_pairing_token_hash ON pairing_sessions(token_hash)`,
 		`CREATE TABLE IF NOT EXISTS offline_pins (target_kind TEXT NOT NULL, target_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (target_kind, target_id))`,
 		`CREATE TABLE IF NOT EXISTS link_embed_media (
@@ -282,6 +282,13 @@ func (d *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := d.ensureColumn(ctx, "shares", shareCols, "is_live", `ALTER TABLE shares ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	pairingCols, err := d.tableColumns(ctx, "pairing_sessions")
+	if err != nil {
+		return err
+	}
+	if err := d.ensureColumn(ctx, "pairing_sessions", pairingCols, "failed_code_attempts", `ALTER TABLE pairing_sessions ADD COLUMN failed_code_attempts INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
 	if _, err := d.sql.ExecContext(ctx, `

@@ -13,6 +13,7 @@ import (
 
 	"github.com/user1303836/wzyrm/internal/config"
 	"github.com/user1303836/wzyrm/internal/db"
+	"github.com/user1303836/wzyrm/internal/discovery"
 	"github.com/user1303836/wzyrm/internal/events"
 	"github.com/user1303836/wzyrm/internal/media"
 	"github.com/user1303836/wzyrm/internal/model"
@@ -50,6 +51,8 @@ func newTestServerAt(t testing.TB, tmp string) (*Server, *db.DB) {
 	pluginMgr := plugins.NewManager(cfg.PluginsDir(), bus)
 
 	srv := NewServer(cfg, database, storeMgr, bus, mediaProc, unfurlW, pluginMgr, nil)
+	srv.SetTailscaleProbe(func(context.Context) model.TailscaleStatus { return model.TailscaleStatus{} })
+	srv.tailscaleDiscoverFn = func(context.Context, string) []discovery.DiscoveredHub { return nil }
 	return srv, database
 }
 
