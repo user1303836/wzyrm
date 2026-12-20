@@ -65,7 +65,7 @@ test('the first live item belongs to the claimed device even with duplicate devi
   assert.equal(pairingArrival(arrival, 'one', 'self'), payload);
   for (const changes of [
     { actor_id: 'device:two' }, { actor_id: 'local-owner' }, { type: 'item.updated' },
-    { replayed: true }, { client_id: 'self' }, { item_id: 'different' }, { payload: null }
+    { replayed: true }, { restored: true }, { client_id: 'self' }, { item_id: 'different' }, { payload: null }
   ]) assert.equal(pairingArrival({ ...arrival, ...changes }, 'one', 'self'), null);
   assert.equal(pairingArrival(arrival, undefined, 'self'), null);
 });

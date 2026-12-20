@@ -37,6 +37,8 @@ func (s *Server) handleRestore(kind string) http.HandlerFunc {
 			mapDBError(w, err)
 			return
 		}
+		ev.ClientID = r.Header.Get("X-Wzyrm-Client")
+		ev.Restored = true
 		s.publishItemChanges(r.Context(), "", ev)
 		for _, att := range item.Attachments {
 			if (kind == "item" || att.ID == r.PathValue("id")) && att.ThumbPath == "" && s.media != nil {

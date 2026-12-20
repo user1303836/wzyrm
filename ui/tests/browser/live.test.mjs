@@ -1223,6 +1223,23 @@ async function openForArrivals(t, context) {
   return page;
 }
 
+test('restoring a remote post syncs to both windows without announcing a new transfer', async t => {
+  const first = await openPage(t);
+  const post = await save(first, 'Recovered recording', { source_device: 'Studio laptop' });
+  const path = '/api/v1/items/' + post.id;
+  assert.ok((await first.request.delete(path)).ok());
+  await first.close();
+  const owner = await openForArrivals(t);
+  const peer = await openForArrivals(t);
+  assert.ok((await owner.request.post(path + '/restore')).ok());
+  for (const page of [owner, peer]) {
+    await page.locator('main article[data-item-id="' + post.id + '"]').waitFor();
+    assert.equal(await page.locator('[data-wzyrm-part="incoming"]').count(), 0);
+  }
+  await save(owner, 'New recording', { source_device: 'Studio laptop' });
+  await peer.locator('[data-wzyrm-part="incoming"]').getByText(/New recording/).waitFor();
+});
+
 test('arrivals keep the composer and expanded or collapsed Shelf usable at both widths', async t => {
   const page = await openForArrivals(t);
   const part = name => page.locator(`[data-wzyrm-part="${name}"]`);

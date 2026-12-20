@@ -21,6 +21,7 @@ test('arrival requires a live, named, remote source and suppresses local echoes'
   assert.equal(liveArrival(event, remote, 'second-phone-tab'), false);
   assert.equal(liveArrival(event, local, 'phone-tab'), false);
   assert.equal(liveArrival({ ...event, replayed: true }, local, 'main'), false);
+  assert.equal(liveArrival({ ...event, restored: true }, local, 'main'), false);
   assert.equal(liveArrival({ ...event, payload: {} }, local, 'main'), false);
   assert.equal(fromOtherDevice('   ', 'local-owner', local), false);
   assert.equal(fromOtherDevice('  STUDIO ', 'local-owner', local), false);

@@ -47,7 +47,7 @@ export function pairingState(status: PairingStatus): PairingState {
 }
 
 export function pairingArrival(event: WSEvent, deviceId: string | undefined, clientId: string): Item | null {
-  if (!deviceId || event.type !== 'item.created' || event.replayed || event.client_id === clientId ||
+  if (!deviceId || event.type !== 'item.created' || event.replayed || event.restored || event.client_id === clientId ||
       event.actor_id !== 'device:' + deviceId || !event.item_id || event.payload?.id !== event.item_id) return null;
   return event.payload as Item;
 }

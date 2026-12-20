@@ -4835,12 +4835,13 @@
       if (liveArrival(ev, device, clientId) && ev.item_id === ev.payload.item_id) incoming?.handoff(ev.payload);
       return;
     }
-    if (ev.type === 'item.created' && ev.item_id && ev.item_id === ev.payload?.id) {
+    const newCapture = ev.type === 'item.created' && !ev.replayed && !ev.restored;
+    if (newCapture && ev.item_id && ev.item_id === ev.payload?.id) {
       if (liveArrival(ev, device, clientId)) {
         incoming?.arrive(ev.payload);
         if (!recentView && ev.actor_id !== 'system:arena') markDeviceSave(ev.payload);
       }
-      if (inTauri && !ev.replayed && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
+      if (inTauri && emptyBeforeSave && firstRun.fromQuickCapture(ev.client_id)) {
         confirmedCapture(true, ev.payload);
       }
     }
@@ -5163,13 +5164,13 @@
       if (activeTabDumpId) {
         scheduleTabDumpRefresh();
       }
-      if (ev.type === 'item.created' && !ev.replayed && ev.client_id !== clientId && feedViewportEl &&
+      if (newCapture && ev.client_id !== clientId && feedViewportEl &&
           !atLatest(feedViewportEl) && !items.some(item => item.id === ev.item_id) &&
           (activeNav.kind === 'view' || !ev.payload || itemForFeed(ev.payload, activeNav))) {
         feedScroll.release();
         arrivals = [...arrivals.slice(-199), ev.item_id];
       }
-      if (ev.type === 'item.created' && !ev.replayed && ev.payload?.id === ev.item_id &&
+      if (newCapture && ev.payload?.id === ev.item_id &&
           (ev.payload as Item).refs?.some(ref => ref.relation === 'copy')) {
         receiveCopy(ev.payload);
       } else refreshLive(ev.item_id);
