@@ -7014,6 +7014,7 @@
           repliesError = null;
         }}
         onRetry={() => activeReplyParent && openReplyThread(activeReplyParent)}
+        onOpenThread={openReplyThread}
         onSendReply={handleSendReply}
         onInspectItem={(target) => openInspector(target)}
         onInspectAttachment={(att, target) => openInspector(target, att.id)}

@@ -1018,6 +1018,38 @@ test('out-of-order item reads keep the stream in channel order', { timeout: 1200
   assert.ok(order.indexOf(first.id) < order.indexOf(second.id));
 });
 
+test('opening a nested reply count switches the drawer, draft and outgoing thread', async t => {
+  const page = await openPage(t);
+  const startThread = async parent => {
+    const res = await page.request.post('/api/v1/channels/general/threads', { data: { parent_item_id: parent.id } });
+    assert.equal(res.status(), 201);
+    return (await res.json()).id;
+  };
+  const root = await save(page, 'Production notes');
+  const outer = await startThread(root);
+  const revision = await save(page, 'Revision one', { thread_id: outer });
+  const inner = await startThread(revision);
+  const nested = await save(page, 'Second pass is clean', { thread_id: inner });
+  const rootCount = page.locator('main article[data-item-id="' + root.id + '"]').getByText('1 reply');
+  await rootCount.click();
+  const drawer = page.locator('[data-wzyrm-part="thread-drawer"]');
+  const composer = drawer.locator('textarea');
+  await composer.fill('Unsent outer draft');
+  await drawer.locator('article[data-item-id="' + revision.id + '"]').getByText('1 reply').click();
+  await drawer.getByText(nested.body, { exact: true }).waitFor();
+  assert.equal(await drawer.getAttribute('data-drawer-thread'), inner);
+  assert.equal(await composer.inputValue(), '');
+  await composer.fill('Follow up in the child');
+  const posted = page.waitForResponse(r => generalItems.test(r.url()) && r.request().method() === 'POST');
+  await composer.press('Enter');
+  assert.equal((await (await posted).json()).thread_id, inner);
+  await drawer.getByText('Follow up in the child', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'detached' });
+  await rootCount.click();
+  assert.equal(await composer.inputValue(), 'Unsent outer draft');
+});
+
 test('a live reply arriving before its POST response renders once', async t => {
   const page = await openPage(t);
   const post = await save(page, 'Slow response parent');

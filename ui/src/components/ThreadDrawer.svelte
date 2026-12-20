@@ -33,6 +33,7 @@
     onReconnectStorage,
     onClose,
     onRetry,
+    onOpenThread,
     onSendReply,
     onInspectItem,
     onInspectAttachment,
@@ -74,6 +75,7 @@
     onReconnectStorage?: () => Promise<void> | void;
     onClose: () => void;
     onRetry?: () => void;
+    onOpenThread: (item: Item) => void;
     onSendReply: SavePosts;
     onInspectItem?: (item: Item) => void;
     onInspectAttachment?: (att: Attachment, item: Item) => void;
@@ -246,7 +248,7 @@
               {onOpenReader}
               onExpandEmbed={replyScroll.release}
               {onProvenance}
-              onOpenThread={focus}
+              {onOpenThread}
               {onJumpChannel}
               {onClickTag}
               {onTogglePin}
