@@ -1,5 +1,5 @@
 import { containsPoint, hitTarget, type Destination } from './dragTargets.ts';
-import { edgeVelocity, scrollStep } from './edgeScroll.ts';
+import { edgeVelocity, railEdgeZone, scrollStep } from './edgeScroll.ts';
 
 type Target = {
   node: HTMLElement;
@@ -74,7 +74,7 @@ export function trackDragSurface(
 
   function updateScroll() {
     const region = regions.find(({ rect }) => containsPoint(rect, x, y));
-    const speed = region ? edgeVelocity(y, region.rect.top, region.rect.bottom) : 0;
+    const speed = region ? edgeVelocity(y, region.rect.top, region.rect.bottom, region.node === rail ? railEdgeZone : undefined) : 0;
     if (!speed || scrolling !== region?.node) {
       last = remainder = 0;
       // Crossing the feed from the Shelf shouldn't nudge the content under the pointer.

@@ -498,6 +498,25 @@ test('a copied file can be tagged in Inspector and exported from Lightbox withou
   assert.deepEqual(await page.evaluate(() => window.exports), [['/' + original.filename]]);
 });
 
+test('holding a Grid selection on a visible sidebar thread keeps the intended destination', async t => {
+  const { page, thread } = await fixture(t, { init: async (page, post) => {
+    for (let i = 0; i < 14; i++) await post('channels', { name: 'Room ' + i });
+  } });
+  await grid(page);
+  await selectRow(page);
+  const target = website(page);
+  const rail = page.locator('[data-workspace-rail]');
+  const [, y] = await center(target);
+  const box = await rail.boundingBox();
+  await rail.evaluate((el, height) => { el.style.flex = '0 0 ' + height + 'px'; }, y - box.y + 49);
+  assert.ok(await rail.evaluate(el => el.scrollHeight > el.clientHeight));
+  await hoverDrop(page, page.locator(tile + ' [data-attachment-id]').nth(1), target);
+  await page.waitForTimeout(300);
+  assert.equal(await target.getAttribute('data-workspace-drop-active'), 'add');
+  const batch = await dropCopies(page, target, 3);
+  assert.ok(batch.every(item => item.thread_id === thread.id));
+});
+
 test('holding a desktop post at either rail edge scrolls without a DOM hit test or new input', async t => {
   const { page } = await fixture(t, { count: 2, init: async (page, post) => {
     await desktop(page);

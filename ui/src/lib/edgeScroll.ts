@@ -1,3 +1,6 @@
+// Keep the center of a fully visible 26 px thread row outside the scroll zone.
+export const railEdgeZone = 12;
+
 // Pixels per second, independent of both display refresh and dragover frequency.
 export function edgeVelocity(point: number, start: number, end: number, zone = 56, speed = 840) {
   const depth = Math.min(zone, (end - start) / 2);
@@ -51,7 +54,7 @@ export function installEdgeScroll(workspaceActive: () => boolean) {
       if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight &&
           /auto|scroll/.test(getComputedStyle(node).overflowY)) {
         const { top, bottom } = node.getBoundingClientRect();
-        velocity = edgeVelocity(y, top, bottom);
+        velocity = edgeVelocity(y, top, bottom, node.hasAttribute('data-workspace-rail') ? railEdgeZone : undefined);
         if (!velocity) return stop();
         if (node !== viewport) {
           stop();
