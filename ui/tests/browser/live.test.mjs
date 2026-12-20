@@ -4076,6 +4076,23 @@ test('Settings reports a failed share revocation and lets the user retry', async
   assert.equal((await page.request.get('/s/' + share.token)).status(), 410);
 });
 
+test('Settings revisits active shares after another client revokes a link', async t => {
+  const { page, settings, share, path } = await openTestShare(t, 'Other window review');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const tab = settings.getByRole('button', { name: 'Tokens & Shares' });
+  await tab.click();
+  const row = settings.getByText('Other window review', { exact: false });
+  await row.waitFor();
+  assert.ok((await page.request.delete(path)).ok());
+  assert.equal((await page.request.get('/s/' + share.token)).status(), 410);
+  await settings.getByRole('button', { name: 'Backups', exact: true }).click();
+  await settings.getByRole('button', { name: 'Storage', exact: true }).click();
+  await tab.click();
+  await settings.getByText('No active share links.').waitFor({ timeout: 2000 });
+  assert.equal(await row.count(), 0);
+});
+
 test('Settings removes an expired share while the list stays open', async t => {
   const { page, settings } = await openTestShare(t, 'Short review', 60);
   await page.clock.install();
@@ -4085,6 +4102,41 @@ test('Settings removes an expired share while the list stays open', async t => {
   await row.waitFor();
   await page.clock.fastForward(61000);
   assert.equal(await row.count(), 0);
+});
+
+test('public shares play PCM AIFF and distinguish long filenames without changing downloads', async t => {
+  const page = await openPage(t);
+  const path = join(home, 'shared-stem.aiff');
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', path], { timeout: 5000 });
+  const audio = await readFile(path);
+  const prefix = 'North pier rehearsal — mic B take 015 — intermediate reference 2026-';
+  const names = [prefix + '330.aiff', prefix + '220.pdf', 'Session' + 'draft'.repeat(28) + '.mid'];
+  const data = new FormData();
+  for (const name of names) {
+    data.append('files', new Blob([name === names[0] ? audio : name]), name);
+  }
+  const post = await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body: data });
+  assert.equal(post.status, 201);
+  const ids = (await post.json()).attachments.map(file => file.id);
+  const response = await page.request.post('/api/v1/shares', { data: { attachment_ids: ids } });
+  const share = await response.json();
+  t.after(() => fetch(baseURL + '/api/v1/shares/' + share.id, { method: 'DELETE' }));
+  await page.goto('/s/' + share.token);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const name of names) {
+      const label = page.locator('.att-name').filter({ hasText: name });
+      assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), name);
+      await page.getByRole('link', { name: 'Download ' + name, exact: true }).waitFor();
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  const player = page.locator('audio');
+  await player.evaluate(el => el.play());
+  await page.waitForFunction(() => document.querySelector('audio').currentTime > 0);
+  const link = page.getByRole('link', { name: 'Download ' + names[0], exact: true });
+  const download = await page.request.get(await link.getAttribute('href'));
+  assert.ok((await download.body()).equals(audio));
 });
 
 test('Tab Dump Back from Everything Grid does not promise a return to its source channel', async t => {

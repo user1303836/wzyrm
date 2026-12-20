@@ -16,6 +16,10 @@ func LargeImage(bytes int64, width, height int) bool {
 	return bytes >= 2<<20 || height > 0 && width > (minPixels-1)/height
 }
 
+func IsAIFF(kind, mime string) bool {
+	return kind == "audio" && (mime == "audio/aiff" || mime == "audio/x-aiff")
+}
+
 func (a *Attachment) SetMediaURLs() {
 	base := "/api/v1/attachments/" + a.ID
 	a.ContentURL = base + "/content"
@@ -29,7 +33,7 @@ func (a *Attachment) SetMediaURLs() {
 	if a.ThumbPath != "" || a.Kind == "image" && a.PreviewURL != "" {
 		a.ThumbURL = base + "/thumb"
 	}
-	if a.Kind == "audio" && (a.MimeType == "audio/aiff" || a.MimeType == "audio/x-aiff") {
+	if IsAIFF(a.Kind, a.MimeType) {
 		a.PreviewURL = base + "/preview"
 	}
 	if a.SpritePath != "" {

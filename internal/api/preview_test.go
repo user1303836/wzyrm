@@ -193,4 +193,27 @@ func TestAIFFPlaybackPreview(t *testing.T) {
 			t.Errorf("original: %s %d %v", url, got.Code, got.Header())
 		}
 	}
+	for _, live := range []bool{false, true} {
+		share := createTestShare(t, h, map[string]any{"attachment_ids": []string{file.ID}, "live": live})
+		base := share.URL + "/a/" + file.ID
+		preview := base + "?preview=1"
+		page := doReq(h, "GET", share.URL, nil, nil)
+		if !strings.Contains(page.Body.String(), `src="`+preview+`"`) || strings.Contains(page.Body.String(), file.PreviewURL) {
+			t.Errorf("live=%v: missing share-local audio source", live)
+		}
+		got := doReq(h, "GET", preview, nil, map[string]string{"Range": "bytes=45-46"})
+		if got.Code != 206 || got.Header().Get("Content-Type") != "audio/wav" || got.Header().Get("Cache-Control") != "no-store" ||
+			got.Header().Get("Content-Range") != "bytes 45-46/48" || !bytes.Equal(got.Body.Bytes(), body[45:47]) {
+			t.Errorf("live=%v: preview %d %v %x", live, got.Code, got.Header(), got.Body.Bytes())
+		}
+		for _, path := range []string{base, base + "?download=1", preview + "&download=1"} {
+			if got := doReq(h, "GET", path, nil, nil); got.Code != 200 || !bytes.Equal(raw, got.Body.Bytes()) {
+				t.Errorf("live=%v: changed AIFF original", live)
+			}
+		}
+		doReq(h, "DELETE", "/api/v1/shares/"+share.ID, nil, nil)
+		if got := doReq(h, "GET", preview, nil, nil); got.Code != 410 {
+			t.Errorf("revoked audio preview: %d", got.Code)
+		}
+	}
 }
