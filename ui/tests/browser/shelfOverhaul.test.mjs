@@ -561,7 +561,7 @@ test('Shelf previews and exports the selected audio interval and drops it when t
   const preview = page.getByRole('dialog', { name: 'Quick preview' });
   const player = preview.locator('audio');
   await player.waitFor({ state: 'attached' });
-  await preview.getByText('250 ms', { exact: true }).waitFor();
+  await preview.getByRole('group', { name: 'Room tone_slice.wav' }).getByText('250 ms', { exact: true }).waitFor();
   const src = await player.getAttribute('src');
   assert.ok(src.includes(row.region.content_url), src);
   await page.keyboard.press('Escape');

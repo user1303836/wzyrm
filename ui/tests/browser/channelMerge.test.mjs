@@ -417,7 +417,7 @@ test('red-team regressions: HTTP abort after server merge, live SampleEditor rem
 });
 
 test('merge review fits source names and counts on phones and refreshes live totals', async t => {
-  const a = await createChan('Café');
+  const a = await createChan('Café Review');
   const b = await createChan('Arrivals');
   const parent = await postItem(a.slug, { body: 'Notes', pinned: true });
   const thread = await (await api.post('/api/v1/channels/' + a.slug + '/threads', {
