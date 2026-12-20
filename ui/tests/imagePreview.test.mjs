@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  thumbnailSource, initialTier, needsOriginal, imageSize, requestImage
+  isSvgImage, thumbnailSource, initialTier, needsOriginal, imageSize, requestImage
 } from '../src/lib/imagePreview.ts';
 
 const proof = {
   kind: 'image', width: 6752, height: 2880, size_bytes: 28_500_000,
   thumb_url: '/thumb', preview_url: '/preview', content_url: '/content'
 };
+
+test('SVG mats cover diagrams with MIME parameters and older filename-only uploads', () => {
+  assert.ok(isSvgImage({ ...proof, filename: 'proof', mime_type: 'image/svg+xml; charset=utf-8' }));
+  assert.ok(isSvgImage({ ...proof, filename: 'ink.SVG' }));
+  assert.ok(!isSvgImage({ ...proof, filename: 'ink.svg.png', mime_type: 'image/png' }));
+  assert.ok(!isSvgImage({ kind: 'file', filename: 'ink.svg' }));
+  assert.ok(!isSvgImage(undefined));
+});
 
 test('a display tier is opt-in per file and large cards never request an original', () => {
   assert.equal(initialTier(proof), 'display');

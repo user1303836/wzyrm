@@ -8,6 +8,11 @@ export type PreviewSource = Pick<Attachment, 'filename' | 'content_url' | 'previ
   thumb_url?: string | null;
 };
 
+export function isSvgImage(file?: Pick<Attachment, 'kind' | 'mime_type' | 'filename'> | null) {
+  return file?.kind === 'image' &&
+    (/^image\/svg\+xml(?:\s*;|$)/i.test(file.mime_type) || /\.svgz?$/i.test(file.filename));
+}
+
 export function largeImage(file: Attachment) {
   return file.kind === 'image' && !/^(blob:|data:)/i.test(file.content_url) &&
     (!!file.preview_url || file.size_bytes >= 2 * 1024 ** 2 || (file.width ?? 0) * (file.height ?? 0) >= 6_000_000);

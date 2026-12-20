@@ -476,6 +476,11 @@ img[draggable="false"] {
   pointer-events: none;
 }
 
+img.svg-mat {
+  object-fit: contain;
+  background-color: var(--figure-mat);
+}
+
 img.favicon {
   max-width: 16px;
   max-height: 16px;

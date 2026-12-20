@@ -166,6 +166,33 @@ async function openApp(t, { width = 1440, height = 900, theme = 'light', hash = 
   return page;
 }
 
+test('transparent ink diagrams use the figure mat and respect an explicit Lightbox background', async (t) => {
+  await createChannel('diagrams');
+  const diagram = await postItem('diagrams', 'Transparent ink', {
+    name: 'ink.svg', mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="295"><path d="M0 0L980 295" stroke="black"/></svg>')
+  });
+  const page = await openApp(t, { hash: '/#channel/diagrams', theme: 'dark' });
+  const preview = page.locator(`[data-preview-id="${diagram.attachments[0].id}"] img`);
+  await preview.evaluate(img => img.decode());
+  const { ratio, brightness } = await preview.evaluate(img => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.fillStyle = getComputedStyle(img).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    return { ratio: img.width / img.height, brightness: ctx.getImageData(0, 0, 1, 1).data[0] };
+  });
+  assert.ok(brightness > 180, 'black ink needs a light mat');
+  assert.ok(Math.abs(ratio - 980 / 295) < .05, 'remove the 4:3 placeholder bands after decoding');
+  const backdrops = page.getByRole('group', { name: 'Image background' });
+  await preview.click();
+  await backdrops.waitFor();
+  assert.equal(await backdrops.getByRole('button', { name: 'Light' }).getAttribute('aria-pressed'), 'true');
+  await backdrops.getByRole('button', { name: 'Dark' }).click();
+  await page.keyboard.press('Escape');
+  await preview.click();
+  assert.equal(await backdrops.getByRole('button', { name: 'Dark' }).getAttribute('aria-pressed'), 'true');
+});
+
 test('Semantic Grid view switcher, layout, topic filtering, inline search, and Detail Card work end-to-end', async (t) => {
   const page = await openApp(t, { hash: '/#channel/notes', theme: 'light' });
 

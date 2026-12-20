@@ -1,6 +1,6 @@
 <script lang="ts">
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import { copyFeedback } from '../lib/copyFeedback';
   import { tick } from 'svelte';
   import { articleContent, articlePreview, articleSource, isSocialDomain, paperSummary } from '../lib/article';
@@ -740,6 +740,7 @@
       {#each tiles as img, imgIdx (img.id)}
         {@const isSel = selectedIds.has(img.id)}
         {@const thumbnail = thumbnailSource(img)}
+        {@const intrinsicSvg = tiles.length === 1 && isSvgImage(img) && (!img.width || !img.height) && thumbnail && thumbnail !== failedThumbs[img.id]}
         {@const spanThreeFirst = tiles.length === 3 && imgIdx === 0}
         {@const tileBoxClass =
           tiles.length === 1
@@ -753,7 +754,7 @@
                 : 'aspect-square'}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-          use:reservePreview={tiles.length === 1 ? img : null}
+          use:reservePreview={tiles.length === 1 && !intrinsicSvg ? img : null}
           data-attachment-id={img.id}
           draggable={!inTauri && !img.source_offline}
           onpointerenter={() => inTauri && prewarmDragAttachments([img], { eager: true })}
@@ -806,11 +807,12 @@
               data-preview-id={img.id}
               class:thumbnail-edge={!isSel}
               onclick={(e) => handleImageTileClick(e, img)}
-              class="absolute inset-0 w-full h-full block text-left cursor-zoom-in"
+              class={`w-full block text-left cursor-zoom-in ${intrinsicSvg ? 'relative' : 'absolute inset-0 h-full'}`}
             >
               {#if thumbnail && thumbnail !== failedThumbs[img.id]}
                 <img
                   src={mediaUrlFor(thumbnail, img.id)}
+                  class:svg-mat={isSvgImage(img)}
                   alt={img.metadata?.alt_text || img.filename}
                   loading="lazy"
                   draggable="false"
@@ -818,7 +820,8 @@
                     if (!storageAvailable && !img.source_offline) markMediaFailed(img.id);
                     else failedThumbs[img.id] = thumbnail;
                   }}
-                  class={tiles.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
+                  class={intrinsicSvg ? 'block w-full h-auto max-h-[380px] [aspect-ratio:auto_4/3]' :
+                    tiles.length === 1 ? 'block w-full h-full object-contain' : 'block w-full h-full object-cover'}
                 />
               {:else}
                 <span class="flex justify-center text-[var(--ink-secondary)]" aria-label={img.filename}>

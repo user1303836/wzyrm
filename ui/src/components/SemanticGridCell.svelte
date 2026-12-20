@@ -2,7 +2,7 @@
   import { resolveAssetUrl } from '../lib/api';
   import { channelLabel } from '../lib/channels';
   import { fileExtension, formatDuration, formatRelativeDate } from '../lib/format';
-  import { largeImage, thumbnailSource } from '../lib/imagePreview';
+  import { isSvgImage, largeImage, thumbnailSource } from '../lib/imagePreview';
   import {
     beginNativePointerDrag,
     isTauri,
@@ -289,6 +289,7 @@
       <div class="sg-media-frame">
         <img
           class="sg-media-base"
+          class:svg-mat={isSvgImage(primaryAtt)}
           src={thumbSrc}
           alt=""
           loading="lazy"
@@ -299,6 +300,7 @@
         {#if highResSrc}
           <img
             class="sg-media-hires"
+            class:svg-mat={isSvgImage(primaryAtt)}
             class:ready={highResReady}
             src={highResSrc}
             alt=""
@@ -1054,9 +1056,9 @@
   .sg-media-hires {
     width: 100%;
     height: 100%;
-    object-fit: cover;
     display: block;
   }
+  .sg-media-frame img:not(.svg-mat) { object-fit: cover; }
   .sg-media-hires {
     position: absolute;
     inset: 0;

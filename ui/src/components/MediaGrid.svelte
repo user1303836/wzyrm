@@ -1,6 +1,6 @@
 <script lang="ts">
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
-  import { thumbnailSource } from '../lib/imagePreview';
+  import { isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import { marqueeVelocity, scrollStep as edgeScrollStep } from '../lib/edgeScroll';
   import { dismissDragFirst } from '../lib/layerStack';
   import { flushSync, tick, untrack } from 'svelte';
@@ -909,7 +909,7 @@
           onclick={(e) => handleMediaClick(e, att, tile.item, stack)}>
           {#if visual}
             {#if thumbnail && unavailableThumbnails[att.id] !== thumbnail}
-              <img src={mediaUrlFor(thumbnail, att.id)}
+              <img src={mediaUrlFor(thumbnail, att.id)} class:svg-mat={isSvgImage(att)}
                 alt={att.metadata?.alt_text || att.filename} loading={windowed && att.thumb_url ? 'eager' : 'lazy'} draggable="false"
                 onerror={() => {
                   if (!storageAvailable && !att.source_offline) markMediaFailed(att.id);
