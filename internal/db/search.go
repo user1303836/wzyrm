@@ -3,13 +3,28 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/user1303836/wzyrm/internal/model"
+	"modernc.org/sqlite"
 )
+
+func init() {
+	// SQLite's built-in lower and LIKE only fold ASCII.
+	sqlite.MustRegisterDeterministicScalarFunction("wzyrm_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, ok := args[0].(string)
+		if !ok {
+			return nil, nil
+		}
+		return strings.ToLower(text), nil
+	})
+}
 
 // ParseSearchQuery leaves unrecognized qualifiers and quoted phrases in the text.
 func ParseSearchQuery(raw string) model.SearchQuery {
@@ -24,8 +39,12 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 		}
 		if colon := strings.IndexByte(tok, ':'); colon > 0 && colon < len(tok)-1 && !strings.HasPrefix(tok, "\"") {
 			key := strings.ToLower(tok[:colon])
-			val := strings.Trim(tok[colon+1:], "\"'")
-			parts := splitCSV(val)
+			rawValue := tok[colon+1:]
+			val := strings.TrimSpace(strings.Trim(rawValue, "\"'"))
+			if val == "" || strings.Count(rawValue, "\"")%2 != 0 {
+				freeTerms = append(freeTerms, tok)
+				continue
+			}
 
 			switch key {
 			case "used", "action":
@@ -47,33 +66,10 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 					q.URL = val
 					continue
 				}
-			case "type", "has":
-				for _, p := range parts {
-					q.Types = append(q.Types, normalizeTypeAlias(p))
+			case "type", "has", "in", "channel", "tag", "domain", "site", "ext", "extension":
+				if parseSearchList(&q, key, val) {
+					continue
 				}
-				continue
-			case "in", "channel":
-				for _, p := range parts {
-					q.ChannelSlugs = append(q.ChannelSlugs, strings.TrimPrefix(strings.ToLower(p), "#"))
-				}
-				continue
-			case "tag":
-				for _, p := range parts {
-					q.Tags = append(q.Tags, strings.TrimPrefix(strings.ToLower(p), "#"))
-				}
-				continue
-			case "domain", "site":
-				for _, p := range parts {
-					q.Domains = append(q.Domains, strings.TrimPrefix(strings.ToLower(p), "www."))
-				}
-				continue
-			case "ext", "extension":
-				for _, p := range parts {
-					if clean := normalizeExtension(p); clean != "" {
-						q.Extensions = append(q.Extensions, clean)
-					}
-				}
-				continue
 			case "from":
 				q.From = strings.ToLower(val)
 				continue
@@ -102,9 +98,12 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 					continue
 				}
 			case "pinned":
-				b := strings.ToLower(val) == "true" || val == "1" || strings.ToLower(val) == "yes"
-				q.PinnedOnly = &b
-				continue
+				switch v := strings.ToLower(val); v {
+				case "true", "1", "yes", "false", "0", "no":
+					b := v == "true" || v == "1" || v == "yes"
+					q.PinnedOnly = &b
+					continue
+				}
 			case "after":
 				if t, ok := ParseFlexibleDate(val, false); ok {
 					q.After = &t
@@ -128,6 +127,39 @@ func ParseSearchQuery(raw string) model.SearchQuery {
 
 	q.Text = strings.TrimSpace(strings.Join(freeTerms, " "))
 	return q
+}
+
+func parseSearchList(q *model.SearchQuery, key, value string) bool {
+	parts := strings.Split(value, ",")
+	var dest *[]string
+	for i, part := range parts {
+		v := strings.ToLower(strings.TrimSpace(part))
+		switch key {
+		case "type", "has":
+			dest, v = &q.Types, normalizeTypeAlias(v)
+			switch v {
+			case "image", "video", "audio", "document", "file", "media", "link", "note", "tab_dump":
+			default:
+				return false
+			}
+		case "in", "channel":
+			dest, v = &q.ChannelSlugs, strings.TrimPrefix(v, "#")
+		case "tag":
+			dest, v = &q.Tags, strings.TrimPrefix(v, "#")
+		case "domain", "site":
+			dest, v = &q.Domains, strings.TrimPrefix(v, "www.")
+		case "ext", "extension":
+			dest, v = &q.Extensions, normalizeExtension(v)
+		default:
+			return false
+		}
+		if v == "" {
+			return false
+		}
+		parts[i] = v
+	}
+	*dest = append(*dest, parts...)
+	return true
 }
 
 var usageWindow = regexp.MustCompile(`^[1-9][0-9]{0,2}d$`)
@@ -337,7 +369,7 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.Device != "" {
-		condition := `i.source_device LIKE ? ESCAPE '\'`
+		condition := `wzyrm_lower(i.source_device) LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(q.Device)+"%")
 		if q.Device == "phone" {
 			condition += ` OR i.source_device LIKE '%android%' OR i.source_device LIKE '%pixel%'
@@ -348,7 +380,7 @@ func buildSearchSQL(q model.SearchQuery, requireFile bool) searchSQL {
 	}
 
 	if q.From != "" {
-		where = append(where, `(LOWER(i.source_device) = ? OR LOWER(i.author_name) = ? OR LOWER(i.author_kind) = ?)`)
+		where = append(where, `(wzyrm_lower(i.source_device) = ? OR wzyrm_lower(i.author_name) = ? OR LOWER(i.author_kind) = ?)`)
 		args = append(args, q.From, q.From, q.From)
 	}
 
@@ -511,7 +543,7 @@ func tokenizeSearch(raw string) []string {
 		case r == '"':
 			inQuote = !inQuote
 			cur.WriteRune(r)
-		case (r == ' ' || r == '\t' || r == '\n') && !inQuote:
+		case unicode.IsSpace(r) && !inQuote:
 			if cur.Len() > 0 {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -639,13 +671,17 @@ func ParseFlexibleDate(val string, endOfPeriod bool) (time.Time, bool) {
 	if len(lower) >= 2 {
 		unit := lower[len(lower)-1]
 		if n, err := strconv.Atoi(lower[:len(lower)-1]); err == nil && n > 0 {
+			var step time.Duration
 			switch unit {
 			case 'h':
-				return now.Add(-time.Duration(n) * time.Hour).UTC(), true
+				step = time.Hour
 			case 'd':
-				return now.Add(-time.Duration(n) * 24 * time.Hour).UTC(), true
+				step = 24 * time.Hour
 			case 'w':
-				return now.Add(-time.Duration(n) * 7 * 24 * time.Hour).UTC(), true
+				step = 7 * 24 * time.Hour
+			}
+			if step != 0 && time.Duration(n) <= math.MaxInt64/step {
+				return now.Add(-time.Duration(n) * step).UTC(), true
 			}
 		}
 	}

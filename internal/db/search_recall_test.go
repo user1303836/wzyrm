@@ -145,6 +145,45 @@ func TestDeviceFilterPreservesAliasesAndLiteralWildcards(t *testing.T) {
 	}
 }
 
+func TestSearchKeepsUnrecognizedAndIncompleteFiltersLiteral(t *testing.T) {
+	d := openTestDB(t)
+	recallPost(t, d, CreateItemInput{Body: "unrelated"})
+	for _, raw := range []string{`type:unknown`, `type:note,unknown`, `pinned:maybe`, `device:"Studio`, `after:9999999w`, `ext:.`} {
+		q := ParseSearchQuery(raw)
+		if q.Text != raw {
+			t.Errorf("%q was consumed as a filter: %+v", raw, q)
+		}
+		if hits, total, err := d.SearchPage(t.Context(), q); err != nil || total != 0 || len(hits) != 0 {
+			t.Errorf("unexpected hits for %q: %d, %v", raw, total, err)
+		}
+	}
+}
+
+func TestSearchPastedWhitespaceAndQuotedOperators(t *testing.T) {
+	d := openTestDB(t)
+	want := recallPost(t, d, CreateItemInput{Body: "café OR 合成", SourceDevice: "Studio Mac"})
+	recallPost(t, d, CreateItemInput{Body: "café OR 合成", SourceDevice: "Phone"})
+	for _, sep := range []string{"\r\n", "\u00a0", "\u3000", "\t"} {
+		raw := `"café OR 合成"` + sep + `device:"Studio Mac"`
+		hits, total, err := d.SearchPage(t.Context(), ParseSearchQuery(raw))
+		if err != nil || total != 1 || len(hits) != 1 || hits[0].ID != want.ID {
+			t.Errorf("%q: got %d, want Studio Mac only, err %v", raw, total, err)
+		}
+	}
+}
+
+func TestDeviceAndAuthorFiltersMatchUnicodeCase(t *testing.T) {
+	d := openTestDB(t)
+	want := recallPost(t, d, CreateItemInput{Body: "session", SourceDevice: "Élodie Studio", AuthorName: "Алина"})
+	recallPost(t, d, CreateItemInput{Body: "unrelated", SourceDevice: "Phone"})
+	for _, raw := range []string{`device:Élodie`, `device:élod`, `from:"Élodie Studio"`, `from:алина`} {
+		hits, total, err := d.SearchPage(t.Context(), ParseSearchQuery(raw))
+		if err != nil || total != 1 || len(hits) != 1 || hits[0].ID != want.ID {
+			t.Errorf("%q: got %d, want one matching device or author, err %v", raw, total, err)
+		}
+	}
+}
+
 func TestRecallDurationAndLiteralQualifiers(t *testing.T) {
 	d := openTestDB(t)
 	for _, ms := range []int64{5900, 600000, 600001} {
