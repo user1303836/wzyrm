@@ -33,10 +33,16 @@ function read(library: string): Map<string, string> {
   return new Map();
 }
 
+function limitDraftText(body: string) {
+  if (body.length <= draftTextLimit) return body;
+  const splitPair = body.codePointAt(draftTextLimit - 1)! > 0xffff;
+  return body.slice(0, splitPair ? draftTextLimit - 1 : draftTextLimit);
+}
+
 function write(library: string, key: string, body: string) {
   const rows = read(library);
   rows.delete(key);
-  const next = body ? [[key, body.slice(0, draftTextLimit)]] : [];
+  const next = body ? [[key, limitDraftText(body)]] : [];
   let remaining = libraryTextLimit - (next[0]?.[1].length ?? 0);
   for (const [id, text] of rows) {
     if (next.length === draftLimit) break;
@@ -70,8 +76,7 @@ function mergeDraftBodies(parts: string[]): string {
     seen.add(trimmed);
     unique.push(raw);
   }
-  const joined = unique.join('\n\n');
-  return joined.length > draftTextLimit ? joined.slice(0, draftTextLimit) : joined;
+  return limitDraftText(unique.join('\n\n'));
 }
 
 function mergeDraftFiles(lists: File[][]): File[] {
@@ -292,15 +297,14 @@ export class Draft {
   // Merge unsent text, staged files, and recovered/voice-memo editing drops from a merged source channel.
   absorb(source: Draft, targetChannel?: Pick<Channel, 'id' | 'slug'>, deferFlush = false): boolean {
     if (source === this) return false;
+    const incoming = source.value;
+    if (!incoming.body.trim() && !incoming.files.length && !source.editing) return false;
     clearTimeout(this.timer);
     clearTimeout(source.timer);
     const before = this.value;
-    const incoming = source.value;
     const mergedBody = mergeDraftBodies([before.body, incoming.body]);
     const mergedFiles = mergeDraftFiles([before.files, incoming.files]);
     const mergedSplit = mergedFiles.length >= 2 && (before.split || incoming.split);
-    const hasIncoming = incoming.body.trim().length > 0 || incoming.files.length > 0 || !!source.editing;
-    if (!hasIncoming) return false;
 
     const sourceEditing = source.editing;
     const sourceAllowed = [...source.editingAllowedChannels];

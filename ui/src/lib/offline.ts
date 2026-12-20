@@ -345,6 +345,9 @@ export async function stageOfflineDrops(
 }
 
 function holdInMemory(drop: QueuedDrop, reason: string) {
+  const previous = sessionDrops.get(drop.id);
+  if (!previous || previous.files.length !== drop.files.length ||
+      drop.files.some((file, i) => file.blob !== previous.files[i].blob)) releaseDropUrls(drop.id);
   drop.memoryOnly = reason;
   if (drop.state !== 'editing') drop.state = 'needs_attention';
   sessionDrops.set(drop.id, drop);

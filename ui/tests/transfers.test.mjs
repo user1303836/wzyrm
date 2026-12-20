@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { acceptsHandoffs, addArrival, fromOtherDevice, handoffSetting, liveArrival, transfer } from '../src/lib/transfers.ts';
 import { createDrafts, TransferDrafts } from '../src/lib/drafts.ts';
 import { permanentDestination } from '../src/lib/channels.ts';
-import { changeDestination, enqueueOfflineDrop, listOfflineDrops, removeOfflineDrop,
+import { changeDestination, enqueueOfflineDrop, listOfflineDrops, queuedDropToOptimisticItem, removeOfflineDrop,
   stageOfflineDrops, transferFiles, transferSummary, updateOfflineDrop } from '../src/lib/offline.ts';
 import { itemDragFiles, shelfEntry } from '../src/lib/shelf.ts';
 
@@ -110,6 +110,26 @@ test('a failed transaction preserves the original File, note and library in memo
   await enqueueOfflineDrop(changed);
   assert.equal(transferFiles((await listOfflineDrops('one'))[0])[0], blob);
   await removeOfflineDrop(held.id);
+});
+
+test('replacing a memory-only attachment refreshes the preview and releases the old bytes', async () => {
+  const file = text => {
+    const blob = new File([text], 'take.wav', { type: 'audio/wav' });
+    return { blob, name: blob.name, type: blob.type, size: blob.size };
+  };
+  const drop = await enqueueOfflineDrop({ id: 'retake', libraryId: 'offline', channelId: 'notes',
+    body: '', createdAt: new Date().toISOString(), files: [file('first')] });
+  assert.ok(drop.memoryOnly);
+  const preview = row => queuedDropToOptimisticItem(row).attachments[0].content_url;
+  const before = preview(drop);
+  const renamed = await updateOfflineDrop({ ...drop, body: 'new note' });
+  assert.equal(preview(renamed), before);
+  const replacement = await updateOfflineDrop({ ...renamed, files: [file('other')] });
+  const after = preview(replacement);
+  assert.equal(await (await fetch(after)).text(), 'other');
+  await assert.rejects(fetch(before));
+  await removeOfflineDrop(drop.id);
+  await assert.rejects(fetch(after));
 });
 
 test('unavailable storage keeps a plain Blob recoverable by filename and type', async () => {
