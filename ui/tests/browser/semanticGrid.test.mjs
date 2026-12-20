@@ -192,6 +192,25 @@ test('transparent ink diagrams use the figure mat and respect an explicit Lightb
   await page.keyboard.press('Escape');
   await preview.click();
   assert.equal(await backdrops.getByRole('button', { name: 'Dark' }).getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('Escape');
+  await page.locator('.view-switch [data-view-mode="semantic"]').click();
+  await page.locator('[data-semantic-cell]').first().click();
+  await page.locator('[data-semantic-detail-hero] img').waitFor();
+  for (const theme of ['light', 'paper', 'mono', 'dark', 'charcoal']) {
+    const mats = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.classList.toggle('dark', theme === 'dark' || theme === 'charcoal');
+      const ctx = document.createElement('canvas').getContext('2d');
+      return ['.sg-media-base', '[data-semantic-detail-hero] img'].map(selector => {
+        const img = document.querySelector(selector);
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = getComputedStyle(img).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return getComputedStyle(img).objectFit === 'contain' && ctx.getImageData(0, 0, 1, 1).data[0] > 180;
+      });
+    }, theme);
+    assert.deepEqual(mats, [true, true], theme);
+  }
 });
 
 test('Semantic Grid view switcher, layout, topic filtering, inline search, and Detail Card work end-to-end', async (t) => {
