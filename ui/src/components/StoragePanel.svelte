@@ -24,7 +24,8 @@
     startStorageMigration
   } from '../lib/api';
   import { formatBytes } from '../lib/format';
-  import { isTauri, pickFolder } from '../lib/native';
+  import { mergeDiscoveredHubs } from '../lib/pairing';
+  import { discoverTailscaleHubs, isTauri, pickFolder } from '../lib/native';
   import Icon, { type IconName } from './Icon.svelte';
 
   let {
@@ -169,8 +170,12 @@
     if (scanningNearby) return;
     scanningNearby = true;
     try {
-      const res = await discoverNearbyHubs();
-      nearbyHubs = res.hubs ?? [];
+      const currentLib = status?.hub?.library_id ?? null;
+      const [res, tsHubs] = await Promise.all([
+        discoverNearbyHubs().catch(() => null),
+        inTauri ? discoverTailscaleHubs(currentLib).catch(() => []) : Promise.resolve([])
+      ]);
+      nearbyHubs = mergeDiscoveredHubs(res?.hubs ?? [], tsHubs, currentLib);
     } catch {
       nearbyHubs = [];
     } finally {

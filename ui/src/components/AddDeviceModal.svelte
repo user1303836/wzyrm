@@ -9,11 +9,16 @@
     getDiscoveryConfig, getHubBaseUrl, getPairingSession, isLoopbackHub, startEmbeddedTailscale, updateDiscoveryConfig
   } from '../lib/api';
   import { getHostSettings, isTauri, openExternalUrl, setHostSettings } from '../lib/native';
-  import { pairingCodes, pairingState } from '../lib/pairing';
+  import { formatShortHubAddress, pairingCodes, pairingState } from '../lib/pairing';
   import { generateQrCode } from '../lib/qr';
   import PairingCode from './PairingCode.svelte';
   import PairingReady from './PairingReady.svelte';
   import Icon from './Icon.svelte';
+
+  type ModalSession = PairingPollResponse & {
+    transport?: string;
+    tailscale_user?: string;
+  };
 
   let {
     open, pairedDevice, firstDrop, onShow, status, pendingRequest = null, onClose, onRefreshStatus,
@@ -36,13 +41,13 @@
   const codes = pairingCodes(createPairingSession, denyPairingSession);
   let method = $state<PairingMethod | null>(null);
   let link = $state.raw<PairingSessionCreated | null>(null);
-  let session = $state.raw<PairingPollResponse | null>(null);
+  let session = $state.raw<ModalSession | null>(null);
   let connected = $state.raw<PairedDevice | null>(null);
   let loading = $state(false);
   let deciding = $state(false);
   let error = $state('');
   let action = $state('');
-  let copied = $state(false);
+  let copiedField = $state<'link' | 'address' | 'code' | null>(null);
   let manualCopy = $state(false);
   let remaining = $state(0);
   let lanEnabled = $state(false);
@@ -61,6 +66,20 @@
   const browserUrl = $derived(consent || status?.tailscale?.auth_url);
   const computer = $derived(session?.device_kind === 'desktop');
   const choosing = $derived(!connected && (!session || session.status === 'waiting'));
+  const shortAddress = $derived(link ? formatShortHubAddress(link.pair_url) : '');
+  const peerContext = $derived.by(() => {
+    if (!session) return null;
+    const parts: string[] = [];
+    if (session.transport === 'tailscale' || session.tailscale_user) {
+      parts.push(session.tailscale_user ? `Tailscale · ${session.tailscale_user}` : 'Tailscale');
+    } else if (session.transport === 'lan') {
+      parts.push('Local Wi-Fi');
+    } else if (session.transport === 'code') {
+      parts.push('6-digit code');
+    }
+    if (session.device_platform) parts.push(session.device_platform);
+    return parts.length ? parts.join(' · ') : null;
+  });
   const qr = $derived.by(() => {
     if (!link || session?.status !== 'waiting') return null;
     try { return generateQrCode(link.pair_url); } catch { return null; }
@@ -70,7 +89,8 @@
     revision++;
     codes.clear(revoke);
     clearTimeout(copyTimer);
-    manualCopy = copied = loading = deciding = watchingTailscale = false;
+    copiedField = null;
+    manualCopy = loading = deciding = watchingTailscale = false;
     action = error = consent = '';
     link = session = connected = method = null;
   }
@@ -180,11 +200,13 @@
   function acceptRequest(request: PairingRequestedEvent) {
     if (connected || deciding || phase === 'approved') return;
     if (session?.id !== request.id) {
-      if (method && (method !== 'lan' || session?.status !== 'waiting')) return;
+      // Allow incoming 1-click Tailscale or LAN pairing requests whenever we are waiting for a device.
+      if (method && session?.status !== 'waiting') return;
       reset(true);
     }
     session = {
-      ...request, status: request.approved_device ? 'approved' : 'requested',
+      ...request,
+      status: request.approved_device ? 'approved' : 'requested',
       issued_device_id: request.approved_device?.id
     };
     if (request.approved_device) onDismissPendingRequest(request.id);
@@ -223,7 +245,11 @@
     }
     if (state !== 'waiting') onDismissPendingRequest(next.id);
     if (session.status !== next.status) {
-      session = next;
+      session = {
+        ...next,
+        transport: session.transport,
+        tailscale_user: session.tailscale_user
+      };
       error = '';
     }
   }
@@ -284,17 +310,17 @@
     }
   }
 
-  async function copyLink() {
-    if (!link) return;
+  async function copyText(field: 'link' | 'address' | 'code', value: string) {
+    if (!link || !value) return;
     const id = link.id;
     try {
-      await navigator.clipboard.writeText(link.pair_url);
+      await navigator.clipboard.writeText(value);
       if (id !== link?.id) return;
-      copied = true;
+      copiedField = field;
       clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => copied = false, 1500);
+      copyTimer = setTimeout(() => { copiedField = null; }, 1500);
     } catch {
-      if (id === link?.id) manualCopy = true;
+      if (id === link?.id && field === 'link') manualCopy = true;
     }
   }
 
@@ -335,6 +361,12 @@
       {:else if session?.status === 'requested'}
         <section data-pairing-approval="true">
           <h3>Allow {session.device_name || 'this device'} to open your library?</h3>
+          {#if peerContext}
+            <div class="peer-meta font-mono-meta" data-pairing-peer-meta="true">
+              <Icon name={session.transport === 'lan' ? 'wifi' : 'globe'} size={12} />
+              <span>{peerContext}</span>
+            </div>
+          {/if}
           <p>Only approve if you see the same code on your other device.</p>
           <div class="code font-mono-meta" data-pairing-code="true"><PairingCode code={session.verify_code} /></div>
           <div class="actions end">
@@ -350,7 +382,7 @@
         </section>
       {:else if phase === 'expired' || phase === 'denied'}
         <section role="status">
-          <h3>{phase === 'expired' ? 'This link has expired.' : 'Pairing cancelled.'}</h3>
+          <h3>{phase === 'expired' ? 'This code has expired.' : 'Pairing cancelled.'}</h3>
           <button type="button" class="secondary" onclick={() => method ? choose(method) : reset()}>Start again</button>
         </section>
       {:else}
@@ -386,29 +418,71 @@
         {:else if link}
           <section class="scan">
             {#if qr}
-              <svg data-pair-qr="true" role="img" aria-label="Scan to pair this device" width={qr.viewBoxSize * 4}
-                viewBox={'0 0 ' + qr.viewBoxSize + ' ' + qr.viewBoxSize} shape-rendering="crispEdges">
-                <rect width="100%" height="100%" fill="var(--media-light)" />
-                <path d={qr.path} fill="var(--bg-media)" />
-              </svg>
+              <div class="qr-frame">
+                <svg data-pair-qr="true" role="img" aria-label="Scan to pair this device" width={qr.viewBoxSize * 3.5}
+                  viewBox={'0 0 ' + qr.viewBoxSize + ' ' + qr.viewBoxSize} shape-rendering="crispEdges">
+                  <rect width="100%" height="100%" fill="var(--media-light)" />
+                  <path d={qr.path} fill="var(--bg-media)" />
+                </svg>
+              </div>
             {/if}
-            <div>
-              <h3 role="status">Waiting for phone…</h3>
+            <div class="scan-copy">
+              <div class="scan-head">
+                <h3 role="status">Waiting for device…</h3>
+                <time class="font-mono-meta" title="Time remaining">{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</time>
+              </div>
               <p>{qr ? 'Scan with your phone camera.' : 'Open the link on your phone.'}
                 {method === 'lan' ? 'Use the same Wi-Fi.' : 'Keep Tailscale on.'}</p>
-              <p>On another computer, paste the link into Hub Address.</p>
               <div class="actions">
-                <button type="button" class="secondary" data-copy-pair-link="true" onclick={copyLink}>
-                  <Icon name={copied ? 'check' : 'copy'} size={14} /> {copied ? 'Copied' : 'Copy link'}
+                <button type="button" class="secondary" data-copy-pair-link="true" onclick={() => link && copyText('link', link.pair_url)}>
+                  <Icon name={copiedField === 'link' ? 'check' : 'copy'} size={13} />
+                  {copiedField === 'link' ? 'Copied' : 'Copy pairing link'}
                 </button>
-                <button type="button" class="quiet" title="Get a new link" aria-label="Get a new link" onclick={() => method && choose(method)}>
-                  <Icon name="refresh" size={14} />
+                <button type="button" class="quiet" title="Get a new code" aria-label="Get a new code" onclick={() => method && choose(method)}>
+                  <Icon name="refresh" size={13} />
                 </button>
-                <time class="font-mono-meta" title="Time remaining">{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</time>
               </div>
               {#if manualCopy}
                 <input readonly aria-label="Pairing link" value={link.pair_url} onfocus={(event) => event.currentTarget.select()} />
               {/if}
+            </div>
+          </section>
+
+          <section class="computer-pair" data-computer-pairing-guide="true">
+            <div class="computer-head">
+              <Icon name="laptop" size={14} />
+              <span>Another Mac or PC</span>
+            </div>
+            <p>
+              Open wzyrm and choose <strong>Connect Existing Hub</strong> to find this computer automatically, or enter this address and code.
+            </p>
+            <div class="ref-rows">
+              <div class="ref-row">
+                <span class="ref-label">Address</span>
+                <span class="ref-value font-mono-meta" data-pair-short-address="true" title={shortAddress}>{shortAddress}</span>
+                <button
+                  type="button"
+                  class="ref-copy"
+                  data-copy-hub-address="true"
+                  onclick={() => copyText('address', shortAddress)}
+                >
+                  <Icon name={copiedField === 'address' ? 'check' : 'copy'} size={12} />
+                  <span>{copiedField === 'address' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              <div class="ref-row">
+                <span class="ref-label">6-digit code</span>
+                <span class="ref-code font-mono-meta" data-pair-short-code="true"><PairingCode code={link.verify_code} /></span>
+                <button
+                  type="button"
+                  class="ref-copy"
+                  data-copy-pair-code="true"
+                  onclick={() => link && copyText('code', link.verify_code.replace(/\s+/g, ''))}
+                >
+                  <Icon name={copiedField === 'code' ? 'check' : 'copy'} size={12} />
+                  <span>{copiedField === 'code' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
             </div>
           </section>
         {/if}
@@ -448,7 +522,7 @@
   .overlay { z-index: 50; display: grid; place-items: center; padding: 16px; background: var(--bg-overlay); }
   .panel {
     position: relative;
-    width: min(100%, 484px);
+    width: min(100%, 496px);
     max-height: 90dvh;
     overflow-y: auto;
     background: var(--bg-elevated);
@@ -460,16 +534,16 @@
     color: var(--ink-primary);
     line-height: 1.45;
   }
-  header, .actions, .scan, .access { display: flex; align-items: center; gap: 8px; }
-  header, .access { justify-content: space-between; }
+  header, .actions, .scan, .scan-head, .access, .computer-head, .peer-meta { display: flex; align-items: center; gap: 8px; }
+  header, .access, .scan-head { justify-content: space-between; }
   header { margin: 0 -6px 12px 0; }
   h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
   h3 { font-size: 14px; font-weight: 600; letter-spacing: -0.015em; overflow-wrap: anywhere; }
   p { color: var(--ink-secondary); }
   p, .choices span { text-wrap: pretty; }
-  p + p, h3 + p { margin-top: 6px; }
+  h3 + p { margin-top: 6px; }
   section { margin-top: 16px; }
-  .progress, .background, section > button, .actions { margin-top: 12px; }
+  .progress, .background, section > button, .actions { margin-top: 10px; }
   .actions { flex-wrap: wrap; gap: 6px; }
   .end { justify-content: flex-end; margin-top: 18px; }
   .panel button {
@@ -488,7 +562,7 @@
   .panel .quiet { padding: 7px; color: var(--ink-secondary); }
   .panel .primary { background: var(--action-primary-bg); color: var(--action-primary-ink); }
   .panel .primary:hover { background: var(--action-primary-hover); }
-  .secondary { border: 1px solid var(--border-subtle); }
+  .secondary { border: 1px solid var(--border-subtle); color: var(--ink-primary); }
   .choices { display: grid; gap: 6px; }
   .choices button {
     display: grid;
@@ -503,18 +577,95 @@
   }
   .choices button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
   .choices strong { display: block; font-size: 13px; font-weight: 500; color: var(--ink-primary); margin-bottom: 2px; }
-  .scan { gap: 16px; font-size: 12px; }
-  .scan > div { flex: 1; min-width: 0; }
-  .scan input { width: 100%; margin-top: 6px; padding: 5px 8px; border-radius: var(--radius-card); background: var(--bg-subtle); }
-  .scan svg { flex-shrink: 0; max-width: 48%; height: auto; }
-  time { color: var(--ink-secondary); margin-left: auto; }
-  .code { text-align: center; font-size: 28px; margin: 24px 0; }
+  .scan { gap: 16px; font-size: 12px; align-items: flex-start; }
+  .qr-frame {
+    flex-shrink: 0;
+    padding: 6px;
+    background: var(--media-light);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+  }
+  .qr-frame svg { display: block; width: 132px; height: 132px; }
+  .scan-copy { flex: 1; min-width: 0; }
+  .scan-copy p { margin-top: 6px; }
+  .scan-copy input {
+    width: 100%;
+    margin-top: 8px;
+    padding: 5px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
+  }
+  time { color: var(--ink-muted); font-size: 11.5px; }
+  .computer-pair {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-hairline);
+    font-size: 12px;
+  }
+  .computer-head {
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    letter-spacing: -0.01em;
+    margin-bottom: 4px;
+  }
+  .computer-pair p strong { color: var(--ink-primary); font-weight: 500; }
+  .ref-rows {
+    margin-top: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+  }
+  .ref-row {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .ref-row + .ref-row { border-top: 1px solid var(--border-hairline); }
+  .ref-label { font-size: 11px; color: var(--ink-muted); }
+  .ref-value {
+    font-size: 11.5px;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: all;
+  }
+  .ref-code {
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    user-select: all;
+  }
+  .panel button.ref-copy {
+    padding: 4px 8px;
+    font-size: 11px;
+    color: var(--ink-secondary);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+  }
+  .panel button.ref-copy:hover { color: var(--ink-primary); background: var(--bg-hover); }
+  .peer-meta {
+    margin-top: 6px;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+  .code { text-align: center; font-size: 28px; margin: 22px 0; }
   footer { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-hairline); color: var(--ink-secondary); font-size: 12px; }
   .access { margin-bottom: 10px; }
   .access button { white-space: nowrap; text-decoration: underline; }
   @media (max-width: 460px) {
     .panel { padding: 12px 16px; }
-    .scan { flex-direction: column; }
-    .scan svg { max-width: 100%; }
+    .scan { flex-direction: column; align-items: center; }
+    .scan-copy { width: 100%; }
+    .ref-row { grid-template-columns: 1fr auto; }
+    .ref-label { grid-column: 1 / -1; margin-bottom: -4px; }
   }
 </style>

@@ -1,8 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPairingSession, denyPairingSession, isLoopbackHub, testHubConnection } from '../src/lib/api.ts';
-import { parsePairingLink, pairingState, pairingArrival, pairingCodes } from '../src/lib/pairing.ts';
-import { joinPairing } from '../src/lib/pairingClient.ts';
+import { createPairingSession, denyPairingSession, isLoopbackHub, normalizeHubUrl, testHubConnection } from '../src/lib/api.ts';
+import {
+  formatPairingCodeInput,
+  formatShortHubAddress,
+  isLanHubUrl,
+  mergeDiscoveredHubs,
+  normalizePairingCode,
+  parsePairingLink,
+  pairingState,
+  pairingArrival,
+  pairingCodes
+} from '../src/lib/pairing.ts';
+import { joinPairing, probeTailscaleUpgrade } from '../src/lib/pairingClient.ts';
 import { generateQrCode } from '../src/lib/qr.ts';
 
 const origin = 'https://studio.example.ts.net';
@@ -198,4 +208,124 @@ test('long Tailscale links keep the alignment patterns that cross QR timing line
       }
     }
   }
+});
+
+test('hub address normalization handles bare Tailscale hosts, trailing dots, and LAN addresses', () => {
+  assert.equal(normalizeHubUrl('jeremys-mac-mini.tail6fb64f.ts.net'), 'https://jeremys-mac-mini.tail6fb64f.ts.net');
+  assert.equal(normalizeHubUrl('jeremys-mac-mini.tail6fb64f.ts.net.'), 'https://jeremys-mac-mini.tail6fb64f.ts.net');
+  assert.equal(normalizeHubUrl('192.168.1.50:7433'), 'http://192.168.1.50:7433');
+  assert.equal(normalizeHubUrl('home-nas.local:7433/'), 'http://home-nas.local:7433');
+  assert.equal(normalizeHubUrl('100.64.0.5:7433'), 'http://100.64.0.5:7433');
+
+  assert.equal(formatShortHubAddress('https://jeremys-mac-mini.tail6fb64f.ts.net/pair?p=secret'), 'jeremys-mac-mini.tail6fb64f.ts.net');
+  assert.equal(formatShortHubAddress('http://192.168.1.50:7433/pair?p=secret'), '192.168.1.50:7433');
+  assert.equal(isLanHubUrl('http://192.168.1.50:7433'), true);
+  assert.equal(isLanHubUrl('http://studio.local:7433'), true);
+  assert.equal(isLanHubUrl('https://studio.tail6fb64f.ts.net'), false);
+  assert.equal(isLanHubUrl('http://127.0.0.1:7433'), false);
+});
+
+test('6-digit code normalization, input formatting, and request-by-code pairing flow', async t => {
+  assert.equal(normalizePairingCode('482 910'), '482910');
+  assert.equal(normalizePairingCode('482-910'), '482910');
+  assert.equal(normalizePairingCode('482910'), '482910');
+  assert.equal(normalizePairingCode('48291'), null);
+  assert.equal(normalizePairingCode('48291a'), null);
+  assert.equal(formatPairingCodeInput('48291099'), '482 910');
+  assert.equal(formatPairingCodeInput('48a2'), '482');
+
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const path = url.replace(origin + '/api/v1/pairing/', '');
+    calls.push(path);
+    if (path === 'request-by-code') {
+      assert.deepEqual(JSON.parse(opts.body), { ...device, verify_code: '482910' });
+      return Response.json({
+        id: 's-code',
+        pair_token: 'fresh-claim-tok',
+        verify_code: '482 910',
+        status: 'requested',
+        library_id: 'lib1',
+        hub_name: 'Mac mini'
+      });
+    }
+    if (path.startsWith('poll?')) {
+      assert.equal(path, 'poll?id=s-code&pair_token=fresh-claim-tok');
+      return Response.json({ id: 's-code', verify_code: '482 910', status: 'approved' });
+    }
+    assert.equal(path, 'claim');
+    assert.deepEqual(JSON.parse(opts.body), { id: 's-code', pair_token: 'fresh-claim-tok' });
+    return Response.json({
+      session_token: 'wzyrm_dev_code_ok',
+      device: { id: 'd2', name: 'Studio' },
+      library_id: 'lib1'
+    });
+  });
+
+  const steps = [];
+  const reply = await joinPairing(
+    { hubUrl: origin, verifyCode: '482 910' },
+    device,
+    new AbortController().signal,
+    step => steps.push(step)
+  );
+  assert.equal(reply.session_token, 'wzyrm_dev_code_ok');
+  assert.deepEqual(calls, ['request-by-code', 'poll?id=s-code&pair_token=fresh-claim-tok', 'claim']);
+  assert.deepEqual(steps, [
+    { name: 'Mac mini', code: '482 910', approved: false },
+    { name: 'Mac mini', code: '482 910', approved: true }
+  ]);
+});
+
+test('mergeDiscoveredHubs deduplicates LAN and Tailscale by library_id preferring Tailscale and excludes self', () => {
+  const merged = mergeDiscoveredHubs(
+    [
+      { name: 'Mac mini', host: 'mac-mini.local', ip: '192.168.1.40', port: 7433, url: 'http://192.168.1.40:7433', library_id: 'lib-mini', role: 'desktop', pair_enabled: true, transport: 'lan' },
+      { name: 'Home NAS', host: 'nas.local', ip: '192.168.1.50', port: 7433, url: 'http://192.168.1.50:7433', library_id: 'lib-nas', role: 'nas', pair_enabled: true, transport: 'lan' },
+      { name: 'Self', host: 'self.local', ip: '192.168.1.99', port: 7433, url: 'http://192.168.1.99:7433', library_id: 'lib-self', role: 'desktop', pair_enabled: true, transport: 'lan' }
+    ],
+    [
+      { name: "Jeremy's Mac mini", host: 'jeremys-mac-mini.tail6fb64f.ts.net', ip: '100.64.0.10', port: 443, url: 'https://jeremys-mac-mini.tail6fb64f.ts.net', library_id: 'lib-mini', role: 'desktop', pair_enabled: true, transport: 'tailscale', tailscale_url: 'https://jeremys-mac-mini.tail6fb64f.ts.net' },
+      { name: 'Self TS', host: 'self.tail6fb64f.ts.net', ip: '100.64.0.1', port: 443, url: 'https://self.tail6fb64f.ts.net', library_id: 'lib-self', role: 'desktop', pair_enabled: true, transport: 'tailscale' }
+    ],
+    'lib-self'
+  );
+  assert.equal(merged.length, 2);
+  const mini = merged.find(h => h.library_id === 'lib-mini');
+  assert.equal(mini.transport, 'tailscale');
+  assert.equal(mini.url, 'https://jeremys-mac-mini.tail6fb64f.ts.net');
+  const nas = merged.find(h => h.library_id === 'lib-nas');
+  assert.equal(nas.transport, 'lan');
+});
+
+test('probeTailscaleUpgrade promotes LAN hub to verified Tailscale HTTPS and falls back safely', async t => {
+  const lan = 'http://192.168.1.40:7433';
+  const ts = 'https://mini.tail6fb64f.ts.net';
+
+  // 1. Reachable with matching library_id + valid authenticated status -> upgrades!
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url === ts + '/api/v1/health') {
+      return Response.json({ ok: true, library_id: 'lib-mini' });
+    }
+    if (url === ts + '/api/v1/status') {
+      assert.equal(opts.headers.Authorization, 'Bearer wzyrm_dev_abc');
+      return Response.json({ hub: { library_id: 'lib-mini' } });
+    }
+    throw new Error('unexpected url: ' + url);
+  });
+  assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), ts);
+
+  // 2. Already on Tailscale -> skips probe and returns null.
+  assert.equal(await probeTailscaleUpgrade(ts, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
+
+  // 3. Mismatched library_id -> refuses upgrade!
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, library_id: 'wrong-lib' }));
+  assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
+
+  // 4. Unreachable / network error -> falls back silently to null!
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('network down'); });
+  assert.equal(await probeTailscaleUpgrade(lan, ts, 'lib-mini', 'wzyrm_dev_abc'), null);
+
+  // 5. Non-HTTPS tailscale URL -> rejected!
+  assert.equal(await probeTailscaleUpgrade(lan, 'http://mini.tail6fb64f.ts.net', 'lib-mini', 'wzyrm_dev_abc'), null);
 });

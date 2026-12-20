@@ -770,6 +770,7 @@ export interface PairingPollResponse {
   device_kind?: string;
   device_platform?: string;
   expires_at?: string;
+  tailscale_url?: string;
 }
 
 export interface PairingApproveResponse {
@@ -785,6 +786,7 @@ export interface PairingClaimResponse {
   device: PairedDevice;
   session_token: string;
   library_id?: string;
+  tailscale_url?: string;
 }
 
 export interface PairingRequestedEvent {
@@ -794,6 +796,8 @@ export interface PairingRequestedEvent {
   device_name: string;
   device_kind?: string;
   device_platform?: string;
+  transport?: string;
+  tailscale_user?: string;
   expires_at?: string;
 }
 
@@ -1035,6 +1039,8 @@ export interface NearbyHub {
   library_id: string;
   role: 'desktop' | 'nas' | string;
   pair_enabled: boolean;
+  transport?: 'lan' | 'tailscale' | string;
+  tailscale_url?: string;
 }
 
 export interface NearbyDiscoveryResponse {

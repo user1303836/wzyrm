@@ -2,7 +2,7 @@
   import { preserveSuffix } from './lib/filename';
   import { articleSource, copyableText } from './lib/article';
   import PairingCode from './components/PairingCode.svelte';
-  import { pairingArrival } from './lib/pairing';
+  import { mergeDiscoveredHubs, pairingArrival } from './lib/pairing';
   import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { autofocus, escape, focusNearest, focusPanel, gridNeighbor, navigationKey, overlayDrag, restoreFocus, showDialog } from './lib/focus';
@@ -208,6 +208,7 @@
   } from './lib/retry';
   import {
     checkLocalHub,
+    discoverTailscaleHubs,
     clearDragCache,
     downloadAttachments,
     fileManagerRevealLabel,
@@ -534,6 +535,7 @@
   let firstDrop = $state.raw<Item | null>(null);
   let addDeviceOpen = $state(false);
   let pendingPairingRequest = $state<PairingRequestedEvent | null>(null);
+  let browserNeedsPairing = $state(false);
   let globalPairingBusy = $state(false);
   let devicesRefreshNonce = $state(0);
   let onboardingOpen = $state(false);
@@ -685,6 +687,7 @@
   let loadingPanels = false;
   const panelRequested = $derived(
     isPairRoute ||
+      browserNeedsPairing ||
       settingsOpen ||
       addDeviceOpen ||
       onboardingOpen ||
@@ -3248,10 +3251,22 @@
       if (boot.prefs) applyPrefsObject(boot.prefs, mediaAtStart);
       latestSeq = Math.max(latestSeq, boot.latest_seq);
       isOffline = false;
+      browserNeedsPairing = false;
       void saveCachedBootstrap(boot, library ?? activeLibraryId, hub);
       return boot;
-    } catch {
-      if (current()) isOffline = true;
+    } catch (err) {
+      if (current()) {
+        isOffline = true;
+        const isPairing401 =
+          err instanceof HttpError &&
+          err.status === 401 &&
+          (!isLoopbackHub(hub) ||
+            err.data?.error === 'pairing_required' ||
+            err.data?.error === 'invalid_device_session');
+        if (!inTauri && !isPairRoute && isPairing401) {
+          browserNeedsPairing = true;
+        }
+      }
       return null;
     }
   }
@@ -3270,9 +3285,12 @@
   $effect(() => {
     if (isFreshEmptyWelcome && !welcomeNearbyScanned && !isOffline) {
       welcomeNearbyScanned = true;
-      discoverNearbyHubs()
-        .then((res) => {
-          welcomeNearbyHubs = res.hubs ?? [];
+      Promise.all([
+        discoverNearbyHubs().catch(() => null),
+        inTauri ? discoverTailscaleHubs(activeLibraryId).catch(() => []) : Promise.resolve([])
+      ])
+        .then(([res, tsHubs]) => {
+          welcomeNearbyHubs = mergeDiscoveredHubs(res?.hubs ?? [], tsHubs, activeLibraryId);
         })
         .catch(() => {});
     }
@@ -4969,6 +4987,8 @@
           device_name: p.device_name || 'New device',
           device_kind: p.device_kind,
           device_platform: p.device_platform,
+          transport: p.transport,
+          tailscale_user: p.tailscale_user,
           expires_at: p.expires_at
         };
       }
@@ -6056,7 +6076,7 @@
           autoOpenedOnboarding = true;
         }
       }
-      reconnectSocket();
+      if (!browserNeedsPairing) reconnectSocket();
     })();
 
     const statusInterval = setInterval(() => {
@@ -6166,9 +6186,14 @@
   </div>
 {/snippet}
 
-{#if isPairRoute}
+{#if isPairRoute || browserNeedsPairing}
   {#if panels}
-    <panels.PairLandingView />
+    <panels.PairLandingView
+      onAuthenticated={() => {
+        browserNeedsPairing = false;
+        void handleHubReconnected();
+      }}
+    />
   {:else}
     <div class="min-h-screen w-screen bg-[var(--bg-frame)] flex items-center justify-center text-xs text-[var(--ink-muted)]">
       Loading…
@@ -6696,10 +6721,12 @@
                       >
                         <div class="min-w-0">
                           <div class="text-xs font-medium text-[var(--ink-primary)] truncate">
-                            {near.name} is nearby
+                            {near.transport === 'tailscale' ? `${near.name} found on Tailscale` : `${near.name} is nearby`}
                           </div>
                           <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)] truncate">
-                            {near.role === 'nas' ? 'NAS · Local Wi-Fi' : 'Local Wi-Fi'}
+                            {near.transport === 'tailscale'
+                              ? (near.role === 'nas' ? 'NAS · Tailscale' : 'Tailscale')
+                              : (near.role === 'nas' ? 'NAS · Local Wi-Fi' : 'Local Wi-Fi')}
                           </div>
                         </div>
                         <button
@@ -7446,8 +7473,14 @@
           <div class="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
             Allow {pendingPairingRequest.device_name}?
           </div>
-          <div class="text-[11px] text-[var(--ink-muted)] mt-0.5">
-            Confirm both devices show this code
+          <div class="text-[11px] text-[var(--ink-muted)] mt-0.5 truncate">
+            {#if pendingPairingRequest.transport === 'tailscale' || pendingPairingRequest.tailscale_user}
+              Via Tailscale{pendingPairingRequest.tailscale_user ? ` · ${pendingPairingRequest.tailscale_user}` : ''}
+            {:else if pendingPairingRequest.transport === 'lan'}
+              Via Local Wi-Fi
+            {:else}
+              Confirm both devices show this code
+            {/if}
           </div>
         </div>
         <button
