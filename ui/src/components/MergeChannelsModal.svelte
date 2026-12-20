@@ -30,7 +30,8 @@
 
   let nameInput = $state('');
   let step = $state<'configure' | 'confirm'>('configure');
-  let preview = $state.raw<MergeChannelsPreviewResponse | null>(null);
+  let response = $state.raw<MergeChannelsPreviewResponse | null>(null);
+  let previewSources = $state('');
   let previewTargetName = $state<string | null>(null);
   let loadingPreview = $state(true);
   let previewError = $state<string | null>(null);
@@ -59,20 +60,23 @@
       .filter((ch): ch is Channel => !!ch)
   );
   const sourcesStale = $derived(!submitting && (missingSourceChannels.length > 0 || liveSources.length < 2));
+  const sourceVersion = $derived(JSON.stringify(liveSources));
+  const preview = $derived(previewSources === sourceVersion ? response : null);
 
   const validation = $derived(validateMergeName(nameInput, liveSources, allChannels));
   const normalizedName = $derived(normalizeChannelDisplayName(nameInput));
 
-  // Keep server preview counts and slug validation synced with the live name input.
+  // A live change to a selected channel invalidates counts on both steps.
   $effect(() => {
     const ids = initialSourceIds;
     const targetName = normalizedName;
+    const version = sourceVersion;
     if (submitting || sourcesStale) {
       loadingPreview = false;
       return;
     }
     const controller = new AbortController();
-    const hasInitialPreview = untrack(() => preview !== null);
+    const hasInitialPreview = untrack(() => response !== null);
     loadingPreview = true;
     previewError = null;
     const timer = setTimeout(() => {
@@ -82,7 +86,8 @@
       )
         .then((res) => {
           if (controller.signal.aborted) return;
-          preview = res;
+          response = res;
+          previewSources = version;
           previewTargetName = targetName;
           loadingPreview = false;
         })
@@ -131,7 +136,7 @@
     !effectiveError &&
     (
       (serverPreviewMatches && Boolean(preview?.name_valid)) ||
-      (Boolean(previewError) && !loadingPreview && !validation.nonLatinFallback)
+      (Boolean(previewError) && !loadingPreview && !validation.nonLatinFallback && (!response || Boolean(preview)))
     )
   );
 
@@ -292,17 +297,17 @@
         <div class="rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
           <div class="px-3 py-2 space-y-1.5 max-h-[156px] overflow-y-auto">
             {#each sourceSummaries as src (src.id)}
-              <div class="flex items-center justify-between gap-3 text-[12.5px]">
-                <span class="flex items-center gap-1.5 min-w-0 text-[var(--ink-primary)] font-medium">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[12.5px]">
+                <span class="flex items-center gap-1.5 min-w-0 max-w-full text-[var(--ink-primary)] font-medium">
                   <Icon name="hash" size={13} class="text-[var(--ink-muted)] shrink-0" />
-                  <span class="truncate">{src.name || src.slug}</span>
+                  <span class="break-words min-w-0">{src.name || src.slug}</span>
                   {#if src.default_ttl_sec}
                     <span class="font-mono-meta text-[10.5px] font-normal px-1 py-0.2 rounded-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--ink-muted)] shrink-0">
                       {formatTTL(src.default_ttl_sec)}
                     </span>
                   {/if}
                 </span>
-                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] shrink-0 tabular-nums">
+                <span class="font-mono-meta text-[11px] text-[var(--ink-muted)] tabular-nums">
                   {sourceMeta(src)}
                 </span>
               </div>
@@ -481,10 +486,10 @@
           </p>
         </div>
 
-        {#if submitError}
+        {#if previewError || submitError}
           <div role="alert" class="px-3 py-2 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger-ink)] text-[12px] leading-snug flex items-start gap-2">
             <Icon name="alert-circle" size={14} class="shrink-0 mt-0.5" />
-            <span>{submitError}</span>
+            <span>{submitError || previewError}</span>
           </div>
         {/if}
 
