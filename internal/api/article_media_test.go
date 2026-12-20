@@ -69,6 +69,89 @@ func makeTestAVIFBytes() []byte {
 	return b.Bytes()
 }
 
+func TestMergedArticleBlobScopesCopyAndTrash(t *testing.T) {
+	ctx := t.Context()
+	s, d := newTestServer(t)
+	h := s.Handler()
+	a := createChannelForMergeTest(t, h, "Essays")
+	b := createChannelForMergeTest(t, h, "Sketches")
+	other := createChannelForMergeTest(t, h, "Reading")
+	post, _, err := d.CreateItem(ctx, db.CreateItemInput{ChannelID: a.ID, Body: "https://example.org/essay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := s.store.Store.Put(ctx, bytes.NewReader(makeTestPNGBytes(t, 20, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _, err := d.SaveLinkEmbedMedia(ctx, post.Links[0].ID, []model.LinkMedia{{
+		URL: "https://example.org/figure.png", BlobHash: hash, SizeBytes: size, MimeType: "image/png",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := func(name string, scopes ...string) map[string]string {
+		token := createTokenForTest(t, h, name, append(scopes, "channels:read", "attachments:read"))
+		return map[string]string{"Authorization": "Bearer " + token}
+	}
+	partial := reader("partial", "items:read:essays")
+	both := reader("both", "items:read:essays", "items:read:sketches")
+	outside := reader("outside", "items:read:reading", "items:write:reading")
+	check := func(label string, headers map[string]string, want int) {
+		t.Helper()
+		rec := doReq(h, "GET", link.Media[0].BlobURL, nil, headers)
+		if rec.Code != want {
+			t.Errorf("%s: blob returned %d, want %d", label, rec.Code, want)
+		}
+	}
+	check("source", partial, 200)
+	check("outside", outside, 404)
+	check("global", reader("all", "items:read:*"), 200)
+	check("legacy", reader("legacy"), 200)
+	postJSONMergeTest(t, h, "/api/v1/channels/merge", map[string]any{
+		"source_channel_ids": []string{a.ID, b.ID}, "name": "Library",
+	}, nil, 200, nil)
+	check("downgraded", partial, 403)
+	check("all sources", both, 200)
+	check("retired scope", reader("retired", "channels:read:essays"), 404)
+	check("still outside", outside, 404)
+
+	path := "/api/v1/channels/" + other.ID + "/items/copy"
+	body := map[string]any{"entries": []db.CopyEntry{{ItemID: post.ID}}}
+	postJSONMergeTest(t, h, path, body, outside, 403, nil)
+	var copies []model.Item
+	copier := reader("copier", "items:read:library", "items:write:reading")
+	postJSONMergeTest(t, h, path, body, copier, 201, &copies)
+	check("readable copy", outside, 200)
+	before, err := d.LatestSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postJSONMergeTest(t, h, path, map[string]any{
+		"entries": []db.CopyEntry{{ItemID: copies[0].ID}, {ItemID: post.ID}},
+	}, outside, 403, nil)
+	if after, err := d.LatestSeq(ctx); err != nil || after != before {
+		t.Fatalf("mixed copy was not atomic: %d to %d, %v", before, after, err)
+	}
+	if _, err := d.SoftDeleteItem(ctx, copies[0].ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("trashed copy", outside, 404)
+	check("original", both, 200)
+	if _, _, err := d.Restore(ctx, "item", copies[0].ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("restored copy", outside, 200)
+	if _, err := d.SoftDeleteItem(ctx, post.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(h, "DELETE", "/api/v1/trash/item/"+post.ID, nil, nil); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	check("purged original", both, 404)
+	check("copy after purge", outside, 200)
+}
+
 func TestCacheLinkMediaEndpointSVGSecurityAndHandoffBackup(t *testing.T) {
 	ctx := t.Context()
 	pngBytes := makeTestPNGBytes(t, 96, 64)

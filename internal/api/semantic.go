@@ -227,7 +227,7 @@ func (s *Server) handleSemanticGrid(w http.ResponseWriter, r *http.Request) {
 		if !a.reloadTokenScopes(r.Context()) {
 			return false
 		}
-		freshCh, ok := readableChannelsFromScopes(a.Scopes)
+		freshCh, ok := db.ReadableChannelsFromScopes(a.Scopes)
 		if !ok {
 			return false
 		}

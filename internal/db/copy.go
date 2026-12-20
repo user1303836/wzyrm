@@ -91,6 +91,30 @@ func (d *DB) CopyItems(ctx context.Context, in CopyItemsInput) ([]model.Item, []
 		posts[i] = postCopy{entry, ids[i]}
 	}
 	batch, _ := json.Marshal(posts)
+	if scopes != nil {
+		if !TokenHasScope(scopes, "channels:read") {
+			return nil, nil, ErrForbidden
+		}
+		allowed, err := blobChannelFilter(scopes)
+		if err != nil {
+			return nil, nil, err
+		}
+		if allowed != nil {
+			var denied bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
+					SELECT 1 FROM items i JOIN channels c ON c.id=i.channel_id
+					WHERE i.id=p.value->>'item_id' AND i.deleted_at IS NULL
+					AND c.slug IN (SELECT value FROM json_each(?))
+				)
+			)`, string(batch), *allowed).Scan(&denied); err != nil {
+				return nil, nil, err
+			}
+			if denied {
+				return nil, nil, ErrForbidden
+			}
+		}
+	}
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `UPDATE meta SET value=value+?1 WHERE key='seq' RETURNING value-?1`, len(ids)).Scan(&seq); err != nil {
 		return nil, nil, err
