@@ -157,13 +157,22 @@
         return;
       }
       const caption = card.querySelector('[data-message-body]')?.getBoundingClientRect();
-      const after = Math.min(caption?.bottom ?? box.top, viewport.bottom - actions.offsetHeight);
-      actions.style.setProperty('--group-actions-top', Math.ceil(Math.max(viewport.top, after) - box.top) + 'px');
+      const bar = actions.getBoundingClientRect();
+      let top = Math.max(viewport.top, caption?.bottom ?? box.top);
+      for (const pick of card.querySelectorAll('.photo > button[aria-pressed]')) {
+        const rect = pick.getBoundingClientRect();
+        if (rect.top >= top + bar.height) break;
+        if (rect.bottom > top && rect.right > bar.left && rect.left < bar.right) top = rect.bottom + 4;
+      }
+      actions.style.setProperty('--group-actions-top', Math.ceil(Math.min(top, viewport.bottom - bar.height) - box.top) + 'px');
     };
     place();
+    const resize = new ResizeObserver(place);
+    resize.observe(card);
     feed.addEventListener('scroll', place);
     window.addEventListener('resize', place);
     return () => {
+      resize.disconnect();
       feed.removeEventListener('scroll', place);
       window.removeEventListener('resize', place);
       actions.style.removeProperty('--group-actions-top');

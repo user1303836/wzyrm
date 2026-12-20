@@ -965,6 +965,35 @@ test('a grouped gallery hover keeps the first line free of floating actions', as
   }, null, { timeout: 1500 });
 });
 
+test('a grouped gallery at the feed header keeps every first-row checkbox clickable', async t => {
+  const gallery = post('shortlist', 'Final shortlist for the print wall — choose three crops #print');
+  gallery.attachments = Array.from({ length: 15 }, (_, i) => ({
+    ...image('crop' + i, 'blob' + i, null, '#31675f').attachments[0], item_id: gallery.id
+  }));
+  const page = await workspace(t, { items: [gallery, post('note', 'Reference')], width: 800 });
+  const card = page.locator('article[data-grouped][data-item-id="shortlist"]');
+  await card.evaluate(el => {
+    const feed = el.closest('[data-wzyrm-part="feed"]');
+    feed.style.paddingBottom = '100vh';
+    feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 1;
+  });
+  await card.locator('img').first().hover();
+  await button(card, 'Select crop0.png').click();
+  await card.locator('img').nth(2).hover();
+  for (const i of [1, 2]) {
+    const pick = button(card, 'Select crop' + i + '.png');
+    const hit = await pick.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('button')?.ariaLabel;
+    });
+    assert.equal(hit, 'Select crop' + i + '.png');
+  }
+  await button(card, 'Select crop2.png').click();
+  await button(card, 'Deselect crop2.png').waitFor();
+  await button(card, 'Deselect crop0.png').waitFor();
+  await button(card, 'Pin entire post').waitFor();
+});
+
 test('Move requires a separate destination click when the submenu cannot fit beside the trigger', async t => {
   const destinations = ['_', 'commissions-and-research-from-the-north-pier', ...Array.from({ length: 9 }, (_, i) => 'channel-' + i)];
   const page = await workspace(t, { width: 390, destinations, items: [post('note', 'Keep this post here')] });
