@@ -538,9 +538,9 @@
         <div
           role="listbox"
           aria-label="Target channels"
-          class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px]"
+          class="menu-surface absolute left-0 top-[calc(100%+6px)] z-30 w-[236px] flex flex-col max-h-[calc(100dvh-44px)]"
         >
-          <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5">
+          <div class="px-2 py-1.5 border-b border-[var(--border-hairline)] flex items-center gap-1.5 shrink-0">
             <Icon name="hash" size={12} class="text-[var(--ink-muted)]" />
             <input
               bind:this={pickerInputEl}
@@ -553,7 +553,7 @@
             />
           </div>
 
-          <div class="max-h-[168px] overflow-y-auto py-1">
+          <div class="min-h-0 max-h-[168px] overflow-y-auto py-1">
             {#if filteredChannels.length === 0}
               <div class="px-2.5 py-2 text-[11px] text-[var(--ink-muted)]">No matching channel</div>
             {:else}

@@ -7119,7 +7119,7 @@
     </div>
 
     {#key connectionRevision}
-      <PersistentAudioDock hidden={!!audioBrowser || quietMode} onJump={jumpToResult} />
+      <PersistentAudioDock hidden={quietMode || !!audioBrowser?.hasPreviewControls()} onJump={jumpToResult} />
       <IncomingDeviceToast bind:this={incoming} {shelf} {currentChannels} accept={acceptHandoffs}
         bottomSpace={composeHeight + shelfHeight + (newItemCount && !latestAtTop ? 36 : 0) + (actionsHeight ? actionsHeight + 16 : 0) + (toast ? toastHeight + 10 : 0)} onShow={showIncoming} />
     {/key}

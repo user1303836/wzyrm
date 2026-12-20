@@ -2461,6 +2461,34 @@ test('Quick Capture waits for a real destination and follows live renames and de
   assert.equal(await text.inputValue(), 'Still here');
 });
 
+test('Quick Capture scrolls the last channel fully into its 560 by 210 window', async t => {
+  const page = await openPage(t);
+  await page.setViewportSize({ width: 560, height: 210 });
+  await page.goto('/?mode=quick-capture');
+  const picker = page.getByRole('button', { name: 'Switch target channel' });
+  await picker.getByText('#general', { exact: true }).waitFor();
+  const header = page.locator('.detached-title');
+  const top = (await header.boundingBox()).y;
+  const options = page.getByRole('option');
+  const last = options.last();
+  await picker.click();
+  await last.evaluate(el => el.parentElement.scrollTop = el.parentElement.scrollHeight);
+  const visible = async () => {
+    const box = await last.boundingBox();
+    assert.ok(box.y > top && box.y + box.height <= 210, JSON.stringify(box));
+    assert.equal((await header.boundingBox()).y, top);
+  };
+  await visible();
+  await page.keyboard.press('Escape');
+  await picker.click();
+  const selected = await options.evaluateAll(rows => rows.findIndex(row => row.getAttribute('aria-selected') === 'true'));
+  for (let i = 0; i <= selected; i++) await page.keyboard.press('ArrowUp');
+  await visible();
+  await page.keyboard.press('Enter');
+  await page.getByRole('listbox').waitFor({ state: 'detached' });
+  assert.equal((await header.boundingBox()).y, top);
+});
+
 test('Quick Capture keeps a long destination clear of the save confirmation at phone widths', async t => {
   const page = await openPage(t);
   const name = '資料 日本語 Café — Field recordings from the North Atlantic and photography references';
@@ -3576,6 +3604,37 @@ async function uploadStudioPad(filename, tag) {
   const source = await (await fetch(baseURL + '/api/v1/channels/general/items', { method: 'POST', body })).json();
   return { source, sampleRate };
 }
+
+test('Audio keeps a filtered-out loop identifiable and pausable by mouse and Space', async t => {
+  await uploadStudioPad('shore-loop.wav');
+  await uploadStudioPad('unrelated-horn.wav');
+  const page = await openPage(t);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Audio' }).click();
+  const panel = page.locator('[data-wzyrm-part="audio-browser"]');
+  const dock = page.locator('[data-wzyrm-part="audio-dock"]');
+  const search = panel.getByLabel('Search audio');
+  await panel.getByRole('button', { name: 'Loop', exact: true }).click();
+  await panel.getByRole('button', { name: 'Play shore-loop.wav' }).click();
+  await panel.getByRole('button', { name: 'Pause shore-loop.wav' }).waitFor();
+  assert.equal(await dock.count(), 0);
+  await search.fill('unrelated-horn');
+  await panel.getByRole('button', { name: 'Pause shore-loop.wav' }).waitFor({ state: 'detached' });
+  await dock.getByText('shore-loop.wav').waitFor({ timeout: 1600 });
+  await search.fill('no matching shore recording');
+  const empty = panel.getByText('No matching samples', { exact: true });
+  await empty.waitFor();
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    await empty.click();
+    await page.keyboard.press('Space');
+    await dock.getByRole('button', { name: 'Play preview' }).click();
+    await dock.getByRole('button', { name: 'Pause preview' }).waitFor();
+  }
+  await dock.getByRole('button', { name: 'Pause preview' }).click();
+  await search.fill('shore-loop');
+  await panel.getByRole('button', { name: 'Play shore-loop.wav' }).waitFor();
+  assert.equal(await dock.count(), 0);
+});
 
 test('Audio Space acts on the focused button or sample even when another track was auditioned', async t => {
   await uploadStudioPad('keys-first.wav');
