@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabDumpCount } from '../lib/tabResume';
   import { thumbnailSource } from '../lib/imagePreview';
   import { preserveSuffix } from '../lib/filename';
   import { copyFeedback } from '../lib/copyFeedback';
@@ -560,7 +561,7 @@
                 {item.body || 'Tab Dump'}
               </div>
               <div class="font-mono-meta text-[10.5px] text-[var(--ink-muted)]">
-                {typeof item.metadata?.total_tabs === 'number' ? `${item.metadata.total_tabs} tabs` : 'Tab Dump'}
+                {typeof item.metadata?.total_tabs === 'number' ? tabDumpCount(item).label : 'Tab Dump'}
               </div>
             </div>
           </div>

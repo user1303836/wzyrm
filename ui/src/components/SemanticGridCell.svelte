@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabDumpCount } from '../lib/tabResume';
   import { resolveAssetUrl } from '../lib/api';
   import { channelLabel } from '../lib/channels';
   import { fileExtension, formatDuration, formatRelativeDate } from '../lib/format';
@@ -140,10 +141,7 @@
   const audioKey = $derived(typeof primaryAtt?.metadata?.key === 'string' ? primaryAtt.metadata.key : '');
   const durationLabel = $derived(primaryAtt?.duration_ms ? formatDuration(primaryAtt.duration_ms) : '');
   const extLabel = $derived(primaryAtt ? fileExtension(primaryAtt.filename) : '');
-  const tabCount = $derived.by(() => {
-    const meta = (cell.item.metadata ?? {}) as Record<string, unknown>;
-    return typeof meta.total_tabs === 'number' ? meta.total_tabs : 0;
-  });
+  const tabCount = $derived(cell.kind === 'tab_dump' ? tabDumpCount(cell.item) : null);
 
   const displayTitle = $derived(tileCopy.title);
   const excerptText = $derived(tileCopy.excerpt);
@@ -506,8 +504,8 @@
               <Icon name={postSummary.icon} size={badgeIconSize - 1} />
               <span class="font-mono-meta">{postSummary.count}</span>
             </span>
-          {:else if cell.kind === 'tab_dump' && tabCount > 0}
-            <span class="sg-badge-mono font-mono-meta">{tabCount}</span>
+          {:else if tabCount && typeof cell.item.metadata?.total_tabs === 'number'}
+            <span class="sg-badge-mono font-mono-meta" title={tabCount.label}>{tabCount.compact}</span>
           {/if}
         </div>
 

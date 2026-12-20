@@ -445,7 +445,7 @@
   let draggingFiles = $state(false);
   let uploadProgress = $state<UploadProgress | null>(null);
   const draftFor = createDrafts((drop, keptMemo) => {
-    if (drop.memoryOnly) showToast(`${drop.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+    if (drop.memoryOnly) warnMemoryOnly(drop.memoryOnly);
     else if (keptMemo) showToast(drop.channelSlug ? `Voice memo kept in your ${channelLabel(drop.channelSlug)} draft.` :
       'Voice memo kept in Transfers.');
     void refreshOfflineDrops();
@@ -549,6 +549,7 @@
     onAction?: () => void;
     secondary?: { label: string; run: () => void };
     durationMs?: number;
+    wrap?: boolean;
   };
   let toast = $state<({ msg: string } & ToastOptions) | null>(null);
   const pendingSaves = new Map<() => void, ReturnType<typeof setTimeout> | undefined>();
@@ -1084,6 +1085,10 @@
     return `lens:${nav.lens}${suffix}`;
   }
 
+  function warnMemoryOnly(reason: string) {
+    showToast(`Keep this window open until saved. ${reason}`, { durationMs: 7000, wrap: true });
+  }
+
   function showToast(msg: string, opts?: ToastOptions) {
     if (toastTimer) clearTimeout(toastTimer);
     toast = { msg, ...opts };
@@ -1248,7 +1253,7 @@
     pendingSaves.clear();
   }
 
-  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void }) {
+  function confirmSaved(posts: Item[], partial?: { summary: string; retry?: () => void; wrap?: boolean }) {
     if (!posts.length) return;
     const routes = new Map<string, UndoAction>();
     for (const item of posts) {
@@ -1278,7 +1283,7 @@
       const secondary = partial?.retry ? { label: 'Retry', run: partial.retry }
         : actionLabel === 'Show' && reverse ? { label: 'Undo', run: reverse } : undefined;
       showToast(partial ? `${message} · ${partial.summary}` : message, {
-        actionLabel, durationMs: 7000,
+        actionLabel, durationMs: 7000, wrap: partial?.wrap,
         onAction: actionLabel === 'Show' ? () => showIncoming(item) : reverse,
         secondary
       });
@@ -4435,7 +4440,7 @@
           const warning = drops.find(d => d.memoryOnly)?.memoryOnly;
           if (!warning) draft?.staged(posts);
           if (!isCurrent()) return;
-          if (warning) showToast(`${warning} Keep this window open until saved.`, { durationMs: 7000 });
+          if (warning) warnMemoryOnly(warning);
           void refreshOfflineDrops();
         }
       }, posts);
@@ -4478,13 +4483,13 @@
       if (queued) {
         const targetIds = results.filter(row => 'channelSlug' in row).map(row => row.id);
         const retry = () => void flushOfflineQueue({ includeFailed: true, targetIds });
-        if (queued.memoryOnly) showToast(`${queued.memoryOnly} Keep this window open until saved.`, { durationMs: 7000 });
+        if (queued.memoryOnly) warnMemoryOnly(queued.memoryOnly);
         else if (queued.state === 'queued') showToast('Waiting to sync', jump);
         else showToast(queued.state === 'auth_required' ? "Couldn't save. Sign in to retry." :
           queued.lastError === unavailableDestination ? `Couldn't save. ${unavailableDestination}` : "Couldn't save", {
           actionLabel: 'Retry', onAction: retry, durationMs: 5000
         });
-        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.' }
+        confirmSaved(posted, queued.memoryOnly ? { summary: 'Keep this window open until all are saved.', wrap: true }
           : queued.state === 'queued' ? { summary: `${targetIds.length} waiting to sync` }
           : { summary: `${targetIds.length} failed`, retry });
       } else confirmSaved(posted);
@@ -6969,7 +6974,7 @@
             class="fixed right-4 max-w-[calc(100vw-2rem)] z-50 px-3 py-2 rounded-lg bg-[var(--action-primary-bg)] text-[var(--action-primary-ink)] text-xs flex items-center gap-2 animate-item-in"
             style="box-shadow: var(--shadow-popover);"
           >
-            <span class="truncate max-w-[min(55vw,28rem)]">{toast.msg}</span>
+            <span class={toast.wrap ? 'min-w-0 max-w-md [overflow-wrap:anywhere]' : 'truncate max-w-[min(55vw,28rem)]'}>{toast.msg}</span>
             {#if toast.actionLabel && toast.onAction}
               <button
                 type="button"

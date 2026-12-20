@@ -58,6 +58,11 @@ function time(ms: number, precise = false) {
   return precise ? clock + '.' + String(ms % 1000).padStart(3, '0') : clock;
 }
 
+export function pieceRangeLabel(p: Region) {
+  const precise = p.end_ms - p.start_ms < 1000;
+  return time(p.start_ms, precise) + '–' + time(p.end_ms, precise);
+}
+
 export function pieceLabel(p: Piece) {
   switch (p.derived_kind) {
     case 'audio_edit': return p.source_filename + ' · Sample edit';
@@ -65,10 +70,7 @@ export function pieceLabel(p: Piece) {
     case 'tab_collection': return 'Tab Dump · ' + p.tab_ids.length + (p.tab_ids.length === 1 ? ' tab' : ' tabs');
     case 'image_crop': return p.source_filename + ' · Crop';
     case 'video_frame': return p.source_filename + ' · ' + time(p.timestamp_ms);
-    default: {
-      const precise = p.end_ms - p.start_ms < 1000;
-      return p.source_filename + ' · ' + time(p.start_ms, precise) + '–' + time(p.end_ms, precise);
-    }
+    default: return p.source_filename + ' · ' + pieceRangeLabel(p);
   }
 }
 

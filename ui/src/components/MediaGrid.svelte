@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabDumpCount } from '../lib/tabResume';
   import { shelfBadge, useShelfMembership } from '../lib/shelfMembership.svelte';
   import { gridPreviewSource, isSvgImage, thumbnailSource } from '../lib/imagePreview';
   import { devicePixelRatio } from 'svelte/reactivity/window';
@@ -199,20 +200,10 @@
 
   function tabDumpMeta(item: Item) {
     const meta = (item.metadata ?? {}) as Record<string, unknown>;
-    const totalTabs = typeof meta.total_tabs === 'number' ? meta.total_tabs : 0;
-    const unfiledTabs =
-      typeof item.reply_count === 'number'
-        ? item.reply_count
-        : item.reply_thread_id
-          ? 0
-          : totalTabs;
     const domainsCount = typeof meta.domains_count === 'number' ? meta.domains_count : 0;
     const browser = typeof meta.browser === 'string' ? meta.browser : '';
     const title = item.body?.trim() || `${String(meta.created_label || '')} Tab Dump`.trim();
-    const tabLabel =
-      totalTabs > 0 && unfiledTabs !== totalTabs
-        ? `${unfiledTabs}/${totalTabs} tabs`
-        : `${unfiledTabs || totalTabs} ${(unfiledTabs || totalTabs) === 1 ? 'tab' : 'tabs'}`;
+    const tabLabel = tabDumpCount(item).compactLabel;
     return { title, tabLabel, domainsCount, browser };
   }
 

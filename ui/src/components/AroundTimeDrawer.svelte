@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabDumpCount } from '../lib/tabResume';
   import { focusPanel, showDialog } from '../lib/focus';
   import { onMount, tick, untrack } from 'svelte';
   import { fetchItemsAround, HttpError } from '../lib/api';
@@ -233,7 +234,7 @@
                     {:else if first?.duration_ms}
                       <span>{formatDuration(first.duration_ms)}</span>
                     {:else if item.metadata?.kind === 'tab_dump'}
-                      <span>Tab dump{typeof item.metadata.total_tabs === 'number' ? ` · ${item.metadata.total_tabs} tabs` : ''}</span>
+                      <span>Tab dump{typeof item.metadata.total_tabs === 'number' ? ` · ${tabDumpCount(item).label}` : ''}</span>
                     {:else if item.links?.[0]}
                       <span>{item.links[0].domain}</span>
                     {/if}

@@ -5,10 +5,11 @@ export function tabDumpCount(item: Item) {
   const total = typeof item.metadata?.total_tabs === 'number' ? item.metadata.total_tabs : 0;
   // Empty threads omit reply_count on the wire.
   const remaining = item.reply_count ?? (item.reply_thread_id ? 0 : total);
-  const label = total > 0 && remaining !== total
-    ? `${remaining} of ${total} tabs`
-    : `${remaining} ${remaining === 1 ? 'tab' : 'tabs'}`;
-  return { remaining, label };
+  const changed = total > 0 && remaining !== total;
+  const unit = !changed && remaining === 1 ? 'tab' : 'tabs';
+  const label = changed ? `${remaining} of ${total} tabs` : `${remaining} ${unit}`;
+  const compact = changed ? `${remaining}/${total}` : String(remaining);
+  return { remaining, label, compact, compactLabel: `${compact} ${unit}` };
 }
 
 export function normalizeTabUrl(raw: string) {

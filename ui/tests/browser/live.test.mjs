@@ -430,6 +430,29 @@ test('a rolled back Outbox write does not claim a save or lose the draft', async
   assert.equal(await page.locator('[data-item-id^="queued-"]').count(), 0);
 });
 
+test('memory-only attachment warnings keep the entire instruction visible on phones and tablets', async t => {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  await context.addInitScript(() => Object.defineProperty(window, 'indexedDB', { value: undefined }));
+  const page = await openPage(t, context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(generalItems, route => route.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 });
+  await dropImage(page);
+  const composer = page.locator('main textarea');
+  await composer.fill('Retain my attachment');
+  await composer.press('Enter');
+  const warning = page.locator('[data-wzyrm-part="action-toast"] > span').filter({ hasText: 'Keep this window open until saved.' });
+  await warning.waitFor();
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 700 });
+    assert.ok(await warning.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+        rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+    }), 'full keep-open warning at ' + width);
+  }
+});
+
 test('an aborted discard keeps the Outbox item available for retry', async t => {
   const page = await openPage(t);
   await page.route(generalItems, route => route.abort(), { times: 1 });
@@ -3605,6 +3628,41 @@ async function uploadStudioPad(filename, tag) {
   return { source, sampleRate };
 }
 
+test('phone Stream keeps both saved cut intervals visible beside Drag Slice for a long filename', async t => {
+  const filename = 'North pier rehearsal — microphone number three on the outer breakwater.wav';
+  const { source } = await uploadStudioPad(filename);
+  const page = await openPage(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [start_ms, end_ms] of [[140, 290], [350, 810]]) {
+    const result = await page.request.post('/api/v1/channels/general/items', { data: {
+      ref_item_ids: [source.id], ref_relation: 'derived',
+      metadata: { derived_kind: 'audio_loop', start_ms, end_ms, source_filename: filename,
+        source_item_id: source.id, source_attachment_id: source.attachments[0].id }
+    } });
+    assert.equal(result.status(), 201);
+    const id = (await result.json()).id;
+    const row = page.locator('article[data-item-id="' + id + '"] [data-wzyrm-part="provenance"]');
+    const range = '00:00.' + start_ms + '–00:00.' + end_ms;
+    const label = row.getByRole('button', { name: 'From ' + filename + ' · ' + range, exact: true });
+    await label.waitFor();
+    const drag = await row.getByRole('button', { name: 'Drag Slice' }).boundingBox();
+    const bounds = await label.evaluate((button, text) => {
+      const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      for (let node; (node = walker.nextNode());) {
+        const offset = node.data.indexOf(text);
+        if (offset < 0) continue;
+        const interval = document.createRange();
+        interval.setStart(node, offset);
+        interval.setEnd(node, offset + text.length);
+        const rect = interval.getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return { visible: rect.width > 0 && rect.left >= box.left && rect.right <= box.right, right: rect.right };
+      }
+    }, range);
+    assert.ok(bounds?.visible && bounds.right <= drag.x && drag.x + drag.width <= 390, range);
+  }
+});
+
 test('Audio keeps a filtered-out loop identifiable and pausable by mouse and Space', async t => {
   await uploadStudioPad('shore-loop.wav');
   await uploadStudioPad('unrelated-horn.wav');
@@ -4312,6 +4370,49 @@ test('Quick Find shows remaining Tab Dump counts after partial and complete extr
     await count.waitFor();
     assert.equal(await count.textContent(), remaining + ' of 3 tabs');
     await input.press('Escape');
+  }
+});
+
+test('Inspector, Around Time and Semantic Grid agree on remaining Tab Dump counts', async t => {
+  const page = await openPage(t);
+  const title = 'Estuary field records';
+  const created = await page.request.post('/api/v1/channels/general/tab-dumps', {
+    data: { title, tabs: [1, 2, 3].map(n => ({ url: baseURL + '/estuary/' + n, title: 'Field log ' + n })) }
+  });
+  const { item } = await created.json();
+  for (const remaining of [2, 0]) {
+    const { tabs } = await (await page.request.get('/api/v1/tab-dumps/' + item.id)).json();
+    const moved = await page.request.post('/api/v1/items/batch', { data: {
+      item_ids: tabs.slice(remaining).map(tab => tab.id), action: 'move', channel_slug: 'notes', clear_thread: true
+    } });
+    assert.ok(moved.ok());
+    await page.reload();
+    const card = page.locator('main article[data-item-id="' + item.id + '"]');
+    await cardAction(page, card, 'Inspect');
+    const drawer = page.locator('[data-wzyrm-part="inspector-drawer"]');
+    await drawer.getByText(title, { exact: true }).first().waitFor();
+    const inspector = await drawer.getByText(/^\d+ (of \d+ )?tabs$/).textContent();
+    await drawer.getByRole('button', { name: 'Close inspector' }).click();
+    const input = await find(page, title);
+    await input.press('Control+j');
+    await page.getByRole('menuitem', { name: 'Saved around this time' }).click();
+    const anchor = page.locator('[data-around-id="' + item.id + '"][data-anchor="true"]');
+    const anchorCount = anchor.getByText(/^Tab dump ·/);
+    const around = await anchorCount.textContent();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await anchorCount.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth), 'phone anchor fits');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.keyboard.press('Escape');
+    await input.press('Escape');
+    await page.locator('.view-switch [data-view-mode="semantic"]').click();
+    const cell = page.locator('[data-semantic-cell="' + item.id + '"]');
+    const badge = await cell.locator('.sg-badge-mono').textContent();
+    const label = remaining + ' of 3 tabs';
+    assert.deepEqual({ inspector, around, badge }, { inspector: label, around: 'Tab dump · ' + label, badge: remaining + '/3' });
+    await page.locator('.view-switch [data-view-mode="grid"]').click();
+    const tile = page.locator('[data-tab-dump-tile="' + item.id + '"]');
+    await tile.getByText(remaining + '/3 tabs').waitFor();
+    await page.locator('.view-switch [data-view-mode="stream"]').click();
   }
 });
 

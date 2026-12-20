@@ -23,7 +23,7 @@
     setBrowserAttachmentDragData
   } from '../lib/native';
   import { beginChannelMovePointerDrag, type DragPreviewPayload, type DragPreviewThumb } from '../lib/dragPreview';
-  import { savedRegionFile, pieceLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
+  import { savedRegionFile, pieceLabel, pieceRangeLabel, provenance, type MediaPiece, type Piece } from '../lib/pieces';
   import { itemTitle } from '../lib/quickFind';
   import { recordFiles } from '../lib/usage';
   import { exclusiveVideo } from '../lib/mediaPlayback';
@@ -555,8 +555,16 @@
     <div class="flex items-center gap-2 min-w-0 mb-1" data-wzyrm-part="provenance">
       <button type="button" onclick={() => source && onProvenance(source)}
         class="inline-flex items-center min-w-0 gap-1.5 px-1.5 py-1 rounded-md text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-selected)] cursor-pointer"
-        title={`From ${pieceLabel(source)}`}>
-        <Icon name="reply" size={13} /><span class="truncate">From {pieceLabel(source)}</span>
+        title={`From ${pieceLabel(source)}`} aria-label={`From ${pieceLabel(source)}`}>
+        <Icon name="reply" size={13} />
+        {#if source.derived_kind === 'audio_loop' || source.derived_kind === 'video_clip'}
+          <span class="min-w-0 flex flex-col sm:flex-row sm:gap-1 text-left">
+            <span class="truncate">From {source.source_filename}</span>
+            <span class="shrink-0 whitespace-nowrap tabular-nums"><span class="hidden sm:inline">· </span>{pieceRangeLabel(source)}</span>
+          </span>
+        {:else}
+          <span class="truncate">From {pieceLabel(source)}</span>
+        {/if}
       </button>
       {#if savedRegion && !savedRegion.source_offline}
         {@const file = savedRegion}
