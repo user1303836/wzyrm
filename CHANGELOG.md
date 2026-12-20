@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-20
+
+Zero-link Tailscale pairing for second computers — automatic tailnet hub discovery, automatic Wi-Fi → Tailscale upgrades, and short hub address + 6-digit code fallback with mandatory owner approval.
+
+### Added
+
+- **Automatic Tailscale Hub Discovery & 1-Click Approval:** Opening **Connect Existing Hub** on a second Mac or PC automatically discovers your online wzyrm hubs over Tailscale alongside Local Wi-Fi (including on brand-new installs before starting a local hub via native desktop discovery). Click **Connect** to trigger a matching 6-digit **Approve / Deny** prompt on your hub showing the requester's Tailscale identity—no copying or messaging secret pairing links across devices.
+- **Automatic Local Wi-Fi → Tailscale Upgrade:** Pairing a laptop over Local Wi-Fi automatically verifies and upgrades the connection to your hub's private HTTPS Tailscale address after approval (strictly matching `library_id`), so it keeps working seamlessly away from home.
+- **Short Hub Address, 6-Digit Code & Request-Access Fallback:** Keeps QR scanning for phones in **Add a device** and adds a dedicated **Another Mac or PC** section displaying your short Tailscale address and tabular 6-digit pairing code (with **Copy pairing link** preserved as a fallback). Entering a plain hub address in the desktop app or visiting it in a browser lets you click **Request access** or pair with the 6-digit code, protected by atomic per-IP rate limiting, 5-attempt session invalidation, cryptographic claim-token rotation, and explicit owner approval.
+
+### Improved
+
+- **Pairing Modal Polish & Mobile Responsiveness:** Fits both **Add a device** views comfortably on compact `1024×700` laptops without clipping, displays accurate transport icons and spacing on approval prompts, submits 6-digit codes cleanly on `Enter`, surfaces inline error alerts without scrolling, wraps long hub names cleanly on narrow mobile screens, and ensures the browser pairing landing page scrolls smoothly when mobile keyboards open.
+
 ## [0.4.13] - 2026-12-19
 
 Comprehensive visual, UX, media, sync, and security polish release addressing 70 verified findings across Stream, Grid, Semantic Grid, Channel Merge, Trash, Search, Audio/Video tools, and macOS storage.
@@ -245,7 +259,17 @@ First public preview release of `wzyrm` — a personal, self-hosted channel inbo
 - **Themes & Ricing:** Five WCAG-AA built-in themes (`Light`, `Paper`, `Mono`, `Dark`, `Charcoal`) plus OS `System` follow and shareable hot-reloaded custom `.css` themes (`~/.wzyrm/themes/*.css`).
 - **Mobile & Optional Companions:** Tailscale Serve (`wzyrm setup --enable-serve`) and `wzyrm doctor`, installable Android/iOS PWA with offline capture queue, sideloadable native Kotlin Android app (`mobile/android/`) with 4 MiB background chunked Share Sheet uploads, optional zero-build MV3 Browser Extension, macOS Apple Vision OCR plugin, Raycast extension, scriptable `wzyrm` CLI, and stdio MCP server.
 
-[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/user1303836/wzyrm/compare/v0.4.14...HEAD
+[0.4.14]: https://github.com/user1303836/wzyrm/compare/v0.4.13...v0.4.14
+[0.4.13]: https://github.com/user1303836/wzyrm/compare/v0.4.12...v0.4.13
+[0.4.12]: https://github.com/user1303836/wzyrm/compare/v0.4.11...v0.4.12
+[0.4.11]: https://github.com/user1303836/wzyrm/compare/v0.4.10...v0.4.11
+[0.4.10]: https://github.com/user1303836/wzyrm/compare/v0.4.9...v0.4.10
+[0.4.9]: https://github.com/user1303836/wzyrm/compare/v0.4.8...v0.4.9
+[0.4.8]: https://github.com/user1303836/wzyrm/compare/v0.4.7...v0.4.8
+[0.4.7]: https://github.com/user1303836/wzyrm/compare/v0.4.6...v0.4.7
+[0.4.6]: https://github.com/user1303836/wzyrm/compare/v0.4.5...v0.4.6
+[0.4.5]: https://github.com/user1303836/wzyrm/compare/v0.4.0...v0.4.5
 [0.4.0]: https://github.com/user1303836/wzyrm/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/user1303836/wzyrm/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/user1303836/wzyrm/compare/v0.3.0...v0.3.1
